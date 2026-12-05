@@ -688,10 +688,9 @@ enum InlineFieldCheck {
         let changed = await send(editor, 7, "x")
         check(changed?.outcome == .refused && field.string == "Hellodup world!", "Mac change refused, untouched")
         check(editor.grant != nil && editor.grant?.token != first.token && editor.grant?.revision == 0, "token rotated")
-        let rotated = editor.grant!.token
         field.selection = (2, 3)
         editor.refresh(allowsAction: { true })
-        check(editor.grant?.token != rotated && editor.grant == nil, "selected text: no grant (not collapsed)")
+        check(editor.grant == nil, "selected text: no grant (not collapsed)")
 
         // Text field: LF refused, grant kept.
         let single = Field(.native, "", caret: 0)

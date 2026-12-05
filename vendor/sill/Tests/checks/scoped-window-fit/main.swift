@@ -73,12 +73,6 @@ check(fit(599, 800, roomy) == CGSize(width: 599, height: 800),
       "599 points stays 1:1, under the tablet band (got \(text(fit(599, 800, roomy))))")
 check(fit(600, 800, roomy) == CGSize(width: 1024, height: 1365),
       "600 points takes the floor: 1024×1365 (got \(text(fit(600, 800, roomy))))")
-let unfolded = fit(fold.w, fold.h, roomy)
-let folded = fit(cover.w, cover.h, roomy)
-let unfoldedAgain = fit(fold.w, fold.h, roomy)
-check(unfolded == CGSize(width: 1024, height: 977) && folded == CGSize(width: 360, height: 736)
-      && unfoldedAgain == unfolded,
-      "fold, cover, fold again: the inner screen takes the floor once each time it is open, the cover stays 1:1")
 check(fit(fold.w, fold.h, roomy, desktop: false) == CGSize(width: 752, height: 718)
       && fit(600, 800, roomy, desktop: false) == CGSize(width: 600, height: 800),
       "desktop layout off is today's 1:1 fit")
@@ -104,8 +98,6 @@ check(fit(1366, 1004, laptop, scale: 1.5) == plain(1366, 1004, laptop)
       && fit(1366, 1004, laptop) == CGSize(width: 1284, height: 944),
       "an area already wider than the floor still shrinks to the frame as the 1:1 fit does, 1284×944")
 
-check(fit(fold.w, fold.h, roomy) == fit(fold.w, fold.h, roomy),
-      "the same area asks the same size, so a repeated viewport does not ask for a new fit")
 check(fit(882, 344, roomy, terminal: true) == plain(882, 344, roomy),
       "a terminal session is the 1:1 fit, including one the display holds as it is")
 

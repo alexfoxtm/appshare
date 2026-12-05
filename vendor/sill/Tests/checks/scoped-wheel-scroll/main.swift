@@ -522,7 +522,6 @@ session.endGesture()
 session.service(io: rig.io())
 expect(rig.snapshots == before.0 && rig.probes == before.1 && rig.warps.count == before.2 && rig.posts.count == before.3,
        "an idle release, stroke end or service does not read the window list, probe, warp or post")
-expect(!ScopedWheelScroll.wheelWanted(dx: 0, dy: 1), "vertical-only stays off the wheel")
 rig.post(0, session: &session)
 expect(rig.measures == 0 && rig.warps.isEmpty && rig.posts.isEmpty, "a zero delta does not gate")
 

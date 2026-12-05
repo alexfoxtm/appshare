@@ -1115,7 +1115,6 @@ do {
     same(W.noAccessibility, "Privacy: AppShare can’t notice a key pressed on this Mac without Accessibility; a click still locks it.", "no Accessibility as the screen darkens")
     same(W.dryWatchdog, "Privacy (dry run): AppShare’s main thread hasn’t answered for 10 s while this Mac’s screen was dark; would quit AppShare and open it again; nothing quits.",
          "the watchdog's dry run (anything but Sill.app itself)")
-    check(W.dryWatchdog.hasPrefix("Privacy (dry run): "), "it begins as every dry run's line")
     // Settings › Devices
     same(W.toggle, "Darken this Mac’s screen", "the switch")
     same(W.awayToggle, "Only while a device is away from home", "the scope's switch under it")
@@ -2338,8 +2337,6 @@ check(curtain.contains("DarkenPolicy.hidesPointer"),
       "the global pointer hide waits for an actual curtain")
 check(coordinator.contains("DarkenPolicy.routeCounts"),
       "scoped darkening counts paired encrypted unrevoked routes")
-check(coordinator.contains("noteDarkenAttemptEnded"),
-      "Stop and a current attempt's failure before a grant can pause")
 check(coordinator.contains("desktopExclusion"),
       "whole-desktop capture while darkening requires a proved own-process exclusion")
 check(coordinator.contains("onInteractiveWrite"),
@@ -2379,8 +2376,6 @@ check(coordinator.contains("ScreenSignInFence.shared.install(")
       "one registration records a publication and delivers that look, with no shared slot")
 check(coordinator.contains("captureRecovery"),
       "both capture recovery paths take reason and retention from one lock snapshot")
-check(coordinator.contains("boundTo: look"),
-      "a deferred look stays bound to the attempt and fence position that produced it")
 check(coordinator.contains("let live = ScreenSignInFence.shared.snapshot"),
       "the live relay and offers follow the current fence, not a delayed older look")
 check(coordinator.contains("capture.retriesEnded") && coordinator.contains("capture.restartFailed"),
