@@ -189,4 +189,5 @@ for index, (name, old, new) in enumerate(coord_mutants, len(mutants) + 1):
         print(f"M{index:02} MISSED   {name}")
 total = len(mutants) + len(coord_mutants)
 print(f"run {run}, caught {caught}, not-run {not_run}")
+print(f"{caught} of {total} mutants caught")
 sys.exit(0 if not_run == 0 and caught == total else 1)
