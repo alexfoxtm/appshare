@@ -14,10 +14,12 @@ func manifestParks(_ manifest: String, original: String, parked: String) -> Bool
         URL(fileURLWithPath: field).resolvingSymlinksInPath().path
             == URL(fileURLWithPath: expected).resolvingSymlinksInPath().path
     }
-    return manifest.split(whereSeparator: \.isNewline).contains { line in
+    let destinations = manifest.split(whereSeparator: \.isNewline).compactMap { line -> String? in
         let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-        return fields.count >= 2 && same(fields[0], original) && same(fields[1], parked)
+        guard fields.count >= 2, same(fields[1], parked) else { return nil }
+        return fields[0]
     }
+    return destinations.count == 1 && same(destinations[0], original)
 }
 
 let env = ProcessInfo.processInfo.environment
