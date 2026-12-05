@@ -1029,7 +1029,9 @@ func resolveName(_ name: String, _ request: PickerRequest, _ bind: [String: Pick
     case "modes.activeMode": return .token(request.activeMode)
     case "selected.lockRevision": return request.lockMatches ? .token("revision") : .token("other-revision")
     case "lockAtArrival.revision": return .token("revision")
-    default: return nil
+    default:
+        if name.hasPrefix(".") { return .token(name) }
+        return nil
     }
 }
 
@@ -1098,6 +1100,26 @@ final class BlockScan {
     func eat(_ prefix: String) -> Bool {
         guard starts(prefix) else { return false }
         i += prefix.count
+        return true
+    }
+    func startsKeyword(_ word: String) -> Bool {
+        let want = Array(word)
+        guard i + want.count <= chars.count else { return false }
+        guard Array(chars[i..<(i + want.count)]) == want else { return false }
+        if i > 0 {
+            let prev = chars[i - 1]
+            if prev.isLetter || prev.isNumber || prev == "_" { return false }
+        }
+        let after = i + want.count
+        if after < chars.count {
+            let next = chars[after]
+            if next.isLetter || next.isNumber || next == "_" { return false }
+        }
+        return true
+    }
+    func eatKeyword(_ word: String) -> Bool {
+        guard startsKeyword(word) else { return false }
+        i += word.count
         return true
     }
     var rest: String { i >= chars.count ? "" : String(chars[i...]) }
@@ -1251,17 +1273,28 @@ final class PickerDrive {
     var returned = false
 }
 
-func isPickerReturn(_ text: String) -> Bool {
+func leadingControl(_ text: String) -> String? {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed == "return" || trimmed.hasPrefix("return ") || trimmed.hasPrefix("return\t")
+    let words = ["return", "throw", "guard", "switch", "for", "while", "do", "defer", "break", "continue", "repeat", "catch", "fallthrough"]
+    for word in words {
+        guard trimmed.hasPrefix(word) else { continue }
+        let rest = trimmed.dropFirst(word.count)
+        if let next = rest.first, next.isLetter || next.isNumber || next == "_" { continue }
+        return word
+    }
+    return nil
 }
 
 func execStatement(_ text: String, _ request: PickerRequest, _ bind: inout [String: PickerValue], _ records: inout [PickerCallbackRecord], _ drive: PickerDrive) -> Bool {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.isEmpty { return true }
-    if isPickerReturn(trimmed) {
-        drive.returned = true
-        return true
+    if let word = leadingControl(trimmed) {
+        if word == "return" || word == "throw" {
+            drive.returned = true
+            return true
+        }
+        pickerDriveError = "unrecognized control flow in receive routing; update the check"
+        return false
     }
     if trimmed.hasPrefix("let ") {
         guard let held = evalClauses(trimmed, request, &bind) else { return false }
@@ -1275,14 +1308,94 @@ func execStatement(_ text: String, _ request: PickerRequest, _ bind: inout [Stri
     return true
 }
 
+func readUntilKeyword(_ scan: BlockScan, _ word: String) -> String? {
+    let start = scan.i
+    var paren = 0, brace = 0, bracket = 0
+    while scan.i < scan.chars.count {
+        let c = scan.chars[scan.i]
+        if c == "(" { paren += 1 }
+        else if c == ")" { paren -= 1 }
+        else if c == "[" { bracket += 1 }
+        else if c == "]" { bracket -= 1 }
+        else if c == "{" { brace += 1 }
+        else if c == "}" { brace -= 1 }
+        else if paren == 0, brace == 0, bracket == 0, scan.startsKeyword(word) {
+            return String(scan.chars[start..<scan.i])
+        }
+        scan.i += 1
+    }
+    return nil
+}
+
+func execGuard(_ scan: BlockScan, _ request: PickerRequest, _ bind: inout [String: PickerValue], _ records: inout [PickerCallbackRecord], _ drive: PickerDrive) -> Bool {
+    scan.skip()
+    guard scan.eatKeyword("guard") else {
+        pickerDriveError = "unrecognized control flow in receive routing; update the check"
+        return false
+    }
+    scan.skip()
+    guard let condition = readUntilKeyword(scan, "else") else {
+        pickerDriveError = "unrecognized control flow in receive routing; update the check"
+        return false
+    }
+    guard scan.eatKeyword("else") else {
+        pickerDriveError = "unrecognized control flow in receive routing; update the check"
+        return false
+    }
+    scan.skip()
+    guard let body = readBalanced(scan, open: "{", close: "}") else {
+        pickerDriveError = "unrecognized control flow in receive routing; update the check"
+        return false
+    }
+    var taken = bind
+    guard let decision = evalClauses(condition, request, &taken) else {
+        pickerDriveError = "unrecognized control flow in receive routing; update the check"
+        return false
+    }
+    if !decision {
+        if !execBlock(body, request, bind, &records, drive) { return false }
+        if !drive.returned {
+            pickerDriveError = "unrecognized control flow in receive routing; update the check"
+            return false
+        }
+    }
+    return true
+}
+
 func execBlock(_ text: String, _ request: PickerRequest, _ bind: [String: PickerValue], _ records: inout [PickerCallbackRecord], _ drive: PickerDrive) -> Bool {
     let scan = BlockScan(text)
     var local = bind
     while true {
         scan.skip()
         if scan.i >= scan.chars.count || drive.returned { return true }
-        if scan.starts("if ") || scan.starts("if(") {
+        if scan.startsKeyword("guard") {
+            if !execGuard(scan, request, &local, &records, drive) { return false }
+            if drive.returned { return true }
+            continue
+        }
+        if scan.startsKeyword("if") {
             if !execIf(scan, request, &local, &records, drive) { return false }
+            if drive.returned { return true }
+            continue
+        }
+        if scan.startsKeyword("return") || scan.startsKeyword("throw") {
+            _ = readStatement(scan)
+            drive.returned = true
+            return true
+        }
+        if scan.startsKeyword("switch") || scan.startsKeyword("for") || scan.startsKeyword("while")
+            || scan.startsKeyword("defer") || scan.startsKeyword("do") || scan.startsKeyword("break")
+            || scan.startsKeyword("continue") || scan.startsKeyword("repeat") || scan.startsKeyword("catch")
+            || scan.startsKeyword("fallthrough") {
+            pickerDriveError = "unrecognized control flow in receive routing; update the check"
+            return false
+        }
+        if scan.i < scan.chars.count && scan.chars[scan.i] == "{" {
+            guard let inner = readBalanced(scan, open: "{", close: "}") else {
+                pickerDriveError = "unrecognized control flow in receive routing; update the check"
+                return false
+            }
+            if !execBlock(inner, request, local, &records, drive) { return false }
             if drive.returned { return true }
             continue
         }
@@ -1300,14 +1413,17 @@ func execIf(_ scan: BlockScan, _ request: PickerRequest, _ bind: inout [String: 
     guard let body = readBalanced(scan, open: "{", close: "}") else { pickerDriveError = "if body"; return false }
     var takenBind = bind
     let decision = evalClauses(condition, request, &takenBind)
-    guard let decision else { return false }
+    guard let decision else {
+        pickerDriveError = "unrecognized control flow in receive routing; update the check"
+        return false
+    }
     if decision {
         if !execBlock(body, request, takenBind, &records, drive) { return false }
     }
     scan.skip()
     if scan.eat("else") {
         scan.skip()
-        if scan.starts("if ") || scan.starts("if(") {
+        if scan.startsKeyword("if") {
             if decision { return skipIf(scan) }
             return execIf(scan, request, &bind, &records, drive)
         }
@@ -1327,7 +1443,7 @@ func skipIf(_ scan: BlockScan) -> Bool {
     scan.skip()
     if scan.eat("else") {
         scan.skip()
-        if scan.starts("if ") || scan.starts("if(") { return skipIf(scan) }
+        if scan.startsKeyword("if") { return skipIf(scan) }
         return readBalanced(scan, open: "{", close: "}") != nil
     }
     return true
@@ -1364,32 +1480,73 @@ func stripSwiftComments(_ source: String) -> String {
     return out
 }
 
-func pickerDispatchBody(_ source: String) -> String? {
-    let marker = "} else if header.kind == .windowPicker || header.kind == .viewport {"
-    let clean = stripSwiftComments(source)
-    guard let found = clean.range(of: marker) else { return nil }
-    var depth = 1
-    var i = found.upperBound
-    while i < clean.endIndex {
-        let c = clean[i]
-        if c == "{" { depth += 1 }
-        if c == "}" {
-            depth -= 1
-            if depth == 0 { return String(clean[found.upperBound..<i]) }
+func balancedSpanEnd(_ source: String, open: String.Index) -> String.Index? {
+    var depth = 0
+    var i = open
+    while i < source.endIndex {
+        let c = source[i]
+        if c == "\"" {
+            i = source.index(after: i)
+            while i < source.endIndex {
+                if source[i] == "\\" {
+                    i = source.index(after: i)
+                    if i < source.endIndex { i = source.index(after: i) }
+                    continue
+                }
+                if source[i] == "\"" { i = source.index(after: i); break }
+                i = source.index(after: i)
+            }
+            continue
         }
-        i = clean.index(after: i)
+        if c == "{" { depth += 1 }
+        else if c == "}" {
+            depth -= 1
+            if depth == 0 { return source.index(after: i) }
+        }
+        i = source.index(after: i)
     }
     return nil
 }
 
+/// From the scoped-publication routing decision through the window-picker branch, so a branch
+/// inserted ahead of that picker is on the path the callback has to survive.
+func pickerRoutingText(_ source: String) -> String? {
+    let clean = stripSwiftComments(source)
+    let publication = "if let publication = self.scopedPublication,"
+    let marker = "} else if header.kind == .windowPicker || header.kind == .viewport {"
+    guard let pubAt = clean.range(of: publication), let mark = clean.range(of: marker),
+          mark.lowerBound > pubAt.lowerBound else { return nil }
+    var i = pubAt.lowerBound
+    var paren = 0
+    var openPub: String.Index?
+    while i < clean.endIndex {
+        let c = clean[i]
+        if c == "(" { paren += 1 }
+        else if c == ")" { paren -= 1 }
+        else if c == "{", paren == 0 { openPub = i; break }
+        i = clean.index(after: i)
+    }
+    guard let openPub else { return nil }
+    let branchOpen = clean.index(before: mark.upperBound)
+    guard clean[branchOpen] == "{", let branchEnd = balancedSpanEnd(clean, open: branchOpen) else { return nil }
+    let start = clean.index(after: openPub)
+    guard start < branchEnd else { return nil }
+    return String(clean[start..<branchEnd])
+}
+
 func driveScopedPicker(_ source: String, _ request: PickerRequest) -> [PickerCallbackRecord]? {
     pickerDriveError = ""
-    guard let body = pickerDispatchBody(source) else {
-        pickerDriveError = "dispatch block missing"
+    guard let body = pickerRoutingText(source) else {
+        pickerDriveError = "unrecognized control flow in receive routing; update the check"
         return nil
     }
     var records: [PickerCallbackRecord] = []
-    guard execBlock(body, request, [:], &records, PickerDrive()) else { return nil }
+    guard execBlock(body, request, [:], &records, PickerDrive()) else {
+        if pickerDriveError.isEmpty {
+            pickerDriveError = "unrecognized control flow in receive routing; update the check"
+        }
+        return nil
+    }
     return records
 }
 
