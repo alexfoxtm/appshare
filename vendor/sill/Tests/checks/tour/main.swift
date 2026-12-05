@@ -1667,10 +1667,11 @@ func closureAfter(_ source: String, _ marker: String) -> String? {
     return nil
 }
 
-// The keyboard request is the assignment a path actually reaches. The shipped handlers are one
-// assignment, plus the hint handler's secure-field `if`, which does not write the keyboard and
-// does not exit. Any other return, throw, break, continue, guard, or branch is run when its
-// condition evaluates, and rejected when it does not.
+// The keyboard request is the assignment a path actually reaches. In a handler, the only
+// statements are: `scopedFieldKeyboard = <modeled condition>`, a bare `return` / `return()` /
+// `return ()`, a `throw` / `break` / `continue` with no closure and no assignment, an `if` or
+// `guard` whose condition is modeled (a `guard` else must exit), a nested block of those, and
+// the hint handler's secure-field `if`. Anything else fails closed.
 var focusFlowError = ""
 var focusFlowReported = ""
 
@@ -1885,17 +1886,50 @@ func keyboardRHS(_ stmt: String) -> String? {
     return rhs.trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
-func skipIfH(_ scan: HScan) -> Bool {
-    scan.skip()
-    guard scan.eatKeyword("if") else { return false }
-    scan.skip()
-    guard readUntilBraceH(scan) != nil, readBalancedH(scan) != nil else { return false }
-    scan.skip()
-    if scan.eatKeyword("else") {
-        scan.skip()
-        if scan.startsKeyword("if") { return skipIfH(scan) }
-        return readBalancedH(scan) != nil
+func squashWS(_ text: String) -> String {
+    text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+}
+
+func isShippedSecureFieldIf(_ condition: String, _ body: String) -> Bool {
+    squashWS(condition) == "hint?.state == .secure, case .field = composerTarget"
+        && squashWS(body) == "composerTarget = nil"
+}
+
+func isBareReturn(_ stmt: String) -> Bool {
+    var text = stmt.trimmingCharacters(in: .whitespacesAndNewlines)
+    if text.hasSuffix(";") {
+        text = String(text.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
     }
+    if text == "return" { return true }
+    guard text.hasPrefix("return") else { return false }
+    let rest = text.dropFirst("return".count)
+    guard let first = rest.first, !first.isLetter, !first.isNumber, first != "_" else { return false }
+    let inside = rest.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard inside.hasPrefix("("), inside.hasSuffix(")") else { return false }
+    return inside.dropFirst().dropLast().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+}
+
+/// `throw`, `break`, and `continue` end the handler. A closure or an assignment in that
+/// statement is not evaluated, so it is not an exit the walker can accept.
+func isExitWithoutClosure(_ stmt: String) -> Bool {
+    var text = stmt.trimmingCharacters(in: .whitespacesAndNewlines)
+    if text.hasSuffix(";") {
+        text = String(text.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    for word in ["throw", "break", "continue"] {
+        guard text.hasPrefix(word) else { continue }
+        let rest = text.dropFirst(word.count)
+        if let first = rest.first, first.isLetter || first.isNumber || first == "_" { continue }
+        if rest.contains("{") || rest.contains("=") { return false }
+        return true
+    }
+    return false
+}
+
+func startsWithKeywordText(_ text: String, _ word: String) -> Bool {
+    guard text.hasPrefix(word) else { return false }
+    let rest = text.dropFirst(word.count)
+    if let next = rest.first, next.isLetter || next.isNumber || next == "_" { return false }
     return true
 }
 
@@ -1914,9 +1948,12 @@ func walkHandler(_ text: String, _ walk: FocusWalk) -> Bool {
         }
         if scan.startsKeyword("return") || scan.startsKeyword("throw")
             || scan.startsKeyword("break") || scan.startsKeyword("continue") {
-            _ = readHandlerStatement(scan)
-            walk.stopped = true
-            return true
+            let stmt = readHandlerStatement(scan)
+            if isBareReturn(stmt) || isExitWithoutClosure(stmt) {
+                walk.stopped = true
+                return true
+            }
+            return walk.reject()
         }
         if scan.startsKeyword("switch") || scan.startsKeyword("for") || scan.startsKeyword("while")
             || scan.startsKeyword("defer") || scan.startsKeyword("do") || scan.startsKeyword("catch")
@@ -1931,13 +1968,16 @@ func walkHandler(_ text: String, _ walk: FocusWalk) -> Bool {
         let stmt = readHandlerStatement(scan)
         let trimmed = stmt.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { continue }
+        if startsWithKeywordText(trimmed, "let") || startsWithKeywordText(trimmed, "var") {
+            return walk.reject()
+        }
         if let rhs = keyboardRHS(trimmed) {
             if regionAffectsKeyboard(rhs) { return walk.reject() }
             guard let value = fEvalBool(rewriteRequest(rhs), walk.scene) else { return walk.reject() }
             walk.keyboard = value
             continue
         }
-        if regionAffectsKeyboard(trimmed) { return walk.reject() }
+        return walk.reject()
     }
 }
 
@@ -1959,22 +1999,31 @@ func walkIf(_ scan: HScan, _ walk: FocusWalk) -> Bool {
             elseBody = other
         }
     }
+    if isShippedSecureFieldIf(condition, body), elseBody == nil, !elseIf {
+        return true
+    }
     if let decision = fEvalBool(rewriteRequest(condition), walk.scene) {
         if decision {
             if !walkHandler(body, walk) { return false }
-            if elseIf, !skipIfH(scan) { return walk.reject() }
-        } else if elseIf {
-            if !walkIf(scan, walk) { return false }
-        } else if let elseBody {
-            if !walkHandler(elseBody, walk) { return false }
+            if elseIf {
+                let probe = FocusWalk(walk.scene, walk.handler)
+                if !walkIf(scan, probe) { return false }
+            } else if let elseBody {
+                let probe = FocusWalk(walk.scene, walk.handler)
+                if !walkHandler(elseBody, probe) { return false }
+            }
+        } else {
+            let probe = FocusWalk(walk.scene, walk.handler)
+            if !walkHandler(body, probe) { return false }
+            if elseIf {
+                if !walkIf(scan, walk) { return false }
+            } else if let elseBody {
+                if !walkHandler(elseBody, walk) { return false }
+            }
         }
         return true
     }
-    if regionAffectsKeyboard(body) || (elseBody.map(regionAffectsKeyboard) == true) || elseIf {
-        return walk.reject()
-    }
-    if elseIf, !skipIfH(scan) { return walk.reject() }
-    return true
+    return walk.reject()
 }
 
 func walkGuard(_ scan: HScan, _ walk: FocusWalk) -> Bool {
@@ -1986,6 +2035,8 @@ func walkGuard(_ scan: HScan, _ walk: FocusWalk) -> Bool {
     scan.skip()
     guard let body = readBalancedH(scan) else { return walk.reject() }
     guard let decision = fEvalBool(rewriteRequest(condition), walk.scene) else { return walk.reject() }
+    let probe = FocusWalk(walk.scene, walk.handler)
+    guard walkHandler(body, probe), probe.stopped else { return walk.reject() }
     if !decision {
         if !walkHandler(body, walk) { return false }
         if !walk.stopped { return walk.reject() }
