@@ -512,11 +512,16 @@ def install_harness(source, pacing_out, side):
     binary = source / ".build" / "release" / "Harness" if source.is_dir() else source
     if not binary.is_file():
         raise SystemExit(f"upstep-sweep: no harness at {source}")
+    # Resolve the input before touching the destination. The selected output can
+    # already be that binary; unlinking it first would leave a symlink to itself.
+    target = binary.resolve()
     dest = Path(pacing_out) / side / ".build" / "release" / "Harness"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.is_symlink() or dest.exists():
+    if dest.exists() or dest.is_symlink():
+        if dest.resolve() == target:
+            return
         dest.unlink()
-    dest.symlink_to(binary.resolve())
+    dest.symlink_to(target)
 
 
 def ensure_pair(base, candidate, pacing_out, skip_build):
@@ -810,6 +815,25 @@ def self_test():
     assert parse_stem("link-2m-800-1-new")[0].name == "link-2m-800"
     assert parse_stem("rung125-1.3x-2-base")[0].name == "rung125-1.3x"
     assert parse_stem("high-rtt-2m-1-base") is None
+    same = Path(os.environ.get("TMPDIR", "/tmp")) / f"upstep-install-{os.getpid()}"
+    if same.exists():
+        raise SystemExit(f"upstep-sweep: self-test path already exists: {same}")
+    harness = same / "base" / ".build" / "release" / "Harness"
+    harness.parent.mkdir(parents=True)
+    harness.write_bytes(b"harness-bytes")
+    install_harness(harness, same, "base")
+    assert harness.is_file() and not harness.is_symlink(), harness
+    assert harness.read_bytes() == b"harness-bytes"
+    other = same / "elsewhere" / "Harness"
+    other.parent.mkdir()
+    other.write_bytes(b"other-bytes")
+    install_harness(other, same, "new")
+    installed = same / "new" / ".build" / "release" / "Harness"
+    assert installed.is_symlink() and installed.resolve() == other.resolve()
+    assert installed.read_bytes() == b"other-bytes"
+    import shutil
+    shutil.rmtree(same)
+    print("installing a harness onto itself leaves the binary in place")
     print("self-test passed")
     print(f"fixture base p50 {base['p50']:.3f} frames {base['frames']} clean {base['clean_s']}; "
           f"new p50 {new['p50']:.3f} peakFail {new['peak_fail']:.3f} "
