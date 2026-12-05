@@ -1949,16 +1949,31 @@ let selectedRequest = PickerRequest(kind: "windowPicker", pinned: true, locked: 
                                     lockMatches: true, activeMode: "windows", permits: true, hasCallback: true)
 let legacyRequest = PickerRequest(kind: "windowPicker", pinned: true, locked: false, hasModes: false, witness: true,
                                   lockMatches: false, activeMode: "windows", permits: true, hasCallback: true)
+let viewportRequest = PickerRequest(kind: "viewport", pinned: true, locked: false, hasModes: true, witness: true,
+                                    lockMatches: true, activeMode: "windows", permits: true, hasCallback: true)
+let mirrorRequest = PickerRequest(kind: "windowPicker", pinned: true, locked: false, hasModes: true, witness: true,
+                                  lockMatches: true, activeMode: "mirror", permits: true, hasCallback: true)
 let selectedPick = driveScopedPicker(receive, selectedRequest)
 let selectedDriveError = pickerDriveError
 let legacyPick = driveScopedPicker(receive, legacyRequest)
-if selectedPick == nil || legacyPick == nil {
-    let reason = selectedPick == nil && !selectedDriveError.isEmpty ? selectedDriveError : pickerDriveError
+let legacyDriveError = pickerDriveError
+let viewportPick = driveScopedPicker(receive, viewportRequest)
+let viewportDriveError = pickerDriveError
+let mirrorPick = driveScopedPicker(receive, mirrorRequest)
+if selectedPick == nil || legacyPick == nil || viewportPick == nil || mirrorPick == nil {
+    let reason = selectedPick == nil && !selectedDriveError.isEmpty ? selectedDriveError
+        : legacyPick == nil && !legacyDriveError.isEmpty ? legacyDriveError
+        : viewportPick == nil && !viewportDriveError.isEmpty ? viewportDriveError
+        : pickerDriveError
     print("FAIL picker drive \(reason)")
 }
 check("a selected-mode pick and a legacy window pick each record their selection and foreground witness",
       selectedPick?.count == 1 && selectedPick?.first?.passedSelection == true && selectedPick?.first?.foregroundWitness == true
       && legacyPick?.count == 1 && legacyPick?.first?.passedSelection == false && legacyPick?.first?.foregroundWitness == true)
+check("a Windows viewport request records the selection and the foreground witness",
+      viewportPick?.count == 1 && viewportPick?.first?.passedSelection == true && viewportPick?.first?.foregroundWitness == true)
+check("a permitted Mirror picker request records the selection and the foreground witness",
+      mirrorPick?.count == 1 && mirrorPick?.first?.passedSelection == true && mirrorPick?.first?.foregroundWitness == true)
 let curtainEnd = slice(coordinator, from: "private func endVirtualDesktopCurtain(", to: "private func stopVirtualDesktop(")
 check("an explicit viewer disconnect preserves the curtain before the socket closes",
       coordinator.contains("stopVirtualDesktop(reason: .viewerDisconnect, owner: virtualDesktopOwners[id])")
