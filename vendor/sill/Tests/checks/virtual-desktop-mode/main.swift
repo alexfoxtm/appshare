@@ -1029,6 +1029,7 @@ func resolveName(_ name: String, _ request: PickerRequest, _ bind: [String: Pick
     case "modes.activeMode": return .token(request.activeMode)
     case "selected.lockRevision": return request.lockMatches ? .token("revision") : .token("other-revision")
     case "lockAtArrival.revision": return .token("revision")
+    case "self.scopedPublication": return .token("publication")
     default:
         if name.hasPrefix(".") { return .token(name) }
         return nil
@@ -1042,7 +1043,29 @@ func evalCall(_ name: String, _ request: PickerRequest) -> PickerValue? {
     case "modes.permitsPicker": return .flag(request.permits)
     case "StreamMessage": return .token("message")
     case "onScopedPicker": return .token("callback")
-    default: return .token(name)
+    case "ObjectIdentifier": return .token("identifier")
+    default: return nil
+    }
+}
+
+func referencesUnknownCall(_ expr: Expr, _ request: PickerRequest) -> Bool {
+    switch expr {
+    case .id:
+        return false
+    case .call(let name, let args):
+        if evalCall(name, request) == nil { return true }
+        return args.contains { referencesUnknownCall($0, request) }
+    case .optionalCall:
+        return true
+    case .unaryNot(let inner):
+        return referencesUnknownCall(inner, request)
+    case .binary(_, let left, let right):
+        return referencesUnknownCall(left, request) || referencesUnknownCall(right, request)
+    case .ternary(let cond, let yes, let no):
+        return referencesUnknownCall(cond, request) || referencesUnknownCall(yes, request)
+            || referencesUnknownCall(no, request)
+    case .map(let receiver, let body):
+        return referencesUnknownCall(receiver, request) || referencesUnknownCall(body, request)
     }
 }
 
@@ -1069,11 +1092,12 @@ func evalExpr(_ expr: Expr, _ request: PickerRequest, _ bind: [String: PickerVal
     case .ternary(let cond, let yes, let no):
         guard case .flag(let value)? = evalExpr(cond, request, bind) else { return nil }
         return evalExpr(value ? yes : no, request, bind)
-    case .call(let name, _):
+    case .call(let name, let args):
         if let bound = bind[name] { return bound }
+        if referencesUnknownCall(.call(name, args), request) { return nil }
         return evalCall(name, request)
     case .optionalCall:
-        return .missing
+        return nil
     case .map(let receiver, let body):
         guard let base = evalExpr(receiver, request, bind) else { return nil }
         if case .missing = base { return .missing }
@@ -1296,15 +1320,32 @@ func execStatement(_ text: String, _ request: PickerRequest, _ bind: inout [Stri
         pickerDriveError = "unrecognized control flow in receive routing; update the check"
         return false
     }
-    if trimmed.hasPrefix("let ") {
-        guard let held = evalClauses(trimmed, request, &bind) else { return false }
-        if !held { pickerDriveError = "let failed \(trimmed)"; return false }
+    if isLetBinding(trimmed) {
+        guard let held = evalClauses(trimmed, request, &bind) else {
+            pickerDriveError = "unrecognized control flow in receive routing; update the check"
+            return false
+        }
+        if !held {
+            pickerDriveError = "unrecognized control flow in receive routing; update the check"
+            return false
+        }
         return true
     }
-    guard let expr = parseExpression(trimmed) else { pickerDriveError = "stmt \(trimmed)"; return false }
+    guard let expr = parseExpression(trimmed) else {
+        pickerDriveError = "unrecognized control flow in receive routing; update the check"
+        return false
+    }
     if case .call(let name, _) = expr, isCallback(name, bind) {
         return recordCallback(expr, request, bind, &records)
     }
+    pickerDriveError = "unrecognized control flow in receive routing; update the check"
+    return false
+}
+
+func isLetBinding(_ text: String) -> Bool {
+    guard text.hasPrefix("let") else { return false }
+    let rest = text.dropFirst(3)
+    if let next = rest.first, next.isLetter || next.isNumber || next == "_" { return false }
     return true
 }
 
@@ -1352,6 +1393,12 @@ func execGuard(_ scan: BlockScan, _ request: PickerRequest, _ bind: inout [Strin
         pickerDriveError = "unrecognized control flow in receive routing; update the check"
         return false
     }
+    if !guardElseExits(body, request, bind) {
+        if pickerDriveError.isEmpty {
+            pickerDriveError = "unrecognized control flow in receive routing; update the check"
+        }
+        return false
+    }
     if !decision {
         if !execBlock(body, request, bind, &records, drive) { return false }
         if !drive.returned {
@@ -1360,6 +1407,15 @@ func execGuard(_ scan: BlockScan, _ request: PickerRequest, _ bind: inout [Strin
         }
     }
     return true
+}
+
+func guardElseExits(_ body: String, _ request: PickerRequest, _ bind: [String: PickerValue]) -> Bool {
+    var throwaway: [PickerCallbackRecord] = []
+    let saved = pickerDriveError
+    let probe = PickerDrive()
+    guard execBlock(body, request, bind, &throwaway, probe) else { return false }
+    pickerDriveError = saved
+    return probe.returned
 }
 
 func execBlock(_ text: String, _ request: PickerRequest, _ bind: [String: PickerValue], _ records: inout [PickerCallbackRecord], _ drive: PickerDrive) -> Bool {
@@ -1508,14 +1564,15 @@ func balancedSpanEnd(_ source: String, open: String.Index) -> String.Index? {
     return nil
 }
 
-/// From the scoped-publication routing decision through the window-picker branch, so a branch
-/// inserted ahead of that picker is on the path the callback has to survive.
-func pickerRoutingText(_ source: String) -> String? {
+/// The scoped-publication `if`, from its condition through the window-picker branch. The
+/// condition is evaluated; a branch inserted ahead of that picker is on the path.
+func pickerRouting(_ source: String) -> (condition: String, body: String)? {
     let clean = stripSwiftComments(source)
-    let publication = "if let publication = self.scopedPublication,"
+    let header = "if let publication = self.scopedPublication,"
     let marker = "} else if header.kind == .windowPicker || header.kind == .viewport {"
-    guard let pubAt = clean.range(of: publication), let mark = clean.range(of: marker),
+    guard let pubAt = clean.range(of: header), let mark = clean.range(of: marker),
           mark.lowerBound > pubAt.lowerBound else { return nil }
+    let condStart = clean.index(pubAt.lowerBound, offsetBy: 3)
     var i = pubAt.lowerBound
     var paren = 0
     var openPub: String.Index?
@@ -1526,22 +1583,28 @@ func pickerRoutingText(_ source: String) -> String? {
         else if c == "{", paren == 0 { openPub = i; break }
         i = clean.index(after: i)
     }
-    guard let openPub else { return nil }
+    guard let openPub, condStart < openPub else { return nil }
     let branchOpen = clean.index(before: mark.upperBound)
     guard clean[branchOpen] == "{", let branchEnd = balancedSpanEnd(clean, open: branchOpen) else { return nil }
     let start = clean.index(after: openPub)
     guard start < branchEnd else { return nil }
-    return String(clean[start..<branchEnd])
+    return (String(clean[condStart..<openPub]), String(clean[start..<branchEnd]))
 }
 
 func driveScopedPicker(_ source: String, _ request: PickerRequest) -> [PickerCallbackRecord]? {
     pickerDriveError = ""
-    guard let body = pickerRoutingText(source) else {
+    guard let routing = pickerRouting(source) else {
         pickerDriveError = "unrecognized control flow in receive routing; update the check"
         return nil
     }
+    var bind: [String: PickerValue] = [:]
+    guard let decision = evalClauses(routing.condition, request, &bind) else {
+        pickerDriveError = "unrecognized control flow in receive routing; update the check"
+        return nil
+    }
+    if !decision { return [] }
     var records: [PickerCallbackRecord] = []
-    guard execBlock(body, request, [:], &records, PickerDrive()) else {
+    guard execBlock(routing.body, request, bind, &records, PickerDrive()) else {
         if pickerDriveError.isEmpty {
             pickerDriveError = "unrecognized control flow in receive routing; update the check"
         }
@@ -1565,8 +1628,12 @@ let selectedRequest = PickerRequest(kind: "windowPicker", pinned: true, locked: 
 let legacyRequest = PickerRequest(kind: "windowPicker", pinned: true, locked: false, hasModes: false, witness: true,
                                   lockMatches: false, activeMode: "windows", permits: true, hasCallback: true)
 let selectedPick = driveScopedPicker(receive, selectedRequest)
+let selectedDriveError = pickerDriveError
 let legacyPick = driveScopedPicker(receive, legacyRequest)
-if selectedPick == nil || legacyPick == nil { print("FAIL picker drive \(pickerDriveError)") }
+if selectedPick == nil || legacyPick == nil {
+    let reason = selectedPick == nil && !selectedDriveError.isEmpty ? selectedDriveError : pickerDriveError
+    print("FAIL picker drive \(reason)")
+}
 check("a selected-mode pick and a legacy window pick each record their selection and foreground witness",
       selectedPick?.count == 1 && selectedPick?.first?.passedSelection == true && selectedPick?.first?.foregroundWitness == true
       && legacyPick?.count == 1 && legacyPick?.first?.passedSelection == false && legacyPick?.first?.foregroundWitness == true)
