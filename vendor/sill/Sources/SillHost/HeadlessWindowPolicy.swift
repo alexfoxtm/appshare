@@ -751,4 +751,22 @@ enum HeadlessWindowPolicy {
             return now >= ready ? .release : .wait(until: ready)
         }
     }
+
+    /// What a scoped generation does once its capture is live. Settlement comes before the catalog
+    /// on a path that publishes one. Mirror start is not one of these paths.
+    enum ScopedLiveStep: Equatable {
+        case settle
+        case publishCatalog
+    }
+
+    /// `activated` is the capture going live. Matching bounds do not skip settlement. `catalog` is
+    /// false when the caller publishes the catalog for a reason other than this activation.
+    static func scopedGenerationLive(activated: Bool, boundsMatch: Bool, mirror: Bool, catalog: Bool) -> [ScopedLiveStep] {
+        guard activated, !mirror else { return [] }
+        let skipSettlementWhenBoundsMatch = false
+        if boundsMatch && skipSettlementWhenBoundsMatch { return [] }
+        var steps: [ScopedLiveStep] = [.settle]
+        if catalog { steps.append(.publishCatalog) }
+        return steps
+    }
 }

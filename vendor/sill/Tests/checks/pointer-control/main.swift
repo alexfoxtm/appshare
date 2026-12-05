@@ -366,7 +366,9 @@ let known: [(StreamMessageKind, UInt8)] = [
     (.fetchMenu, 27), (.gesture, 28), (.clipboard, 32), (.audio, 43), (.keyframeRequest, 44), (.nextDisplay, 47), (.microphone, 48),
     (.scopedFieldEdit, 201), (.windowPicker, 202), (.inlineFieldEdit, 203), (.scopedAudioListen, 204),
     (.scopedDividerDrag, 205), (.screenSignIn, 206), (.scopedFieldFocus, 207), (.viewerCredit, 208),
-    (.fileTransfer, 209), (.terminalSession, 210), (.unknown, 255),
+    (.fileTransfer, 209), (.terminalSession, 210), (.pipPictureOwner, 211), (.sessionCheck, 212),
+    (.sessionThumbnail, 213), (.sessionThumbnailPreference, 214), (.pickerPreview, 215), (.viewerMode, 216),
+    (.unknown, 255),
 ]
 for (kind, raw) in known {
     check(kind.rawValue == raw && StreamMessageKind(rawValue: raw) == kind, "kind \(raw) is \(kind)")

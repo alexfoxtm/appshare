@@ -64,6 +64,21 @@ mutants = [
     ("a refused final placement still commits", "let finalPlacement = contentsAllowed && geometryMatches", "let finalPlacement = true"),
     ("an expired original ticket resumes the old binding", "if ownsRevision && (!ticketHolds || !finalPlacement)", "if ownsRevision && !finalPlacement"),
     ("a stop during replacement keeps the predecessor callbacks", "            if previous != nil {\n                frame = nil\n                attached = nil\n            }\n", ""),
+    ("drop the legacy callback",
+     "                return .scoped(selection: false, witness: input.hasWitness)",
+     "                return .drop"),
+    ("negate permitted", "if permitted { return .scoped(selection: true, witness: true) }",
+     "if !permitted { return .scoped(selection: true, witness: true) }"),
+    ("drop viewport", "input.windowPicker || input.viewport", "input.windowPicker"),
+    ("require windows mode on the modes path",
+     "if input.hasWitness, input.hasSelection, input.lockMatches {",
+     "if input.hasWitness, input.hasSelection, input.lockMatches, input.windowsMode {"),
+    ("restrict the legacy else to viewport",
+     "            } else {\n                return .scoped(selection: false, witness: input.hasWitness)\n            }",
+     "            } else if input.viewport {\n                return .scoped(selection: false, witness: input.hasWitness)\n            }\n            return .drop"),
+    ("replace the legacy foreground witness with nil",
+     "return .scoped(selection: false, witness: input.hasWitness)",
+     "return .scoped(selection: false, witness: false)"),
 ]
 def compile_check(mode_swift, exe):
     return subprocess.run(

@@ -112,7 +112,7 @@ for raw in 0...255 {
     eq(fresh.activity(msg(kind, kind == .input ? tap : nil), at: 100), personKinds[UInt8(raw)], "kind \(raw) (\(kind))")
 }
 // A kind added to the wire fails this until it is decided here (and in the rule).
-eq(kinds, 45, "every kind there is decided (a new kind: say here whether it is a person at the device)")
+eq(kinds, 51, "every kind there is decided (a new kind: say here whether it is a person at the device)")
 for (raw, what) in [(6, "a pick, the device's own Desktop request among them"), (9, "the viewport"), (17, "a settings change"),
                     (21, "show your pairing code"), (27, "a menu fetched"), (32, "the clipboard"),
                     (43, "the Mac's sound, which only a host sends"), (44, "a keyframe request"),
@@ -126,7 +126,13 @@ for (raw, what) in [(6, "a pick, the device's own Desktop request among them"), 
                     (206, "Apple account authentication over an established paired session"),
                     (207, "focus metadata sent by the host"),
                     (209, "a file transfer bound to a paired session"),
-                    (210, "terminal I/O bound to a paired session")] as [(UInt8, String)] {
+                    (210, "terminal I/O bound to a paired session"),
+                    (211, "a picture-owner notice the host sends before another producer’s video"),
+                    (212, "a session check, a mic receipt or an input notice, not someone at the device"),
+                    (213, "a window preview the host sends"),
+                    (214, "a sibling-preview preference, the same class as a settings change"),
+                    (215, "a picker preview the host sends"),
+                    (216, "a viewer mode request, the same class as the window picker")] as [(UInt8, String)] {
     let kind = Kind(rawValue: raw)!
     eq(fresh.activity(msg(kind), at: 100), nil, "never kind \(raw), \(what)")
     eq(fresh.activity(msg(kind, tap), at: 100), nil, "never kind \(raw), whatever input rides with it")
