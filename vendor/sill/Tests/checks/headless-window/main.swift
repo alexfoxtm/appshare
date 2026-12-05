@@ -1653,9 +1653,131 @@ let settlementCalls = occurrences("headlessResumeSettled(", in: coordinator) - 1
 check(!mirrorBody.isEmpty && mirrorActivations == 1 && !mirrorBody.contains("headlessResumeSettled(")
         && settlementCalls == scopedActivations + startupActivations && settlementCalls == 4,
       "every place a scoped generation goes live settles what a withdrawal owed")
+func skipSwiftLiteral(_ source: String, _ i: inout String.Index) -> Bool {
+    guard i < source.endIndex else { return false }
+    let c = source[i]
+    if c == "/" {
+        let n = source.index(after: i)
+        guard n < source.endIndex else { return false }
+        if source[n] == "/" {
+            i = source[n...].firstIndex(of: "\n") ?? source.endIndex
+            return true
+        }
+        if source[n] == "*" {
+            var j = source.index(after: n)
+            while j < source.endIndex {
+                if source[j] == "*" {
+                    let k = source.index(after: j)
+                    if k < source.endIndex, source[k] == "/" {
+                        i = source.index(after: k)
+                        return true
+                    }
+                }
+                j = source.index(after: j)
+            }
+            i = source.endIndex
+            return true
+        }
+    }
+    if c == "\"" {
+        var j = source.index(after: i)
+        while j < source.endIndex {
+            if source[j] == "\\" {
+                j = source.index(after: j)
+                if j < source.endIndex { j = source.index(after: j) }
+                continue
+            }
+            if source[j] == "\"" {
+                i = source.index(after: j)
+                return true
+            }
+            j = source.index(after: j)
+        }
+        i = source.endIndex
+        return true
+    }
+    return false
+}
+
+func isSwiftIdent(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" }
+
+func keywordAt(_ source: String, _ i: String.Index, _ word: String) -> Bool {
+    guard source[i...].hasPrefix(word) else { return false }
+    if i > source.startIndex, isSwiftIdent(source[source.index(before: i)]) { return false }
+    let end = source.index(i, offsetBy: word.count)
+    if end < source.endIndex, isSwiftIdent(source[end]) { return false }
+    return true
+}
+
+func balancedBraceBody(_ source: String, open: String.Index) -> String? {
+    guard source[open] == "{" else { return nil }
+    var i = source.index(after: open)
+    let start = i
+    var depth = 1
+    while i < source.endIndex {
+        if skipSwiftLiteral(source, &i) { continue }
+        if source[i] == "{" { depth += 1 }
+        else if source[i] == "}" {
+            depth -= 1
+            if depth == 0 { return String(source[start..<i]) }
+        }
+        i = source.index(after: i)
+    }
+    return nil
+}
+
+/// `headlessResumeSettled` in this region, and not after a `return` that leaves it.
+func settlesBeforeBranchReturn(_ body: String) -> Bool {
+    var i = body.startIndex
+    var depth = 0
+    var settled = false
+    while i < body.endIndex {
+        if skipSwiftLiteral(body, &i) { continue }
+        let c = body[i]
+        if c == "{" { depth += 1 }
+        else if c == "}" { if depth > 0 { depth -= 1 } }
+        else if depth == 0, keywordAt(body, i, "headlessResumeSettled") { settled = true }
+        else if depth == 0, keywordAt(body, i, "return") { return settled }
+        i = body.index(after: i)
+    }
+    return settled
+}
+
+func ifSuccessSettles(_ source: String, _ activation: String) -> Bool {
+    guard activation.hasSuffix("{"), let site = source.range(of: activation) else { return false }
+    let open = source.index(before: site.upperBound)
+    guard let body = balancedBraceBody(source, open: open) else { return false }
+    return settlesBeforeBranchReturn(body)
+}
+
+func guardSuccessSettles(_ source: String, _ activation: String) -> Bool {
+    guard let site = source.range(of: activation) else { return false }
+    var i = site.upperBound
+    var depth = 0
+    var settled = false
+    while i < source.endIndex {
+        if skipSwiftLiteral(source, &i) { continue }
+        let c = source[i]
+        if c == "{" { depth += 1 }
+        else if c == "}" {
+            if depth == 0 { return settled }
+            depth -= 1
+        } else if depth == 0, keywordAt(source, i, "headlessResumeSettled") {
+            settled = true
+        } else if depth == 0, keywordAt(source, i, "return") {
+            return settled
+        }
+        i = source.index(after: i)
+    }
+    return settled
+}
+
 func settlesAfter(_ activation: String, before end: String, _ name: String) {
-    check(body(of: coordinator, from: activation, to: end)?.contains("headlessResumeSettled(") == true,
-          "\(name) settles that generation after the activation")
+    let ranged = body(of: coordinator, from: activation, to: end)?.contains("headlessResumeSettled(") == true
+    let branched = activation.hasSuffix("{")
+        ? ifSuccessSettles(coordinator, activation)
+        : guardSuccessSettles(coordinator, activation)
+    check(ranged && branched, "\(name) settles that generation after the activation")
 }
 settlesAfter("publication.activateCapture(installed, generation: generation) {",
              before: "let turn = HeadlessWindowPolicy.restoreTurn(",
