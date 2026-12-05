@@ -92,7 +92,6 @@ from pathlib import Path
 import re
 import statistics
 import subprocess
-import sys
 
 HERE = Path(__file__).resolve().parent
 SILL = HERE.parent.parent
@@ -327,10 +326,8 @@ def episode_owned(start, commits):
     return False
 
 
-def metrics_of(targets, frames, waits, drops, stale, ticks=None):
+def metrics_of(targets, frames, waits, drops, stale, ticks):
     ages = [age for _, age in frames]
-    if ticks is None:
-        ticks = [(when, count, 0) for when, count in waits]
     found = trials(targets)
     failed = [item for item in found if item[4] == "rollback"]
     peak = max([age for when, age in frames if in_trial(when, failed)] or [0])

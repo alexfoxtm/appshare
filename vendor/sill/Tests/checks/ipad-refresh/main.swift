@@ -243,7 +243,6 @@ struct World {
     let root: URL
     let xcodeProfiles: URL, deviceProfiles: URL, userData: URL, prefs: URL, scratch: URL, state: URL
     let fake: Fake
-    var logs: [String] = []
 
     init(_ name: String, account: Bool = true) {
         root = worldRoot.appendingPathComponent(name + "-" + UUID().uuidString)

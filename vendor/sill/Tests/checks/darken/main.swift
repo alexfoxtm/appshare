@@ -78,7 +78,6 @@ let G = HostConfig.DarkenWait.long.seconds
 let S = HostConfig.DarkenWait.short.seconds
 
 func lines(_ a: [A]) -> [String] { a.compactMap { if case .line(let l) = $0 { return l } else { return nil } } }
-func hints(_ a: [A]) -> [D.Hint] { a.compactMap { if case .hint(let h, _) = $0 { return h } else { return nil } } }
 func pointers(_ a: [A]) -> [Bool] { a.compactMap { if case .pointer(let h) = $0 { return h } else { return nil } } }
 
 /// A state with `screens` screens and the Mac read unlocked, nothing connected. The cases written before run 6 run with
