@@ -457,7 +457,7 @@ outer: for session in 0..<5_000 {
                     let a = rng.int(ns.length + 1)
                     let b = rng.int(ns.length + 1)
                     let lo = min(a, b), hi = max(a, b)
-                    let r = ns.rangeOfComposedCharacterSequences(for: NSRange(location: lo, length: max(hi - lo, 0)))
+                    let r = ns.rangeOfComposedCharacterSequences(for: NSRange(location: lo, length: hi - lo))
                     if r.location + r.length <= ns.length {
                         now += 0.020
                         h.replace(r, with: rng.pick(chunks), at: now)

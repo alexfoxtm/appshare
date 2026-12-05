@@ -333,8 +333,6 @@ def metrics_of(targets, frames, waits, drops, stale, ticks):
     peak = max([age for when, age in frames if in_trial(when, failed)] or [0])
     below = []
     for _start, stable, _pulse, end, _outcome in failed:
-        if end is None:
-            continue
         below += [(when, rate) for when, rate, _fps in targets
                   if end < when <= end + TRIAL_PAD[1] and rate < stable]
     withheld_window = sum(count for when, count in waits if in_trial(when, failed))
