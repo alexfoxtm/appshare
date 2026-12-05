@@ -338,13 +338,7 @@ class ScopedDividerDrag(
      * A second finger. After begin this cancels the drag. Before begin the finger is free
      * for a pinch or a scroll.
      */
-    fun extraFinger(): Map<String, Any?>? {
-        if (state != State.DRAGGING) {
-            reset()
-            return null
-        }
-        return cancel()
-    }
+    fun extraFinger(): Map<String, Any?>? = cancel()
 
     private fun message(phase: String, delta: Double): Map<String, Any?>? {
         val seam = rect ?: return null

@@ -91,10 +91,8 @@ internal object TerminalSelection {
         return Range(Cell(0, top), Cell(lastCol, lastRow))
     }
 
-    fun editsStart(range: Range, handle: Handle): Boolean {
-        val forward = range.start.row < range.end.row || (range.start.row == range.end.row && range.start.col <= range.end.col)
-        return (handle == Handle.START) == forward
-    }
+    fun editsStart(range: Range, handle: Handle): Boolean =
+        (handle == Handle.START) != before(range.end, range.start)
 
     fun moveEndpoint(range: Range, editStart: Boolean, to: Cell, screen: Screen): Range {
         val next = clamp(to, screen)

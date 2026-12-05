@@ -45,9 +45,7 @@ internal object DiscoveryStyle {
     const val COLUMN_MAX_DP = 680
     const val ICON_DP = DesignTokens.Layout.ICON_SLOT_DP
     const val ACCESSORY_DP = DesignTokens.Layout.ACCESSORY_SLOT_DP
-    const val ROW_PAD_DP = DesignTokens.Layout.GUTTER_DP
     const val ICON_GAP_DP = DesignTokens.Layout.ICON_GAP_DP
-    const val DIVIDER_INSET_DP = DesignTokens.Layout.TEXT_RAIL_DP
 
     data class Palette(
         val canvas: Int,
@@ -75,12 +73,8 @@ internal object DiscoveryStyle {
         wash = DesignTokens.State.PRESS_OVERLAY,
     )
 
-    /** [night] is ignored: the discovery canvas stays OLED black. */
-    fun palette(@Suppress("UNUSED_PARAMETER") night: Boolean) = palette
-
     object Copy {
         const val YOUR_MACS = "Your Macs"
-        const val NETWORK = "AppShare Network"
         const val LOOKING = "Looking for Macs on this network"
         const val LOOKING_NEARBY = "Looking for Macs on this network and nearby"
         const val SEARCH_NEARBY = "Search Nearby"
@@ -90,14 +84,11 @@ internal object DiscoveryStyle {
         const val SHOW_LIST = "Show as list"
         const val SIGNED_OUT = "Signed out"
         const val SIGN_IN = "Sign In"
-        const val SIGN_OUT = "Sign Out"
         const val CONNECTED = "Connected through Tailscale"
         const val REQUIRES = "Requires AppShare on your Mac."
         const val SCAN = "Scan Mac QR"
-        const val ENTER = "Enter a code"
         const val LOOK = "Look again"
         const val MANAGE = "Paired Macs…"
-        const val TAILSCALE = "Sign in with Tailscale."
         const val OPEN = "Open"
         const val PAIR = "Pair"
         /** Add a Mac, the same words as the iPad card. The scan is one action; typing is the other. */
@@ -306,8 +297,6 @@ internal object DiscoveryStyle {
         return RippleDrawable(ripple, faces, shape(palette.accent, false))
     }
 
-    fun windowMark(density: Float): Drawable = OffsetWindowMark(palette.muted, palette.ink, density)
-    fun checkMark(density: Float): Drawable = CheckMark(palette.ink, density)
     fun desktopMark(density: Float, available: Boolean = true): Drawable =
         DesktopMark(if (available) palette.ink else palette.muted, density)
     fun networkMark(context: android.content.Context): Drawable =
@@ -350,74 +339,6 @@ private object TypefaceWeight {
     } else {
         android.graphics.Typeface.DEFAULT_BOLD
     }
-}
-
-/** Two windows, one shifted up and to the end: the share mark, drawn in graphite and white. */
-private class OffsetWindowMark(
-    private val back: Int,
-    private val front: Int,
-    private val density: Float,
-) : Drawable() {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-
-    override fun draw(canvas: Canvas) {
-        val w = bounds.width().toFloat()
-        val h = bounds.height().toFloat()
-        if (w <= 0f || h <= 0f) return
-        paint.strokeWidth = (1.5f * density).coerceAtMost(w * 0.08f)
-        val radius = w * 0.12f
-        paint.color = back
-        canvas.drawRoundRect(w * 0.06f, h * 0.30f, w * 0.70f, h * 0.94f, radius, radius, paint)
-        paint.color = front
-        val left = w * 0.30f
-        val top = h * 0.06f
-        val right = w * 0.94f
-        val bottom = h * 0.70f
-        canvas.drawRoundRect(left, top, right, bottom, radius, radius, paint)
-        val bar = top + (bottom - top) * 0.28f
-        canvas.drawLine(left + paint.strokeWidth, bar, right - paint.strokeWidth, bar, paint)
-    }
-
-    override fun getIntrinsicWidth() = (28f * density).toInt()
-    override fun getIntrinsicHeight() = (28f * density).toInt()
-    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
-    override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) { paint.colorFilter = colorFilter }
-    @Deprecated("Deprecated in Java")
-    override fun getOpacity() = PixelFormat.TRANSLUCENT
-}
-
-/** A check, used with the words Paired and Selected. The mark is white, never a status hue. */
-private class CheckMark(private val color: Int, private val density: Float) : Drawable() {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-        this.color = this@CheckMark.color
-    }
-
-    override fun draw(canvas: Canvas) {
-        val w = bounds.width().toFloat()
-        val h = bounds.height().toFloat()
-        if (w <= 0f || h <= 0f) return
-        paint.strokeWidth = (2f * density).coerceAtMost(w * 0.16f)
-        val path = Path().apply {
-            moveTo(w * 0.18f, h * 0.52f)
-            lineTo(w * 0.42f, h * 0.76f)
-            lineTo(w * 0.84f, h * 0.26f)
-        }
-        canvas.drawPath(path, paint)
-    }
-
-    override fun getIntrinsicWidth() = (20f * density).toInt()
-    override fun getIntrinsicHeight() = (20f * density).toInt()
-    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
-    override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) { paint.colorFilter = colorFilter }
-    @Deprecated("Deprecated in Java")
-    override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
 
 /** Stroke icon at the shared 28dp slot. Colour comes from the palette; the glyph does not pick its own. */

@@ -64,7 +64,6 @@ object ScopedFit {
      */
     fun hostTrackpadTop(keyboardClosed: PixelRect?, imeShifted: PixelRect?, picture: PixelRect): Int? {
         if (keyboardClosed == null) return null
-        if (imeShifted != null && !covers(keyboardClosed, picture) && covers(imeShifted, picture)) return null
         if (!covers(keyboardClosed, picture)) return null
         return keyboardClosed.top
     }

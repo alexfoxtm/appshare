@@ -253,27 +253,18 @@ object WindowPicker {
         val catalogLegal = catalog == null || (
             installedCatalog && supportsAllApps && (phase == Phase.PENDING || phase == Phase.READY)
             )
-        if (!catalogLegal) {
-            return Advertised(Phase.AVAILABLE, null, emptyList(), supportsIcons = supportsIcons,
-                supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
-                supportsSearch = supportsSearch, supportsPreviews = supportsPreviews,
-                supportsWindowPreviews = supportsWindowPreviews, supportsOffscreenPreviews = supportsOffscreenPreviews,
-                ignored = true)
+        if (catalogLegal && phase == Phase.READY) {
+            ready(raw, supportsIcons, supportsReopenLast, supportsAllApps, installedCatalog, supportsSearch,
+                supportsPreviews, supportsWindowPreviews, supportsOffscreenPreviews)?.let { return it }
         }
-        if (phase != Phase.READY) {
-            val note = if (phase == Phase.DENIED) raw.str("note")?.let { cleanLabel(it, 160) } else null
-            return Advertised(phase, null, emptyList(), note = note, supportsIcons = supportsIcons,
-                supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
-                installedCatalog = installedCatalog && phase == Phase.PENDING,
-                supportsSearch = supportsSearch, supportsPreviews = supportsPreviews,
-                supportsWindowPreviews = supportsWindowPreviews, supportsOffscreenPreviews = supportsOffscreenPreviews)
-        }
-        return ready(raw, supportsIcons, supportsReopenLast, supportsAllApps, installedCatalog, supportsSearch,
-            supportsPreviews, supportsWindowPreviews, supportsOffscreenPreviews)
-            ?: Advertised(Phase.AVAILABLE, null, emptyList(), supportsIcons = supportsIcons,
-                supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
-                supportsSearch = supportsSearch, supportsPreviews = supportsPreviews,
-                supportsWindowPreviews = supportsWindowPreviews, supportsOffscreenPreviews = supportsOffscreenPreviews)
+        val reportedPhase = if (catalogLegal && phase != Phase.READY) phase else Phase.AVAILABLE
+        val note = if (reportedPhase == Phase.DENIED) raw.str("note")?.let { cleanLabel(it, 160) } else null
+        return Advertised(reportedPhase, null, emptyList(), note = note, supportsIcons = supportsIcons,
+            supportsReopenLast = supportsReopenLast, supportsAllApps = supportsAllApps,
+            installedCatalog = installedCatalog && reportedPhase == Phase.PENDING,
+            supportsSearch = supportsSearch, supportsPreviews = supportsPreviews,
+            supportsWindowPreviews = supportsWindowPreviews, supportsOffscreenPreviews = supportsOffscreenPreviews,
+            ignored = !catalogLegal)
     }
 
     fun requestBody(
@@ -550,8 +541,7 @@ object WindowPicker {
         while (i < raw.length) {
             val cp = Character.codePointAt(raw, i)
             i += Character.charCount(cp)
-            if (cp == 0x20 || cp == 0x09 || cp == 0x0A || cp == 0x0D || cp == 0x2028 || cp == 0x2029 ||
-                Character.isWhitespace(cp)) {
+            if (Character.isWhitespace(cp)) {
                 space = kept.isNotEmpty()
                 continue
             }
@@ -1264,12 +1254,7 @@ class WindowChoice {
         }
         seenOffer = nextOffer
         requestedPage = null
-        if (incoming?.phase != WindowPicker.Phase.PENDING || pendingFresh == null ||
-            incoming.installedCatalog != pendingFresh) {
-            if (pendingFresh != null && incoming?.installedCatalog == pendingFresh &&
-                incoming?.phase != WindowPicker.Phase.PENDING) pendingFresh = null
-            else if (incoming?.phase != WindowPicker.Phase.PENDING) pendingFresh = null
-        }
+        if (incoming?.phase != WindowPicker.Phase.PENDING) pendingFresh = null
         if (incoming?.phase == WindowPicker.Phase.READY && incoming.offer != droppedPage?.first) droppedPage = null
         if (incoming?.phase == WindowPicker.Phase.READY || incoming?.phase == WindowPicker.Phase.DENIED) {
             closedInput = false

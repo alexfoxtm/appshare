@@ -69,7 +69,7 @@ data class ScopedFrameRate(val scope: String, val full: Boolean) {
             if (!ScopedField.validToken(rendered.scope)) return null
             val width = geometry.double("width") ?: return null
             val height = geometry.double("height") ?: return null
-            if (!width.isFinite() || !height.isFinite() || width !in 1.0..16384.0 || height !in 1.0..16384.0) return null
+            if (width !in 1.0..16384.0 || height !in 1.0..16384.0) return null
             val body = LinkedHashMap(geometry)
             body["scopedFrameRate"] = linkedMapOf("scope" to rendered.scope, "full" to full)
             return body

@@ -588,9 +588,8 @@ internal class FileTransferHost(
     }
 
     /** Fences cleanup strictly to a `content://` document URI owned by our `ACTION_CREATE_DOCUMENT` launch. */
-    private fun isOwnedDocumentUri(uri: Uri?): Boolean =
-        uri != null &&
-            uri.scheme == ContentResolver.SCHEME_CONTENT &&
+    private fun isOwnedDocumentUri(uri: Uri): Boolean =
+        uri.scheme == ContentResolver.SCHEME_CONTENT &&
             DocumentsContract.isDocumentUri(activity, uri)
 
     private fun deleteFailedDestination(uri: Uri, destinationOpened: Boolean): Boolean {

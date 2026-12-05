@@ -94,7 +94,7 @@ object MacMenus {
     }
 
     fun press(version: Int, id: String, title: String, token: Int): Map<String, Any?> =
-        linkedMapOf("version" to version, "id" to id, "title" to title, "token" to token)
+        fetch(version, id, title, token)
 }
 
 sealed class MenuPress {
@@ -228,7 +228,7 @@ class MacMenuModel {
             shown.add(if (msg.stale) kept.copy(enabled = false) else kept)
         }
         val more = (msg.more ?: 0).coerceAtLeast(0)
-        return MenuUpdate.Items(id, shown, more, msg.note ?: note, msg.stale || stale)
+        return MenuUpdate.Items(id, shown, more, msg.note ?: note, stale)
     }
 
     private fun pressed(msg: MacMenuMessage, token: Int): MenuUpdate {

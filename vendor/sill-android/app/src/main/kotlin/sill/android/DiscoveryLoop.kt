@@ -119,7 +119,7 @@ internal class DiscoveryLoop(
     }
 
     fun onResolved(gen: Int, rawName: String, mac: FoundMac) {
-        if (closed || generation != gen || gen == 0 || !announced.contains(rawName)) return
+        if (!isCurrent(gen, rawName)) return
         noteFresh(rawName)
         found[rawName] = mac
         publish()

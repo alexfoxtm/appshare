@@ -78,15 +78,11 @@ internal object ChooserFixture {
 
     fun signedOutEmpty(): ChooserModel = ChooserModel(
         caps = setOf("networkSignedOut", "nearbyHint"),
-        looking = DiscoveryStyle.Copy.LOOKING,
-        networkStatus = DiscoveryStyle.Copy.SIGNED_OUT,
     )
 
     fun onePairedSignedOut(): ChooserModel = ChooserModel(
         caps = setOf("macs", "networkSignedOut"),
-        networkStatus = DiscoveryStyle.Copy.SIGNED_OUT,
         macs = listOf(ChooserEntry("Parity Mac A", "Paired")),
-        tiles = false,
     )
 }
 
@@ -447,10 +443,7 @@ internal object ChooserScreen {
         detail.text = entry.detail
         DiscoveryStyle.styleMuted(detail)
         detail.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        text.addView(detail, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-        ).apply { topMargin = dp(DesignTokens.Layout.LINE_GAP_DP, density) })
+        text.addView(detail, gap(density))
         row.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginStart = dp(DiscoveryStyle.ICON_GAP_DP, density)
         })
