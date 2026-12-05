@@ -5,7 +5,9 @@ import UniformTypeIdentifiers
 
 /// Where each window sits on a desktop card, and when that card's picture may be sent.
 ///
-/// Window frames and the display bounds use the global bottom-left CoreGraphics origin.
+/// Window frames and the display bounds use the host's top-left screen coordinates, the same
+/// space as `WindowSizer.liveBounds` and Accessibility. The card bitmap's origin is bottom-left,
+/// so a window near the top of the display is drawn near the top of the card.
 /// `order` is front to back: a smaller order is closer to the person and is drawn later.
 enum MirrorSpacePreviews {
     static let card = CGSize(width: 208, height: 132)
@@ -60,9 +62,10 @@ enum MirrorSpacePreviews {
         }
 
         func cardRect(_ global: CGRect, display: CGRect) -> CGRect {
-            CGRect(x: offset.x + (global.minX - display.minX) * scale,
-                   y: offset.y + (global.minY - display.minY) * scale,
-                   width: global.width * scale, height: global.height * scale)
+            let height = global.height * scale
+            return CGRect(x: offset.x + (global.minX - display.minX) * scale,
+                          y: offset.y + fitted.height - (global.minY - display.minY) * scale - height,
+                          width: global.width * scale, height: height)
         }
     }
 
@@ -183,6 +186,79 @@ enum MirrorSpacePreviews {
             guard now.isFinite, at.isFinite else { return .nan }
             return now - at
         }
+
+        /// Drop the JPEGs sent to one viewer and keep each Space's refresh time.
+        mutating func forgetSent() {
+            pictures.removeAll()
+        }
+    }
+
+    struct WindowMark: Equatable {
+        var pid: Int32
+        var windowID: UInt32
+    }
+
+    /// Pictures are composed, and a picture is accepted, only for the display the live grant covers.
+    /// A missing picture display or a missing grant display admits nothing.
+    static func admits(pictureDisplay: String, grantDisplay: String?) -> Bool {
+        guard let covered = grantDisplay, !pictureDisplay.isEmpty, !covered.isEmpty else { return false }
+        return pictureDisplay.lowercased() == covered.lowercased()
+    }
+
+    /// Spaces on the granted display. Other displays stay in the catalog and are not composed.
+    static func desksToPicture(_ desks: [Desk], grantDisplay: String?) -> [Desk] {
+        desks.filter { admits(pictureDisplay: $0.display, grantDisplay: grantDisplay) }
+    }
+
+    /// The time a Space's picture was produced. The refresh interval is measured from this, not from
+    /// the start of the pass.
+    static func refreshStamp(produced: TimeInterval, passStarted: TimeInterval) -> TimeInterval {
+        _ = passStarted
+        return produced
+    }
+
+    /// A minimized window hides only the window with the same pid and window id. The frame is not an input.
+    /// A zero pid or window id is not an identity.
+    static func hides(pid: Int32, windowID: UInt32, marks: [WindowMark]) -> Bool {
+        guard pid != 0, windowID != 0 else { return false }
+        return marks.contains { $0.pid == pid && $0.windowID == windowID }
+    }
+
+    /// Active-display counts that can still picture a valid catalog. MirrorSpaces accepts 64.
+    static func composes(activeDisplays: UInt32) -> Bool {
+        (1...64).contains(activeDisplays)
+    }
+
+    /// One capture pass. Cancel retires the token. The slot stays taken until the pass returns.
+    struct Pass {
+        private var occupied = false
+        private var generation = 0
+
+        struct Token: Equatable {
+            fileprivate var generation: Int
+        }
+
+        mutating func start() -> Token? {
+            guard !occupied else { return nil }
+            occupied = true
+            generation += 1
+            return Token(generation: generation)
+        }
+
+        /// Retire the in-flight token. The slot stays taken until `finish`.
+        mutating func cancel() {
+            generation += 1
+        }
+
+        func current(_ token: Token) -> Bool {
+            occupied && token.generation == generation
+        }
+
+        mutating func finish() {
+            occupied = false
+        }
+
+        var inFlight: Bool { occupied }
     }
 
     private static func usable(_ rect: CGRect) -> Bool {

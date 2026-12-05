@@ -40,4 +40,25 @@ class MirrorWorkspacePreviewTest {
         assertEquals(MirrorWorkspacePreviews.CardPicture.HOST, MirrorWorkspacePreviews.choose(hasLocal = false, hasHost = true))
         assertEquals(MirrorWorkspacePreviews.CardPicture.NONE, MirrorWorkspacePreviews.choose(hasLocal = false, hasHost = false))
     }
+
+    @Test fun thirtyThreeListedCardsKeepTheCatalogLimit() {
+        val listed = (1..33).map { "display-a" to it.toString() }
+        val kept = MirrorWorkspacePreviews.hostPicturesToKeep(listed, emptySet())
+        assertEquals(32, MirrorWorkspacePreviews.HOST_PICTURE_LIMIT)
+        assertEquals(32, kept.size)
+        assertEquals("display-a" to "1", kept.first())
+        assertEquals("display-a" to "32", kept.last())
+        assertFalse(kept.contains("display-a" to "33"))
+        val after = MirrorWorkspacePreviews.hostPicturesToKeep(
+            listed.filter { it.second != "2" }, setOf("display-a" to "3"))
+        assertFalse(after.contains("display-a" to "2"))
+        assertFalse(after.contains("display-a" to "3"))
+        assertTrue(after.contains("display-a" to "1"))
+        assertTrue(after.contains("display-a" to "33"))
+    }
+
+    @Test fun returnAskIsNotAPicture() {
+        assertTrue(MirrorWorkspacePreviews.isReturnAsk(MirrorWorkspacePreviews.RETURN_ASK))
+        assertNull(MirrorWorkspacePreviews.parse(MirrorWorkspacePreviews.RETURN_ASK))
+    }
 }

@@ -147,13 +147,24 @@ final class ScopedPublication: @unchecked Sendable {
         }
     }
 
-    func allows(_ kind: StreamMessageKind, to recipient: ObjectIdentifier, generation: UUID? = nil) -> Bool {
+    /// Same rule as `MirrorSpacePreviews.admits`: the picture's display must be the grant's display.
+    /// A missing display admits nothing. Kept here so checks that compile this file alone still build.
+    static func admitsPreview(pictureDisplay: String?, grantDisplay: String?) -> Bool {
+        guard let picture = pictureDisplay, let covered = grantDisplay,
+              !picture.isEmpty, !covered.isEmpty else { return false }
+        return picture.lowercased() == covered.lowercased()
+    }
+
+    func allows(_ kind: StreamMessageKind, to recipient: ObjectIdentifier, generation: UUID? = nil,
+                previewDisplay: String? = nil, grantDisplay: String? = nil) -> Bool {
         lock.withLock {
             guard live, let grant = value, grant.recipient == recipient else { return false }
             if grant.mirrorDisplay != nil {
                 if kind == .audio { return grant.appAudio && grant.generation == generation && listening?.generation == generation }
                 if kind == .scopedFieldFocus { return grant.generation == generation && mirrorInput != nil }
-                if kind == .mirrorWorkspacePreview { return grant.generation == generation }
+                if kind == .mirrorWorkspacePreview {
+                    return grant.generation == generation && Self.admitsPreview(pictureDisplay: previewDisplay, grantDisplay: grantDisplay)
+                }
                 return grant.generation == generation && (kind == .frame || kind == .parameterSets || kind == .windowList)
             }
             switch kind {

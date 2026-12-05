@@ -8,8 +8,8 @@ import StreamProtocol
 /// Composes one picture per Space the live Mirror stream is not showing, and hands the JPEG to the caller.
 ///
 /// The caller sends it. This type does not publish the window list and does not ask for a keyframe.
-/// One capture pass runs at a time. A pass that is no longer for the live grant sends nothing and
-/// leaves the stored bytes for the next grant to replace.
+/// One capture pass runs at a time. Cancelling a pass keeps its slot until that pass has returned.
+/// A pass that is no longer for the live grant sends nothing.
 @MainActor
 final class MirrorSpacePreviewEngine {
     struct Desk {
@@ -24,14 +24,22 @@ final class MirrorSpacePreviewEngine {
     private var store = MirrorSpacePreviews.Store()
     private var task: Task<Void, Never>?
     private var audience: ObjectIdentifier?
-    private var generation = 0
+    private var pass = MirrorSpacePreviews.Pass()
+    private var returnSeen = 0
+    private var returnApplied = 0
 
     func reset() {
-        generation += 1
+        pass.cancel()
         task?.cancel()
-        task = nil
+        if task == nil { pass.finish() }
         store.reset()
         audience = nil
+        returnApplied = returnSeen
+    }
+
+    /// The viewer cleared its pictures and asked once. The next due pass sends each one again.
+    func viewerReturned() {
+        returnSeen += 1
     }
 
     func consider(recipient: ObjectIdentifier, flagged: Bool, holdsGrant: Bool, locked: Bool, switching: Bool,
@@ -41,54 +49,63 @@ final class MirrorSpacePreviewEngine {
             store.reset()
             audience = recipient
         }
-        let catalog = Set(desks.flatMap { desk in desk.ids.map { MirrorSpacePreviews.Store.key(display: desk.displayUUID, space: $0) } })
+        if returnSeen != returnApplied {
+            store.forgetSent()
+            returnApplied = returnSeen
+        }
+        let grantDisplay = desks.first(where: \.streamed)?.displayUUID
+        let pictured = desks.filter { MirrorSpacePreviews.admits(pictureDisplay: $0.displayUUID, grantDisplay: grantDisplay) }
+        let catalog = Set(pictured.flatMap { desk in desk.ids.map { MirrorSpacePreviews.Store.key(display: desk.displayUUID, space: $0) } })
         store.retain(catalog)
         let open = MirrorSpacePreviews.Decision(flagged: flagged, holdsGrant: holdsGrant, locked: locked,
                                                 switching: switching, secondsSinceRefresh: nil, bytesChanged: true)
         var listed: [MirrorSpacePreviews.Desk] = []
-        for desk in desks {
+        for desk in pictured {
             for space in desk.ids {
                 listed.append(.init(display: desk.displayUUID, space: space, streamed: desk.streamed && space == desk.current))
             }
         }
         let due = Set(MirrorSpacePreviews.due(desks: listed, store: store, now: now, decision: open))
-        guard !due.isEmpty, task == nil, live() else { return }
-        let token = generation
-        let snapshot = desks
+        guard !due.isEmpty, live() else { return }
+        guard let token = pass.start() else { return }
+        let snapshot = pictured
         let job = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.capture(desks: snapshot, due: due, now: now, token: token, live: live, send: send)
-            if self.generation == token, self.task != nil { self.task = nil }
+            await self.capture(desks: snapshot, due: due, passStarted: now, token: token, live: live, send: send)
+            // A later pass cannot start until finish, so this task is still the current one.
+            self.task = nil
+            self.pass.finish()
         }
         task = job
     }
 
-    private func capture(desks: [Desk], due: Set<String>, now: TimeInterval, token: Int,
+    private func capture(desks: [Desk], due: Set<String>, passStarted: TimeInterval, token: MirrorSpacePreviews.Pass.Token,
                          live: @MainActor () -> Bool, send: @MainActor (Data) -> Void) async {
-        guard generation == token, live() else { return }
+        guard pass.current(token), live() else { return }
         let content = await WindowCatalog.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: false, timeout: 2)
-        guard generation == token, live() else { return }
+        guard pass.current(token), live() else { return }
         let windows = content?.windows ?? []
-        let minimized = MinimizedMarks.frames(pids: Set(windows.compactMap { $0.owningApplication?.processID }))
+        let minimized = MinimizedMarks.marks(pids: Set(windows.compactMap { $0.owningApplication?.processID }))
         var placed: [(window: SCWindow, order: Int, spaces: [String])] = []
         for (order, window) in windows.enumerated() {
+            let pid = window.owningApplication?.processID ?? 0
             guard window.windowLayer == 0, !WindowCatalog.isOwn(window),
                   window.frame.width > 0, window.frame.height > 0,
-                  !MinimizedMarks.matches(window.frame, minimized) else { continue }
+                  !MirrorSpacePreviews.hides(pid: pid, windowID: window.windowID, marks: minimized) else { continue }
             placed.append((window, order, MirrorSpaces.spaces(for: window.windowID)))
         }
         var shots: [CGWindowID: CGImage?] = [:]
         for desk in desks {
             for space in desk.ids {
                 let key = MirrorSpacePreviews.Store.key(display: desk.displayUUID, space: space)
-                guard due.contains(key), generation == token, live() else { continue }
+                guard due.contains(key), pass.current(token), live() else { continue }
                 let streamed = desk.streamed && space == desk.current
                 guard !streamed else { continue }
                 let chosen = placed.filter { $0.spaces.contains(space) }.prefix(MirrorSpacePreviews.windowCap)
                 var images: [CGImage?] = []
                 var frames: [MirrorSpacePreviews.Window] = []
                 for item in chosen {
-                    guard generation == token, live() else { return }
+                    guard pass.current(token), live() else { return }
                     let image: CGImage?
                     if let cached = shots[item.window.windowID] {
                         image = cached
@@ -97,7 +114,7 @@ final class MirrorSpacePreviewEngine {
                         shots[item.window.windowID] = taken
                         image = taken
                     }
-                    guard generation == token, live() else { return }
+                    guard pass.current(token), live() else { return }
                     images.append(image)
                     frames.append(.init(frame: item.window.frame, minimized: false, order: item.order))
                 }
@@ -106,15 +123,16 @@ final class MirrorSpacePreviewEngine {
                       let jpeg = MirrorSpacePreviews.jpegData(composed, maxBytes: MirrorWorkspacePreview.maxBytes - MirrorWorkspacePreview.prefixBytes),
                       let display = UUID(uuidString: desk.displayUUID), let spaceID = UInt64(space), spaceID > 0,
                       let payload = MirrorWorkspacePreview.encode(display: display, space: spaceID, jpeg: jpeg) else {
-                    if generation == token { store.touch(key, at: now) }
+                    if pass.current(token) { store.touch(key, at: MirrorSpacePreviews.refreshStamp(produced: ProcessInfo.processInfo.systemUptime, passStarted: passStarted)) }
                     continue
                 }
-                guard generation == token, live() else { return }
+                guard pass.current(token), live() else { return }
+                let produced = MirrorSpacePreviews.refreshStamp(produced: ProcessInfo.processInfo.systemUptime, passStarted: passStarted)
                 if store.changed(key, bytes: jpeg) {
-                    store.store(key, bytes: jpeg, at: now)
+                    store.store(key, bytes: jpeg, at: produced)
                     send(payload)
                 } else {
-                    store.touch(key, at: now)
+                    store.touch(key, at: produced)
                 }
             }
         }
@@ -127,14 +145,16 @@ final class MirrorSpacePreviewEngine {
     }
 }
 
+@_silgen_name("_AXUIElementGetWindow")
+private func axElementWindowID(_ element: AXUIElement, _ identifier: UnsafeMutablePointer<CGWindowID>) -> AXError
+
 /// Minimized windows on an inactive Space are not marked by ScreenCaptureKit. Accessibility is asked
-/// once per pass. A frame match within 2 points is skipped. No match, or no Accessibility permission,
-/// leaves the window to the blank-capture rejection.
+/// once per pass. A minimized window is skipped by its pid and window id. No id, or no Accessibility
+/// permission, leaves the window to the blank-capture rejection. The frame is not compared.
 private enum MinimizedMarks {
-    static func frames(pids: Set<pid_t>) -> [CGRect] {
+    static func marks(pids: Set<pid_t>) -> [MirrorSpacePreviews.WindowMark] {
         guard AXIsProcessTrusted() else { return [] }
-        let main = CGDisplayBounds(CGMainDisplayID())
-        var frames: [CGRect] = []
+        var marks: [MirrorSpacePreviews.WindowMark] = []
         for pid in pids where pid > 0 {
             let app = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(app, 0.15)
@@ -145,33 +165,12 @@ private enum MinimizedMarks {
                 AXUIElementSetMessagingTimeout(window, 0.15)
                 var minimized: CFTypeRef?
                 guard AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimized) == .success,
-                      (minimized as? Bool) == true, let frame = converted(window, main: main) else { continue }
-                frames.append(frame)
+                      (minimized as? Bool) == true else { continue }
+                var id: CGWindowID = 0
+                guard axElementWindowID(window, &id) == .success, id != 0 else { continue }
+                marks.append(.init(pid: pid, windowID: id))
             }
         }
-        return frames
-    }
-
-    static func matches(_ frame: CGRect, _ minimized: [CGRect]) -> Bool {
-        minimized.contains { other in
-            abs(other.minX - frame.minX) <= 2 && abs(other.minY - frame.minY) <= 2
-                && abs(other.width - frame.width) <= 2 && abs(other.height - frame.height) <= 2
-        }
-    }
-
-    private static func converted(_ window: AXUIElement, main: CGRect) -> CGRect? {
-        func value(_ name: String) -> CFTypeRef? {
-            var raw: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(window, name as CFString, &raw) == .success else { return nil }
-            return raw
-        }
-        guard let position = value(kAXPositionAttribute), CFGetTypeID(position) == AXValueGetTypeID(),
-              let sizeValue = value(kAXSizeAttribute), CFGetTypeID(sizeValue) == AXValueGetTypeID() else { return nil }
-        var origin = CGPoint.zero
-        var size = CGSize.zero
-        guard AXValueGetValue(unsafeBitCast(position, to: AXValue.self), .cgPoint, &origin),
-              AXValueGetValue(unsafeBitCast(sizeValue, to: AXValue.self), .cgSize, &size),
-              size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else { return nil }
-        return CGRect(x: main.minX + origin.x, y: main.maxY - origin.y - size.height, width: size.width, height: size.height)
+        return marks
     }
 }

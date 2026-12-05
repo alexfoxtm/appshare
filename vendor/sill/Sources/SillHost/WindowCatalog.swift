@@ -545,7 +545,7 @@ final class WindowCatalog {
             .prefix(ViewerMirrorState.maxDisplays))
     }
 
-    static func displayUUID(_ id: CGDirectDisplayID) -> String? {
+    nonisolated static func displayUUID(_ id: CGDirectDisplayID) -> String? {
         CGDisplayCreateUUIDFromDisplayID(id).map { CFUUIDCreateString(nil, $0.takeRetainedValue()) as String }
     }
 

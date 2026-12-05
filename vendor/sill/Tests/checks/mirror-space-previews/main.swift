@@ -66,7 +66,7 @@ let sized = MirrorSpacePreviews.layout(windows: [huge, tiny], display: display, 
 check("one very large window is clipped to the display and one very small window stays in proportion",
       sized.count == 2
         && near(sized.first(where: { $0.index == 0 })!.destination, CGRect(x: 0, y: 0, width: 200, height: 100))
-        && near(sized.first(where: { $0.index == 1 })!.destination, CGRect(x: 20, y: 20, width: 4, height: 4)))
+        && near(sized.first(where: { $0.index == 1 })!.destination, CGRect(x: 20, y: 76, width: 4, height: 4)))
 
 let full = MirrorSpacePreviews.Window(frame: display, minimized: false, order: 0)
 let filled = MirrorSpacePreviews.layout(windows: [full], display: display, card: CGSize(width: 40, height: 40))
@@ -165,6 +165,112 @@ check("reset for a reconnect, a stopped Mirror, or a lock drops every stored pic
         && MirrorSpacePreviews.due(desks: desks, store: store, now: 300, decision: ready)
             == ["display-a:2", "display-b:3", "display-b:4"])
 check("after a reset the same bytes are treated as changed", store.changed("display-a:2", bytes: Data([1])))
+
+check("pictures are composed only for the granted display",
+      MirrorSpacePreviews.desksToPicture(desks, grantDisplay: "display-a").map(\.space) == ["1", "2"])
+check("another display's Spaces are not composed",
+      MirrorSpacePreviews.desksToPicture(desks, grantDisplay: "DISPLAY-B").map(\.space) == ["3", "4"])
+check("no grant composes nothing",
+      MirrorSpacePreviews.desksToPicture(desks, grantDisplay: nil).isEmpty
+        && MirrorSpacePreviews.desksToPicture(desks, grantDisplay: "").isEmpty)
+check("the send gate accepts the granted display",
+      MirrorSpacePreviews.admits(pictureDisplay: "Display-A", grantDisplay: "display-a"))
+check("the send gate refuses another display",
+      !MirrorSpacePreviews.admits(pictureDisplay: "display-b", grantDisplay: "display-a"))
+check("the send gate refuses a picture with no grant display",
+      !MirrorSpacePreviews.admits(pictureDisplay: "display-a", grantDisplay: nil)
+        && !MirrorSpacePreviews.admits(pictureDisplay: "", grantDisplay: "display-a")
+        && !MirrorSpacePreviews.admits(pictureDisplay: "display-a", grantDisplay: ""))
+
+var returned = MirrorSpacePreviews.Store()
+returned.store("display-a:2", bytes: Data([1, 2, 3]), at: 100)
+returned.forgetSent()
+let sinceReturn = returned.secondsSince("display-a:2", now: 105)
+check("the viewer returning forgets the sent bytes and keeps the refresh time",
+      returned.picture("display-a:2") == nil && sinceReturn == 5
+        && returned.changed("display-a:2", bytes: Data([1, 2, 3])))
+check("a poll before the interval does not send the forgotten picture",
+      !MirrorSpacePreviews.shouldSend(open(seconds: sinceReturn, bytes: true)))
+check("one refresh after the return sends it once",
+      MirrorSpacePreviews.shouldSend(open(seconds: returned.secondsSince("display-a:2", now: 110), bytes: true)))
+returned.store("display-a:2", bytes: Data([1, 2, 3]), at: 110)
+check("the same bytes are not sent again on the next poll",
+      !returned.changed("display-a:2", bytes: Data([1, 2, 3]))
+        && !MirrorSpacePreviews.shouldSend(open(seconds: 0, bytes: false)))
+
+let otherApp = MirrorSpacePreviews.WindowMark(pid: 20, windowID: 200)
+let minimizedHere = MirrorSpacePreviews.WindowMark(pid: 10, windowID: 100)
+check("a minimized window of another app at the same frame does not hide a visible window",
+      !MirrorSpacePreviews.hides(pid: 10, windowID: 100, marks: [otherApp]))
+check("the minimized window itself is skipped",
+      MirrorSpacePreviews.hides(pid: minimizedHere.pid, windowID: minimizedHere.windowID, marks: [minimizedHere]))
+check("a zero window id is not an identity and does not hide a window",
+      !MirrorSpacePreviews.hides(pid: 10, windowID: 0, marks: [.init(pid: 10, windowID: 0)])
+        && !MirrorSpacePreviews.hides(pid: 0, windowID: 100, marks: [.init(pid: 0, windowID: 100)]))
+
+var seventeen: [MirrorSpacePreviews.Desk] = []
+for number in 1...17 {
+    seventeen.append(.init(display: String(format: "display-%02d", number), space: "1", streamed: false))
+}
+let grantedOfSeventeen = MirrorSpacePreviews.desksToPicture(seventeen, grantDisplay: "display-03")
+check("17 displays with a valid catalog still give the granted display's pictures",
+      MirrorSpacePreviews.composes(activeDisplays: 17)
+        && grantedOfSeventeen.map(\.display) == ["display-03"]
+        && MirrorSpacePreviews.due(desks: grantedOfSeventeen, store: MirrorSpacePreviews.Store(), now: 0, decision: ready)
+            == ["display-03:1"])
+check("no active display composes nothing, 64 still do, and 65 do not",
+      !MirrorSpacePreviews.composes(activeDisplays: 0)
+        && MirrorSpacePreviews.composes(activeDisplays: 64)
+        && !MirrorSpacePreviews.composes(activeDisplays: 65))
+
+var slot = MirrorSpacePreviews.Pass()
+let flying = slot.start()
+check("a capture pass takes the only slot", flying != nil && slot.inFlight)
+slot.cancel()
+let overlapped = slot.start()
+check("reset keeps the slot until the cancelled pass returns",
+      overlapped == nil && slot.inFlight && flying.map { !slot.current($0) } == true)
+slot.finish()
+let resumed = slot.start()
+check("the slot frees once that pass returns, and the next grant starts one pass",
+      resumed != nil && resumed.map { slot.current($0) } == true)
+slot.finish()
+
+let stampA = MirrorSpacePreviews.refreshStamp(produced: 0, passStarted: 0)
+let stampB = MirrorSpacePreviews.refreshStamp(produced: 9, passStarted: 0)
+var clocks = MirrorSpacePreviews.Store()
+clocks.store("d:1", bytes: Data([1]), at: stampA)
+clocks.store("d:2", bytes: Data([1]), at: stampB)
+check("the interval is measured from each Space's own time",
+      MirrorSpacePreviews.due(desks: [.init(display: "d", space: "1", streamed: false),
+                                      .init(display: "d", space: "2", streamed: false)],
+                             store: clocks, now: 10, decision: ready) == ["d:1"])
+
+let topWindow = MirrorSpacePreviews.Window(frame: CGRect(x: 0, y: 0, width: 100, height: 20), minimized: false, order: 0)
+let topCard = MirrorSpacePreviews.compose(images: [red], windows: [topWindow],
+                                          display: CGRect(x: 0, y: 0, width: 100, height: 100),
+                                          card: CGSize(width: 40, height: 40))!
+check("a window at the top of the display lands in the top of the card",
+      same(sample(topCard, 20, 36), 255, 0, 0) && same(sample(topCard, 20, 4), 44, 44, 46))
+
+var reconnected = MirrorSpacePreviews.Store()
+reconnected.store("display-a:2", bytes: Data([1]), at: 1)
+reconnected.reset()
+check("a reconnect drops the stored picture, so the same bytes are due again",
+      reconnected.picture("display-a:2") == nil && reconnected.changed("display-a:2", bytes: Data([1])))
+let movedToB = MirrorSpacePreviews.desksToPicture(desks, grantDisplay: "display-b")
+var held = MirrorSpacePreviews.Store()
+held.store("display-a:2", bytes: Data([1]), at: 15)
+held.store("display-b:3", bytes: Data([3]), at: 15)
+held.retain(Set(movedToB.map { MirrorSpacePreviews.Store.key(display: $0.display, space: $0.space) }))
+check("the grant moves from A to B: A's pictures drop and B's Spaces are composed",
+      held.picture("display-a:2") == nil && held.picture("display-b:3") == Data([3])
+        && movedToB.map(\.space) == ["3", "4"]
+        && MirrorSpacePreviews.due(desks: movedToB, store: held, now: 20, decision: ready) == ["display-b:4"])
+check("Mirror stopping while a capture is awaiting still holds the one slot",
+      overlapped == nil)
+check("a locked Mac is still not sent a picture, and an old viewer without the flag is still not sent one",
+      !MirrorSpacePreviews.shouldSend(open(locked: true)) && !MirrorSpacePreviews.shouldSend(open(flagged: false)))
 
 func paintSplit() -> CGImage {
     let context = CGContext(data: nil, width: 30, height: 10, bitsPerComponent: 8, bytesPerRow: 30 * 4,

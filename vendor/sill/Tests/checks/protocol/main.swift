@@ -778,6 +778,22 @@ check("a card shows the local snapshot, else the host picture, else nothing",
         && MirrorWorkspaceCardPicture.choose(hasLocal: true, hasHost: false) == .local
         && MirrorWorkspaceCardPicture.choose(hasLocal: false, hasHost: true) == .host
         && MirrorWorkspaceCardPicture.choose(hasLocal: false, hasHost: false) == .none)
+var listedPictures: [(display: String, space: String)] = []
+for number in 1...33 { listedPictures.append((display: "display-a", space: String(number))) }
+let keptPictures = MirrorWorkspaceCardPicture.hostPicturesToKeep(listed: listedPictures, hasLocal: [])
+check("33 listed cards on one display keep the first 32 host pictures",
+      MirrorWorkspaceCardPicture.hostPictureLimit == ViewerMirrorState.Spaces.maxCount
+        && MirrorWorkspaceCardPicture.hostPictureLimit == 32
+        && keptPictures.count == 32 && keptPictures.first == "display-a:1" && keptPictures.last == "display-a:32"
+        && !keptPictures.contains("display-a:33"))
+let keptAfterLeave = MirrorWorkspaceCardPicture.hostPicturesToKeep(
+    listed: listedPictures.filter { $0.space != "2" }, hasLocal: ["display-a:3"])
+check("a card that left the list is dropped, and a listed card with a local snapshot is not kept",
+      !keptAfterLeave.contains("display-a:2") && !keptAfterLeave.contains("display-a:3")
+        && keptAfterLeave.contains("display-a:1") && keptAfterLeave.contains("display-a:33"))
+check("a return ask is not a picture",
+      MirrorWorkspacePreview.isReturnAsk(MirrorWorkspacePreview.returnAsk)
+        && MirrorWorkspacePreview.decode(MirrorWorkspacePreview.returnAsk) == nil)
 
 print(fails == 0 ? "ALL PASS (\(passes) checks)" : "\(fails) FAILED of \(passes + fails)")
 exit(Int32(min(fails, 100)))

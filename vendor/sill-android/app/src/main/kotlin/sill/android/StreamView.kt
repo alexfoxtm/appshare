@@ -424,6 +424,8 @@ class StreamView(
     var onMirrorControl: (Boolean) -> Unit = {}
     var onMirrorInput: (List<Map<String, Any?>>) -> Boolean = { false }
     var onMirrorSpace: (ViewerModes.Spaces, String) -> Unit = { _, _ -> }
+    /** Fired once when Mirror returns to the foreground after the host pictures were cleared. */
+    var onMirrorPreviewsAgain: () -> Unit = {}
     var onMirrorWorkspace: (ViewerModes.Workspaces, String, String) -> Unit = { _, _, _ -> }
     var onMirrorGesture: (String) -> Unit = {}
     var onCloseMirrorOverview: () -> Unit = {}
@@ -1307,12 +1309,14 @@ class StreamView(
     }
 
     fun setFieldForeground(foreground: Boolean) {
+        val picturesAgain = foreground && !fieldForeground && viewerMirrorMode
         if (!foreground && viewerMirrorMode) {
             cancelMirrorInput(notify = true)
             mirrorSpacePicker?.dismiss()
             clearMirrorWorkspacePictures()
         }
         fieldForeground = foreground
+        if (picturesAgain) onMirrorPreviewsAgain()
         if (!foreground) terminalKeyboardOnFocus = null
         if (foreground) resumeFieldKeyboards() else suspendFieldKeyboards()
         syncScopedKeyboard()
@@ -2574,13 +2578,13 @@ class StreamView(
 
     fun offerMirrorWorkspacePreview(display: String, space: String, jpeg: ByteArray) {
         if (!fieldForeground || hostList?.locked == true || hostList?.offConsole == true || !viewerMirrorMode) return
-        val listed = mirrorControls?.workspaces?.displays?.any { it.display == display && space in it.ids } == true
-        if (!listed) return
+        val onTheList = mirrorControls?.workspaces?.displays?.any { it.display == display && space in it.ids } == true
+        if (!onTheList) return
         val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return
         mirrorWorkspaceHostPictures[display to space] = bitmap
-        while (mirrorWorkspaceHostPictures.size > 16) {
-            mirrorWorkspaceHostPictures.remove(mirrorWorkspaceHostPictures.keys.first())
-        }
+        val cards = mirrorControls?.workspaces?.displays?.flatMap { desk -> desk.ids.map { desk.display to it } } ?: emptyList()
+        val keep = MirrorWorkspacePreviews.hostPicturesToKeep(cards, mirrorWorkspacePictures.keys).toSet()
+        mirrorWorkspaceHostPictures.keys.retainAll(keep)
         val mirror = mirrorControls ?: return
         mirrorPreviewRail.show(mirror, enabled = mirrorActionsAvailable() && !mirrorChanging(),
             pictures = mirrorCardPictures(), canControl = canSendMirrorInput())
@@ -2598,8 +2602,11 @@ class StreamView(
             mirrorPreviewRail.suspendActions()
             return
         }
-        val live = mirror.workspaces?.displays?.flatMap { desk -> desk.ids.map { desk.display to it } }?.toSet()
-        if (live != null) mirrorWorkspaceHostPictures.keys.retainAll(live)
+        val listed = mirror.workspaces?.displays?.flatMap { desk -> desk.ids.map { desk.display to it } }
+        if (listed != null) {
+            val keep = MirrorWorkspacePreviews.hostPicturesToKeep(listed, mirrorWorkspacePictures.keys).toSet()
+            mirrorWorkspaceHostPictures.keys.retainAll(keep)
+        }
         val enabled = mirrorActionsAvailable() && !mirrorChanging()
         mirrorPreviewRail.show(mirror, enabled = enabled, pictures = mirrorCardPictures(), canControl = canSendMirrorInput())
         captureMirrorWorkspacePreview()

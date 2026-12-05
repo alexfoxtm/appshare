@@ -1466,8 +1466,10 @@ final class StreamClient: ObservableObject {
         if locked || next == nil || (next?.active != nil && next?.active != .mirror) {
             clearMirrorWorkspacePreviews()
         } else if let displays = next?.mirror?.workspaces?.displays {
-            let live = Set(displays.flatMap { desk in desk.ids.map { desk.display + ":" + $0 } })
-            mirrorWorkspaceHostPreviews = mirrorWorkspaceHostPreviews.filter { live.contains($0.key) }
+            let listed = displays.flatMap { desk in desk.ids.map { (display: desk.display, space: $0) } }
+            let keep = Set(MirrorWorkspaceCardPicture.hostPicturesToKeep(
+                listed: listed, hasLocal: Set(mirrorWorkspacePreviews.keys)))
+            mirrorWorkspaceHostPreviews = mirrorWorkspaceHostPreviews.filter { keep.contains($0.key) }
         }
         if viewerModeState?.mirrorInputPicture != next?.mirrorInputPicture || locked {
             presentedMirrorInputPicture = nil
@@ -3228,11 +3230,21 @@ final class StreamClient: ObservableObject {
         recordedViewerSceneActive = isActive
         if isActive {
             pictureBackInSill()
+            askMirrorPreviewsAgain()
         } else {
             clearMirrorWorkspacePreviews()
             retireManualInput()
             reconcileMirrorControl()
         }
+    }
+
+    /// The scene cleared the host pictures without a goodbye. Ask once, on this connection, so the
+    /// host sends each listed card again on its next refresh. An old host drops the ask.
+    private func askMirrorPreviewsAgain() {
+        guard connected, viewerModePicked == .mirror, let connection else { return }
+        let message = StreamMessage(kind: .mirrorWorkspacePreview, timestamp: Date().timeIntervalSince1970,
+                                    isKeyframe: false, payload: MirrorWorkspacePreview.returnAsk)
+        _ = sessionLink.sendOnCurrent(message.serialized(), connection: connection)
     }
 
     var sceneInFront: Bool {
@@ -8707,11 +8719,13 @@ final class StreamClient: ObservableObject {
                       mirror.workspaces?.displays.contains(where: { $0.display == display && $0.ids.contains(space) }) == true,
                       let image = UIImage(data: jpeg) else { return }
                 let key = display + ":" + space
-                if self.mirrorWorkspaceHostPreviews[key] == nil, self.mirrorWorkspaceHostPreviews.count >= 32,
-                   let evicted = self.mirrorWorkspaceHostPreviews.keys.sorted().first {
-                    self.mirrorWorkspaceHostPreviews.removeValue(forKey: evicted)
-                }
                 self.mirrorWorkspaceHostPreviews[key] = image
+                let listed = mirror.workspaces?.displays.flatMap { desk in
+                    desk.ids.map { (display: desk.display, space: $0) }
+                } ?? []
+                let keep = Set(MirrorWorkspaceCardPicture.hostPicturesToKeep(
+                    listed: listed, hasLocal: Set(self.mirrorWorkspacePreviews.keys)))
+                self.mirrorWorkspaceHostPreviews = self.mirrorWorkspaceHostPreviews.filter { keep.contains($0.key) }
             }
         default:
             break // client → host kinds, and anything a newer host invents

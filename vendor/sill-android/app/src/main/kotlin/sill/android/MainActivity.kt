@@ -3594,6 +3594,9 @@ class MainActivity : Activity() {
         sv.onMirrorControl = { requestMirrorChange(control = it) }
         sv.onMirrorInput = ::sendMirrorInput
         sv.onMirrorSpace = ::selectMirrorSpace
+        sv.onMirrorPreviewsAgain = {
+            session?.send(Kind.MIRROR_WORKSPACE_PREVIEW, MirrorWorkspacePreviews.RETURN_ASK)
+        }
         sv.onMirrorWorkspace = ::selectMirrorWorkspace
         sv.onMirrorGesture = ::sendMirrorGesture
         sv.onCloseMirrorOverview = ::closeMirrorOverview

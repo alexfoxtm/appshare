@@ -28,6 +28,34 @@ object MirrorWorkspacePreviews {
         else -> CardPicture.NONE
     }
 
+    /** The catalog allows 32 Spaces on one display. Host pictures use that bound, not a smaller cap. */
+    const val HOST_PICTURE_LIMIT = 32
+
+    /** A viewer asks once for the pictures it cleared. This is not a JPEG, so [parse] refuses it. */
+    val RETURN_ASK = "return".toByteArray(Charsets.US_ASCII)
+
+    fun isReturnAsk(payload: ByteArray) = payload.contentEquals(RETURN_ASK)
+
+    /**
+     * Listed cards with no local snapshot, in catalog order, at most [limit].
+     * A card that left the list is absent. A later card does not evict an earlier one.
+     */
+    fun hostPicturesToKeep(
+        listed: List<Pair<String, String>>,
+        hasLocal: Set<Pair<String, String>>,
+        limit: Int = HOST_PICTURE_LIMIT,
+    ): List<Pair<String, String>> {
+        if (limit <= 0) return emptyList()
+        val kept = ArrayList<Pair<String, String>>()
+        val seen = HashSet<Pair<String, String>>()
+        for (card in listed) {
+            if (!seen.add(card) || card in hasLocal) continue
+            if (kept.size >= limit) continue
+            kept.add(card)
+        }
+        return kept
+    }
+
     fun encode(display: String, space: String, jpeg: ByteArray): ByteArray? {
         if (!ScopedField.validToken(display)) return null
         val id = spaceID(space) ?: return null

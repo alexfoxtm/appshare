@@ -368,6 +368,7 @@ let known: [(StreamMessageKind, UInt8)] = [
     (.scopedDividerDrag, 205), (.screenSignIn, 206), (.scopedFieldFocus, 207), (.viewerCredit, 208),
     (.fileTransfer, 209), (.terminalSession, 210), (.pipPictureOwner, 211), (.sessionCheck, 212),
     (.sessionThumbnail, 213), (.sessionThumbnailPreference, 214), (.pickerPreview, 215), (.viewerMode, 216),
+    (.mirrorWorkspacePreview, 217),
     (.unknown, 255),
 ]
 for (kind, raw) in known {

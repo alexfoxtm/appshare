@@ -1425,6 +1425,17 @@ package final class StreamCoordinator {
                 self.forgetPicker(id)
             }
         }
+        server.onMirrorPreviewReturn = { [weak self] connection in
+            Task { @MainActor in
+                guard let self else { return }
+                let id = ObjectIdentifier(connection)
+                guard self.mirrorCapture?.recipient == id,
+                      self.mirrorWorkspacePreviewHellos[id] === connection,
+                      self.connections[id] === connection else { return }
+                self.mirrorSpacePreviews.viewerReturned()
+                self.considerMirrorSpacePreviews()
+            }
+        }
         // Verified-surface input keeps the grant, recipient, capture and window the network queue admitted
         // it under. A retarget that runs before this task does not hand the event the new window.
         server.onVerifiedInput = { [weak self] message, connection, arrived, admission in
@@ -11517,21 +11528,24 @@ extension StreamCoordinator {
               grant.recipient == capture.recipient, grant.generation == capture.generation,
               grant.mirrorDisplay == capture.display, lockReading == .unlocked else { return }
         var count: UInt32 = 0
-        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0, count <= 16 else { return }
+        guard CGGetActiveDisplayList(0, nil, &count) == .success,
+              MirrorSpacePreviews.composes(activeDisplays: count) else { return }
         var active = [CGDirectDisplayID](repeating: 0, count: Int(count))
         guard CGGetActiveDisplayList(count, &active, &count) == .success else { return }
         var byUUID: [String: CGDirectDisplayID] = [:]
         for id in active.prefix(Int(count)) {
-            guard let uuid = WindowCatalog.displayUUID(id)?.lowercased(), byUUID.updateValue(id, forKey: uuid) == nil else { return }
+            guard let uuid = WindowCatalog.displayUUID(id)?.lowercased(), byUUID[uuid] == nil else { continue }
+            byUUID[uuid] = id
         }
         let desks = catalog.displays.compactMap { offered -> MirrorSpacePreviewEngine.Desk? in
-            guard let id = byUUID[offered.display] else { return nil }
+            guard MirrorSpacePreviews.admits(pictureDisplay: offered.display, grantDisplay: capture.displayUUID),
+                  let id = byUUID[offered.display] else { return nil }
             let bounds = CGDisplayBounds(id)
             guard bounds.width > 0, bounds.height > 0 else { return nil }
             return .init(displayUUID: offered.display, bounds: bounds, current: offered.current,
-                         ids: offered.ids, streamed: offered.display == capture.displayUUID)
+                         ids: offered.ids, streamed: true)
         }
-        guard desks.count == catalog.displays.count else { return }
+        guard desks.contains(where: { $0.displayUUID.lowercased() == capture.displayUUID.lowercased() }) else { return }
         let recipient = capture.recipient
         let generation = capture.generation
         let epoch = capture.epoch
