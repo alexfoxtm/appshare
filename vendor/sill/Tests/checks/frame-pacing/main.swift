@@ -794,7 +794,8 @@ print("home model         frames a second, frame age median/p95, requests a seco
 let wake = homeRun("follower-wake", .init(key: 2_500_000, delta: 31_000), [.init(mbps: 40)])[0]
 let slower = homeRun("slower-link", .init(key: 2_500_000, delta: 8_000), [.init(mbps: 20)])[0]
 let pauses: [(at: Double, for: Double)] = [(1010, 0.1), (1020, 0.2), (1030, 0.3), (1040, 0.15)]
-let paused = homeRun("pause-120", .init(fps: 120, key: 1_500_000, delta: 15_600, seconds: 48), [.init(mbps: 40, pauses: pauses)])[0]
+let pauseViewer = HomeViewer(mbps: 40, pauses: pauses)
+let paused = homeRun("pause-120", .init(fps: 120, key: 1_500_000, delta: 15_600, seconds: 48), [pauseViewer])[0]
 let sound = homeRun("slow-with-sound", .init(key: 150_000, delta: 8_000, seconds: 45, sound: true), [.init(mbps: 4)])[0]
 let beside = homeRun("slow-beside-fast", .init(key: 250_000, delta: 31_000, seconds: 45), [.init(mbps: 6), .init(mbps: 1000)])
 let startupViewer = HomeViewer(mbps: 40)
@@ -814,7 +815,13 @@ check(wake.fps >= 30 && wake.requests <= 0.5 && wake.gap <= 1,
       "deltas follow a 2.5 MB home keyframe on 40 Mbit/s (the base: 1.5 frames a second)")
 check(slower.fps >= 5 * 1.5 && slower.lastThird <= slower.firstThird + 0.1,
       "a 2.5 MB home keyframe that takes a second on 20 Mbit/s keeps its picture (the base: 1.5 frames a second)")
-check(paused.gap < 1, "a pause at 120 frames a second costs under a second (the base: 2.26 s)")
+let pauseStart = pauses.map(\.at).min() ?? 0
+let pauseEnd = pauses.map { $0.at + $0.for }.max() ?? 0
+let picturesSpanPauses = pauseViewer.arrivals.contains(where: \.key)
+    && pauseViewer.arrivals.contains { $0.at < pauseStart }
+    && pauseViewer.arrivals.contains { $0.at > pauseEnd }
+check(picturesSpanPauses && paused.keys > 0 && paused.gap > 0 && paused.gap < 1,
+      "a pause at 120 frames a second costs under a second (the base: 2.26 s)")
 check(slowKey.fps >= 30 && slowKey.requests <= 0.5,
       "a 2.5 MB home keyframe that takes 1.7 s on 12 Mbit/s keeps its picture (the base: 1.5 frames a second)")
 check(upstream.fps >= 30 && upstream.requests <= 0.5 && upstream.gap <= 1,
