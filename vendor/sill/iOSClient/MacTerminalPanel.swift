@@ -650,10 +650,6 @@ final class AppShareTerminalView: TerminalView, UIEditMenuInteractionDelegate {
 private final class TerminalLinkTap: UITapGestureRecognizer {
     var shouldRecognize: ((CGPoint) -> Bool)?
 
-    override init(target: Any?, action: Selector?) {
-        super.init(target: target, action: action)
-    }
-
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         guard let touch = touches.first, let view, shouldRecognize?(touch.location(in: view)) == true else {
             state = .failed

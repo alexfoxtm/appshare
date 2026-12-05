@@ -23,34 +23,17 @@ enum SharedInbox {
         var name: String
         var size: UInt64
         var type: String?
-
-        init(name: String, size: UInt64, type: String? = nil) {
-            self.name = name
-            self.size = size
-            self.type = type
-        }
     }
 
     struct TransferHeader: Codable, Equatable, Sendable {
         var batchID: String
         var items: [ItemMeta]
-
-        init(batchID: String, items: [ItemMeta]) {
-            self.batchID = batchID
-            self.items = items
-        }
     }
 
     struct EndpointInfo: Codable, Equatable, Sendable {
         var port: UInt16
         var secretHex: String
         var updatedAt: Double
-
-        init(port: UInt16, secretHex: String, updatedAt: Double) {
-            self.port = port
-            self.secretHex = secretHex
-            self.updatedAt = updatedAt
-        }
     }
 
     enum AckStatus: UInt8, Sendable {

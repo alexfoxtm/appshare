@@ -2107,10 +2107,6 @@ package final class StreamCoordinator {
         }
     }
 
-    private func rawWitness(_ unlock: ScreenSignInFence.Unlock) -> DarkenPolicy.RawWitness {
-        Self.rawWitness(unlock)
-    }
-
     private func noteDarkenShareBegan() {
         darken.sharing(true)
     }
@@ -9478,7 +9474,7 @@ extension StreamCoordinator {
             if relay != nil || matched != nil {
                 let attempt = matched ?? screenSignInAttempt(connection: id, attempt: frame.token, epoch: relay?.stamp.fence ?? fence.epoch)
                 _ = screenSignInLedger.queued(viewerClose: frame.op == .close, sessionLost: sessionLost && frame.op != .close,
-                                             confirmedUnlock: false, rawLocked: fence.rawLocked, unlock: rawWitness(fence.unlock),
+                                             confirmedUnlock: false, rawLocked: fence.rawLocked, unlock: Self.rawWitness(fence.unlock),
                                              readingLocked: gate.reading == .screenLocked, attempt: attempt)
                 // A normal eligible Close retires the ledger and ends the channel with no error frame.
                 if eligibleClose, let relay, relay.stamp == stamp {
@@ -9503,7 +9499,7 @@ extension StreamCoordinator {
                 // Close and session loss are terminal before a queued frame is preserved for the raw unlock.
                 _ = screenSignInLedger.queued(viewerClose: viewerClose, sessionLost: sessionLost,
                                              confirmedUnlock: gate.reading == .unlocked && !viewerClose && !sessionLost,
-                                             rawLocked: fence.rawLocked, unlock: rawWitness(fence.unlock),
+                                             rawLocked: fence.rawLocked, unlock: Self.rawWitness(fence.unlock),
                                              readingLocked: gate.reading == .screenLocked, attempt: attempt)
                 relay.revoke(.closed, source: source)
             }
@@ -9514,7 +9510,7 @@ extension StreamCoordinator {
             // Only the attempt this token opened, under the stamp it opened at; anything else is dropped.
             if let relay, relay.stamp == stamp { relay.device(frame) }
             else if let relay {
-                _ = screenSignInLedger.observe(rawLocked: fence.rawLocked, unlock: rawWitness(fence.unlock), fenceEpoch: fence.epoch)
+                _ = screenSignInLedger.observe(rawLocked: fence.rawLocked, unlock: Self.rawWitness(fence.unlock), fenceEpoch: fence.epoch)
                 relay.revoke(.closed, source: .rawLockFence)
             }
             return
@@ -9595,7 +9591,7 @@ extension StreamCoordinator {
         // A transition already bound to this attempt stays. The first look otherwise uses the pending-unlock
         // reading, not the raw-lock bit alone, and the end does not sample the lock again after that.
         let fence = ScreenSignInFence.shared.snapshot
-        _ = screenSignInLedger.observe(rawLocked: fence.rawLocked, unlock: rawWitness(fence.unlock), fenceEpoch: fence.epoch)
+        _ = screenSignInLedger.observe(rawLocked: fence.rawLocked, unlock: Self.rawWitness(fence.unlock), fenceEpoch: fence.epoch)
         _ = screenSignInLedger.ended(cause: cause.rawValue, attempt: attempt)
         screenSignInOffers.ended(token, now: Self.screenSignInClock())
         republishPickers()

@@ -69,7 +69,7 @@ final class VirtualDesktopHost {
             guard case .dedicated = VirtualDesktopMode.claim(id: id, physical: before, main: main) else { return nil }
             let object: UInt64 = 0x5111_0007_0000_0001
             guard let lease = ledger.noteCreated(lane: .ownedDesktop, object: object, id: id) else { return nil }
-            let binding = VirtualDesktopMode.Binding(objectID: object, displayID: id, topology: Self.topology(before), lease: lease.revision)
+            let binding = VirtualDesktopMode.Binding(objectID: object, displayID: id, topology: VirtualDesktopMode.topologyHash(before), lease: lease.revision)
             guard let started = book.begin(request, claim: .dedicated(id), homes: homes, binding: binding, grant: UUID()) else {
                 ledger.tearDown(.captureFailure, lane: .ownedDesktop, object: object, revision: lease.revision)
                 return nil
@@ -101,7 +101,7 @@ final class VirtualDesktopHost {
             made.destroy()
             return nil
         }
-        let binding = VirtualDesktopMode.Binding(objectID: object, displayID: id, topology: Self.topology(before), lease: lease.revision)
+        let binding = VirtualDesktopMode.Binding(objectID: object, displayID: id, topology: VirtualDesktopMode.topologyHash(before), lease: lease.revision)
         guard let started = book.begin(request, claim: .dedicated(id), homes: homes, binding: binding, grant: UUID()) else {
             ledger.tearDown(.captureFailure, lane: .ownedDesktop, object: object, revision: lease.revision)
             made.destroy()
@@ -241,7 +241,7 @@ final class VirtualDesktopHost {
         }
         let others = active.subtracting([id])
         return VirtualDesktopMode.Observation(
-            objectID: object, displayID: id, topology: Self.topology(others),
+            objectID: object, displayID: id, topology: VirtualDesktopMode.topologyHash(others),
             mirrored: CGDisplayIsInMirrorSet(id) != 0,
             headlessMain: id == CGMainDisplayID() && others.isEmpty,
             physical: physicalAtCreate.contains(id),
@@ -272,8 +272,6 @@ final class VirtualDesktopHost {
     private static func identity(_ display: VirtualDisplay) -> UInt64 {
         UInt64(UInt(bitPattern: ObjectIdentifier(display)))
     }
-
-    private static func topology(_ ids: Set<UInt32>) -> UInt64 { VirtualDesktopMode.topologyHash(ids) }
 
     private static func serial(_ recipient: String) -> UInt32 {
         var hash: UInt32 = 2166136261
