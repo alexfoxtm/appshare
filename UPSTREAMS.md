@@ -16,6 +16,19 @@ The Apple viewer and Android viewer use AppShare's existing scoped focus protoco
 
 Run `./scripts/check-upstream.sh` to print comparisons. Review individual changes against AppShare’s app-only permissions and private device network before porting them. Update a baseline deliberately after recording what was adopted.
 
+## Rules
+
+1. **Sill is the upstream for the Mac host and the Apple viewer.** [Saffsanity/sill](https://github.com/Saffsanity/sill) is the source for everything under `vendor/sill`: the Mac app, the iPad app and the iPhone app. Check it for features and fixes on a regular basis.
+2. **The Galaxy viewer is ours now.** It started from [rahimnathwani/sill-android](https://github.com/rahimnathwani/sill-android) v0.1.0, and AppShare's version has since gone further. Treat `vendor/sill-android` as AppShare's own code. Look at rahimnathwani/sill-android and aminehmida/sill-android only for a specific fix or idea, and expect to skip most of it.
+3. **Take a change only when it is better than what AppShare has.** Compare the upstream change with AppShare's current behaviour on the owner's devices. Port it, adapt it, or skip it, and write down which and why. Don't take a change because it is new.
+4. **Port into AppShare; don't merge upstream branches.** Bring a change in as a port on an AppShare branch. Upstream rewrites files AppShare has changed, so a merge would undo AppShare's work.
+5. **AppShare's features win.** A port must keep AppShare's app identities and pairing, its app-only permissions, the private device network, the wire format shared by all clients, and the layouts for the iPhone Duo and the Galaxy Fold. Don't restore legacy discovery or pairing identifiers. Losing an AppShare feature is a High finding.
+6. **Keep the three clients in step.** When a port changes the Mac host or the wire format, make the matching change in the Apple viewer and the Galaxy viewer, or negotiate the extension so an older client keeps working.
+7. **Skip what isn't ours.** Leave out upstream version bumps, changelogs, update channels, bundle identifiers and signing settings.
+8. **Record every decision in this file.** Add a dated line under Review coverage for what was looked at, and a dated line under Adopted changes for each port, adaptation or skip, with the upstream link, the author's credit and the reason. Move a baseline in the table only after that record is written. Keep the licence files and notices that came with the source.
+9. **Review and test like any other change.** A port gets one review and its checks run before it reaches `main`. Anything the owner can see goes on the test list.
+10. **Nothing goes back without the owner's word.** The upstream remotes are for fetching. Don't push to them, and don't open a pull request or an issue on Sill or either Sill Android repository unless the owner asks for that exact change.
+
 ## Review coverage
 
 - 2026-12-03 — Assessed [Saffsanity/sill#471](https://github.com/Saffsanity/sill/issues/471) and [Saffsanity/sill#472](https://github.com/Saffsanity/sill/issues/472) against Sill main `16a7d44230e5c13eaa79fd170a83b90825669885`. Both are open reports. Neither names a commit or pull request. The comparison baselines are unchanged.
