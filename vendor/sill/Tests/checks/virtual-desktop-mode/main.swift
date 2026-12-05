@@ -1525,7 +1525,8 @@ func stripSwiftComments(_ source: String) -> String {
     var i = 0
     while i < chars.count {
         if chars[i] == "/" && i + 1 < chars.count && chars[i + 1] == "/" {
-            while i < chars.count && chars[i] != "\n" { i += 1 }
+            i += 2
+            while i < chars.count && chars[i] != "\n" && chars[i] != "\r" { i += 1 }
             continue
         }
         if chars[i] == "/" && i + 1 < chars.count && chars[i + 1] == "*" {
@@ -1612,75 +1613,7 @@ struct SrcTok {
 }
 
 func srcTokens(_ text: String) -> [SrcTok] {
-    var out: [SrcTok] = []
-    var i = text.startIndex
-    func ident(_ c: Character) -> Bool { c.isLetter || c.isNumber || c == "_" || c == "$" }
-    func emit(_ end: String.Index) {
-        out.append(SrcTok(text: String(text[i..<end]), lower: i, upper: end))
-        i = end
-    }
-    let operators = ["===", "...", "..<", ">>=", "<<=", "??", "->", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "?."]
-    while i < text.endIndex {
-        let c = text[i]
-        if c == "\n" { emit(text.index(after: i)); continue }
-        if c == "\r" || c == " " || c == "\t" { i = text.index(after: i); continue }
-        if c == "/" {
-            let next = text.index(after: i)
-            if next < text.endIndex, text[next] == "/" {
-                i = next
-                while i < text.endIndex, text[i] != "\n" { i = text.index(after: i) }
-                continue
-            }
-            if next < text.endIndex, text[next] == "*" {
-                i = text.index(after: next)
-                while i < text.endIndex {
-                    let after = text.index(after: i)
-                    if text[i] == "*", after < text.endIndex, text[after] == "/" {
-                        i = text.index(after: after)
-                        break
-                    }
-                    i = text.index(after: i)
-                }
-                continue
-            }
-        }
-        if c == "\"" {
-            var j = text.index(after: i)
-            while j < text.endIndex {
-                if text[j] == "\\" {
-                    j = text.index(after: j)
-                    if j < text.endIndex { j = text.index(after: j) }
-                    continue
-                }
-                if text[j] == "\"" { j = text.index(after: j); break }
-                j = text.index(after: j)
-            }
-            emit(j)
-            continue
-        }
-        if c == "#" {
-            var j = text.index(after: i)
-            while j < text.endIndex, ident(text[j]) { j = text.index(after: j) }
-            emit(j)
-            continue
-        }
-        var matched = false
-        for op in operators {
-            guard let end = text.index(i, offsetBy: op.count, limitedBy: text.endIndex), text[i..<end] == op else { continue }
-            emit(end)
-            matched = true
-            break
-        }
-        if matched { continue }
-        if ident(c) {
-            var j = text.index(after: i)
-            while j < text.endIndex, ident(text[j]) { j = text.index(after: j) }
-            emit(j)
-            continue
-        }
-        emit(text.index(after: i))
-    }
-    return out
+    swiftSourceTokens(text).map { SrcTok(text: $0.text, lower: $0.start, upper: $0.end) }
 }
 
 
@@ -1830,6 +1763,18 @@ let expectedPickerCalls = [
     "receiveLoop onScopedPicker ( message , c , lockAtArrival , selected , foreground )",
     "receiveLoop onScopedPicker ( message , c , lockAtArrival , nil , client . pickerForeground ( ) )",
 ]
+let pickerWatchedNames: Set<String> = ["onScopedPicker"]
+let expectedPickerPlaces = [
+    "- onScopedPicker",
+    "receiveLoop onScopedPicker",
+    "receiveLoop onScopedPicker",
+    "receiveLoop onScopedPicker",
+    "receiveLoop onScopedPicker",
+]
+let expectedPickerDeclarations = [
+    "- var onScopedPicker",
+    "receiveLoop let onScopedPicker",
+]
 
 func rejectRouting() {
     pickerDriveError = "unrecognized control flow in receive routing; update the check"
@@ -1937,7 +1882,10 @@ func driveScopedPicker(_ source: String, _ request: PickerRequest) -> [PickerCal
         return nil
     }
     let span = Array(tokens[member.open...pickerClose])
-    if !matchReceive(span, swiftSourceTokens(shippedText)) || pickerCalls(tokens) != expectedPickerCalls {
+    if !matchReceive(span, swiftSourceTokens(shippedText)) || pickerCalls(tokens) != expectedPickerCalls
+        || !swiftConditionalLines(tokens, open: member.open, close: member.close).isEmpty
+        || swiftNamePlaces(tokens, pickerWatchedNames) != expectedPickerPlaces
+        || swiftDeclarations(tokens, pickerWatchedNames) != expectedPickerDeclarations {
         rejectRouting()
         return nil
     }
