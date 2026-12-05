@@ -2191,9 +2191,11 @@ do {
           && stream.contains("let canRestoreKeyboard = !usesScopedViewer && tourOwner == nil && !tourUnavailable"),
           "an incoming file interrupts a pending or visible tour in either viewer and suppresses software-keyboard restoration")
 
-    func focusDecision(settingsOpen: Bool, tourOnScreen: Bool, fileClaim: UUID?, handoff: Bool = false) -> (Bool, Bool)? {
+    func focusDecision(settingsOpen: Bool, tourOnScreen: Bool, fileClaim: UUID?, handoff: Bool = false,
+                       hintShown: Bool = true, composer: Bool = false) -> (Bool, Bool)? {
         productionFocus(stream, FocusScene(settingsOpen: settingsOpen, tourOnScreen: tourOnScreen,
-                                            fileClaim: fileClaim != nil, tourHandoff: handoff))
+                                            fileClaim: fileClaim != nil, hintShown: hintShown,
+                                            composer: composer, tourHandoff: handoff))
     }
     let firstOffer = UUID()
     let phases: [(name: String, settingsOpen: Bool, tourOnScreen: Bool, takers: Set<HardwareKeyboardPolicy.Taker>)] = [
@@ -2222,6 +2224,10 @@ do {
           "a file consent claim keeps the scoped field from requesting focus")
     check(focusDecision(settingsOpen: false, tourOnScreen: false, fileClaim: nil).map { asked in asked.0 && asked.1 } == true,
           "the scoped field requests focus once Settings and the tour have both released it")
+    check(focusDecision(settingsOpen: true, tourOnScreen: false, fileClaim: nil, hintShown: false).map { denied in !denied.0 && !denied.1 } == true,
+          "a clearing hint while focus is denied does not request the keyboard")
+    check(focusDecision(settingsOpen: false, tourOnScreen: false, fileClaim: nil, composer: true).map { denied in !denied.0 && !denied.1 } == true,
+          "an active composer with a focused hint does not request the keyboard")
     check(focusDecision(settingsOpen: false, tourOnScreen: false, fileClaim: nil, handoff: true).map { denied in !denied.0 && !denied.1 } == true,
           "after Settings closes and before the card appears, an active handoff keeps the scoped field from requesting the keyboard")
     check(TourPolicy.fileConsentClaim(offer: UUID(), retained: firstOffer, interruptingTour: false) == nil,
