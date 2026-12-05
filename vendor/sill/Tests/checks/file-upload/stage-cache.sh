@@ -15,6 +15,46 @@ require_different() {
         exit 1
     fi
 }
+# Every entry: relative path, type, mode, symlink target, regular-file hash, and the first
+# path that shares its inode. A later tree has to match the whole record.
+snapshot_bundle() {
+    python3 - "$1" <<'PY'
+import hashlib, os, stat, sys
+root = os.path.abspath(sys.argv[1])
+paths = [root]
+for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    for name in list(dirnames):
+        path = os.path.join(dirpath, name)
+        paths.append(path)
+        if os.path.islink(path):
+            dirnames.remove(name)
+    for name in filenames:
+        paths.append(os.path.join(dirpath, name))
+listed = []
+for path in paths:
+    rel = "." if os.path.abspath(path) == root else os.path.relpath(path, root)
+    listed.append((rel, path))
+listed.sort()
+groups = {}
+for rel, path in listed:
+    st = os.lstat(path)
+    groups.setdefault((st.st_dev, st.st_ino), []).append(rel)
+same = {rel: min(names) for names in groups.values() for rel in names}
+for rel, path in listed:
+    st = os.lstat(path)
+    mode = format(st.st_mode & 0o777, "04o")
+    if stat.S_ISLNK(st.st_mode):
+        kind, target, digest = "symlink", os.readlink(path), "-"
+    elif stat.S_ISDIR(st.st_mode):
+        kind, target, digest = "dir", "-", "-"
+    elif stat.S_ISREG(st.st_mode):
+        kind, target = "file", "-"
+        digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
+    else:
+        kind, target, digest = "other", "-", "-"
+    sys.stdout.write("%s\t%s\t%s\t%s\t%s\t%s\n" % (rel, kind, mode, target, digest, same[rel]))
+PY
+}
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../../../.." && pwd)"
 verifier="${1:?pass the built appshare-ipad-refresh CLI}"
@@ -86,6 +126,9 @@ fill_app() {
     printf '%s\n' "$label" > "$app/Contents/Info.plist"
     printf '%s\n' "$label" > "$app/Contents/Resources/payload"
     printf '%s\n' "$label" > "$app/Contents/MacOS/AppShare"
+    chmod 0755 "$app" "$app/Contents" "$app/Contents/MacOS" "$app/Contents/Resources"
+    chmod 0644 "$app/marker" "$app/Contents/Info.plist" "$app/Contents/Resources/payload"
+    chmod 0755 "$app/Contents/MacOS/AppShare"
 }
 fill_app "$work/installed/AppShare.app" incumbent
 fill_app "$work/new/AppShare.app" candidate
@@ -108,8 +151,7 @@ fill_app "$work/new/AppShare.app" replacement
 test "$installed_before" != "$(cat "$work/new/AppShare.app/marker")"
 test "$(cat "$work/installed/AppShare.app/Contents/Resources/payload")" != "$(cat "$work/new/AppShare.app/Contents/Resources/payload")"
 test "$(cat "$work/installed/AppShare.app/Contents/MacOS/AppShare")" != "$(cat "$work/new/AppShare.app/Contents/MacOS/AppShare")"
-rm -rf "$work/complete-app"
-/usr/bin/ditto "$work/installed/AppShare.app" "$work/complete-app"
+snapshot_bundle "$work/installed/AppShare.app" >"$work/bundle.before"
 rc=0
 "$work/router/deploy-mac-app.sh" --dest "$work/installed" --no-quit --no-launch "$work/new/AppShare.app" >"$work/downgrade.log" 2>&1 || rc=$?
 test "$rc" != 0
@@ -117,11 +159,10 @@ grep -Fq 'the staged iPad app would lose its Share extension' "$work/downgrade.l
 test "$(shasum -a 256 < "$work/cache/AppShare.ipa")" = "$complete_ipa"
 test "$(shasum -a 256 < "$work/cache/AppShare.ipa.stamp")" = "$complete_stamp"
 test "$(cat "$work/installed/AppShare.app/marker")" = "$installed_before"
-bundle_status=0
-/usr/bin/diff -rq "$work/complete-app" "$work/installed/AppShare.app" >"$work/bundle.diff" || bundle_status=$?
-if [[ "$bundle_status" -ne 0 ]]; then
+snapshot_bundle "$work/installed/AppShare.app" >"$work/bundle.after"
+if ! cmp -s "$work/bundle.before" "$work/bundle.after"; then
     printf 'refused deploy changed the installed bundle\n' >&2
-    cat "$work/bundle.diff" >&2
+    diff -u "$work/bundle.before" "$work/bundle.after" >&2 || true
     exit 1
 fi
 test ! -e "$work/installed/.AppShare-deploy"
