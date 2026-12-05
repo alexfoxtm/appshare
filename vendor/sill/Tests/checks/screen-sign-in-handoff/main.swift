@@ -299,13 +299,14 @@ final class Harness: @unchecked Sendable {
     private var _holder: ScreenSignInHandoffHolder?
     private var _gone = false
     private var step = 0
-    var autoAck = true
+    private let autoAck: Bool
     var frames: [F] { lock.lock(); defer { lock.unlock() }; return _frames }
     var ended: [ScreenSignIn.Reason?] { lock.lock(); defer { lock.unlock() }; return _ended }
     var holder: ScreenSignInHandoffHolder? { lock.lock(); defer { lock.unlock() }; return _holder }
     var gone: Bool { lock.lock(); defer { lock.unlock() }; return _gone }
 
-    init(handoff: Bool) {
+    init(handoff: Bool, acknowledgePictures: Bool = true) {
+        autoAck = acknowledgePictures
         fence.look(screen: .locked, console: .thisUser)
         let fence = fence
         let epoch = fence.snapshot.epoch
@@ -467,8 +468,7 @@ do {   // Not negotiated ([1]): the raw unlock cancels the socket at once, as be
 }
 
 do {   // [2] whose picture was never acknowledged: closed, never held.
-    let h = Harness(handoff: true)
-    h.autoAck = false
+    let h = Harness(handoff: true, acknowledgePictures: false)
     check(waitUntil(10) { h.pictures() >= 1 }, "unacknowledged: a picture went")
     h.fence.note(.screenUnlocked)
     h.relay.rawChanged()
