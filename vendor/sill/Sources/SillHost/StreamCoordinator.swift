@@ -15118,6 +15118,25 @@ extension StreamCoordinator {
             && InstalledApps.matchesBundle(at: app.bundleURL, verifiedPath: verifiedPath)
     }
 
+    /// A helper window folded under a Dock tile's row belongs to that tile's installation: the process at `pid` is still
+    /// running with this launch, and macOS reports both its bundle and its executable, each strictly inside the
+    /// verified bundle once links are resolved, compared by whole path components (`X.app/Contents/…` is inside
+    /// `X.app`; `X 2.app/…` and another copy are not). Bundle ids prove nothing here: every copy's helper has the same.
+    /// Without that evidence the window is not the tile's. `ifGone` is the answer when that process no longer runs
+    /// with this launch: false when choosing; true while granting, where the grant's own owner checks refuse it.
+    nonisolated private static func macDockHelperInstalled(pid: Int32, launched: WindowOwnerLaunch,
+                                                           verifiedPath: String, ifGone: Bool = false) -> Bool {
+        guard pid > 0, let live = NSRunningApplication(processIdentifier: pid), !live.isTerminated,
+              launched.matches(live) else { return ifGone }
+        let root = URL(fileURLWithPath: verifiedPath).standardizedFileURL.pathComponents
+        func inside(_ url: URL?) -> Bool {
+            guard let url, url.isFileURL, root.count > 1 else { return false }
+            let parts = url.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+            return parts.count > root.count && Array(parts.prefix(root.count)) == root
+        }
+        return inside(live.bundleURL) && inside(live.executableURL)
+    }
+
     /// App Windows: the app's most recent eligible window, through the window picker's own grant (`grantPicked`):
     /// the first window choice of that exact running copy in the picker's order, else its minimized or off-screen
     /// window, else the app itself (shown on pick, as the picker does); a closed app launches as the installed-app
@@ -15125,7 +15144,10 @@ extension StreamCoordinator {
     /// The share's controls are the picker's, so a Dock tap never grants more than a pick would. After the picker's
     /// window lookup the running copy must still be running. A running app macOS lists with no process (pid -1) must be
     /// the only running app with its bundle id, at this installation, before and after that lookup, and shares only a
-    /// helper's window folded under its row; the grant rechecks that helper's process and launch. Right before the grant, and inside it immediately before
+    /// helper's window folded under its row; the grant rechecks that helper's process and launch. Any helper window
+    /// folded under the row, for either kind of running app, is a choice only while its live process's bundle and
+    /// executable are inside this installation (`macDockHelperInstalled`), checked before choosing and again whenever
+    /// the grant checks it is still wanted. Right before the grant, and inside it immediately before
     /// each launch, reopen, activation, unminimize, new window or window focus, running app or closed, the Dock must
     /// still list the tile and the installation must be the one the catalog showed (`MacDockActCheck`); the
     /// installation is also checked after every wait of the grant.
@@ -15182,13 +15204,20 @@ extension StreamCoordinator {
                                                        : "\(entry.name) couldn’t be matched on this Mac.")
                     return
                 }
+                // Filtered before choosing, so another copy's helper ranked first cannot hide this installation's.
                 let own = sources.filter { candidate in
                     guard !candidate.isClosedApp,
                           candidate.bundleID.compare(entry.bundleID, options: .caseInsensitive) == .orderedSame else { return false }
-                    // A pid -1 app: only a helper's window folded under its row. The choice keeps the helper's pid and
-                    // launch, which the grant rechecks against the live owner before sharing.
-                    guard let launched else { return candidate.ownerBundleID != nil && candidate.isExactWindow }
-                    if candidate.ownerBundleID != nil || candidate.pid == -1 { return true }
+                    // A helper's window folded under the row, pid -1 app or not: only when the helper's live process
+                    // is inside this installation. The choice keeps the helper's pid and launch, which the grant
+                    // rechecks against the live owner, with this proof, until it shares.
+                    if candidate.ownerBundleID != nil {
+                        return candidate.isExactWindow
+                            && Self.macDockHelperInstalled(pid: candidate.pid, launched: candidate.launched, verifiedPath: url.path)
+                    }
+                    // Otherwise only the running copy's own windows; a pid -1 app has none, and a row with no process
+                    // proves no installation.
+                    guard let launched else { return false }
                     return candidate.pid == running.processIdentifier && candidate.launched == launched
                 }
                 guard let pick = MacDockLayout.windowSource(own) else {
@@ -15216,6 +15245,14 @@ extension StreamCoordinator {
             // immediately before each launch, reopen, activation or window it brings up, the Dock must still list
             // the tile too (`beforeAct`).
             let sameInstallation: @Sendable () -> Bool = { entry.installation.stillAt(entry.bundlePath) }
+            // A folded helper's process must stay inside it as well, through the grant's last check. A helper that
+            // quit or relaunched meanwhile is the grant's owner checks' to refuse, with their own note.
+            let helper = source.ownerBundleID == nil ? nil : (pid: source.pid, launched: source.launched, path: url.path)
+            let helperInstalled: @Sendable () -> Bool = {
+                helper.map {
+                    Self.macDockHelperInstalled(pid: $0.pid, launched: $0.launched, verifiedPath: $0.path, ifGone: true)
+                } ?? true
+            }
             Stats.shared.bump(running == nil ? "macDock.windows.launch" : "macDock.windows.share")
             if self.scopedShare?.connection === connection {
                 self.stopScopedShare(reason: "viewer.windowChoice", windowSwitch: false, keepConnection: true)
@@ -15225,7 +15262,7 @@ extension StreamCoordinator {
                 guard let self else { return }
                 let granted = await self.grantPicked(source, ticket: ticket, to: connection,
                                                      foreground: { foreground() && modes.selected == selection
-                                                         && sameInstallation() },
+                                                         && sameInstallation() && helperInstalled() },
                                                      beforeAct: act.allows)
                 if granted {
                     answer(true, nil)
