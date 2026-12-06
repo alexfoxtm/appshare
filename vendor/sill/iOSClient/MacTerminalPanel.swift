@@ -726,7 +726,9 @@ private final class MacTerminalKeyRow: UIInputView {
         hide.configuration?.image = UIImage(systemName: "keyboard.chevron.compact.down")
         addSubview(hide)
         rowLeading = scroll.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor)
-        hideTrailing = hide.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -Self.padding)
+        // Bounds, not the safe-area guide: that guide's trailing inset can be the landscape
+        // status strip, which is still on screen, and would leave a blank gap past the key.
+        hideTrailing = hide.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.padding)
         NSLayoutConstraint.activate([
             rowLeading,
             scroll.trailingAnchor.constraint(equalTo: hide.leadingAnchor, constant: -Self.padding),
@@ -755,7 +757,9 @@ private final class MacTerminalKeyRow: UIInputView {
 
     override func layoutSubviews() {
         var leading: CGFloat = 0
-        var trailing = Self.padding
+        // The hide key stays at the accessory's visible trailing edge. Only the part that
+        // falls outside the window is inset; a book fold does not open a blank gap beside it.
+        let trailing = Self.padding + offWindowTrailing()
         if let terminal, let terminalWindow = terminal.window, let scene = terminalWindow.windowScene, window != nil {
             // UIKit can host the accessory in a separate window. Convert through the scene's
             // screen so the row also works when the system keyboard already fits on one page.
@@ -770,9 +774,8 @@ private final class MacTerminalKeyRow: UIInputView {
                 let minimumWidth = 2 * Self.target + 4 * Self.padding
                 let center = CGPoint(x: terminal.bounds.midX, y: terminal.bounds.midY)
                 let terminalOnLeft = convert(terminal.convert(center, to: screen), from: screen).x < band.midX
-                if leftWidth >= minimumWidth && (terminalOnLeft || rightWidth < minimumWidth) {
-                    trailing += safe.maxX - band.minX
-                } else if rightWidth >= minimumWidth {
+                let keepOnLeadingPage = leftWidth >= minimumWidth && (terminalOnLeft || rightWidth < minimumWidth)
+                if !keepOnLeadingPage, rightWidth >= minimumWidth {
                     leading = band.maxX - safe.minX
                 }
             }
@@ -780,6 +783,16 @@ private final class MacTerminalKeyRow: UIInputView {
         if rowLeading.constant != leading { rowLeading.constant = leading }
         if hideTrailing.constant != -trailing { hideTrailing.constant = -trailing }
         super.layoutSubviews()
+    }
+
+    /// How far this accessory's trailing edge sits past its window. The safe-area trailing
+    /// inset is separate: on the Duo it can be the 84 pt side strip, which is still visible.
+    private func offWindowTrailing() -> CGFloat {
+        guard let window else { return 0 }
+        let inWindow = convert(bounds, to: window)
+        let visible = inWindow.intersection(window.bounds)
+        guard !visible.isNull, !visible.isEmpty else { return 0 }
+        return max(0, bounds.maxX - convert(visible, from: window).maxX)
     }
 
     private static func bookDivision(in window: UIWindow) -> CGRect? {
