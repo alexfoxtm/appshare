@@ -768,7 +768,7 @@ class MainActivity : Activity() {
             if (!it.hideKeyboard()) streamView?.showViewerModeOptions()
             return
         }
-        if (streamView?.dismissMirrorKeyboard() == true || streamView?.dismissInlineKeyboard() == true ||
+        if (streamView?.dismissMirrorKeyboard(byPerson = true) == true || streamView?.dismissInlineKeyboard() == true ||
             streamView?.dismissTerminalKeyboard() == true ||
             streamView?.dismissScopedKeyboard(manual = true) == true ||
             streamView?.dismissComposer() == true || choiceDialog.navigateBack()) return

@@ -664,7 +664,7 @@ class StreamView(
             }
             if (imeVisible && !visible) {
                 retireTerminalInput()
-                if (mirrorInput != null && fieldImeTarget !== mirrorInput) dismissMirrorKeyboard(hide = false)
+                if (mirrorInput != null && fieldImeTarget !== mirrorInput) dismissMirrorKeyboard(hide = false, byPerson = true)
                 if (scopedInput != null && fieldImeTarget !== scopedInput) dismissScopedKeyboard(hide = false, manual = true)
             }
             imeVisible = visible
@@ -1948,7 +1948,7 @@ class StreamView(
     }
 
     private fun toggleMirrorKeyboard(fromSheet: Boolean = false) {
-        if (!canSendMirrorInput() || dismissMirrorKeyboard()) return
+        if (!canSendMirrorInput() || dismissMirrorKeyboard(byPerson = true)) return
         // A Session controls row dismisses its dialog before the stream regains window focus.
         if (fromSheet && !hasWindowFocus()) mirrorKeyboardOnFocus = true else openMirrorKeyboard()
     }
@@ -1995,10 +1995,12 @@ class StreamView(
 
     /**
      * [deliberate]: the person dismissed the keyboard or changed what the Mac shows, so the current text hint no longer
-     * opens it; otherwise local input only went away and the hint opens it again when input comes back.
+     * opens it; otherwise local input only went away and the hint opens it again when input comes back. [byPerson]:
+     * the person put it away (the system's Hide, the keyboard button, Back), so a text hint opens it again only after
+     * their next picture tap, even one answering a tap they made before.
      */
-    fun dismissMirrorKeyboard(hide: Boolean = true, deliberate: Boolean = true): Boolean {
-        mirrorFieldKeyboard.closed(deliberate)
+    fun dismissMirrorKeyboard(hide: Boolean = true, deliberate: Boolean = true, byPerson: Boolean = false): Boolean {
+        if (byPerson) mirrorFieldKeyboard.putAway() else mirrorFieldKeyboard.closed(deliberate)
         val pending = mirrorKeyboardOnFocus
         mirrorKeyboardOnFocus = false
         val input = mirrorInput ?: return pending
@@ -4380,7 +4382,11 @@ class StreamView(
         invalidate()
     }
 
-    private fun pointer(action: PointerAction, p: Pair<Double, Double>) = send(Input.pointer(action, p.first, p.second))
+    private fun pointer(action: PointerAction, p: Pair<Double, Double>) {
+        // The Mac answers a Mirror release with a field hint, which may open a keyboard the person put away.
+        if (viewerMirrorMode && action == PointerAction.LEFT_UP && canSendMirrorInput()) mirrorFieldKeyboard.tapped()
+        send(Input.pointer(action, p.first, p.second))
+    }
 
     /** A view point inside the letterboxed, zoomed picture. The margin is not a window point. */
     private fun scopedPicturePoint(x: Float, y: Float): Pair<Double, Double>? =

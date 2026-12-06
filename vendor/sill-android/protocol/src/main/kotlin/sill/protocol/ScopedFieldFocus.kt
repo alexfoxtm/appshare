@@ -6,7 +6,8 @@ data class MirrorKeyboardChange(val open: Boolean, val close: Boolean, val autom
  * The viewer's Mirror keyboard and the Mac's field hints, kept the way App Windows keeps its keyboard: the current
  * text hint opens the keyboard when local input is ready, and opens it again when input comes back after it went
  * away (window focus, the grant's first frame, a sheet), until the person dismisses the keyboard or a later hint
- * replaces it. The caller passes only hints for the current control scope.
+ * replaces it. Once the person puts it away, only a text hint after their next picture tap opens it. The caller
+ * passes only hints for the current control scope.
  */
 class MirrorFieldKeyboard {
     /** The latest hint. A hint that does not follow it changes nothing. */
@@ -17,6 +18,12 @@ class MirrorFieldKeyboard {
     /** The open keyboard came from a hint, so a none or secure hint closes it. */
     var automatic = false
         private set
+    /**
+     * The person put the keyboard away ([putAway]) and has not tapped the picture since. The Mac answers a tap
+     * with a later hint, so the answer to a tap made before they put it away can still arrive afterwards; until
+     * the next picture tap no text hint opens the keyboard.
+     */
+    private var awaitingTap = false
 
     /** A hint from the Mac. [ready]: local input can take keys for the hint's control scope now. */
     fun observe(next: ScopedFieldFocus, ready: Boolean, keyboardOpen: Boolean): MirrorKeyboardChange {
@@ -25,8 +32,8 @@ class MirrorFieldKeyboard {
             return MirrorKeyboardChange(open = false, close = false, automatic = automatic)
         }
         hint = next
-        wanted = next.state == ScopedFieldFocus.State.TEXT
-        val change = ScopedFieldFocus.mirrorKeyboard(next.state, ready, keyboardOpen, automatic)
+        wanted = next.state == ScopedFieldFocus.State.TEXT && !awaitingTap
+        val change = ScopedFieldFocus.mirrorKeyboard(next.state, ready && !awaitingTap, keyboardOpen, automatic)
         if (!change.open) automatic = change.automatic
         return change
     }
@@ -47,6 +54,18 @@ class MirrorFieldKeyboard {
     fun closed(deliberate: Boolean) {
         automatic = false
         if (deliberate) wanted = false
+    }
+
+    /** The person put the keyboard away (the system's Hide, the keyboard button, Back): closed deliberately, and
+     *  held down until their next picture tap. */
+    fun putAway() {
+        closed(deliberate = true)
+        awaitingTap = true
+    }
+
+    /** A picture tap went to the Mac: the hint that answers it may open the keyboard. */
+    fun tapped() {
+        awaitingTap = false
     }
 }
 
