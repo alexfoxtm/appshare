@@ -9,7 +9,9 @@ the Mac moving the mark. In windows mode: one tile per window of the shared app 
 short titles, the shown window marked, the picker tile last, an older Mac's windows listed but inert, and
 no Dock once the shown window closes. The Dock offered with tiles or a shortcut that can act (one display with
 no Spaces still has it), and the Mirror toolbar's actions after the tiles as the toolbar offers them, Disconnect
-in Settings' place while busy. When the Dock shows and hides (3 s after the last touch on it, a
+in Settings' place while busy. The Mirror Dock and the toolbar's Display control only over a live Mirror
+picture: not once the Mac's capture ended, while the display opens, locked, under a sheet or in a scene that is
+not active; an older Mac's picture with no display metadata is live. When the Dock shows and hides (3 s after the last touch on it, a
 pick, a tap outside, nothing left to show) and when its handle fades and comes back; the next wake, which is
 the deadline of what is visible (a Dock opened over a showing handle wakes at its own 3 s); the handle's tap and
 upward swipe.

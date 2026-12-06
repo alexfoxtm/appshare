@@ -353,6 +353,11 @@ struct ContentView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { mirrorDock = DockPresence() }
         }
+        // The live picture gone (the Mac's capture ended, the display is opening again, a sheet covers it):
+        // the Dock goes with it, so the Display control never shows a Dock that is not on screen.
+        .onChange(of: mirrorDockLive) { _, live in
+            if !live { mirrorDock.emptied(at: DockClock.now) }
+        }
         // Tells MacMenuHub which window shows this session: the iPad's menu bar shows its menus while
         // it is the app's one window.
         return mirrorLifecycle.background(WindowSessionObserver(client: client))
@@ -551,9 +556,19 @@ struct ContentView: View {
         }
     }
 
-    /// The Dock is there to open while it has tiles or a shortcut that can act.
+    /// The live Mirror picture the Dock shows over (MirrorDockSurface). The same test mounts the DockLayer
+    /// in `mirrorSurface` and enables the toolbar's Display control.
+    private var mirrorDockLive: Bool {
+        MirrorDockSurface.live(picture: client.viewerModePicked == .mirror && client.viewerModeState?.active == .mirror
+                                   && client.active == .desktop,
+                               opening: openingMirrorDisplay, locked: client.lockWhy != nil || client.lockShade != nil,
+                               sceneActive: scenePhase == .active, covered: showingMirrorPreviews || choosingMode)
+    }
+
+    /// The Dock is there to open on the live picture, while it has tiles or a shortcut that can act.
     private var mirrorDockOffered: Bool {
-        mirrorDockItems.offered(shortcutsEnabled: mirrorDockShortcuts.map(\.enabled))
+        MirrorDockSurface.offered(live: mirrorDockLive, items: mirrorDockItems,
+                                  shortcutsEnabled: mirrorDockShortcuts.map(\.enabled))
     }
 
     /// Any touch on the picture brings the Dock's handle back (at most one update a second).
@@ -588,7 +603,7 @@ struct ContentView: View {
             }
             // The Dock floats over the picture's bottom edge and reserves no room: the picture keeps its
             // size under it. Its touches never reach the Mac.
-            if scenePhase == .active, !showingMirrorPreviews, !choosingMode {
+            if mirrorDockLive {
                 DockLayer(items: mirrorDockItems, shortcuts: mirrorDockShortcuts, icon: { _ in nil },
                           presence: $mirrorDock, now: $mirrorDockNow, pick: pickMirrorDock)
             }

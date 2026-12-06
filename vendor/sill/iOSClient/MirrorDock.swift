@@ -83,6 +83,24 @@ enum MirrorDockShortcut: Equatable {
     }
 }
 
+/// Where Full Screen Mirror's Dock can show: over a live Mirror picture only. The same test mounts the
+/// Dock and enables the toolbar's Display control, so Display never claims a Dock that is not on screen:
+/// not over "Mirroring has stopped" (the Mac's capture ended while the viewer stays in Mirror), the opening
+/// display, the lock screen, a sheet over the picture, or a scene that is not active. An older Mac's
+/// picture with no display metadata is live too: the test reads none.
+enum MirrorDockSurface {
+    /// `picture`: Mirror is picked, the Mac's active mode is Mirror and its desktop is shown.
+    static func live(picture: Bool, opening: Bool, locked: Bool, sceneActive: Bool, covered: Bool) -> Bool {
+        picture && !opening && !locked && sceneActive && !covered
+    }
+
+    /// The Dock is there to open (its handle, the toolbar's Display control) on a live surface, with tiles
+    /// or a shortcut that can act.
+    static func offered(live: Bool, items: DockItems, shortcutsEnabled: [Bool]) -> Bool {
+        live && items.offered(shortcutsEnabled: shortcutsEnabled)
+    }
+}
+
 enum DockModel {
     /// A window tile's title is cut to this many characters; VoiceOver reads all of it.
     static let shortTitle = 24

@@ -109,6 +109,33 @@ check(busy.map(\.shortcut) == [.framing, .keyboard, .disconnect], "busy: Disconn
 check(busy.map(\.enabled) == [false, false, true], "busy: only Disconnect can act, as on the toolbar")
 check(bare.offered(shortcutsEnabled: busy.map(\.enabled)), "busy with no tiles: the Dock still offers Disconnect")
 
+// The Dock shows only over a live Mirror picture, and the toolbar's Display control offers it only there.
+// The Mac's capture ending leaves the viewer in Mirror over "Mirroring has stopped", where Settings could
+// still act: Display must not toggle a Dock that is not on screen.
+func live(picture: Bool = true, opening: Bool = false, locked: Bool = false, sceneActive: Bool = true,
+          covered: Bool = false) -> Bool {
+    MirrorDockSurface.live(picture: picture, opening: opening, locked: locked, sceneActive: sceneActive, covered: covered)
+}
+check(live(), "a live Mirror picture shows the Dock")
+check(!live(picture: false), "the Mac's capture ended (Mirroring has stopped): no Dock")
+check(!live(opening: true), "the display still opening: no Dock")
+check(!live(locked: true), "the lock screen: no Dock")
+check(!live(sceneActive: false), "a scene that is not active: no Dock")
+check(!live(covered: true), "a sheet over the picture: no Dock")
+check(!MirrorDockSurface.offered(live: live(picture: false), items: bare, shortcutsEnabled: idle.map(\.enabled)),
+      "capture ended: Display offers no Dock, though Settings could act")
+check(!MirrorDockSurface.offered(live: false, items: olderTwo, shortcutsEnabled: idle.map(\.enabled)),
+      "capture ended: no Dock with tiles either")
+check(MirrorDockSurface.offered(live: live(), items: bare, shortcutsEnabled: idle.map(\.enabled)),
+      "a live session with shortcuts only keeps its Dock")
+check(MirrorDockSurface.offered(live: live(), items: olderTwo, shortcutsEnabled: []), "a live session with tiles has its Dock")
+check(!MirrorDockSurface.offered(live: live(), items: bare, shortcutsEnabled: [false, false, false]),
+      "live, but nothing can act: no Dock")
+// An older Mac's view-only Mirror offer has no display metadata: no tiles, a live picture, the shortcuts.
+let olderOffer = DockModel.mirror(nil, canPickDisplay: true, canSwitchDesktop: true)
+check(MirrorDockSurface.offered(live: live(), items: olderOffer, shortcutsEnabled: idle.map(\.enabled)),
+      "an older Mac's picture with no display metadata: the Dock is offered for its shortcuts")
+
 // A Space changed on the Mac while the Dock is open: the same tiles, the mark moved.
 let before = DockModel.mirror(mirror(spaces: spaces(4, current: 1)), canPickDisplay: true, canSwitchDesktop: true)
 let after = DockModel.mirror(mirror(spaces: spaces(4, current: 3, revision: later)), canPickDisplay: true, canSwitchDesktop: true)
