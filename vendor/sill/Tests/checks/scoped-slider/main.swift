@@ -188,6 +188,16 @@ func roundTrips(_ message: ScopedSlider) -> Bool { ScopedSlider.decode(message.e
         let movedDuringLastIdentity = ask(current, 72)
         fresh.onIdentity = nil
         fresh.inWindow = true
+        // The last grant check (2, after the one before the set's own read) looks up the window's live bounds; the
+        // app moves the slider into another window meanwhile, and the window keeps its bounds.
+        current = reopen()
+        var grants = 0
+        let movedDuringGrant = ask(current, 72, allowsAction: {
+            grants += 1
+            if grants == 2 { fresh.inWindow = false }
+            return true
+        })
+        fresh.inWindow = true
         current = reopen()
         session.forget()
         let paused = ask(current, 60)
@@ -198,11 +208,12 @@ func roundTrips(_ message: ScopedSlider) -> Bool { ScopedSlider.decode(message.e
               && outside?.status == .refused && lateRefusal?.status == .refused && refused?.status == .refused
               && foreign == nil && rescaled?.status == .refused && disabled?.status == .refused
               && renamed?.status == .refused && movedDuringRead?.status == .refused && paused?.status == .refused
-              && movedDuringLastIdentity?.status == .refused
+              && movedDuringLastIdentity?.status == .refused && movedDuringGrant?.status == .refused && grants == 2
               && between?.status == .refused && between?.value == 75 && fresh.writes.isEmpty && fresh.attempts == 0
               && ticks.writes == [75],
               "a replaced target, an out-of-range or off-tick value, a changed scale, a disabled slider, a renamed "
-                  + "control, one moved out of the window during the value read or the last identifier read, a retired "
+                  + "control, one moved out of the window during the value read, the last identifier read or the last "
+                  + "grant check's bounds lookup, a retired "
                   + "target, a refusal before the write "
                   + "and another scope write nothing")
         let failedOpen = reopen()
