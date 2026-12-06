@@ -5,4 +5,5 @@ Sources/StreamProtocol/ScopedFieldFocus.swift
 Sources/StreamProtocol/StreamMessage.swift
 Sources/StreamProtocol/Switcher.swift
 Sources/SillHost/ScopedFocusSample.swift
+Sources/SillHost/ScopedPublication.swift
 flags: -package-name sill

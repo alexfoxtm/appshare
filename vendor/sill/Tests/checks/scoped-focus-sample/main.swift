@@ -6,12 +6,13 @@ import Foundation
 // a sample 100 ms after the tap, and another 100 ms after each sample that asks for one.
 
 var failures = 0
-func check(_ condition: Bool, _ label: String) {
+/// A failing case names what its Mac was sent.
+func check(_ condition: Bool, _ label: String, _ mac: FakeMac? = nil) {
     if condition {
         print("ok \(label)")
     } else {
         failures += 1
-        print("FAIL \(label)")
+        print("FAIL \(label)" + (mac.map { " (sent: \($0.sentLog))" } ?? ""))
     }
 }
 
@@ -40,6 +41,8 @@ final class FakeMac {
     var focus = Sampler.Focus(state: .text, editor: editor)
     var frames = [editor: editorRect]
     var admits: (ScopedFieldFocus.State) -> Bool = { _ in true }
+    /// Runs after each Accessibility read that answered.
+    var afterRead: (String) -> Void = { _ in }
 
     var trace: [String] = []
     var budgets: [TimeInterval] = []
@@ -58,6 +61,7 @@ final class FakeMac {
             return nil
         }
         clock += readDelay
+        defer { afterRead(name) }
         return answer()
     }
 
@@ -105,6 +109,9 @@ final class FakeMac {
     }
 
     var texts: [ScopedFieldFocus] { sent.map(\.hint).filter { $0.state == .text } }
+    var sentLog: String {
+        sent.isEmpty ? "nothing" : sent.map { describe($0.hint) + String(format: " at %.3f", $0.at) }.joined(separator: ", ")
+    }
 }
 
 func describe(_ hint: ScopedFieldFocus) -> String {
@@ -207,6 +214,127 @@ do {
     check(mac.budgets.count == starts.count && zip(mac.budgets, starts).allSatisfy { abs($0 - $1 - 0.25) < 1e-9 },
           "window share: each sample reads the editor within 0.25 s")
     check(mac.samples == 5, "window share: no sample asks for another")
+}
+
+// 1. A window check that is slow but succeeds (260 ms in the diagnosis's probe) leaves the editor reads
+// their own budget: the tap sends one text hint before it expires. The unchanged decision sent none.
+
+do {
+    let mac = FakeMac()
+    mac.targetDelay = 0.26
+    mac.readDelay = 0.005
+    mac.run(Sampler(scope: scope, requiresTapForFocus: true), tap: inEditor)
+    check(mac.sent.map(\.hint.state) == [.text], "slow window check: the editor tap sends exactly one hint, text", mac)
+    check(mac.sent.allSatisfy { $0.at < 0.75 }, "slow window check: the text hint goes out before the tap expires", mac)
+    check(mac.texts.allSatisfy { $0.scope == scope && wire($0) == $0 && describe($0) == "text 1 " + textFrame },
+          "slow window check: the hint is a valid kind 207 for the scope, with the editor's frame", mac)
+    check(mac.samples == 1, "slow window check: no sample after the hint", mac)
+}
+
+do {
+    let mac = FakeMac()
+    mac.targetDelay = 0.26
+    mac.readDelay = 0.005
+    mac.targetAnswers = [nil]
+    mac.run(Sampler(scope: scope, requiresTapForFocus: true), tap: inEditor)
+    check(mac.sent.map(\.hint.state) == [.none, .text] && mac.sent.allSatisfy { $0.at < 0.75 },
+          "slow window check verified on the second sample: text still goes out before the tap expires", mac)
+}
+
+// 2. The Mirror control scope ends during that slow window check: no text hint. The scope is the real
+// ScopedPublication's Mirror input scope, which the observer's admits check compares.
+
+final class Peer {}
+let peer = Peer()
+let recipient = ObjectIdentifier(peer)
+
+func mirrorGrant() -> (publication: ScopedPublication, generation: UUID, epoch: UUID, scope: String) {
+    let publication = ScopedPublication()
+    let generation = UUID(), epoch = UUID()
+    publication.prepare(.init(generation: generation, recipient: recipient, clipboard: false, microphone: false,
+                              control: true, mirrorDisplay: 1))
+    let live = publication.bindCapture(epoch, generation: generation)
+        && publication.activateCapture(epoch, generation: generation)
+        && publication.setMirrorInput(true, generation: generation, epoch: epoch)
+    let scope = live ? publication.mirrorInputScope(for: recipient, generation: generation) : nil
+    return (publication, generation, epoch, scope ?? "")
+}
+
+func mirrorRun(during change: @escaping (ScopedPublication, UUID, UUID) -> Void) -> FakeMac {
+    let grant = mirrorGrant()
+    let mac = FakeMac()
+    mac.targetDelay = 0.26
+    mac.readDelay = 0.005
+    mac.duringTarget = { change(grant.publication, grant.generation, grant.epoch) }
+    mac.admits = { _ in grant.publication.mirrorInputScope(for: recipient, generation: grant.generation) == grant.scope }
+    mac.run(Sampler(scope: grant.scope, requiresTapForFocus: true), tap: inEditor)
+    return mac
+}
+
+check(!mirrorGrant().scope.isEmpty, "Mirror grant: control on gives an input scope")
+do {
+    let mac = mirrorRun { _, _, _ in }
+    check(mac.texts.count == 1, "Mirror control still on through the slow check: text", mac)
+}
+do {
+    let mac = mirrorRun { _ = $0.setMirrorInput(false, generation: $1, epoch: $2) }
+    check(mac.texts.isEmpty && mac.sent.isEmpty, "Mirror control turned off during the slow check: no hint", mac)
+}
+do {
+    let mac = mirrorRun { publication, generation, epoch in
+        _ = publication.setMirrorInput(false, generation: generation, epoch: epoch)
+        _ = publication.setMirrorInput(true, generation: generation, epoch: epoch)
+    }
+    check(mac.texts.isEmpty && mac.sent.isEmpty,
+          "Mirror control turned off and on during the slow check: no hint for the old scope", mac)
+}
+do {
+    let mac = mirrorRun { publication, generation, _ in publication.revoke(generation) }
+    check(mac.texts.isEmpty && mac.sent.isEmpty, "Mirror share revoked during the slow check: no hint", mac)
+}
+
+// 3. A window check that hangs past the tap's deadline: nothing is sent late, no Accessibility read
+// follows it, and no further sample is scheduled, so the observer gives the main thread back.
+
+do {
+    let mac = FakeMac()
+    mac.targetDelay = 0.9
+    mac.readDelay = 0.005
+    mac.run(Sampler(scope: scope, requiresTapForFocus: true), tap: inEditor)
+    check(mac.sent.isEmpty, "window check past the tap deadline: no hint is sent late", mac)
+    check(mac.readsAfterTarget == 0, "window check past the tap deadline: no Accessibility read after it", mac)
+    check(mac.samples == 1 && mac.targets == 1, "window check past the tap deadline: no further sample", mac)
+}
+
+do {
+    let mac = FakeMac()
+    mac.targetDelay = 0.9
+    mac.targetAnswers = [nil]
+    mac.run(Sampler(scope: scope, requiresTapForFocus: true), tap: inEditor)
+    check(mac.sent.isEmpty && mac.samples == 1, "window check past the tap deadline without a window: no late none", mac)
+}
+
+do {
+    let mac = FakeMac()
+    mac.targetDelay = 0.6
+    mac.readDelay = 0.02
+    mac.run(Sampler(scope: scope, requiresTapForFocus: true), tap: inEditor)
+    check(mac.budgets.count == 1 && abs(mac.budgets[0] - 0.75) < 1e-9,
+          "window check ending near the deadline: the editor reads end with the tap", mac)
+    check(mac.sent.isEmpty && mac.samples == 1,
+          "window check ending near the deadline: a tap check cut at the deadline sends nothing", mac)
+}
+
+do {
+    let mac = FakeMac()
+    mac.targetDelay = 0.3
+    var frameReads = 0
+    mac.afterRead = { name in
+        if name == "frame" { frameReads += 1 }
+        if frameReads == 2 { mac.clock = 0.76 }
+    }
+    mac.run(Sampler(scope: scope, requiresTapForFocus: true), tap: inEditor)
+    check(mac.sent.isEmpty && mac.samples == 1, "an answer that arrives after the tap deadline is dropped", mac)
 }
 
 if failures > 0 {

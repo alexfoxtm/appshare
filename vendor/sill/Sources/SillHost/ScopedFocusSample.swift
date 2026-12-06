@@ -69,12 +69,19 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
         let now = io.now()
         let awaitingTap = requiresTapForFocus && tapDeadline.map { now < $0 } == true
         let point = !requiresTapForFocus || awaitingTap ? tapPoint : nil
+        // A Mirror tap's deadline bounds its whole lookup: nothing this sample finds goes out after it.
+        let expiry = awaitingTap ? tapDeadline : nil
         if !awaitingTap {
             tapPoint = nil
             tapDeadline = nil
         }
-        let access = io.budget(io.now() + Self.readBudget)
+        // Verify the window before the editor reads start their budget. The window check runs on budgets of
+        // its own, and one that was slow but succeeded (260 ms) used to leave the editor no time, so the tap
+        // sent `none` and no keyboard opened.
         let window = io.target()
+        let verified = io.now()
+        if let expiry, verified >= expiry { return nil }
+        let access = io.budget(min(verified + Self.readBudget, expiry ?? .infinity))
         let current = io.readContext(window?.0, access).map { io.readFocus($0, access) } ?? Focus()
         let tappedEditor = point.flatMap { point in
             current.editor.flatMap { io.frame($0, access)?.contains(point) }
@@ -98,7 +105,6 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
             // A re-tap can reopen the keyboard without an AX focus-change notification.
             guard tappedEditor else { return nil }
         }
-        focus = current
         var frame: ScopedFieldFocus.Frame?
         if current.state == .text, let editor = current.editor, let bounds = window?.1,
            let rect = io.frame(editor, access)?.intersection(bounds), !rect.isEmpty, bounds.width > 0, bounds.height > 0 {
@@ -107,8 +113,13 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
             frame = .init(x: x, y: y, width: min(1 - x, rect.width / bounds.width),
                           height: min(1 - y, rect.height / bounds.height))
         }
+        // Check again once the reads are done: a tap's answer never goes out past its deadline, nor after the
+        // share or its control scope ended during the lookup.
+        if let expiry, io.now() >= expiry { return nil }
+        guard io.admits(current.state) else { return nil }
+        focus = current
         let next = ScopedFieldFocus(scope: scope, seq: (hint?.seq ?? 0) + 1, state: current.state, frame: frame)
         hint = next
-        return io.admits(next.state) ? next : nil
+        return next
     }
 }
