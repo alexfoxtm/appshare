@@ -40,9 +40,14 @@ object MacDock {
 
     fun requestBody(): ByteArray = Json.bytes(mapOf("action" to "request"))
 
-    fun openBody(offer: String, id: String): ByteArray? =
-        if (ScopedField.validToken(offer) && ScopedField.validToken(id)) {
-            Json.bytes(mapOf("action" to "open", "offer" to offer, "id" to id))
+    /**
+     * One tap. In Full Screen Mirror [control] is the Mirror control grant's scope the phone showed at the tap, so the
+     * Mac refuses a tap made before Stop Control; in App Windows it is null.
+     */
+    fun openBody(offer: String, id: String, control: String? = null): ByteArray? =
+        if (ScopedField.validToken(offer) && ScopedField.validToken(id) && (control == null || ScopedField.validToken(control))) {
+            Json.bytes(if (control == null) mapOf("action" to "open", "offer" to offer, "id" to id)
+                       else mapOf("action" to "open", "offer" to offer, "id" to id, "control" to control))
         } else null
 
     /**

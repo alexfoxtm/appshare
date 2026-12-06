@@ -2,7 +2,8 @@
 
 **Checks:** AppShare's Mac Dock (kind 218, `WindowList.macDock`): the Mac's own Dock apps in both viewer
 modes, one tap opening or bringing up that exact app. A device's request names nothing and an open names two
-lowercase UUIDs, at most 256 bytes; any extra key (a path, a URL, a command) never reaches the Mac. A
+lowercase UUIDs, and in Full Screen Mirror a third, the control grant it was tapped under, at most 256 bytes;
+any extra key (a path, a URL, a command) never reaches the Mac. A
 catalog is version 1 with unique lowercase ids, at most 64 apps, a known order, cleaned names, and only valid
 icons (a bad icon drops only itself). The host's catalogs (`MacDockOffers`) are one per session, bound to its
 paired key and its viewer-mode selection, valid 120 s, replaced by the next, cleared by revocation; an open
@@ -11,10 +12,18 @@ key. The Dock's order (`MacDockLayout.items`) keeps application tiles with a fil
 the Dock's axis (vertical for a side Dock), first place kept; the saved pinned apps (`savedApps`) read only
 `tile-data`/`file-data`/`_CFURLString`. An App Windows open takes the picker's slot like a choose
 (`WindowPickerBroker.grantDock`) and shares the app's first window, else a minimized one, else the app.
+Before a tap acts: the Dock must still list its tile (`stillDocked`, by the path the Dock lists), the tile must
+lead to the same bundle path, bundle id and installation (`isStill`), and the installation
+(`MacDockInstallation`) is read from file metadata of real scratch bundles: rewritten in place at the same size,
+another bundle moved in with the same id, contents and times, an Info.plist changed, removed, an executable
+named outside `Contents/MacOS` or that is a folder. Icons are keyed by installation. In Full Screen Mirror
+(`MacDockMirrorGate`) the tap's control grant must be the current one, the display connected, awake, the same
+one and where it was, and in a picture that lists its processes only that same running copy, still that app and
+still admitted, is brought forward; a closed or quit app is refused there, never launched.
 
 **Compiles:** `Sources/SillHost/MacDockOffers.swift`, `Sources/StreamProtocol/MacDock.swift`, and the window
 picker's broker with the wire types it reads, listed in `module.txt`.
 
-Synthetic fixtures only: no Dock, Accessibility or app is read, launched or activated. `MacDockReader` (the
+Synthetic fixtures and scratch bundles only: no Dock, Accessibility or app is read, launched or activated. `MacDockReader` (the
 live read) and `StreamCoordinator`'s open paths are exercised by the host build and the receipt's live
 count-only probe.

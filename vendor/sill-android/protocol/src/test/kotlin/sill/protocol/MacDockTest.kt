@@ -46,6 +46,17 @@ class MacDockTest {
         assertNull(MacDock.openBody("com.apple.Terminal", appA), "a bundle id")
     }
 
+    @Test fun aMirrorOpenNamesTheControlGrantItWasTappedUnder() {
+        val control = "5b0b7c1e-2f43-4f7a-9d55-3a1f0f2c9e10"
+        assertEquals(mapOf("action" to "open", "offer" to offer, "id" to appA, "control" to control),
+                     Json.parse(MacDock.openBody(offer, appA, control)!!))
+        assertTrue(MacDock.openBody(offer, appA, control)!!.size <= MacDock.MAX_REQUEST_BYTES)
+        assertNull(MacDock.openBody(offer, appA, control.uppercase()), "an uppercase control scope")
+        assertNull(MacDock.openBody(offer, appA, "control"), "a control scope that is no UUID")
+        assertEquals(mapOf("action" to "open", "offer" to offer, "id" to appA), Json.parse(MacDock.openBody(offer, appA, null)!!),
+                     "App Windows names no control grant")
+    }
+
     @Test fun aCatalogIsTheMacsDockInItsOrderWithCleanNamesAndValidIcons() {
         val message = MacDock.parse(catalog(app(appA, "Notes\\u0007", running = true, png = "AAAA") + "," + app(appB, "Calendar", png = icon)))
         val parsed = (message as MacDock.Message.CatalogMessage).catalog

@@ -12,7 +12,10 @@ import Foundation
 /// host; an older host never gets one, and an older device ignores the key.
 ///
 /// Device → host: `{"action":"request"}` asks for a fresh catalog; `{"action":"open","offer":…,"id":…}` opens one
-/// of its apps. Host → device: `{"catalog":{…}}` or `{"result":{…}}`. Ids are opaque lowercase UUIDs, new for each
+/// of its apps. In Full Screen Mirror an open also names `control`, the Mirror control scope the device showed at
+/// the tap (`ViewerMirrorState.controlScope`, the one its Mirror input carries): the Mac opens nothing under any
+/// other grant, so a delayed tap from before Stop Control never acts under the next Start Control.
+/// Host → device: `{"catalog":{…}}` or `{"result":{…}}`. Ids are opaque lowercase UUIDs, new for each
 /// catalog and bound by the Mac to the session and paired key that asked; the Mac resolves an id only to the Dock
 /// entry it verified itself, so a device can name nothing else: no path, bundle, URL or command crosses the wire.
 public enum MacDock {
@@ -35,23 +38,28 @@ public struct MacDockRequest: Codable, Equatable, Sendable {
     public var action: Action
     public var offer: String?
     public var id: String?
+    /// Full Screen Mirror: the control scope shown at the tap. Nil in App Windows, and while Control is off.
+    public var control: String?
 
-    public init(action: Action, offer: String? = nil, id: String? = nil) {
-        self.action = action; self.offer = offer; self.id = id
+    public init(action: Action, offer: String? = nil, id: String? = nil, control: String? = nil) {
+        self.action = action; self.offer = offer; self.id = id; self.control = control
     }
 
-    public static func open(offer: String, id: String) -> MacDockRequest { .init(action: .open, offer: offer, id: id) }
+    public static func open(offer: String, id: String, control: String? = nil) -> MacDockRequest {
+        .init(action: .open, offer: offer, id: id, control: control)
+    }
 
-    /// A bounded payload: a request names nothing; an open names two lowercase UUIDs.
+    /// A bounded payload: a request names nothing; an open names two lowercase UUIDs, and a third for `control`.
     public static func parse(_ payload: Data) -> MacDockRequest? {
         guard payload.count <= MacDock.maxRequestBytes,
               let request = try? JSONDecoder().decode(MacDockRequest.self, from: payload) else { return nil }
         switch request.action {
         case .request:
-            return request.offer == nil && request.id == nil ? request : nil
+            return request.offer == nil && request.id == nil && request.control == nil ? request : nil
         case .open:
             guard let offer = request.offer, let id = request.id,
-                  WindowPickerMessage.isLowercaseUUID(offer), WindowPickerMessage.isLowercaseUUID(id) else { return nil }
+                  WindowPickerMessage.isLowercaseUUID(offer), WindowPickerMessage.isLowercaseUUID(id),
+                  request.control.map(WindowPickerMessage.isLowercaseUUID) ?? true else { return nil }
             return request
         }
     }

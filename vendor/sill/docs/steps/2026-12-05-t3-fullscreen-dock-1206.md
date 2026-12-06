@@ -120,6 +120,26 @@ window share it switches the shared app's windows.
   acts; on iOS 17 the Dock's scroll view's own pan tells a finger from programmatic motion
   (`DockScrollFinger`), so the Dock hides 3 s after the last finger.
 
+## Dock taps: the grant, the display and the app checked again (review of 22ddbcfa)
+
+- A Full Screen Mirror tap names the control grant the device showed (`MacDockRequest.control`, the scope its
+  Mirror input carries). The Mac opens nothing under another grant, so a tap from before Stop Control never acts
+  under the next Start Control: “Control changed on the Mac. Try again.”
+- Every tap reads the Dock and the tile's app again, off the main thread, before either mode acts. The Dock must
+  still list that tile, and the tile must still lead to the same bundle, bundle id and installation
+  (`MacDockInstallation`: the bundle folder's identity, and the identity, size and time of its Info.plist and
+  executable). An app unpinned, removed or replaced at the same path, even under the same bundle id, opens
+  nothing. Icons are cached by installation, so a replaced or updated app shows its own.
+- Full Screen Mirror, immediately before the Mac acts and after every wait: the grant, the display (connected,
+  awake, the same one, where it was) and the installation (`MacDockMirrorGate`). In a picture that lists its
+  processes, a running app is brought forward through Accessibility as that exact process, which never
+  launches anything; if it quit meanwhile, the tap is refused. A picture of the whole display still opens the
+  app as its Dock tile does.
+- App Windows: after the picker's window lookup the running copy must still be the one looked up; right before
+  the grant, the installation; a closed app's launch inside the grant keeps checking it.
+- Checked by `Tests/checks/mac-dock` (the wire, the gate, membership, and real bundles in a scratch folder
+  replaced, rewritten and removed) with its mutants, and by `MacDockTest` on the Galaxy.
+
 ## Mac status menu
 
 The black block at the top of the Mac's status menu (“Waiting for a Device” and its discovery paragraph,

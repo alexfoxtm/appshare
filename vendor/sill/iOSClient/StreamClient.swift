@@ -1986,15 +1986,18 @@ final class StreamClient: ObservableObject {
         let mirror = viewerModePicked == .mirror && viewerModeState?.active == .mirror
         let windows = viewerModePicked == .windows && viewerModeState?.active == .windows
         guard viewerModePending == nil, mirror || windows else { return false }
+        // A Mirror tap names the control grant it was made under, so the Mac refuses it after Stop Control.
+        var control: String?
         if mirror {
-            guard mirrorInputScope != nil else {
+            guard let scope = mirrorInputScope else {
                 viewerModeNotice = viewerMirror?.controlScope != nil ? "Control is still connecting." : "Start Control to open apps from the Dock."
                 return false
             }
+            control = scope
         } else {
             guard !switchingWindow, pickerSearchRequest == nil else { return false }
         }
-        let request = MacDockRequest.open(offer: catalog.offer, id: id)
+        let request = MacDockRequest.open(offer: catalog.offer, id: id, control: control)
         guard sendMacDock(request, on: connection) else { return false }
         macDockOpening = (catalog.offer, id, windows)
         if windows {

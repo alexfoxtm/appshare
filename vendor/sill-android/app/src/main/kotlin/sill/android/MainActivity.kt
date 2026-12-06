@@ -5364,7 +5364,15 @@ class MainActivity : Activity() {
         if (!inForeground || windowList?.locked == true || pendingViewerMode != null) return false
         if (windows != (activeViewerMode == ViewerMode.WINDOWS)) return false
         if (!windows && activeViewerMode != ViewerMode.MIRROR) return false
-        val body = MacDock.openBody(offer, id) ?: return false
+        // A Mirror tap names the control grant it was made under, so the Mac refuses it after Stop Control.
+        val control = if (windows) null else {
+            val grant = currentMirrorInputGrant()?.takeIf(::presentsMirrorGrant)
+            grant?.capture?.controlScope ?: run {
+                tell("Start Control to open apps from the Dock.")
+                return false
+            }
+        }
+        val body = MacDock.openBody(offer, id, control) ?: return false
         val now = SystemClock.uptimeMillis()
         val opening = macDock.open(offer, id, windows, now) ?: return false
         if (!bound.sendMacDock(body)) {

@@ -28,6 +28,14 @@ check(MacDockRequest.parse(data(#"{"action":"open","offer":"\#(offer)","id":"com
 check(MacDockRequest.parse(data(#"{"action":"launch","offer":"\#(offer)","id":"\#(appA)"}"#)) == nil, "an unknown action is refused")
 let extra = MacDockRequest.parse(data(#"{"action":"open","offer":"\#(offer)","id":"\#(appA)","path":"/bin/sh","url":"file:///x.app"}"#))
 check(extra == .open(offer: offer, id: appA), "extra keys (a path, a URL) are dropped: only the two ids reach the Mac")
+let control = "4d5e6f70-8192-4dae-bfc0-3b4c5d6e7f80"
+check(MacDockRequest.parse(Wire.encode(MacDockRequest.open(offer: offer, id: appA, control: control)))
+          == .open(offer: offer, id: appA, control: control), "a Mirror open names its control grant and round-trips")
+check(MacDockRequest.parse(data(#"{"action":"open","offer":"\#(offer)","id":"\#(appA)","control":"\#(control.uppercased())"}"#)) == nil,
+      "an uppercase control scope is refused")
+check(MacDockRequest.parse(data(#"{"action":"open","offer":"\#(offer)","id":"\#(appA)","control":"on"}"#)) == nil,
+      "a control scope that is no UUID is refused")
+check(MacDockRequest.parse(data(#"{"action":"request","control":"\#(control)"}"#)) == nil, "a request that names a control grant is refused")
 let padded = #"{"action":"request","pad":""# + String(repeating: " ", count: 260) + #""}"#
 check(MacDockRequest.parse(data(padded)) == nil, "more than 256 bytes is refused")
 check(MacDockRequest.parse(data("not json")) == nil, "garbage is refused")
@@ -72,8 +80,17 @@ check(MacDockMessage.parse(data("{}")) == nil, "neither is refused")
 
 // MARK: The host's catalogs
 
-let notes = MacDockEntry(bundlePath: "/Applications/Notes.app", bundleID: "com.example.notes", name: "Notes", running: true)
-let calendar = MacDockEntry(bundlePath: "/Applications/Calendar.app", bundleID: "com.example.calendar", name: "Calendar", running: false)
+func installation(_ n: UInt64, executable: String = "/Applications/X.app/Contents/MacOS/X") -> MacDockInstallation {
+    let stamp = MacDockInstallation.Stamp(device: 1, inode: n, size: 10, modified: 20)
+    return MacDockInstallation(executablePath: executable, bundle: stamp, info: stamp, executable: stamp)
+}
+func entry(_ path: String, _ bundleID: String, _ name: String, running: Bool, dockPath: String? = nil,
+           installation n: UInt64 = 1) -> MacDockEntry {
+    MacDockEntry(bundlePath: path, bundleID: bundleID, name: name, running: running, dockPath: dockPath ?? path,
+                 installation: installation(n))
+}
+let notes = entry("/Applications/Notes.app", "com.example.notes", "Notes", running: true)
+let calendar = entry("/Applications/Calendar.app", "com.example.calendar", "Calendar", running: false)
 let s1 = ObjectIdentifier(NSObject.self), s2 = ObjectIdentifier(NSString.self)
 let k1 = Data([1]), k2 = Data([2])
 let windowsMode = UUID(), mirrorMode = UUID()
@@ -112,7 +129,7 @@ check(offers.resolve(offer: o2, id: n2, for: s1, key: k1, scope: windowsMode, no
 check(!offers.isEmpty, "and only its own")
 offers.forget(s2)
 check(offers.isEmpty, "a closed session's catalog goes with it")
-let big = offers.issue((0..<70).map { MacDockEntry(bundlePath: "/Applications/A\($0).app", bundleID: "a.\($0)", name: "A\($0)", running: false) },
+let big = offers.issue((0..<70).map { entry("/Applications/A\($0).app", "a.\($0)", "A\($0)", running: false) },
                        for: s1, key: k1, scope: windowsMode, now: 300)
 check(big.ids.count == MacDock.maxApps, "a catalog holds at most 64 apps")
 offers.clear()
@@ -188,6 +205,132 @@ check(broker.grantDock(source(2, .window), from: s1, key: k1, now: 1) == nil, "n
 check(broker.grantDock(source(2, .window), from: s2, key: k2, now: 1) == nil, "not while another key holds the slot")
 if let ticket { broker.finish(ticket) }
 check(broker.grantDock(source(2, .window), from: s2, key: k2, now: 2) != nil, "once it is done, the next one can")
+
+// MARK: A tap opens only the Dock entry the Mac lists now, installed as the catalog showed it
+
+let linked = entry("/Applications/Utilities/Tool.app", "com.example.tool", "Tool", running: false,
+                   dockPath: "/Users/u/Apps/Tool.app")
+let dockNow = [MacDockLayout.Item(url: URL(fileURLWithPath: "/Applications/Calendar.app/"), running: false),
+               MacDockLayout.Item(url: URL(fileURLWithPath: "/Users/u/Apps/./Tool.app"), running: false)]
+check(calendar.stillDocked(in: dockNow), "a tile the Dock still lists is docked")
+check(linked.stillDocked(in: dockNow), "a tile is matched by the path the Dock lists, not the app it leads to")
+check(!notes.stillDocked(in: dockNow), "an app unpinned or quit since the catalog is no longer docked")
+check(!calendar.stillDocked(in: []), "an empty Dock lists nothing")
+check(!entry("/Applications/Calendar.app", "com.example.calendar", "Calendar", running: false,
+             dockPath: "/Users/u/Apps/Calendar.app").stillDocked(in: dockNow),
+      "a different tile leading to the same app is not this tile")
+
+check(notes.isStill(bundlePath: "/Applications/Notes.app", bundleID: "com.example.notes", installation: installation(1)),
+      "the same path, bundle id and installation are the same app")
+check(!notes.isStill(bundlePath: "/Applications/Notes.app", bundleID: "com.example.notes", installation: installation(2)),
+      "another installation at the same path, with the same bundle id, is not")
+check(!notes.isStill(bundlePath: "/Applications/Notes.app", bundleID: "com.example.other", installation: installation(1)),
+      "another bundle id is not")
+check(!notes.isStill(bundlePath: "/Applications/Other.app", bundleID: "com.example.notes", installation: installation(1)),
+      "a tile that now leads elsewhere is not")
+check(!notes.isStill(bundlePath: nil, bundleID: nil, installation: nil), "an app that no longer verifies is not")
+check(notes.iconKey != entry("/Applications/Notes.app", "com.example.notes", "Notes", running: true, installation: 2).iconKey,
+      "an app replaced at the same path draws its own icon")
+check(notes.iconKey == entry("/Applications/Notes.app", "com.example.notes", "Notes", running: false).iconKey,
+      "the same installation keeps its icon")
+
+// Real bundles on disk, in a scratch folder: the installation is read from file metadata.
+let fm = FileManager.default
+let scratch = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("mac-dock-\(UUID().uuidString)")
+func makeBundle(_ name: String, executable: String = "Tool", body: String = "#!/bin/sh\n", at time: Date? = nil) -> String {
+    let bundle = scratch.appendingPathComponent(name)
+    try? fm.removeItem(at: bundle)
+    try! fm.createDirectory(at: bundle.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+    let info: NSDictionary = ["CFBundleIdentifier": "com.example.tool", "CFBundleExecutable": executable]
+    try! info.write(to: bundle.appendingPathComponent("Contents/Info.plist"))
+    let exe = bundle.appendingPathComponent("Contents/MacOS/Tool")
+    try! Data(body.utf8).write(to: exe)
+    if let time {
+        for file in [exe, bundle.appendingPathComponent("Contents/Info.plist")] {
+            try! fm.setAttributes([.modificationDate: time], ofItemAtPath: file.path)
+        }
+    }
+    return bundle.path
+}
+let toolPath = makeBundle("Tool.app")
+let tool = MacDockInstallation.read(bundlePath: toolPath)
+check(tool != nil && tool?.executablePath == toolPath + "/Contents/MacOS/Tool", "a bundle's installation reads, with the executable its Info.plist names")
+check(tool.map { $0.stillAt(toolPath) } == true && MacDockInstallation.read(bundlePath: toolPath) == tool,
+      "read again, untouched, it is the same installation")
+let exeURL = URL(fileURLWithPath: toolPath + "/Contents/MacOS/Tool")
+let handle = try! FileHandle(forWritingTo: exeURL)
+try! handle.write(contentsOf: Data("#!/bin/zz\n".utf8))   // the same size, rewritten in place
+try! handle.close()
+check(tool.map { $0.stillAt(toolPath) } == false, "an executable rewritten in place, at the same size, is another installation")
+let fixed = Date(timeIntervalSince1970: 1_700_000_000)
+let originalPath = makeBundle("Moved.app", at: fixed)
+let original = MacDockInstallation.read(bundlePath: originalPath)
+_ = makeBundle("Staged.app", at: fixed)
+try! fm.removeItem(atPath: originalPath)
+try! fm.moveItem(atPath: scratch.appendingPathComponent("Staged.app").path, toPath: originalPath)
+let replaced = MacDockInstallation.read(bundlePath: originalPath)
+check(original != nil && replaced != nil && original != replaced && original.map { $0.stillAt(originalPath) } == false,
+      "another bundle moved into the same path, with the same id, contents, sizes and times, is another installation")
+let infoURL = URL(fileURLWithPath: originalPath + "/Contents/Info.plist")
+let before = MacDockInstallation.read(bundlePath: originalPath)
+try! (["CFBundleIdentifier": "com.example.other", "CFBundleExecutable": "Tool"] as NSDictionary).write(to: infoURL)
+check(before.map { $0.stillAt(originalPath) } == false, "an Info.plist changed in place is another installation")
+let escaping = makeBundle("Escaping.app", executable: "../../outside")
+try! Data("x".utf8).write(to: URL(fileURLWithPath: escaping + "/outside"))
+check(MacDockInstallation.read(bundlePath: escaping) == nil, "an Info.plist naming an executable outside Contents/MacOS reads nothing")
+let folder = makeBundle("Folder.app", executable: "Inner")
+try! fm.createDirectory(atPath: folder + "/Contents/MacOS/Inner", withIntermediateDirectories: true)
+check(MacDockInstallation.read(bundlePath: folder) == nil, "an executable that is a folder reads nothing")
+check(MacDockInstallation.read(bundlePath: makeBundle("Missing.app", executable: "Gone")) == nil, "a missing executable reads nothing")
+try! fm.removeItem(atPath: toolPath)
+check(tool.map { $0.stillAt(toolPath) } == false && MacDockInstallation.read(bundlePath: toolPath) == nil,
+      "a removed app has no installation")
+try? fm.removeItem(at: scratch)
+
+// MARK: Full Screen Mirror: the control grant, the display and the running copy, checked right before acting
+
+check(MacDockMirrorGate.sameControl(tapped: control, current: control), "a tap under the current control grant may act")
+check(!MacDockMirrorGate.sameControl(tapped: control, current: "5e6f7081-92a3-4ebf-80d1-4c5d6e7f8091"),
+      "a tap from before Stop Control and Start Control again may not")
+check(!MacDockMirrorGate.sameControl(tapped: nil, current: control), "a tap that names no control grant may not")
+check(!MacDockMirrorGate.sameControl(tapped: control, current: nil), "with Control off on the Mac, nothing may act")
+
+let mirrorUUID = "6f708192-a3b4-4fc0-81e2-5d6e7f8091a2"
+let mirrorBounds = CGRect(x: 0, y: 0, width: 1512, height: 982)
+func display(online: Bool = true, active: Bool = true, uuid: String? = mirrorUUID.uppercased(),
+             bounds: CGRect = mirrorBounds) -> MacDockMirrorGate.Display {
+    .init(online: online, active: active, uuid: uuid, bounds: bounds)
+}
+check(MacDockMirrorGate.sameDisplay(display(), uuid: mirrorUUID, bounds: mirrorBounds), "the same display, where it was, may act")
+check(!MacDockMirrorGate.sameDisplay(display(online: false), uuid: mirrorUUID, bounds: mirrorBounds), "a disconnected display may not")
+check(!MacDockMirrorGate.sameDisplay(display(active: false), uuid: mirrorUUID, bounds: mirrorBounds), "a sleeping display may not")
+check(!MacDockMirrorGate.sameDisplay(display(uuid: "7081..."), uuid: mirrorUUID, bounds: mirrorBounds),
+      "another display under the same number may not")
+check(!MacDockMirrorGate.sameDisplay(display(uuid: nil), uuid: mirrorUUID, bounds: mirrorBounds), "a display with no identity may not")
+check(!MacDockMirrorGate.sameDisplay(display(bounds: mirrorBounds.offsetBy(dx: 1512, dy: 0)), uuid: mirrorUUID, bounds: mirrorBounds),
+      "a display moved or resized since may not")
+
+let toolEntry = MacDockEntry(bundlePath: "/Applications/Tool.app", bundleID: "com.example.tool", name: "Tool", running: true,
+                             dockPath: "/Applications/Tool.app", installation: installation(1))
+func instance(pid: Int32 = 501, terminated: Bool = false, bundleID: String? = "com.example.tool",
+              path: String? = "/Applications/Tool.app") -> MacDockMirrorGate.Instance {
+    .init(pid: pid, terminated: terminated, bundleID: bundleID, bundlePath: path)
+}
+func effect(_ lookedUp: Int32?, _ now: MacDockMirrorGate.Instance?, restricted: Bool = true,
+            admitted: Bool = true) -> MacDockMirrorGate.Effect {
+    MacDockMirrorGate.effect(for: toolEntry, lookedUp: lookedUp, now: now, restricted: restricted, admitted: admitted)
+}
+check(effect(501, instance()) == .bringForward(501),
+      "a picture that lists its processes brings forward that same running copy, through Accessibility")
+check(effect(501, nil) == .refuse, "an app that quit since it was looked up is refused, never launched outside the picture")
+check(effect(501, instance(terminated: true)) == .refuse, "an app quitting now is refused")
+check(effect(501, instance(pid: 502)) == .refuse, "another process is refused")
+check(effect(nil, nil) == .refuse, "a closed app is refused where the picture lists its processes")
+check(effect(501, instance(bundleID: "com.example.other")) == .refuse, "a process that is now another app is refused")
+check(effect(501, instance(path: "/Users/u/Tool.app")) == .refuse, "a copy from another path is refused")
+check(effect(501, instance(), admitted: false) == .refuse, "a process the picture no longer admits is refused")
+check(effect(nil, nil, restricted: false) == .open && effect(501, nil, restricted: false) == .open,
+      "where the picture is the whole display, the app opens as a click on its Dock tile does")
 
 print("mac-dock: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
