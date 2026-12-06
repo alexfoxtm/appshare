@@ -106,7 +106,7 @@ final class ScopedAXActions {
 
     func apply(_ event: InputEvent, fieldTap: String? = nil, beforeClick: (() -> Void)? = nil,
                onAccepted: () -> Void = {}, onRefused: @escaping (SessionCheck.Code) -> Void = { _ in },
-               allowsAction: @escaping () -> Bool) {
+               onOutside: @escaping () -> Void = {}, allowsAction: @escaping () -> Bool) {
         let x: Double, y: Double, action: String
         var scroll: Double?
         var selectsField = false
@@ -126,6 +126,8 @@ final class ScopedAXActions {
         }
         guard x.isFinite, y.isFinite, (0..<1).contains(x), (0..<1).contains(y) else { return }
         func report(_ refusal: ScopedPopupClick.Refusal? = nil, why: String? = nil) {
+            // Nothing was done, because the point is outside what the gate may act on.
+            if refusal == .outside { onOutside() }
             guard selectsField, allowsAction() else { return }
             let code: SessionCheck.Code = refusal == .occluded ? .tapBlocked : .tapUnconfirmed
             // A fixed branch label only (no element, title or point), so refused taps can be counted by branch.

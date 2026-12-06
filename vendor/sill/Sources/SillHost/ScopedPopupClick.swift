@@ -287,6 +287,13 @@ enum ScopedPopupClick {
         return true
     }
 
+    /// A charged tap the destination then refused because its point is outside what it may act on (the strict frame:
+    /// a point at 0 maps onto the window's leading edge) gives its charge back, so it does not delay the next usable
+    /// tap; only while no later tap has been charged since, so the limit between usable taps holds.
+    static func refund(last: inout TimeInterval, charged: TimeInterval, previous: TimeInterval) {
+        if last == charged { last = previous }
+    }
+
     /// The gate a row selection passes immediately before its write, or before accepting a row already selected:
     /// the pointer gate's checks that apply to one Accessibility write into the shared window. No event is posted, so
     /// posting access is not asked; the window must be focused unless this tap has just focused it (activation

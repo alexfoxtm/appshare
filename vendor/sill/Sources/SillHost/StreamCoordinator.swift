@@ -11026,12 +11026,20 @@ extension StreamCoordinator {
                 guard bounds == share.frame else { return }
                 let now = ProcessInfo.processInfo.systemUptime
                 var recordSiblingClick: (() -> Void)?
+                var refundClick: () -> Void = {}
                 if case .scroll(let x, let y, _, _) = event {
                     guard ScopedPopupClick.admit(x: x, y: y, now: now, last: &share.lastScroll, spacing: 0.36) else { return }
                 } else if case .pointer(_, let x, let y) = event {
                     // A point outside the picture (a parked edge cursor reaches 1.0) is refused before it is
                     // charged, so the next usable tap is not dropped by the limit.
+                    let previousClick = share.lastClick
                     guard ScopedPopupClick.admit(x: x, y: y, now: now, last: &share.lastClick, spacing: 0.08) else { return }
+                    // A usable point the destination still finds outside (0 is the window's leading edge, which the
+                    // strict row and pointer gates refuse) gives the charge back.
+                    refundClick = { [weak share] in
+                        guard let share else { return }
+                        ScopedPopupClick.refund(last: &share.lastClick, charged: now, previous: previousClick)
+                    }
                     share.siblingClick = nil
                     if scopedSwitchMode(share) != .disabled {
                         recordSiblingClick = {
@@ -11054,7 +11062,8 @@ extension StreamCoordinator {
                     }
                     if let actions = share.actions {
                         actions.apply(event, fieldTap: fieldTap, beforeClick: recordSiblingClick,
-                                      onAccepted: boostAdaptive, onRefused: refused, allowsAction: scopedActionAllowed(share))
+                                      onAccepted: boostAdaptive, onRefused: refused, onOutside: refundClick,
+                                      allowsAction: scopedActionAllowed(share))
                     } else if case .pointer(.leftUp, _, _) = event {
                         sessionLog.notice("tap.refused code=tapUnconfirmed why=noAdapter")
                         refused(.tapUnconfirmed)

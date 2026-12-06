@@ -86,6 +86,17 @@ let refusedPoints = [(Double.nan, 0.5), (0.5, 1.0), (-0.01, 0.5), (0.5, .infinit
 }
 check(!tooSoon && refusedPoints.isEmpty && lastTap == 11.05,
       "usable taps closer than the limit are still dropped, and a non-finite or outside point is never admitted")
+// A leading-edge point (0) is usable for some destinations; one the destination refuses as outside gives its charge back.
+var leading: TimeInterval = 30
+let leadingTap = ScopedPopupClick.admit(x: 0, y: 0.5, now: 31, last: &leading, spacing: 0.08)
+ScopedPopupClick.refund(last: &leading, charged: 31, previous: 30)
+let afterLeading = ScopedPopupClick.admit(x: 0.5, y: 0.5, now: 31.05, last: &leading, spacing: 0.08)
+check(leadingTap && afterLeading && leading == 31.05,
+      "a left-edge tap the row gate refuses as outside gives its charge back, so an interior tap 50 ms later lands")
+ScopedPopupClick.refund(last: &leading, charged: 31, previous: 30)
+let laterTooSoon = ScopedPopupClick.admit(x: 0.5, y: 0.5, now: 31.1, last: &leading, spacing: 0.08)
+check(leading == 31.05 && !laterTooSoon,
+      "a refund arriving after a newer tap was charged leaves that charge, so usable taps keep their spacing")
 
 // A missing adapter is re-acquired only on the start's proof: two agreeing samples while the share stays current.
 @MainActor func recovered(_ samples: [Int?], currentUntil reads: Int = .max) async -> (Int?, Int) {

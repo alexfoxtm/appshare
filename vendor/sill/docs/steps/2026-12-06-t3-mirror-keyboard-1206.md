@@ -43,6 +43,10 @@ intercepted): the arrow opened the stock `NSComboBox` list once, the combo's tex
 - The 80 ms tap limit and the wheel's 0.36 s limit are charged only by a point the host can use
   (`ScopedPopupClick.admit`): a tap parked on the picture's trailing edge (1.0) or a non-finite point is refused
   before it is charged, so the next interior tap is not dropped. Usable taps keep their spacing.
+- A point at 0 is usable (some destinations act on the leading pixel), but it maps onto the window's leading
+  edge, which the strict row and pointer gates refuse as outside. Such a refusal gives the tap's charge back
+  (`ScopedPopupClick.refund`, the adapter's `onOutside`), only while no later tap has been charged, so a left or
+  top edge release no longer drops an interior tap 50 ms later and usable taps keep their 80 ms spacing.
 - A controlled ordinary share that started before its window could be identified exactly had no adapter, and every
   tap refused until the window was picked again. A refused tap (discarded) now starts one bounded retry of the start's
   own proof: the exact window, owner process and launch at the share's bound frame, two equal samples 80 ms apart,
