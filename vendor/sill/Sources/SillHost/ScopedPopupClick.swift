@@ -244,6 +244,33 @@ enum ScopedPopupClick {
         return (nil, lookups)
     }
 
+    /// The proof a missing scoped adapter is re-acquired on, the same one a share's start takes: two samples of the
+    /// exact window match, a pause apart, that agree, each read only while the share is still current. A missing,
+    /// changed or late sample gives nothing, and a later tap tries again.
+    @MainActor
+    static func stableMatch<Element>(sample: () -> Element?, same: (Element, Element) -> Bool,
+                                     current: () -> Bool, pause: () async -> Void) async -> Element? {
+        guard current(), let first = sample(), current() else { return nil }
+        await pause()
+        guard current(), let second = sample(), current(), same(first, second) else { return nil }
+        return second
+    }
+
+    /// A scoped tap or wheel point the host can act on: finite and inside the half-open picture on both axes (a
+    /// point at 1.0 is past the last pixel).
+    static func usablePoint(x: Double, y: Double) -> Bool {
+        x.isFinite && y.isFinite && (0..<1).contains(x) && (0..<1).contains(y)
+    }
+
+    /// The scoped input rate limit. Only an event it admits moves `last`: a point the host cannot use is refused
+    /// first, so it never delays the next usable tap, while usable events keep their spacing.
+    static func admit(x: Double, y: Double, now: TimeInterval, last: inout TimeInterval,
+                      spacing: TimeInterval) -> Bool {
+        guard usablePoint(x: x, y: y), now - last >= spacing else { return false }
+        last = now
+        return true
+    }
+
     /// The gate a row selection passes immediately before its write, or before accepting a row already selected:
     /// the pointer gate's checks that apply to one Accessibility write into the shared window. No event is posted, so
     /// posting access is not asked; the window must be focused unless this tap has just focused it (activation

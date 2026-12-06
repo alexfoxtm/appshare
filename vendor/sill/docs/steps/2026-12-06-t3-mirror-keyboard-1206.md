@@ -24,6 +24,19 @@ Verified with the disposable AppKit fixture replays in `~/orca/tmp/appshare-mail
 pointer delivered): the full run and its Accessibility-only variant hold 30 of 30 expectations, and the changed-child
 case (a button inserted over row 1 while the selection is read) now refuses and keeps row 2.
 
+## Tap limit and a missing adapter
+
+- The 80 ms tap limit and the wheel's 0.36 s limit are charged only by a point the host can use
+  (`ScopedPopupClick.admit`): a tap parked on the picture's trailing edge (1.0) or a non-finite point is refused
+  before it is charged, so the next interior tap is not dropped. Usable taps keep their spacing.
+- A controlled ordinary share that started before its window could be identified exactly had no adapter, and every
+  tap refused until the window was picked again. A refused tap (discarded) now starts one bounded retry of the start's
+  own proof: the exact window, owner process and launch at the share's bound frame, two equal samples 80 ms apart,
+  each while the same grant, recipient control and live frame hold (`ScopedPopupClick.stableMatch`,
+  `recoverScopedAdapter`). Only then are the adapter and its callbacks installed (`installScopedAdapter`, the start's
+  own code); a later tap uses it. A window that now needs panel routing is left as it is.
+
 ## Untested
 
-Real Mail rows, the installed host, devices and live focus or Secure Event Input transitions.
+Real Mail rows, the installed host, devices and live focus or Secure Event Input transitions. The adapter recovery
+was checked through its decision function and a host build; no live share started without a match.

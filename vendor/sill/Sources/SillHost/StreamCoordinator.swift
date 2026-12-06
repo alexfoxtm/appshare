@@ -7905,43 +7905,7 @@ extension StreamCoordinator {
             share.frame = bounds
             if let failure = controlFailure() { return abort(failure) }
         }
-        if pointer {
-            let pid = share.process.processIdentifier
-            if let match {
-                let actions = ScopedAXActions(window: match, pid: pid, windowID: share.window.windowID,
-                                              launched: share.launched, frame: share.frame)
-                actions.postPointerEvents = !synthetic
-                actions.pointerWatch = self.pointer
-                share.actions?.releaseWheel(why: "replaced")
-                share.actions = actions
-                actions.fieldEditor?.onSelectionChange = { [weak self, weak share] in
-                    guard let self, let share, self.scopedShare === share,
-                          share.terminal?.setFieldInputActive(share.routesInputToField) == true else { return }
-                    self.sendScopedCatalog()
-                }
-                actions.fieldEditor?.onChange = { [weak self, weak share] in
-                    guard let self, let share, self.scopedShare === share else { return }
-                    self.sendScopedCatalog()
-                }
-                actions.inlineEditor?.onChange = { [weak self, weak share] in
-                    guard let self, let share, self.scopedShare === share else { return }
-                    share.terminal?.setFieldInputActive(share.routesInputToField)
-                    if share.actions?.inlineEditor?.awaitingReply == true { share.actions?.inlineEditor?.publishDeferred = true }
-                    self.sendScopedCatalog()
-                }
-                share.taskUI = ScopedTaskUI(window: match, process: share.process)
-                // Claude's sidebar divider, dragged live (kind 205): offered for the exact Claude app only.
-                if share.process.bundleIdentifier == ScopedDividerDriver.claudeBundleID {
-                    share.divider = ScopedDividerDriver(window: match, pid: pid, windowID: share.window.windowID,
-                                                        frame: share.frame, beforePointer: { [weak share] in
-                        share?.actions?.dropWheel(why: "divider")
-                    }, onPointerWarp: { [weak self] in
-                        // Next turn, after this step's mouse post. The post and the wheel drop stay in this turn.
-                        Task { @MainActor in self?.darken.warped() }
-                    })
-                }
-            }
-        }
+        if pointer, let match { installScopedAdapter(share, match: match) }
         if let failure = controlFailure() {
             share.terminal?.revoke()
             return abort(failure)
@@ -10246,6 +10210,81 @@ extension StreamCoordinator {
         return await restartScopedCapture(for: share, bounds: bounds, current: current)
     }
 
+    /// The non-panel adapter for the exact Accessibility window of a controlled share (taps, field and inline editing,
+    /// the task UI, and Claude's divider), with the callbacks that publish its changes. Installed when the share starts
+    /// with a match, or later by `recoverScopedAdapter` once the same window is proved again.
+    private func installScopedAdapter(_ share: ScopedWindowShare, match: AXUIElement) {
+        let pid = share.process.processIdentifier
+        let actions = ScopedAXActions(window: match, pid: pid, windowID: share.window.windowID,
+                                      launched: share.launched, frame: share.frame)
+        actions.postPointerEvents = !synthetic
+        actions.pointerWatch = self.pointer
+        share.actions?.releaseWheel(why: "replaced")
+        share.actions = actions
+        actions.fieldEditor?.onSelectionChange = { [weak self, weak share] in
+            guard let self, let share, self.scopedShare === share,
+                  share.terminal?.setFieldInputActive(share.routesInputToField) == true else { return }
+            self.sendScopedCatalog()
+        }
+        actions.fieldEditor?.onChange = { [weak self, weak share] in
+            guard let self, let share, self.scopedShare === share else { return }
+            self.sendScopedCatalog()
+        }
+        actions.inlineEditor?.onChange = { [weak self, weak share] in
+            guard let self, let share, self.scopedShare === share else { return }
+            share.terminal?.setFieldInputActive(share.routesInputToField)
+            if share.actions?.inlineEditor?.awaitingReply == true { share.actions?.inlineEditor?.publishDeferred = true }
+            self.sendScopedCatalog()
+        }
+        share.taskUI = ScopedTaskUI(window: match, process: share.process)
+        // Claude's sidebar divider, dragged live (kind 205): offered for the exact Claude app only.
+        if share.process.bundleIdentifier == ScopedDividerDriver.claudeBundleID {
+            share.divider = ScopedDividerDriver(window: match, pid: pid, windowID: share.window.windowID,
+                                                frame: share.frame, beforePointer: { [weak share] in
+                share?.actions?.dropWheel(why: "divider")
+            }, onPointerWarp: { [weak self] in
+                // Next turn, after this step's mouse post. The post and the wheel drop stay in this turn.
+                Task { @MainActor in self?.darken.warped() }
+            })
+        }
+    }
+
+    /// A controlled ordinary share that started before its window could be identified exactly has no adapter, and
+    /// every tap refused until the window was picked again. A refused tap (itself discarded) starts one bounded retry
+    /// of the start's own proof: the exact window, owner process and launch at the bounds the share is bound to, two
+    /// equal samples apart, each taken while the same grant, recipient control and live frame hold. Only then is the
+    /// adapter installed; a later tap uses it. A window that now needs panel routing is left as it is.
+    private func recoverScopedAdapter(_ share: ScopedWindowShare, for id: ObjectIdentifier) {
+        guard share.pointerRequested, !synthetic, share.actions == nil, !share.usesPanelPointer,
+              !share.recoveringAdapter, !share.backgroundPaused, !share.switchingSibling,
+              ownsScopedControl(share, for: id), allowsScopedAX(share) else { return }
+        share.recoveringAdapter = true
+        let pid = share.process.processIdentifier
+        let windowID = share.window.windowID
+        let bounds = share.frame
+        Task { @MainActor [weak self, weak share] in
+            guard let self, let share else { return }
+            defer { share.recoveringAdapter = false }
+            @MainActor func current() -> Bool {
+                !Task.isCancelled && share.actions == nil && !share.usesPanelPointer && !share.backgroundPaused
+                    && !share.switchingSibling && share.frame == bounds && self.captureAllowed()
+                    && self.ownsScopedControl(share, for: id) && self.allowsScopedAX(share)
+                    && share.launched.matches(share.process)
+            }
+            guard let match = await ScopedPopupClick.stableMatch(sample: {
+                WindowSizer.scopedElement(windowID: windowID, pid: pid, title: nil, bounds: bounds)
+            }, same: { CFEqual($0, $1) }, current: current, pause: {
+                try? await Task.sleep(for: .milliseconds(80))
+            }), !ScopedAXActions.usesPanelPointer(process: share.process, window: match, noAXWindows: false),
+                current() else { return }
+            share.fitElement = match   // as at the start: refits and the field keyboard need the exact window
+            self.installScopedAdapter(share, match: match)
+            if self.scopedWindowNote == Self.unidentifiedScopedWindowNote { self.scopedWindowNote = nil }
+            self.sessionLog.notice("tap.adapter recovered")
+            self.sendScopedCatalog()
+        }
+    }
+
     /// The exact approved window moved or resized itself (for example, expanding a sidebar widened
     /// the window past its fitted width). Settle its new bounds, rebind input coordinates and
     /// restart capture when the size changed, without dropping the share.
@@ -10987,12 +11026,12 @@ extension StreamCoordinator {
                 guard bounds == share.frame else { return }
                 let now = ProcessInfo.processInfo.systemUptime
                 var recordSiblingClick: (() -> Void)?
-                if case .scroll = event {
-                    guard now - share.lastScroll >= 0.36 else { return }
-                    share.lastScroll = now
-                } else {
-                    guard now - share.lastClick >= 0.08 else { return }
-                    share.lastClick = now
+                if case .scroll(let x, let y, _, _) = event {
+                    guard ScopedPopupClick.admit(x: x, y: y, now: now, last: &share.lastScroll, spacing: 0.36) else { return }
+                } else if case .pointer(_, let x, let y) = event {
+                    // A point outside the picture (a parked edge cursor reaches 1.0) is refused before it is
+                    // charged, so the next usable tap is not dropped by the limit.
+                    guard ScopedPopupClick.admit(x: x, y: y, now: now, last: &share.lastClick, spacing: 0.08) else { return }
                     share.siblingClick = nil
                     if scopedSwitchMode(share) != .disabled {
                         recordSiblingClick = {
@@ -11019,6 +11058,7 @@ extension StreamCoordinator {
                     } else if case .pointer(.leftUp, _, _) = event {
                         sessionLog.notice("tap.refused code=tapUnconfirmed why=noAdapter")
                         refused(.tapUnconfirmed)
+                        recoverScopedAdapter(share, for: id)
                     }
                 }
                 if case .pointer(.leftUp, let x, let y) = event,

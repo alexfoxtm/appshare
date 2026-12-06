@@ -73,6 +73,38 @@ check(route([.lacks, .lacks, .lists], pointer: [0]) == (0, 1) && route([.lacks, 
 check(route([.lacks, .lacks, .lacks, .lacks]) == (nil, 4) && route([.lacks, .unread], pointer: [1], press: false) == (nil, 2),
       "nothing taking the tap reads every action list for the row decision, and only a press takes a pointer role")
 
+// The scoped click limit (80 ms) is charged only by a tap the host can use.
+var lastTap: TimeInterval = 10
+let edgeTap = ScopedPopupClick.admit(x: 1.0, y: 0.5, now: 11, last: &lastTap, spacing: 0.08)
+let afterEdge = lastTap
+let interiorTap = ScopedPopupClick.admit(x: 0.999, y: 0.5, now: 11.05, last: &lastTap, spacing: 0.08)
+check(!edgeTap && afterEdge == 10 && interiorTap && lastTap == 11.05,
+      "a tap parked on the picture's edge is refused without charging the limit, so a usable tap 50 ms later lands")
+let tooSoon = ScopedPopupClick.admit(x: 0.5, y: 0.5, now: 11.1, last: &lastTap, spacing: 0.08)
+let refusedPoints = [(Double.nan, 0.5), (0.5, 1.0), (-0.01, 0.5), (0.5, .infinity)].filter {
+    ScopedPopupClick.admit(x: $0.0, y: $0.1, now: 20, last: &lastTap, spacing: 0.08)
+}
+check(!tooSoon && refusedPoints.isEmpty && lastTap == 11.05,
+      "usable taps closer than the limit are still dropped, and a non-finite or outside point is never admitted")
+
+// A missing adapter is re-acquired only on the start's proof: two agreeing samples while the share stays current.
+@MainActor func recovered(_ samples: [Int?], currentUntil reads: Int = .max) async -> (Int?, Int) {
+    var taken = 0, checks = 0
+    let found = await ScopedPopupClick.stableMatch(sample: { () -> Int? in
+        defer { taken += 1 }
+        return samples[taken]
+    }, same: { $0 == $1 }, current: { checks += 1; return checks <= reads }, pause: {})
+    return (found, taken)
+}
+let unidentified = await recovered([nil])
+let identified = await recovered([7, 7])
+check(unidentified == (nil, 1) && identified == (7, 2),
+      "a tap while the window is still unidentified installs nothing, and two equal samples later recover it")
+let changed = await recovered([7, 8])
+let revokedDuringPause = await recovered([7, 7], currentUntil: 2)
+check(changed == (nil, 2) && revokedDuringPause == (nil, 1),
+      "a window that changed between samples, or a grant that ended during the pause, installs nothing")
+
 // A native list row: AppKit's sidebar and message-list shapes, leaf first, without the window. Every element's action
 // list was read and lacks a press unless a case says otherwise.
 func rowSelection(_ roles: [String?], web: Bool = false, actions: [ScopedPopupClick.ActionLookup]? = nil) -> [Int]? {

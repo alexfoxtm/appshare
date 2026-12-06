@@ -47,6 +47,8 @@ final class ScopedWindowShare {
     var usesPanelPointer = false
     var panelScrollStroke: ScopedScroll.Stroke?
     var actions: ScopedAXActions?
+    /// A retry of the exact window match for a missing adapter is under way (`recoverScopedAdapter`).
+    var recoveringAdapter = false
     var focusedKeyboard: ScopedFocusedKeyboard?
     /// The live drag of Claude's sidebar divider (`WindowList.scopedDivider`, kind 205); nil for any other app.
     var divider: ScopedDividerDriver?
