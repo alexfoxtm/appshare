@@ -52,6 +52,12 @@ enum InstalledApps {
         return apps.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
+    /// Foundation can mark the same app bundle as a directory in one URL and omit the marker in another.
+    static func matchesBundle(at runningURL: URL?, verifiedPath: String) -> Bool {
+        guard let runningURL, runningURL.isFileURL else { return false }
+        return runningURL.resolvingSymlinksInPath().path == verifiedPath
+    }
+
     /// Revalidate a catalog path before giving it to Launch Services. A previously listed bundle
     /// can be replaced at the same path, and its volume may have disappeared since the scan.
     static func launchURL(for path: String, bundleID: String, volumesRoot: String = "/Volumes",

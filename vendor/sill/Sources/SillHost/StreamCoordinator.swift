@@ -12864,7 +12864,7 @@ extension StreamCoordinator {
         }
         // If the exact verified bundle already started running while the chooser was open, reveal it directly.
         if let running = NSRunningApplication.runningApplications(withBundleIdentifier: source.bundleID).first(where: {
-            !$0.isTerminated && $0.bundleURL?.resolvingSymlinksInPath() == verified.url
+            !$0.isTerminated && InstalledApps.matchesBundle(at: $0.bundleURL, verifiedPath: verified.url.path)
         }), let launched = WindowOwnerLaunch(app: running) {
             let liveSource = WindowPickerBroker.Source(
                 windowID: 0, pid: running.processIdentifier, launched: launched,
@@ -12900,7 +12900,7 @@ extension StreamCoordinator {
         guard wanted(), lockReading == .unlocked else { return (nil, nil) }
         guard !launchedApp.isTerminated,
               launchedApp.bundleIdentifier == source.bundleID,
-              launchedApp.bundleURL?.resolvingSymlinksInPath() == verified.url,
+              InstalledApps.matchesBundle(at: launchedApp.bundleURL, verifiedPath: verified.url.path),
               let launched = WindowOwnerLaunch(app: launchedApp) else {
             return (nil, .init("\(source.app) couldn’t be verified after opening.", .unavailable))
         }
@@ -14822,7 +14822,7 @@ extension StreamCoordinator {
                   let installation = MacDockInstallation.read(bundlePath: verified.url.path),
                   seen.insert(verified.url.path).inserted else { continue }
             let instance = running.first {
-                $0.bundleIdentifier == verified.bundleID && $0.bundleURL?.resolvingSymlinksInPath() == verified.url
+                $0.bundleIdentifier == verified.bundleID && InstalledApps.matchesBundle(at: $0.bundleURL, verifiedPath: verified.url.path)
             }
             let entry = MacDockEntry(bundlePath: verified.url.path, bundleID: verified.bundleID,
                                      name: instance?.localizedName ?? verified.displayName, running: instance != nil,
@@ -14905,7 +14905,7 @@ extension StreamCoordinator {
             }
             let copies = NSWorkspace.shared.runningApplications.filter {
                 !$0.isTerminated && $0.bundleIdentifier == entry.bundleID
-                    && $0.bundleURL?.resolvingSymlinksInPath() == verified.url
+                    && InstalledApps.matchesBundle(at: $0.bundleURL, verifiedPath: verified.url.path)
             }
             guard copies.count <= 1 else {
                 answer(false, "More than one copy of \(entry.name) is open. Choose it on the Mac.")
@@ -15071,7 +15071,7 @@ extension StreamCoordinator {
             }
             guard current() else { return }
             guard !app.isTerminated, app.bundleIdentifier == entry.bundleID,
-                  app.bundleURL?.resolvingSymlinksInPath() == url,
+                  InstalledApps.matchesBundle(at: app.bundleURL, verifiedPath: url.path),
                   mirror.admitsInput(to: app.processIdentifier) else {
                 answer(false, "\(entry.name) couldn’t be verified after opening.")
                 return

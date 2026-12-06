@@ -140,7 +140,7 @@ enum ScopedReveal {
             !$0.isTerminated && ($0.bundleIdentifier ?? "").lowercased() == id
         }
         guard running.count == 1, let app = running.first, let url = app.bundleURL,
-              url.resolvingSymlinksInPath() == bundleURL.resolvingSymlinksInPath() else { return false }
+              bundleURL.isFileURL, InstalledApps.matchesBundle(at: url, verifiedPath: bundleURL.resolvingSymlinksInPath().path) else { return false }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         configuration.createsNewApplicationInstance = false

@@ -46,6 +46,15 @@ let safari = root.appendingPathComponent("Applications/Safari.app")
 try! fm.createSymbolicLink(at: safari, withDestinationURL: root.appendingPathComponent("Cryptex/Safari.app"))
 _ = safari.path.withCString { lchflags($0, UInt32(UF_HIDDEN)) }
 
+let linkedSafari = InstalledApps.launchURL(for: safari.path, bundleID: "com.apple.Safari")!
+let runningSafari = Bundle(url: root.appendingPathComponent("Cryptex/Safari.app"))!.bundleURL
+check(InstalledApps.matchesBundle(at: runningSafari, verifiedPath: linkedSafari.path),
+      "a running app matches its verified Dock link regardless of the URL directory marker")
+let zed = InstalledApps.launchURL(for: root.appendingPathComponent("Applications/Zed.app").path, bundleID: "dev.zed")!
+let otherZed = Bundle(url: root.appendingPathComponent("Applications/Copy/Zed.app"))!.bundleURL
+check(!InstalledApps.matchesBundle(at: otherZed, verifiedPath: zed.path),
+      "a different installation with the same bundle ID does not match")
+
 app("Volume/Apps/Beta.app", id: "beta")
 try! fm.createSymbolicLink(at: root.appendingPathComponent("UserApps"), withDestinationURL: root.appendingPathComponent("Volume/Apps"))
 let dirs = [root.appendingPathComponent("Applications").path, root.appendingPathComponent("More").path,
