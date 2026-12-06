@@ -682,10 +682,7 @@ struct ContentView: View {
         .clipped()
         .onAppear {
             client.onCaretMayMove = { [weak mirrorOverlay] in mirrorOverlay?.caretMayHaveMoved() }
-            mirrorOverlay.onPersonPutAway = {
-                mirrorKeyboardPutAway = true
-                client.forgetMirrorTap()
-            }
+            mirrorOverlay.onPersonPutAway = putAwayMirrorKeyboard
         }
     }
 
@@ -696,11 +693,16 @@ struct ContentView: View {
         client.sendViewerMirrorInput(event, scope: scope)
     }
 
+    private func putAwayMirrorKeyboard() {
+        mirrorKeyboardPutAway = true
+        mirrorKeyboardWaiting = nil
+        client.forgetMirrorTap()
+    }
+
     /// The Keyboard button, wherever it is: the person's own say. Hidden here, a text hint from an earlier tap leaves it
     /// down; shown here, it is theirs again.
     private func toggleMirrorKeyboard() {
-        mirrorKeyboardPutAway = mirrorKeyboard
-        if mirrorKeyboard { client.forgetMirrorTap() }
+        if mirrorKeyboard { putAwayMirrorKeyboard() } else { mirrorKeyboardPutAway = false }
         mirrorKeyboardAutomatic = false
         mirrorOverlay.toggleKeyboard()
     }
@@ -829,6 +831,7 @@ struct ContentView: View {
             if client.mirrorInputScope != nil, let picture = client.viewerModeState?.mirrorInputPicture {
                 let keyboardWasShown = mirrorControlsKeyboard?.shown == true
                 mirrorControlRow(keyboardWasShown ? "Hide Keyboard" : "Show Keyboard", icon: "keyboard") {
+                    if keyboardWasShown { putAwayMirrorKeyboard() }
                     mirrorControlsKeyboard = (picture, !keyboardWasShown, false)
                 }
                 mirrorControlRow(mirrorTrackpad ? "Hide Trackpad" : "Show Trackpad", icon: "rectangle.dashed") {

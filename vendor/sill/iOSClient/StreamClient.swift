@@ -1405,6 +1405,8 @@ final class StreamClient: ObservableObject {
         let attempt = UUID()
         viewerModeAttempt = attempt
         viewerModeRequest = request
+        // A timeout can restore the same picture. Its earlier taps belonged to the previous control interval.
+        forgetMirrorTap()
         viewerModePending = mode
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self, weak connection] in
             guard let self, let connection, self.connection === connection,
