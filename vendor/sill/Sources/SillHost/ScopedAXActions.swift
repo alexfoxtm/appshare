@@ -32,6 +32,9 @@ final class ScopedAXActions {
     private let popupLog = Logger(subsystem: "dev.appshare.mac", category: "popup")
     /// The synthetic host does not post physical pointer events for exact web taps or wheel fallback.
     var postPointerEvents = true
+    /// The shared app's outline cells list a press that a click on the row's body does not need (Mail's sidebar,
+    /// `ScopedPopupClick.cellPressIsBody(bundleID:)`): a tap on such a cell's plain body selects its row instead.
+    var cellPressIsBody = false
     weak var pointerWatch: PointerWatch?
     private let wheelSource: CGEventSource? = {
         let source = CGEventSource(stateID: .hidSystemState)
@@ -338,6 +341,25 @@ final class ScopedAXActions {
             count: nodes.count, press: press, lookup: { access.actionLookup(action, on: nodes[$0]) },
             pointerRole: { ScopedAXAccess.pointerRole(nodes[$0], prepare: access.prepare) })
         if let routed {
+            // An outline row's own cell that lists a press its app may answer without selecting the row (Mail's
+            // sidebar): a tap on the cell's plain body selects the row as a click does, through the row gate and an
+            // exact read-back, instead of pressing it. Exactly one of the two runs. A pointer control, anything in the
+            // cell that takes the press itself, and a row whose selection cannot be set keep the press.
+            if press, !web.saw, cellPressIsBody, routed + 1 < nodes.count,
+               access.readString(nodes[routed], kAXRoleAttribute) == (kAXCellRole as String),
+               !ScopedAXAccess.pointerRole(nodes[routed], prepare: access.prepare),
+               let selected = selectNativeRow(on: candidates,
+                                              lookups: lookups + [access.actionLookup(action, on: nodes[routed + 1])],
+                                              at: point, justFocused: justFocusedWindow, access: access,
+                                              allowsAction: allowsAction, bodyCell: routed) {
+                popupLog.notice("row.cellBody outcome=\(selected.label, privacy: .public)")
+                switch selected {
+                case .accepted: onAccepted()
+                case .refused(let refusal, let why): report(refusal, why: why)
+                case .unknown: break
+                }
+                return
+            }
             pressTarget(nodes[routed], along: Array(path))
             return
         }
@@ -391,6 +413,15 @@ final class ScopedAXActions {
         case accepted
         case refused(ScopedPopupClick.Refusal?, why: String)
         case unknown
+
+        /// A fixed label for the log: no element, title or point.
+        var label: String {
+            switch self {
+            case .accepted: return "accepted"
+            case .refused(_, let why): return "refused-\(why)"
+            case .unknown: return "unknown"
+            }
+        }
     }
 
     /// A left tap on a native table or outline row, or on a collection view item, that nothing on the verified hit
@@ -401,14 +432,18 @@ final class ScopedAXActions {
     /// and an unreadable one is not written blind. Immediately before the write, or before accepting the row already
     /// selected, the row must still be what the tap reaches (`rowRefusal`). Only an exact read-back accepts
     /// (`ScopedPopupClick.rowSelection`). Nil when the hit is on no such row or item or the container's selection
-    /// cannot be set: the tap goes on as before.
+    /// cannot be set: the tap goes on as before. `bodyCell`, the index of a cell whose press was routed here
+    /// (`cellPressIsBody`), must be the selected row's own cell.
     private func selectNativeRow(on candidates: ArraySlice<AXUIElement>, lookups: [ScopedPopupClick.ActionLookup],
                                  at point: CGPoint, justFocused: Bool, access: ScopedAXAccess,
-                                 allowsAction: () -> Bool) -> RowOutcome? {
+                                 allowsAction: () -> Bool, bodyCell: Int? = nil) -> RowOutcome? {
         let nodes = Array(candidates)
         guard let shape = selectionShape(nodes, access: access),
               let found = ScopedPopupClick.nativeSelection(roles: shape.roles, subroles: shape.subroles,
-                                                           actions: lookups, web: false) else { return nil }
+                                                           actions: lookups, web: false,
+                                                           cellPressIsBody: cellPressIsBody),
+              bodyCell.map({ found.item == $0 + 1 && found.attribute == kAXSelectedRowsAttribute }) ?? true
+        else { return nil }
         let row = nodes[found.item], container = nodes[found.container], attribute = found.attribute
         guard ScopedAXAccess.settable(container, attribute, prepare: access.prepare) == true else { return nil }
         func exactlyTheRow(_ value: CFTypeRef?) -> Bool? {
@@ -517,13 +552,15 @@ final class ScopedAXActions {
             return .init(ownerMatches: true, unprotected: true, inWindow: true, coversTarget: false)
         }
         let actions: [ScopedPopupClick.ActionLookup] = nodes.prefix(max(0, shape.roles.count - 1)).map { node in
-            let lookup = access.actionLookup(kAXPressAction, on: node)
-            // As the tap's routing reads it: a pointer role takes the press whatever its list said.
-            return lookup != .lists && ScopedAXAccess.pointerRole(node, prepare: access.prepare) ? .lists : lookup
+            // As the tap's routing reads it: a pointer role takes the press as a click whatever its list said, so it
+            // is never row content nor a row's body cell (unread, which no selection accepts).
+            ScopedAXAccess.pointerRole(node, prepare: access.prepare) ? .unread
+                : access.actionLookup(kAXPressAction, on: node)
         }
         return .init(ownerMatches: true, unprotected: true, inWindow: true,
                      coversTarget: ScopedPopupClick.rowStillHit(path: nodes, roles: shape.roles, subroles: shape.subroles,
-                                                                actions: actions, web: web.saw, row: row,
+                                                                actions: actions, web: web.saw,
+                                                                cellPressIsBody: cellPressIsBody, row: row,
                                                                 container: container, same: { CFEqual($0, $1) }))
     }
 

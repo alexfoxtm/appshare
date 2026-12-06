@@ -118,8 +118,10 @@ check(changed == (nil, 2) && revokedDuringPause == (nil, 1),
 
 // A native list row: AppKit's sidebar and message-list shapes, leaf first, without the window. Every element's action
 // list was read and lacks a press unless a case says otherwise.
-func rowSelection(_ roles: [String?], web: Bool = false, actions: [ScopedPopupClick.ActionLookup]? = nil) -> [Int]? {
-    ScopedPopupClick.nativeRowSelection(roles: roles, actions: actions ?? roles.map { _ in .lacks }, web: web)
+func rowSelection(_ roles: [String?], web: Bool = false, actions: [ScopedPopupClick.ActionLookup]? = nil,
+                  cellPressIsBody: Bool = false) -> [Int]? {
+    ScopedPopupClick.nativeRowSelection(roles: roles, actions: actions ?? roles.map { _ in .lacks }, web: web,
+                                        cellPressIsBody: cellPressIsBody)
         .map { [$0.row, $0.container] }
 }
 check(rowSelection(["AXStaticText", "AXCell", "AXRow", "AXOutline", "AXScrollArea", "AXSplitGroup"]) == [2, 3],
@@ -154,6 +156,26 @@ check(rowSelection(["AXButton", "AXCell", "AXRow", "AXTable"]) == nil
       && rowSelection(["AXUnknown", "AXCell", "AXRow", "AXTable"]) == nil
       && rowSelection([nil, "AXCell", "AXRow", "AXTable"]) == nil,
       "a control in a row, an unknown element or an unread role is no row content, even without a press")
+// Mail's sidebar: an outline row's own cell lists a press that can answer success without selecting the row.
+let mailBody = ScopedPopupClick.cellPressIsBody(bundleID: "com.apple.mail")
+check(mailBody
+      && rowSelection(["AXStaticText", "AXCell", "AXRow", "AXOutline"], actions: [.lacks, .lists, .lacks],
+                      cellPressIsBody: mailBody) == [2, 3]
+      && rowSelection(["AXCell", "AXRow", "AXOutline"], actions: [.lists, .lacks], cellPressIsBody: mailBody) == [1, 2],
+      "in Mail, a tap on an outline cell's text or on the cell itself, whose press the cell lists, selects its row")
+check(!ScopedPopupClick.cellPressIsBody(bundleID: "com.example.notes") && !ScopedPopupClick.cellPressIsBody(bundleID: nil)
+      && rowSelection(["AXStaticText", "AXCell", "AXRow", "AXOutline"], actions: [.lacks, .lists, .lacks]) == nil
+      && rowSelection(["AXDisclosureTriangle", "AXCell", "AXRow", "AXOutline"], actions: [.lists, .lists, .lacks],
+                      cellPressIsBody: true) == nil
+      && rowSelection(["AXLink", "AXCell", "AXRow", "AXOutline"], actions: [.lacks, .lists, .lacks],
+                      cellPressIsBody: true) == nil
+      && rowSelection(["AXStaticText", "AXCell", "AXRow", "AXTable"], actions: [.lacks, .lists, .lacks],
+                      cellPressIsBody: true) == nil
+      && rowSelection(["AXStaticText", "AXGroup", "AXCell", "AXRow", "AXOutline"], actions: [.lacks, .lists, .lacks, .lacks],
+                      cellPressIsBody: true) == nil
+      && rowSelection(["AXCell", "AXRow", "AXOutline"], actions: [.unread, .lacks], cellPressIsBody: true) == nil
+      && rowSelection(["AXCell", "AXRow", "AXOutline"], actions: [.lists, .lists], cellPressIsBody: true) == nil,
+      "another app's cell press, a disclosure triangle, a link or a group that lists it, a table cell, an unread cell list or a row that lists the press keeps the press")
 // A collection view item (NSCollectionView): plain content, the item group, its section list, the collection list.
 let tileRoles: [String?] = ["AXStaticText", "AXGroup", "AXList", "AXList", "AXScrollArea"]
 let tileSubroles: [String?] = [nil, nil, "AXSectionList", "AXCollectionList", nil]

@@ -10262,6 +10262,7 @@ extension StreamCoordinator {
         let actions = ScopedAXActions(window: match, pid: pid, windowID: share.window.windowID,
                                       launched: share.launched, frame: share.frame)
         actions.postPointerEvents = !synthetic
+        actions.cellPressIsBody = ScopedPopupClick.cellPressIsBody(bundleID: share.process.bundleIdentifier)
         actions.pointerWatch = self.pointer
         share.actions?.releaseWheel(why: "replaced")
         share.actions = actions

@@ -192,12 +192,31 @@ enum ScopedPopupClick {
     /// path, or nil: web content keeps its exact click, a hit outside a row selects nothing, and so does a hit on
     /// anything in the row that is not plain content, or whose action list (or the row's) could not be read, since an
     /// unread list may hide the control's own action.
-    static func nativeRowSelection(roles: [String?], actions: [ActionLookup], web: Bool) -> (row: Int, container: Int)? {
+    ///
+    /// `cellPressIsBody` (only for an app whose outline cells are known to list a press a click on the row's body does
+    /// not need, `cellPressIsBody(bundleID:)`): an outline row's own `AXCell`, directly in the row, whose action list
+    /// was read and lists the press is still the row's body, so a tap on it or on the plain content in it selects the
+    /// row. Nothing else changes: anything in the cell that lists the press or is not plain content (a disclosure
+    /// triangle, a button, a checkbox, a link, an editor), a list not read, an unread role and every table row keep
+    /// their earlier decision.
+    static func nativeRowSelection(roles: [String?], actions: [ActionLookup], web: Bool,
+                                   cellPressIsBody: Bool = false) -> (row: Int, container: Int)? {
         guard !web, let row = roles.firstIndex(of: "AXRow"), row + 1 < roles.count,
               let parent = roles[row + 1], parent == "AXTable" || parent == "AXOutline",
-              actions.count > row, actions[...row].allSatisfy({ $0 == .lacks }),
+              actions.count > row,
+              (0...row).allSatisfy({ index in
+                  actions[index] == .lacks
+                      || (cellPressIsBody && parent == "AXOutline" && index == row - 1 && roles[index] == "AXCell"
+                          && actions[index] == .lists)
+              }),
               roles[..<row].allSatisfy({ $0.map(plainRowContent.contains) == true }) else { return nil }
         return (row, row + 1)
+    }
+
+    /// The apps whose outline rows' own cells list a press that a click on the row's body does not need: Mail (its
+    /// sidebar), whose cell press can answer success without selecting the row. Another app's cell press is its own.
+    static func cellPressIsBody(bundleID: String?) -> Bool {
+        bundleID == "com.apple.mail"
     }
 
     /// A tap on a native collection view item (AppKit's `NSCollectionView`) that nothing on its verified hit path
@@ -230,8 +249,8 @@ enum ScopedPopupClick {
     }
 
     static func nativeSelection(roles: [String?], subroles: [String?], actions: [ActionLookup],
-                                web: Bool) -> NativeSelection? {
-        let row = nativeRowSelection(roles: roles, actions: actions, web: web).map {
+                                web: Bool, cellPressIsBody: Bool = false) -> NativeSelection? {
+        let row = nativeRowSelection(roles: roles, actions: actions, web: web, cellPressIsBody: cellPressIsBody).map {
             NativeSelection(item: $0.row, container: $0.container, attribute: "AXSelectedRows")
         }
         let item = nativeItemSelection(roles: roles, subroles: subroles, actions: actions, web: web).map {
@@ -279,13 +298,16 @@ enum ScopedPopupClick {
 
     /// The row (or collection item) the tap resolved is still what the tap selects: on a fresh hit path (leaf first,
     /// without the window, with each element's `roles`, `subroles` and `actions` read again, a pointer role counted
-    /// as listing the press), the decision (`nativeSelection`) lands on that same row with that same table or outline
-    /// as its parent, or on that same item in that same collection. A
+    /// as taking the press, which no selection accepts), the decision (`nativeSelection`, with the tap's own
+    /// `cellPressIsBody`) lands on that same row with that same table or outline as its parent, or on that same item
+    /// in that same collection. A
     /// control or anything else that is not plain row content appearing over the row since the tap, an element now
     /// offering the press, an action list that cannot be read or web content stops it, as it would the tap itself.
     static func rowStillHit<Node>(path: [Node], roles: [String?], subroles: [String?] = [], actions: [ActionLookup],
-                                  web: Bool, row: Node, container: Node, same: (Node, Node) -> Bool) -> Bool {
-        guard let found = nativeSelection(roles: roles, subroles: subroles, actions: actions, web: web),
+                                  web: Bool, cellPressIsBody: Bool = false, row: Node, container: Node,
+                                  same: (Node, Node) -> Bool) -> Bool {
+        guard let found = nativeSelection(roles: roles, subroles: subroles, actions: actions, web: web,
+                                          cellPressIsBody: cellPressIsBody),
               found.container < path.count else { return false }
         return same(path[found.item], row) && same(path[found.container], container)
     }
