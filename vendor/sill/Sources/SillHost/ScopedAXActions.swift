@@ -433,8 +433,10 @@ final class ScopedAXActions {
     /// selected, the row must still be what the tap reaches (`rowRefusal`). A collection item also has to be the same
     /// leaf in the same section (`rowStillHit`). Its section and collection membership, and that selected children
     /// are still settable, are read before that fresh hit, so a cover or a control that appears during those reads is
-    /// still seen. The fresh hit resolves the element, then reads the grant and the window, and only then classifies
-    /// the control, so a checkbox or cover that appears during those queries is still seen. The grant is checked
+    /// still seen. The fresh hit asks the app for the element, reads the grant and the window, then asks once
+    /// more and classifies only that second element, so a checkbox or cover that appears during those queries is
+    /// the element the write is about. The first answer is not classified. A change after the second read still
+    /// reaches the setter on its own call and is not read again. The grant is checked
     /// again immediately before the write. Accepting a row or item that was already the only selection reads that
     /// selection once more after the fresh hit, and reporting acceptance needs the grant to still hold. Each of
     /// these is its own Accessibility call: the checks narrow the interval, they are not one transaction with the
@@ -570,6 +572,21 @@ final class ScopedAXActions {
         guard ScopedAXAccess.unprotected(top, prepare: access.prepare) else {
             return .init(ownerMatches: true, unprotected: false, inWindow: false, coversTarget: false)
         }
+        // Ask once, then read the grant and the window, then ask again. Only the second element is classified.
+        // A distinct checkbox inserted over the old leaf during those queries is what the second read returns.
+        // Swift evaluates a call's arguments before the call, so this cannot be an argument of the gate that
+        // repeats the same queries afterwards. The two element reads are separate calls, not a retry: a change
+        // after the second read still reaches the setter, and it is not read again.
+        guard access.prepare(app) else {
+            return .init(ownerMatches: true, unprotected: true, inWindow: false, coversTarget: false)
+        }
+        var probed: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &probed) == .success,
+              probed != nil else {
+            return .init(ownerMatches: true, unprotected: true, inWindow: false, coversTarget: false)
+        }
+        _ = allowsAction()
+        _ = pointUncovered(point)
         var appHit: AXUIElement?
         let web = ScopedAXAccess.WebSeen()
         guard access.prepare(app),
@@ -577,12 +594,6 @@ final class ScopedAXActions {
               let appHit, let path = access.path(from: appHit, through: window, pid: pid, web: web) else {
             return .init(ownerMatches: true, unprotected: true, inWindow: false, coversTarget: false)
         }
-        // The fresh element is resolved. These grant and window queries run before the control is classified.
-        // Swift evaluates a call's arguments before the call, so the classification cannot be an argument of the
-        // gate that queries them. A checkbox or cover that appears during the queries is visible here, or to the
-        // gate, which repeats the same queries afterwards. The two passes are separate calls.
-        _ = allowsAction()
-        _ = pointUncovered(point)
         // The fresh path read as the tap's own routing reads it: roles (and list subroles) up to the row's parent or
         // the collection, and what each element's action list says, a pointer role taking the press. A collection's
         // own list is read too, so a press there is not item selection. A row's parent stays unread, as before.
@@ -592,10 +603,12 @@ final class ScopedAXActions {
         }
         let actionLimit = shape.subroles.last == "AXCollectionList" ? shape.roles.count : max(0, shape.roles.count - 1)
         let actions: [ScopedPopupClick.ActionLookup] = nodes.prefix(max(0, min(nodes.count, actionLimit))).map { node in
-            // As the tap's routing reads it: a pointer role takes the press as a click whatever its list said, so it
-            // is never row content nor a row's body cell (unread, which no selection accepts).
-            ScopedAXAccess.pointerRole(node, prepare: access.prepare) ? .unread
-                : access.actionLookup(kAXPressAction, on: node)
+            // As the tap's routing reads it. A pointer control takes the press, so it is never row content.
+            // An unreadable popup authorizes no press and is not plain content, unless the action list was
+            // read and lists the press: that listed press is Mail's outline cell, the row body.
+            let read = ScopedAXAccess.pointerRead(node, prepare: access.prepare)
+            let lookup = read.takesPress ? ScopedPopupClick.ActionLookup.unread : access.actionLookup(kAXPressAction, on: node)
+            return ScopedPopupClick.selectionLookup(authorizesPress: read.takesPress, popup: read.popup, action: lookup)
         }
         return .init(ownerMatches: true, unprotected: true, inWindow: true,
                      coversTarget: ScopedPopupClick.rowStillHit(path: nodes, roles: shape.roles, subroles: shape.subroles,
@@ -1607,23 +1620,30 @@ struct ScopedAXAccess {
         return [node]
     }
 
-    static func pointerRole(_ node: AXUIElement, prepare: (AXUIElement) -> Bool) -> Bool {
+    /// One read of the role, the subrole and, unless those already take the press, `AXHasPopup`.
+    /// `popup` is `.absent` when the role or subrole already took the press and the attribute was not read.
+    /// A failed `prepare` before that read is not an unreadable popup: the action list still decides.
+    static func pointerRead(_ node: AXUIElement, prepare: (AXUIElement) -> Bool) -> (takesPress: Bool, popup: ScopedPopupClick.PopupCapability) {
         func string(_ attribute: String) -> String? {
             guard prepare(node) else { return nil }
             var value: CFTypeRef?
             guard AXUIElementCopyAttributeValue(node, attribute as CFString, &value) == .success else { return nil }
             return value as? String
         }
-        if let role = string(kAXRoleAttribute), ScopedPopupClick.pointerRoles.contains(role) { return true }
-        if let subrole = string(kAXSubroleAttribute), ScopedPopupClick.pointerRoles.contains(subrole) { return true }
-        guard prepare(node) else { return false }
+        if let role = string(kAXRoleAttribute), ScopedPopupClick.pointerRoles.contains(role) {
+            return (true, .absent)
+        }
+        if let subrole = string(kAXSubroleAttribute), ScopedPopupClick.pointerRoles.contains(subrole) {
+            return (true, .absent)
+        }
+        guard prepare(node) else { return (false, .absent) }
         var value: CFTypeRef?
         let error = AXUIElementCopyAttributeValue(node, "AXHasPopup" as CFString, &value)
-        // A failed read is not a known absence. The element keeps the press, so it is not plain row content
-        // and the tap does not fall through to the row behind it. Unsupported or absent stays not a popup.
-        switch ScopedPopupClick.popupCapability(error, value: value) {
-        case .present, .unreadable: return true
-        case .absent: return false
-        }
+        let popup = ScopedPopupClick.popupCapability(error, value: value)
+        return (ScopedPopupClick.authorizesPress(role: nil, subrole: nil, popup: popup), popup)
+    }
+
+    static func pointerRole(_ node: AXUIElement, prepare: (AXUIElement) -> Bool) -> Bool {
+        pointerRead(node, prepare: prepare).takesPress
     }
 }

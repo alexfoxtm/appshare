@@ -319,6 +319,18 @@ check(ScopedPopupClick.popupCapability(.success, value: true) == .present
       && ScopedPopupClick.popupCapability(.cannotComplete, value: nil) == .unreadable
       && ScopedPopupClick.popupCapability(.failure, value: nil) == .unreadable,
       "an unreadable popup capability is not a known absence")
+check(!ScopedPopupClick.authorizesPress(role: "AXGroup", subrole: nil, popup: .unreadable)
+      && !ScopedPopupClick.authorizesPress(role: "AXCell", subrole: nil, popup: .unreadable)
+      && !ScopedPopupClick.authorizesPress(role: "AXStaticText", subrole: nil, popup: .absent)
+      && ScopedPopupClick.authorizesPress(role: "AXCheckBox", subrole: nil, popup: .unreadable)
+      && ScopedPopupClick.authorizesPress(role: "AXGroup", subrole: nil, popup: .present)
+      && ScopedPopupClick.selectionLookup(authorizesPress: false, popup: .unreadable, action: .lacks) == .unread
+      && ScopedPopupClick.selectionLookup(authorizesPress: false, popup: .unreadable, action: .failed) == .unread
+      && ScopedPopupClick.selectionLookup(authorizesPress: false, popup: .unreadable, action: .lists) == .lists
+      && ScopedPopupClick.selectionLookup(authorizesPress: false, popup: .absent, action: .lacks) == .lacks
+      && ScopedPopupClick.selectionLookup(authorizesPress: false, popup: .absent, action: .failed) == .failed
+      && ScopedPopupClick.selectionLookup(authorizesPress: true, popup: .absent, action: .lists) == .unread,
+      "an unreadable popup authorizes no press and is not plain row content, while a listed press stays the Mail cell")
 func rowGate(allowsAction: Bool = true, secureInput: Bool = false, launchMatches: Bool = true, focused: Bool = true,
              justFocused: Bool = false, inside: Bool = true, uncovered: Bool = true,
              hit: ScopedPopupClick.Hit = .init(ownerMatches: true, unprotected: true, inWindow: true, coversTarget: true))

@@ -164,8 +164,8 @@ enum ScopedPopupClick {
     }
 
     /// What one read of `AXHasPopup` established. Unsupported or absent is not a popup. A failed
-    /// read did not establish that either: the element is not plain row content, and the tap does
-    /// not fall through to selecting the row behind it.
+    /// read established neither a popup nor its absence: it does not authorize a press, and the
+    /// element is not plain row content, so the tap does not select the row behind it.
     enum PopupCapability: Equatable { case absent, present, unreadable }
 
     static func popupCapability(_ error: AXError, value: Any?) -> PopupCapability {
@@ -195,6 +195,24 @@ enum ScopedPopupClick {
         case .failure: return .failed
         default: return .unread
         }
+    }
+
+    /// A known pointer role takes the press. So does a popup attribute that was read and is present.
+    /// An unreadable read authorizes nothing. Unsupported or absent is not a popup.
+    static func authorizesPress(role: String?, subrole: String?, popup: PopupCapability) -> Bool {
+        if let role, pointerRoles.contains(role) { return true }
+        if let subrole, pointerRoles.contains(subrole) { return true }
+        return popup == .present
+    }
+
+    /// What the fresh hit counts toward row or item selection. A press control is not row content.
+    /// An unreadable popup is not plain content either, so the tap does not select the row behind it.
+    /// An action list that was read and lists the press stays listed: that is Mail's outline cell, whose
+    /// press is the row body and was not authorized by the failed popup read.
+    static func selectionLookup(authorizesPress: Bool, popup: PopupCapability, action: ActionLookup) -> ActionLookup {
+        if authorizesPress { return .unread }
+        if popup == .unreadable, action != .lists { return .unread }
+        return action
     }
 
     /// What a row's own content may be: text, an image, its cell or a plain group. A control in a row (a button, a
