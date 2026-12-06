@@ -13,3 +13,5 @@ before the write and another scope write nothing. A write Accessibility refuses 
 during the readback, is `set` without a value; each retires the target. A repeated edit, even after other edits, is not answered or written again. A tap off any slider, on a disabled one or
 while the share may not act opens nothing. The wire drops other ops' keys, unordered or out-of-range numbers, bad tokens,
 missing keys and long payloads. `--mutants` makes sixteen one-line changes to the session; each must fail the check.
+
+**Compiles:** `Sources/SillHost/ScopedSliderSession.swift` and the StreamProtocol sources listed in `module.txt`, together with this directory’s `main.swift`.
