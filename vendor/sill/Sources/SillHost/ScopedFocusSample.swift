@@ -198,24 +198,50 @@ enum ScopedTapDeadline {
     }
 }
 
-/// When a `ScopedFocusedKeyboard` samples next. Each sample waits 100 ms on the main actor, so the focus can
-/// settle. A tap or a focus notification starts that wait again. The sampler's own retry and a dropped hint's
-/// report never postpone a sample that is already waiting: that sample may be a newer tap's, and its deadline
-/// does not move.
+/// Schedules a tap's read and the ordinary focus check after Accessibility has settled.
+/// They use a single timer. A focus notification may arrive just before a tap retry is due.
 struct ScopedSampleSchedule {
-    /// How long each sample waits.
-    static var delay: Duration { .milliseconds(100) }
+    static let delay: TimeInterval = 0.1
+    private var focusCheckAt: TimeInterval?
+    private var tapRetryAt: TimeInterval?
+    /// A read already due before the tap expires. An immediate notification sample reads now,
+    /// and this due time still runs if that sample finds no usable frame.
+    private var carriedReadAt: TimeInterval?
 
     /// A sample is waiting.
     private(set) var waiting = false
     /// The waiting sample is only the retry the last sample asked for (`Outcome.resample`).
     private(set) var retry = false
 
-    /// A tap or a focus notification: an ordinary sample in place of any waiting one. Always true: start the wait.
-    mutating func notify() -> Bool {
+    /// A new tap replaces both waits. During a pending tap, a focus notification gets its
+    /// own settled read. If the next tap retry would miss expiry, sample the notification now
+    /// without dropping a read already due before that expiry.
+    mutating func notify(pendingTapDeadline: TimeInterval? = nil,
+                         now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> TimeInterval? {
+        if let deadline = pendingTapDeadline {
+            let settled = now + Self.delay
+            if let previous = focusCheckAt, previous > now, previous < deadline, previous < settled {
+                carriedReadAt = min(carriedReadAt ?? previous, previous)
+            }
+            if let carried = carriedReadAt, carried <= now || carried >= deadline {
+                carriedReadAt = nil
+            }
+            focusCheckAt = settled
+            let needsTimer = reconcile()
+            if let tapRetryAt, now < deadline, tapRetryAt >= deadline {
+                // The immediate sample takes the place of the retry that would miss expiry.
+                // carriedReadAt keeps a separate read that is still due before expiry.
+                self.tapRetryAt = now
+                return 0
+            }
+            return needsTimer ? Self.delay : nil
+        }
+        focusCheckAt = nil
+        tapRetryAt = nil
+        carriedReadAt = nil
         waiting = true
         retry = false
-        return true
+        return Self.delay
     }
 
     /// The sample that just ran asked for a retry. True: start the wait.
@@ -234,6 +260,52 @@ struct ScopedSampleSchedule {
         guard !waiting else { return false }
         waiting = true
         return true
+    }
+
+    /// Preserve the notification's own settled read when a tap sampled earlier. If verification
+    /// crossed the tap deadline, re-read current focus without that expired tap. A read that was
+    /// already due before expiry still runs when an immediate sample found no usable frame.
+    mutating func nextDelay(started: TimeInterval, finished: TimeInterval, tapDeadline: TimeInterval?,
+                            needsRetry: Bool) -> TimeInterval? {
+        if let carried = carriedReadAt,
+           started >= carried || !needsRetry || tapDeadline.map({ finished >= $0 }) == true {
+            carriedReadAt = nil
+        }
+        if !needsRetry {
+            tapRetryAt = nil
+        } else if started >= (tapRetryAt ?? started) {
+            // A settled focus read between tap retries does not move the next retry.
+            let readTime = finished - started
+            let next = max(finished, (tapRetryAt ?? started) + Self.delay + readTime)
+            tapRetryAt = next
+            if let tapDeadline, next >= tapDeadline {
+                // Leave enough time for one more verification, including a 25 ms AX message.
+                let lastStart = tapDeadline - max(0.025, readTime)
+                if finished < lastStart { tapRetryAt = lastStart }
+            }
+        }
+        var scheduled: TimeInterval?
+        if let focusCheckAt {
+            let crossedDeadline = tapDeadline.map { started < $0 && $0 <= finished } ?? false
+            if started < focusCheckAt || crossedDeadline {
+                _ = reconcile()
+                scheduled = max(0, min(tapRetryAt ?? focusCheckAt, focusCheckAt) - finished)
+            } else {
+                self.focusCheckAt = nil
+            }
+        }
+        if scheduled == nil, let tapRetryAt, resample() {
+            scheduled = max(0, tapRetryAt - finished)
+        }
+        if let carried = carriedReadAt, needsRetry, let deadline = tapDeadline,
+           finished < deadline, carried < deadline {
+            let carriedDelay = max(0, carried - finished)
+            if scheduled == nil || carriedDelay < scheduled! {
+                _ = reconcile()
+                return carriedDelay
+            }
+        }
+        return scheduled
     }
 
     /// The wait ended and the sample runs now. Returns whether it is only a retry (`ScopedFocusSampler.sample`).

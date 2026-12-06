@@ -746,13 +746,17 @@ final class Observer {
     /// `refresh(afterTapAt:)`, or `refresh()` with no point (a focus notification).
     func refresh(afterTapAt point: CGPoint? = nil) {
         if let point { sampler.tap(at: point, now: mac.clock) }
-        if plan.notify() { due = mac.clock + 0.1 }
+        if let delay = plan.notify(pendingTapDeadline: point == nil ? sampler.tapDeadline : nil, now: mac.clock) {
+            due = mac.clock + delay
+        }
     }
 
     /// The observer's `publishCurrent`, at the time its wait ends.
     private func fire(at time: TimeInterval) {
         mac.clock = max(mac.clock, time)
         due = nil
+        let started = mac.clock
+        let deadline = sampler.tapDeadline
         let retry = plan.fire()
         starts.append(mac.clock)
         let outcome = sampler.sample(mac.io, retry: retry)
@@ -767,7 +771,10 @@ final class Observer {
                 viewer = received
             }
         }
-        if outcome.resample, plan.resample() { due = mac.clock + 0.1 }
+        if let delay = plan.nextDelay(started: started, finished: mac.clock, tapDeadline: deadline,
+                                      needsRetry: outcome.resample) {
+            due = mac.clock + delay
+        }
     }
 
     /// Runs the main actor's jobs and due samples in time order, each once the main actor is free, up to `end`.
@@ -860,8 +867,49 @@ do {
 }
 
 do {
-    // A focus notification while the tap's retry waits replaces it with an ordinary sample: after the tap expired,
-    // a password field that took focus is still sent.
+    let o = Observer()
+    o.mac.focus = .init()
+    o.post(at: 0) { o.refresh(afterTapAt: inEditor) }
+    o.post(at: 0.690) {
+        o.mac.focus = .init(state: .text, editor: editor)
+        o.refresh()
+    }
+    o.run(until: 1)
+    check(o.viewer?.state == .text && near(o.mac.sent.last?.at, 0.700),
+          "an editor focus notification keeps the read due before the tap expires", o.mac)
+}
+
+do {
+    let o = Observer()
+    o.mac.focus = .init()
+    o.post(at: 0) { o.refresh(afterTapAt: inEditor) }
+    o.post(at: 0.530) {
+        o.mac.focus = .init(state: .text, editor: editor)
+        o.mac.frames.removeValue(forKey: editor)
+        o.refresh()
+    }
+    o.post(at: 0.615) { o.mac.frames[editor] = editorRect }
+    o.run(until: 1)
+    check(o.viewer?.state == .text && near(o.mac.sent.last?.at, 0.630),
+          "a frame that settles after the retry is available at the notification's original read", o.mac)
+}
+
+for settled in [ScopedFieldFocus.State.secure, .none] {
+    let o = Observer()
+    o.post(at: 0) { o.refresh(afterTapAt: inEditor) }
+    o.post(at: 1) { o.refresh(afterTapAt: onToolbar) }
+    o.post(at: 1.690) {
+        o.mac.focus = .init(state: settled, editor: settled == .secure ? 9 : nil)
+        o.mac.targetDelay = 0.060
+        o.refresh()
+    }
+    o.run(until: 2.5)
+    check(o.mac.sent.map(\.hint.state) == [.text, settled] && o.viewer?.state == settled,
+          "a window check crossing expiry still reconciles the previous text hint with current focus", o.mac)
+}
+
+do {
+    // A late password focus notification is handled before the tap expires.
     let o = Observer()
     o.post(at: 0) { o.refresh(afterTapAt: inEditor) }
     o.post(at: 1) { o.refresh(afterTapAt: onToolbar) }
@@ -870,19 +918,77 @@ do {
         o.refresh()
     }
     o.run(until: 2.5)
-    check(o.mac.sent.map(\.hint.state) == [.text, .secure] && near(o.mac.sent.last?.at, 1.82)
+    check(o.mac.sent.map(\.hint.state) == [.text, .secure] && o.mac.sent.last.map { (1.72..<1.75).contains($0.at) } == true
             && o.viewer?.state == .secure,
-          "a focus notification while the tap's retry waits: secure goes out at 1.820, after the tap expired", o.mac)
+          "secure focus at 1.720 is sampled before the pending tap expires at 1.750", o.mac)
+}
+
+// A window notification at 0.360 must not move the tap's 0.700 retry when an editor settles later.
+for (readyAt, notifyEditor, expectedRead) in [(0.690, false, 0.700), (0.690, true, 0.700), (0.718, false, 0.725)] {
+    let o = Observer()
+    o.mac.focus = .init()
+    o.post(at: 0) { o.refresh(afterTapAt: inEditor) }
+    o.post(at: 0.360) {
+        o.mac.focus = .init(state: .text, editor: editor)
+        o.mac.frames.removeValue(forKey: editor)
+        o.refresh()
+    }
+    o.post(at: readyAt) {
+        o.mac.frames[editor] = editorRect
+        if notifyEditor { o.refresh() }
+    }
+    o.run(until: 1)
+    check(o.viewer?.state == .text && near(o.mac.sent.last?.at, expectedRead),
+          "window focus settles between retries; the tap reads the frame at \(expectedRead) (second notice: \(notifyEditor))", o.mac)
+}
+
+do {
+    // +640 schedules +740. +730 reads immediately before the frame exists at +737. The +740 read
+    // still finds the editor, and the newer notice keeps a settled check after it.
+    let o = Observer()
+    o.mac.focus = .init()
+    o.post(at: 0) { o.refresh(afterTapAt: inEditor) }
+    o.post(at: 0.640) { o.refresh() }
+    o.post(at: 0.730) {
+        o.mac.focus = .init(state: .text, editor: editor)
+        o.mac.frames.removeValue(forKey: editor)
+        o.refresh()
+    }
+    o.post(at: 0.737) { o.mac.frames[editor] = editorRect }
+    o.run(until: 1.2)
+    let text = o.mac.sent.filter { $0.hint.state == .text }
+    check(text.count == 1 && near(text.first?.at, 0.740) && o.viewer?.state == .text
+            && o.starts.contains { near($0, 0.700) } && o.starts.contains { near($0, 0.725) }
+            && o.starts.contains { near($0, 0.730) } && o.starts.contains { near($0, 0.740) }
+            && o.starts.contains { near($0, 0.830) },
+          "a +730 notice keeps the +740 read that finds the frame at +737", o.mac)
+}
+
+do {
+    // The first notice's settled read is already past expiry. The +730 read cannot extend the tap.
+    let o = Observer()
+    o.mac.focus = .init()
+    o.post(at: 0) { o.refresh(afterTapAt: inEditor) }
+    o.post(at: 0.655) { o.refresh() }
+    o.post(at: 0.730) {
+        o.mac.focus = .init(state: .text, editor: editor)
+        o.mac.frames.removeValue(forKey: editor)
+        o.refresh()
+    }
+    o.post(at: 0.737) { o.mac.frames[editor] = editorRect }
+    o.run(until: 1.2)
+    check(o.mac.sent.allSatisfy { $0.hint.state != .text } && o.viewer?.state != .text,
+          "a settled read due after expiry is not kept as a late text sample", o.mac)
 }
 
 do {
     // The plan itself.
     var plan = ScopedSampleSchedule()
-    check(plan.notify() && plan.waiting && !plan.fire() && !plan.waiting, "plan: a notification's sample is ordinary")
+    check(plan.notify() == ScopedSampleSchedule.delay && plan.waiting && !plan.fire() && !plan.waiting, "plan: a notification's sample is ordinary")
     check(plan.resample() && plan.retry && plan.fire() && !plan.waiting && !plan.retry,
           "plan: a retry after a sample starts a wait of its own, and samples as a retry")
     _ = plan.resample()
-    check(plan.notify() && !plan.retry && !plan.fire(), "plan: a notification restarts a waiting retry as ordinary")
+    check(plan.notify() == ScopedSampleSchedule.delay && !plan.retry && !plan.fire(), "plan: a notification restarts a waiting retry as ordinary")
     _ = plan.notify()
     check(!plan.resample() && !plan.retry && !plan.fire(), "plan: a retry never replaces a waiting sample")
     check(plan.reconcile() && plan.waiting && !plan.fire(), "plan: a drop report with nothing waiting starts a wait")
@@ -891,7 +997,7 @@ do {
     _ = plan.resample()
     check(!plan.reconcile() && !plan.retry && plan.waiting && !plan.fire(),
           "plan: a drop report keeps a waiting retry's time and makes it ordinary")
-    check(ScopedSampleSchedule.delay == .milliseconds(100), "plan: each sample waits 100 ms")
+    check(ScopedSampleSchedule.delay == 0.1, "plan: each sample waits 100 ms")
 }
 
 // 8. The Mirror window element (`ScopedProvedWindow`): validated once per sample, proved again only when the kept
