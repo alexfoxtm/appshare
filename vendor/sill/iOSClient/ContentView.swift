@@ -455,7 +455,10 @@ struct ContentView: View {
         .background(Palette.panel.ignoresSafeArea())
     }
 
-    private var connectedLock: some View {
+    private var connectedLock: some View { connectedLock(extending: .all) }
+
+    /// `extending`: the safe-area edges its background fills (`mirrorBackgroundEdges`).
+    private func connectedLock(extending edges: Edge.Set) -> some View {
         Group {
             if client.lockShade != nil {
                 LockedMacShade(client: client)
@@ -466,13 +469,18 @@ struct ContentView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Palette.panel)
+        .background(Palette.panel, ignoresSafeAreaEdges: edges)
     }
+
+    /// The safe-area edges the Mirror picture's own background fills: all of them beside the top strip, as
+    /// ever; none beside the vertical bar, which is drawn behind the picture (`mirrorScreenStack`) and would
+    /// be covered, its controls hidden and their touches taken.
+    private var mirrorBackgroundEdges: Edge.Set { mirrorBarPlacement == .verticalBar ? [] : .all }
 
     private var mirrorPicture: some View {
         Group {
             if client.lockShade != nil || client.lockWhy != nil {
-                connectedLock
+                connectedLock(extending: mirrorBackgroundEdges)
             } else if (client.viewerModeState?.active == .mirror && client.active == .desktop) || openingMirrorDisplay {
                 GeometryReader { geometry in
                     let posture = DuoPosture.read(geometry, duoEnvironment)
@@ -507,7 +515,7 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(Palette.panel)
+        .background(Palette.panel, ignoresSafeAreaEdges: mirrorBackgroundEdges)
     }
 
     private var openingMirrorDisplay: Bool {
@@ -904,11 +912,32 @@ struct ContentView: View {
         return .of(systemVerticalBar: mirrorSystemVerticalBar, hinge: hinge, size: mirrorScreen.size)
     }
 
-    /// The Mirror picture inside a navigation container, always, so a posture change never rebuilds the
-    /// picture, its input view or its keyboard. Its bar is hidden while the controls are in the top strip;
-    /// in the vertical bar the system lays the toolbar items out below the status pill.
+    /// The Mirror picture in front of a navigation container, whose bar holds the controls while they are in the
+    /// system's vertical bar (iOS lays its items out below the status pill) and is hidden while they are in
+    /// the top strip. The same structure in every posture, so a posture change never rebuilds the picture, its
+    /// input view or its keyboard.
+    ///
+    /// The picture is in front, not the container's content: the bar's glass takes touches some way past the
+    /// controls it draws (on the iOS 27.1 Duo, over the picture's last column of points beside them), and a
+    /// bar drawn over the content gets to claim them first. In front, the picture answers for every point it
+    /// draws, and the bar keeps the points beside it, its own gutter. The picture keeps the old strip's
+    /// height: the container's empty top inset, left with its items on the vertical axis, is the container's.
+    ///
+    /// A finger is placed by the area it covers, not only its centre, and the container's empty page fills the
+    /// screen behind the picture: at the picture's corner, where most of a fingertip lies off the picture, the
+    /// page would win it. So the container takes touches only in the columns beside the picture, where the
+    /// bar is, and none while its bar is hidden.
     private var mirrorScreenStack: some View {
-        NavigationStack {
+        ZStack {
+            NavigationStack {
+                Color.clear
+                    .toolbar { mirrorRailItems }
+                    .toolbar(mirrorBarPlacement == .verticalBar ? .visible : .hidden, for: .navigationBar)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .modifier(SystemVerticalBarReader(available: $mirrorSystemVerticalBar))
+            }
+            .contentShape(BesideSafeArea())
+            .allowsHitTesting(mirrorBarPlacement == .verticalBar)
             mirrorPicture
                 .overlay(alignment: .top) {
                     if mirrorBarPlacement == .verticalBar, let notice = mirrorNoticeText {
@@ -920,14 +949,6 @@ struct ContentView: View {
                             .allowsHitTesting(false)
                     }
                 }
-                // With its items on the vertical axis the container still keeps an empty 24 pt top inset (the iOS
-                // 27.1 Duo, open flat sideways). The picture takes it, as it takes the old strip's room; hiding
-                // the bar instead would hide the items too. The container's own frame stays the limit.
-                .ignoresSafeArea(.container, edges: mirrorBarPlacement == .verticalBar ? .top : [])
-                .toolbar { mirrorRailItems }
-                .toolbar(mirrorBarPlacement == .verticalBar ? .visible : .hidden, for: .navigationBar)
-                .navigationBarTitleDisplayMode(.inline)
-                .modifier(SystemVerticalBarReader(available: $mirrorSystemVerticalBar))
         }
         #if DEBUG
         .onChange(of: "\(mirrorBarPlacement) \(Int(mirrorScreen.size.width))×\(Int(mirrorScreen.size.height)) \(mirrorScreen.hinge.rawValue)",
@@ -959,6 +980,9 @@ struct ContentView: View {
                                  accessibilityLabel: mirrorDisplayAccessibilityLabel, opensDock: true,
                                  action: toggleMirrorDockFromToolbar)
                     .disabled(!mirrorDockOffered)
+                    // The strip's dots under the symbol, the shown display filled, as the item's badge: a bar
+                    // item draws only its symbol.
+                    .badge(Self.displayBadge(face).map { Text($0) })
                     .accessibilityValue(face.accessibilityValue ?? "")
                     .accessibilityHint(face.accessibilityHint ?? "")
                 if mirrorBarBusy {
@@ -1100,6 +1124,13 @@ struct ContentView: View {
                                       names: mirror?.displays.map(\.name), desktopStreams: mirror != nil)
     }
 
+    /// The shown display's place on a Mac with two or more ("2/3"), the strip's dots or counter in words; nil
+    /// with one, or before the Mac says which.
+    static func displayBadge(_ face: DesktopDisplays.Button) -> String? {
+        if let counter = face.counter { return counter }
+        return face.dots > 1 && face.lit > 0 ? "\(face.lit)/\(face.dots)" : nil
+    }
+
     private var mirrorDisplayAccessibilityLabel: String {
         mirrorDock.shown ? "Hide Dock" : client.macDockAdvertised ? "Show Dock" : "Show desktops and displays"
     }
@@ -1183,6 +1214,17 @@ struct ContentView: View {
 struct MirrorScreenShape: Equatable {
     var size: CGSize = .zero
     var hinge: DuoPosture.Hinge = .unknown
+}
+
+/// The columns left and right of a view's frame, as tall as it: where the system's vertical bar sits beside the
+/// safe area that the view fills (`mirrorScreenStack`). Not the strips above or below it.
+struct BesideSafeArea: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path { path in
+            path.addRect(CGRect(x: rect.minX - rect.width, y: rect.minY, width: rect.width, height: rect.height))
+            path.addRect(CGRect(x: rect.maxX, y: rect.minY, width: rect.width, height: rect.height))
+        }
+    }
 }
 
 /// Whether iOS places a vertical bar in this context (iOS 27.1's `toolbarVerticalEdge` is not nil), whether
