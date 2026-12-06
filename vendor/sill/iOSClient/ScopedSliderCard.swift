@@ -85,7 +85,9 @@ struct ScopedSliderCard: View {
         .padding(.bottom, 12)
         .accessibilityElement(children: .contain)
         .onChange(of: adjustment) { _, now in
-            // What the Mac holds, or the value awaiting its answer, replaces the preview once nothing is dragged.
+            // Retirement ends a drag here, after the view update. A live drag otherwise keeps its preview
+            // until the touch ends. This stays synchronous so a later adjustment is not overtaken.
+            if now.retired { dragging = false }
             if !dragging { preview = now.shown }
         }
     }
@@ -133,22 +135,27 @@ private struct MacSlider: UIViewRepresentable {
         let positions = adjustment.positions
         slider.minimumValue = Float(positions.lowerBound)
         slider.maximumValue = Float(positions.upperBound)
-        if adjustment.retired {
-            coordinator.drag = nil
-            if dragging { dragging = false }
-            if preview != adjustment.shown { preview = adjustment.shown }
+        // Drop only the UIKit touch. Preview and dragging are the card's state and change in its onChange.
+        if adjustment.retired { coordinator.drag = nil }
+        if coordinator.drag == nil {
+            let thumb = adjustment.retired ? adjustment.shown : preview
+            coordinator.rendering = true
+            slider.value = Float(adjustment.position(of: thumb))
+            coordinator.rendering = false
         }
-        if coordinator.drag == nil { slider.value = Float(adjustment.position(of: preview)) }
         slider.keepsDisabled = adjustment.retired
         slider.isEnabled = !adjustment.retired
         slider.accessibilityLabel = adjustment.label ?? "Mac slider"
-        slider.accessibilityValue = adjustment.confirmed ? adjustment.readout(preview) : "Not confirmed"
+        let spoken = adjustment.retired ? adjustment.shown : preview
+        slider.accessibilityValue = adjustment.confirmed ? adjustment.readout(spoken) : "Not confirmed"
     }
 
     final class Coordinator: NSObject {
         var parent: MacSlider
         /// The touch in progress, from touch-down to lift or cancellation.
         var drag: ScopedSliderModel.Drag?
+        /// True while `update` is assigning the thumb, so UISlider's value-changed callback does not write SwiftUI state.
+        var rendering = false
 
         init(_ parent: MacSlider) { self.parent = parent }
 
@@ -163,10 +170,13 @@ private struct MacSlider: UIViewRepresentable {
 
         @objc func valueChanged(_ slider: UISlider) {
             guard !parent.adjustment.retired else {
+                drag = nil
+                guard !rendering else { return }
                 holdRetired(slider)
                 return
             }
             guard var drag else {
+                if rendering { return }
                 // No touch of ours is in progress, yet the control moved: UISlider's own gesture settling after the
                 // touch ended. On iOS 27 a cancelled touch is followed by changes that put the thumb back where the
                 // gesture left it, after `end` already showed the adjustment's latest value. Nothing is sent for them,
@@ -174,6 +184,7 @@ private struct MacSlider: UIViewRepresentable {
                 slider.value = Float(parent.adjustment.position(of: parent.preview))
                 return
             }
+            if rendering { return }
             drag.moved(to: Double(slider.value), on: parent.adjustment)
             self.drag = drag
             parent.preview = drag.value
