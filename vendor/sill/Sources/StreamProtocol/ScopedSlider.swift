@@ -28,11 +28,14 @@ public struct ScopedSlider: Codable, Equatable, Sendable {
     public enum Op: String, Codable, Sendable { case open, set, result }
 
     public enum Status: String, Codable, Sendable {
-        /// Written once; `value` is the Mac's readback when it could be read.
+        /// Accessibility reported the one write done; `value` is the Mac's readback. Without `value` the readback
+        /// failed: what the Mac holds is unknown, the device must not show any value as confirmed, and the host has
+        /// retired the target.
         case set
         /// The request equalled the Mac's value: nothing was written.
         case unchanged
-        /// Nothing was written: the slider, share or grant changed, or the value is not one it accepts now.
+        /// Nothing was written: the slider, share or grant changed, the value is not one it accepts now, or
+        /// Accessibility refused the write. A host answers each `edit` once; it ignores the edit's repeats.
         case refused
     }
 

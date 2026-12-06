@@ -12,10 +12,17 @@ func check(_ condition: Bool, _ label: String) {
 /// One slider on the fake Mac. `snap` is what the Mac does with a written value (stepped, or an app that coerces).
 final class FakeSlider {
     var value: Double, minimum: Double, maximum: Double, allowed: [Double]?
-    var enabled = true, inWindow = true
+    var enabled = true, inWindow = true, readable = true
     var label: String?
+    /// Its `AXIdentifier`; an app can reuse the element for another control and rename it.
+    var identifier: String?
     var snap: ((Double) -> Double)?
+    /// Runs during the next value read (the app changes the control meanwhile).
+    var onRead: (() -> Void)?
+    /// Accessibility refuses the write (`invalidUIElement`), or the value cannot be read back after it.
+    var writeFails = false, unreadableAfterWrite = false
     var writes: [Double] = []
+    var attempts = 0
     /// The slider's track on screen; any point on it hits the slider, whatever its value.
     let track: ClosedRange<Double>
     init(value: Double, minimum: Double = 0, maximum: Double = 100, allowed: [Double]? = nil, track: ClosedRange<Double>) {
@@ -32,8 +39,10 @@ final class FakeMac {
                     && $0.value.enabled && $0.value.inWindow }?.key
             },
             stillAdjustable: { self.sliders[$0].map { $0.enabled && $0.inWindow } ?? false },
+            identity: { self.sliders[$0].map { $0.identifier.map(ScopedSliderIdentity.named) ?? .unnamed } },
             read: { element in
-                self.sliders[element].flatMap {
+                if let hook = self.sliders[element]?.onRead { self.sliders[element]?.onRead = nil; hook() }
+                return self.sliders[element].flatMap { $0.readable ? $0 : nil }.flatMap {
                     ScopedSliderReading.read(value: NSNumber(value: $0.value), minimum: NSNumber(value: $0.minimum),
                                              maximum: NSNumber(value: $0.maximum),
                                              allowed: $0.allowed.map { $0.map { NSNumber(value: $0) } })
@@ -41,9 +50,13 @@ final class FakeMac {
             },
             label: { self.sliders[$0]?.label },
             write: { element, value in
-                guard let slider = self.sliders[element] else { return }
+                guard let slider = self.sliders[element] else { return false }
+                slider.attempts += 1
+                guard !slider.writeFails else { return false }
                 slider.writes.append(value)
                 slider.value = slider.snap?(value) ?? value
+                if slider.unreadableAfterWrite { slider.readable = false }
+                return true
             })
     }
 }
@@ -59,6 +72,7 @@ func roundTrips(_ message: ScopedSlider) -> Bool { ScopedSlider.decode(message.e
         let mac = FakeMac()
         let volume = FakeSlider(value: 50, track: 30...175)
         volume.label = "  Volume\n"
+        volume.identifier = "volume"
         mac.sliders[1] = volume
         let session = ScopedSliderSession(io: mac.io)
         let tap = token()
@@ -97,50 +111,112 @@ func roundTrips(_ message: ScopedSlider) -> Bool { ScopedSlider.decode(message.e
         let coerced = session.open(at: CGPoint(x: 700, y: 40), tap: token(), scope: scope, allowsAction: always)
         let readback = session.set(.set(scope: scope, target: coerced!.target, edit: token(), value: 81), scope: scope,
                                    allowsAction: always)
+        let close = session.set(.set(scope: scope, target: coerced!.target, edit: token(), value: 80.00000001),
+                                scope: scope, allowsAction: always)
+        // Listed values are matched exactly, even next to each other near zero on a large range, and arrive exactly
+        // as Galaxy writes them (Kotlin's `1.0E-8`).
+        let fine = FakeSlider(value: 0, allowed: [0, 0.00000001, 100], track: 1000...1145)
+        mac.sliders[6] = fine
+        let fineOpen = session.open(at: CGPoint(x: 1100, y: 40), tap: token(), scope: scope, allowsAction: always)!
+        let tiny = session.set(ScopedSlider.decode(Data("""
+            {"op":"set","scope":"\(scope)","target":"\(fineOpen.target)","edit":"\(token())","value":1.0E-8}
+            """.utf8))!, scope: scope, allowsAction: always)
+        let zero = session.set(.set(scope: scope, target: fineOpen.target, edit: token(), value: 0), scope: scope,
+                               allowsAction: always)
+        check(close?.status == .unchanged && coerce.writes == [81] && tiny?.status == .set && tiny?.value == 0.00000001
+              && zero?.status == .set && zero?.value == 0 && fine.writes == [0.00000001, 0],
+              "a continuous slider keeps its tolerance; adjacent listed values near zero stay distinct both ways")
         check(stepped?.allowed == [0, 25, 50, 75, 100] && snapped?.status == .set && snapped?.value == 75
               && ticks.writes == [75] && unevenOpen?.allowed == [0, 1, 2, 5, 10] && unevenSet?.value == 5
               && uneven.writes == [5] && readback?.status == .set && readback?.value == 80 && coerce.writes == [81],
               "stepped and unevenly spaced sliders list their values and write one of them; a coerced value comes back as read")
 
-        // Failure regression: nothing is written for a stale, changed, refused or foreign request.
+        // Failure regression: nothing is written for a stale, changed, refused or foreign request, or for a control that
+        // stopped being the one offered by the time of the write; a failed or unreadable write is never reported as
+        // the Mac's value and retires the target; an edit is answered and written once.
         let fresh = FakeSlider(value: 40, track: 800...945)
+        fresh.identifier = "mix-a"
         mac.sliders[5] = fresh
-        let old = session.open(at: CGPoint(x: 850, y: 40), tap: token(), scope: scope, allowsAction: always)!
-        let current = session.open(at: CGPoint(x: 850, y: 40), tap: token(), scope: scope, allowsAction: always)!
+        func reopen() -> ScopedSlider { session.open(at: CGPoint(x: 850, y: 40), tap: token(), scope: scope, allowsAction: always)! }
+        func ask(_ open: ScopedSlider, _ value: Double, edit: String = token(),
+                 allowsAction: () -> Bool = always) -> ScopedSlider? {
+            session.set(.set(scope: scope, target: open.target, edit: edit, value: value), scope: scope,
+                        allowsAction: allowsAction)
+        }
+        let old = reopen()
+        var current = reopen()
         let staleEdit = token()
-        let stale = session.set(.set(scope: scope, target: old.target, edit: staleEdit, value: 60), scope: scope,
-                                allowsAction: always)
-        let outside = session.set(.set(scope: scope, target: current.target, edit: token(), value: 150), scope: scope,
-                                  allowsAction: always)
+        let stale = ask(old, 60, edit: staleEdit)
+        let outside = ask(current, 150)
         var calls = 0
-        let lateRefusal = session.set(.set(scope: scope, target: current.target, edit: token(), value: 60), scope: scope,
-                                      allowsAction: { calls += 1; return calls < 2 })
-        let refused = session.set(.set(scope: scope, target: current.target, edit: token(), value: 60), scope: scope,
-                                  allowsAction: { false })
+        let lateRefusal = ask(current, 60, allowsAction: { calls += 1; return calls < 2 })
+        current = reopen()
+        let refused = ask(current, 60, allowsAction: { false })
+        current = reopen()
         let foreign = session.set(.set(scope: token(), target: current.target, edit: token(), value: 60), scope: scope,
                                   allowsAction: always)
         fresh.maximum = 200
-        let rescaled = session.set(.set(scope: scope, target: current.target, edit: token(), value: 60), scope: scope,
-                                   allowsAction: always)
+        let rescaled = ask(current, 60)
         fresh.maximum = 100
+        current = reopen()
         fresh.enabled = false
-        let disabled = session.set(.set(scope: scope, target: current.target, edit: token(), value: 60), scope: scope,
-                                   allowsAction: always)
+        let disabled = ask(current, 60)
         fresh.enabled = true
+        current = reopen()
+        fresh.identifier = "mix-b"
+        let renamed = ask(current, 71)
+        fresh.identifier = "mix-a"
+        current = reopen()
+        fresh.onRead = { fresh.inWindow = false }
+        let movedDuringRead = ask(current, 72)
+        fresh.inWindow = true
+        current = reopen()
+        session.forget()
+        let paused = ask(current, 60)
         let offTick = session.open(at: CGPoint(x: 300, y: 40), tap: token(), scope: scope, allowsAction: always)!
         let between = session.set(.set(scope: scope, target: offTick.target, edit: token(), value: 30), scope: scope,
                                   allowsAction: always)
         check(stale == .result(scope: scope, target: old.target, edit: staleEdit, status: .refused, value: nil)
               && outside?.status == .refused && lateRefusal?.status == .refused && refused?.status == .refused
               && foreign == nil && rescaled?.status == .refused && disabled?.status == .refused
-              && between?.status == .refused && between?.value == 75 && fresh.writes.isEmpty && ticks.writes == [75],
-              "a replaced target, an out-of-range or off-tick value, a changed scale, a disabled slider, a refusal before "
-                  + "the write and another scope write nothing")
+              && renamed?.status == .refused && movedDuringRead?.status == .refused && paused?.status == .refused
+              && between?.status == .refused && between?.value == 75 && fresh.writes.isEmpty && fresh.attempts == 0
+              && ticks.writes == [75],
+              "a replaced target, an out-of-range or off-tick value, a changed scale, a disabled slider, a renamed "
+                  + "control, one moved out of the window during the read, a retired target, a refusal before the write "
+                  + "and another scope write nothing")
+        let failedOpen = reopen()
+        fresh.writeFails = true
+        let failedEdit = token()
+        let failed = ask(failedOpen, 60, edit: failedEdit)
+        fresh.writeFails = false
+        let afterFailure = ask(failedOpen, 61)
+        let unreadOpen = reopen()
+        fresh.unreadableAfterWrite = true
+        let unreadEdit = token()
+        let unread = ask(unreadOpen, 62, edit: unreadEdit)
+        fresh.readable = true
+        fresh.unreadableAfterWrite = false
+        let notAgain = ask(unreadOpen, 63)
+        current = reopen()
+        fresh.snap = { min($0, 65) }
+        let once = token()
+        let clamped = ask(current, 93, edit: once)
+        let between2 = ask(current, 50)
+        let repeated = ask(current, 93, edit: once)
+        let failedAgain = ask(current, 61, edit: failedEdit)
+        check(failed == .result(scope: scope, target: failedOpen.target, edit: failedEdit, status: .refused, value: nil)
+              && afterFailure?.status == .refused
+              && unread == .result(scope: scope, target: unreadOpen.target, edit: unreadEdit, status: .set, value: nil)
+              && notAgain?.status == .refused && clamped?.value == 65 && between2?.value == 50 && repeated == nil
+              && failedAgain == nil && fresh.writes == [62, 93, 50] && fresh.attempts == 4,
+              "a write Accessibility refuses is refused, one it cannot read back is set without a value; both retire the "
+                  + "target; a repeated edit, even after others, is not answered or written again")
         let elsewhere = session.open(at: CGPoint(x: 10, y: 40), tap: token(), scope: scope, allowsAction: always)
         fresh.enabled = false
         let onDisabled = session.open(at: CGPoint(x: 850, y: 40), tap: token(), scope: scope, allowsAction: always)
         let notAllowed = session.open(at: CGPoint(x: 100, y: 40), tap: token(), scope: scope, allowsAction: { false })
-        check(elsewhere == nil && onDisabled == nil && notAllowed == nil && session.targetToken == offTick.target,
+        check(elsewhere == nil && onDisabled == nil && notAllowed == nil && session.targetToken == current.target,
               "a tap off any slider, on a disabled one or while the share may not act opens nothing and keeps the target")
         check(ScopedSliderHit.sliderIndex(roles: ["AXSlider", "AXGroup"]) == 0
               && ScopedSliderHit.sliderIndex(roles: ["AXValueIndicator", "AXSlider"]) == 1

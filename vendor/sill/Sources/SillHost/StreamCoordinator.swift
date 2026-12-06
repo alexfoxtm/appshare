@@ -8329,6 +8329,7 @@ extension StreamCoordinator {
         share.actions?.endStroke()
         share.actions?.fieldEditor?.clear()
         share.actions?.inlineEditor?.revoke()
+        share.slider?.forget()
         clipboard.setEnabled(false)
         microphone?.fence()
         microphone?.bind(.none)
@@ -8816,6 +8817,7 @@ extension StreamCoordinator {
         restoreFits(keeping: sibling, stopping: share, keepFitForReconnect: keepFitForReconnect)
         share.actions?.fieldEditor?.clear()
         share.actions?.inlineEditor?.revoke()
+        share.slider?.forget()
         scopedWatch?.cancel()
         scopedWatch = nil
         if cutConnection {
@@ -9859,9 +9861,10 @@ extension StreamCoordinator {
     /// Kind 219 `set` from the share's recipient: one write to the slider its open named, answered with `result`.
     fileprivate func handleScopedSlider(_ message: StreamMessage, share: ScopedWindowShare) {
         let id = share.publication.recipient
-        guard let request = ScopedSlider.decode(message.payload), request.op == .set,
-              scopedSliderRecipient(share, id: id), let slider = share.slider,
-              let reply = slider.set(request, scope: share.publication.generation.uuidString.lowercased(),
+        guard let request = ScopedSlider.decode(message.payload), request.op == .set, let slider = share.slider else { return }
+        // Control, the connection's capabilities or the lock changed: the target is stale.
+        guard scopedSliderRecipient(share, id: id) else { slider.forget(); return }
+        guard let reply = slider.set(request, scope: share.publication.generation.uuidString.lowercased(),
                                      allowsAction: scopedActionAllowed(share)) else { return }
         if reply.status == .set { capture.boostAdaptive(scope: share.publication.generation) }
         sendScopedSlider(reply, share: share)
@@ -10339,6 +10342,7 @@ extension StreamCoordinator {
         share.actions?.endStroke()
         share.actions?.fieldEditor?.clear()
         share.actions?.inlineEditor?.revoke()
+        share.slider?.forget()
         Task { @MainActor [weak self] in
             guard let self else { return }
             let ok = await self.rebindBoundsOnce(share)
@@ -10426,6 +10430,7 @@ extension StreamCoordinator {
         share.terminal?.invalidateInput()
         share.actions?.fieldEditor?.clear()
         share.actions?.inlineEditor?.revoke()
+        share.slider?.forget()
         microphone?.fence()
         audioFollow()
         return Task { @MainActor [weak self, weak share] in
@@ -10976,6 +10981,11 @@ extension StreamCoordinator {
             return
         }
         if message.kind == .scopedSlider {
+            // Picture input's gates first: while the share refits or is paused in the background, or without capture
+            // permission or its exact bounds, the target is retired, so the set is refused and writes nothing.
+            if share.refitting || share.backgroundPaused || !captureAllowed() || share.liveBounds() != share.frame {
+                share.slider?.forget()
+            }
             handleScopedSlider(message, share: share)
             return
         }

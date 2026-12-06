@@ -75,15 +75,25 @@ intercepted): the arrow opened the stock `NSComboBox` list once, the combo's tex
   increasing, inside the bounds), absent when the slider is continuous. `label` is its `AXTitle` or `AXDescription`
   (at most 80 characters), when it has one. A slider whose numbers do not fit gets the earlier click.
 - Set. The device previews locally and sends `{"op":"set","scope","target","edit","value"}` once per release with a
-  fresh `edit`. The host refuses, without writing or retrying, when any of these holds:
-  - another target is named;
+  fresh `edit`. Kind 219 passes picture input's gates first. While the share refits or is paused in the background,
+  or without capture permission, its exact bounds or control, the target is retired; pause, refit, capture restart and
+  stop retire it as well. The host answers each `edit` once, and ignores its repeats, even after other edits. It
+  refuses, without writing or retrying, when any of these holds:
+  - another or a retired target is named;
   - the action is no longer allowed;
-  - the slider is gone, disabled or not settable;
+  - the slider is gone, disabled, not settable, outside the exact window, or its `AXIdentifier` changed (an element the
+    app reused for another control);
   - its bounds or allowed values changed;
-  - the value is outside them or between allowed values.
-  A value equal to the Mac's answers `unchanged`. Otherwise the host checks the grant again, writes `AXValue` once, reads
-  it back, and answers `{"op":"result","scope","target","edit","status":"set|unchanged|refused","value"?}` with the
-  Mac's value, which can differ when the app coerces it.
+  - the value is outside them, or not exactly one of the allowed values. Listed values are compared exactly, so `0` and
+    `1e-8` stay apart on a 0…100 range; only a continuous slider has a tolerance.
+  A value equal to the Mac's answers `unchanged`. Otherwise, after every read, the host checks the grant and the
+  control (window, enabled, settable, identity) again, writes `AXValue` once, and answers
+  `{"op":"result","scope","target","edit","status":"set|unchanged|refused","value"?}`:
+  - Accessibility refused the write: `refused`.
+  - It succeeded: `set` with the Mac's value read back, which can differ when the app coerces it. If that cannot be
+    read on the same scale, `set` comes without a value and the target is retired; the device shows no value as
+    confirmed.
+  Both retire the target.
 - Galaxy shows a compact panel at the bottom of the picture with a platform SeekBar. It has the slider's label only when
   the Mac sent one, the value, and no buttons. A drag previews locally, and letting go sends one `set`. Each TalkBack or
   keyboard step is a release. Only the open answering the latest tagged release for the current scope shows it. Only the

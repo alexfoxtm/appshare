@@ -5,8 +5,9 @@ import StreamProtocol
 
 /// The Accessibility side of `ScopedSliderSession` for one shared window: the hit test and path proof of
 /// `ScopedAXActions` (every element on the path owned by the window's process, unprotected, up to that exact window),
-/// an enabled `AXSlider` whose `AXValue` is settable, its finite `AXValue`, `AXMinValue`, `AXMaxValue` and
-/// `AXAllowedValues`, its `AXTitle` or `AXDescription`, and one `AXValue` write. Never a pointer event.
+/// an enabled `AXSlider` whose `AXValue` is settable, its `AXIdentifier`, its finite `AXValue`, `AXMinValue`,
+/// `AXMaxValue` and `AXAllowedValues`, its `AXTitle` or `AXDescription`, and one `AXValue` write with Accessibility's
+/// own answer. Never a pointer event.
 enum ScopedSliderAccessibility {
     @MainActor
     static func session(window: AXUIElement, pid: pid_t) -> ScopedSliderSession<AXUIElement> {
@@ -43,6 +44,13 @@ enum ScopedSliderAccessibility {
                 let access = ScopedAXAccess()
                 return access.path(from: slider, through: window, pid: pid) != nil && adjustable(slider, access)
             },
+            identity: { slider in
+                let access = ScopedAXAccess()
+                guard let raw = fetch(slider, kAXIdentifierAttribute, access) else { return nil }
+                guard let raw else { return .unnamed }
+                guard let name = raw as? String else { return nil }
+                return name.isEmpty ? .unnamed : .named(name)
+            },
             read: { slider in
                 let access = ScopedAXAccess()
                 guard let value = fetch(slider, kAXValueAttribute, access),
@@ -59,8 +67,8 @@ enum ScopedSliderAccessibility {
             },
             write: { slider, value in
                 let access = ScopedAXAccess()
-                guard access.prepare(slider) else { return }
-                _ = AXUIElementSetAttributeValue(slider, kAXValueAttribute as CFString, NSNumber(value: value))
+                guard access.prepare(slider) else { return false }
+                return AXUIElementSetAttributeValue(slider, kAXValueAttribute as CFString, NSNumber(value: value)) == .success
             }))
     }
 }
