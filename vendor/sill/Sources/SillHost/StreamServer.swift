@@ -451,6 +451,9 @@ final class StreamServer {
 
     var onMessage: ((StreamMessage, NWConnection, LockGate.Snapshot) -> Void)?
     var onScopedPicker: ((StreamMessage, NWConnection, LockGate.Snapshot, HostViewerModeSession.Selection?, (@Sendable () -> Bool)?) -> Void)?
+    /// AppShare's Mac Dock (kind 218): only from a pinned session with a viewer mode, never while locked, with the
+    /// selection it arrived under and its foreground witness. The coordinator checks pairing, mode and grants.
+    var onMacDock: ((StreamMessage, NWConnection, LockGate.Snapshot, HostViewerModeSession.Selection, @escaping @Sendable () -> Bool) -> Void)?
     var onViewerMode: ((ViewerModeRequest, HostViewerModeSession, NWConnection, LockGate.Snapshot,
                         @escaping @Sendable () -> Bool, @escaping @Sendable () -> Void) -> Void)?
     var onViewerMirrorBackground: ((NWConnection, HostViewerModeSession.Selection) -> Void)?
@@ -2343,6 +2346,22 @@ final class StreamServer {
         }
     }
 
+    /// AppShare's Mac Dock (kind 218) to one viewer-mode session: only while it is still the same pinned, encrypted
+    /// session under the selection and lock it asked under, unlocked, in the foreground. The share grant's per-kind
+    /// gate does not apply: a catalog names no window, and a result answers this session's own tap.
+    func sendMacDock(_ message: StreamMessage, to connection: NWConnection, lock: LockGate.Snapshot,
+                     selection: HostViewerModeSession.Selection, foreground: @escaping @Sendable () -> Bool) {
+        let id = ObjectIdentifier(connection)
+        let data = message.serialized()
+        queue.async { [self] in
+            guard message.kind == .macDock, scopedPublication != nil, let client = clients[id],
+                  client.connection === connection, !client.revoked, !client.evicted, client.connection.state == .ready,
+                  client.route.encrypted, client.route.fingerprint != nil, lockGate.snapshot == lock,
+                  !lock.reading.locked, client.viewerModes?.selected == selection, foreground() else { return }
+            send(data, to: client)
+        }
+    }
+
     func broadcastList(view: StreamMessage, plain: StreamMessage) {
         guard scopedPublication == nil else { return }
         let viewData = view.serialized(), plainData = plain.serialized()
@@ -2421,6 +2440,7 @@ final class StreamServer {
                 : header.kind == .screenSignIn ? ScreenSignIn.maxDevicePayloadBytes
                 : header.kind == .fileTransfer ? max(FileTransfer.maxDevicePayloadBytes, FileTransfer.chunkHeaderBytes + (uploadWindow?.bytes ?? 0))
                 : header.kind == .viewerMode ? 256
+                : header.kind == .macDock ? MacDock.maxRequestBytes
                 : header.kind == .terminalSession ? MacTerminal.maxPayloadBytes : StreamMessage.maxClientPayload
             if header.payloadLength > limit {
                 print("Closing \(c.endpoint): it announced a \(header.payloadLength)-byte message (the limit is \(limit) bytes).")
@@ -2614,6 +2634,14 @@ final class StreamServer {
                            grant.recipient == id, payload.count <= 512 {
                             self.onScopedGrantMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp,
                                                           isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival, grant.generation)
+                        }
+                    } else if header.kind == .macDock {
+                        if client.route.fingerprint != nil, !arrived.locked, let modes = client.viewerModes,
+                           let foreground = client.pickerForeground(), let selected = modes.selected,
+                           selected.lockRevision == lockAtArrival.revision, let onMacDock = self.onMacDock {
+                            onMacDock(StreamMessage(kind: header.kind, timestamp: header.timestamp,
+                                                    isKeyframe: header.isKeyframe, payload: payload),
+                                      c, lockAtArrival, selected, foreground)
                         }
                     } else if header.kind == .windowPicker || header.kind == .viewport {
                         // AppShare's device-side pick, and a device's usable area for the shared window's fit

@@ -475,6 +475,9 @@ public struct WindowList: Codable {
     /// without it.
     public var windowPicker: WindowPickerState?
     public var viewerModes: ViewerModeState?
+    /// AppShare: 1 when this host serves its Dock's apps (kind 218, MacDock.swift) to this session: paired,
+    /// encrypted, local, with a viewer mode and the window picker, while unlocked. A device sends no kind 218 without it.
+    public var macDock: Int?
     /// AppShare: the Mac's consent to send the approved window's app sound (kind 43) to this session: the grant's
     /// token (a lowercase UUID), equal to `AudioFormat.grant` of the sound it may play. Sent only to the grant's
     /// recipient whose hello said `scopedAudio` 1, only while the grant includes the app's sound and the Mac is

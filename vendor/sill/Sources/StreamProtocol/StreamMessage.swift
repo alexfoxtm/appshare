@@ -145,6 +145,7 @@ public enum StreamMessageKind: UInt8 {
     case viewerMode = 216 // paired viewer → host: a mode request bound to its offer generation
     // 217 is retired: a picture of a Space the Mirror stream was not showing (2026-12, replaced by the Dock).
     // A build that still sends it reaches a newer one as `unknown`, which readers skip. Do not reuse it.
+    case macDock = 218 // both ways, negotiated by `WindowList.macDock`: the Mac's Dock apps and opening one (MacDock.swift)
     case unknown = 255       // never sent: what parseHeader yields for a kind this build does not know
 }
 

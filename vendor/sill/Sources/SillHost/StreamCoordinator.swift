@@ -339,6 +339,14 @@ package final class StreamCoordinator {
     private let pickerPreviewInterests = OSAllocatedUnfairLock(initialState: [ObjectIdentifier: UUID]())
     private var installedPickerScan: Task<[WindowPickerBroker.Source], Never>?
     private var pickerTick: Task<Void, Never>?
+    /// AppShare's Mac Dock (kind 218): the catalogs given out, each session's read under way, the last request per
+    /// key, the Mirror open under way, and the apps' icons by verified bundle path (bounded).
+    private var macDockOffers = MacDockOffers()
+    private var macDockReads: [ObjectIdentifier: Task<Void, Never>] = [:]
+    private var macDockRequestedAt: [Data: TimeInterval] = [:]
+    private var macDockMirrorOpen: (id: UUID, task: Task<Void, Never>)?
+    private var macDockWindowLookup: (id: UUID, task: Task<Void, Never>)?
+    private var macDockIcons: [String: Data] = [:]
     /// Signed per-pairing host record of each paired device's exact last confirmed shared app.
     private var lastSharedApps = LastSharedAppStore()
     package var onLastSharedAppsChanged: ((Data) -> Void)?
@@ -1394,6 +1402,13 @@ package final class StreamCoordinator {
                       self.viewerModes[ObjectIdentifier(connection)]?.selected == selection,
                       self.viewerModes[ObjectIdentifier(connection)] == nil || foreground?() == true else { return }
                 self.handleScoped(message, from: connection, arrived: arrived.reading, pickerForeground: foreground)
+            }
+        }
+        server.onMacDock = { [weak self] message, connection, arrived, selection, foreground in
+            Task { @MainActor in
+                guard let self, self.scopedWindowMode, self.lockGate.snapshot == arrived,
+                      self.viewerModes[ObjectIdentifier(connection)]?.selected == selection, foreground() else { return }
+                self.handleMacDock(message, from: connection, lock: arrived, selection: selection, foreground: foreground)
             }
         }
         server.onScopedGrantMessage = { [weak self] message, connection, arrived, generation in
@@ -9366,6 +9381,7 @@ extension StreamCoordinator {
             list.scopedAudio = share.publication.generation.uuidString.lowercased()
         }
         list.windowPicker = pickerState(for: id)
+        if list.windowPicker != nil, offersMacDock(to: id) { list.macDock = MacDock.version }
         if !shuttingDown, sessionPaired(id) {
             list.scopedViewport = 1
             if let connection = connections[id], scopedScrollHellos[id] === connection { list.scopedScroll = ScopedScroll.generation }
@@ -12042,6 +12058,7 @@ extension StreamCoordinator {
         pickerHandoffRoute = nil
         if resetForLock { pickerBroker = WindowPickerBroker() }
         else { pickerBroker.cancelAll(now: pickerNow) }
+        cancelMacDock()
         endHeldMicrophoneRoute()
         pickerChanged()
     }
@@ -12049,6 +12066,8 @@ extension StreamCoordinator {
     private func forgetPicker(_ id: ObjectIdentifier) {
         pickerPreviewInterests.withLock { $0[id] = nil }
         pickerBroker.forget(id)
+        macDockOffers.forget(id)
+        macDockReads.removeValue(forKey: id)?.cancel()
         pickerChanged()
     }
 
@@ -12060,6 +12079,7 @@ extension StreamCoordinator {
             pickTasks[key]?.task.cancel()
             pickTasks[key] = nil
             pickerBroker.revoke(key: key)
+            macDockOffers.revoke(key: key)
             if pickerHandoffRoute?.key == key { pickerHandoffRoute = nil }
         }
         endHeldMicrophoneRoute()
@@ -14653,5 +14673,377 @@ extension StreamCoordinator {
             }
             return !VirtualDesktopMode.homeRecordKept(confirmed: confirmed, userMoved: target == nil)
         }
+    }
+}
+
+// MARK: AppShare's Mac Dock (kind 218)
+
+extension StreamCoordinator {
+    static let macDockOpenSeconds: TimeInterval = 8
+    static let macDockIconCacheLimit = 128
+
+    /// This session may have the Mac's Dock: paired, encrypted and local, in Mirror or App Windows, unlocked, on a
+    /// real host (never the test fixture, whose Dock is not the user's).
+    private func offersMacDock(to id: ObjectIdentifier) -> Bool {
+        guard scopedWindowMode, !synthetic, !shuttingDown, lockReading == .unlocked, !revoked.contains(id),
+              let connection = connections[id], connection.state == .ready, sessionPaired(id),
+              let route = routes[id], route.encrypted, route.fingerprint != nil, !route.origin.awayFromLocalNetwork,
+              let mode = viewerModes[id]?.activeMode, mode == .mirror || mode == .windows else { return false }
+        return true
+    }
+
+    /// Stop, lock, sleep, quit or a manual grant: catalogs and Dock work under way end.
+    private func cancelMacDock() {
+        macDockOffers.clear()
+        macDockReads.values.forEach { $0.cancel() }
+        macDockReads = [:]
+        macDockMirrorOpen?.task.cancel()
+        macDockMirrorOpen = nil
+        macDockWindowLookup?.task.cancel()
+        macDockWindowLookup = nil
+    }
+
+    private func handleMacDock(_ message: StreamMessage, from connection: NWConnection, lock: LockGate.Snapshot,
+                               selection: HostViewerModeSession.Selection,
+                               foreground: @escaping @Sendable () -> Bool) {
+        let id = ObjectIdentifier(connection)
+        guard connections[id] === connection, offersMacDock(to: id), pickerKey(for: id) != nil,
+              let modes = viewerModes[id], modes.selected == selection,
+              let key = routes[id]?.fingerprint, let request = MacDockRequest.parse(message.payload) else { return }
+        switch request.action {
+        case .request:
+            sendMacDockCatalog(to: connection, key: key, lock: lock, selection: selection, modes: modes, foreground: foreground)
+        case .open:
+            guard let offer = request.offer, let choice = request.id else { return }
+            openMacDockApp(offer: offer, choice: choice, connection: connection, key: key, lock: lock,
+                           selection: selection, modes: modes, foreground: foreground)
+        }
+    }
+
+    private func sendMacDock(_ dock: MacDockMessage, to connection: NWConnection, lock: LockGate.Snapshot,
+                             selection: HostViewerModeSession.Selection, foreground: @escaping @Sendable () -> Bool) {
+        server.sendMacDock(StreamMessage(kind: .macDock, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
+                                         payload: dock.payload),
+                           to: connection, lock: lock, selection: selection, foreground: foreground)
+    }
+
+    /// Reads the Dock off the main thread, verifies each app bundle as the installed-app picker does, renders each
+    /// app's own icon (the running app's, else the bundle's), and sends this session a fresh catalog. At most one
+    /// read per key a second; a newer request of the session replaces its read.
+    private func sendMacDockCatalog(to connection: NWConnection, key: Data, lock: LockGate.Snapshot,
+                                    selection: HostViewerModeSession.Selection, modes: HostViewerModeSession,
+                                    foreground: @escaping @Sendable () -> Bool) {
+        let id = ObjectIdentifier(connection)
+        if let last = macDockRequestedAt[key], pickerNow - last < 1 { return }
+        macDockRequestedAt[key] = pickerNow
+        if macDockRequestedAt.count > MacDockOffers.maxKeys,
+           let oldest = macDockRequestedAt.min(by: { $0.value < $1.value })?.key { macDockRequestedAt[oldest] = nil }
+        macDockReads[id]?.cancel()
+        let cached = macDockIcons
+        macDockReads[id] = Task { @MainActor [weak self] in
+            let (order, entries, icons) = await Task.detached(priority: .userInitiated) {
+                Self.readMacDock(cachedIcons: cached)
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.macDockReads[id] = nil
+            guard self.connections[id] === connection, self.offersMacDock(to: id), self.pickerKey(for: id) != nil,
+                  self.lockGate.snapshot == lock, modes.selected == selection, self.viewerModes[id] === modes,
+                  self.routes[id]?.fingerprint == key, foreground() else { return }
+            for (path, png) in icons where self.macDockIcons[path] == nil {
+                if self.macDockIcons.count >= Self.macDockIconCacheLimit { self.macDockIcons.removeAll() }
+                self.macDockIcons[path] = png
+            }
+            let issued = self.macDockOffers.issue(entries, for: id, key: key, scope: selection.id, now: self.pickerNow)
+            let apps = zip(issued.ids, entries).map { choice, entry in
+                MacDockApp(id: choice.uuidString.lowercased(), name: String(entry.name.prefix(MacDock.maxName)),
+                           running: entry.running, iconPNG: icons[entry.bundlePath].flatMap(WindowPickerIcon.encode))
+            }
+            let note: String?
+            if entries.isEmpty {
+                note = AXIsProcessTrusted() ? "The Mac’s Dock has no apps AppShare can open."
+                    : "Allow AppShare in Accessibility on the Mac to show its Dock."
+            } else {
+                note = order == MacDock.savedOrder ? "Pinned Dock apps only. Allow AppShare in Accessibility on the Mac for the whole Dock." : nil
+            }
+            Stats.shared.bump("macDock.catalog")
+            self.sendMacDock(.catalog(MacDockCatalog(offer: issued.offer.uuidString.lowercased(), apps: apps,
+                                                     order: order, note: note)),
+                             to: connection, lock: lock, selection: selection, foreground: foreground)
+        }
+    }
+
+    /// One read of the Dock: its order, its verified apps, and their icons. Off the main thread.
+    nonisolated private static func readMacDock(cachedIcons: [String: Data]) -> (String, [MacDockEntry], [String: Data]) {
+        let snapshot = MacDockReader.read()
+        let running = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
+        var entries: [MacDockEntry] = []
+        var icons: [String: Data] = [:]
+        var seen: Set<String> = []
+        for item in snapshot.items {
+            guard entries.count < MacDock.maxApps,
+                  let verified = verifiedMacDockApp(at: item.url), seen.insert(verified.url.path).inserted else { continue }
+            let instance = running.first {
+                $0.bundleIdentifier == verified.bundleID && $0.bundleURL?.resolvingSymlinksInPath() == verified.url
+            }
+            entries.append(MacDockEntry(bundlePath: verified.url.path, bundleID: verified.bundleID,
+                                        name: instance?.localizedName ?? verified.displayName,
+                                        running: instance != nil))
+            if let png = cachedIcons[verified.url.path] ?? macDockIconPNG(instance: instance, url: verified.url) {
+                icons[verified.url.path] = png
+            }
+        }
+        return (snapshot.order, entries, icons)
+    }
+
+    /// A Dock tile's app, verified as the installed-app picker verifies a bundle: an eligible `.app` path, its
+    /// Info.plist's bundle id, not background-only, an executable, not AppShare itself. A tile on another volume
+    /// or the network is not probed.
+    nonisolated private static func verifiedMacDockApp(at url: URL) -> (url: URL, bundleID: String, displayName: String)? {
+        let path = url.standardizedFileURL.path
+        guard !path.hasPrefix("/Volumes/"), !path.hasPrefix("/Network/"),
+              LastSharedAppStore.isEligibleBundlePath(path),
+              let info = try? NSDictionary(contentsOf: URL(fileURLWithPath: path).appendingPathComponent("Contents/Info.plist"),
+                                           error: ()),
+              let bundleID = (info["CFBundleIdentifier"] as? String).flatMap(WindowPickerState.Choice.validBundleID),
+              let verified = verifyClosedAppBundle(bundleID: bundleID, bundlePath: path) else { return nil }
+        return (verified.url, bundleID, verified.displayName)
+    }
+
+    nonisolated private static func macDockIconPNG(instance: NSRunningApplication?, url: URL) -> Data? {
+        let image = instance?.icon ?? NSWorkspace.shared.icon(forFile: url.path)
+        guard let png = WindowCatalog.png(image, size: WindowPickerIcon.pixels),
+              png.count <= WindowPickerIcon.maxPNGBytes else { return nil }
+        return png
+    }
+
+    /// One tap on a Dock app. The Mac resolves the id to its own entry of this session's current catalog, verifies
+    /// that bundle again, and finds its one running copy (two copies of the same app are refused, not guessed).
+    private func openMacDockApp(offer: String, choice: String, connection: NWConnection, key: Data,
+                                lock: LockGate.Snapshot, selection: HostViewerModeSession.Selection,
+                                modes: HostViewerModeSession, foreground: @escaping @Sendable () -> Bool) {
+        let id = ObjectIdentifier(connection)
+        let answer: @MainActor (Bool, String?) -> Void = { [weak self] opened, note in
+            self?.sendMacDock(.result(MacDockResult(offer: offer, id: choice, opened: opened, note: note)),
+                              to: connection, lock: lock, selection: selection, foreground: foreground)
+        }
+        let entry: MacDockEntry
+        switch macDockOffers.resolve(offer: offer, id: choice, for: id, key: key, scope: selection.id, now: pickerNow) {
+        case .tooSoon: return
+        case .stale:
+            Stats.shared.bump("macDock.stale")
+            answer(false, "The Mac’s Dock changed. Try again.")
+            return
+        case .entry(let resolved): entry = resolved
+        }
+        guard let verified = Self.verifiedMacDockApp(at: URL(fileURLWithPath: entry.bundlePath)),
+              verified.url.path == entry.bundlePath, verified.bundleID == entry.bundleID else {
+            answer(false, "\(entry.name) is no longer available on this Mac.")
+            return
+        }
+        let copies = NSWorkspace.shared.runningApplications.filter {
+            !$0.isTerminated && $0.bundleIdentifier == entry.bundleID && $0.bundleURL?.resolvingSymlinksInPath() == verified.url
+        }
+        guard copies.count <= 1 else {
+            answer(false, "More than one copy of \(entry.name) is open. Choose it on the Mac.")
+            return
+        }
+        switch modes.activeMode {
+        case .mirror where selection.mode == .mirror:
+            openMacDockAppInMirror(entry, url: verified.url, running: copies.first, connection: connection, lock: lock,
+                                   selection: selection, modes: modes, foreground: foreground, answer: answer)
+        case .windows where selection.mode == .windows:
+            openMacDockAppInWindows(entry, url: verified.url, running: copies.first, connection: connection, key: key,
+                                    selection: selection, modes: modes, foreground: foreground, answer: answer)
+        default:
+            answer(false, nil)
+        }
+    }
+
+    /// Full Screen Mirror: under the session's Mirror control grant only, the Mac opens the app as a click on its
+    /// Dock tile does (a running copy comes forward and reopens a window, a closed one launches), with no new
+    /// instance, no substitute, no prompt and no recent-items entry, and Mirror stays. A Mirror picture captured with
+    /// an explicit list of processes cannot show an app that starts now, so a closed app is refused there before
+    /// anything happens. When the app's front window is on another shared display, Mirror follows it there, as
+    /// opening a window from the Mirror picker does.
+    private func openMacDockAppInMirror(_ entry: MacDockEntry, url: URL, running: NSRunningApplication?,
+                                        connection: NWConnection, lock: LockGate.Snapshot,
+                                        selection: HostViewerModeSession.Selection, modes: HostViewerModeSession,
+                                        foreground: @escaping @Sendable () -> Bool,
+                                        answer: @escaping @MainActor (Bool, String?) -> Void) {
+        let id = ObjectIdentifier(connection)
+        guard let mirror = mirrorCapture, mirror.recipient == id, captureAllowed(), AXIsProcessTrusted(),
+              modes.admitsMirror(generation: mirror.generation, at: lock.revision),
+              let scope = publication.mirrorInputScope(for: id, generation: mirror.generation),
+              publication.grant?.recipient == id, publication.grant?.generation == mirror.generation else {
+            answer(false, "Start Control to open apps from the Dock.")
+            return
+        }
+        guard !mirrorInputPaused else {
+            answer(false, "Close Mission Control on the Mac first.")
+            return
+        }
+        if let running {
+            guard mirror.admitsInput(to: running.processIdentifier) else {
+                answer(false, "\(entry.name) isn’t part of this Mirror picture.")
+                return
+            }
+        } else if mirror.includedApplications != nil {
+            answer(false, "This Mirror picture can’t show an app that opens now. Open \(entry.name) on the Mac, or use App Windows.")
+            return
+        }
+        macDockMirrorOpen?.task.cancel()
+        let attempt = UUID(), deadline = pickerNow + Self.macDockOpenSeconds
+        let current = { [weak self, weak connection] () -> Bool in
+            guard let self, let connection, !Task.isCancelled, self.macDockMirrorOpen?.id == attempt,
+                  self.pickerNow < deadline, self.connections[id] === connection, connection.state == .ready,
+                  foreground(), self.lockGate.snapshot == lock, lock.reading == .unlocked, !self.revoked.contains(id),
+                  self.sessionPaired(id), self.routes[id]?.encrypted == true,
+                  self.routes[id]?.origin.awayFromLocalNetwork == false,
+                  self.mirrorCapture?.epoch == mirror.epoch, modes.selected == selection,
+                  modes.admitsMirror(generation: mirror.generation, at: lock.revision),
+                  self.publication.mirrorInputScope(for: id, generation: mirror.generation) == scope,
+                  !self.mirrorInputPaused, AXIsProcessTrusted(), self.captureAllowed() else { return false }
+            return true
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { if self.macDockMirrorOpen?.id == attempt { self.macDockMirrorOpen = nil } }
+            guard current() else { return }
+            self.injector.stopRepeating()
+            self.injector.releaseKeys(of: id, revoked: true)
+            self.retireMirrorFieldFocus()
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = true
+            configuration.createsNewApplicationInstance = false
+            configuration.allowsRunningApplicationSubstitution = false
+            configuration.addsToRecentItems = false
+            configuration.promptsUserIfNeeded = false
+            Stats.shared.bump(running == nil ? "macDock.mirror.launch" : "macDock.mirror.activate")
+            guard let app = await self.openApplicationBounded(at: url, configuration: configuration, deadline: deadline,
+                                                              wanted: current) else {
+                if current() || self.pickerNow >= deadline {
+                    answer(false, self.pickerNow >= deadline ? "\(entry.name) took too long to open."
+                                                             : "\(entry.name) couldn’t be opened on this Mac.")
+                }
+                return
+            }
+            guard current() else { return }
+            guard !app.isTerminated, app.bundleIdentifier == entry.bundleID,
+                  app.bundleURL?.resolvingSymlinksInPath() == url,
+                  running.map({ $0.processIdentifier == app.processIdentifier }) ?? true,
+                  mirror.admitsInput(to: app.processIdentifier) else {
+                answer(false, "\(entry.name) couldn’t be verified after opening.")
+                return
+            }
+            answer(true, nil)
+            // Follow the app's front window to another shared display, briefly, as a window focus does.
+            let followUntil = min(deadline, self.pickerNow + 1.5)
+            var target: (id: UInt32, uuid: String)?
+            while current(), self.pickerNow < followUntil, target == nil {
+                if let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                         kCGNullWindowID) as? [[String: Any]],
+                   let row = rows.first(where: {
+                       ($0[kCGWindowOwnerPID as String] as? Int32) == app.processIdentifier
+                           && ($0[kCGWindowLayer as String] as? Int) == 0
+                   }),
+                   let raw = row[kCGWindowBounds as String] as? NSDictionary,
+                   let bounds = CGRect(dictionaryRepresentation: raw), !bounds.isEmpty {
+                    target = Self.mirrorFocusDisplay(for: bounds, capture: mirror)
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard current() else { return }
+            if let target, target.uuid != mirror.displayUUID,
+               let state = self.scopedList(share: nil, for: id, at: lock).viewerModes, current() {
+                self.requestViewerMode(.init(generation: state.generation, mode: .mirror, display: target.uuid, control: true),
+                                       session: modes, connection: connection, lock: lock, foreground: foreground)
+            } else if let encoder = self.encoder {
+                self.capture.recoverKeyframe(using: encoder)
+            }
+        }
+        macDockMirrorOpen = (attempt, task)
+    }
+
+    /// App Windows: the app's most recent eligible window, through the window picker's own grant (`grantPicked`):
+    /// the first window choice of that exact running copy in the picker's order, else its minimized or off-screen
+    /// window, else the app itself (shown on pick, as the picker does); a closed app launches as the installed-app
+    /// picker's choice does and waits a bounded time for an eligible window, or ends with that grant's own note.
+    /// The share's controls are the picker's, so a Dock tap never grants more than a pick would.
+    private func openMacDockAppInWindows(_ entry: MacDockEntry, url: URL, running: NSRunningApplication?,
+                                         connection: NWConnection, key: Data,
+                                         selection: HostViewerModeSession.Selection, modes: HostViewerModeSession,
+                                         foreground: @escaping @Sendable () -> Bool,
+                                         answer: @escaping @MainActor (Bool, String?) -> Void) {
+        let id = ObjectIdentifier(connection)
+        guard viewerModeOwner == id, scopedShare?.switchingSibling != true else {
+            answer(false, nil)
+            return
+        }
+        if let running, let share = scopedShare, share.connection === connection,
+           share.process.processIdentifier == running.processIdentifier {
+            // Already the shared app: its windows are in the header and the Dock's window list.
+            answer(true, nil)
+            return
+        }
+        macDockWindowLookup?.task.cancel()
+        let attempt = UUID(), epoch = grantEpoch
+        let wanted = { [weak self] () -> Bool in
+            guard let self else { return false }
+            return !Task.isCancelled && self.macDockWindowLookup?.id == attempt && self.grantEpoch == epoch
+                && modes.selected == selection && self.viewerModes[id] === modes && foreground()
+                && self.pickerSessionCurrent(id, connection, key: key) && self.pickerKey(for: id) != nil
+                && self.viewerModeOwner == id
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { if self.macDockWindowLookup?.id == attempt { self.macDockWindowLookup = nil } }
+            let source: WindowPickerBroker.Source
+            if let running {
+                guard let launched = WindowOwnerLaunch(app: running) else {
+                    answer(false, "\(entry.name) couldn’t be matched on this Mac.")
+                    return
+                }
+                let (sources, _) = await self.pickerCatalog(for: key, includesReopenLast: false, includesIcons: false,
+                                                            wanted: wanted)
+                guard wanted() else { return }
+                let own = sources.filter { candidate in
+                    guard !candidate.isClosedApp,
+                          candidate.bundleID.compare(entry.bundleID, options: .caseInsensitive) == .orderedSame else { return false }
+                    if candidate.ownerBundleID != nil || candidate.pid == -1 { return true }
+                    return candidate.pid == running.processIdentifier && candidate.launched == launched
+                }
+                guard let pick = MacDockLayout.windowSource(own) else {
+                    answer(false, "\(entry.name) has no window AppShare can share.")
+                    return
+                }
+                source = pick
+            } else {
+                source = .init(windowID: 0, pid: 0, launched: .launchServices(Date(timeIntervalSince1970: 0)),
+                               app: entry.name, title: "", bundleID: entry.bundleID,
+                               kind: .installedApp(bundlePath: url.path))
+            }
+            guard wanted(), let ticket = self.pickerBroker.grantDock(source, from: id, key: key, now: self.pickerNow) else {
+                if wanted() { answer(false, "Another choice is under way. Try again in a moment.") }
+                return
+            }
+            Stats.shared.bump(running == nil ? "macDock.windows.launch" : "macDock.windows.share")
+            if self.scopedShare?.connection === connection {
+                self.stopScopedShare(reason: "viewer.windowChoice", windowSwitch: false, keepConnection: true)
+            }
+            self.pickerChanged()
+            self.startPick(ticket, liveConnection: connection) { [weak self] in
+                guard let self else { return }
+                let granted = await self.grantPicked(source, ticket: ticket, to: connection,
+                                                     foreground: { foreground() && modes.selected == selection })
+                if granted {
+                    answer(true, nil)
+                } else {
+                    let state = self.pickerBroker.state(for: id, key: key)
+                    if state.state == .denied { answer(false, state.note ?? "\(entry.name) couldn’t be shared.") }
+                }
+            }
+        }
+        macDockWindowLookup = (attempt, task)
     }
 }

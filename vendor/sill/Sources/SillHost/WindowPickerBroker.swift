@@ -537,6 +537,19 @@ package struct WindowPickerBroker {
         return .grant(pick.source, ticket)
     }
 
+    /// A tap on an app in the Mac's Dock in App Windows (kind 218): the Mac resolved its own verified Dock entry to
+    /// `source` just now, so no picker offer is named. Like a choose, it gives up the session's list and reserves the
+    /// slot for the key under a new ticket, on the same terms: never while another key holds it, a pick of this key
+    /// is in flight, or this key has a handoff.
+    package mutating func grantDock(_ source: Source, from session: ObjectIdentifier, key: Data,
+                                    now: TimeInterval) -> Ticket? {
+        guard !reserved(against: key), picks[key] == nil, handoff?.key != key else { return nil }
+        if entries[session]?.key == key { entries[session] = nil }
+        let ticket = Ticket(id: UUID(), key: key)
+        picks[key] = (ticket.id, now + Self.pickLifetime)
+        return ticket
+    }
+
     /// An automatic follow defers to a chooser. A new explicit sibling pick or a close fallback
     /// can consume its own unused offer. An accepted pick still holds the slot.
     package mutating func beginFollow(from session: ObjectIdentifier, key: Data, now: TimeInterval,
