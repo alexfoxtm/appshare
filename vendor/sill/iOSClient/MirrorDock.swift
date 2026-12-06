@@ -180,9 +180,10 @@ struct DockPresence: Equatable {
         !shown && (assistive || now < handleUntil)
     }
 
-    /// When `tick` next has something to do, if ever.
+    /// The next deadline that matters to what is visible, if any: the shown Dock's 3 s, or the shown
+    /// handle's fade. A handle the Dock covers has none, so its old deadline never stands in for the Dock's.
     func nextChange(after now: TimeInterval) -> TimeInterval? {
-        [hideAt, handleUntil > now ? handleUntil : nil].compactMap { $0 }.min()
+        shown ? hideAt : (handleUntil > now ? handleUntil : nil)
     }
 
     /// Whether a touch on the picture must be recorded now: once a second is enough for a 4 s fade.

@@ -163,8 +163,11 @@ internal data class DockPresence(
 
     fun handleVisible(now: Long, assistive: Boolean) = !shown && (assistive || now < handleUntil)
 
-    /** When [tick] next has something to do, if ever. */
-    fun nextChange(now: Long): Long? = listOfNotNull(hideAt, handleUntil.takeIf { it > now }).minOrNull()
+    /**
+     * The next deadline that matters to what is visible, if any: the shown Dock's 3 s, or the shown handle's fade.
+     * A handle the Dock covers has none, so its old deadline never stands in for the Dock's.
+     */
+    fun nextChange(now: Long): Long? = if (shown) hideAt else handleUntil.takeIf { it > now }
 
     /** Whether a touch on the picture must be recorded now: once a second is enough for a 4 s fade. */
     fun wantsScreenTouch(now: Long) = handleUntil - now < HANDLE_FADES_AFTER_MS - 1_000L

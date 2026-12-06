@@ -187,6 +187,25 @@ let opened = still
 still.tick(at: 61)
 check(still == opened, "rotating or folding with the Dock open changes nothing")
 
+// The handle shows at 0 s, the toolbar's desktop control opens the Dock at 2 s, and nothing else happens:
+// the next wake is the Dock's own deadline, so a timer that wakes only when it is due hides it at 5 s.
+var quiet = DockPresence()
+quiet.touchedScreen(at: 0)
+quiet.toggle(at: 2)
+check(quiet.shown, "the toolbar opens the Dock at 2 s")
+check(quiet.nextChange(after: 2) == 5, "the next wake is the Dock's 3 s, not the handle it covers")
+quiet.tick(at: 4.999)
+check(quiet.shown, "still shown just before 5 s")
+quiet.tick(at: 5)
+check(!quiet.shown, "hidden at 5 s with no other event")
+check(quiet.nextChange(after: 5) == 9, "then the handle's fade is the next wake")
+check(quiet.nextChange(after: 9) == nil, "then nothing more")
+var touchedOpen = DockPresence()
+touchedOpen.touchedScreen(at: 0)
+touchedOpen.reveal(at: 2)
+touchedOpen.touchedDock(at: 4)
+check(touchedOpen.nextChange(after: 4) == 7, "a touch on the Dock moves the wake with its 3 s")
+
 // MARK: The handle's gestures
 
 check(DockHandle.reveals(dx: 0, dy: 0), "a tap on the handle")

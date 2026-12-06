@@ -246,14 +246,16 @@ struct DockLayer: View {
             if empty { update { $0.emptied(at: $1) } } else { update { $0.touchedScreen(at: $1) } }
         }
         .task(id: presence) {
-            let start = DockClock.now
-            now = start
-            guard let next = presence.nextChange(after: start) else { return }
-            try? await Task.sleep(nanoseconds: UInt64(max(0.05, next - start) * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            let then = DockClock.now
-            now = then
-            presence.tick(at: then)
+            // Each deadline is applied when it comes and the next one scheduled, even when the model stays
+            // the same: the handle's fade only moves `now`. A changed model restarts this task.
+            while !Task.isCancelled {
+                let start = DockClock.now
+                now = start
+                guard let next = presence.nextChange(after: start) else { return }
+                try? await Task.sleep(nanoseconds: UInt64(max(0.05, next - start) * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                presence.tick(at: DockClock.now)
+            }
         }
     }
 

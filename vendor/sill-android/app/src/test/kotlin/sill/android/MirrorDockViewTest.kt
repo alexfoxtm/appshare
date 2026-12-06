@@ -25,8 +25,9 @@ import sill.protocol.WindowList
 import java.util.concurrent.TimeUnit
 
 /**
- * The Full Screen Mirror toolbar in a real [StreamView]: its Fill/Fit button switches Fill to Fit and back, and
- * each choice is saved.
+ * The Full Screen Mirror toolbar and Dock in a real [StreamView]: the toolbar's Fill/Fit button switches Fill to
+ * Fit and back, and each choice is saved; the Dock hides 3 s after the toolbar opens it, with no other event, and
+ * the idle handle fades.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE, qualifiers = "w375dp-h720dp-mdpi")
@@ -101,6 +102,30 @@ class MirrorDockViewTest {
         (button.parent as View).performClick()
         assertEquals("and Fill again", PictureScale.FILL, stream.mirrorScale)
         assertEquals("each choice is saved", listOf(PictureScale.FIT, PictureScale.FILL), saved)
+    }
+
+    @Test fun theDockHidesThreeSecondsAfterTheToolbarOpensItWithNoOtherEvent() {
+        val stream = mirror(desktops = true)
+        assertTrue("the handle shows when the Dock gets its tiles", stream.grip().visibility == View.VISIBLE)
+        idle(2_000)
+        stream.desktopButton().performClick()
+        stream.layOut()
+        assertEquals(View.VISIBLE, stream.dock().visibility)
+        idle(2_900)
+        assertEquals("still up before 3 s", View.VISIBLE, stream.dock().visibility)
+        idle(600)
+        assertEquals("hidden 3.5 s after the toolbar opened it", View.GONE, stream.dock().visibility)
+    }
+
+    @Test fun theIdleHandleFadesAfterItsDeadline() {
+        val stream = mirror(desktops = true)
+        val grip = stream.grip()
+        assertTrue(grip.visibility == View.VISIBLE)
+        idle(3_500)
+        assertTrue("the handle stays before its deadline", grip.visibility == View.VISIBLE && grip.alpha > 0.9f)
+        idle(1_500)
+        assertFalse("the handle has faded 5 s after it showed (alpha ${grip.alpha})",
+            grip.visibility == View.VISIBLE && grip.alpha > 0.1f)
     }
 }
 

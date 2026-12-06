@@ -184,6 +184,21 @@ class MirrorDockTest {
     }
 
     @Test
+    fun theDockOpenedFromTheToolbarWakesAtItsOwnDeadlineNotTheHiddenHandles() {
+        // The handle shows at 0 s, the toolbar's desktop control opens the Dock at 2 s, and nothing else happens.
+        val opened = DockPresence().touchedScreen(0).toggled(2_000)
+        assertTrue(opened.shown)
+        assertEquals("the next wake is the Dock's deadline, not the handle it covers", 5_000L, opened.nextChange(2_000))
+        assertTrue("still shown just before", opened.tick(4_999).shown)
+        val hidden = opened.tick(5_000)
+        assertFalse("hidden at 5 s", hidden.shown)
+        assertEquals("then the handle's fade", 9_000L, hidden.nextChange(5_000))
+        assertNull("then nothing more", hidden.nextChange(9_000))
+        // A touch on the Dock moves the wake with its 3 s.
+        assertEquals(7_000L, opened.touchedDock(4_000).nextChange(4_000))
+    }
+
+    @Test
     fun theHandleShowsTheDockOnATapOrAnUpwardSwipe() {
         assertTrue(DockHandle.reveals(0f, 0f, 10f))
         assertTrue(DockHandle.reveals(4f, -6f, 10f))

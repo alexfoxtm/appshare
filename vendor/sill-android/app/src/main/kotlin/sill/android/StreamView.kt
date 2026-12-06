@@ -252,7 +252,11 @@ class StreamView(
     private var dockPresence = DockPresence()
     private var dockItems = DockItems.NONE
     private var dockSwallowing = false
-    private val dockTick = Runnable { setDockPresence(dockPresence.tick(dockClock())) }
+    /** A deadline came: apply it and schedule the next one, even when the model is unchanged (the handle's fade). */
+    private val dockTick = Runnable {
+        dockPresence = dockPresence.tick(dockClock())
+        applyDock()
+    }
     private var mirrorControls: ViewerModes.Mirror? = null
     private var mirrorPending = false
     private var mirrorHostControlActive = false
