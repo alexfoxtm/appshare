@@ -34,7 +34,6 @@ import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.PixelCopy
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -81,7 +80,6 @@ import sill.protocol.ScopedFieldTap
 import sill.protocol.ScopedFit
 import sill.protocol.ScopedFrameRate
 import sill.protocol.ScreenSignIn
-import sill.protocol.MirrorWorkspacePreviews
 import sill.protocol.SessionThumbnails
 import sill.protocol.ScopedPointer
 import sill.protocol.Shortcuts
@@ -255,12 +253,6 @@ class StreamView(
     private var dockItems = DockItems.NONE
     private var dockSwallowing = false
     private val dockTick = Runnable { setDockPresence(dockPresence.tick(dockClock())) }
-    private val mirrorWorkspacePictures = LinkedHashMap<Pair<String, String>, Bitmap>()
-    private val mirrorWorkspaceHostPictures = LinkedHashMap<Pair<String, String>, Bitmap>()
-    private var mirrorWorkspacePictureOwner: String? = null
-    private var copiedMirrorPicture: String? = null
-    private var copyingMirrorPicture: String? = null
-    private var mirrorWorkspaceCaptureEpoch = 0L
     private var mirrorControls: ViewerModes.Mirror? = null
     private var mirrorPending = false
     private var mirrorHostControlActive = false
@@ -424,8 +416,6 @@ class StreamView(
     var onMirrorControl: (Boolean) -> Unit = {}
     var onMirrorInput: (List<Map<String, Any?>>) -> Boolean = { false }
     var onMirrorSpace: (ViewerModes.Spaces, String) -> Unit = { _, _ -> }
-    /** Fired once when Mirror returns to the foreground after the host pictures were cleared. */
-    var onMirrorPreviewsAgain: () -> Unit = {}
     var onMirrorWorkspace: (ViewerModes.Workspaces, String, String) -> Unit = { _, _, _ -> }
     var onMirrorGesture: (String) -> Unit = {}
     var onCloseMirrorOverview: () -> Unit = {}
@@ -1326,14 +1316,11 @@ class StreamView(
     }
 
     fun setFieldForeground(foreground: Boolean) {
-        val picturesAgain = foreground && !fieldForeground && viewerMirrorMode
         if (!foreground && viewerMirrorMode) {
             cancelMirrorInput(notify = true)
             mirrorSpacePicker?.dismiss()
-            clearMirrorWorkspacePictures()
         }
         fieldForeground = foreground
-        if (picturesAgain) onMirrorPreviewsAgain()
         if (!foreground) terminalKeyboardOnFocus = null
         if (foreground) resumeFieldKeyboards() else suspendFieldKeyboards()
         syncScopedKeyboard()
@@ -2509,7 +2496,7 @@ class StreamView(
         viewerMirrorPictureScope = pictureScope
         mirrorGalleryAvailable = gallery
         mirrorPicturePresented = presented
-        updateMirrorWorkspaceRail()
+        refreshDock()
         requestLayout()
         if (gallery) {
             val label = context.getString(R.string.viewer_window_gallery)
@@ -2551,7 +2538,7 @@ class StreamView(
             cursorModel.reset()
             resetZoom()
         }
-        updateMirrorWorkspaceRail()
+        refreshDock()
         if (viewerMirrorMode) refreshFold()
         updateAppBar()
         touch.updatePanActions()
@@ -2561,95 +2548,6 @@ class StreamView(
         !viewerModeLandingVisible && viewerModeChoices?.pending == null && macTerminalPane == null
 
     private fun mirrorChanging() = mirrorPending || mirrorRequestedDisplay != null || mirrorRequestedControl != null
-
-    private fun clearMirrorWorkspacePictures() {
-        mirrorWorkspaceCaptureEpoch += 1
-        mirrorWorkspacePictures.clear()
-        mirrorWorkspaceHostPictures.clear()
-        mirrorWorkspacePictureOwner = null
-        copiedMirrorPicture = null
-        copyingMirrorPicture = null
-    }
-
-    /** The snapshot taken here wins. Otherwise the host's picture of that desktop, or nothing. */
-    private fun mirrorCardPictures(): Map<Pair<String, String>, Bitmap> {
-        val keys = LinkedHashSet<Pair<String, String>>()
-        keys.addAll(mirrorWorkspaceHostPictures.keys)
-        keys.addAll(mirrorWorkspacePictures.keys)
-        val shown = LinkedHashMap<Pair<String, String>, Bitmap>()
-        for (key in keys) {
-            val bitmap = when (MirrorWorkspacePreviews.choose(
-                mirrorWorkspacePictures.containsKey(key), mirrorWorkspaceHostPictures.containsKey(key))) {
-                MirrorWorkspacePreviews.CardPicture.LOCAL -> mirrorWorkspacePictures[key]
-                MirrorWorkspacePreviews.CardPicture.HOST -> mirrorWorkspaceHostPictures[key]
-                MirrorWorkspacePreviews.CardPicture.NONE -> null
-            }
-            if (bitmap != null) shown[key] = bitmap
-        }
-        return shown
-    }
-
-    fun offerMirrorWorkspacePreview(display: String, space: String, jpeg: ByteArray) {
-        if (!fieldForeground || hostList?.locked == true || hostList?.offConsole == true || !viewerMirrorMode) return
-        val onTheList = mirrorControls?.workspaces?.displays?.any { it.display == display && space in it.ids } == true
-        if (!onTheList) return
-        val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return
-        mirrorWorkspaceHostPictures[display to space] = bitmap
-        val cards = mirrorControls?.workspaces?.displays?.flatMap { desk -> desk.ids.map { desk.display to it } } ?: emptyList()
-        val keep = MirrorWorkspacePreviews.hostPicturesToKeep(cards, mirrorControls?.display).toSet()
-        mirrorWorkspaceHostPictures.keys.retainAll(keep)
-    }
-
-    private fun updateMirrorWorkspaceRail() {
-        val mirror = mirrorControls
-        val launch = hostList?.launchID
-        if (!fieldForeground || hostList?.locked == true || hostList?.offConsole == true || !viewerMirrorMode ||
-            mirrorWorkspacePictureOwner != null && mirrorWorkspacePictureOwner != launch) {
-            clearMirrorWorkspacePictures()
-        }
-        mirrorWorkspacePictureOwner = launch
-        refreshDock()
-        if (mirror == null) return
-        val listed = mirror.workspaces?.displays?.flatMap { desk -> desk.ids.map { desk.display to it } }
-        if (listed != null) {
-            val keep = MirrorWorkspacePreviews.hostPicturesToKeep(listed, mirror.display).toSet()
-            mirrorWorkspaceHostPictures.keys.retainAll(keep)
-        }
-        captureMirrorWorkspacePreview()
-    }
-
-    private fun captureMirrorWorkspacePreview() {
-        val mirror = mirrorControls ?: return
-        val space = mirror.workspaces?.displays?.singleOrNull { it.display == mirror.display }?.current
-            ?: mirror.spaces?.current ?: return
-        val scope = viewerMirrorPictureScope ?: return
-        val token = "$scope:${mirror.display}:$space"
-        if (!mirrorPicturePresented || !hasMirrorPicture() || mirror.inputPaused || !fieldForeground || !surface.holder.surface.isValid ||
-            surface.width <= 0 || surface.height <= 0 || token == copyingMirrorPicture || token == copiedMirrorPicture) return
-        copyingMirrorPicture = token
-        val attempt = ++mirrorWorkspaceCaptureEpoch
-        val launch = hostList?.launchID
-        val scale = min(208f / surface.width, 132f / surface.height)
-        val bitmap = Bitmap.createBitmap(max(1, (surface.width * scale).toInt()),
-            max(1, (surface.height * scale).toInt()), Bitmap.Config.ARGB_8888)
-        try {
-            PixelCopy.request(surface, bitmap, { result ->
-                if (mirrorWorkspaceCaptureEpoch != attempt) return@request
-                if (copyingMirrorPicture == token) copyingMirrorPicture = null
-                val current = mirrorControls
-                val currentSpace = current?.workspaces?.displays?.singleOrNull { it.display == current.display }?.current
-                    ?: current?.spaces?.current
-                if (result != PixelCopy.SUCCESS || !fieldForeground || !mirrorPicturePresented || !hasMirrorPicture() ||
-                    hostList?.launchID != launch || viewerMirrorPictureScope != scope || current?.display != mirror.display ||
-                    currentSpace != space || current.inputPaused) return@request
-                copiedMirrorPicture = token
-                mirrorWorkspacePictures[mirror.display to space] = bitmap
-                while (mirrorWorkspacePictures.size > 16) mirrorWorkspacePictures.remove(mirrorWorkspacePictures.keys.first())
-            }, Handler(Looper.getMainLooper()))
-        } catch (_: IllegalArgumentException) {
-            copyingMirrorPicture = null
-        }
-    }
 
     // The Dock (MirrorDock.kt, DockBar.kt). It floats over the bottom of the picture pane, so a folded screen keeps it
     // on the picture's page, and it reserves no room: the picture keeps its size and place under it.
@@ -4037,7 +3935,6 @@ class StreamView(
             surface.layout(rect.left, rect.top, rect.right, rect.bottom)
         }
         positionDock(slot)
-        captureMirrorWorkspacePreview()
         positionInlineUi(videoRect(), slot.toRectF())
         terminalInput?.let { input ->
             if (slot.width > 0 && slot.height > 0) input.layout(slot.left, slot.top, slot.left + 1, slot.top + 1)

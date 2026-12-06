@@ -65,14 +65,6 @@ enum MirrorSpaces {
         return Snapshot(selected: selected, others: desks.filter { $0.display != display }.sorted { $0.display < $1.display })
     }
 
-    /// Space ids that own this window, as decimal strings. Option 7 is the membership `snapshot` uses.
-    static func spaces(for windowID: CGWindowID) -> [String] {
-        guard let (connection, _, windows) = system else { return [] }
-        let id = NSNumber(value: UInt32(windowID))
-        guard let memberships = windows(connection(), 7, [id] as CFArray)?.takeRetainedValue() as? [NSNumber] else { return [] }
-        return memberships.map { String($0.uint64Value) }
-    }
-
     /// An unreadable tree is not proof that the overview is closed.
     static var overviewHidden: Bool {
         overview()?.isEmpty == true

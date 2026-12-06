@@ -456,8 +456,6 @@ final class StreamServer {
     var onViewerMirrorBackground: ((NWConnection, HostViewerModeSession.Selection) -> Void)?
     var onScopedGrantMessage: ((StreamMessage, NWConnection, LockGate.Snapshot, UUID) -> Void)?
     var onMirrorMessage: ((StreamMessage, NWConnection, LockGate.Snapshot, UUID, (@Sendable () -> Bool)?) -> Void)?
-    /// The viewer asked once for the desktop pictures it cleared (kind 217, not a JPEG).
-    var onMirrorPreviewReturn: ((NWConnection) -> Void)?
     var onMacTerminalFrame: ((MacTerminal.Frame, NWConnection, LockGate.Snapshot,
                               @escaping @Sendable () -> Bool, @escaping @Sendable () -> Void) -> Void)?
     /// A locked Mac (LockPolicy, docs/locked-mac-plan.md): SessionLock's gate, set before `start()`. From
@@ -2318,13 +2316,8 @@ final class StreamServer {
                       client.route.encrypted, client.route.fingerprint != nil, !currentLock.reading.locked,
                       scopedPublication.allowsPickerPreview(offer, to: id, mirrorGeneration: mirror?.id) else { return }
             } else if let generation {
-                let pictureDisplay = message.kind == .mirrorWorkspacePreview
-                    ? MirrorWorkspacePreview.decode(message.payload)?.display : nil
-                let grantDisplay = message.kind == .mirrorWorkspacePreview
-                    ? scopedPublication.grant?.mirrorDisplay.flatMap { WindowCatalog.displayUUID($0)?.lowercased() } : nil
                 guard !currentLock.reading.locked,
-                      scopedPublication.allows(message.kind, to: id, generation: generation,
-                                               previewDisplay: pictureDisplay, grantDisplay: grantDisplay) else { return }
+                      scopedPublication.allows(message.kind, to: id, generation: generation) else { return }
                 if message.kind == .scopedFieldFocus, scopedPublication.grant?.mirrorDisplay != nil {
                     guard let hint = ScopedFieldFocus.decode(message.payload),
                           scopedPublication.mirrorInputScope(for: id, generation: generation) == hint.scope,
@@ -2771,12 +2764,6 @@ final class StreamServer {
                         }
                         self.onMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp,
                                                       isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival)
-                    } else if header.kind == .mirrorWorkspacePreview,
-                              MirrorWorkspacePreview.isReturnAsk(payload),
-                              client.route.fingerprint != nil, client.route.encrypted,
-                              !client.evicted, self.clients[id] === client, !arrived.locked,
-                              publication.grant?.recipient == id, publication.grant?.mirrorDisplay != nil {
-                        self.onMirrorPreviewReturn?(c)
                     }
                     self.receiveLoop(client)
                     return

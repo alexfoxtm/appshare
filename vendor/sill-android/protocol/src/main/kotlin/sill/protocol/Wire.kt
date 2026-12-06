@@ -87,11 +87,8 @@ object Kind {
     const val PICKER_PREVIEW = 215
     /** Paired local device to host. Bound to its current [ViewerModes.State]. */
     const val VIEWER_MODE = 216
-    /**
-     * Host to a flagged Full Screen Mirror viewer. One JPEG of a Space the stream is not showing.
-     * Negotiated by Hello.mirrorWorkspacePreviews. See [MirrorWorkspacePreviews].
-     */
-    const val MIRROR_WORKSPACE_PREVIEW = 217
+    // 217 is retired: a picture of a Space the Mirror stream was not showing (2026-12, replaced by the Dock).
+    // An older Mac may still send it; the reader skips it as it does any kind it does not know. Do not reuse it.
 }
 
 class Message(val kind: Int, val timestamp: Double, val isKeyframe: Boolean, val payload: ByteArray)

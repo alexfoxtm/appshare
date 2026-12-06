@@ -80,7 +80,6 @@ import sill.protocol.ParameterSets
 import sill.protocol.PasteResult
 import sill.protocol.Payloads
 import sill.protocol.RecognitionTag
-import sill.protocol.MirrorWorkspacePreviews
 import sill.protocol.PickerPreviews
 import sill.protocol.RecentSharedApp
 import sill.protocol.SafeText
@@ -2663,16 +2662,6 @@ class MainActivity : Activity() {
                 syncTiles(windowList)
             }
         }
-        override fun onMirrorWorkspacePreview(shot: MirrorWorkspacePreviews.Shot) {
-            val copy = shot.jpeg.copyOf()
-            val display = shot.display
-            val space = shot.space
-            val bound = self()
-            main.post {
-                if (session !== bound) return@post
-                streamView?.offerMirrorWorkspacePreview(display, space, copy)
-            }
-        }
         override fun onPickerPreview(shot: PickerPreviews.Shot) {
             if (!pickerPreviewSlots.tryAcquire()) return
             val bound = self()
@@ -3596,9 +3585,6 @@ class MainActivity : Activity() {
         sv.onMirrorControl = { requestMirrorChange(control = it) }
         sv.onMirrorInput = ::sendMirrorInput
         sv.onMirrorSpace = ::selectMirrorSpace
-        sv.onMirrorPreviewsAgain = {
-            session?.send(Kind.MIRROR_WORKSPACE_PREVIEW, MirrorWorkspacePreviews.RETURN_ASK)
-        }
         sv.onMirrorWorkspace = ::selectMirrorWorkspace
         sv.onMirrorGesture = ::sendMirrorGesture
         sv.onCloseMirrorOverview = ::closeMirrorOverview

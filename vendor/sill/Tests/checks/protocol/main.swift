@@ -737,108 +737,22 @@ check("Mac terminal: wrong direction, invalid resize and oversize payload fail c
       && filteredStrings == Array("ABCDE".utf8)
       && bufferedEscape == [0x07] && bufferedCSI.isEmpty && completedCSI == [0x1b, 0x5b, 0x31, 0x6d])
 
-let previewDisplay = UUID(uuidString: "cccccccc-cccc-4ccc-8ccc-cccccccccccc")!
-let previewJPEG = Data([0xff, 0xd8, 0xff, 0xd9])
-let previewPayload = MirrorWorkspacePreview.encode(display: previewDisplay, space: 42, jpeg: previewJPEG)
-let previewBack = previewPayload.flatMap(MirrorWorkspacePreview.decode)
-check("mirror workspace preview round-trips the display, the Space and the JPEG",
-      previewBack?.display == previewDisplay.uuidString.lowercased() && previewBack?.space == 42
-        && previewBack?.jpeg == previewJPEG && (previewPayload?.count ?? 0) <= MirrorWorkspacePreview.maxBytes)
-let biggestSpace = MirrorWorkspacePreview.encode(display: previewDisplay, space: UInt64.max, jpeg: previewJPEG)
-check("the largest Space id round-trips",
-      biggestSpace.flatMap(MirrorWorkspacePreview.decode)?.space == UInt64.max)
-check("a Space id of zero, a short JPEG and an uppercase display are refused",
-      MirrorWorkspacePreview.encode(display: previewDisplay, space: 0, jpeg: previewJPEG) == nil
-        && MirrorWorkspacePreview.encode(display: previewDisplay, space: 42, jpeg: Data([0xff, 0xd8])) == nil
-        && MirrorWorkspacePreview.decode(Data(previewDisplay.uuidString.uppercased().utf8) + Data(repeating: 1, count: 12)) == nil)
-var tooLarge = Data(count: MirrorWorkspacePreview.maxBytes + 1)
-tooLarge.replaceSubrange(0..<36, with: Data(previewDisplay.uuidString.lowercased().utf8))
-tooLarge[36] = 0
-tooLarge[43] = 1
-tooLarge[44] = 0xff
-tooLarge[45] = 0xd8
-check("a picture larger than a session thumbnail is refused",
-      MirrorWorkspacePreview.encode(display: previewDisplay, space: 7, jpeg: Data(count: MirrorWorkspacePreview.maxBytes)) == nil
-        && MirrorWorkspacePreview.decode(tooLarge) == nil)
-var previewHello = Hello()
-previewHello.mirrorWorkspaces = ViewerMirrorState.Workspaces.version
-let oldPreviewHello = Wire.encode(previewHello)
-check("a hello without the preview flag omits it",
-      !String(decoding: oldPreviewHello, as: UTF8.self).contains("mirrorWorkspacePreviews"))
-previewHello.mirrorWorkspacePreviews = MirrorWorkspacePreview.version
-let flaggedPreviewHello = Wire.encode(previewHello)
-let flaggedPreviewBack = Wire.decode(Hello.self, from: flaggedPreviewHello)
-let emptyPreviewHello = Wire.decode(Hello.self, from: Data("{}".utf8))
-check("the preview flag round-trips and an old hello leaves it unset",
-      flaggedPreviewBack?.mirrorWorkspacePreviews == MirrorWorkspacePreview.version
-        && String(decoding: flaggedPreviewHello, as: UTF8.self).contains("\"mirrorWorkspacePreviews\":1")
-        && emptyPreviewHello?.mirrorWorkspacePreviews == nil)
-check("a card shows the local snapshot, else the host picture, else nothing",
-      MirrorWorkspaceCardPicture.choose(hasLocal: true, hasHost: true) == .local
-        && MirrorWorkspaceCardPicture.choose(hasLocal: true, hasHost: false) == .local
-        && MirrorWorkspaceCardPicture.choose(hasLocal: false, hasHost: true) == .host
-        && MirrorWorkspaceCardPicture.choose(hasLocal: false, hasHost: false) == .none)
-var listedPictures: [(display: String, space: String)] = []
-for number in 1...33 { listedPictures.append((display: "display-a", space: String(number))) }
-let keptPictures = MirrorWorkspaceCardPicture.hostPicturesToKeep(listed: listedPictures, grantedDisplay: "display-a")
-check("33 listed cards on one display keep the first 32 host pictures",
-      MirrorWorkspaceCardPicture.hostPictureLimit == ViewerMirrorState.Spaces.maxCount
-        && MirrorWorkspaceCardPicture.hostPictureLimit == 32
-        && keptPictures.count == 32 && keptPictures.first == "display-a:1" && keptPictures.last == "display-a:32"
-        && !keptPictures.contains("display-a:33"))
-var oneDisplay: [(display: String, space: String)] = []
-for number in 1...32 { oneDisplay.append((display: "display-a", space: String(number))) }
-check("one display with 32 Spaces keeps every host picture",
-      MirrorWorkspaceCardPicture.hostPicturesToKeep(listed: oneDisplay, grantedDisplay: "display-a").count == 32)
-let keptAfterLeave = MirrorWorkspaceCardPicture.hostPicturesToKeep(
-    listed: listedPictures.filter { $0.space != "2" }, grantedDisplay: "display-a")
-check("a card that left the list is dropped, and a listed card with a local snapshot keeps its host picture",
-      !keptAfterLeave.contains("display-a:2") && keptAfterLeave.contains("display-a:3")
-        && keptAfterLeave.contains("display-a:1") && keptAfterLeave.contains("display-a:33")
-        && MirrorWorkspaceCardPicture.choose(hasLocal: true, hasHost: true) == .local)
-var crowdedPictures: [(display: String, space: String)] = []
-for number in 1...32 { crowdedPictures.append((display: "display-a", space: String(number))) }
-crowdedPictures.append((display: "display-b", space: "33"))
-crowdedPictures.append((display: "display-b", space: "34"))
-let crowdedKeep = MirrorWorkspaceCardPicture.hostPicturesToKeep(
-    listed: crowdedPictures, grantedDisplay: "display-b")
-check("32 Spaces on display A and 2 on the granted display keep both of B's pictures",
-      crowdedKeep.count == 2 && crowdedKeep.contains("display-b:33") && crowdedKeep.contains("display-b:34")
-        && !crowdedKeep.contains("display-a:1"))
-check("the grant moves from A to B and A's cards no longer take the bound",
-      MirrorWorkspaceCardPicture.hostPicturesToKeep(listed: crowdedPictures, grantedDisplay: "display-a").count == 32
-        && !MirrorWorkspaceCardPicture.hostPicturesToKeep(listed: crowdedPictures, grantedDisplay: "display-a").contains("display-b:34"))
-var visitListed: [(display: String, space: String)] = []
-for number in 1...18 { visitListed.append((display: "display-a", space: String(number))) }
-var hostVisit = Set(visitListed.prefix(17).map { $0.display + ":" + $0.space })
-var localVisit = ["display-a:18"]
-for number in 1...17 {
-    localVisit.append("display-a:\(number)")
-    if localVisit.count > 16 { localVisit.removeFirst() }
-    hostVisit.formIntersection(MirrorWorkspaceCardPicture.hostPicturesToKeep(
-        listed: visitListed, grantedDisplay: "display-a"))
-}
-check("after visiting Spaces 1 through 17, Space 1 still has a host picture",
-      !localVisit.contains("display-a:1") && hostVisit.contains("display-a:1")
-        && MirrorWorkspaceCardPicture.choose(hasLocal: false, hasHost: true) == .host)
-var appleListed = oneDisplay
-appleListed.append((display: "display-b", space: "1"))
-var appleHost = Set((1...32).map { "display-a:\($0)" })
-var appleLocal = Set<String>()
-for key in (1...32).map({ "display-a:\($0)" }) + ["display-b:1"] {
-    if !appleLocal.contains(key), appleLocal.count >= 32, let evicted = appleLocal.sorted().first {
-        appleLocal.remove(evicted)
-    }
-    appleLocal.insert(key)
-    appleHost.formIntersection(MirrorWorkspaceCardPicture.hostPicturesToKeep(
-        listed: appleListed, grantedDisplay: "display-a"))
-}
-check("an evicted Apple local snapshot falls back to the host picture",
-      !appleLocal.contains("display-a:1") && appleHost.contains("display-a:1")
-        && MirrorWorkspaceCardPicture.choose(hasLocal: appleLocal.contains("display-a:1"), hasHost: appleHost.contains("display-a:1")) == .host)
-check("a return ask is not a picture",
-      MirrorWorkspacePreview.isReturnAsk(MirrorWorkspacePreview.returnAsk)
-        && MirrorWorkspacePreview.decode(MirrorWorkspacePreview.returnAsk) == nil)
+// The desktop pictures are gone (2026-12, the Dock replaced them): a hello no longer offers to take them, a
+// paired viewer from before still connects, and a picture an older Mac sends is a kind this build skips.
+var dockHello = Hello()
+dockHello.mirrorWorkspaces = ViewerMirrorState.Workspaces.version
+let dockHelloJSON = String(decoding: Wire.encode(dockHello), as: UTF8.self)
+check("a hello asks for no desktop pictures and still offers the per-display desktops",
+      !dockHelloJSON.contains("mirrorWorkspacePreviews") && dockHelloJSON.contains("\"mirrorWorkspaces\":1"))
+let olderViewerHello = Wire.decode(Hello.self, from: Data(#"{"mirrorWorkspaces":1,"mirrorWorkspacePreviews":1}"#.utf8))
+check("an older viewer's hello that asks for them still decodes, keeps its desktops and forgets the pictures",
+      olderViewerHello?.mirrorWorkspaces == ViewerMirrorState.Workspaces.version
+        && olderViewerHello.map { !String(decoding: Wire.encode($0), as: UTF8.self).contains("mirrorWorkspacePreviews") } == true)
+let olderMacPicture = Data([217]) + Data(count: 9) + Data([0, 0, 0, 5]) + Data([1, 2, 3, 4, 5])
+let olderMacHeader = StreamMessage.parseHeader(olderMacPicture)
+check("kind 217 from an older Mac is unknown here, its length kept so the reader skips it",
+      StreamMessageKind(rawValue: 217) == nil && olderMacHeader?.kind == .unknown
+        && olderMacHeader?.payloadLength == 5)
 
 print(fails == 0 ? "ALL PASS (\(passes) checks)" : "\(fails) FAILED of \(passes + fails)")
 exit(Int32(min(fails, 100)))

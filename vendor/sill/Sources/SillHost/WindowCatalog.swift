@@ -601,24 +601,6 @@ final class WindowCatalog {
         }
     }
 
-    /// The timed thumbnail capture. `timedOut` is set only when the deadline won, so a blank
-    /// window or a saturated slot is not a hang. A callback that arrives after the deadline
-    /// is dropped inside `captureThumbnail` and is not returned here.
-    nonisolated static func boundedPreviewJPEG(for window: SCWindow, fitting box: CGSize, rejectBlank: Bool,
-                                               timeout: TimeInterval) async -> (jpeg: Data?, timedOut: Bool) {
-        switch await Self.grab(window, fitting: box, timeout: timeout) {
-        case .image(let image):
-            guard !rejectBlank || Self.thumbnailHasPixels(image), let jpeg = Self.jpeg(image, quality: 0.6) else {
-                return (nil, false)
-            }
-            return (jpeg, false)
-        case .timedOut:
-            return (nil, true)
-        case .none:
-            return (nil, false)
-        }
-    }
-
     private enum Grabbed {
         case image(CGImage)
         case timedOut
