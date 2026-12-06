@@ -12,8 +12,9 @@ import StreamProtocol
 /// open one. The adjustment previews a drag here (`Drag`) and sends one `set` per lift that moved the thumb, and only
 /// when the value differs from what the Mac holds or was last asked for; a cancelled touch sends nothing. Only the
 /// latest set's `result` applies: it carries what the Mac read back, which can differ from the request when the slider
-/// snaps. A refusal, or a write without a readback (the Mac's value unknown), retires the adjustment: nothing is retried. A new tagged release, a changed scope or route,
-/// the person's dismissal, the scene leaving the front or a new connection ends it: nothing more is sent or applied.
+/// snaps. A refusal, or a write without a readback, retires the adjustment: nothing is retried; without a readback the
+/// Mac's value is unknown and nothing is shown as its value. A new tagged release, a changed scope or route, the
+/// person's dismissal, the scene leaving the front or a new connection ends it: nothing more is sent or applied.
 ///
 /// Pure, main thread in StreamClient; checked in Tests/checks/scoped-slider-client.
 struct ScopedSliderModel: Equatable {
@@ -38,9 +39,10 @@ struct ScopedSliderModel: Equatable {
         let allowed: [Double]?
         let label: String?
         /// What the Mac holds: the open's value, then each answered set's readback. After a write whose readback was
-        /// missing it is the value asked for, unconfirmed (`confirmed` false), never shown as the Mac's.
+        /// missing it is the value asked for, and after a refusal without one the last value known; both unconfirmed
+        /// (`confirmed` false), never shown as the Mac's.
         var macValue: Double
-        /// False once a write came back without a readback: what the Mac holds is unknown.
+        /// False once a result came back without a readback: what the Mac holds is unknown.
         var confirmed = true
         /// The host retired the target (a refusal, or a write it could not read back): nothing more is sent, and a
         /// new tap on the slider in the picture opens a fresh adjustment.
@@ -105,6 +107,17 @@ struct ScopedSliderModel: Equatable {
                 return allowed[min(max(index + (up ? 1 : -1), 0), allowed.count - 1)]
             }
             return self.value(at: value + (up ? 1 : -1) * (maximum - minimum) / 20)
+        }
+
+        /// The line under the slider: a set awaiting its result, or why the slider went
+        /// inactive. Only a value the Mac read back is named as the one it kept.
+        var note: String? {
+            if pending != nil { return "Setting on the Mac…" }
+            if status == .refused {
+                return confirmed ? "The Mac kept \(readout(macValue))." : "The Mac didn't take the change."
+            }
+            if !confirmed { return "The Mac didn't confirm the value." }
+            return nil
         }
 
         /// The value as the person reads it, and VoiceOver speaks it: as many fraction digits as the value has (the
@@ -221,7 +234,8 @@ struct ScopedSliderModel: Equatable {
             adjustment.macValue = pending.value
             adjustment.confirmed = false
         case (.refused, nil):
-            break   // nothing was written: the Mac keeps what it held
+            // Nothing was written, but the Mac did not say what it holds, which may have changed there.
+            adjustment.confirmed = false
         }
         if status == .refused || !adjustment.confirmed { adjustment.retired = true }
         adjustment.pending = nil

@@ -9,7 +9,8 @@ shown, the set in flight's, and sends nothing; a lift sends one `set` only when 
 differs from the set in flight, or from what the Mac holds when none is, so a second drag back to the Mac's first
 value before any result is still sent; continuous values move on a step that fits the range and uneven allowed values
 sit at even positions and are matched exactly (0 and 1e-8 on 0…100 stay apart); only the latest set's `result`
-applies, with the Mac's readback; a refusal keeps the Mac's last value, and a set without a readback is unconfirmed;
+applies, with the Mac's readback; a refusal names only a value the Mac read back, and a refusal or set without a
+readback is unconfirmed;
 both retire the adjustment, after which nothing is sent or retried; readouts keep the Mac's precision (25.4, 0.002);
 a newer release, a new scope or route, or closing ends it, after which nothing is sent or applied.
 

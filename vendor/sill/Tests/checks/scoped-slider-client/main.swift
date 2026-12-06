@@ -70,10 +70,10 @@ check(model.set(25, liveScope: scope, route: route, edit: token(205)) != nil
       && model.result(result(edit: token(205), status: .unchanged, value: 25)) && model.adjustment?.macValue == 25,
       "unchanged: the value it holds")
 check(model.set(20, liveScope: scope, route: route, edit: token(204)) != nil
-      && model.result(result(edit: token(204), status: .refused, value: nil)) && model.adjustment?.macValue == 25
-      && model.adjustment?.status == .refused && model.adjustment?.retired == true
-      && model.set(30, liveScope: scope, route: route, edit: token(216)) == nil,
-      "refused: the Mac's last value stays and nothing more is sent")
+      && model.result(result(edit: token(204), status: .refused, value: 25)) && model.adjustment?.macValue == 25
+      && model.adjustment?.confirmed == true && model.adjustment?.status == .refused && model.adjustment?.retired == true
+      && model.adjustment?.note == "The Mac kept 25." && model.set(30, liveScope: scope, route: route, edit: token(216)) == nil,
+      "refused with its readback: the Mac's value it read back, and nothing more is sent")
 
 // Uneven steps.
 let ticks: [Double] = [0, 1, 2, 5, 10, 25, 50, 100]
@@ -182,6 +182,17 @@ let backSet = model.set(deliberate.released!, liveScope: scope, route: route, ed
 check(backSet?.value == 0.25 && model.set(0.25, liveScope: scope, route: route, edit: token(220)) == nil
       && !model.result(.result(scope: scope, target: token(21), edit: token(218), status: .set, value: 0.75))
       && model.adjustment?.shown == 0.25, "the deliberate return to 0.25 goes once, and the held 0.75 result is stale")
+
+// Refused with no readback: the Mac may have changed the field, so no value is named as the one it kept.
+model.tapped(token: token(108), scope: scope, route: route)
+_ = model.open(.open(scope: scope, target: token(24), tap: token(108), value: 0.25, minimum: 0, maximum: 1, allowed: nil,
+                     label: nil), liveScope: scope, route: route)
+_ = model.set(0.9, liveScope: scope, route: route, edit: token(231))
+check(model.result(.result(scope: scope, target: token(24), edit: token(231), status: .refused, value: nil))
+      && model.adjustment?.confirmed == false && model.adjustment?.retired == true && model.adjustment?.status == .refused
+      && model.adjustment?.note == "The Mac didn't take the change." && model.adjustment?.note?.contains("0.25") == false
+      && model.set(0.65, liveScope: scope, route: route, edit: token(232)) == nil,
+      "refused without a readback: unconfirmed, retired, and no value claimed as kept")
 
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)

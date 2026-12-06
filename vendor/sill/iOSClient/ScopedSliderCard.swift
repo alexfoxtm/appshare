@@ -7,8 +7,9 @@ import UIKit
 /// slider has them; a drag previews here with the value shown as it moves, and lifting the finger sends that value once
 /// (`StreamClient.setScopedSlider`) when the thumb ended somewhere new. A cancelled touch (a system gesture or the app
 /// leaving the front took it) returns to the value shown before and sends nothing. What the Mac reads back replaces the
-/// preview. A refusal or a write the Mac could not confirm leaves the slider inactive with a note, and no value shown
-/// as confirmed. VoiceOver adjusts it a step at a time, each step one value sent. Closing sends nothing.
+/// preview. A refusal or a result the Mac could not read back leaves the slider inactive with a note, and a value it did
+/// not read back is never shown as its value. VoiceOver adjusts it a step at a time, each step one value sent. Closing
+/// sends nothing.
 struct ScopedSliderCard: View {
     let adjustment: ScopedSliderModel.Adjustment
     let set: (Double) -> Void
@@ -85,12 +86,7 @@ struct ScopedSliderCard: View {
         }
     }
 
-    private var note: String? {
-        if adjustment.pending != nil { return "Setting on the Mac…" }
-        if !adjustment.confirmed { return "The Mac didn't confirm the value." }
-        if adjustment.status == .refused { return "The Mac kept \(adjustment.readout(adjustment.macValue))." }
-        return nil
-    }
+    private var note: String? { adjustment.note }
 }
 
 /// The system slider itself (UISlider), so a lifted touch (`.touchUpInside`, `.touchUpOutside`) and a cancelled one
