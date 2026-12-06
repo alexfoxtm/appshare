@@ -339,6 +339,32 @@ class MirrorDockViewTest {
         assertEquals("and it hides 3 s after that touch", View.GONE, stream.dock().visibility)
     }
 
+    @Test fun whileAModeChangeIsPendingTheDisplayControlOpensAndClosesTheDockAndItsTilesKeepTheirGuards() {
+        val list = offer(desktops = 3, current = 2, displays = 2, control = true)
+        val stream = session(list, inputEnabled = true)
+        // Windows picked, the Mac not answered yet: the old picture and the handle are still there.
+        stream.setViewerModePresentation(ViewerModeChoices(ViewerMode.MIRROR, setOf(ViewerMode.MIRROR, ViewerMode.WINDOWS),
+            ViewerMode.WINDOWS), false)
+        stream.setMirrorControls(list.viewerModes!!.mirror, pending = true, inputEnabled = false)
+        stream.relayOut()
+        stream.openWithGrip()
+        val display = stream.desktopButton()
+        assertTrue("Display is shown and enabled", display.isShown && display.isEnabled)
+        stream.tap(display)
+        assertEquals("Display closes the Dock it shows as enabled", View.GONE, stream.dock().visibility)
+        stream.tap(stream.desktopButton())
+        assertEquals("and opens it from the toolbar", View.VISIBLE, stream.dock().visibility)
+        val tiles = stream.dock().descendants.filter { (it.tag as? String)?.let { tag -> tag.startsWith("display:") || tag.startsWith("desktop:") } == true }.toList()
+        assertEquals("two displays and three desktops", 5, tiles.size)
+        assertTrue("no display or desktop tile can act while the change is pending", tiles.none { it.isEnabled })
+        tiles.forEach { it.performClick() }
+        assertTrue("no display pick reached the Mac", displayPicks.isEmpty())
+        assertTrue("no desktop pick reached the Mac", spacePicks.isEmpty())
+        assertEquals("an inert tile leaves the Dock up", View.VISIBLE, stream.dock().visibility)
+        stream.tap(stream.desktopButton())
+        assertEquals("Display closes it again", View.GONE, stream.dock().visibility)
+    }
+
     private companion object {
         const val GENERATION = "00000000-0000-4000-8000-000000000001"
         const val DISPLAY = "00000000-0000-4000-8000-000000000002"

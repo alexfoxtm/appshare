@@ -2958,9 +2958,12 @@ class StreamView(
             if (mirrorGalleryAvailable && hasMirrorPicture() && !waiting && !signInOpen) add(mirrorGalleryButton)
             // Fill or Fit, as the button's own enabled state and the Dock's shortcut allow it.
             if (viewerMirrorMode && hasMirrorPicture() && !waiting) add(mirrorScaleButton)
+            // The desktop control opens and closes the Dock whenever the Dock is offered, a pending mode change
+            // included: its enabled state and its click agree. The Dock's display and desktop tiles keep their
+            // own guards (DockModel.mirror, pickDock).
+            if (viewerMirrorMode && dockOffered) add(mirrorDisplayButton)
             if (mirrorActionsAvailable()) {
                 if (controlling) add(mirrorKeyboardButton)
-                if (dockOffered) add(mirrorDisplayButton)
                 if (mirrorControls?.let { it.canControl && !it.automaticControl } == true) add(mirrorControlButton)
             }
             if (canChangeViewerMode) add(viewerModeButton)
