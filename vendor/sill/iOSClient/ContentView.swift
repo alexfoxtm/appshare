@@ -195,6 +195,9 @@ struct ContentView: View {
     @State private var showingMirrorPreviews = false
     @State private var mirrorWorkspaceTiles: [MirrorWorkspaceTile] = []
     @State private var showingMirrorControls = false
+    /// The controls sheet holds the Mirror keyboard from openMirrorControls until its dismissal ends (finishMirrorControl).
+    /// Done drops showingMirrorControls before that, and the dismissal still restores the keyboard it saved.
+    @State private var mirrorControlsHoldKeyboard = false
     @State private var pendingMirrorControl: (() -> Void)?
     @State private var mirrorControlsKeyboard: (picture: ViewerModeState.MirrorInputPicture, shown: Bool, automatic: Bool)?
     @State private var showingMirrorControlHelp = false
@@ -202,8 +205,8 @@ struct ContentView: View {
     @State private var mirrorOverlay = InputOverlayProxy()
     @State private var mirrorKeyboard = false
     @State private var mirrorKeyboardAutomatic = false
-    /// The Mac's text hint that came while the Mirror controls sheet was up: the sheet's dismissal opens the keyboard
-    /// for it if it is still current (finishMirrorControl). The stream's input view stays on screen under the sheet.
+    /// The Mac's text hint that came while the Mirror controls sheet held the keyboard: the sheet's dismissal opens the
+    /// keyboard for it if it is still current (finishMirrorControl). The stream's input view stays on screen under the sheet.
     @State private var mirrorKeyboardWaiting: ScopedFieldFocus?
     @State private var mirrorTrackpad = false
     @State private var mirrorToolbarWidth = CGFloat.infinity
@@ -659,7 +662,7 @@ struct ContentView: View {
         guard let hint, client.mirrorInputScope == hint.scope, scenePhase == .active,
               !choosingMode, !showingMirrorPreviews,
               !HardwareKeyboardMonitor.shared.attached, !mirrorKeyboard else { return }
-        guard !showingMirrorControls else {
+        guard !mirrorControlsHoldKeyboard else {
             mirrorKeyboardWaiting = hint
             return
         }
@@ -825,7 +828,9 @@ struct ContentView: View {
             // than it would have with the keyboard up.
             if shown { mirrorKeyboardWaiting = nil }
         }
-        // After the sheet's own restore, once it has gone (its dismissal ends here, not when the flag drops).
+        // After the sheet's own restore, once it has gone (its dismissal ends here, not when Done drops the flag): the
+        // waiting hint is checked again against the current hint, the grant and a hardware keyboard.
+        mirrorControlsHoldKeyboard = false
         resumeMirrorKeyboard()
     }
 
@@ -834,6 +839,7 @@ struct ContentView: View {
             ? client.viewerModeState?.mirrorInputPicture.map { ($0, mirrorKeyboard, mirrorKeyboardAutomatic) } : nil
         mirrorOverlay.setKeyboard(shown: false)
         mirrorOverlay.update(takers: [.settings])
+        mirrorControlsHoldKeyboard = true
         showingMirrorControls = true
     }
 

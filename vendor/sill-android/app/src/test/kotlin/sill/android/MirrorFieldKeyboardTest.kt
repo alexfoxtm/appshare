@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.content.res.Resources
 import android.os.Looper
 import android.view.View
+import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
 import androidx.core.view.descendants
 import org.junit.Assert.assertEquals
@@ -112,6 +113,11 @@ class MirrorFieldKeyboardTest {
         return inputs.size to (inputs.singleOrNull()?.hasFocus() == true && shadowOf(manager).isSoftInputVisible)
     }
 
+    /** The system's IME insets reach the stream, as when the keyboard shows or hides. */
+    private fun ime(visible: Boolean) {
+        stream.dispatchApplyWindowInsets(WindowInsets.Builder().setVisible(WindowInsets.Type.ime(), visible).build())
+    }
+
     private val up = 1 to true
     private val down = 0 to false
 
@@ -119,6 +125,24 @@ class MirrorFieldKeyboardTest {
         input(enabled = true)
         deliver(hint(1))
         assertEquals(up, keyboard())
+        deliver(hint(2))
+        assertEquals(up, keyboard())
+    }
+
+    @Test fun aKeyboardThePersonHidesBeforeTheNextRetryStaysDownUntilARetap() {
+        input(enabled = true)
+        deliver(hint(1))
+        assertEquals(up, keyboard())
+        // The keyboard comes up for the Mirror input, and the person hides it from the IME before the request's next
+        // 100 ms retry, with the stream focused throughout.
+        ime(visible = true)
+        activity.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(stream.windowToken, 0)
+        ime(visible = false)
+        settle()
+        assertEquals(down, keyboard())
+        stream.onScopedFieldFocus(hint(1))
+        settle()
+        assertEquals(down, keyboard())
         deliver(hint(2))
         assertEquals(up, keyboard())
     }

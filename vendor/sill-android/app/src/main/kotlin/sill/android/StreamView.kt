@@ -656,6 +656,12 @@ class StreamView(
             val sys = insets.getInsetsIgnoringVisibility(
                 WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
             val visible = insets.isVisible(WindowInsets.Type.ime())
+            val mirror = mirrorInput
+            if (!imeVisible && visible && mirror != null && fieldImeTarget === mirror && mirror.hasFocus() && hasWindowFocus()) {
+                // The keyboard came up for the Mirror input: its request is done now, not at its next retry, so a hide
+                // from here on is the person's and keeps the keyboard down.
+                cancelFieldImeRequest(mirror)
+            }
             if (imeVisible && !visible) {
                 retireTerminalInput()
                 if (mirrorInput != null && fieldImeTarget !== mirrorInput) dismissMirrorKeyboard(hide = false)
