@@ -94,6 +94,32 @@ window share it switches the shared app's windows.
 - The Galaxy's Display control opens and closes the Dock while a mode change is pending, as its enabled state
   says (addea00). The display and desktop tiles keep their pending-mode guards.
 
+## Follow-up 294: the Mac's own Dock apps (owner, 2026-12-06)
+
+- Both viewer modes open the Dock on the Mac's own Dock apps, in the Mac's order, pinned closed apps and
+  running ones, each with its own icon and a running dot (kind 218, `MacDock.swift`). The Mac advertises
+  `WindowList.macDock` 1 only to a paired, encrypted, local session with a viewer mode, while unlocked.
+- The Mac reads its Dock read-only (`MacDockReader`): the Dock's accessibility list with AppShare's existing
+  Accessibility trust, sorted along the Dock's axis; without it, the saved pinned apps, marked `saved` with a
+  note. Each app is verified as the installed-app picker verifies a bundle; apps on other volumes are left out.
+- Ids are opaque UUIDs per catalog, bound to the session, the paired key and the viewer-mode selection, valid
+  120 s, opens spaced 0.5 s (`MacDockOffers`). A device names no path, bundle, URL or command.
+- Full Screen Mirror: under the Mirror control grant only, the Mac opens the app as its Dock tile does (no new
+  instance, no prompt), stays in Mirror, and follows the app's front window to another shared display. A Mirror
+  picture limited to certain apps refuses an app that is closed.
+- App Windows: the app's first window in the picker's order, else a minimized one, else the app; a closed app
+  launches through the installed-app pick. It takes the picker's slot like a choose (`grantDock`), so a Dock
+  tap never grants more than a pick would.
+- The desktops and displays (Mirror) and the shared app's separate windows (App Windows) are the Dock's second
+  page, behind Display or Windows. An older Mac keeps the build 293 tiles.
+- Full Screen Mirror only: a tap on the live picture with the Dock open hides the Dock and goes on to the Mac
+  once, through the picture's own grant and gestures (Alex, 07:05). App Windows, the trackpad and every other
+  surface still only hide the Dock.
+- Apple's three review findings: in App Windows the Dock's catcher no longer covers the trackpad panel's
+  buttons, which act on the first tap; a tap on the mode bar or the keyboard's key bar hides the Dock and still
+  acts; on iOS 17 the Dock's scroll view's own pan tells a finger from programmatic motion
+  (`DockScrollFinger`), so the Dock hides 3 s after the last finger.
+
 ## Not done here
 
 - The closed Duo's outer screen keeps the Dock over the picture. A column in the system's side strip is left
