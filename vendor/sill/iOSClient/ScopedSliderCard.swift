@@ -1,0 +1,203 @@
+import SwiftUI
+import UIKit
+
+/// The native adjustment of one Mac slider in App Windows (`ScopedSliderModel.Adjustment`): a compact card at the foot
+/// of the picture, there only while the adjustment is open, so the picture stays in view and nothing is left over the
+/// picture once it closes. A system slider at the Mac's value, one evenly spaced position per allowed value when the
+/// slider has them; a drag previews here with the value shown as it moves, and lifting the finger sends that value once
+/// (`StreamClient.setScopedSlider`) when the thumb ended somewhere new. A cancelled touch (a system gesture or the app
+/// leaving the front took it) returns to the value shown before and sends nothing. What the Mac reads back replaces the
+/// preview. A refusal or a write the Mac could not confirm leaves the slider inactive with a note, and no value shown
+/// as confirmed. VoiceOver adjusts it a step at a time, each step one value sent. Closing sends nothing.
+struct ScopedSliderCard: View {
+    let adjustment: ScopedSliderModel.Adjustment
+    let set: (Double) -> Void
+    let close: () -> Void
+
+    @State private var preview: Double
+    @State private var dragging = false
+
+    init(adjustment: ScopedSliderModel.Adjustment, set: @escaping (Double) -> Void, close: @escaping () -> Void) {
+        self.adjustment = adjustment
+        self.set = set
+        self.close = close
+        _preview = State(initialValue: adjustment.shown)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let label = adjustment.label {
+                        Text(label)
+                            .font(.subheadline)
+                            .foregroundStyle(Palette.muted.opacity(0.75))
+                            .lineLimit(1)
+                    }
+                    Text(adjustment.confirmed ? adjustment.readout(preview) : "—")
+                        .font(.title2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(Palette.text)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .contentTransition(.numericText(value: preview))
+                        .accessibilityHidden(true)
+                }
+                Spacer(minLength: 0)
+                Button(action: close) {
+                    Image(systemName: "xmark")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Palette.text)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+            }
+            HStack(spacing: 10) {
+                Text(adjustment.readout(adjustment.minimum))
+                    .accessibilityHidden(true)
+                MacSlider(adjustment: adjustment, preview: $preview, dragging: $dragging, commit: set)
+                    .frame(height: 44)
+                Text(adjustment.readout(adjustment.maximum))
+                    .accessibilityHidden(true)
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(Palette.muted.opacity(0.75))
+            .padding(.trailing, 10)
+            Text(note ?? " ")
+                .font(.footnote)
+                .foregroundStyle(Palette.muted.opacity(0.75))
+                .opacity(note == nil ? 0 : 1)
+                .accessibilityHidden(note == nil)
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 6)
+        .padding(.vertical, 8)
+        .frame(maxWidth: 480)
+        .background(Palette.bar, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Palette.controlOpen, lineWidth: 1))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+        .accessibilityElement(children: .contain)
+        .onChange(of: adjustment) { _, now in
+            // What the Mac holds, or the value awaiting its answer, replaces the preview once nothing is dragged.
+            if !dragging { preview = now.shown }
+        }
+    }
+
+    private var note: String? {
+        if adjustment.pending != nil { return "Setting on the Mac…" }
+        if !adjustment.confirmed { return "The Mac didn't confirm the value." }
+        if adjustment.status == .refused { return "The Mac kept \(adjustment.readout(adjustment.macValue))." }
+        return nil
+    }
+}
+
+/// The system slider itself (UISlider), so a lifted touch (`.touchUpInside`, `.touchUpOutside`) and a cancelled one
+/// (`.touchCancel`) stay apart, which SwiftUI's Slider reports alike as the end of editing. One finger at a time.
+private struct MacSlider: UIViewRepresentable {
+    let adjustment: ScopedSliderModel.Adjustment
+    @Binding var preview: Double
+    @Binding var dragging: Bool
+    let commit: (Double) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> AdjustableSlider {
+        let slider = AdjustableSlider()
+        slider.isExclusiveTouch = true
+        slider.isContinuous = true
+        slider.minimumTrackTintColor = UIColor(Palette.accent)
+        slider.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        slider.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let coordinator = context.coordinator
+        slider.addTarget(coordinator, action: #selector(Coordinator.touchDown(_:)), for: .touchDown)
+        slider.addTarget(coordinator, action: #selector(Coordinator.valueChanged(_:)), for: .valueChanged)
+        slider.addTarget(coordinator, action: #selector(Coordinator.lifted(_:)), for: [.touchUpInside, .touchUpOutside])
+        slider.addTarget(coordinator, action: #selector(Coordinator.cancelled(_:)), for: .touchCancel)
+        slider.step = { [weak coordinator, weak slider] up in
+            guard let coordinator, let slider else { return }
+            coordinator.step(up: up, slider: slider)
+        }
+        update(slider, coordinator: coordinator)
+        return slider
+    }
+
+    func updateUIView(_ slider: AdjustableSlider, context: Context) {
+        context.coordinator.parent = self
+        update(slider, coordinator: context.coordinator)
+    }
+
+    private func update(_ slider: AdjustableSlider, coordinator: Coordinator) {
+        let positions = adjustment.positions
+        slider.minimumValue = Float(positions.lowerBound)
+        slider.maximumValue = Float(positions.upperBound)
+        if coordinator.drag == nil { slider.value = Float(adjustment.position(of: preview)) }
+        slider.isEnabled = !adjustment.retired
+        slider.accessibilityLabel = adjustment.label ?? "Mac slider"
+        slider.accessibilityValue = adjustment.confirmed ? adjustment.readout(preview) : "Not confirmed"
+    }
+
+    final class Coordinator: NSObject {
+        var parent: MacSlider
+        /// The touch in progress, from touch-down to lift or cancellation.
+        var drag: ScopedSliderModel.Drag?
+
+        init(_ parent: MacSlider) { self.parent = parent }
+
+        @objc func touchDown(_ slider: UISlider) {
+            drag = ScopedSliderModel.Drag(position: Double(slider.value), value: parent.preview)
+            parent.dragging = true
+        }
+
+        @objc func valueChanged(_ slider: UISlider) {
+            guard var drag else { return }
+            drag.moved(to: Double(slider.value), on: parent.adjustment)
+            self.drag = drag
+            parent.preview = drag.value
+            slider.accessibilityValue = parent.adjustment.readout(drag.value)
+        }
+
+        @objc func lifted(_ slider: UISlider) {
+            guard let drag else { return }
+            self.drag = nil
+            parent.dragging = false
+            if let value = drag.released {
+                slider.value = Float(parent.adjustment.position(of: value))
+                parent.commit(value)
+            } else {
+                parent.preview = drag.startValue
+                slider.value = Float(drag.startPosition)
+            }
+        }
+
+        @objc func cancelled(_ slider: UISlider) {
+            guard let drag else { return }
+            self.drag = nil
+            parent.dragging = false
+            parent.preview = drag.startValue
+            slider.value = Float(drag.startPosition)
+            slider.accessibilityValue = parent.adjustment.readout(drag.startValue)
+        }
+
+        /// VoiceOver's increment or decrement: one step, sent at once.
+        func step(up: Bool, slider: UISlider) {
+            guard drag == nil else { return }
+            let adjustment = parent.adjustment
+            let next = adjustment.stepped(from: parent.preview, up: up)
+            guard next != parent.preview else { return }
+            parent.preview = next
+            slider.value = Float(adjustment.position(of: next))
+            slider.accessibilityValue = adjustment.readout(next)
+            parent.commit(next)
+        }
+    }
+}
+
+/// A UISlider whose VoiceOver adjustments go through the Mac slider's own steps instead of a tenth of the range.
+private final class AdjustableSlider: UISlider {
+    var step: ((Bool) -> Void)?
+
+    override func accessibilityIncrement() { step?(true) }
+    override func accessibilityDecrement() { step?(false) }
+}

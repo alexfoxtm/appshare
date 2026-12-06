@@ -1,0 +1,2 @@
+Sources/StreamProtocol/*.swift
+iOSClient/ScopedSliderModel.swift

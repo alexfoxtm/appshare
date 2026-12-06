@@ -1,0 +1,164 @@
+// iOSClient/ScopedSliderModel.swift: which list makes a tagged release and kind 219 live, which `open` a release may
+// get, one `set` per changed release on continuous and unevenly stepped sliders, which `result` still applies, when a
+// touch on the native control sends at all, and readouts that keep the Mac's precision.
+import Foundation
+
+var fails = 0, passes = 0
+func check(_ ok: Bool, _ name: String) { if ok { passes += 1; print("ok   \(name)") } else { fails += 1; print("FAIL \(name)") } }
+func token(_ n: Int) -> String { String(format: "90000000-0000-4000-8000-%012d", n) }
+
+let scope = token(1), otherScope = token(2), route = "c1|1.0|window(11)|g1"
+func list(slider: Bool = true, tap: Int? = ScopedFieldTap.generation, tapScope: String? = scope,
+          active: StreamSource = .window(11), scoped: Bool = true) -> WindowList {
+    var list = WindowList(macName: "Fixture", windows: [], active: active)
+    list.scopedWindow = scoped
+    list.scopedFieldTap = tap
+    list.fieldTapScope = tapScope
+    list.scopedSlider = slider ? ScopedSlider.generation : nil
+    return list
+}
+check(ScopedSliderModel.tapScope(in: list(), paired: true) == scope
+      && ScopedSliderModel.offersSlider(in: list(), paired: true), "a paired shared window with both offers: tagged, live")
+check(ScopedSliderModel.tapScope(in: list(slider: false), paired: true) == scope
+      && !ScopedSliderModel.offersSlider(in: list(slider: false), paired: true), "tagging alone: releases tagged, no slider")
+check(ScopedSliderModel.tapScope(in: list(), paired: false) == nil
+      && ScopedSliderModel.tapScope(in: list(tap: nil), paired: true) == nil
+      && ScopedSliderModel.tapScope(in: list(tapScope: "Not-A-Token"), paired: true) == nil
+      && ScopedSliderModel.tapScope(in: list(active: .desktop), paired: true) == nil
+      && !ScopedSliderModel.offersSlider(in: list(scoped: false), paired: true),
+      "unpaired, an old host, a malformed scope, a desktop or no shared window: untagged and no slider")
+
+func open(tap: String, scope s: String = scope, value: Double = 50, allowed: [Double]? = nil, target: Int = 10) -> ScopedSlider {
+    .open(scope: s, target: token(target), tap: tap, value: value, minimum: 0, maximum: 100, allowed: allowed, label: "Volume")
+}
+func result(edit: String, status: ScopedSlider.Status, value: Double?, target: Int = 10) -> ScopedSlider {
+    .result(scope: scope, target: token(target), edit: edit, status: status, value: value)
+}
+
+// Admission of an open.
+var model = ScopedSliderModel()
+check(!model.open(open(tap: token(100)), liveScope: scope, route: route) && model.adjustment == nil,
+      "no tagged release yet: an open is dropped")
+model.tapped(token: token(100), scope: scope, route: route)
+model.tapped(token: token(101), scope: scope, route: route)
+check(!model.open(open(tap: token(100)), liveScope: scope, route: route), "the open of an earlier release is dropped")
+check(!model.open(open(tap: token(101)), liveScope: scope, route: "c1|1.0|window(12)|g2"),
+      "the route changed since the release (another window): dropped")
+check(!model.open(open(tap: token(101), scope: otherScope), liveScope: otherScope, route: route),
+      "another share scope than the release's: dropped")
+check(!model.open(open(tap: token(101)), liveScope: nil, route: route), "kind 219 not live: dropped")
+check(!model.open(.open(scope: scope, target: token(10), tap: token(101), value: 150, minimum: 0, maximum: 100,
+                        allowed: nil, label: nil), liveScope: scope, route: route), "a value outside its bounds: dropped")
+check(model.open(open(tap: token(101)), liveScope: scope, route: route) && model.adjustment?.macValue == 50
+      && model.adjustment?.label == "Volume", "the latest release's open on its scope and route opens at the Mac's value")
+check(!model.open(open(tap: token(101), target: 11), liveScope: scope, route: route) && model.adjustment?.target == token(10),
+      "a second open for the same release: dropped")
+
+// Continuous: one set per changed release, the Mac's readback wins.
+check(model.set(50, liveScope: scope, route: route, edit: token(200)) == nil, "released where the Mac is: nothing sent")
+let first = model.set(73.4, liveScope: scope, route: route, edit: token(201))
+check(first == .set(scope: scope, target: token(10), edit: token(201), value: 73.4) && model.adjustment?.pending?.edit == token(201),
+      "released at 73.4: one set")
+check(model.set(73.4, liveScope: scope, route: route, edit: token(202)) == nil, "the same value again while it is pending: nothing")
+check(model.set(140, liveScope: scope, route: route, edit: token(203))?.value == 100, "past the maximum: the maximum")
+check(!model.result(result(edit: token(201), status: .set, value: 73)) && model.adjustment?.pending?.edit == token(203),
+      "the earlier set's late result changes nothing")
+check(model.result(result(edit: token(203), status: .set, value: 99.5)) && model.adjustment?.macValue == 99.5
+      && model.adjustment?.pending == nil && model.adjustment?.status == .set, "the latest result: the Mac's readback")
+check(!model.result(result(edit: token(203), status: .set, value: 10)), "a repeated result: dropped")
+check(model.set(25, liveScope: scope, route: route, edit: token(205)) != nil
+      && model.result(result(edit: token(205), status: .unchanged, value: 25)) && model.adjustment?.macValue == 25,
+      "unchanged: the value it holds")
+check(model.set(20, liveScope: scope, route: route, edit: token(204)) != nil
+      && model.result(result(edit: token(204), status: .refused, value: nil)) && model.adjustment?.macValue == 25
+      && model.adjustment?.status == .refused && model.adjustment?.retired == true
+      && model.set(30, liveScope: scope, route: route, edit: token(216)) == nil,
+      "refused: the Mac's last value stays and nothing more is sent")
+
+// Uneven steps.
+let ticks: [Double] = [0, 1, 2, 5, 10, 25, 50, 100]
+model.tapped(token: token(102), scope: scope, route: route)
+check(model.adjustment == nil, "a newer tagged release ends the open adjustment")
+check(model.open(open(tap: token(102), value: 5, allowed: ticks, target: 12), liveScope: scope, route: route),
+      "an unevenly stepped slider opens")
+let stepped = model.adjustment!
+check(stepped.snapped(3.4) == 2 && stepped.snapped(3.6) == 5 && stepped.snapped(38) == 50 && stepped.snapped(-7) == 0,
+      "a drag lands on the nearest allowed value")
+check(stepped.stepped(from: 5, up: true) == 10 && stepped.stepped(from: 5, up: false) == 2
+      && stepped.stepped(from: 100, up: true) == 100 && stepped.stepped(from: 0, up: false) == 0,
+      "an adjustment step is the next allowed value, held at the ends")
+check(model.set(37, liveScope: scope, route: route, edit: token(206))?.value == 25, "released between ticks: the nearest tick is sent")
+check(model.result(result(edit: token(206), status: .set, value: 50, target: 12)) && model.adjustment?.macValue == 50,
+      "the Mac snapped it elsewhere: its readback shows")
+check(model.set(51, liveScope: scope, route: route, edit: token(207)) == nil, "a drag back onto the Mac's tick: nothing sent")
+check(stepped.readout(2) == "2" && stepped.readout(25) == "25"
+      && ScopedSliderModel.Adjustment(scope: scope, target: token(13), route: route, minimum: 0, maximum: 1, allowed: [0, 0.25, 1],
+                                      label: nil, macValue: 0).readout(0.25) == "0.25", "readouts as short as exact")
+
+// Scope, route and dismissal.
+model.keep(liveScope: scope, route: route)
+check(model.adjustment != nil, "the same scope and route keep it")
+model.keep(liveScope: otherScope, route: route)
+check(model.adjustment == nil && model.set(10, liveScope: otherScope, route: route, edit: token(208)) == nil,
+      "a new share scope ends it: nothing sent")
+model.tapped(token: token(103), scope: scope, route: route)
+_ = model.open(open(tap: token(103), target: 14), liveScope: scope, route: route)
+check(model.set(60, liveScope: scope, route: "c1|1.0|window(12)|g2", edit: token(209)) == nil, "another route: nothing sent")
+let pending = model.set(60, liveScope: scope, route: route, edit: token(210))
+model.end()
+check(pending != nil && model.adjustment == nil && !model.result(result(edit: token(210), status: .set, value: 60, target: 14))
+      && model.set(70, liveScope: scope, route: route, edit: token(211)) == nil,
+      "closed with a set pending: its result and any later release change nothing")
+
+// A touch on the native control (`Drag`): only a lift that ends somewhere new sends.
+let fine = ScopedSliderModel.Adjustment(scope: scope, target: token(15), route: route, minimum: 0, maximum: 1, allowed: nil,
+                                        label: nil, macValue: 0.25049)
+let thumb = Double(Float(fine.position(of: 0.25049)))
+var touch = ScopedSliderModel.Drag(position: thumb, value: 0.25049)
+check(touch.released == nil, "touching the thumb and lifting: nothing sent")
+touch.moved(to: 0.6, on: fine)
+touch.moved(to: thumb, on: fine)
+check(touch.released == nil && touch.value == 0.25049, "dragged away and back onto the starting position: nothing sent, the Mac's value shown")
+touch.moved(to: Double(Float(0.7504)), on: fine)
+check(touch.released == 0.75, "lifted elsewhere: that value, on the drag's step")
+
+// Two lifts before any result, the second back on the Mac's first value: the second choice stands.
+model.tapped(token: token(104), scope: scope, route: route)
+check(model.open(.open(scope: scope, target: token(16), tap: token(104), value: 0.25, minimum: 0, maximum: 1, allowed: nil,
+                       label: nil), liveScope: scope, route: route), "a 0–1 slider opens at 0.25")
+let away = model.set(0.75, liveScope: scope, route: route, edit: token(212))
+let back = model.set(0.25, liveScope: scope, route: route, edit: token(213))
+check(away?.value == 0.75 && back?.value == 0.25 && model.adjustment?.shown == 0.25,
+      "dragged to 0.75, then back to 0.25 before its result: both sent, 0.25 shown")
+check(!model.result(.result(scope: scope, target: token(16), edit: token(212), status: .set, value: 0.75))
+      && model.adjustment?.shown == 0.25 && model.adjustment?.pending?.edit == token(213),
+      "the first set's late result does not overwrite the second choice")
+check(model.result(.result(scope: scope, target: token(16), edit: token(213), status: .set, value: 0.25))
+      && model.adjustment?.macValue == 0.25 && model.adjustment?.confirmed == true, "the second set's result applies")
+
+// A write without a readback: unconfirmed, retired, never retried.
+_ = model.set(0.5, liveScope: scope, route: route, edit: token(214))
+check(model.result(.result(scope: scope, target: token(16), edit: token(214), status: .set, value: nil))
+      && model.adjustment?.confirmed == false && model.adjustment?.retired == true && model.adjustment?.status == .set,
+      "set without a readback: unconfirmed and retired, the old value not shown as the Mac's")
+check(model.set(0.6, liveScope: scope, route: route, edit: token(215)) == nil
+      && model.set(0.5, liveScope: scope, route: route, edit: token(217)) == nil, "after it nothing is sent or retried")
+
+// Exact ticks and precision.
+let tiny = ScopedSliderModel.Adjustment(scope: scope, target: token(17), route: route, minimum: 0, maximum: 100,
+                                        allowed: [0, 0.00000001, 100], label: nil, macValue: 0)
+check(tiny.snapped(0.00000001) == 0.00000001 && tiny.position(of: 0.00000001) == 1 && tiny.value(at: 1) == 0.00000001
+      && tiny.readout(0.00000001) != tiny.readout(0), "an advertised tick is matched exactly and reads apart from its neighbour")
+let uneven = ScopedSliderModel.Adjustment(scope: scope, target: token(18), route: route, minimum: 0, maximum: 100,
+                                          allowed: ticks, label: nil, macValue: 5)
+check(uneven.positions == 0...7 && uneven.position(of: 5) == 3 && uneven.value(at: 3.4) == 5 && uneven.value(at: 2.6) == 5
+      && uneven.value(at: -1) == 0 && uneven.value(at: 9) == 100, "uneven ticks sit at even positions on the control")
+let percent = ScopedSliderModel.Adjustment(scope: scope, target: token(19), route: route, minimum: 0, maximum: 100,
+                                           allowed: nil, label: nil, macValue: 25.4)
+let small = ScopedSliderModel.Adjustment(scope: scope, target: token(20), route: route, minimum: 0, maximum: 0.01,
+                                         allowed: [0, 0.002, 0.01], label: nil, macValue: 0.002)
+check(percent.readout(25.4) == "25.4" && percent.value(at: 25.43) == 25.4 && small.readout(0.002) == "0.002"
+      && percent.readout(25) == "25", "readouts keep the Mac's 25.4 and 0.002")
+
+print("\(passes) passed, \(fails) failed")
+exit(fails == 0 ? 0 : 1)

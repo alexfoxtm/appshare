@@ -1590,6 +1590,90 @@ final class StreamClient: ObservableObject {
         let scope = scopedWindowSwitch ?? ""
         return "\(ObjectIdentifier(connection))|\(startedAt.timeIntervalSinceReferenceDate)|\(active)|\(scope)|\(inputGrantRevision)"
     }
+    /// Connection, session, window and switch scope. The approved slider reads this as `pressRoute.scope`.
+    private struct SliderInputRoute { let scope: String }
+    private var pressRoute: SliderInputRoute? {
+        guard let connection, let startedAt = connectedAt else { return nil }
+        let scope = "\(ObjectIdentifier(connection))|\(startedAt.timeIntervalSinceReferenceDate)|\(active)|\(scopedWindowSwitch ?? "")"
+        return SliderInputRoute(scope: scope)
+    }
+
+    /// The open native adjustment of a Mac slider in App Windows (kind 219), for StreamScreen's card. Main thread.
+    @Published private(set) var scopedSlider: ScopedSliderModel.Adjustment?
+    private var sliderModel = ScopedSliderModel()
+    /// The list's `fieldTapScope` while it offers tagged releases (`ScopedSliderModel.tapScope`), and whether it makes
+    /// kind 219 live for it.
+    private var scopedTapScope: String?
+    private var scopedSliderLive = false
+    private var sliderLiveScope: String? { scopedSliderLive ? scopedTapScope : nil }
+    /// A slider may open, take a set or apply a result only while its picture is in front and takes input.
+    private var sliderTakesInput: Bool {
+        sceneInFront && !appInBackground && lockWhy == nil && lockShade == nil && !switchingWindow
+            && pendingScopedSwitch == nil && !inputPaused && hostScopedWindow
+    }
+
+    /// A left release on a shared app window, tagged with a fresh token while the list offers `fieldTapScope`
+    /// (`ScopedFieldTap`, the same tag a Mirror release carries); the host may answer it with a slider's `open`. Nil:
+    /// it goes untagged.
+    private func tagScopedRelease(_ event: InputEvent) -> Data? {
+        guard hostScopedWindow, case .pointer(.leftUp, _, _) = event, let scope = scopedTapScope,
+              let route = pressRoute?.scope else { return nil }
+        let token = UUID().uuidString.lowercased()
+        guard let tagged = ScopedFieldTap.taggedMirrorRelease(event, fieldTap: token, scope: scope) else { return nil }
+        sliderModel.tapped(token: token, scope: scope, route: route)
+        publishScopedSlider()
+        return tagged
+    }
+
+    private func applyScopedSliderList(_ list: WindowList, paired: Bool) {
+        scopedTapScope = ScopedSliderModel.tapScope(in: list, paired: paired)
+        scopedSliderLive = ScopedSliderModel.offersSlider(in: list, paired: paired)
+        sliderModel.keep(liveScope: sliderLiveScope, route: pressRoute?.scope)
+        publishScopedSlider()
+    }
+
+    private func receiveScopedSlider(_ message: ScopedSlider) {
+        switch message.op {
+        case .open:
+            guard sliderTakesInput else { return }
+            _ = sliderModel.open(message, liveScope: sliderLiveScope, route: pressRoute?.scope)
+        case .result:
+            _ = sliderModel.result(message)
+        case .set:
+            return
+        }
+        publishScopedSlider()
+    }
+
+    /// The person let go of the slider at `value`: one `set` on the open adjustment's scope and route, when the value
+    /// differs from what the Mac holds or was last asked for.
+    func setScopedSlider(_ value: Double) {
+        guard sliderTakesInput, let owner = connection,
+              let set = sliderModel.set(value, liveScope: sliderLiveScope, route: pressRoute?.scope,
+                                        edit: UUID().uuidString.lowercased()) else { return }
+        publishScopedSlider()
+        let message = StreamMessage(kind: .scopedSlider, timestamp: Date().timeIntervalSince1970,
+                                    isKeyframe: false, payload: set.encoded)
+        _ = sessionLink.sendOnCurrent(message.serialized(), connection: owner)
+    }
+
+    /// The person closed the slider: nothing more is sent, and a late result changes nothing.
+    func dismissScopedSlider() {
+        sliderModel.end()
+        publishScopedSlider()
+    }
+
+    private func endScopedSlider(tapScope: String?, live: Bool) {
+        sliderModel.end()
+        scopedTapScope = tapScope
+        scopedSliderLive = live
+        publishScopedSlider()
+    }
+
+    private func publishScopedSlider() {
+        if scopedSlider != sliderModel.adjustment { scopedSlider = sliderModel.adjustment }
+    }
+
     private var incomingPictureScope: String?
     private var listedPictureScope: String?
     private var incomingMirrorInputPicture: ViewerModeState.MirrorInputPicture?
@@ -3294,6 +3378,7 @@ final class StreamClient: ObservableObject {
         for name in [UIApplication.willResignActiveNotification, UIScene.willDeactivateNotification] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 guard let self, ours(note) else { return }
+                self.endScopedSlider(tapScope: self.scopedTapScope, live: self.scopedSliderLive)
                 self.viewerSceneChanged(isActive: false)
                 self.invalidateQuitSharedApp()
                 self.cancelScopedDivider()
@@ -4467,6 +4552,8 @@ final class StreamClient: ObservableObject {
             hello.viewerModes = ViewerModeState.version
             hello.mirrorAutomaticControl = 1
             hello.scopedFieldFocus = ScopedFieldFocus.generation
+            hello.scopedFieldTap = ScopedFieldTap.generation
+            hello.scopedSlider = ScopedSlider.generation
             hello.mirrorFieldFocus = 1
             hello.mirrorFieldTap = ScopedFieldTap.mirrorGeneration
             hello.mirrorWorkspaces = ViewerMirrorState.Workspaces.version
@@ -5384,6 +5471,7 @@ final class StreamClient: ObservableObject {
         presentedMirrorInputPicture = nil
         mirrorFieldFocus = nil
         mirrorLatestTap = nil
+        endScopedSlider(tapScope: nil, live: false)
         windowPicker = nil
         pickerDeniedUntil = nil
         pickerLastRequest.removeAll()
@@ -6613,6 +6701,7 @@ final class StreamClient: ObservableObject {
         presentedMirrorInputPicture = nil
         mirrorFieldFocus = nil
         mirrorLatestTap = nil
+        endScopedSlider(tapScope: nil, live: false)
         windowPicker = nil
         pickerDeniedUntil = nil
         pickerLastRequest.removeAll()
@@ -7646,6 +7735,7 @@ final class StreamClient: ObservableObject {
             drainManualInput()
             return
         }
+        let tagged = tagScopedRelease(event)
         queue.async { [weak self] in
             guard let self else { return }
             if let scopedInputOwner, self.connection !== scopedInputOwner { return }
@@ -7654,7 +7744,7 @@ final class StreamClient: ObservableObject {
             self.pointerNoteSent(event)
             guard case .pointer(.move, _, _) = event else {
                 self.flushPendingMove()
-                let payload = ScopedWindowSwitch.encode(Wire.encode(event), scope: scope)
+                let payload = ScopedWindowSwitch.encode(tagged ?? Wire.encode(event), scope: scope)
                 if let owner = scopedInputOwner {
                     let message = StreamMessage(kind: .input, timestamp: Date().timeIntervalSince1970,
                                                 isKeyframe: false, payload: payload)
@@ -8488,6 +8578,7 @@ final class StreamClient: ObservableObject {
                 if !focusOffered, self.scopedFieldFocus != nil { self.scopedFieldFocus = nil }
                 self.windows = list.windows
                 self.active = list.active
+                self.applyScopedSliderList(list, paired: pairedConnection && why == nil)
                 self.applyViewerMode(list.viewerModes, paired: pairedConnection && self.pairedMacIsCurrent, locked: why != nil)
                 if pairedConnection, why == nil, let scope = switchScope,
                    let advertised = list.scopedFrameRate, advertised.scope == scope {
@@ -8693,6 +8784,12 @@ final class StreamClient: ObservableObject {
                           let result = status.code.micResult {
                     self.soundCheckMicrophone = result
                 }
+            }
+        case .scopedSlider:
+            guard pairedConnection, let message = ScopedSlider.decode(data) else { return }
+            DispatchQueue.main.async {
+                guard self.connection === receivedOn else { return }
+                self.receiveScopedSlider(message)
             }
         case .scopedFieldFocus:
             guard pairedConnection, let hint = ScopedFieldFocus.decode(data) else { return }

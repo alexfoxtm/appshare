@@ -486,6 +486,7 @@ struct StreamScreen: View {
                 }
             }
             .overlay { incomingFileNotice }
+            .overlay { scopedSliderOverlay }
             .sheet(item: $composerTarget) { target in
                 composer(for: target)
             }
@@ -1462,6 +1463,26 @@ struct StreamScreen: View {
 
     /// Pair This iPad…, or an outside link waiting for its confirmation.
     private var overlayShown: Bool { pairingOverlay || client.pendingLink != nil }
+
+    /// A Mac slider's native adjustment (kind 219), at the foot of the picture on the Duo's page that keeps it off the
+    /// fold. Nothing is here, so nothing takes a touch, unless one is open.
+    private var scopedSliderOverlay: some View {
+        Group {
+            if let adjustment = client.scopedSlider, scenePhase == .active {
+                GeometryReader { geometry in
+                    let bounds = CGRect(origin: .zero, size: geometry.size)
+                    let fold = DuoPosture.read(geometry, duoEnvironment).info(in: bounds.size)
+                    let page = fold.preferredPage(in: bounds, minimumLeadingExtent: 200)
+                    ScopedSliderCard(adjustment: adjustment, set: client.setScopedSlider, close: client.dismissScopedSlider)
+                        .id(adjustment.target)
+                        .frame(width: page.width, height: page.height, alignment: .bottom)
+                        .position(x: page.midX, y: page.midY)
+                }
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: client.scopedSlider?.target)
+    }
 
     @ViewBuilder private var incomingFileNotice: some View {
         if fileReceiver.state != .idle, !sessionModalOpen, scenePhase == .active, !settingsOpen, client.lockWhy == nil {
