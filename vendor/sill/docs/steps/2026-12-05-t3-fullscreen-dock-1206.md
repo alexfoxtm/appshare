@@ -94,6 +94,17 @@ window share it switches the shared app's windows.
 - The Galaxy's Display control opens and closes the Dock while a mode change is pending, as its enabled state
   says (addea00). The display and desktop tiles keep their pending-mode guards.
 
+## Mac status menu
+
+The black block at the top of the Mac's status menu (“Waiting for a Device” and its discovery paragraph,
+forced dark, 300 pt) is gone (Alex). Idle reads “No Device Connected” as one ordinary disabled menu item, and
+starting reads “Starting…”, both drawn by AppKit in the menu's font, inset and colours. The name devices find
+the Mac by is on that line's help tag and in the Pair Device window. A connected device, a stream, an error or
+a missing permission keep the card with its details, now in the menu's own appearance: system label colours on
+the menu's material, the menu font, its text on the items' 30 pt edge, wrapping at the menu's 360 pt width.
+While the menu is open the first item follows each change, the line and the card replacing each other.
+Checked by `Tests/checks/status-text` and by a scratch fixture rendering the real menu in light and dark.
+
 ## Not done here
 
 - The closed Duo's outer screen keeps the Dock over the picture. A column in the system's side strip is left

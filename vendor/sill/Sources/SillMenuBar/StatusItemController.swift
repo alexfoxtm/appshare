@@ -6,7 +6,8 @@ import StreamProtocol
 /// One line of the status menu, as data. `MenuBuilder` makes the list, the status item turns it
 /// into NSMenuItems, and the previews hook prints it to menu.txt, so the three cannot disagree.
 struct MenuEntry: Equatable {
-    enum Kind: Equatable { case card, item, separator }
+    /// `status`: the menu's first item while the header is all there is to say (StatusMenuTop).
+    enum Kind: Equatable { case card, status, item, separator }
     enum Action: Equatable {
         case none
         case allowScreenRecording, allowAccessibility, openPrivacy, checkCaptureAccess
@@ -46,6 +47,8 @@ struct MenuEntry: Equatable {
     var key = ""
     var action: Action = .none
     var children: [MenuEntry] = []
+    /// The item's help tag (its tooltip, and VoiceOver's help).
+    var help: String?
 
     static let separator = MenuEntry(kind: .separator)
 }
@@ -82,7 +85,7 @@ enum MenuBuilder {
                         permissions: PermissionState,
                         update: (offer: UpdatePolicy.Offer, running: SillVersion)? = nil,
                         install: UpdateMenuState = .none, appName: String = AppModel.displayName) -> [MenuEntry] {
-        var menu: [MenuEntry] = [MenuEntry(kind: .card, title: p.header)]
+        var menu: [MenuEntry] = [statusEntry(p)]
         for a in p.attention {
             let action: MenuEntry.Action = switch a.action {
             case .allowScreenRecording: .allowScreenRecording
@@ -177,6 +180,13 @@ enum MenuBuilder {
         menu.append(.separator)
         menu.append(MenuEntry(kind: .item, title: "Quit \(appName)", key: "q", action: .quit))
         return menu
+    }
+
+    /// The menu's first item: the status line while the header is all there is to say, which AppKit
+    /// draws as any disabled item, else the card with the explanation, what streams and the devices.
+    static func statusEntry(_ p: StatusPresentation) -> MenuEntry {
+        guard p.isStatusLine else { return MenuEntry(kind: .card, title: p.header) }
+        return MenuEntry(kind: .status, title: p.header, enabled: false, help: StatusText.statusLineHelp(p))
     }
 
     /// The live menu for `model` as it would open now (the status item's rebuild, and
@@ -288,6 +298,8 @@ enum MenuBuilder {
             switch e.kind {
             case .separator:
                 out += indent + "────────\n"
+            case .status:
+                out += indent + "[status] \(e.title)\(e.help.map { "  (help: \($0))" } ?? "")\n"
             case .card:
                 guard let p = card else { out += indent + "[card]\n"; continue }
                 out += indent + "[card] \(p.header)\n"
@@ -318,7 +330,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private let item: NSStatusItem
     private let menu = NSMenu()
     private let model: AppModel
-    private let card: NSHostingView<LiveStatusCard>
+    private let top: StatusMenuTop
     private var glyph: StatusGlyph.State?
     private var menuOpen = false
     private var shareWindow: ScopedShareWindow?
@@ -332,7 +344,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     init(model: AppModel) {
         self.model = model
-        card = NSHostingView(rootView: LiveStatusCard(model: model))
+        top = StatusMenuTop(model.presentation)
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         super.init()
         if !model.synthetic { item.autosaveName = "\(AppModel.displayName)StatusItem" }
@@ -346,13 +358,17 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     /// The pre-host fixture checks the same native menu used by the status item.
     func checkMenuStructure() -> Bool {
         rebuild()
-        guard item.menu === menu, menu.items.first?.view === card else { return false }
+        guard item.menu === menu, let first = menu.items.first, top.holds(first) else { return false }
         return menu.items.contains { $0.action == #selector(menuAction(_:)) && $0.keyEquivalent == "," }
             && menu.items.contains { $0.action == #selector(menuAction(_:)) && $0.keyEquivalent == "q" }
     }
 
     /// The glyph, tooltip and accessibility label for a new presentation.
     func show(_ p: StatusPresentation) {
+        // The menu's first item shows it at once; while the menu is open, the line's words, the card's
+        // height, or a change between the two.
+        top.show(p)
+        if menuOpen { top.refresh(in: menu) }
         guard let button = item.button else { return }
         if glyph != p.glyph {
             glyph = p.glyph
@@ -360,8 +376,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
         button.toolTip = p.tooltip
         button.setAccessibilityLabel(p.accessibilityLabel)
-        // A device joining while the menu is open makes the card taller.
-        if menuOpen { card.frame.size = card.fittingSize }
     }
 
     // MARK: NSMenuDelegate
@@ -394,17 +408,20 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     private func makeItem(_ e: MenuEntry) -> NSMenuItem {
+        Self.makeItem(e, top: top, target: self, action: #selector(menuAction(_:)))
+    }
+
+    /// One entry as its NSMenuItem, `action` sent to `target` with the entry's action as the item's
+    /// represented object. Static, so the status menu's rendering fixture builds the same items.
+    static func makeItem(_ e: MenuEntry, top: StatusMenuTop, target: AnyObject?, action: Selector) -> NSMenuItem {
         switch e.kind {
         case .separator:
             return .separator()
-        case .card:
-            let cardItem = NSMenuItem()
-            card.frame = NSRect(origin: .zero, size: card.fittingSize)
-            cardItem.view = card
-            return cardItem
+        case .card, .status:
+            return top.makeItem(e)
         case .item:
-            let menuItem = NSMenuItem(title: e.title, action: e.action == .none ? nil : #selector(menuAction(_:)), keyEquivalent: e.key)
-            menuItem.target = self
+            let menuItem = NSMenuItem(title: e.title, action: e.action == .none ? nil : action, keyEquivalent: e.key)
+            menuItem.target = target
             menuItem.representedObject = e.action
             menuItem.state = e.checked ? NSControl.StateValue.on : .off
             menuItem.isEnabled = e.enabled
@@ -415,7 +432,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             if !e.children.isEmpty {
                 let submenu = NSMenu(title: e.title)
                 submenu.autoenablesItems = false
-                for child in e.children { submenu.addItem(makeItem(child)) }
+                for child in e.children { submenu.addItem(makeItem(child, top: top, target: target, action: action)) }
                 menuItem.submenu = submenu
             }
             return menuItem
