@@ -1,10 +1,14 @@
 package sill.android
 
 import android.app.Activity
+import android.content.ContextWrapper
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
 import android.os.Looper
 import android.util.DisplayMetrics
+import android.view.Display
+import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -13,6 +17,7 @@ import android.widget.FrameLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.view.descendants
+import androidx.window.layout.FoldingFeature
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -26,6 +31,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlertDialog
+import org.robolectric.shadows.ShadowDisplayManager
 import sill.android.embedded.NetworkPairScanner
 import sill.protocol.WindowPicker
 
@@ -224,6 +230,176 @@ class FoldableLayoutTest {
     }
 
     @Test
+    @Config(qualifiers = "w800dp-h220dp-mdpi")
+    fun scannerHingeAndDensityChangeKeepsTargetsOffHingeAndKeepsScroll() {
+        val controller = Robolectric.buildActivity(
+            NetworkPairScanner::class.java,
+            NetworkPairScanner.intent(RuntimeEnvironment.getApplication(), "node-1"),
+        )
+        val activity = controller.setup().get()
+        val decor = activity.window.decorView as ViewGroup
+        fun layoutWindow(width: Int, height: Int) {
+            decor.measure(
+                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+            )
+            decor.layout(0, 0, width, height)
+        }
+        fun actions() = decor.descendants.filterIsInstance<Button>().filter { it.visibility == View.VISIBLE }
+        val scaffold = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+        val scroll = scaffold.getChildAt(0) as ScrollView
+        layoutWindow(800, 220)
+        val allow = actions().first { it.text == "Allow" }
+        val cancel = actions().first { it.text == "Cancel" }
+        scroll.scrollTo(0, 40)
+        assertEquals(40, scroll.scrollY)
+
+        // One configuration change moves the hinge and changes density together.
+        val firstHinge = Rect(500, 0, 520, 400)
+        setScannerFeature(scaffold, bookFeature(firstHinge))
+        val metrics = activity.resources.displayMetrics
+        metrics.density = 2f
+        metrics.densityDpi = DisplayMetrics.DENSITY_XHIGH
+        metrics.scaledDensity = 2f
+        activity.resources.configuration.densityDpi = DisplayMetrics.DENSITY_XHIGH
+        val folded = Configuration(activity.resources.configuration).apply {
+            densityDpi = DisplayMetrics.DENSITY_XHIGH
+            screenWidthDp = 500
+            screenHeightDp = 200
+        }
+        activity.onConfigurationChanged(folded)
+        layoutWindow(1000, 400)
+
+        assertSame(activity, controller.get())
+        assertSame(allow, actions().first { it.text == "Allow" })
+        assertSame(cancel, actions().first { it.text == "Cancel" })
+        val density = activity.resources.displayMetrics.density
+        for (button in listOf(allow, cancel)) {
+            assertTrue(
+                "${button.text} is ${button.minimumHeight} px at density $density",
+                button.minimumHeight / density >= 48f - 0.01f,
+            )
+        }
+        val firstPage = Rect(scroll.left, scroll.top, scroll.right, scroll.bottom)
+        assertTrue("scanner page must have width", firstPage.width() > 0)
+        assertFalse("scanner page $firstPage must clear hinge $firstHinge", Rect.intersects(firstPage, firstHinge))
+        assertEquals(40, scroll.scrollY)
+
+        // A second configuration change moves the hinge at the same density and window size.
+        val shiftedHinge = Rect(360, 0, 380, 400)
+        assertFalse("baseline page must not already have a pending layout", decor.isLayoutRequested)
+        assertTrue("baseline page $firstPage should cross the future hinge $shiftedHinge", Rect.intersects(firstPage, shiftedHinge))
+
+        setScannerFeature(scaffold, bookFeature(shiftedHinge))
+        val sameDensity = Configuration(folded)
+        activity.onConfigurationChanged(sameDensity)
+        assertTrue("configuration change must request layout to re-place off the hinge", decor.isLayoutRequested && scaffold.isLayoutRequested)
+        layoutWindow(1000, 400)
+
+        assertSame(activity, controller.get())
+        assertSame(allow, actions().first { it.text == "Allow" })
+        assertSame(cancel, actions().first { it.text == "Cancel" })
+        val shiftedPage = Rect(scroll.left, scroll.top, scroll.right, scroll.bottom)
+        assertFalse("scanner page $shiftedPage must clear shifted hinge $shiftedHinge", Rect.intersects(shiftedPage, shiftedHinge))
+        assertEquals(40, scroll.scrollY)
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h320dp-mdpi")
+    fun scannerFoldWhileCameraIsRunningKeepsCameraNodeAndScroll() {
+        val app = RuntimeEnvironment.getApplication()
+        val controller = Robolectric.buildActivity(
+            NetworkPairScanner::class.java,
+            NetworkPairScanner.intent(app, "mac-node-42"),
+        )
+        val activity = controller.setup().get()
+        val decor = activity.window.decorView as ViewGroup
+        fun layoutWindow(width: Int, height: Int) {
+            decor.measure(
+                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+            )
+            decor.layout(0, 0, width, height)
+        }
+        val scaffold = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0) as ViewGroup
+        val scroll = scaffold.getChildAt(0) as ScrollView
+        val cameraArea = NetworkPairScanner::class.java.getDeclaredField("cameraArea")
+            .apply { isAccessible = true }.get(activity) as View
+        val cameraAction = NetworkPairScanner::class.java.getDeclaredField("cameraAction")
+            .apply { isAccessible = true }.get(activity) as Button
+        val cancel = decor.descendants.filterIsInstance<Button>().first { it.text == "Cancel" }
+        val generationField = NetworkPairScanner::class.java.getDeclaredField("generation").apply { isAccessible = true }
+        val startingField = NetworkPairScanner::class.java.getDeclaredField("starting").apply { isAccessible = true }
+        val nodeField = NetworkPairScanner::class.java.getDeclaredField("selectedNodeID").apply { isAccessible = true }
+
+        // Put the scanner in its active camera state without booting CameraX hardware in Robolectric.
+        cameraArea.visibility = View.VISIBLE
+        cameraAction.visibility = View.GONE
+        generationField.setInt(activity, 1)
+        startingField.setBoolean(activity, true)
+        layoutWindow(800, 320)
+        assertEquals(View.VISIBLE, cameraArea.visibility)
+        scroll.scrollTo(0, 60)
+        assertEquals(60, scroll.scrollY)
+
+        val hinge = Rect(360, 0, 380, 480)
+        setScannerFeature(scaffold, bookFeature(hinge))
+        val metrics = activity.resources.displayMetrics
+        metrics.density = 2f
+        metrics.densityDpi = DisplayMetrics.DENSITY_XHIGH
+        metrics.scaledDensity = 2f
+        activity.resources.configuration.densityDpi = DisplayMetrics.DENSITY_XHIGH
+        val folded = Configuration(activity.resources.configuration).apply {
+            densityDpi = DisplayMetrics.DENSITY_XHIGH
+            screenWidthDp = 500
+            screenHeightDp = 240
+        }
+        activity.onConfigurationChanged(folded)
+        layoutWindow(1000, 480)
+
+        assertSame(activity, controller.get())
+        assertEquals(View.VISIBLE, cameraArea.visibility)
+        assertEquals("folding must not restart the camera", 1, generationField.getInt(activity))
+        assertTrue("camera startup ticket must remain active", startingField.getBoolean(activity))
+        assertEquals("mac-node-42", nodeField.get(activity))
+        assertTrue(cancel.minimumHeight / activity.resources.displayMetrics.density >= 48f - 0.01f)
+        val page = Rect(scroll.left, scroll.top, scroll.right, scroll.bottom)
+        assertFalse("camera scanner page $page must clear hinge $hinge", Rect.intersects(page, hinge))
+        assertEquals(60, scroll.scrollY)
+    }
+
+    @Test
+    @Config(manifest = Config.NONE, qualifiers = "w400dp-h800dp-mdpi")
+    fun virtualDesktopTurnReadsActivityDisplayInsteadOfDefaultDisplay() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java).get()
+        val turnMethod = MainActivity::class.java.getDeclaredMethod("virtualDesktopTurn").apply { isAccessible = true }
+        fun turn(): Int = turnMethod.invoke(activity) as Int
+
+        // Cover / default display upright.
+        @Suppress("DEPRECATION")
+        val defaultDisplay = activity.windowManager.defaultDisplay
+        setActivityDisplay(activity, defaultDisplay)
+        shadowOf(defaultDisplay).setRotation(Surface.ROTATION_0)
+        assertEquals(0, turn())
+
+        // Inner foldable panel attached to the activity while defaultDisplay stays upright.
+        val innerId = ShadowDisplayManager.addDisplay("w1800dp-h2200dp-mdpi")
+        val innerDisplay = activity.getSystemService(DisplayManager::class.java).getDisplay(innerId)
+        assertNotNull(innerDisplay)
+        setActivityDisplay(activity, innerDisplay)
+        assertEquals(Surface.ROTATION_0, defaultDisplay.rotation)
+
+        shadowOf(innerDisplay).setRotation(Surface.ROTATION_90)
+        assertEquals(1, turn())
+        shadowOf(innerDisplay).setRotation(Surface.ROTATION_180)
+        assertEquals(2, turn())
+        shadowOf(innerDisplay).setRotation(Surface.ROTATION_270)
+        assertEquals(3, turn())
+        shadowOf(innerDisplay).setRotation(Surface.ROTATION_0)
+        assertEquals(0, turn())
+    }
+
+    @Test
     @Config(manifest = Config.NONE, qualifiers = "w850dp-h800dp-mdpi")
     fun oneAppStaysBesideAndOneWindowChoosesAtOnce() {
         val activity = activity()
@@ -295,5 +471,24 @@ class FoldableLayoutTest {
     private fun onScreen(scroll: ScrollView, view: View): Boolean {
         val top = contentTop(scroll, view) - scroll.scrollY
         return top >= 0 && top < scroll.height
+    }
+
+    private fun setScannerFeature(scaffold: View, feature: FoldingFeature?) {
+        scaffold.javaClass.getDeclaredField("feature").apply { isAccessible = true }.set(scaffold, feature)
+    }
+
+    private fun bookFeature(crease: Rect) = object : FoldingFeature {
+        override val bounds = crease
+        override val isSeparating = true
+        override val occlusionType = FoldingFeature.OcclusionType.FULL
+        override val orientation = FoldingFeature.Orientation.VERTICAL
+        override val state = FoldingFeature.State.HALF_OPENED
+    }
+
+    private fun setActivityDisplay(activity: Activity, display: Display) {
+        val displayContext = activity.baseContext.createDisplayContext(display)
+        val baseField = ContextWrapper::class.java.getDeclaredField("mBase").apply { isAccessible = true }
+        baseField.set(activity, displayContext)
+        assertSame(display, activity.display)
     }
 }

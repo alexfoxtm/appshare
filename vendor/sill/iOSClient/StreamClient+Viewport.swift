@@ -124,9 +124,13 @@ extension StreamClient {
         if let latest = measuredPanel ?? lastViewport { sendViewport(latest) }
     }
 
-    /// Quarter turns of this device, sent only on a Virtual Desktop catalog. An unknown orientation stays upright.
+    /// Quarter turns of the window the user is looking at, sent only on a Virtual Desktop catalog.
+    /// The scene's interface orientation, not `UIDevice.orientation`: a foldable can read face-up
+    /// while that window is landscape (book) or portrait (laptop). Unknown stays upright.
     static var virtualDesktopTurn: Int {
-        switch UIDevice.current.orientation {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
+        switch scene?.effectiveGeometry.interfaceOrientation {
         case .portrait: return 0
         case .landscapeLeft: return 1
         case .portraitUpsideDown: return 2

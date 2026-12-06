@@ -25,6 +25,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.util.Consumer
+import androidx.core.view.doOnLayout
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.java.layout.WindowInfoTrackerCallbackAdapter
@@ -531,6 +532,12 @@ internal class DiscoveryScaffold(private val activity: Activity) : FrameLayout(a
     }
 
     private fun rebuild(placement: DiscoveryStyle.Placement) {
+        // New scroll views are built for the page, so read the old ones before they are detached.
+        val columnHost = scrollAncestor(column)
+        val columnOffset = columnHost?.scrollY ?: 0
+        val footerHost = scrollAncestor(footer)
+        val footerOffset = if (footerHost != null && footerHost !== columnHost) footerHost.scrollY else 0
+        val focused = findFocus()?.takeIf(::keptAcrossRebuild)
         (footer.parent as? ViewGroup)?.removeView(footer)
         (column.parent as? ViewGroup)?.removeView(column)
         removeAllViews()
@@ -550,6 +557,51 @@ internal class DiscoveryScaffold(private val activity: Activity) : FrameLayout(a
             footerFrame.addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
             mount(scroll, footer, placement, topPad = dp(12), bottomPad = bars.bottom + dp(12))
             addView(footerFrame, footerParams)
+            restoreScroll(footer, footerOffset)
+        }
+        restoreScroll(column, columnOffset)
+        if (focused != null) restoreFocus(focused)
+    }
+
+    /** True when [view] is the list or the manual footer, both of which are reattached. */
+    private fun keptAcrossRebuild(view: View): Boolean {
+        var current: View? = view
+        while (current != null) {
+            if (current === column || current === footer) return true
+            current = current.parent as? View
+        }
+        return false
+    }
+
+    private fun scrollAncestor(view: View): ScrollView? {
+        var parent = view.parent
+        while (parent is View) {
+            if (parent is ScrollView) return parent
+            parent = parent.parent
+        }
+        return null
+    }
+
+    private fun restoreScroll(child: View, offset: Int, allowRetry: Boolean = true) {
+        if (offset <= 0) return
+        val scroll = scrollAncestor(child) ?: return
+        scroll.doOnLayout {
+            val content = scroll.getChildAt(0) ?: return@doOnLayout
+            val viewport = (scroll.height - scroll.paddingTop - scroll.paddingBottom).coerceAtLeast(0)
+            val max = (content.height - viewport).coerceAtLeast(0)
+            // A layout before the column is measured reports no range. One later pass can see it.
+            if (allowRetry && max == 0 && content.height == 0) {
+                scroll.post { restoreScroll(child, offset, allowRetry = false) }
+                return@doOnLayout
+            }
+            scroll.scrollTo(0, offset.coerceAtMost(max))
+        }
+    }
+
+    private fun restoreFocus(target: View) {
+        val host = scrollAncestor(target) ?: target
+        host.doOnLayout {
+            if (target.isAttachedToWindow) target.requestFocus()
         }
     }
 

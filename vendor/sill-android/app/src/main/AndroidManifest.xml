@@ -23,6 +23,9 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.AppShare">
         <receiver android:name=".UpdateInstallReceiver" android:exported="false" />
+        <!-- Fold and unfold must not recreate this screen: the scanner keeps its camera,
+             scroll position and the Mac it was opened for. ScannerScaffold places the page
+             off the hinge from FoldWatch. -->
         <activity
             android:name=".embedded.NetworkPairScanner"
             android:exported="false"

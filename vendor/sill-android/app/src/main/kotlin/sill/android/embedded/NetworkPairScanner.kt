@@ -54,6 +54,7 @@ internal class NetworkPairScanner : ComponentActivity() {
     private lateinit var cancelAction: Button
     private lateinit var actionsColumn: LinearLayout
     private lateinit var viewfinder: PairingViewfinder
+    private lateinit var scaffold: ScannerScaffold
     private var appliedDensityDpi = 0
     private var appliedMetricsDpi = 0
     private var selectedNodeID: String? = null
@@ -104,8 +105,13 @@ internal class NetworkPairScanner : ComponentActivity() {
         super.onConfigurationChanged(newConfig)
         if (!::cameraAction.isInitialized) return
         val metricsDpi = resources.displayMetrics.densityDpi
-        if (appliedDensityDpi == newConfig.densityDpi && appliedMetricsDpi == metricsDpi) return
-        applyDensity()
+        if (appliedDensityDpi != newConfig.densityDpi || appliedMetricsDpi != metricsDpi) {
+            applyDensity()
+        }
+        // The window changed size or the hinge moved. ScannerScaffold reads FoldWatch on layout,
+        // so the page moves without restarting the camera or resetting the scroll.
+        if (::scaffold.isInitialized) scaffold.requestLayout()
+        if (window.peekDecorView() != null) window.decorView.requestLayout()
     }
 
     private fun makeContent() {
@@ -166,7 +172,8 @@ internal class NetworkPairScanner : ComponentActivity() {
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             addView(column, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
-        setContentView(ScannerScaffold(this, scroll, cameraArea))
+        scaffold = ScannerScaffold(this, scroll, cameraArea)
+        setContentView(scaffold)
     }
 
     /** Pixel sizes from the display the activity is on now. The scan itself keeps running. */
