@@ -143,6 +143,18 @@ check(rowSelection(["AXButton", "AXCell", "AXRow", "AXTable"]) == nil
       && rowSelection(["AXUnknown", "AXCell", "AXRow", "AXTable"]) == nil
       && rowSelection([nil, "AXCell", "AXRow", "AXTable"]) == nil,
       "a control in a row, an unknown element or an unread role is no row content, even without a press")
+// What a tap edits, and a compound editor's own button.
+check(ScopedPopupClick.editorRole("AXSearchField") && ScopedPopupClick.editorRole("AXComboBox")
+      && ScopedPopupClick.editorButtonTakesPress(role: "AXButton", enabled: true, press: .lists, editorRole: "AXComboBox", editorSubrole: nil)
+      && ScopedPopupClick.editorButtonTakesPress(role: "AXButton", enabled: nil, press: .lists, editorRole: "AXSearchField", editorSubrole: "AXSearchField"),
+      "a search field reporting its own role edits like a text field, and a combo box's arrow takes the press")
+check(!ScopedPopupClick.editorRole("AXButton") && !ScopedPopupClick.editorRole("AXStaticText")
+      && !ScopedPopupClick.editorButtonTakesPress(role: "AXButton", enabled: false, press: .lists, editorRole: "AXComboBox", editorSubrole: nil)
+      && !ScopedPopupClick.editorButtonTakesPress(role: "AXButton", enabled: true, press: .unread, editorRole: "AXComboBox", editorSubrole: nil)
+      && !ScopedPopupClick.editorButtonTakesPress(role: "AXButton", enabled: true, press: .lists, editorRole: "AXTextField", editorSubrole: nil)
+      && !ScopedPopupClick.editorButtonTakesPress(role: "AXStaticText", enabled: true, press: .lists, editorRole: "AXComboBox", editorSubrole: nil),
+      "a button is no editor; a disabled or unread arrow, a button in a plain field, or the combo's text leaves the editor to edit")
+
 check(ScopedPopupClick.actionLookup(.success, names: ["AXPress", "AXShowMenu"], action: "AXPress") == .lists
       && ScopedPopupClick.actionLookup(.success, names: ["AXShowMenu"], action: "AXPress") == .lacks
       && ScopedPopupClick.actionLookup(.success, names: [], action: "AXPress") == .lacks,

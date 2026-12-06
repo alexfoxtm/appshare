@@ -24,6 +24,20 @@ Verified with the disposable AppKit fixture replays in `~/orca/tmp/appshare-mail
 pointer delivered): the full run and its Accessibility-only variant hold 30 of 30 expectations, and the changed-child
 case (a button inserted over row 1 while the selection is read) now refuses and keeps row 2.
 
+## Combo box arrows and custom search fields
+
+- A tap on an editable combo box's arrow (or a search field's own button), the enabled `AXButton` directly inside
+  the editor on the hit path whose action list lists the press, presses that button through the usual press path
+  instead of focusing the editor, so the list opens (`ScopedPopupClick.editorButtonTakesPress`). A tap on the combo's
+  text still edits it; a disabled or unreadable button, or a button inside a plain text field, leaves the editor.
+- A field that reports the `AXSearchField` role itself is an editor everywhere (`ScopedPopupClick.editorRole`), as
+  the focused keyboard already treated it; a tap at its frame now selects it. Secure and other-window fields refuse
+  as before.
+
+Verified with the disposable AppKit fixture (`~/orca/tmp/appshare-mail-window-tap-294/b-native`, pointer clicks
+intercepted): the arrow opened the stock `NSComboBox` list once, the combo's text chose the editor, the custom
+`AXSearchField` was chosen, and the search, secure, row and stock-control cases kept their results.
+
 ## Tap limit and a missing adapter
 
 - The 80 ms tap limit and the wheel's 0.36 s limit are charged only by a point the host can use
