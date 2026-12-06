@@ -1,0 +1,29 @@
+**App Windows taps on native rows and stock controls, safely (2026-12-06, branch `t3/mirror-keyboard-1206` from main at e88e6aa).**
+
+## Native rows (Mail-style lists)
+
+A tap on a native table or outline row that nothing on its hit path takes as a press selects that row through
+Accessibility (b9d2f4d7). It is now held to what the tap itself saw:
+
+- Only plain row content (text, an image, a cell, a plain group) whose action lists, and the row's, were read and
+  lack a press selects the row. A control in the row, an unknown element, or an action list that could not be read
+  (a busy app's timeout, a gone element) selects nothing (`ScopedPopupClick.actionLookup`, `nativeRowSelection`).
+- The container's selection is read first: exactly the row is the click's whole effect, an unreadable one is not
+  written. Only an exact read-back accepts the tap; another selection refuses it; no read-back is neither.
+- Immediately before the write, or before accepting a row already selected, `rowRefusal` refreshes the grant,
+  trust, secure input, the launch, focus (unless this tap just focused the window), the point inside the live frame
+  and uncovered, and the system's and the app's element at the point. The fresh path must reach the shared window
+  and, read again as the tap's routing reads it (roles, action lists, a pointer role taking the press), resolve to
+  the same row in the same table or outline (`rowStillHit`): an embedded button that appeared over the row's text
+  meanwhile refuses.
+- Where a tap goes on its path is one function (`ScopedPopupClick.route`): the nearest element listing the action,
+  or for a press the nearest pointer role; a row only when nothing takes it. `Tests/checks/scoped-popup` checks it
+  directly instead of matching source text.
+
+Verified with the disposable AppKit fixture replays in `~/orca/tmp/appshare-mail-window-tap-294` (no real Mail, no
+pointer delivered): the full run and its Accessibility-only variant hold 30 of 30 expectations, and the changed-child
+case (a button inserted over row 1 while the selection is read) now refuses and keeps row 2.
+
+## Untested
+
+Real Mail rows, the installed host, devices and live focus or Secure Event Input transitions.
