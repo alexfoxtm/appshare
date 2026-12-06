@@ -154,6 +154,44 @@ check(rowSelection(["AXButton", "AXCell", "AXRow", "AXTable"]) == nil
       && rowSelection(["AXUnknown", "AXCell", "AXRow", "AXTable"]) == nil
       && rowSelection([nil, "AXCell", "AXRow", "AXTable"]) == nil,
       "a control in a row, an unknown element or an unread role is no row content, even without a press")
+// A collection view item (NSCollectionView): plain content, the item group, its section list, the collection list.
+let tileRoles: [String?] = ["AXStaticText", "AXGroup", "AXList", "AXList", "AXScrollArea"]
+let tileSubroles: [String?] = [nil, nil, "AXSectionList", "AXCollectionList", nil]
+check(ScopedPopupClick.nativeSelection(roles: tileRoles, subroles: tileSubroles, actions: tileRoles.map { _ in .lacks }, web: false)
+      == .init(item: 1, container: 3, attribute: "AXSelectedChildren"),
+      "a tap on a collection item's label selects that item in its collection")
+check(ScopedPopupClick.nativeSelection(roles: ["AXButton", "AXGroup", "AXList", "AXList"], subroles: [nil, nil, "AXSectionList", "AXCollectionList"],
+                                       actions: [.lacks, .lacks, .lacks, .lacks], web: false) == nil
+      && ScopedPopupClick.nativeSelection(roles: ["AXList", "AXList"], subroles: ["AXSectionList", "AXCollectionList"],
+                                          actions: [.lacks, .lacks], web: false) == nil
+      && ScopedPopupClick.nativeSelection(roles: ["AXStaticText", "AXGroup", "AXList", "AXList"], subroles: [nil, nil, nil, nil],
+                                          actions: [.lacks, .lacks, .lacks, .lacks], web: false) == nil
+      && ScopedPopupClick.nativeSelection(roles: tileRoles, subroles: tileSubroles, actions: [.lacks, .unread, .lacks, .lacks], web: false) == nil,
+      "a control in an item, the collection's blank area, any other group or list, or an unread action list selects nothing")
+// The stock item's own action list answers AXError.failure: only that item, under tapped plain content, passes it.
+let stockTile: [ScopedPopupClick.ActionLookup] = [.lacks, .failed, .lacks, .lacks, .lacks]
+check(ScopedPopupClick.actionLookup(.failure, names: nil, action: "AXPress") == .failed
+      && ScopedPopupClick.actionLookup(.cannotComplete, names: nil, action: "AXPress") == .unread
+      && ScopedPopupClick.actionLookup(.invalidUIElement, names: nil, action: "AXPress") == .unread
+      && ScopedPopupClick.nativeSelection(roles: tileRoles, subroles: tileSubroles, actions: stockTile, web: false)
+          == .init(item: 1, container: 3, attribute: "AXSelectedChildren")
+      && ScopedPopupClick.nativeSelection(roles: ["AXGroup", "AXList", "AXList"], subroles: [nil, "AXSectionList", "AXCollectionList"],
+                                          actions: [.lacks, .lacks, .lacks], web: false)
+          == .init(item: 0, container: 2, attribute: "AXSelectedChildren"),
+      "a stock collection item whose own action list fails is selected through its tapped label; a hit on a readable item too")
+check(ScopedPopupClick.nativeSelection(roles: tileRoles, subroles: tileSubroles, actions: [.failed, .failed, .lacks, .lacks, .lacks], web: false) == nil
+      && ScopedPopupClick.nativeSelection(roles: ["AXGroup", "AXList", "AXList"], subroles: [nil, "AXSectionList", "AXCollectionList"],
+                                          actions: [.failed, .lacks, .lacks], web: false) == nil
+      && ScopedPopupClick.nativeSelection(roles: ["AXButton", "AXGroup", "AXList", "AXList"], subroles: [nil, nil, "AXSectionList", "AXCollectionList"],
+                                          actions: [.failed, .failed, .lacks, .lacks], web: false) == nil
+      && ScopedPopupClick.nativeSelection(roles: tileRoles, subroles: tileSubroles, actions: stockTile, web: true) == nil
+      && ScopedPopupClick.nativeSelection(roles: ["AXStaticText", "AXGroup", "AXList", "AXList"], subroles: [nil, nil, "AXSectionList", nil],
+                                          actions: stockTile, web: false) == nil
+      && rowSelection(["AXStaticText", "AXCell", "AXRow", "AXTable"], actions: [.lacks, .lacks, .failed]) == nil
+      && rowSelection(["AXStaticText", "AXCell", "AXRow", "AXTable"], actions: [.failed, .lacks, .lacks]) == nil,
+      "a failed list on tapped content, on a bare item, on an embedded control, in web content, outside a collection, or "
+          + "anywhere in a table row selects nothing")
+
 // What a tap edits, and a compound editor's own button.
 check(ScopedPopupClick.editorRole("AXSearchField") && ScopedPopupClick.editorRole("AXComboBox")
       && ScopedPopupClick.editorButtonTakesPress(role: "AXButton", enabled: true, press: .lists, editorRole: "AXComboBox", editorSubrole: nil)
@@ -176,7 +214,7 @@ check(ScopedPopupClick.actionLookup(.noValue, names: nil, action: "AXPress") == 
       "an element with no actions lacks it")
 check(ScopedPopupClick.actionLookup(.cannotComplete, names: nil, action: "AXPress") == .unread
       && ScopedPopupClick.actionLookup(.invalidUIElement, names: nil, action: "AXPress") == .unread
-      && ScopedPopupClick.actionLookup(.failure, names: nil, action: "AXPress") == .unread
+      && ScopedPopupClick.actionLookup(.failure, names: nil, action: "AXPress") == .failed
       && ScopedPopupClick.actionLookup(.notImplemented, names: nil, action: "AXPress") == .unread
       && ScopedPopupClick.actionLookup(.success, names: nil, action: "AXPress") == .unread,
       "a timeout, a gone element, a failure or an unreadable reply is not a missing action")

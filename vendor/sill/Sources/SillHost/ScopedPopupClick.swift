@@ -165,7 +165,10 @@ enum ScopedPopupClick {
 
     /// What an element's action list says about one action: it lists it, it was read and lacks it, or it could not
     /// be read (a busy app's timeout, an element gone). Only a read list can say an action is missing.
-    enum ActionLookup: Equatable { case lists, lacks, unread }
+    /// What an element's action list says about an action. `failed` is Accessibility's generic `failure`, kept apart
+    /// from other unread lists only so one proven shape can name it (`nativeItemSelection`'s item); everywhere else it
+    /// is as unread, never an empty list.
+    enum ActionLookup: Equatable { case lists, lacks, unread, failed }
 
     static func actionLookup(_ error: AXError, names: [String]?, action: String) -> ActionLookup {
         switch error {
@@ -173,6 +176,7 @@ enum ScopedPopupClick {
             guard let names else { return .unread }
             return names.contains(action) ? .lists : .lacks
         case .noValue, .attributeUnsupported, .actionUnsupported: return .lacks
+        case .failure: return .failed
         default: return .unread
         }
     }
@@ -194,6 +198,47 @@ enum ScopedPopupClick {
               actions.count > row, actions[...row].allSatisfy({ $0 == .lacks }),
               roles[..<row].allSatisfy({ $0.map(plainRowContent.contains) == true }) else { return nil }
         return (row, row + 1)
+    }
+
+    /// A tap on a native collection view item (AppKit's `NSCollectionView`) that nothing on its verified hit path
+    /// takes as a press: a click selects the item. Only that exact shape, leaf first, without the window, with
+    /// `subroles` alongside `roles`: plain item content, each with an action list read without a press, then the item
+    /// `AXGroup`, its `AXList`/`AXSectionList`, and that list's `AXList`/`AXCollectionList`. The stock item's own action
+    /// list answers Accessibility's generic failure (immediately, at any timeout). Only there, only below readable
+    /// plain content that was tapped, and only in this shape, does that pass; the selection's write gate proves the rest
+    /// (section and collection membership, a settable `AXSelectedChildren`, a fresh hit and an exact read-back). A hit on
+    /// the item itself needs its list read. Any other group or list, a control in the item, or content whose action list
+    /// was not read selects nothing. Returns the item's index and the collection's, whose selected children are set.
+    static func nativeItemSelection(roles: [String?], subroles: [String?], actions: [ActionLookup],
+                                    web: Bool) -> (item: Int, collection: Int)? {
+        guard !web, let section = subroles.firstIndex(of: "AXSectionList"), section >= 1,
+              section + 1 < roles.count, section + 1 < subroles.count,
+              roles[section - 1] == "AXGroup", roles[section] == "AXList",
+              roles[section + 1] == "AXList", subroles[section + 1] == "AXCollectionList",
+              actions.count >= section, actions[..<(section - 1)].allSatisfy({ $0 == .lacks }),
+              actions[section - 1] == .lacks || (actions[section - 1] == .failed && section >= 2),
+              roles[..<(section - 1)].allSatisfy({ $0.map(plainRowContent.contains) == true }) else { return nil }
+        return (section - 1, section + 1)
+    }
+
+    /// What a press on plain native content selects: the nearer of a table or outline row (its container's
+    /// `AXSelectedRows`) and a collection view item (its collection's `AXSelectedChildren`), as indices on the path.
+    struct NativeSelection: Equatable {
+        let item: Int
+        let container: Int
+        let attribute: String
+    }
+
+    static func nativeSelection(roles: [String?], subroles: [String?], actions: [ActionLookup],
+                                web: Bool) -> NativeSelection? {
+        let row = nativeRowSelection(roles: roles, actions: actions, web: web).map {
+            NativeSelection(item: $0.row, container: $0.container, attribute: "AXSelectedRows")
+        }
+        let item = nativeItemSelection(roles: roles, subroles: subroles, actions: actions, web: web).map {
+            NativeSelection(item: $0.item, container: $0.collection, attribute: "AXSelectedChildren")
+        }
+        guard let row, let item else { return row ?? item }
+        return row.item <= item.item ? row : item
     }
 
     /// The roles a tap edits instead of pressing: a text field, a text area, a combo box and a search field that
@@ -232,16 +277,17 @@ enum ScopedPopupClick {
         return exactlyTheRow ? .accepted : .refused
     }
 
-    /// The row the tap resolved is still what the tap selects: on a fresh hit path (leaf first, without the window,
-    /// with each element's `roles` and `actions` read again, a pointer role counted as listing the press), the row
-    /// decision (`nativeRowSelection`) lands on that same row with that same table or outline as its parent. A
+    /// The row (or collection item) the tap resolved is still what the tap selects: on a fresh hit path (leaf first,
+    /// without the window, with each element's `roles`, `subroles` and `actions` read again, a pointer role counted
+    /// as listing the press), the decision (`nativeSelection`) lands on that same row with that same table or outline
+    /// as its parent, or on that same item in that same collection. A
     /// control or anything else that is not plain row content appearing over the row since the tap, an element now
     /// offering the press, an action list that cannot be read or web content stops it, as it would the tap itself.
-    static func rowStillHit<Node>(path: [Node], roles: [String?], actions: [ActionLookup], web: Bool,
-                                  row: Node, container: Node, same: (Node, Node) -> Bool) -> Bool {
-        guard let found = nativeRowSelection(roles: roles, actions: actions, web: web),
+    static func rowStillHit<Node>(path: [Node], roles: [String?], subroles: [String?] = [], actions: [ActionLookup],
+                                  web: Bool, row: Node, container: Node, same: (Node, Node) -> Bool) -> Bool {
+        guard let found = nativeSelection(roles: roles, subroles: subroles, actions: actions, web: web),
               found.container < path.count else { return false }
-        return same(path[found.row], row) && same(path[found.container], container)
+        return same(path[found.item], row) && same(path[found.container], container)
     }
 
     /// Where a tap goes on its verified hit path, leaf first: the nearest element whose action list lists the
