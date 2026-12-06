@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.ContextWrapper
 import android.content.res.Configuration
 import android.content.res.Resources
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.Looper
@@ -16,6 +17,8 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
@@ -37,7 +40,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlertDialog
 import org.robolectric.shadows.ShadowDisplayManager
 import sill.android.embedded.NetworkPairScanner
+import sill.protocol.PickerPreviews
 import sill.protocol.WindowPicker
+import java.io.ByteArrayOutputStream
 
 /** Fold and density behaviour the picker and the pair scanner have to keep. */
 @RunWith(RobolectricTestRunner::class)
@@ -726,6 +731,277 @@ class FoldableLayoutTest {
         show("refresh-2")
         layoutInline(390, 600)
         assertEquals("refreshing with partial scroll must preserve anchor offset", 40, scroll.scrollY)
+    }
+
+    @Test
+    @Config(manifest = Config.NONE, qualifiers = "w900dp-h950dp-mdpi")
+    fun chooseAppInlineFoldKeepsFocusedAppAndWindowWithoutFocusingRunningTab() {
+        val activity = activity()
+        val outer = FrameLayout(activity)
+        val host = FrameLayout(activity)
+        activity.setContentView(outer)
+        outer.addView(host)
+        val picker = WindowChoiceDialog(activity) { null }
+        val rows = (0..19).flatMap { i ->
+            (0..1).map { j ->
+                WindowPicker.Choice("id-$i-$j", "App %02d".format(i), "Doc $i.$j")
+            }
+        }
+        picker.showInline(
+            host, WindowPicker.Phase.READY, rows, 0, 1, null, "offer", null,
+            { _, _ -> }, {}, { _, _ -> }, supportsSearch = true, supportsAllApps = true,
+        )
+        fun layout(w: Int) {
+            host.layoutParams = FrameLayout.LayoutParams(w, 700)
+            repeat(5) {
+                outer.measure(
+                    View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(950, View.MeasureSpec.EXACTLY),
+                )
+                outer.layout(0, 0, 900, 950)
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+        }
+        fun appRow(name: String) =
+            host.descendants.first { it.isClickable && it.contentDescription?.startsWith("$name,") == true }
+        fun windowRow(title: String) =
+            host.descendants.first { it.isClickable && it.contentDescription == title }
+        fun tab(label: String) =
+            host.descendants.filterIsInstance<RadioButton>().first { it.contentDescription == label }
+
+        // 1. Focus App 03 in wide beside mode, then fold to narrow stacked mode: App 03 keeps focus (not Running).
+        layout(750)
+        val app03Wide = appRow("App 03")
+        assertTrue(app03Wide.requestFocusFromTouch())
+        assertEquals("App 03, 2 windows", host.findFocus()?.contentDescription)
+
+        layout(390)
+        val app03Narrow = appRow("App 03")
+        assertTrue("folding must keep focus on App 03, got ${host.findFocus()?.contentDescription}", app03Narrow.hasFocus())
+        assertEquals("App 03, 2 windows", host.findFocus()?.contentDescription)
+        assertFalse("Running tab must not steal focus on fold", tab("Running").hasFocus())
+        assertFalse("row must stay non-focusable in touch mode so single tap opens", app03Narrow.isFocusableInTouchMode)
+        val outerScroll = host.descendants.filterIsInstance<ScrollView>().first()
+        assertEquals("folding from the top must keep scroll at 0", 0, outerScroll.scrollY)
+        assertTrue(host.descendants.filterIsInstance<EditText>().single().getGlobalVisibleRect(Rect()))
+
+        // 2. Unfold back to 750 dp: App 03 keeps focus in beside mode.
+        layout(750)
+        assertTrue("unfolding must keep focus on App 03, got ${host.findFocus()?.contentDescription}", appRow("App 03").hasFocus())
+        assertFalse(tab("Running").hasFocus())
+
+        // 3. Scroll down to App 15, focus it, fold and unfold: both focus and visibility survive.
+        val app15Wide = appRow("App 15")
+        val appScrollWide = scrollOf(app15Wide)
+        appScrollWide.scrollTo(0, contentTop(appScrollWide, app15Wide))
+        assertTrue(app15Wide.requestFocusFromTouch())
+        layout(390)
+        val app15Narrow = appRow("App 15")
+        assertTrue("folding scrolled list must keep focus on App 15, got ${host.findFocus()?.contentDescription}", app15Narrow.hasFocus())
+        assertTrue("App 15 must stay visible after fold", onScreen(scrollOf(app15Narrow), app15Narrow))
+        layout(750)
+        val app15Back = appRow("App 15")
+        assertTrue("unfolding scrolled list must keep focus on App 15, got ${host.findFocus()?.contentDescription}", app15Back.hasFocus())
+        assertTrue("App 15 must stay visible after unfold", onScreen(scrollOf(app15Back), app15Back))
+
+        // 4. Selecting (drilling into) App 03 in beside mode keeps focus on App 03, and folding moves into App 03's windows rather than Running.
+        val app03BeforeSelect = appRow("App 03")
+        scrollOf(app03BeforeSelect).scrollTo(0, 0)
+        assertTrue(app03BeforeSelect.requestFocusFromTouch())
+        app03BeforeSelect.performClick()
+        layout(750)
+        assertTrue("selecting App 03 in beside mode must keep focus on App 03, got ${host.findFocus()?.contentDescription}", appRow("App 03").hasFocus())
+        assertFalse(tab("Running").hasFocus())
+
+        layout(390)
+        assertEquals("folding with App 03 selected must focus its first window, not Running", "Doc 3.0", host.findFocus()?.contentDescription)
+        assertFalse(tab("Running").hasFocus())
+
+        val doc31Narrow = windowRow("Doc 3.1")
+        assertTrue(doc31Narrow.requestFocusFromTouch())
+        layout(750)
+        assertTrue("unfolding must keep focus on Doc 3.1, got ${host.findFocus()?.contentDescription}", windowRow("Doc 3.1").hasFocus())
+        layout(390)
+        assertTrue("folding must keep focus on Doc 3.1, got ${host.findFocus()?.contentDescription}", windowRow("Doc 3.1").hasFocus())
+
+        // 5. Explicitly focusing All Apps tab survives fold without jumping back to Running.
+        assertTrue(tab("All Apps").requestFocusFromTouch())
+        layout(750)
+        assertTrue("All Apps tab focus must survive unfold, got ${host.findFocus()?.contentDescription}", tab("All Apps").hasFocus())
+        layout(390)
+        assertTrue("All Apps tab focus must survive fold, got ${host.findFocus()?.contentDescription}", tab("All Apps").hasFocus())
+    }
+
+    @Test
+    @Config(manifest = Config.NONE, qualifiers = "w900dp-h950dp-mdpi")
+    fun chooseAppModalAndFavoritesFoldKeepFocusedTarget() {
+        val activity = activity()
+        var pane = Rect(0, 120, 850, 800)
+        val picker = WindowChoiceDialog(activity) { pane }
+        val rows = (0..19).flatMap { i ->
+            (0..1).map { j ->
+                WindowPicker.Choice(
+                    "id-$i-$j", "App %02d".format(i), "Doc $i.$j",
+                    bundleID = "dev.example.app%02d".format(i),
+                )
+            }
+        }
+        picker.setFavorites(setOf("dev.example.app03"), enabled = true) { _, _ -> }
+        picker.show(
+            WindowPicker.Phase.READY, rows, 0, 1, null, "offer", null,
+            { _, _ -> }, {}, { _, _ -> }, {},
+            supportsSearch = true, supportsAllApps = true,
+        )
+        fun settlePane(width: Int) {
+            pane = Rect(0, 120, width, 800)
+            activity.window.decorView.viewTreeObserver.dispatchOnGlobalLayout()
+            repeat(5) { shadowOf(Looper.getMainLooper()).idle() }
+        }
+        repeat(5) { shadowOf(Looper.getMainLooper()).idle() }
+        val dlg = ShadowAlertDialog.getLatestAlertDialog()
+        val root = dlg.window!!.decorView as ViewGroup
+        fun appAction(name: String) =
+            root.descendants.first { it.isClickable && it.contentDescription?.startsWith("$name,") == true }
+        fun favStar(name: String) =
+            root.descendants.filterIsInstance<ImageButton>().first { it.contentDescription?.contains(name) == true }
+        fun tab(label: String) =
+            root.descendants.filterIsInstance<RadioButton>().first { it.contentDescription == label }
+
+        // 1. Modal Choose App with favorites enabled: focusing the wrapped App 03 action row survives fold and unfold.
+        val app03 = appAction("App 03")
+        assertTrue(app03.requestFocusFromTouch())
+        assertEquals("App 03, 2 windows", root.findFocus()?.contentDescription)
+        settlePane(420)
+        assertTrue("modal fold must keep focus on App 03 row, got ${root.findFocus()?.contentDescription}", appAction("App 03").hasFocus())
+        assertFalse(tab("Running").hasFocus())
+
+        // 2. Focusing the favorite star button on App 03 survives unfold.
+        val star = favStar("App 03")
+        assertTrue(star.requestFocusFromTouch())
+        settlePane(850)
+        assertTrue("modal unfold must keep focus on App 03 favorite button, got ${root.findFocus()?.contentDescription}", favStar("App 03").hasFocus())
+        assertFalse(tab("Running").hasFocus())
+
+        // 3. Focusing Search keeps both focus and draft text across modal fold.
+        val search = root.descendants.filterIsInstance<EditText>().single()
+        assertTrue(search.requestFocus())
+        search.setText("finder")
+        settlePane(420)
+        val searchAfter = root.descendants.filterIsInstance<EditText>().single()
+        assertTrue("Search field must stay focused across modal fold", searchAfter.hasFocus())
+        assertEquals("finder", searchAfter.text?.toString())
+    }
+
+    @Test
+    @Config(manifest = Config.NONE, qualifiers = "w900dp-h950dp-mdpi")
+    fun mirrorGalleryFoldKeepsThumbnailScrollAndAvoidsFirstThumbnailFocus() {
+        val activity = activity()
+        var pane = Rect(0, 120, 850, 800)
+        val picker = WindowChoiceDialog(activity) { pane }
+        val rows = (0..19).flatMap { i ->
+            (0..1).map { j ->
+                WindowPicker.Choice("id-$i-$j", "App %02d".format(i), "Doc $i.$j", mirrorFocusable = true)
+            }
+        }
+        val jpeg = ByteArrayOutputStream().also {
+            Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 85, it)
+        }.toByteArray()
+        val cards = rows.associate { it.id to PickerPreviews.Card(jpeg) }
+        fun idle() { repeat(5) { shadowOf(Looper.getMainLooper()).idle() } }
+        fun foldTo(width: Int) {
+            pane = Rect(0, 120, width, 800)
+            activity.window.decorView.viewTreeObserver.dispatchOnGlobalLayout()
+            idle()
+        }
+
+        // 1. Read-only gallery (no onMirrorFocus): matches reviewer probe 850 -> 420 -> 850.
+        picker.show(
+            WindowPicker.Phase.READY, rows, 0, 1, null, "offer-1", null,
+            { _, _ -> }, {}, { _, _ -> }, {},
+            previewCards = cards, galleryOnly = true,
+        )
+        idle()
+        val dlg = ShadowAlertDialog.getLatestAlertDialog()
+        val root = dlg.window!!.decorView as ViewGroup
+        fun rail() = root.descendants.filterIsInstance<PickerPreviewRail>().single()
+        rail().scrollTo(1700, 0)
+        assertEquals(1700, rail().scrollX)
+        val initialRail = rail()
+        val wideWidth = root.width
+        assertTrue("gallery should start wide ($wideWidth)", wideWidth > 700)
+
+        foldTo(420)
+        assertTrue("gallery should narrow on fold (${root.width})", root.width < 500)
+        assertSame("gallery fold must reuse the preview rail", initialRail, rail())
+        assertEquals("gallery fold must preserve thumbnail scrollX", 1700, rail().scrollX)
+
+        foldTo(850)
+        assertSame("gallery unfold must reuse the preview rail", initialRail, rail())
+        assertEquals("gallery unfold must preserve thumbnail scrollX", 1700, rail().scrollX)
+        picker.dismiss()
+        idle()
+
+        // 2. Production Mirror gallery with focusable thumbnails (onMirrorFocus != null, mirrorFocusable = true).
+        pane = Rect(0, 120, 850, 800)
+        picker.onMirrorFocus = { _, _ -> }
+        picker.show(
+            WindowPicker.Phase.READY, rows, 0, 1, null, "offer-focus", null,
+            { _, _ -> }, {}, { _, _ -> }, {},
+            previewCards = cards, galleryOnly = true,
+        )
+        idle()
+        val focusDlg = ShadowAlertDialog.getLatestAlertDialog()
+        val focusRoot = focusDlg.window!!.decorView as ViewGroup
+        fun focusRail() = focusRoot.descendants.filterIsInstance<PickerPreviewRail>().single()
+        fun card(id: String) = focusRail().findViewWithTag<View>(id)!!
+        fun appRow(name: String) =
+            focusRoot.descendants.first { it.isClickable && it.contentDescription?.startsWith("$name,") == true }
+
+        // 2a. First thumbnail focused, then scrolled off-screen to x=1700: fold must keep x=1700 and NOT re-focus first thumbnail.
+        assertTrue(card("id-0-0").requestFocusFromTouch())
+        focusRail().scrollTo(1700, 0)
+        assertEquals(1700, focusRail().scrollX)
+        val prodRail = focusRail()
+        foldTo(420)
+        assertSame(prodRail, focusRail())
+        assertEquals("folding with off-screen first thumbnail must keep scrollX=1700", 1700, focusRail().scrollX)
+        assertFalse("first thumbnail must not be re-focused when scrolled past it", card("id-0-0").hasFocus())
+
+        // 2b. Later visible thumbnail (id-5-1) focused at x=1700: fold and unfold keep both scrollX and that thumbnail's focus.
+        foldTo(850)
+        focusRail().scrollTo(1700, 0)
+        assertTrue(card("id-5-1").requestFocusFromTouch())
+        foldTo(420)
+        assertTrue("later visible thumbnail must keep focus on fold, got ${focusRoot.findFocus()?.contentDescription}", card("id-5-1").hasFocus())
+        assertFalse(card("id-0-0").hasFocus())
+        assertEquals(1700, focusRail().scrollX)
+        foldTo(850)
+        assertTrue("later visible thumbnail must keep focus on unfold, got ${focusRoot.findFocus()?.contentDescription}", card("id-5-1").hasFocus())
+        assertEquals(1700, focusRail().scrollX)
+
+        // 2c. App row below the gallery focused while scrolled to x=1700: fold keeps App 03 focus and x=1700.
+        assertTrue(appRow("App 03").requestFocusFromTouch())
+        foldTo(420)
+        assertTrue("App 03 below gallery must keep focus on fold, got ${focusRoot.findFocus()?.contentDescription}", appRow("App 03").hasFocus())
+        assertFalse(card("id-0-0").hasFocus())
+        assertEquals(1700, focusRail().scrollX)
+
+        // 2d. Stacked drill-in hides preview area, then Back returns to x=1700 for the same offer.
+        appRow("App 03").performClick()
+        idle()
+        focusRoot.descendants.first { it.isClickable && it.contentDescription == "Back, All apps" }.performClick()
+        idle()
+        assertSame(prodRail, focusRail())
+        assertEquals("returning from stacked drill-in for same offer must keep gallery scrollX", 1700, focusRail().scrollX)
+
+        // 2e. A new offer resets the gallery rail back to x=0.
+        picker.show(
+            WindowPicker.Phase.READY, rows, 0, 1, null, "offer-next", null,
+            { _, _ -> }, {}, { _, _ -> }, {},
+            previewCards = cards, galleryOnly = true,
+        )
+        idle()
+        assertEquals("a new offer must reset gallery scrollX to 0", 0, focusRail().scrollX)
     }
 
     private fun backDispatcher(dialog: AlertDialog): Any {

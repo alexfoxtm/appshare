@@ -125,10 +125,21 @@ internal class WindowChoiceDialog(
         data object Top : ScrollAnchor()
         data class Row(val tag: String, val offsetInViewport: Int) : ScrollAnchor()
     }
+    /** Stable identity for focusable picker controls across fold and reflow rebuilds. */
+    private data class FocusKey(val id: String)
+    private data class SavedFocus(
+        val view: View,
+        val key: FocusKey?,
+        val touchFocusable: Boolean,
+        val wasVisible: Boolean,
+        val fallbackWindowId: String? = null,
+    )
     private var appAnchor: ScrollAnchor? = null
     private var windowAnchor: ScrollAnchor? = null
+    private var anchorsCapturedForTransition = false
     private var pendingAppRestore = false
     private var pendingWindowRestore = false
+    private var keepFocusedVisible = false
     private var revealWindowTop = false
     private var besideSplit: LinearLayout? = null
     private var previewCards: Map<String, PickerPreviews.Card>? = null
@@ -290,8 +301,10 @@ internal class WindowChoiceDialog(
         offeredHeightPx = 0
         appAnchor = null
         windowAnchor = null
+        anchorsCapturedForTransition = false
         pendingAppRestore = false
         pendingWindowRestore = false
+        keepFocusedVisible = false
         revealWindowTop = false
         besideSplit = null
         choose = { _, _ -> }
@@ -390,15 +403,26 @@ internal class WindowChoiceDialog(
         }
         this.previewCards = previewCards
         this.previewAvailable = previewAvailable
+        if (previewCards == null) clearPreviews()
         present()
     }
 
     private fun present() {
         val phase = phase ?: return
         ensureColumn()
-        refreshTabs()
-        refreshSearch()
-        publishList(phase)
+        val column = chooserColumn ?: return
+        val focusedInColumn = chooserScroll?.findFocus()
+        val savedFocus = focusedInColumn?.let(::captureFocus)
+        val blockColumnFocus = focusedInColumn != null && !isDescendant(focusedInColumn, searchHost)
+        val previousFocusability = column.descendantFocusability
+        if (blockColumnFocus) column.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        try {
+            refreshTabs()
+            refreshSearch()
+            publishList(phase)
+        } finally {
+            if (blockColumnFocus) column.descendantFocusability = previousFocusability
+        }
         val rootTitle = if (galleryOnly) activity.getString(R.string.viewer_window_gallery) else "Choose App"
         val title = if (searching || levelsBeside) rootTitle else {
             drill?.let { key -> WindowPicker.groups(rows).firstOrNull { it.key == key } }?.name ?: rootTitle
@@ -406,9 +430,10 @@ internal class WindowChoiceDialog(
         val scroll = chooserScroll ?: return
         if (inline) {
             mountInline(scroll)
-            return
+        } else {
+            mountDialog(scroll, title)
         }
-        mountDialog(scroll, title)
+        restoreFocus(savedFocus)
     }
 
     /** Keep the controls and reflowing cards on the same measured rail. */
@@ -577,7 +602,11 @@ internal class WindowChoiceDialog(
 
     private fun publishList(phase: WindowPicker.Phase) {
         val host = listHost ?: return
-        captureScrollAnchors()
+        if (anchorsCapturedForTransition) {
+            anchorsCapturedForTransition = false
+        } else {
+            captureScrollAnchors()
+        }
         val capturedOffer = offer
         val drilled = if (searching) null else {
             drill?.let { key -> WindowPicker.groups(rows).firstOrNull { it.key == key } }
@@ -586,7 +615,6 @@ internal class WindowChoiceDialog(
         cards.clear()
         besideSplit = null
         previewBlock = null
-        previewRail = null
         val failure = searchFailure
         when {
             searching -> status(body, WindowPicker.SEARCHING, busy = true, again = false)
@@ -750,6 +778,7 @@ internal class WindowChoiceDialog(
             val selected = installed == allApps
             val button = RadioButton(activity).apply {
                 id = View.generateViewId()
+                tag = FocusKey("tab:${slot.id}")
                 text = slot.label
                 contentDescription = slot.label
                 buttonDrawable = null
@@ -795,6 +824,7 @@ internal class WindowChoiceDialog(
     }
 
     private fun showPreviewsButton() = Button(activity).apply {
+        tag = FocusKey("showPreviews")
         val request = requestPreviews
         text = "Show Window Previews"
         isAllCaps = false
@@ -805,9 +835,10 @@ internal class WindowChoiceDialog(
 
     private fun addPreviewArea(body: LinearLayout, offer: String) {
         val block = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val rail = PickerPreviewRail(activity, compact = false,
-            onChoose = { id, key -> if (galleryOnly) onMirrorFocus?.invoke(id, key) else choose(id, key) },
-            canChoose = { !galleryOnly || (onMirrorFocus != null && it.mirrorFocusable == true) })
+        val rail = previewRail?.also { (it.parent as? ViewGroup)?.removeView(it) }
+            ?: PickerPreviewRail(activity, compact = false,
+                onChoose = { id, key -> if (galleryOnly) onMirrorFocus?.invoke(id, key) else choose(id, key) },
+                canChoose = { !galleryOnly || (onMirrorFocus != null && it.mirrorFocusable == true) })
         previewBlock = block
         previewRail = rail
         block.addView(sectionHeader("Window Previews", topSpace = DesignTokens.Space.XS_DP))
@@ -881,6 +912,8 @@ internal class WindowChoiceDialog(
             val heightDp = if (density > 0f) (offeredPx / density).toInt() else 0
             val beside = PickerArrangement.beside(widthDp, heightDp)
             if (beside != levelsBeside) {
+                captureScrollAnchors()
+                anchorsCapturedForTransition = true
                 levelsBeside = beside
                 // present() rebuilds the list. Never call it from this measure pass.
                 post { present() }
@@ -995,9 +1028,17 @@ internal class WindowChoiceDialog(
             if (drill != null && pendingWindowRestore) {
                 pendingWindowRestore = false
                 scrollToAnchor(windowAnchor)
+                if (keepFocusedVisible) {
+                    keepFocusedVisible = false
+                    ensureFocusedVisible()
+                }
             } else if (drill == null && pendingAppRestore) {
                 pendingAppRestore = false
                 scrollToAnchor(appAnchor)
+                if (keepFocusedVisible) {
+                    keepFocusedVisible = false
+                    ensureFocusedVisible()
+                }
             }
         }
 
@@ -1044,6 +1085,10 @@ internal class WindowChoiceDialog(
             if (!pending) return
             if (tag == APP_SCROLL) pendingAppRestore = false else pendingWindowRestore = false
             scrollToAnchor(if (tag == APP_SCROLL) appAnchor else windowAnchor)
+            if (keepFocusedVisible && findFocus() != null) {
+                keepFocusedVisible = false
+                ensureFocusedVisible()
+            }
         }
     }
 
@@ -1186,6 +1231,7 @@ internal class WindowChoiceDialog(
         if (!selected && favoriteApps.size >= 12) return action
         val target = dp(DesignTokens.MinTarget.ANDROID)
         val button = ImageButton(activity).apply {
+            tag = FocusKey("fav:${group.key}")
             setImageResource(if (selected) android.R.drawable.btn_star_big_on else android.R.drawable.btn_star_big_off)
             setColorFilter(DesignTokens.Neutral.TEXT)
             contentDescription = if (selected) "Remove ${group.name} from favorites" else "Add ${group.name} to favorites"
@@ -1198,7 +1244,7 @@ internal class WindowChoiceDialog(
             isSelected = selectedHere
             addView(action, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             addView(button, LinearLayout.LayoutParams(target, target))
-            action.tag = null
+            action.tag = FocusKey(appTag(group))
             tag = appTag(group)
         }
     }
@@ -1217,7 +1263,7 @@ internal class WindowChoiceDialog(
             body.addView(row("Back", "All apps", accessory = false) {
                 drill = null
                 present()
-            })
+            }.also { it.tag = FocusKey("back") })
         }
         val icon = bitmap(group.iconPNG)
         val windowRows = group.windows.map { window ->
@@ -1247,6 +1293,7 @@ internal class WindowChoiceDialog(
         })
         if (again) {
             val button = Button(activity)
+            button.tag = FocusKey("refresh")
             button.text = "Refresh List"
             button.contentDescription = "Refresh List"
             button.isAllCaps = false
@@ -1270,14 +1317,14 @@ internal class WindowChoiceDialog(
         val next = page + 1
         line.addView(pageButton("Previous", "Previous page", enabled = page > 0 && !loading) {
             onPage(previous, capturedOffer)
-        })
+        }.also { it.tag = FocusKey("pager:prev") })
         line.addView(text("Page ${page + 1} of $pageCount", DesignTokens.Neutral.SUPPORTING, 14f).apply {
             gravity = Gravity.CENTER
             contentDescription = "Page ${page + 1} of $pageCount"
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         line.addView(pageButton("Next", "Next page", enabled = page + 1 < pageCount && !loading) {
             onPage(next, capturedOffer)
-        })
+        }.also { it.tag = FocusKey("pager:next") })
         return line
     }
 
@@ -1460,6 +1507,107 @@ internal class WindowChoiceDialog(
         return null
     }
 
+    private fun captureFocus(focused: View): SavedFocus? {
+        val rail = previewRail
+        if (rail != null && isDescendant(focused, rail)) {
+            val visibleChoice = rail.focusedVisibleChoiceId() ?: return null
+            return SavedFocus(focused, FocusKey("preview:$visibleChoice"), focused.isFocusableInTouchMode, wasVisible = true)
+        }
+        val key = focusKeyOf(focused)
+        val fallbackWindowId = if (key != null && key.id.startsWith("app:")) {
+            drill?.let { selected ->
+                WindowPicker.groups(rows).firstOrNull { it.key == selected }?.windows?.firstOrNull()?.id
+            }
+        } else null
+        return SavedFocus(
+            focused, key, focused.isFocusableInTouchMode,
+            wasVisible = isVisibleInScroll(focused),
+            fallbackWindowId = fallbackWindowId,
+        )
+    }
+
+    private fun focusKeyOf(view: View): FocusKey? {
+        (view.tag as? FocusKey)?.let { return it }
+        val tag = view.tag as? String ?: return null
+        if (tag.startsWith("app:") || tag.startsWith("win:")) return FocusKey(tag)
+        return null
+    }
+
+    private fun restoreFocus(saved: SavedFocus?) {
+        keepFocusedVisible = false
+        if (saved == null) return
+        if (saved.view.isAttachedToWindow && saved.view.hasFocus()) return
+        val column = chooserColumn ?: return
+        val key = saved.key ?: return
+        if (key.id.startsWith("preview:")) {
+            previewRail?.focusChoice(key.id.removePrefix("preview:"), saved.touchFocusable)
+            return
+        }
+        val target = findFocusTarget(column, key)
+            ?: saved.fallbackWindowId?.let { id -> findFocusTarget(column, FocusKey(windowTag(id))) }
+            ?: return
+        if (!target.isAttachedToWindow || !target.isFocusable || !target.isEnabled) return
+        if (saved.touchFocusable && !target.isFocusableInTouchMode) {
+            target.isFocusableInTouchMode = true
+        }
+        if (target.requestFocus() && saved.wasVisible && isDescendant(target, listHost)) {
+            keepFocusedVisible = true
+        }
+    }
+
+    private fun scrollAncestorOf(view: View): ScrollView? {
+        var current = view.parent
+        while (current is View) {
+            if (current is ScrollView) return current
+            current = current.parent
+        }
+        return null
+    }
+
+    private fun isVisibleInScroll(view: View): Boolean {
+        val scroll = scrollAncestorOf(view) ?: return false
+        if (scroll.height <= 0 || view.height <= 0) return false
+        val rect = Rect(0, 0, view.width, view.height)
+        scroll.offsetDescendantRectToMyCoords(view, rect)
+        val top = rect.top - scroll.scrollY
+        return top + view.height > 0 && top < scroll.height
+    }
+
+    private fun ScrollView.ensureFocusedVisible() {
+        val focused = findFocus() ?: return
+        if (focused === this || height <= 0 || focused.height <= 0) return
+        val rect = Rect(0, 0, focused.width, focused.height)
+        offsetDescendantRectToMyCoords(focused, rect)
+        val top = rect.top - scrollY
+        val bottom = rect.bottom - scrollY
+        when {
+            top < 0 -> scrollTo(0, rect.top.coerceAtLeast(0))
+            bottom > height -> scrollTo(0, (rect.bottom - height).coerceAtLeast(0))
+        }
+    }
+
+    private fun findFocusTarget(root: View, key: FocusKey): View? {
+        val id = key.id
+        if (id.startsWith("app:")) {
+            root.findViewWithTag<View>(key)?.takeIf { it.isFocusable }?.let { return it }
+            return root.findViewWithTag<View>(id)?.takeIf { it.isFocusable }
+        }
+        if (id.startsWith("win:")) {
+            return root.findViewWithTag<View>(id)?.takeIf { it.isFocusable }
+        }
+        return root.findViewWithTag<View>(key)?.takeIf { it.isFocusable }
+    }
+
+    private fun isDescendant(view: View, ancestor: View?): Boolean {
+        if (ancestor == null) return false
+        var current: View? = view
+        while (current != null) {
+            if (current === ancestor) return true
+            current = current.parent as? View
+        }
+        return false
+    }
+
     private fun dismissView() {
         val current = dialog ?: return
         current.setOnCancelListener(null)
@@ -1514,6 +1662,10 @@ internal class PickerPreviewRail(
     }
     private var offer: String? = null
     private var actionsEnabled = true
+    private data class ScrollAnchor(val tag: String, val fraction: Float)
+    private var lastCardWidth = 0
+    private var lastGap = 0
+    private var pendingAnchor: ScrollAnchor? = null
     private val regularStrip get() = resources.configuration.screenWidthDp >= 600
     private val previewWidth get() = dp(if (compact) { if (regularStrip) 104 else 92 } else 144)
     private val cardWidth get() = previewWidth + 2 * inset
@@ -1540,15 +1692,71 @@ internal class PickerPreviewRail(
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val nextCardWidth = cardWidth
+        val nextGap = gap
+        if (lastCardWidth > 0 && (lastCardWidth != nextCardWidth || lastGap != nextGap) &&
+            pendingAnchor == null && width > 0 && scrollX > 0) {
+            pendingAnchor = visibleCardAnchor(lastCardWidth + lastGap)
+        }
+        lastCardWidth = nextCardWidth
+        lastGap = nextGap
         for (index in 0 until track.childCount) {
             val child = track.getChildAt(index) as? PreviewCard ?: continue
             (child.layoutParams as LinearLayout.LayoutParams).apply {
-                width = cardWidth
-                marginEnd = gap
+                width = nextCardWidth
+                marginEnd = nextGap
             }
             child.updateMetrics()
         }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        val anchor = pendingAnchor ?: return
+        pendingAnchor = null
+        val card = track.findViewWithTag<PreviewCard>(anchor.tag) ?: return
+        val stride = (cardWidth + gap).coerceAtLeast(1)
+        val target = (card.left + (anchor.fraction * stride).toInt()).coerceAtLeast(0)
+        scrollTo(target, 0)
+    }
+
+    /** Choice id of the focused thumbnail when on screen; ignores off-screen focus so reflow does not yank the rail back. */
+    fun focusedVisibleChoiceId(): String? {
+        val focused = findFocus() ?: return null
+        val card = previewCardFor(focused) ?: return null
+        if (width > 0 && (card.right <= scrollX || card.left >= scrollX + width)) return null
+        return card.tag as? String
+    }
+
+    /** Restores keyboard focus to [choiceId] when it is focusable and on screen. */
+    fun focusChoice(choiceId: String, touchFocusable: Boolean): Boolean {
+        val card = track.findViewWithTag<PreviewCard>(choiceId) ?: return false
+        if (!card.isFocusable || !card.isEnabled || !card.isAttachedToWindow) return false
+        if (width > 0 && (card.right <= scrollX || card.left >= scrollX + width)) return false
+        if (touchFocusable && !card.isFocusableInTouchMode) card.isFocusableInTouchMode = true
+        return card.requestFocus()
+    }
+
+    private fun previewCardFor(view: View): PreviewCard? {
+        var current: View? = view
+        while (current != null && current !== this) {
+            if (current is PreviewCard) return current
+            current = current.parent as? View
+        }
+        return null
+    }
+
+    private fun visibleCardAnchor(previousStride: Int): ScrollAnchor? {
+        val stride = previousStride.coerceAtLeast(1)
+        for (index in 0 until track.childCount) {
+            val child = track.getChildAt(index) as? PreviewCard ?: continue
+            val tag = child.tag as? String ?: continue
+            if (child.right > scrollX) {
+                return ScrollAnchor(tag, (scrollX - child.left).toFloat() / stride)
+            }
+        }
+        return null
     }
 
     fun show(offer: String?, choices: List<WindowPicker.Choice>, cards: Map<String, PickerPreviews.Card>) {
@@ -1556,6 +1764,7 @@ internal class PickerPreviewRail(
         val replacement = this.offer != offer
         this.offer = offer
         if (replacement) {
+            pendingAnchor = null
             val now = SystemClock.uptimeMillis()
             val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
             dispatchTouchEvent(cancel)
@@ -1563,6 +1772,7 @@ internal class PickerPreviewRail(
             for (index in 0 until track.childCount) track.getChildAt(index).cancelPendingInputEvents()
         }
         if (offer == null || cards.isEmpty()) {
+            pendingAnchor = null
             track.removeAllViews()
             scrollTo(0, 0)
             return
