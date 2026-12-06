@@ -160,5 +160,28 @@ let small = ScopedSliderModel.Adjustment(scope: scope, target: token(20), route:
 check(percent.readout(25.4) == "25.4" && percent.value(at: 25.43) == 25.4 && small.readout(0.002) == "0.002"
       && percent.readout(25) == "25", "readouts keep the Mac's 25.4 and 0.002")
 
+// 0.25 → 0.75 with its result held, a drag toward 0.9 cancelled, then a deliberate drag back to 0.25: the cancelled
+// touch shows the pending 0.75 again and sends nothing, and 0.25 goes once.
+model.tapped(token: token(105), scope: scope, route: route)
+_ = model.open(.open(scope: scope, target: token(21), tap: token(105), value: 0.25, minimum: 0, maximum: 1, allowed: nil,
+                     label: nil), liveScope: scope, route: route)
+let live = model.adjustment!
+var outward = ScopedSliderModel.Drag(position: live.position(of: live.shown), value: live.shown)
+outward.moved(to: 0.75, on: live)
+let toward = model.set(outward.released!, liveScope: scope, route: route, edit: token(218))
+let pendingShown = model.adjustment!.shown
+let cancelled = ScopedSliderModel.Drag(position: model.adjustment!.position(of: pendingShown), value: pendingShown)
+var cancelling = cancelled
+cancelling.moved(to: 0.9, on: model.adjustment!)
+// UIKit's .touchCancel: the card goes back to the drag's start and calls nothing.
+check(toward?.value == 0.75 && cancelling.value == 0.9 && cancelled.startValue == 0.75 && model.adjustment?.shown == 0.75
+      && model.adjustment?.pending?.edit == token(218), "a cancelled drag toward 0.9 goes back to the pending 0.75 and sends nothing")
+var deliberate = ScopedSliderModel.Drag(position: model.adjustment!.position(of: 0.75), value: 0.75)
+deliberate.moved(to: 0.25, on: model.adjustment!)
+let backSet = model.set(deliberate.released!, liveScope: scope, route: route, edit: token(219))
+check(backSet?.value == 0.25 && model.set(0.25, liveScope: scope, route: route, edit: token(220)) == nil
+      && !model.result(.result(scope: scope, target: token(21), edit: token(218), status: .set, value: 0.75))
+      && model.adjustment?.shown == 0.25, "the deliberate return to 0.25 goes once, and the held 0.75 result is stale")
+
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)
