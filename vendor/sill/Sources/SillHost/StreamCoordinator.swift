@@ -7519,7 +7519,8 @@ extension StreamCoordinator {
                                     defaultInput: Bool, keepConnectionOnAbort: Bool, sameTicketRetry: Bool = false,
                                     requestAutomationPermission: Bool = true,
                                     focusPickedWindow: Bool = false, refreshPickedInfo: Bool = false,
-                                    retryPickerCatalog: Bool = false, replacing previous: ScopedWindowShare? = nil, closingPrevious: Bool = false,
+                                    retryPickerCatalog: Bool = false, beforeFocus: (() -> Bool)? = nil,
+                                    replacing previous: ScopedWindowShare? = nil, closingPrevious: Bool = false,
                                     restoring: (reservation: UUID, windowID: UInt32, follow: CatalogWindows.ScopedFollow,
                                                 defaultInputFromPicker: Bool)? = nil,
                                     reconnecting hold: ScopedBackgroundHold? = nil,
@@ -7853,6 +7854,8 @@ extension StreamCoordinator {
             }
             let pid = share.process.processIdentifier
             if focusPickedWindow, let element = match, !WindowSizer.isFocused(element, pid: pid) {
+                // A Dock open's tile and installation, read now, immediately before the window comes forward.
+                guard beforeFocus?() ?? true else { return abort(.unavailable) }
                 WindowSizer.focusPickedWindow(element, app: share.process, allowsAction: controlCurrent)
                 try? await Task.sleep(for: .milliseconds(150))
                 if let failure = controlFailure() { return abort(failure) }
@@ -12794,9 +12797,13 @@ extension StreamCoordinator {
         return AgentAppReveal.Budget(pickExpires: expires, switchingWindow: switchingWindow)
     }
 
+    /// Opens the app at `url` and waits, at most until `deadline` and while `wanted`, for LaunchServices to answer.
+    /// `wanted`, `beforeOpen` (a Dock open's tile and installation, read now) and the lock are evaluated
+    /// immediately before the workspace request is made, with nothing in between: a refusal there opens nothing.
     private func openApplicationBounded(at url: URL, configuration: NSWorkspace.OpenConfiguration,
                                         deadline: TimeInterval,
-                                        wanted: @escaping @MainActor () -> Bool) async -> NSRunningApplication? {
+                                        wanted: @escaping @MainActor () -> Bool,
+                                        beforeOpen: (() -> Bool)? = nil) async -> NSRunningApplication? {
         final class LaunchBox: @unchecked Sendable {
             private let lock = NSLock()
             private var done = false
@@ -12812,6 +12819,7 @@ extension StreamCoordinator {
             }
         }
         let box = LaunchBox()
+        guard wanted(), lockReading == .unlocked, pickerNow < deadline, beforeOpen?() ?? true else { return nil }
         NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, _ in
             box.finish(app)
         }
@@ -12829,7 +12837,8 @@ extension StreamCoordinator {
     private func resolveClosedAppPick(_ source: WindowPickerBroker.Source, bundlePath: String, key: Data,
                                       expires: TimeInterval, switchingWindow: Bool,
                                       wanted: @escaping () -> Bool,
-                                      beforeReveal: ((TimeInterval) async -> Bool)? = nil) async
+                                      beforeReveal: ((TimeInterval) async -> Bool)? = nil,
+                                      beforeAct: (() -> Bool)? = nil) async
         -> (ScopedWindowChoice?, AgentAppReveal.Failure?) {
         let launchDeadline = expires - (switchingWindow ? 8.5 : 7.5)
         guard !synthetic, wanted(), lockReading == .unlocked, !shuttingDown else { return (nil, nil) }
@@ -12862,7 +12871,7 @@ extension StreamCoordinator {
             let agentApp = Self.pickerAgentApp(liveSource)
             let budget = Self.genericRevealBudget(liveSource, expires: expires, switchingWindow: switchingWindow)
             return await resolvePick(liveSource, budget: budget, agentApp: agentApp, wanted: wanted,
-                                     beforeReveal: beforeReveal)
+                                     beforeReveal: beforeReveal, beforeAct: beforeAct)
         }
         if let beforeReveal, !(await beforeReveal(launchDeadline)) {
             guard wanted(), lockReading == .unlocked else { return (nil, nil) }
@@ -12878,7 +12887,8 @@ extension StreamCoordinator {
         configuration.addsToRecentItems = false
         configuration.promptsUserIfNeeded = false
         guard let launchedApp = await openApplicationBounded(at: verified.url, configuration: configuration,
-                                                             deadline: launchDeadline, wanted: wanted) else {
+                                                             deadline: launchDeadline, wanted: wanted,
+                                                             beforeOpen: beforeAct) else {
             guard wanted(), lockReading == .unlocked else { return (nil, nil) }
             return (nil, .init(pickerNow >= launchDeadline ? WindowPickerBroker.timeoutNote
                                : "\(source.app) couldn’t be opened on this Mac.",
@@ -12938,15 +12948,18 @@ extension StreamCoordinator {
                    first == .finder || first == .textEdit,
                    ScopedReveal.hasAXWindows(pid: pid) == false {
                     nudgedWindowless = true
-                    launchedApp.activate()
-                    if first == .finder {
-                        finderWindowIDs = ScopedReveal.newFinderWindow(launchedApp, launched: launched, allowed: {
-                            current() && captureAllowed() && self.pickerNow < launchDeadline
-                        })
-                    } else if first == .textEdit {
-                        _ = ScopedReveal.newBlankTextEditDocument(launchedApp, launched: launched, allowed: {
-                            current() && self.pickerNow < launchDeadline
-                        })
+                    // Once, and only while a Dock open's tile and installation, read now, still hold.
+                    if beforeAct?() ?? true {
+                        launchedApp.activate()
+                        if first == .finder {
+                            finderWindowIDs = ScopedReveal.newFinderWindow(launchedApp, launched: launched, allowed: {
+                                current() && captureAllowed() && self.pickerNow < launchDeadline
+                            })
+                        } else if first == .textEdit {
+                            _ = ScopedReveal.newBlankTextEditDocument(launchedApp, launched: launched, allowed: {
+                                current() && self.pickerNow < launchDeadline
+                            })
+                        }
                     }
                 }
             } else if let failure, !captureAllowed() {
@@ -12964,7 +12977,8 @@ extension StreamCoordinator {
     private func resolvePick(_ source: WindowPickerBroker.Source, budget: AgentAppReveal.Budget?, agentApp: Bool,
                              wanted: @escaping () -> Bool,
                              exactViewerPick: Bool = false,
-                             beforeReveal: ((TimeInterval) async -> Bool)? = nil) async -> (ScopedWindowChoice?, AgentAppReveal.Failure?) {
+                             beforeReveal: ((TimeInterval) async -> Bool)? = nil,
+                             beforeAct: (() -> Bool)? = nil) async -> (ScopedWindowChoice?, AgentAppReveal.Failure?) {
         let first = AgentAppReveal.firstStep(bundleID: source.bundleID)
         let revealDeadline = budget?.deadline ?? .infinity
         guard wanted(), lockReading == .unlocked else { return (nil, nil) }
@@ -13005,6 +13019,9 @@ extension StreamCoordinator {
             return (owner, launched)
         }
         func current() -> Bool { wanted() && sameInstance() && lockReading == .unlocked }
+        /// Immediately before each activation, unminimize, new window or reopen: still current, and a Dock open's
+        /// tile and installation, read now (`beforeAct`).
+        func mayAct() -> Bool { current() && (beforeAct?() ?? true) }
         let staleWindow = AgentAppReveal.Failure("That window is no longer available.", .staleWindow)
         if source.kind == .window {
             let (choice, failure) = await pickedChoice(source, wanted: current)
@@ -13057,6 +13074,7 @@ extension StreamCoordinator {
             guard preparation.ready, !app.isHidden else { return (nil, preparation.failure ?? unavailable) }
             guard ScopedReveal.uniqueWindowStates(pid: source.pid)[source.title] == false,
                   current() else { return (nil, staleWindow) }
+            guard mayAct() else { return (nil, unavailable) }
             app.activate()
             let (choice, revealFailure) = await waitForExact(source, seconds: CaptureAccessGate.probeTimeout)
             if choice == nil, revealFailure?.stage == .unavailable {
@@ -13075,12 +13093,14 @@ extension StreamCoordinator {
                 if window.isOnScreen { return await pickedChoice(source, wanted: current) }
                 guard ScopedReveal.uniqueWindowStates(pid: source.pid)[source.title] == true, current() else { return (nil, staleWindow) }
             }
+            guard mayAct() else { return (nil, current() ? unavailable : (sameInstance() ? nil : gone)) }
             if !ScopedReveal.unminimize(pid: source.pid, title: source.title, allowsAction: current) {
                 let (choice, failure) = await pickedChoice(source, wanted: current)
                 guard current() else { return (nil, sameInstance() ? nil : gone) }
                 return (choice, choice == nil ? failure ?? unavailable : nil)
             }
             guard current() else { return (nil, sameInstance() ? nil : gone) }
+            guard mayAct() else { return (nil, unavailable) }
             app.activate()
             return await waitForExact(source, seconds: CaptureAccessGate.probeTimeout)
         case .app:
@@ -13162,6 +13182,7 @@ extension StreamCoordinator {
             let preparation = await prepareReveal()
             guard preparation.ready else { return (nil, preparation.failure) }
             guard pickerNow < revealDeadline else { return (nil, .init(unavailable.note, .timeout)) }
+            guard mayAct() else { return (nil, current() ? unavailable : (sameInstance() ? nil : gone)) }
             if source.kind == .app(hidden: true) || app.isHidden { app.unhide() }
             app.activate()
             if let found = initial.choice { return (found, nil) }
@@ -13169,7 +13190,7 @@ extension StreamCoordinator {
             let revealed = await inspectWhileAppearing(until: min(pickerNow + activationWait, revealDeadline))
             if let found = revealed.choice { return (found, nil) }
             if let failure = revealed.failure, !revealed.retryLookup { return (nil, failure) }
-            if let exact = revealed.activityWindow {
+            if let exact = revealed.activityWindow, beforeAct?() ?? true {
                 _ = ScopedReveal.showActivityMonitorWindow(app, launched: source.launched,
                                                            windowID: exact.windowID, title: exact.title,
                                                            allowed: { wanted() && sameInstance() && lockReading == .unlocked
@@ -13186,26 +13207,29 @@ extension StreamCoordinator {
             let result = await AgentAppReveal.resolve(first: first, budget: budget, previouslyVisible: previouslyVisible,
                                                 now: { pickerNow }, allowed: canReveal,
                                                 unavailable: { current() ? unavailable : (sameInstance() ? nil : gone) }) { step in
+                // Each step acts only while a Dock open's tile and installation, read right before it, still hold.
                 switch step {
                 case .finder:
+                    guard beforeAct?() ?? true else { return false }
                     finderWindowIDs = ScopedReveal.newFinderWindow(app, launched: source.launched, allowed: {
                         canReveal() && captureAllowed()
                     })
                     return finderWindowIDs != nil
                 case .textEdit:
+                    guard beforeAct?() ?? true else { return false }
                     return ScopedReveal.newBlankTextEditDocument(app, launched: source.launched, allowed: canReveal)
                 case .reopen:
                     guard canReveal(), captureAllowed() else { return false }
                     if source.pid == -1 {
-                        guard let url = app.bundleURL else { return false }
+                        guard let url = app.bundleURL, beforeAct?() ?? true else { return false }
                         return ScopedReveal.reopen(bundleID: source.bundleID, bundleURL: url)
                     }
                     let document = ScopedReveal.hasDocumentWindow(pid: source.pid, until: min(revealDeadline, pickerNow + 0.3))
                     guard ScopedReveal.canOpenWindow(app, hasDocument: document, agentApp: agentApp),
-                          canReveal(), captureAllowed() else { return false }
+                          canReveal(), captureAllowed(), beforeAct?() ?? true else { return false }
                     return ScopedReveal.reopen(app, launched: source.launched)
                 case .statusMenu:
-                    guard source.pid > 0 else { return false }
+                    guard source.pid > 0, beforeAct?() ?? true else { return false }
                     return ScopedReveal.showStatusItemWindow(app, until: revealDeadline - AgentAppReveal.Budget.pollInterval,
                                                              agentApp: agentApp, allowed: { canReveal() && captureAllowed() })
                 }
@@ -13223,7 +13247,8 @@ extension StreamCoordinator {
     private func grantPicked(_ source: WindowPickerBroker.Source, ticket: WindowPickerBroker.Ticket,
                              to connection: NWConnection, limit: WindowPickerControls? = nil,
                              revealedWindow: WindowInfo? = nil,
-                             foreground: (@Sendable () -> Bool)? = nil) async -> Bool {
+                             foreground: (@Sendable () -> Bool)? = nil,
+                             beforeAct: (() -> Bool)? = nil) async -> Bool {
         switch await consumeVirtualDesktop(source, connection: connection, ticket: ticket, revealed: revealedWindow,
                                            foreground: foreground) {
         case .scoped:
@@ -13273,10 +13298,12 @@ extension StreamCoordinator {
                 }
             } else if let bundlePath = source.launchPath {
                 (picked, failure) = await resolveClosedAppPick(source, bundlePath: bundlePath, key: ticket.key,
-                                                               expires: expires, switchingWindow: false, wanted: wanted)
+                                                               expires: expires, switchingWindow: false, wanted: wanted,
+                                                               beforeAct: beforeAct)
             } else {
                 (picked, failure) = await resolvePick(source, budget: budget, agentApp: agentApp, wanted: wanted,
-                                                       exactViewerPick: viewerModes[id] != nil && source.isExactWindow)
+                                                       exactViewerPick: viewerModes[id] != nil && source.isExactWindow,
+                                                       beforeAct: beforeAct)
             }
             if let choice = picked, wanted(), !sharingOneWindow,
                let recipient = scopedRecipients.first(where: { $0.id == id }), recipient.connection === connection {
@@ -13308,7 +13335,7 @@ extension StreamCoordinator {
                                                     keepConnectionOnAbort: true, sameTicketRetry: true,
                                                     requestAutomationPermission: false,
                                                     focusPickedWindow: true, refreshPickedInfo: revealedWindow != nil,
-                                                    retryPickerCatalog: menuBarPick,
+                                                    retryPickerCatalog: menuBarPick, beforeFocus: beforeAct,
                                                     reportFailure: { grantStage = $0 }, stillWanted: stillWanted)
                 }
                 func grantFailure(previous: AgentAppReveal.Failure? = nil) -> AgentAppReveal.Failure {
@@ -13353,7 +13380,7 @@ extension StreamCoordinator {
                         }
                         if recoveryCurrent(), !sharingOneWindow, budget.actionFits(.reopen, now: pickerNow) {
                             let (recovered, why) = await resolvePick(source, budget: budget, agentApp: agentApp,
-                                                                     wanted: recoveryCurrent)
+                                                                     wanted: recoveryCurrent, beforeAct: beforeAct)
                             if let recovered, recoveryCurrent() {
                                 granted = await grant(recovered, stillWanted: recoveryCurrent)
                                 if !granted { failure = grantFailure(previous: failure) }
@@ -14880,21 +14907,26 @@ extension StreamCoordinator {
                 answer(false, "More than one copy of \(entry.name) is open. Choose it on the Mac.")
                 return
             }
+            let act = MacDockActCheck(entry: entry) { MacDockReader.read(deadline: Self.macDockActReadSeconds).items }
             switch modes.activeMode {
             case .mirror where selection.mode == .mirror:
                 self.openMacDockAppInMirror(entry, url: verified.url, running: copies.first, control: control,
-                                            connection: connection, lock: lock, selection: selection, modes: modes,
-                                            foreground: foreground, answer: answer)
+                                            act: act, connection: connection, lock: lock, selection: selection,
+                                            modes: modes, foreground: foreground, answer: answer)
             case .windows where selection.mode == .windows:
-                self.openMacDockAppInWindows(entry, url: verified.url, running: copies.first, connection: connection,
-                                             key: key, selection: selection, modes: modes, foreground: foreground,
-                                             answer: answer)
+                self.openMacDockAppInWindows(entry, url: verified.url, running: copies.first, act: act,
+                                             connection: connection, key: key, selection: selection, modes: modes,
+                                             foreground: foreground, answer: answer)
             default:
                 answer(false, nil)
             }
         }
         macDockOpenCheck = (attempt, task)
     }
+
+    /// The longest a Dock open's last check (`MacDockActCheck`) reads the Dock on the main thread before it acts;
+    /// a Dock that does not answer in time is read from its saved pinned apps, as the catalog would be.
+    nonisolated private static let macDockActReadSeconds: TimeInterval = 0.5
 
     /// The Mirror display as it is now, for `MacDockMirrorGate.sameDisplay`.
     private func macDockLiveDisplay(_ display: CGDirectDisplayID) -> MacDockMirrorGate.Display {
@@ -14909,11 +14941,14 @@ extension StreamCoordinator {
     /// and no recent-items entry. Where the picture lists its processes, it can show only an app already part of
     /// it, so a closed app is refused before anything happens and a running one is brought forward through
     /// Accessibility, as that exact process, which never launches anything. Immediately before the Mac acts, after
-    /// every wait, the grant, the display (connected, awake, the same one, where it was), the installation and the
-    /// running copy are checked again. Mirror stays; when the app's front window is on another shared display,
+    /// every wait, the grant, the display (connected, awake, the same one, where it was), the Dock tile and the
+    /// installation (`MacDockActCheck`) and the running copy are checked again; a whole-display open checks the grant,
+    /// the display, the tile and the installation once more inside the workspace helper, right before its request.
+    /// Mirror stays; when the app's front window is on another shared display,
     /// Mirror follows it there, as opening a window from the Mirror picker does.
     private func openMacDockAppInMirror(_ entry: MacDockEntry, url: URL, running: NSRunningApplication?,
-                                        control: String?, connection: NWConnection, lock: LockGate.Snapshot,
+                                        control: String?, act: MacDockActCheck, connection: NWConnection,
+                                        lock: LockGate.Snapshot,
                                         selection: HostViewerModeSession.Selection, modes: HostViewerModeSession,
                                         foreground: @escaping @Sendable () -> Bool,
                                         answer: @escaping @MainActor (Bool, String?) -> Void) {
@@ -14964,10 +14999,13 @@ extension StreamCoordinator {
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { if self.macDockMirrorOpen?.id == attempt { self.macDockMirrorOpen = nil } }
-            // Immediately before the Mac acts, with no wait between these checks and the act.
+            // Immediately before the Mac acts, with no wait between these checks and the act: the grant and the
+            // display (`current`), then the tile and the installation (`act`), read now.
             guard current() else { return }
-            guard entry.installation.stillAt(entry.bundlePath) else {
-                answer(false, "\(entry.name) is no longer available on this Mac.")
+            let verdict = act.verdict()
+            guard verdict == .allowed else {
+                Stats.shared.bump("macDock.mirror.\(verdict)")
+                answer(false, act.note(verdict))
                 return
             }
             let now = lookedUp.flatMap { NSRunningApplication(processIdentifier: $0) }.map {
@@ -15016,10 +15054,12 @@ extension StreamCoordinator {
                 configuration.promptsUserIfNeeded = false
                 Stats.shared.bump(now == nil || now?.terminated == true ? "macDock.mirror.launch" : "macDock.mirror.activate")
                 guard let opened = await self.openApplicationBounded(at: url, configuration: configuration,
-                                                                     deadline: deadline, wanted: current) else {
-                    if current() || self.pickerNow >= deadline {
-                        answer(false, self.pickerNow >= deadline ? "\(entry.name) took too long to open."
-                                                                 : "\(entry.name) couldn’t be opened on this Mac.")
+                                                                     deadline: deadline, wanted: current,
+                                                                     beforeOpen: act.allows) else {
+                    if self.pickerNow >= deadline {
+                        answer(false, "\(entry.name) took too long to open.")
+                    } else if current() {
+                        answer(false, act.note(act.verdict()) ?? "\(entry.name) couldn’t be opened on this Mac.")
                     }
                     return
                 }
@@ -15067,10 +15107,12 @@ extension StreamCoordinator {
     /// window, else the app itself (shown on pick, as the picker does); a closed app launches as the installed-app
     /// picker's choice does and waits a bounded time for an eligible window, or ends with that grant's own note.
     /// The share's controls are the picker's, so a Dock tap never grants more than a pick would. After the picker's
-    /// window lookup the running copy must still be running, and right before the grant the installation must still
-    /// be the one the catalog showed; a closed app's launch inside the grant keeps checking that installation.
+    /// window lookup the running copy must still be running. Right before the grant, and inside it immediately before
+    /// each launch, reopen, activation, unminimize, new window or window focus, running app or closed, the Dock must
+    /// still list the tile and the installation must be the one the catalog showed (`MacDockActCheck`); the
+    /// installation is also checked after every wait of the grant.
     private func openMacDockAppInWindows(_ entry: MacDockEntry, url: URL, running: NSRunningApplication?,
-                                         connection: NWConnection, key: Data,
+                                         act: MacDockActCheck, connection: NWConnection, key: Data,
                                          selection: HostViewerModeSession.Selection, modes: HostViewerModeSession,
                                          foreground: @escaping @Sendable () -> Bool,
                                          answer: @escaping @MainActor (Bool, String?) -> Void) {
@@ -15128,19 +15170,20 @@ extension StreamCoordinator {
                                kind: .installedApp(bundlePath: url.path))
             }
             guard wanted() else { return }
-            guard entry.installation.stillAt(entry.bundlePath) else {
-                answer(false, "\(entry.name) is no longer available on this Mac.")
+            let verdict = act.verdict()
+            guard verdict == .allowed else {
+                Stats.shared.bump("macDock.windows.\(verdict)")
+                answer(false, act.note(verdict))
                 return
             }
             guard let ticket = self.pickerBroker.grantDock(source, from: id, key: key, now: self.pickerNow) else {
                 answer(false, "Another choice is under way. Try again in a moment.")
                 return
             }
-            // A closed app launches inside the grant: that launch is of the installation the catalog showed.
-            let launchesClosedApp = running == nil
-            let sameInstallation: @Sendable () -> Bool = {
-                !launchesClosedApp || entry.installation.stillAt(entry.bundlePath)
-            }
+            // Throughout the grant, running app or closed, the installation must stay the one the catalog showed;
+            // immediately before each launch, reopen, activation or window it brings up, the Dock must still list
+            // the tile too (`beforeAct`).
+            let sameInstallation: @Sendable () -> Bool = { entry.installation.stillAt(entry.bundlePath) }
             Stats.shared.bump(running == nil ? "macDock.windows.launch" : "macDock.windows.share")
             if self.scopedShare?.connection === connection {
                 self.stopScopedShare(reason: "viewer.windowChoice", windowSwitch: false, keepConnection: true)
@@ -15150,12 +15193,15 @@ extension StreamCoordinator {
                 guard let self else { return }
                 let granted = await self.grantPicked(source, ticket: ticket, to: connection,
                                                      foreground: { foreground() && modes.selected == selection
-                                                         && sameInstallation() })
+                                                         && sameInstallation() },
+                                                     beforeAct: act.allows)
                 if granted {
                     answer(true, nil)
                 } else {
                     let state = self.pickerBroker.state(for: id, key: key)
-                    if state.state == .denied { answer(false, state.note ?? "\(entry.name) couldn’t be shared.") }
+                    if state.state == .denied {
+                        answer(false, act.note(act.verdict()) ?? state.note ?? "\(entry.name) couldn’t be shared.")
+                    }
                 }
             }
         }

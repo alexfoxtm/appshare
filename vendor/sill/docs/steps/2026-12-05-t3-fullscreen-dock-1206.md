@@ -137,6 +137,14 @@ window share it switches the shared app's windows.
   app as its Dock tile does.
 - App Windows: after the picker's window lookup the running copy must still be the one looked up; right before
   the grant, the installation; a closed app's launch inside the grant keeps checking it.
+- At the act itself (independent recheck of 4d4f6024): `MacDockActCheck` reads the installation and the Dock
+  again, synchronously, immediately before each thing the Mac does for a tap: Mirror's AX bring-forward and its
+  whole-display open; App Windows' launch, reopen (by process or URL), activation, unhide, unminimize, Finder or
+  TextEdit window, Activity Monitor window and the focus of the shared window, for running apps as for closed
+  ones. `openApplicationBounded` evaluates its caller's predicate, the lock and that check right before its
+  workspace request, so a refusal opens nothing. A running app's grant now also keeps checking the installation
+  after every wait. An app unpinned with its bundle still installed, or replaced, during a launch, a
+  capture-readiness wait or a window lookup gets nothing more done for it.
 - Checked by `Tests/checks/mac-dock` (the wire, the gate, membership, and real bundles in a scratch folder
   replaced, rewritten and removed) with its mutants, and by `MacDockTest` on the Galaxy.
 

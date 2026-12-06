@@ -94,6 +94,45 @@ package struct MacDockInstallation: Equatable, Sendable {
     }
 }
 
+/// A Dock open's last check, made on the main thread immediately before each thing the Mac does for it (an open, a
+/// reopen, an activation, a window brought forward or unminimized), after every wait, in both viewer modes: the
+/// tile's app is still the installation the catalog showed, and the Dock, read again now (`dock`), still lists the
+/// tile. An app unpinned (its bundle still installed), quit while not pinned, removed or replaced during a launch,
+/// a capture-readiness wait or a window lookup gets nothing more done for it.
+package struct MacDockActCheck: Sendable {
+    package let entry: MacDockEntry
+    private let dock: @Sendable () -> [MacDockLayout.Item]
+
+    package init(entry: MacDockEntry, dock: @escaping @Sendable () -> [MacDockLayout.Item]) {
+        self.entry = entry; self.dock = dock
+    }
+
+    package enum Verdict: Equatable, Sendable {
+        case allowed
+        /// The app at the tile's path is not the installation the catalog showed (removed, replaced, changed).
+        case replaced
+        /// The Dock no longer lists the tile.
+        case undocked
+    }
+
+    /// The installation first (three file-metadata reads), then the Dock.
+    package func verdict() -> Verdict {
+        guard entry.installation.stillAt(entry.bundlePath) else { return .replaced }
+        return entry.stillDocked(in: dock()) ? .allowed : .undocked
+    }
+
+    package func allows() -> Bool { verdict() == .allowed }
+
+    /// What a device is told when the check refuses.
+    package func note(_ verdict: Verdict) -> String? {
+        switch verdict {
+        case .allowed: nil
+        case .replaced: "\(entry.name) is no longer available on this Mac."
+        case .undocked: "\(entry.name) is no longer in the Mac’s Dock."
+        }
+    }
+}
+
 /// Full Screen Mirror's checks on a Dock open, made immediately before the Mac acts and again after any wait.
 package enum MacDockMirrorGate {
     /// The open was made under the Mirror control grant the picture has now: the scope the device showed at the

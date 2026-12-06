@@ -285,6 +285,24 @@ check(MacDockInstallation.read(bundlePath: makeBundle("Missing.app", executable:
 try! fm.removeItem(atPath: toolPath)
 check(tool.map { $0.stillAt(toolPath) } == false && MacDockInstallation.read(bundlePath: toolPath) == nil,
       "a removed app has no installation")
+
+// An open's last check, right before each act (open, reopen, activation): the Dock and the installation, read then.
+final class DockNow: @unchecked Sendable { var items: [MacDockLayout.Item] = [] }
+let actPath = makeBundle("Act.app"), dockNowBox = DockNow()
+let actTile = MacDockLayout.Item(url: URL(fileURLWithPath: actPath), running: false)
+let act = MacDockActCheck(entry: MacDockEntry(bundlePath: actPath, bundleID: "com.example.tool", name: "Act", running: false,
+                                              dockPath: actPath, installation: MacDockInstallation.read(bundlePath: actPath)!),
+                          dock: { dockNowBox.items })
+dockNowBox.items = [actTile]
+check(act.verdict() == .allowed && act.allows() && act.note(.allowed) == nil,
+      "an open acts while the Dock lists its tile and its installation is the one the catalog showed")
+dockNowBox.items = []
+let unpinnedVerdict = act.verdict()
+dockNowBox.items = [actTile]
+_ = makeBundle("Act.app", body: "#!/bin/sh\nexit 1\n")
+check(unpinnedVerdict == .undocked && act.verdict() == .replaced && !act.allows()
+          && act.note(.undocked) == "Act is no longer in the Mac’s Dock.",
+      "unpinned with its bundle still installed, or replaced at the same path, after the tap was verified: it acts on nothing")
 try? fm.removeItem(at: scratch)
 
 // MARK: Full Screen Mirror: the control grant, the display and the running copy, checked right before acting
