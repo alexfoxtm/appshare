@@ -2736,8 +2736,9 @@ class StreamView(
     }
 
     /**
-     * With the Dock shown, a touch on the picture outside it hides the Dock and goes no further. Any touch on the
-     * picture brings the handle back.
+     * With the Dock shown, a touch on the picture outside it hides the Dock and goes no further. A touch on the Full
+     * Screen Mirror toolbar hides it too, and the toolbar's action still runs in the same tap; the desktop control
+     * opens and closes the Dock itself. Any touch on the picture brings the handle back.
      */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -2754,6 +2755,9 @@ class StreamView(
                     return true
                 }
                 if (dockPresence.wantsScreenTouch(now)) setDockPresence(dockPresence.touchedScreen(now))
+            } else if (dockPresence.shown && viewerMirrorMode && hits(bar, x, y) &&
+                !hits(mirrorHeaderColumns[mirrorDisplayButton] ?: mirrorDisplayButton, x, y)) {
+                setDockPresence(dockPresence.tappedOutside(dockClock()))
             }
         }
         if (dockSwallowing) {
@@ -2761,6 +2765,15 @@ class StreamView(
             return true
         }
         return super.dispatchTouchEvent(ev)
+    }
+
+    /** Whether a shown [view] of this layout covers the point, in this view's coordinates. */
+    private fun hits(view: View, x: Int, y: Int): Boolean {
+        if (!view.isShown) return false
+        val box = Rect()
+        view.getDrawingRect(box)
+        offsetDescendantRectToMyCoords(view, box)
+        return box.contains(x, y)
     }
 
     private fun canSendMirrorInput(): Boolean {

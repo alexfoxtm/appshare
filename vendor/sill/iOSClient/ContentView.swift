@@ -840,6 +840,8 @@ struct ContentView: View {
                         }
                     }
                     .frame(height: bar.height)
+                    // A tap between the buttons is a tap outside the Dock too.
+                    .background(Color.clear.contentShape(Rectangle()).onTapGesture(perform: mirrorToolbarTouched))
                 }
                 .frame(width: max(0, room.width - 2 * bar.padding), height: height)
                 .padding(.horizontal, bar.padding)
@@ -867,11 +869,24 @@ struct ContentView: View {
         client.viewerModePending != nil || client.lockWhy != nil || client.lockShade != nil
     }
 
+    /// A tap on the Mirror toolbar is a tap outside the Dock: it hides a shown Dock, and the toolbar's action
+    /// still runs in the same tap.
+    private func mirrorToolbarTouched() {
+        guard mirrorDock.shown else { return }
+        let now = DockClock.now
+        mirrorDock.tappedOutside(at: now)
+        mirrorDockNow = now
+    }
+
+    /// `opensDock`: the desktop control, which opens and closes the Dock itself.
     private func mirrorToolbarButton(open: Bool, symbol: String, label: String, accessibilityLabel: String,
-                                     metrics: BarMetrics, availableWhileBusy: Bool = false,
+                                     metrics: BarMetrics, availableWhileBusy: Bool = false, opensDock: Bool = false,
                                      action: @escaping () -> Void) -> some View {
         BarButton(open: open, width: metrics.buttonWidth, height: metrics.buttonHeight,
-                  accessibilityLabel: accessibilityLabel, action: action) {
+                  accessibilityLabel: accessibilityLabel, action: {
+                      if !opensDock { mirrorToolbarTouched() }
+                      action()
+                  }) {
             VStack(spacing: metrics.buttonSpacing) {
                 Image(systemName: symbol).font(.system(size: 22))
                     .foregroundStyle(open ? Palette.accent : Palette.text)
@@ -892,7 +907,7 @@ struct ContentView: View {
         let offered = mirrorDockOffered
         return mirrorToolbarButton(open: mirrorDock.shown, symbol: "desktopcomputer", label: "Display",
                                    accessibilityLabel: mirrorDock.shown ? "Hide Dock" : "Show desktops and displays",
-                                   metrics: metrics) {
+                                   metrics: metrics, opensDock: true) {
             guard offered else { return }
             mirrorDock.toggle(at: DockClock.now)
             mirrorDockNow = DockClock.now

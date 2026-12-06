@@ -27,7 +27,8 @@ import java.util.concurrent.TimeUnit
 /**
  * The Full Screen Mirror toolbar and Dock in a real [StreamView]: the toolbar's Fill/Fit button switches Fill to
  * Fit and back, and each choice is saved; the Dock hides 3 s after the toolbar opens it, with no other event, and
- * the idle handle fades; one display with no Spaces still has a Dock with its shortcuts, and the toolbar opens it.
+ * the idle handle fades; one display with no Spaces still has a Dock with its shortcuts, and the toolbar opens it;
+ * a tap on the toolbar while the Dock is shown hides it, and the toolbar's action runs in the same tap.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE, qualifiers = "w375dp-h720dp-mdpi")
@@ -142,6 +143,20 @@ class MirrorDockViewTest {
         assertTrue(scale.isEnabled)
         scale.performClick()
         assertEquals("its Fill/Fit shortcut works", PictureScale.FIT, stream.mirrorScale)
+    }
+
+    @Test fun aToolbarTapWhileTheDockIsShownHidesItAndTheToolbarActionRuns() {
+        val stream = mirror(desktops = true)
+        stream.tap(stream.desktopButton())
+        assertEquals("the toolbar's desktop control opens the Dock", View.VISIBLE, stream.dock().visibility)
+        stream.tap(stream.scaleButton())
+        assertEquals("a tap on the toolbar hides the Dock", View.GONE, stream.dock().visibility)
+        assertEquals("and the toolbar's action runs in the same tap", PictureScale.FIT, stream.mirrorScale)
+        stream.tap(stream.desktopButton())
+        assertEquals(View.VISIBLE, stream.dock().visibility)
+        stream.tap(stream.desktopButton())
+        assertEquals("the desktop control still closes the Dock it opened", View.GONE, stream.dock().visibility)
+        assertNotNull(stream.toolbarButton("viewer_dock_show"))
     }
 }
 
