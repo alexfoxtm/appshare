@@ -43,6 +43,7 @@ import android.view.WindowManager
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -244,24 +245,22 @@ class StreamView(
     private var viewerMirrorPictureScope: String? = null
     private var mirrorGalleryAvailable = false
     private var mirrorPicturePresented = false
-    private val mirrorPreviewRail = MirrorSpacesRail(context) { tile ->
-        val mirror = mirrorControls
-        val workspaces = mirror?.workspaces
-        val spaces = mirror?.spaces
-        when {
-            (tile.space == null || tile.displayOnly) && mirrorActionsAvailable() && !mirrorChanging() -> onMirrorDisplay(tile.display)
-            canSendMirrorInput() && workspaces != null -> onMirrorWorkspace(workspaces, tile.display, tile.space ?: "")
-            canSendMirrorInput() && spaces != null && tile.display == mirror.display -> onMirrorSpace(spaces, tile.space ?: "")
-        }
-    }
+    /** The Dock over the picture's bottom edge (MirrorDock.kt): hidden until its handle or the desktop control. */
+    private val dockBar = DockBar(context, pick = ::pickDock, shortcut = ::dockShortcut,
+        touched = { if (dockPresence.wantsDockTouch(dockClock())) setDockPresence(dockPresence.touchedDock(dockClock())) },
+        glyph = { viewerIcon(it) },
+        icon = { iconForApp(it) })
+    private val dockGrip = DockGrip(context) { setDockPresence(dockPresence.reveal(dockClock())) }
+    private var dockPresence = DockPresence()
+    private var dockItems = DockItems.NONE
+    private var dockSwallowing = false
+    private val dockTick = Runnable { setDockPresence(dockPresence.tick(dockClock())) }
     private val mirrorWorkspacePictures = LinkedHashMap<Pair<String, String>, Bitmap>()
     private val mirrorWorkspaceHostPictures = LinkedHashMap<Pair<String, String>, Bitmap>()
     private var mirrorWorkspacePictureOwner: String? = null
     private var copiedMirrorPicture: String? = null
     private var copyingMirrorPicture: String? = null
     private var mirrorWorkspaceCaptureEpoch = 0L
-    private var mirrorPreviewRailBounds: PixelRect? = null
-    private var mirrorPreviewPictureShift = 0
     private var mirrorControls: ViewerModes.Mirror? = null
     private var mirrorPending = false
     private var mirrorHostControlActive = false
@@ -545,8 +544,10 @@ class StreamView(
         padHint.visibility = GONE
         addView(padHint, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(touch, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        mirrorPreviewRail.visibility = GONE
-        addView(mirrorPreviewRail, LayoutParams(1, 1))
+        dockBar.visibility = GONE
+        addView(dockBar, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        dockGrip.visibility = GONE
+        addView(dockGrip, LayoutParams(1, 1))
 
         status.setTextColor(DesignTokens.Neutral.TEXT)
         status.textSize = 14f
@@ -761,7 +762,7 @@ class StreamView(
                     headerAction(mirrorGalleryButton, ViewerGlyph.WINDOW, "") { onMirrorGallery() }
                     mirrorGalleryButton.visibility = GONE
                     headerAction(mirrorKeyboardButton, ViewerGlyph.KEYBOARD, "") { toggleMirrorKeyboard() }
-                    headerAction(mirrorDisplayButton, ViewerGlyph.MIRROR, "", ::nextMirrorDisplay)
+                    headerAction(mirrorDisplayButton, ViewerGlyph.MIRROR, "", ::toggleDock)
                     headerAction(mirrorScaleButton, ViewerGlyph.FIT, "", ::toggleMirrorScale)
                     headerAction(mirrorControlButton, ViewerGlyph.POINTER, "", ::requestMirrorControl)
                     headerAction(viewerModeButton, ViewerGlyph.VIEWS, "", ::showViewerModeOptions)
@@ -804,7 +805,7 @@ class StreamView(
             val page = pages.maxByOrNull { it.width } ?: bounds
             val inset = dp(if (wideMirror) 22 else 14)
             bar.setPadding(page.left - bounds.left + inset, 0, bounds.right - page.right + inset, 0)
-            bar.minimumHeight = mirrorPreviewRail.compactMinimumHeight
+            bar.minimumHeight = dp(if (resources.configuration.screenWidthDp >= 600) 86 else 78)
             mirrorHeaderControl(viewerModeButton, context.getString(R.string.viewer_toolbar_views)).apply {
                 isEnabled = canChangeViewerMode
                 viewerModeButton.isEnabled = isEnabled
@@ -825,14 +826,14 @@ class StreamView(
             for (column in mirrorHeaderColumns.values) {
                 if (column.layoutParams.width != columnWidth) column.layoutParams = LinearLayout.LayoutParams(columnWidth, LayoutParams.WRAP_CONTENT)
             }
+            // The desktop control opens and closes the Dock, whose tiles pick displays and desktops.
             mirrorHeaderControl(mirrorDisplayButton, context.getString(R.string.viewer_toolbar_desktop)).apply {
-                isEnabled = mirrorActionsAvailable() && !mirrorChanging() && (mirrorControls?.displays?.size ?: 0) > 1
+                isEnabled = !dockItems.isEmpty
                 mirrorDisplayButton.isEnabled = isEnabled
                 alpha = if (isEnabled) 1f else 0.5f
             }
             mirrorHeaderControl(sessionButton, context.getString(R.string.viewer_toolbar_settings))
             sessionButton.isEnabled = true
-            mirrorPreviewRail.visibility = if (mirrorPreviewRailEligible()) VISIBLE else INVISIBLE
             return
         }
         val split = pages.size == 2 && pages.first().width >= gutter + identityIcon + minimumWindowTabWidth &&
@@ -903,7 +904,6 @@ class StreamView(
         mirrorHeaderActive = active
         mirrorHeaderWide = active && wide
         bar.removeAllViews()
-        (mirrorPreviewRail.parent as? ViewGroup)?.removeView(mirrorPreviewRail)
         if (!active) {
             for ((child, params) in defaultHeaderChildren) {
                 (child.parent as? ViewGroup)?.removeView(child)
@@ -920,8 +920,6 @@ class StreamView(
             sessionButton.setImageDrawable(viewerIcon(ViewerGlyph.MORE))
             sessionButton.background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null,
                 pill(DesignTokens.Neutral.TEXT, dp(DesignTokens.MinTarget.ANDROID).toFloat() / 2))
-            addView(mirrorPreviewRail, LayoutParams(1, 1))
-            mirrorPreviewRail.visibility = GONE
             return
         }
         val views = mirrorHeaderControl(viewerModeButton, context.getString(R.string.viewer_toolbar_views))
@@ -931,12 +929,8 @@ class StreamView(
         val settings = mirrorHeaderControl(sessionButton, context.getString(R.string.viewer_toolbar_settings))
         for (column in listOf(views, scale, keyboard, desktop, settings)) (column.parent as? ViewGroup)?.removeView(column)
         bar.addView(views)
-        if (wide) {
-            bar.addView(mirrorPreviewRail, LinearLayout.LayoutParams(0, mirrorPreviewRail.compactMinimumHeight, 1f))
-        } else {
-            bar.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
-            addView(mirrorPreviewRail, LayoutParams(1, 1))
-        }
+        // The desktops moved to the Dock over the picture (MirrorDock.kt).
+        bar.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
         bar.addView(scale)
         bar.addView(keyboard)
         bar.addView(desktop)
@@ -2515,9 +2509,6 @@ class StreamView(
         viewerMirrorPictureScope = pictureScope
         mirrorGalleryAvailable = gallery
         mirrorPicturePresented = presented
-        if (scopeChanged || !gallery || !presented) {
-            mirrorPreviewRail.suspendActions()
-        }
         updateMirrorWorkspaceRail()
         requestLayout()
         if (gallery) {
@@ -2578,7 +2569,6 @@ class StreamView(
         mirrorWorkspacePictureOwner = null
         copiedMirrorPicture = null
         copyingMirrorPicture = null
-        mirrorPreviewRail.show(null, enabled = false, pictures = mirrorCardPictures())
     }
 
     /** The snapshot taken here wins. Otherwise the host's picture of that desktop, or nothing. */
@@ -2608,9 +2598,6 @@ class StreamView(
         val cards = mirrorControls?.workspaces?.displays?.flatMap { desk -> desk.ids.map { desk.display to it } } ?: emptyList()
         val keep = MirrorWorkspacePreviews.hostPicturesToKeep(cards, mirrorControls?.display).toSet()
         mirrorWorkspaceHostPictures.keys.retainAll(keep)
-        val mirror = mirrorControls ?: return
-        mirrorPreviewRail.show(mirror, enabled = mirrorActionsAvailable() && !mirrorChanging(),
-            pictures = mirrorCardPictures(), canControl = canSendMirrorInput())
     }
 
     private fun updateMirrorWorkspaceRail() {
@@ -2621,17 +2608,13 @@ class StreamView(
             clearMirrorWorkspacePictures()
         }
         mirrorWorkspacePictureOwner = launch
-        if (mirror == null) {
-            mirrorPreviewRail.suspendActions()
-            return
-        }
+        refreshDock()
+        if (mirror == null) return
         val listed = mirror.workspaces?.displays?.flatMap { desk -> desk.ids.map { desk.display to it } }
         if (listed != null) {
             val keep = MirrorWorkspacePreviews.hostPicturesToKeep(listed, mirror.display).toSet()
             mirrorWorkspaceHostPictures.keys.retainAll(keep)
         }
-        val enabled = mirrorActionsAvailable() && !mirrorChanging()
-        mirrorPreviewRail.show(mirror, enabled = enabled, pictures = mirrorCardPictures(), canControl = canSendMirrorInput())
         captureMirrorWorkspacePreview()
     }
 
@@ -2662,12 +2645,191 @@ class StreamView(
                 copiedMirrorPicture = token
                 mirrorWorkspacePictures[mirror.display to space] = bitmap
                 while (mirrorWorkspacePictures.size > 16) mirrorWorkspacePictures.remove(mirrorWorkspacePictures.keys.first())
-                mirrorPreviewRail.show(current, enabled = mirrorActionsAvailable() && !mirrorChanging(),
-                    pictures = mirrorCardPictures(), canControl = canSendMirrorInput())
             }, Handler(Looper.getMainLooper()))
         } catch (_: IllegalArgumentException) {
             copyingMirrorPicture = null
         }
+    }
+
+    // The Dock (MirrorDock.kt, DockBar.kt). It floats over the bottom of the picture pane, so a folded screen keeps it
+    // on the picture's page, and it reserves no room: the picture keeps its size and place under it.
+
+    private fun dockClock() = SystemClock.uptimeMillis()
+
+    private fun talkBackOn() =
+        (context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager)?.isTouchExplorationEnabled == true
+
+    private fun dockEligible() = fieldForeground && !signInOpen && !viewerModeLandingVisible && macTerminalPane == null &&
+        !waiting && hostList?.locked != true && viewerMirrorMode && mirrorControls != null && hasMirrorPicture()
+
+    /** The tiles for what is shown now; none while the picture is not there to switch. */
+    private fun refreshDock() {
+        val items = if (!dockEligible()) DockItems.NONE else DockModel.mirror(mirrorControls,
+            canPickDisplay = mirrorActionsAvailable() && !mirrorChanging(), canSwitchDesktop = canSendMirrorInput())
+        dockItems = items
+        if (items.isEmpty) dockPresence = dockPresence.emptied(dockClock())
+        dockBar.show(items, if (viewerMirrorMode && !items.isEmpty) dockShortcuts() else emptyList())
+        applyDock()
+    }
+
+    /** Fill or Fit, the keyboard and the Mirror controls: the header's actions, reachable from the Dock too. */
+    private fun dockShortcuts(): List<DockShortcut> {
+        val fill = mirrorScale == PictureScale.FILL
+        val keyboard = mirrorInput != null
+        return listOf(
+            DockShortcut("scale", if (fill) ViewerGlyph.FIT else ViewerGlyph.FILL, mirrorScaleLabel(),
+                context.getString(if (fill) R.string.viewer_mirror_scale_to_fit else R.string.viewer_mirror_scale_to_fill),
+                enabled = hasMirrorPicture() && !waiting),
+            DockShortcut("keyboard", ViewerGlyph.KEYBOARD, context.getString(R.string.viewer_toolbar_keyboard),
+                context.getString(if (keyboard) R.string.viewer_mirror_hide_keyboard else R.string.viewer_mirror_show_keyboard),
+                on = keyboard, enabled = canSendMirrorInput()),
+            DockShortcut("settings", ViewerGlyph.SETTINGS, context.getString(R.string.viewer_toolbar_settings),
+                context.getString(R.string.viewer_toolbar_settings)),
+        )
+    }
+
+    private fun setDockPresence(next: DockPresence) {
+        if (next == dockPresence) return
+        dockPresence = next
+        applyDock()
+    }
+
+    private fun applyDock() {
+        val now = dockClock()
+        val bar = dockPresence.shown && !dockItems.isEmpty
+        if ((dockBar.visibility == VISIBLE) != bar) dockBar.visibility = if (bar) VISIBLE else GONE
+        val grip = !dockItems.isEmpty && dockPresence.handleVisible(now, talkBackOn())
+        when {
+            dockItems.isEmpty -> {
+                dockGrip.animate().cancel()
+                dockGrip.visibility = GONE
+            }
+            grip -> if (dockGrip.visibility != VISIBLE || dockGrip.alpha < 1f) {
+                if (dockGrip.visibility != VISIBLE) {
+                    dockGrip.alpha = 0f
+                    dockGrip.visibility = VISIBLE
+                }
+                dockGrip.animate().alpha(1f).setDuration(200L).withEndAction(null)
+            }
+            dockGrip.visibility == VISIBLE -> dockGrip.animate().alpha(0f).setDuration(250L).withEndAction {
+                // A faded handle takes no touch: the picture under it is the Mac's.
+                if (!dockPresence.handleVisible(dockClock(), talkBackOn())) dockGrip.visibility = INVISIBLE
+            }
+            dockGrip.visibility == GONE -> dockGrip.visibility = INVISIBLE
+        }
+        if (viewerMirrorMode) {
+            // Full Screen Mirror's desktop control opens and closes the Dock.
+            val label = context.getString(if (dockPresence.shown) R.string.viewer_dock_hide else R.string.viewer_dock_show)
+            mirrorDisplayButton.contentDescription = label
+            mirrorDisplayButton.tooltipText = label
+        }
+        removeCallbacks(dockTick)
+        dockPresence.nextChange(now)?.let { postDelayed(dockTick, (it - now).coerceAtLeast(16L)) }
+    }
+
+    private fun toggleDock() {
+        if (dockItems.isEmpty) return
+        setDockPresence(dockPresence.toggled(dockClock()))
+    }
+
+    /** A display tile does what the display picker does; a desktop tile what the desktop rail did. */
+    private fun pickDock(tile: DockTile) {
+        val mirror = mirrorControls ?: return
+        when (val action = tile.action) {
+            is DockAction.Display -> {
+                if (!mirrorActionsAvailable() || mirrorChanging() || action.id == mirror.display ||
+                    mirror.displays.none { it.id == action.id }) return
+                setDockPresence(dockPresence.picked(dockClock()))
+                cancelMirrorInput(notify = true)
+                mirrorRequestedDisplay = action.id
+                onMirrorDisplay(action.id)
+                if (!mirrorPending) mirrorRequestedDisplay = null
+                updateAppBar()
+            }
+            is DockAction.Desktop -> {
+                if (!canSendMirrorInput() || action.display != mirror.display) return
+                val workspaces = mirror.workspaces
+                val group = workspaces?.displays?.firstOrNull { it.display == mirror.display }
+                val spaces = mirror.spaces
+                when {
+                    workspaces != null && group != null -> {
+                        if (action.space !in group.ids || action.space == group.current) return
+                        setDockPresence(dockPresence.picked(dockClock()))
+                        onMirrorWorkspace(workspaces, action.display, action.space)
+                    }
+                    spaces != null -> {
+                        if (action.space !in spaces.ids || action.space == spaces.current) return
+                        setDockPresence(dockPresence.picked(dockClock()))
+                        onMirrorSpace(spaces, action.space)
+                    }
+                }
+            }
+            is DockAction.Window, DockAction.OtherApps -> Unit
+        }
+    }
+
+    private fun dockShortcut(key: String) {
+        when (key) {
+            "scale" -> {
+                setDockPresence(dockPresence.touchedDock(dockClock()))
+                if (hasMirrorPicture() && !waiting) toggleMirrorScale()
+            }
+            "keyboard" -> if (canSendMirrorInput()) {
+                setDockPresence(dockPresence.picked(dockClock()))
+                toggleMirrorKeyboard()
+            }
+            "settings" -> {
+                setDockPresence(dockPresence.picked(dockClock()))
+                showAppControls()
+            }
+        }
+    }
+
+    /** At the bottom of the picture pane, centred; the handle above the screen's edge. */
+    private fun positionDock(slot: PixelRect) {
+        val gutter = dp(DesignTokens.Space.SM_DP) + dp(4)
+        if (dockBar.visibility != GONE) {
+            dockBar.measure(MeasureSpec.makeMeasureSpec((slot.width - 2 * gutter).coerceAtLeast(0), MeasureSpec.AT_MOST),
+                MeasureSpec.makeMeasureSpec(slot.height.coerceAtLeast(0), MeasureSpec.AT_MOST))
+            val left = slot.left + (slot.width - dockBar.measuredWidth) / 2
+            val bottom = slot.bottom - dp(10)
+            dockBar.layout(left, bottom - dockBar.measuredHeight, left + dockBar.measuredWidth, bottom)
+        }
+        if (dockGrip.visibility != GONE) {
+            val w = dockGrip.widthPx
+            val h = dockGrip.heightPx
+            dockGrip.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+            val left = slot.left + (slot.width - w) / 2
+            dockGrip.layout(left, slot.bottom - h, left + w, slot.bottom)
+        }
+    }
+
+    /**
+     * With the Dock shown, a touch on the picture outside it hides the Dock and goes no further. Any touch on the
+     * picture brings the handle back.
+     */
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            dockSwallowing = false
+            val x = ev.x.toInt()
+            val y = ev.y.toInt()
+            if (!dockItems.isEmpty && displayedSlot.contains(x, y)) {
+                val now = dockClock()
+                val onDock = dockBar.visibility == VISIBLE && x >= dockBar.left && x < dockBar.right &&
+                    y >= dockBar.top && y < dockBar.bottom
+                if (dockPresence.shown && !onDock) {
+                    setDockPresence(dockPresence.tappedOutside(now))
+                    dockSwallowing = true
+                    return true
+                }
+                if (dockPresence.wantsScreenTouch(now)) setDockPresence(dockPresence.touchedScreen(now))
+            }
+        }
+        if (dockSwallowing) {
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) dockSwallowing = false
+            return true
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     private fun canSendMirrorInput(): Boolean {
@@ -2721,14 +2883,6 @@ class StreamView(
         onMirrorControl(start)
         if (!mirrorPending) mirrorRequestedControl = null
         updateAppBar()
-    }
-
-    private fun nextMirrorDisplay() {
-        val mirror = mirrorControls ?: return
-        if (!mirrorActionsAvailable() || mirrorChanging() || mirror.displays.size < 2) return
-        val current = mirror.displays.indexOfFirst { it.id == mirror.display }
-        if (current < 0) return
-        onMirrorDisplay(mirror.displays[(current + 1) % mirror.displays.size].id)
     }
 
     private fun showMirrorDisplays() {
@@ -2819,12 +2973,9 @@ class StreamView(
         }
         val slots = Surfaces.visible(Surfaces.SESSION_HEADER, caps)
         val controlling = canSendMirrorInput()
+        refreshDock()
         if (viewerMirrorMode) {
-            val displayLabel = mirrorDisplayName()?.let { context.getString(R.string.viewer_mirror_selected_display, it) }
-                ?: context.getString(R.string.viewer_mirror_display)
-            mirrorDisplayButton.contentDescription = displayLabel
-            mirrorDisplayButton.tooltipText = displayLabel
-            mirrorDisplayButton.isEnabled = !mirrorChanging()
+            mirrorDisplayButton.isEnabled = !dockItems.isEmpty
             val controlLabel = context.getString(if (canStopMirrorControl()) R.string.viewer_mirror_stop_control
                 else R.string.viewer_mirror_start_control)
             mirrorControlButton.contentDescription = controlLabel
@@ -2855,7 +3006,7 @@ class StreamView(
             if (mirrorGalleryAvailable && hasMirrorPicture() && !waiting && !signInOpen) add(mirrorGalleryButton)
             if (mirrorActionsAvailable()) {
                 if (controlling) add(mirrorKeyboardButton)
-                if ((mirrorControls?.displays?.size ?: 0) > 1) add(mirrorDisplayButton)
+                if (!dockItems.isEmpty) add(mirrorDisplayButton)
                 if (mirrorControls?.let { it.canControl && !it.automaticControl } == true) add(mirrorControlButton)
             }
             if (canChangeViewerMode) add(viewerModeButton)
@@ -3384,7 +3535,12 @@ class StreamView(
                 item.isEnabled = button.isEnabled
                 item.text = button.contentDescription
             }
-            mirrorRow(displayRow, mirrorDisplayButton)
+            displayRow?.apply {
+                visibility = if (mirrorActionsAvailable() && (mirrorControls?.displays?.size ?: 0) > 1) VISIBLE else GONE
+                isEnabled = !mirrorChanging()
+                text = mirrorDisplayName()?.let { context.getString(R.string.viewer_mirror_selected_display, it) }
+                    ?: context.getString(R.string.viewer_mirror_display)
+            }
             val spaces = mirrorControls?.spaces
             spaceRow?.apply {
                 visibility = if (spaces != null && mirrorActionsAvailable()) VISIBLE else GONE
@@ -3752,13 +3908,10 @@ class StreamView(
 
     private fun liveBottom() = StreamPicture.liveBottom(height, streamWindowHeight, systemBottom, imeBottom)
 
-    private fun pictureSlot(reserveMirrorPreviews: Boolean = true): PixelRect {
+    private fun pictureSlot(): PixelRect {
         val safe = PixelRect(safeLeft, safeTop, width - safeRight, liveBottom())
         val barRect = PixelRect(bar.left, bar.top, bar.right, bar.bottom)
-        val slot = StreamPicture.usableSlot(picturePane(), safe, barRect, controlBand(), terminalKeysBounds)
-        if (!reserveMirrorPreviews || mirrorHeaderWide) return slot
-        val inset = mirrorPreviewLayout(slot)?.pictureInset ?: 0
-        return slot.copy(top = slot.top + inset)
+        return StreamPicture.usableSlot(picturePane(), safe, barRect, controlBand(), terminalKeysBounds)
     }
 
     private fun modalWorkspace(preferTabletopPicture: Boolean = false): PixelRect {
@@ -3801,13 +3954,6 @@ class StreamView(
     private fun keyboardCrop(slot: PixelRect, fit: RectF = pictureFitRoom()): Boolean =
         keyboardCropsPicture() && (slot.top > fit.top || slot.bottom < fit.bottom)
 
-    private fun fitted(r: RectF): RectF {
-        if (r.width() <= 0f || r.height() <= 0f) return RectF()
-        val s = min(r.width() / videoW, r.height() / videoH)
-        val w = videoW * s; val h = videoH * s
-        return RectF(r.centerX() - w / 2, r.centerY() - h / 2, r.centerX() + w / 2, r.centerY() + h / 2)
-    }
-
     /** Fill only in Full Screen Mirror. A window share fits, as before. */
     private fun pictureScale() = if (viewerMirrorMode) mirrorScale else PictureScale.FIT
 
@@ -3824,23 +3970,6 @@ class StreamView(
         return if (cropped && applyKeyboardPan && (keyboardPanX != 0f || keyboardPanY != 0f)) {
             picture.pan(slot, keyboardPanX, keyboardPanY)
         } else picture
-    }
-
-    private fun mirrorPreviewRailEligible(): Boolean =
-        mirrorPreviewRail.hasCards && (mirrorControls != null && mirrorPicturePresented && hasMirrorPicture() && !waiting ||
-            mirrorControls == null && (mirrorPending || mirrorSpacePending)) &&
-            fieldForeground && !signInOpen && !viewerModeLandingVisible && macTerminalPane == null
-
-    private fun mirrorPreviewLayout(slot: PixelRect): MirrorPreviewLayout? {
-        if (!mirrorPreviewRailEligible()) return null
-        val gutter = dp(if (resources.configuration.screenWidthDp >= 600) 16 else 8)
-        val railHeight = mirrorPreviewRail.compactMinimumHeight
-        val fit = fitted(slot.toRectF())
-        val fittedPicture = StreamPicture.place(PixelRect(fit.left.toInt(), fit.top.toInt(),
-            fit.right.toInt(), fit.bottom.toInt()), slot, false, null, 0)
-        return fittedPicture.previewRailLayout(slot, mirrorPreviewRail.compactMinimumWidth,
-            railHeight, gutter, dp(DesignTokens.Space.SM_DP), dp(DesignTokens.MinTarget.ANDROID),
-            reuseLetterbox = zoom == 1f && pictureScale() == PictureScale.FIT && !keyboardCropsPicture())
     }
 
     private fun videoRect(): RectF = displayedPicture.frame.toRectF()
@@ -3869,17 +3998,7 @@ class StreamView(
         displayedSlot = slot
         laidOutTerminalPicture = canOpenTerminalKeyboard()
         if (laidOutTerminalPicture) post { onViewportChanged() }
-        val fittedPicture = projectPicture(slot)
-        val preview = if (mirrorHeaderWide && mirrorPreviewRailEligible()) {
-            MirrorPreviewLayout(PixelRect(bar.left + mirrorPreviewRail.left, bar.top + mirrorPreviewRail.top,
-                bar.left + mirrorPreviewRail.right, bar.top + mirrorPreviewRail.bottom), 0, 0)
-        } else mirrorPreviewLayout(pictureSlot(reserveMirrorPreviews = false))
-        mirrorPreviewRailBounds = preview?.rail
-        val hasPreview = preview != null && mirrorPreviewRail.hasCards
-        val shift = preview?.pictureShift?.takeIf { hasPreview } ?: 0
-        if (zoom == 1f && mirrorPreviewPictureShift != shift) touch.cancelGesture()
-        mirrorPreviewPictureShift = shift
-        val picture = fittedPicture.shiftDown(slot, shift)
+        val picture = projectPicture(slot)
         if (!wholeHost && picture != displayedPicture) touch.pictureChangedUnderTap()
         displayedPicture = picture
         displayedPanShare = panShare()
@@ -3890,7 +4009,7 @@ class StreamView(
                 MeasureSpec.makeMeasureSpec(rect.height, MeasureSpec.EXACTLY))
             surface.layout(rect.left, rect.top, rect.right, rect.bottom)
         }
-        if (!mirrorHeaderWide) positionStrip(mirrorPreviewRail, mirrorPreviewRailBounds.takeIf { hasPreview })
+        positionDock(slot)
         captureMirrorWorkspacePreview()
         positionInlineUi(videoRect(), slot.toRectF())
         terminalInput?.let { input ->
@@ -4251,8 +4370,7 @@ class StreamView(
 
     private fun zoomPicture(scale: Float, fromX: Float, fromY: Float, toX: Float, toY: Float) {
         val slot = pictureSlot()
-        val fittedBefore = projectPicture(slot)
-        val before = if (zoom == 1f) fittedBefore.shiftDown(slot, mirrorPreviewPictureShift).frame else fittedBefore.frame
+        val before = projectPicture(slot).frame
         if (before.width <= 0 || before.height <= 0) return
         val x = (fromX - before.left) / before.width
         val y = (fromY - before.top) / before.height

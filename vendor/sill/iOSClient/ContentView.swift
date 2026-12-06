@@ -173,18 +173,6 @@ private struct ViewerModeChooser: View {
 }
 
 struct ContentView: View {
-    private struct MirrorWorkspaceTile: Identifiable {
-        let display: String
-        let name: String
-        let displayIndex: Int
-        let space: String?
-        let index: Int?
-        let revision: String?
-        let selected: Bool
-        var id: String { display + ":" + (space ?? "display") }
-        var title: String { index.map { "Desktop \($0 + 1)" } ?? name }
-    }
-
     @StateObject private var client = StreamClient()
     /// Tells the host what this device sees, once a second while connected. Also covers the DEBUG
     /// harness's `-SillLive 1` session, which runs on this same client.
@@ -193,7 +181,9 @@ struct ContentView: View {
     @Environment(\.duoEnvironment) private var duoEnvironment
     @State private var choosingMode = false
     @State private var showingMirrorPreviews = false
-    @State private var mirrorWorkspaceTiles: [MirrorWorkspaceTile] = []
+    /// The Dock over the Mirror picture (MirrorDock.swift): hidden until its handle or the desktop control.
+    @State private var mirrorDock = DockPresence()
+    @State private var mirrorDockNow: TimeInterval = 0
     @State private var showingMirrorControls = false
     @State private var pendingMirrorControl: (() -> Void)?
     @State private var mirrorControlsKeyboard: (picture: ViewerModeState.MirrorInputPicture, shown: Bool, automatic: Bool)?
@@ -303,10 +293,7 @@ struct ContentView: View {
         .sheet(isPresented: $showingMirrorControls, onDismiss: finishMirrorControl) {
             mirrorControlsSheet
         }
-        let workspaceLifecycle = sheets.onChange(of: client.viewerMirror, initial: true) { _, mirror in
-            if let mirror { mirrorWorkspaceTiles = workspaceTiles(in: mirror) }
-        }
-        .onChange(of: mirrorFramingName, initial: true) { _, name in
+        let workspaceLifecycle = sheets.onChange(of: mirrorFramingName, initial: true) { _, name in
             mirrorZoom.setFraming(.saved(name))
         }
         let mirrorLifecycle = workspaceLifecycle.alert("Allow Control on the Mac", isPresented: $showingMirrorControlHelp) {
@@ -316,7 +303,7 @@ struct ContentView: View {
         }
         .onChange(of: client.connected) { _, connected in
             if !connected {
-                mirrorWorkspaceTiles = []
+                mirrorDock = DockPresence()
                 choosingMode = false
                 showingMirrorPreviews = false
                 showingMirrorControls = false
@@ -325,7 +312,7 @@ struct ContentView: View {
         }
         .onChange(of: client.viewerModePicked) { _, mode in
             if mode != .mirror {
-                mirrorWorkspaceTiles = []
+                mirrorDock = DockPresence()
                 showingMirrorPreviews = false
                 showingMirrorControls = false
                 showingMirrorControlHelp = false
@@ -353,7 +340,7 @@ struct ContentView: View {
         }
         .onChange(of: client.lockWhy) { _, why in
             if why != nil {
-                mirrorWorkspaceTiles = []
+                mirrorDock = DockPresence()
                 choosingMode = false
                 showingMirrorPreviews = false
                 showingMirrorControls = false
@@ -361,14 +348,10 @@ struct ContentView: View {
             }
         }
         .onChange(of: client.lockShade != nil) { _, locked in
-            if locked { mirrorWorkspaceTiles = [] }
+            if locked { mirrorDock = DockPresence() }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active {
-                mirrorWorkspaceTiles = []
-            } else if let mirror = client.viewerMirror, client.lockWhy == nil, client.lockShade == nil {
-                mirrorWorkspaceTiles = workspaceTiles(in: mirror)
-            }
+            if phase != .active { mirrorDock = DockPresence() }
         }
         // Tells MacMenuHub which window shows this session: the iPad's menu bar shows its menus while
         // it is the app's one window.
@@ -507,114 +490,61 @@ struct ContentView: View {
         }
     }
 
-    private func workspaceTiles(in mirror: ViewerMirrorState) -> [MirrorWorkspaceTile] {
-        if let topology = mirror.workspaces, topology.valid {
-            return topology.displays.flatMap { group in
-                guard let displayIndex = mirror.displays.firstIndex(where: { $0.id == group.display }) else {
-                    return [MirrorWorkspaceTile]()
-                }
-                let display = mirror.displays[displayIndex]
-                return group.ids.enumerated().map { index, id in
-                    MirrorWorkspaceTile(display: display.id, name: display.name,
-                                        displayIndex: displayIndex,
-                                        space: id, index: index,
-                                        revision: topology.revision,
-                                        selected: display.id == mirror.display && id == group.current)
-                }
-            }
-        }
-        return mirror.displays.enumerated().flatMap { displayIndex, display in
-            if display.id == mirror.display, let spaces = mirror.spaces, spaces.valid {
-                return spaces.ids.enumerated().map { index, id in
-                    MirrorWorkspaceTile(display: display.id, name: display.name,
-                                        displayIndex: displayIndex,
-                                        space: id, index: index,
-                                        revision: spaces.revision, selected: id == spaces.current)
-                }
-            }
-            return [MirrorWorkspaceTile(display: display.id, name: display.name,
-                                        displayIndex: displayIndex,
-                                        space: nil, index: nil,
-                                        revision: nil, selected: display.id == mirror.display)]
+    /// The Dock's tiles: display tiles with more than one display, then the shown display's desktops. A
+    /// locked Mac and a scene in the background show none.
+    private var mirrorDockItems: DockItems {
+        guard scenePhase == .active, client.lockWhy == nil, client.lockShade == nil, !openingMirrorDisplay else { return .none }
+        return DockModel.mirror(client.viewerMirror, canPickDisplay: client.viewerModePending == nil,
+                                canSwitchDesktop: client.viewerModePending == nil && client.mirrorInputScope != nil)
+    }
+
+    /// A display tile does what the display picks do; a desktop tile what Mirror Controls' Spaces do.
+    private func pickMirrorDock(_ tile: DockTile) {
+        guard let mirror = client.viewerMirror, client.viewerModePending == nil else { return }
+        switch tile.action {
+        case .display(let display):
+            if display != mirror.display { client.selectMirrorDisplay(display) }
+        case .desktop(let display, let space):
+            guard display == mirror.display else { return }
+            let catalog = mirror.workspaces.flatMap { $0.valid ? $0.revision : nil }
+            guard let revision = catalog ?? mirror.spaces?.revision else { return }
+            client.selectMirrorWorkspace(display: display, space: space, revision: revision)
+        case .window, .otherApps:
+            break
         }
     }
 
-    private func canViewWorkspaceWithoutControl(_ tile: MirrorWorkspaceTile, in mirror: ViewerMirrorState?) -> Bool {
-        guard let mirror, mirror.controlScope == nil, mirror.inputPaused != true, tile.display != mirror.display else { return false }
-        guard let space = tile.space else { return true }
-        guard let topology = mirror.workspaces, topology.revision == tile.revision else { return false }
-        return topology.displays.first(where: { $0.display == tile.display })?.current == space
+    /// The toolbar's actions, reachable from the Dock as well: Fill or Fit, the keyboard, Mirror Controls.
+    private var mirrorDockShortcuts: [DockShortcut] {
+        let fill = mirrorFraming == .fill
+        return [
+            DockShortcut(id: "framing", symbol: mirrorFramingSymbol, label: fill ? "Fit" : "Fill",
+                         accessibilityLabel: fill ? "Fit the whole Mac display" : "Fill the screen with the Mac display",
+                         enabled: !mirrorBarBusy) {
+                mirrorDock.touchedDock(at: DockClock.now)
+                toggleMirrorFraming()
+            },
+            DockShortcut(id: "keyboard", symbol: "keyboard", label: "Keyboard",
+                         accessibilityLabel: mirrorKeyboard ? "Hide Keyboard" : "Show Keyboard", on: mirrorKeyboard,
+                         enabled: !mirrorBarBusy && client.mirrorInputScope != nil) {
+                mirrorDock.picked(at: DockClock.now)
+                mirrorKeyboardAutomatic = false
+                mirrorOverlay.toggleKeyboard()
+            },
+            DockShortcut(id: "settings", symbol: "gearshape", label: "Settings", accessibilityLabel: "Mirror controls",
+                         on: showingMirrorControls, enabled: !mirrorBarBusy) {
+                mirrorDock.picked(at: DockClock.now)
+                openMirrorControls()
+            },
+        ]
     }
 
-    private func selectWorkspace(_ tile: MirrorWorkspaceTile) {
-        guard !tile.selected, let mirror = client.viewerMirror else { return }
-        if canViewWorkspaceWithoutControl(tile, in: mirror) {
-            client.selectMirrorDisplay(tile.display)
-        } else if let space = tile.space, let revision = tile.revision {
-            client.selectMirrorWorkspace(display: tile.display, space: space, revision: revision)
-        } else if mirror.display != tile.display {
-            client.selectMirrorDisplay(tile.display)
-        }
-    }
-
-    private func mirrorWorkspacePreviewValue(_ tile: MirrorWorkspaceTile) -> String {
-        if tile.selected { return "Current workspace" }
-        switch MirrorWorkspaceCardPicture.choose(hasLocal: client.mirrorWorkspacePreviews[tile.id] != nil,
-                                                 hasHost: client.mirrorWorkspaceHostPreviews[tile.id] != nil) {
-        case .local: return "Last seen preview"
-        case .host: return "Desktop preview"
-        case .none: return "Preview not yet available"
-        }
-    }
-
-    private func mirrorWorkspaceStrip(metrics: BarMetrics) -> some View {
-        ScrollViewReader { scroll in
-          ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: metrics.thumbSpacing) {
-                ForEach(mirrorWorkspaceTiles) { tile in
-                    Button { selectWorkspace(tile) } label: {
-                        WindowThumbnailPreview(image: client.mirrorWorkspaceImage(id: tile.id), icon: nil,
-                                               appName: tile.name, title: "", isActive: tile.selected,
-                                               width: metrics.thumbWidth, height: metrics.thumbHeight,
-                                               radius: metrics.thumbRadius, badge: 0, placeholderSymbol: "desktopcomputer")
-                            .overlay(alignment: .bottomLeading) {
-                                VStack(alignment: .leading, spacing: 0) {
-                                    Text(tile.title).lineLimit(1)
-                                    Text("Display \(tile.displayIndex + 1)").lineLimit(1)
-                                }
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(Palette.text)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 2)
-                                .background(Palette.bar.opacity(0.9), in: RoundedRectangle(cornerRadius: 4))
-                                .padding(4)
-                            }
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(client.viewerModePending != nil || client.viewerMirror == nil
-                        || (tile.space != nil && client.mirrorInputScope == nil
-                             && !canViewWorkspaceWithoutControl(tile, in: client.viewerMirror)))
-                    .accessibilityLabel("Display \(tile.displayIndex + 1), \(tile.name), \(tile.title)")
-                    .accessibilityValue(mirrorWorkspacePreviewValue(tile))
-                    .accessibilityHint("Opens this Mac workspace")
-                    .accessibilityAddTraits(tile.selected ? .isSelected : [])
-                    .id(tile.id)
-                }
-            }
-            .padding(.vertical, metrics.thumbPad)
-            .padding(.horizontal, 8)
-          }
-          .onChange(of: mirrorWorkspaceTiles.first(where: \.selected)?.id, initial: true) { _, selected in
-              if let selected { scroll.scrollTo(selected, anchor: .center) }
-          }
-        }
-        .frame(maxWidth: .infinity)
-        .mask(LinearGradient(stops: [.init(color: .black, location: 0),
-                                     .init(color: .black, location: metrics.thumbFade),
-                                     .init(color: .clear, location: 1)],
-                             startPoint: .leading, endPoint: .trailing))
-        .accessibilityLabel("Mac Workspaces")
+    /// Any touch on the picture brings the Dock's handle back (at most one update a second).
+    private func noteMirrorTouch() {
+        let now = DockClock.now
+        guard mirrorDock.wantsScreenTouch(at: now) else { return }
+        mirrorDock.touchedScreen(at: now)
+        mirrorDockNow = now
     }
 
     private var mirrorSurface: some View {
@@ -625,16 +555,25 @@ struct ContentView: View {
             if scenePhase == .active, !showingMirrorPreviews, !choosingMode {
                 InputOverlay(videoSize: client.videoSize,
                              send: { if let scope { client.sendViewerMirrorInput($0, scope: scope) } },
-                             setOwnPointer: { point, origin in if scope != nil { client.setOwnPointer(point, from: origin) } },
+                             setOwnPointer: { point, origin in
+                                 noteMirrorTouch()
+                                 if scope != nil { client.setOwnPointer(point, from: origin) }
+                             },
                              proxy: mirrorOverlay, isKeyboardShown: $mirrorKeyboard,
                              sendGesture: { gesture, fingers in
                                  guard let scope else { return false }
                                  return client.sendViewerMirrorGesture(TrackpadGesture(gesture: gesture.rawValue, fingers: fingers), scope: scope)
                              }, hostKeyRepeat: { scope == nil ? nil : client.hostKeyRepeat },
-                             readZoom: { mirrorZoom.zoom }, writeZoom: mirrorZoom.set,
+                             readZoom: { mirrorZoom.zoom }, writeZoom: { noteMirrorTouch(); mirrorZoom.set($0) },
                              acceptsNewPointer: { client.displayView.acceptsNewPointer },
                              inputGrantToken: { scope == client.mirrorInputScope ? scope : nil })
                     .id(scope ?? client.viewerModeState?.generation)
+            }
+            // The Dock floats over the picture's bottom edge and reserves no room: the picture keeps its
+            // size under it. Its touches never reach the Mac.
+            if scenePhase == .active, !showingMirrorPreviews, !choosingMode {
+                DockLayer(items: mirrorDockItems, shortcuts: mirrorDockShortcuts, icon: { _ in nil },
+                          presence: $mirrorDock, now: $mirrorDockNow, pick: pickMirrorDock)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -853,28 +792,19 @@ struct ContentView: View {
 
     private var mirrorModeBar: some View {
         let metrics = mirrorToolbarWidth < 600 ? BarMetrics.compact : mirrorBarMetrics
-        let minimumWidth = metrics.padding * 2 + metrics.buttonWidth * 5 + metrics.gap * 5 + metrics.thumbWidth
-        let stacksStrip = mirrorToolbarWidth < minimumWidth
-        let height = metrics.height + (stacksStrip ? metrics.thumbHeight + 2 * metrics.thumbPad : 0)
+        let height = metrics.height
         return VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
             GeometryReader { geometry in
                 let posture = DuoPosture.read(geometry, duoEnvironment)
                 let workspace = posture.toolbar(in: CGRect(origin: .zero, size: geometry.size))
                 let room = workspace.room
-                let (bar, stripWidth) = metrics.clearing(workspace.fold, width: room.width, buttons: 4)
+                let (bar, _) = metrics.clearing(workspace.fold, width: room.width, buttons: 4)
                 VStack(spacing: 0) {
                     HStack(spacing: bar.gap) {
                         mirrorToolbarButton(open: choosingMode, symbol: "rectangle.3.group", label: "Views",
                                             accessibilityLabel: "Change view", metrics: bar) { choosingMode = true }
-                        if !stacksStrip {
-                            mirrorWorkspaceStrip(metrics: bar)
-                                .frame(maxWidth: .infinity)
-                                .frame(width: stripWidth)
-                                .layoutPriority(1)
-                            if stripWidth != nil { Spacer(minLength: 0) }
-                        } else {
-                            Spacer(minLength: 0)
-                        }
+                        // The desktops moved to the Dock over the picture (MirrorDock.swift).
+                        Spacer(minLength: 0)
                         mirrorFramingButton(metrics: bar)
                         mirrorToolbarButton(open: mirrorKeyboard, symbol: "keyboard", label: "Keyboard",
                                             accessibilityLabel: mirrorKeyboard ? "Hide Keyboard" : "Show Keyboard", metrics: bar) {
@@ -893,11 +823,6 @@ struct ContentView: View {
                         }
                     }
                     .frame(height: bar.height)
-                    if stacksStrip {
-                        mirrorWorkspaceStrip(metrics: bar)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: metrics.thumbHeight + 2 * metrics.thumbPad)
-                    }
                 }
                 .frame(width: max(0, room.width - 2 * bar.padding), height: height)
                 .padding(.horizontal, bar.padding)
@@ -945,11 +870,16 @@ struct ContentView: View {
         let index = mirror.flatMap { state in state.displays.firstIndex(where: { $0.id == state.display }) }
         let face = DesktopDisplays.button(displays: mirror?.displays.count, current: index.map { $0 + 1 },
                                           names: mirror?.displays.map(\.name), desktopStreams: mirror != nil)
-        return mirrorToolbarButton(open: mirror != nil, symbol: "desktopcomputer", label: "Display",
-                                   accessibilityLabel: "Switch display", metrics: metrics) {
-            guard let mirror, let index, mirror.displays.count > 1 else { return }
-            client.selectMirrorDisplay(mirror.displays[(index + 1) % mirror.displays.count].id)
+        // It opens and closes the Dock, whose tiles pick displays and desktops.
+        let items = mirrorDockItems
+        return mirrorToolbarButton(open: mirrorDock.shown, symbol: "desktopcomputer", label: "Display",
+                                   accessibilityLabel: mirrorDock.shown ? "Hide Dock" : "Show desktops and displays",
+                                   metrics: metrics) {
+            guard !items.isEmpty else { return }
+            mirrorDock.toggle(at: DockClock.now)
+            mirrorDockNow = DockClock.now
         }
+        .disabled(items.isEmpty)
         .desktopStops(face, inset: metrics.buttonHeight >= 60 ? 5 : 3.5)
     }
 

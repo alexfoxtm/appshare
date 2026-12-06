@@ -989,7 +989,11 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
   the picture, 1× to 5× around the point between the fingers, Photos-like, and `StreamZoom.Stroke`, which two
   fingers belong to; pure, `Tests/checks/stream-zoom`; `StreamZoomModel` and `ZoomedStreamView` in
   HEVCDisplayView.swift scale the picture inside the pane's clip; StrokeObserver's `onTouch` feeds it; every
-  touch and scroll lands through it: PR #196, issue #65), `StreamFit` (where the picture is drawn and how a
+  touch and scroll lands through it: PR #196, issue #65; Full Screen Mirror's Fill and Fit, `StreamZoom.Framing`),
+  `MirrorDock` (the Dock over the picture's bottom edge that replaced the desktop pictures: its tiles in Full
+  Screen Mirror and windows mode, `DockPresence`'s show and hide rules, the handle's tap and swipe; pure,
+  `Tests/checks/mirror-dock`; pbxproj AC0180/FC0180), `DockView` (the Dock drawn: `DockBar`, `DockGrip`,
+  `DockLayer`; pbxproj AC0181/FC0181), `StreamFit` (where the picture is drawn and how a
   touch maps back, one source for both: the `resizeAspect` rect HEVCDisplayView draws and places its sprite
   in, the fraction the input view sends; and the scoped viewer's fit above a docked keyboard, the pane left
   above it sent as the viewport so the Mac window fills it whole; pure, `Tests/checks/keyboard-fit`; pbxproj

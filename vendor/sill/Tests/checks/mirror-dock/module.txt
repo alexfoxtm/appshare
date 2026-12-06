@@ -1,0 +1,7 @@
+# Compiled as one module by ../module.py, each file's `import StreamProtocol` dropped, with main.swift.
+iOSClient/MirrorDock.swift
+Sources/StreamProtocol/SafeText.swift
+Sources/StreamProtocol/Switcher.swift
+Sources/StreamProtocol/ScopedDivider.swift
+Sources/StreamProtocol/StreamMessage.swift
+flags: -package-name sill

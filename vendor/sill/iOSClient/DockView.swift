@@ -1,0 +1,262 @@
+import SwiftUI
+import UIKit
+import StreamProtocol
+
+/// A Dock action after the tiles (Full Screen Mirror's Fill/Fit, Keyboard and Settings): the same action
+/// as the toolbar's button, so every one stays reachable while the toolbar is out of reach.
+struct DockShortcut: Identifiable {
+    let id: String
+    let symbol: String
+    let label: String
+    let accessibilityLabel: String
+    var on = false
+    var enabled = true
+    let action: () -> Void
+}
+
+/// The Dock's monotonic clock (MirrorDock.swift's `DockPresence` counts in its seconds).
+enum DockClock {
+    static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+}
+
+/// The Dock drawn: rounded tiles on a dark translucent bar, a small dot under the current tile, a divider
+/// between the groups, sideways scrolling when the tiles do not fit. It is an overlay: the caller places
+/// it over the bottom of the picture, and every touch on it stays here. The look follows Marionette's
+/// ControlStrip (ideas only, MirrorDock.swift).
+struct DockBar: View {
+    let items: DockItems
+    var shortcuts: [DockShortcut] = []
+    var icon: (String) -> UIImage? = { _ in nil }
+    let pick: (DockTile) -> Void
+    /// Any touch on the Dock, a scroll included: it restarts the Dock's 3 s.
+    let touched: () -> Void
+
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 46
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            row
+            ScrollViewReader { scroll in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    row.background(GeometryReader { geometry in
+                        Color.clear.preference(key: DockScroll.self, value: geometry.frame(in: .named("dock")).minX)
+                    })
+                }
+                .coordinateSpace(.named("dock"))
+                .onPreferenceChange(DockScroll.self) { _ in touched() }
+                .onChange(of: items.current?.id, initial: true) { _, id in
+                    if let id { scroll.scrollTo(id, anchor: .center) }
+                }
+            }
+        }
+        .background(DockGlass(radius: side * 0.5))
+        .environment(\.colorScheme, .dark)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Dock")
+    }
+
+    private var row: some View {
+        HStack(alignment: .top, spacing: 10) {
+            ForEach(items.leading) { tile in tileButton(tile) }
+            if items.divided { divider }
+            ForEach(items.trailing) { tile in tileButton(tile) }
+            if !shortcuts.isEmpty, !items.isEmpty { divider }
+            ForEach(shortcuts) { shortcut in shortcutButton(shortcut) }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+        .contentShape(Rectangle())
+        .onTapGesture { touched() }
+    }
+
+    private var divider: some View {
+        Rectangle().fill(Color.white.opacity(0.28))
+            .frame(width: 1, height: side * 0.8)
+            .padding(.top, side * 0.1)
+            .accessibilityHidden(true)
+    }
+
+    private func tileButton(_ tile: DockTile) -> some View {
+        Button { pick(tile) } label: {
+            labelled(caption: caption(tile), current: tile.current) {
+                face(tile)
+                    .frame(width: side, height: side)
+                    .background(RoundedRectangle(cornerRadius: side * 0.24, style: .continuous)
+                        .fill(tile.current ? Color.white.opacity(0.30) : Color.white.opacity(0.13)))
+                    .overlay(RoundedRectangle(cornerRadius: side * 0.24, style: .continuous)
+                        .strokeBorder(Color.white.opacity(tile.current ? 0.45 : 0.10), lineWidth: 1))
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(!tile.enabled)
+        .opacity(tile.enabled || tile.current ? 1 : 0.5)
+        .accessibilityLabel(tile.accessibilityLabel)
+        .accessibilityAddTraits(tile.current ? .isSelected : [])
+        .id(tile.id)
+    }
+
+    private func caption(_ tile: DockTile) -> String? {
+        if case .desktop = tile.action { return nil }
+        return tile.label
+    }
+
+    @ViewBuilder private func face(_ tile: DockTile) -> some View {
+        switch tile.action {
+        case .desktop:
+            Text(tile.label)
+                .font(.system(size: side * 0.42, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .minimumScaleFactor(0.6)
+                .foregroundStyle(.white)
+        case .display:
+            Image(systemName: "display").font(.system(size: side * 0.46)).foregroundStyle(.white)
+        case .window:
+            AppIcon(image: tile.bundleID.flatMap(icon), name: tile.accessibilityLabel, size: side * 0.78,
+                    radius: side * 0.18, fontSize: side * 0.28)
+        case .otherApps:
+            Image(systemName: "square.grid.2x2").font(.system(size: side * 0.44)).foregroundStyle(.white)
+        }
+    }
+
+    private func shortcutButton(_ shortcut: DockShortcut) -> some View {
+        Button(action: shortcut.action) {
+            labelled(caption: shortcut.label, current: false) {
+                Image(systemName: shortcut.symbol)
+                    .font(.system(size: side * 0.42))
+                    .foregroundStyle(shortcut.on ? Palette.accent : .white)
+                    .frame(width: side, height: side)
+                    .background(RoundedRectangle(cornerRadius: side * 0.24, style: .continuous)
+                        .fill(Color.white.opacity(shortcut.on ? 0.30 : 0.13)))
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(!shortcut.enabled)
+        .opacity(shortcut.enabled ? 1 : 0.5)
+        .accessibilityLabel(shortcut.accessibilityLabel)
+        .accessibilityAddTraits(shortcut.on ? .isSelected : [])
+    }
+
+    private func labelled<Face: View>(caption: String?, current: Bool, @ViewBuilder face: () -> Face) -> some View {
+        VStack(spacing: 3) {
+            face()
+            if let caption {
+                Text(caption)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .lineLimit(1)
+                    .frame(maxWidth: side + 22)
+            }
+            Circle().fill(.white).frame(width: 4, height: 4)
+                .opacity(current ? 1 : 0)
+                .accessibilityHidden(true)
+        }
+        .frame(minWidth: max(44, side), minHeight: 44)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct DockScroll: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+/// The dark translucent capsule under the tiles and the handle.
+struct DockGlass: View {
+    let radius: CGFloat
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(.ultraThinMaterial)
+            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Color.black.opacity(0.35)))
+            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
+            .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+    }
+}
+
+/// The small handle under a hidden Dock: a tap on it, or a swipe upward that starts on it, shows the Dock.
+/// It sits above the screen's edge, which stays the system's Home gesture.
+struct DockGrip: View {
+    let visible: Bool
+    let reveal: () -> Void
+
+    var body: some View {
+        Capsule().fill(Color.white.opacity(0.85))
+            .frame(width: 36, height: 4)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(DockGlass(radius: 10))
+            .environment(\.colorScheme, .dark)
+            .frame(width: 88, height: 44)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onEnded { drag in
+                if DockHandle.reveals(dx: drag.translation.width, dy: drag.translation.height) { reveal() }
+            })
+            .opacity(visible ? 1 : 0)
+            .animation(.easeInOut(duration: 0.25), value: visible)
+            .allowsHitTesting(visible)
+            .accessibilityElement()
+            .accessibilityLabel("Show Dock")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { reveal() }
+            .accessibilityHidden(!visible)
+    }
+}
+
+/// The Dock and its handle over the bottom of a picture, with a full-size catcher behind a shown Dock: a
+/// tap outside the Dock hides it and goes no further. `tick` keeps the 3 s and the handle's fade.
+struct DockLayer: View {
+    let items: DockItems
+    var shortcuts: [DockShortcut] = []
+    var icon: (String) -> UIImage? = { _ in nil }
+    @Binding var presence: DockPresence
+    @Binding var now: TimeInterval
+    let pick: (DockTile) -> Void
+
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            if presence.shown {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 0).onEnded { _ in update { $0.tappedOutside(at: $1) } })
+                    .accessibilityHidden(true)
+                DockBar(items: items, shortcuts: shortcuts, icon: icon, pick: { tile in
+                    update { $0.picked(at: $1) }
+                    pick(tile)
+                }, touched: {
+                    if presence.wantsDockTouch(at: DockClock.now) { update { $0.touchedDock(at: $1) } }
+                })
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if !items.isEmpty {
+                DockGrip(visible: presence.handleVisible(at: now, assistive: voiceOver)) {
+                    update { $0.reveal(at: $1) }
+                }
+                .padding(.bottom, 2)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .animation(.spring(duration: 0.3), value: presence.shown)
+        .onChange(of: items.isEmpty) { _, empty in if empty { update { $0.emptied(at: $1) } } }
+        .task(id: presence) {
+            let start = DockClock.now
+            now = start
+            guard let next = presence.nextChange(after: start) else { return }
+            try? await Task.sleep(nanoseconds: UInt64(max(0.05, next - start) * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            let then = DockClock.now
+            now = then
+            presence.tick(at: then)
+        }
+    }
+
+    private func update(_ change: (inout DockPresence, TimeInterval) -> Void) {
+        let time = DockClock.now
+        change(&presence, time)
+        now = time
+    }
+}

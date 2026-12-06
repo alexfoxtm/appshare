@@ -1,0 +1,188 @@
+package sill.android
+
+import sill.protocol.SafeText
+import sill.protocol.Source
+import sill.protocol.ViewerModes
+import sill.protocol.WindowList
+import sill.protocol.WindowPicker
+import kotlin.math.abs
+import kotlin.math.max
+
+/*
+ * The Dock (owner, 2026-12-05): rounded tiles on a translucent bar that floats over the bottom of the picture,
+ * with a small dot under the current tile. In Full Screen Mirror its tiles switch the shown display's desktops,
+ * after one tile per display when the Mac has more than one; in windows mode they switch the shared app's
+ * windows, and the last tile opens the window picker. It replaces the desktop pictures. This file is the part
+ * with no drawing, the same rules as the Apple viewer's MirrorDock.swift; DockBar.kt draws it.
+ *
+ * The floating capsule, the separate handle that fades when idle and comes back on a touch, and keeping to the
+ * picture's page of a folded screen follow Marionette's ControlStrip (github.com/TuringSoftware/Marionette,
+ * App/, GPL-3.0): ideas only, none of its code.
+ */
+
+internal sealed interface DockAction {
+    /** Show this display, as the display picks do. */
+    data class Display(val id: String) : DockAction
+    /** Switch the shown display to this desktop (a Space), by its Mission Control id. */
+    data class Desktop(val display: String, val space: String) : DockAction
+    /** Show this window of the shared app, as its header tab does. */
+    data class Window(val id: Long) : DockAction
+    /** Open the window picker for other apps. */
+    data object OtherApps : DockAction
+}
+
+internal data class DockTile(
+    val action: DockAction,
+    /** The face: a desktop's number, "Display 2", a window's short title, "Other Apps". */
+    val label: String,
+    /** What TalkBack reads. */
+    val description: String,
+    /** The app whose icon a window tile shows. */
+    val bundleID: String?,
+    val current: Boolean,
+    /** False while the tile cannot act: it is current, or the Mac does not allow the change now. */
+    val enabled: Boolean,
+) {
+    val key: String get() = when (action) {
+        is DockAction.Display -> "display:${action.id}"
+        is DockAction.Desktop -> "desktop:${action.display}:${action.space}"
+        is DockAction.Window -> "window:${action.id}"
+        DockAction.OtherApps -> "otherApps"
+    }
+}
+
+internal data class DockItems(
+    /** Displays in Mirror (only with more than one), the shared app's windows in windows mode. */
+    val leading: List<DockTile>,
+    /** The shown display's desktops in Mirror; the tile that opens the picker in windows mode. */
+    val trailing: List<DockTile>,
+) {
+    /** A divider sits between the two groups when both have tiles. */
+    val divided get() = leading.isNotEmpty() && trailing.isNotEmpty()
+    val tiles get() = leading + trailing
+    val isEmpty get() = leading.isEmpty() && trailing.isEmpty()
+    val current get() = trailing.firstOrNull { it.current } ?: leading.firstOrNull { it.current }
+
+    companion object {
+        val NONE = DockItems(emptyList(), emptyList())
+    }
+}
+
+internal object DockModel {
+    /** A window tile's title is cut to this many characters; TalkBack reads all of it. */
+    const val SHORT_TITLE = 24
+
+    /**
+     * Full Screen Mirror: with more than one display, one tile per display (the shown one current), then one tile
+     * per desktop of the shown display in Mission Control order, numbered from 1. The host's per-display catalog
+     * wins over the single-display list. A full-screen app's Space is a numbered desktop too: the host sends no
+     * app icon or name for it.
+     */
+    fun mirror(mirror: ViewerModes.Mirror?, canPickDisplay: Boolean, canSwitchDesktop: Boolean): DockItems {
+        if (mirror == null || mirror.displays.none { it.id == mirror.display }) return DockItems.NONE
+        val displays = if (mirror.displays.size < 2) emptyList() else mirror.displays.mapIndexed { index, display ->
+            val current = display.id == mirror.display
+            val name = SafeText.label(display.name)
+            DockTile(DockAction.Display(display.id), "Display ${index + 1}",
+                if (name.isEmpty()) "Display ${index + 1}" else "Display ${index + 1}, $name",
+                null, current, canPickDisplay && !current)
+        }
+        val group = mirror.workspaces?.displays?.firstOrNull { it.display == mirror.display }
+        val (currentSpace, ids) = when {
+            group != null -> group.current to group.ids
+            mirror.spaces != null -> mirror.spaces!!.current to mirror.spaces!!.ids
+            else -> null to emptyList()
+        }
+        val desktops = ids.mapIndexed { index, id ->
+            val current = id == currentSpace
+            DockTile(DockAction.Desktop(mirror.display, id), "${index + 1}", "Desktop ${index + 1}", null,
+                current, canSwitchDesktop && !current)
+        }
+        return DockItems(displays, desktops)
+    }
+
+    /**
+     * Windows mode: one tile per window of the shared app, in the header tabs' order, the shown one current, then
+     * the tile that opens the picker for other apps. A Mac too old to switch windows in place still lists them,
+     * without letting a tap act, and still offers the picker.
+     */
+    fun windows(list: WindowList?, canSwitch: Boolean, canPick: Boolean): DockItems {
+        if (list == null || list.scopedWindow != true || list.locked == true) return DockItems.NONE
+        val active = list.active as? Source.Window ?: return DockItems.NONE
+        if (list.windows.none { it.id == active.id }) return DockItems.NONE
+        val windows = list.windows.sortedBy { it.id }.map { window ->
+            val title = SafeText.label(window.title, WindowPicker.MAX_TITLE).ifBlank { "Untitled Window" }
+            val app = SafeText.label(window.appName)
+            val current = window.id == active.id
+            DockTile(DockAction.Window(window.id), short(title), if (app.isEmpty()) title else "$app, $title",
+                window.bundleID, current, canSwitch && !current)
+        }
+        val picker = DockTile(DockAction.OtherApps, "Other Apps", "Choose another app or window", null, false, canPick)
+        return DockItems(windows, listOf(picker))
+    }
+
+    fun short(title: String): String =
+        if (title.length <= SHORT_TITLE) title else title.take(SHORT_TITLE - 1).trimEnd() + "…"
+}
+
+/**
+ * When the Dock and its handle show. Times are milliseconds on one monotonic clock.
+ *
+ * The Dock is hidden at first. The handle, or the toolbar's desktop control, shows it; it hides 3 s after the last
+ * touch on it, right after a pick, or on a tap outside it. The handle fades a few seconds after the last touch
+ * anywhere on the picture and comes back on the next one; with TalkBack on it never fades.
+ */
+internal data class DockPresence(
+    val shown: Boolean = false,
+    val hideAt: Long? = null,
+    val handleUntil: Long = 0L,
+) {
+    fun reveal(now: Long) = copy(shown = true, hideAt = now + HIDE_AFTER_MS)
+
+    /** The toolbar's desktop control. */
+    fun toggled(now: Long) = if (shown) hidden(now) else reveal(now)
+
+    /** A touch on the Dock, a scroll included, restarts its 3 s. */
+    fun touchedDock(now: Long) = if (shown) copy(hideAt = now + HIDE_AFTER_MS) else this
+
+    /** Whether a touch on the Dock must be recorded now: a scroll reports every frame, a quarter second is enough. */
+    fun wantsDockTouch(now: Long) = shown && (hideAt ?: 0L) - now < HIDE_AFTER_MS - 250L
+
+    fun picked(now: Long) = hidden(now)
+    fun tappedOutside(now: Long) = hidden(now)
+
+    /** Any touch on the picture brings the handle back. */
+    fun touchedScreen(now: Long) = copy(handleUntil = max(handleUntil, now + HANDLE_FADES_AFTER_MS))
+
+    /** Nothing left to show (the Mac stopped offering desktops, the session ended). */
+    fun emptied(now: Long) = if (shown) hidden(now) else this
+
+    fun tick(now: Long) = if (shown && hideAt != null && now >= hideAt) hidden(now) else this
+
+    fun hidden(now: Long) = DockPresence(shown = false, hideAt = null, handleUntil = now + HANDLE_FADES_AFTER_MS)
+
+    fun handleVisible(now: Long, assistive: Boolean) = !shown && (assistive || now < handleUntil)
+
+    /** When [tick] next has something to do, if ever. */
+    fun nextChange(now: Long): Long? = listOfNotNull(hideAt, handleUntil.takeIf { it > now }).minOrNull()
+
+    /** Whether a touch on the picture must be recorded now: once a second is enough for a 4 s fade. */
+    fun wantsScreenTouch(now: Long) = handleUntil - now < HANDLE_FADES_AFTER_MS - 1_000L
+
+    companion object {
+        const val HIDE_AFTER_MS = 3_000L
+        const val HANDLE_FADES_AFTER_MS = 4_000L
+    }
+}
+
+/**
+ * The handle shows the Dock on a tap or on a swipe upward that starts on it. The screen's own edge is left to the
+ * system's gestures: the handle sits above it.
+ */
+internal object DockHandle {
+    fun reveals(dx: Float, dy: Float, slop: Float): Boolean {
+        val tap = abs(dx) <= slop && abs(dy) <= slop
+        val upward = -dy >= slop && -dy > abs(dx)
+        return tap || upward
+    }
+}

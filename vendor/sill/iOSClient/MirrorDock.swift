@@ -1,0 +1,204 @@
+import Foundation
+import StreamProtocol
+
+// The Dock (owner, 2026-12-05): rounded tiles on a translucent bar that floats over the bottom of the
+// picture, with a small dot under the current tile. In Full Screen Mirror its tiles switch the shown
+// display's desktops, after one tile per display when the Mac has more than one; in windows mode they
+// switch the shared app's windows, and the last tile opens the window picker. It replaces the desktop
+// pictures. This file is the part with no drawing: which tiles there are, which one is current, and when
+// the Dock and its handle show. DockView.swift draws it.
+//
+// The floating capsule, the separate handle that fades when idle and comes back on a touch, and keeping
+// to the picture's page of a folded screen follow Marionette's ControlStrip
+// (github.com/TuringSoftware/Marionette, App/, GPL-3.0): ideas only, none of its code.
+
+struct DockTile: Identifiable, Equatable {
+    enum Action: Equatable {
+        /// Show this display, as the display picks do.
+        case display(String)
+        /// Switch the shown display to this desktop (a Space), by its Mission Control id.
+        case desktop(display: String, space: String)
+        /// Show this window of the shared app, as its header tab does.
+        case window(UInt32)
+        /// Open the window picker for other apps.
+        case otherApps
+    }
+
+    let action: Action
+    /// The face: a desktop's number, "Display 2", a window's short title, "Other Apps".
+    let label: String
+    /// What VoiceOver reads.
+    let accessibilityLabel: String
+    /// The app whose icon a window tile shows.
+    let bundleID: String?
+    let current: Bool
+    /// False while the tile cannot act: it is current, or the Mac does not allow the change now.
+    let enabled: Bool
+
+    var id: String {
+        switch action {
+        case .display(let id): "display:" + id
+        case .desktop(let display, let space): "desktop:" + display + ":" + space
+        case .window(let id): "window:\(id)"
+        case .otherApps: "otherApps"
+        }
+    }
+}
+
+struct DockItems: Equatable {
+    static let none = DockItems(leading: [], trailing: [])
+
+    /// Displays in Mirror (only with more than one), the shared app's windows in windows mode.
+    let leading: [DockTile]
+    /// The shown display's desktops in Mirror; the tile that opens the picker in windows mode.
+    let trailing: [DockTile]
+
+    /// A divider sits between the two groups when both have tiles.
+    var divided: Bool { !leading.isEmpty && !trailing.isEmpty }
+    var tiles: [DockTile] { leading + trailing }
+    var isEmpty: Bool { leading.isEmpty && trailing.isEmpty }
+    var current: DockTile? { trailing.first(where: \.current) ?? leading.first(where: \.current) }
+}
+
+enum DockModel {
+    /// A window tile's title is cut to this many characters; VoiceOver reads all of it.
+    static let shortTitle = 24
+
+    /// Full Screen Mirror: with more than one display, one tile per display (the shown one current), then
+    /// one tile per desktop of the shown display in Mission Control order, numbered from 1. The host's
+    /// per-display catalog wins over the single-display list, as it does on the Mac's side. A full-screen
+    /// app's Space is a numbered desktop too: the host sends no app icon or name for it.
+    static func mirror(_ mirror: ViewerMirrorState?, canPickDisplay: Bool, canSwitchDesktop: Bool) -> DockItems {
+        guard let mirror, mirror.displays.contains(where: { $0.id == mirror.display }) else { return .none }
+        let displays: [DockTile] = mirror.displays.count < 2 ? [] : mirror.displays.enumerated().map { index, display in
+            let current = display.id == mirror.display
+            let name = SafeText.label(display.name, limit: 64)
+            return DockTile(action: .display(display.id), label: "Display \(index + 1)",
+                            accessibilityLabel: name.isEmpty ? "Display \(index + 1)" : "Display \(index + 1), \(name)",
+                            bundleID: nil, current: current, enabled: canPickDisplay && !current)
+        }
+        let desktops: (current: String, ids: [String])? = {
+            if let topology = mirror.workspaces, topology.valid,
+               let group = topology.displays.first(where: { $0.display == mirror.display }) {
+                return (group.current, group.ids)
+            }
+            if let spaces = mirror.spaces, spaces.valid { return (spaces.current, spaces.ids) }
+            return nil
+        }()
+        let spaces: [DockTile] = (desktops?.ids ?? []).enumerated().map { index, id in
+            let current = id == desktops?.current
+            return DockTile(action: .desktop(display: mirror.display, space: id), label: "\(index + 1)",
+                            accessibilityLabel: "Desktop \(index + 1)", bundleID: nil,
+                            current: current, enabled: canSwitchDesktop && !current)
+        }
+        return DockItems(leading: displays, trailing: spaces)
+    }
+
+    /// Windows mode: one tile per window of the shared app, in the header tabs' order, the shown one
+    /// current, then the tile that opens the picker for other apps. A Mac too old to switch windows in place
+    /// still lists them, without letting a tap act, and still offers the picker.
+    static func windows(_ windows: [WindowInfo], active: StreamSource, shared: Bool, canSwitch: Bool,
+                        canPick: Bool) -> DockItems {
+        let tabs = ScopedWindowTabs(windows: windows, active: active, available: shared).tabs
+        guard !tabs.isEmpty else { return .none }
+        let leading = tabs.map { tab in
+            let window = windows.first { $0.id == tab.id }
+            let app = window.map { SafeText.label($0.appName, limit: 64) } ?? ""
+            return DockTile(action: .window(tab.id), label: short(tab.title),
+                            accessibilityLabel: app.isEmpty ? tab.title : "\(app), \(tab.title)",
+                            bundleID: window?.bundleID, current: tab.selected,
+                            enabled: canSwitch && !tab.selected)
+        }
+        let picker = DockTile(action: .otherApps, label: "Other Apps", accessibilityLabel: "Choose another app or window",
+                              bundleID: nil, current: false, enabled: canPick)
+        return DockItems(leading: leading, trailing: [picker])
+    }
+
+    static func short(_ title: String) -> String {
+        title.count <= shortTitle ? title : String(title.prefix(shortTitle - 1)).trimmingCharacters(in: .whitespaces) + "…"
+    }
+}
+
+/// When the Dock and its handle show. Times are seconds on one monotonic clock.
+///
+/// The Dock is hidden at first. The handle, or the toolbar's desktop control, shows it; it hides 3 s after
+/// the last touch on it, right after a pick, or on a tap outside it. The handle fades a few seconds after
+/// the last touch anywhere on the picture and comes back on the next one; with VoiceOver or TalkBack on it
+/// never fades.
+struct DockPresence: Equatable {
+    static let hideAfter: TimeInterval = 3
+    static let handleFadesAfter: TimeInterval = 4
+
+    private(set) var shown = false
+    private(set) var hideAt: TimeInterval?
+    private(set) var handleUntil: TimeInterval = 0
+
+    mutating func reveal(at now: TimeInterval) {
+        shown = true
+        hideAt = now + Self.hideAfter
+    }
+
+    /// The toolbar's desktop control.
+    mutating func toggle(at now: TimeInterval) {
+        if shown { hide(at: now) } else { reveal(at: now) }
+    }
+
+    /// A touch on the Dock, a scroll included, restarts its 3 s.
+    mutating func touchedDock(at now: TimeInterval) {
+        if shown { hideAt = now + Self.hideAfter }
+    }
+
+    /// Whether a touch on the Dock must be recorded now: a scroll reports every frame, a quarter second is enough.
+    func wantsDockTouch(at now: TimeInterval) -> Bool {
+        shown && (hideAt ?? 0) - now < Self.hideAfter - 0.25
+    }
+
+    mutating func picked(at now: TimeInterval) { hide(at: now) }
+    mutating func tappedOutside(at now: TimeInterval) { hide(at: now) }
+
+    /// Any touch on the picture brings the handle back.
+    mutating func touchedScreen(at now: TimeInterval) {
+        handleUntil = max(handleUntil, now + Self.handleFadesAfter)
+    }
+
+    /// Nothing left to show (the Mac stopped offering desktops, the session ended).
+    mutating func emptied(at now: TimeInterval) {
+        if shown { hide(at: now) }
+    }
+
+    mutating func tick(at now: TimeInterval) {
+        if shown, let hideAt, now >= hideAt { hide(at: now) }
+    }
+
+    mutating func hide(at now: TimeInterval) {
+        shown = false
+        hideAt = nil
+        handleUntil = now + Self.handleFadesAfter
+    }
+
+    func handleVisible(at now: TimeInterval, assistive: Bool) -> Bool {
+        !shown && (assistive || now < handleUntil)
+    }
+
+    /// When `tick` next has something to do, if ever.
+    func nextChange(after now: TimeInterval) -> TimeInterval? {
+        [hideAt, handleUntil > now ? handleUntil : nil].compactMap { $0 }.min()
+    }
+
+    /// Whether a touch on the picture must be recorded now: once a second is enough for a 4 s fade.
+    func wantsScreenTouch(at now: TimeInterval) -> Bool {
+        handleUntil - now < Self.handleFadesAfter - 1
+    }
+}
+
+/// The handle shows the Dock on a tap or on a swipe upward that starts on it. The screen's own edge is
+/// left to the system's Home gesture: the handle sits above it.
+enum DockHandle {
+    static let slop: Double = 10
+
+    static func reveals(dx: Double, dy: Double, slop: Double = DockHandle.slop) -> Bool {
+        let tap = abs(dx) <= slop && abs(dy) <= slop
+        let upward = -dy >= slop && -dy > abs(dx)
+        return tap || upward
+    }
+}

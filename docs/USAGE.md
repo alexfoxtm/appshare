@@ -34,7 +34,7 @@ Links can use the copied Mac ID or a saved LAN address, for example
 
 In **App Windows**, choose the Mac window you want to share. On Galaxy, tap the app title to choose another app. When the app has several shared windows, use the window tabs to switch between them.
 
-In **Full Screen Mirror**, tap a desktop in the toolbar to see that Mac Space with its windows together. A single tap can also take you to a Space on another display. Desktops you have viewed can show their last preview. Unvisited desktops show their number. When the Mac cannot identify its Spaces, use **Display** to switch displays.
+In **Full Screen Mirror**, the Mac display fills the screen, cropped at two edges; drag with two fingers to see the rest, or tap **Fit** in the toolbar to see the whole display (**Fill** goes back). The Dock along the bottom switches desktops: tap the small handle at the bottom of the picture, swipe up from it, or tap **Display**. It has one numbered tile per desktop of the shown display, with a dot under the current one; with more than one display, the displays come first. It also repeats **Fit**, **Keyboard** and **Settings**. The Dock hides after a pick, a tap outside it, or 3 seconds without a touch. When the Mac cannot identify its Spaces, the Dock offers its displays only.
 
 **Views** changes modes. **Keyboard** opens the device keyboard for the focused Mac control. To click, type, or switch Spaces, allow Accessibility for AppShare on the Mac. Mirror settings also include zoom and **Hear Mac Audio**.
 

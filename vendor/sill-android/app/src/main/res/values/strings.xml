@@ -52,6 +52,8 @@
     <string name="viewer_mirror_fill">Fill Screen</string>
     <string name="viewer_mirror_scale_to_fit">Fit the whole Mac display</string>
     <string name="viewer_mirror_scale_to_fill">Fill the screen with the Mac display</string>
+    <string name="viewer_dock_show">Show desktops and displays</string>
+    <string name="viewer_dock_hide">Hide Dock</string>
     <string name="viewer_mirror_audio_title">Audio</string>
     <string name="viewer_mirror_hear_audio">Hear Mac Audio</string>
     <string name="viewer_mirror_mute_audio">Mute Mac Audio</string>

@@ -27,41 +27,10 @@ internal enum class PicturePanDirection(val label: String) {
     }
 }
 
-/** The preview rail and the space it borrows or reserves from the desktop pane. */
-internal data class MirrorPreviewLayout(val rail: PixelRect, val pictureInset: Int, val pictureShift: Int)
-
 /** The rendered frame and the part of it exposed by the picture slot, in view pixels. */
 internal data class StreamPicture(val frame: PixelRect, val visible: PixelRect) {
     fun contains(x: Float, y: Float) =
         x >= visible.left && x < visible.right && y >= visible.top && y < visible.bottom
-
-    /** The rail uses the upper letterbox, borrowing from the lower one only at fit. */
-    fun previewRailPlacement(slot: PixelRect, width: Int, height: Int, inset: Int, gap: Int,
-                             canShift: Boolean): Pair<PixelRect, Int>? {
-        val left = slot.left + inset
-        val right = slot.right - inset
-        if (right - left < width || visible.width == 0 || visible.height == 0) return null
-        val shift = (slot.top + 2 * gap + height - frame.top).coerceAtLeast(0)
-        if (shift > 0 && (!canShift || shift > slot.bottom - frame.bottom)) return null
-        val bottom = frame.top + shift - gap
-        return PixelRect(left, bottom - height, right, bottom) to shift
-    }
-
-    fun previewRailLayout(slot: PixelRect, width: Int, height: Int, inset: Int, gap: Int,
-                          minimumPictureHeight: Int, reuseLetterbox: Boolean): MirrorPreviewLayout? {
-        if (reuseLetterbox) {
-            previewRailPlacement(slot, width, height, inset, gap, canShift = true)?.let { (rail, shift) ->
-                return MirrorPreviewLayout(rail.copy(top = slot.top, bottom = slot.top + height),
-                    pictureInset = 0, pictureShift = shift)
-            }
-        }
-        val rail = PixelRect(slot.left + inset, slot.top, slot.right - inset, slot.top + height)
-        if (rail.width < width || slot.height - height < minimumPictureHeight) return null
-        return MirrorPreviewLayout(rail, pictureInset = height, pictureShift = 0)
-    }
-
-    fun shiftDown(slot: PixelRect, offset: Int): StreamPicture = if (offset == 0) this else
-        place(frame.copy(top = frame.top + offset, bottom = frame.bottom + offset), slot, false, null, 0)
 
     fun canPan(slot: PixelRect): Boolean =
         slot.width > 0 && slot.height > 0 && (frame.width > slot.width || frame.height > slot.height)
