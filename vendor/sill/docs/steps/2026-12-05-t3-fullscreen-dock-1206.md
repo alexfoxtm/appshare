@@ -1,0 +1,66 @@
+**Full Screen Mirror fills the screen, and a Dock replaces the desktop pictures (2026-12-05, branch `t3/fullscreen-dock-1206` from main at e88e6aa).**
+
+What the owner asked: Full Screen Mirror should use the whole screen of the iPad Pro 13", the Galaxy Z Fold
+and the iPhone Duo, with no black bars, with Fit one tap away. The desktop pictures were slow to respond, so
+they go. In their place comes a Dock like the macOS one: in Full Screen Mirror it switches desktops, and in a
+window share it switches the shared app's windows.
+
+## Fill and Fit (d918606)
+
+- Apple: `StreamZoom.Framing` (`iOSClient/StreamZoom.swift`). Fill starts where the picture covers the pane,
+  and a pinch zooms up to five times that. The offset is kept against the fitted picture rather than the pane,
+  so a zoomed letterboxed picture no longer pulls a bar in. The choice is stored in UserDefaults under its name.
+- Galaxy: `PictureFill` (`app/.../PictureFill.kt`) gives StreamView the base frame, the pan clamp and the zoom
+  clamp. The choice is kept in the viewer's preferences.
+- Checks: `Tests/checks/stream-zoom` and `PictureFillTest` run on the qualified panes (iPad 13" both ways,
+  Fold cover and inner, Duo closed, open and half folded).
+
+## The Dock in Full Screen Mirror (b7b11d6)
+
+- The model has no drawing and is the same on both viewers: `iOSClient/MirrorDock.swift` and
+  `app/.../MirrorDock.kt`. With more than one display, the Dock shows one tile per display, then a divider,
+  then one tile per desktop of the shown display, numbered in Mission Control order. The host's per-display
+  catalog wins over its single-display list, and a Mac that sends only the list still gets tiles. A
+  full-screen app's Space is a numbered tile, because the host sends no icon or name for it.
+- `DockPresence` decides when the Dock shows. It is hidden at first. The handle (a tap, or an upward swipe)
+  or the toolbar's desktop control shows it. It hides 3 s after the last touch on it, right after a pick, or
+  on a tap outside it, and that tap goes no further. The handle fades after 4 s without a touch and comes back
+  on one. With VoiceOver or TalkBack on, the handle never fades.
+- The Mirror toolbar's actions are also in the Dock, after the tiles: Fill/Fit, Keyboard and Settings.
+- Drawing: Apple `DockView.swift` (an overlay above the input view, so a touch on it never reaches the Mac).
+  Galaxy `DockBar.kt` (a child of StreamView placed at the bottom of the picture slot, so on a folded screen
+  it stays on the picture's page). The Galaxy rail (`MirrorSpacesRail.kt`) and the Apple desktop tiles are
+  gone. The Galaxy controls panel keeps its own display picker.
+- Checks: `Tests/checks/mirror-dock` (98 checks, 18 mutants) and `MirrorDockTest` run the same cases.
+
+## The Dock in windows mode (8e6854f)
+
+- One tile per window of the shared app, in the header tabs' order, with the shown window current. The last
+  tile, Other Apps, opens the window picker. A Mac too old to switch windows in place still lists them, but a
+  tap on them does nothing. When the shown window closes, the Dock and its handle go away.
+- Apple: `StreamScreen.windowDockLayer`, also in the portrait layout (`PortraitStreamScreen.dock`). Galaxy:
+  the same StreamView Dock. `WindowDockTest` (Robolectric) runs it in a real StreamView.
+
+## The desktop pictures removed (7edb9cf)
+
+- Host: the scheduled Space captures are removed (`MirrorSpacePreviewEngine`, `MirrorSpacePreviewLive`,
+  `MirrorSpacePreviews`), along with their hello registration, the viewer's return ask, the kind-217 rule in
+  `ScopedPublication.allows` and `WindowCatalog.boundedPreviewJPEG`. Mirror input admission has its own rule
+  again.
+- Wire: kind 217 is retired. A note in `StreamMessageKind` and `Wire.Kind` says not to reuse it. Hello no
+  longer has `mirrorWorkspacePreviews`. An older viewer's hello that asks for pictures still decodes with its
+  desktops. A 217 from an older Mac parses as `unknown` and is skipped, on both viewers.
+- Viewers: no local desktop snapshots, no host pictures and no return ask. The Apple viewer also no longer
+  asks for a keyframe on a Space change, because that keyframe only fed the snapshot; the host already
+  recovers a keyframe when the desktops change.
+- Kept: the picker's window and app previews (213, 215), Space switching and the per-display catalog.
+- Checks: `mirror-space-previews` is deleted. `protocol`, `pointer-control` and `display-wake` cover the
+  retired kind. `DesktopPicturesRetiredTest` covers the Galaxy hello and kind 217.
+
+## Not done here
+
+- The closed Duo's outer screen keeps the Dock over the picture. A column in the system's side strip is left
+  for later.
+- AppShare's own virtual display for Full Screen Mirror is the next lane.
+- Untested on devices: everything above was checked by unit code and builds only. The owner's pass on each
+  device and pose is in the lane's receipt.
