@@ -2562,9 +2562,14 @@ class StreamView(
     private fun talkBackOn() =
         (context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager)?.isTouchExplorationEnabled == true
 
+    /**
+     * Full Screen Mirror's Dock follows the admitted picture, not its control metadata: an older Mac's view-only
+     * Mirror offer has none, and its Dock still carries the toolbar's actions. Its tiles, the keyboard and every
+     * remote action keep following the control grants ([DockModel.mirror], [canSendMirrorInput], [pickDock]).
+     */
     private fun dockEligible() = fieldForeground && !signInOpen && !viewerModeLandingVisible && macTerminalPane == null &&
         !waiting && hostList?.locked != true &&
-        (viewerMirrorMode && mirrorControls != null && hasMirrorPicture() || !viewerMirrorMode && hostList?.scopedWindow == true)
+        (viewerMirrorMode && hasMirrorPicture() || !viewerMirrorMode && hostList?.scopedWindow == true)
 
     /**
      * The tiles for what is shown now; none while the picture is not there to switch. Full Screen Mirror: displays

@@ -9,7 +9,9 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
+import android.widget.TextView
 import androidx.core.view.descendants
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,7 +30,10 @@ import java.util.concurrent.TimeUnit
  * The Full Screen Mirror toolbar and Dock in a real [StreamView]: the toolbar's Fill/Fit button switches Fill to
  * Fit and back, and each choice is saved; the Dock hides 3 s after the toolbar opens it, with no other event, and
  * the idle handle fades; one display with no Spaces still has a Dock with its shortcuts, and the toolbar opens it;
- * a tap on the toolbar while the Dock is shown hides it, and the toolbar's action runs in the same tap.
+ * a tap on the toolbar while the Dock is shown hides it, and the toolbar's action runs in the same tap. An older
+ * Mac's view-only Mirror offer, with no display metadata, still has a Dock; a tap on the trackpad hides the Dock and
+ * sends nothing to the Mac; only a finger on the Dock restarts its 3 s, not its own scroll to the current desktop;
+ * while a mode change is pending, the Display control opens and closes the Dock, and its tiles keep their guards.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE, qualifiers = "w375dp-h720dp-mdpi")
@@ -37,6 +42,9 @@ class MirrorDockViewTest {
         setTheme(android.R.style.Theme_Material_NoActionBar)
     }
     private val saved = mutableListOf<PictureScale>()
+    private val sent = mutableListOf<Map<String, Any?>>()
+    private val displayPicks = mutableListOf<String>()
+    private val spacePicks = mutableListOf<String>()
 
     private fun idle(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS)
 
@@ -66,6 +74,61 @@ class MirrorDockViewTest {
         }
     }
 
+    /**
+     * A Full Screen Mirror offer: [desktops] Spaces on the shown display, [displays] displays, a control grant with
+     * [control]. Without [metadata] it is an older Mac's view-only offer (before the nested `mirror` metadata): an
+     * active scoped desktop and a mode generation only.
+     */
+    private fun offer(desktops: Int = 3, current: Int = 2, displays: Int = 1, control: Boolean = false,
+                      metadata: Boolean = true): WindowList {
+        val ids = (1..desktops).joinToString(",") { "\"${100 + it}\"" }
+        val screens = listOf(DISPLAY, SIDE).take(displays).joinToString(",") { """{"id":"$it","name":"Display"}""" }
+        val grant = if (control) ""","controlScope":"$CONTROL"""" else ""
+        val mirror = if (!metadata) "" else
+            ""","mirror":{"display":"$DISPLAY","displays":[$screens],"canControl":$control$grant,"spaces":{"revision":"$REVISION","current":"${100 + current}","ids":[$ids]}}"""
+        val json = """{"active":{"desktop":{}},"scopedWindow":true,"windows":[],"viewerModes":{"generation":"$GENERATION","offered":["mirror","windows"],"active":"mirror"$mirror}}"""
+        return WindowList.parse(json.toByteArray())!!
+    }
+
+    /** The view as MainActivity drives it for [list]: the picture admitted, the Mirror metadata (if any) and its grant. */
+    private fun session(list: WindowList, inputEnabled: Boolean = false): StreamView =
+        StreamView(NamedStrings(activity), {}, {}, {}, {}, {}).apply {
+            activity.setContentView(this)
+            onMirrorScaleChange = { saved.add(it) }
+            onMirrorInput = { sent.addAll(it); true }
+            onMirrorDisplay = { displayPicks.add(it) }
+            onMirrorSpace = { _, space -> spacePicks.add(space) }
+            onMirrorWorkspace = { _, _, space -> spacePicks.add(space) }
+            layOut()
+            onWindowFeature(null)
+            setViewerModePresentation(ViewerModeChoices(ViewerMode.MIRROR, setOf(ViewerMode.MIRROR, ViewerMode.WINDOWS)), false)
+            onHostList(list, 1)
+            setViewerMirror(list.viewerModes!!.mirrorPictureScope, gallery = false, presented = true)
+            setMirrorControls(list.viewerModes!!.mirror, pending = false, inputEnabled = inputEnabled)
+            setVideoSize(1920, 1080)
+            relayOut()
+        }
+
+    /** A new list from the Mac, as MainActivity hands it on. */
+    private fun StreamView.refresh(list: WindowList, inputEnabled: Boolean = false) {
+        onHostList(list, 1)
+        setMirrorControls(list.viewerModes!!.mirror, pending = false, inputEnabled = inputEnabled)
+        relayOut()
+    }
+
+    private fun StreamView.relayOut() {
+        requestLayout()
+        layOut()
+    }
+
+    private fun StreamView.openWithGrip() {
+        grip().performClick()
+        relayOut()
+        assertEquals("the handle opens the Dock", View.VISIBLE, dock().visibility)
+    }
+
+    private fun StreamView.dockTags() = dock().descendants.mapNotNull { it.tag as? String }.toList()
+
     private fun StreamView.dock() = descendants.filterIsInstance<DockBar>().single()
     private fun StreamView.grip() = descendants.filterIsInstance<DockGrip>().single()
     private fun StreamView.toolbarButton(label: String) =
@@ -89,6 +152,27 @@ class MirrorDockViewTest {
         up.recycle()
         idle(50)
         layOut()
+    }
+
+    /** A finger down and up at a point of this view, dispatched from its top as the system does. */
+    private fun StreamView.tapAt(x: Float, y: Float) {
+        val now = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0)
+        val up = MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_UP, x, y, 0)
+        dispatchTouchEvent(down)
+        dispatchTouchEvent(up)
+        down.recycle()
+        up.recycle()
+        idle(50)
+        relayOut()
+    }
+
+    /** The box of a shown descendant in this view's coordinates. */
+    private fun StreamView.boxOf(target: View): Rect {
+        val box = Rect()
+        target.getDrawingRect(box)
+        offsetDescendantRectToMyCoords(target, box)
+        return box
     }
 
     @Test fun theToolbarsScaleButtonSwitchesFillToFitAndBackAndSavesTheChoice() {
@@ -157,6 +241,38 @@ class MirrorDockViewTest {
         stream.tap(stream.desktopButton())
         assertEquals("the desktop control still closes the Dock it opened", View.GONE, stream.dock().visibility)
         assertNotNull(stream.toolbarButton("viewer_dock_show"))
+    }
+    @Test fun anOlderMacsViewOnlyMirrorOfferStillHasADockAndControlStillFollowsItsGrants() {
+        // An older Mac's view-only Mirror offer: an active scoped desktop and a mode generation, no nested metadata.
+        val stream = session(offer(metadata = false))
+        assertEquals("the picture is admitted, in Fill", PictureScale.FILL, stream.mirrorScale)
+        assertTrue("the handle shows", stream.grip().visibility == View.VISIBLE)
+        val desktop = stream.desktopButton()
+        assertTrue("the toolbar's Display control is enabled", desktop.isEnabled)
+        stream.tap(desktop)
+        assertEquals("Display opens the Dock", View.VISIBLE, stream.dock().visibility)
+        assertEquals("no tiles, the toolbar's actions", listOf("shortcut:scale", "shortcut:keyboard", "shortcut:settings"),
+            stream.dockTags())
+        val shortcuts = stream.dock().descendants.filter { (it.tag as? String)?.startsWith("shortcut:") == true }
+            .associate { it.tag as String to it.isEnabled }
+        assertEquals("Fill/Fit and Settings act; the keyboard follows the control grant, and there is none",
+            mapOf("shortcut:scale" to true, "shortcut:keyboard" to false, "shortcut:settings" to true), shortcuts)
+        assertFalse("the toolbar's keyboard follows the grant too",
+            stream.toolbarButton("viewer_mirror_show_keyboard").isEnabled)
+        stream.dock().descendants.single { it.tag == "shortcut:scale" }.performClick()
+        assertEquals("the Dock's Fill/Fit works", PictureScale.FIT, stream.mirrorScale)
+        stream.tap(stream.desktopButton())
+        assertEquals("Display closes it again", View.GONE, stream.dock().visibility)
+        stream.tapAt(187f, 400f)
+        assertTrue("with no grant a tap on the picture sends nothing to the Mac", sent.isEmpty())
+    }
+
+    private companion object {
+        const val GENERATION = "00000000-0000-4000-8000-000000000001"
+        const val DISPLAY = "00000000-0000-4000-8000-000000000002"
+        const val REVISION = "00000000-0000-4000-8000-000000000003"
+        const val SIDE = "00000000-0000-4000-8000-000000000004"
+        const val CONTROL = "00000000-0000-4000-8000-000000000005"
     }
 }
 
