@@ -27,16 +27,25 @@ struct DockBar: View {
     let items: DockItems
     var shortcuts: [DockShortcut] = []
     var icon: (String) -> UIImage? = { _ in nil }
+    /// A Mac Dock app's icon, by its catalog id (kind 218).
+    var appIcon: (String) -> UIImage? = { _ in nil }
+    /// Why the Mac's Dock is empty or partial, shown in the bar when it has no apps to show.
+    var note: String? = nil
     let pick: (DockTile) -> Void
     /// A finger on the Dock, its scroll included: it restarts the Dock's 3 s. The Dock's own scroll to its
     /// current tile does not (DockScrollTouch).
     let touched: () -> Void
+    /// A finger lifting off the Dock's scroll: always restarts the 3 s, so the Dock hides 3 s after the last finger.
+    var lifted: () -> Void = {}
 
     @ScaledMetric(relativeTo: .body) private var side: CGFloat = 46
     /// When the Dock last scrolled itself to its current tile.
     @State private var revealedAt: TimeInterval?
-    /// A finger on the Dock's scroll view, as iOS 18 and later report it (DockScrollPhase).
+    /// A finger on the Dock's scroll view, as iOS 18 and later report it (DockScrollPhase), or as the scroll
+    /// view's own pan reports it on iOS 17 (DockScrollPan).
     @State private var fingerOnScroll = false
+    /// iOS 17: the scroll view's pan is observed, so `fingerOnScroll` is known there too.
+    @State private var panObserved = false
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -46,13 +55,22 @@ struct DockBar: View {
                     row.background(GeometryReader { geometry in
                         Color.clear.preference(key: DockScroll.self, value: geometry.frame(in: .named("dock")).minX)
                     })
+                    .background {
+                        if !DockScrollPhase.reported {
+                            DockScrollPan(attached: { panObserved = true }) { down in
+                                fingerOnScroll = down
+                                if down { touched() } else { lifted() }
+                            }
+                        }
+                    }
                 }
                 .coordinateSpace(.named("dock"))
                 .onPreferenceChange(DockScroll.self) { _ in
-                    if DockScrollTouch.counts(finger: DockScrollPhase.reported ? fingerOnScroll : nil,
+                    let known = DockScrollPhase.reported || panObserved
+                    if DockScrollTouch.counts(finger: known ? fingerOnScroll : nil,
                                               revealedAt: revealedAt, now: DockClock.now) { touched() }
                 }
-                .modifier(DockScrollPhase(finger: $fingerOnScroll, touched: touched))
+                .modifier(DockScrollPhase(finger: $fingerOnScroll, touched: touched, lifted: lifted))
                 .onChange(of: items.current?.id, initial: true) { _, id in
                     guard let id else { return }
                     revealedAt = DockClock.now
@@ -68,6 +86,14 @@ struct DockBar: View {
 
     private var row: some View {
         HStack(alignment: .top, spacing: 10) {
+            if items.leading.isEmpty, let note {
+                Text(note)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(2)
+                    .frame(maxWidth: 220, minHeight: side, alignment: .leading)
+                    .accessibilityLabel(note)
+            }
             ForEach(items.leading) { tile in tileButton(tile) }
             if items.divided { divider }
             ForEach(items.trailing) { tile in tileButton(tile) }
@@ -90,7 +116,7 @@ struct DockBar: View {
 
     private func tileButton(_ tile: DockTile) -> some View {
         Button { pick(tile) } label: {
-            labelled(caption: caption(tile), current: tile.current) {
+            labelled(caption: caption(tile), current: tile.current || tile.running) {
                 face(tile)
                     .frame(width: side, height: side)
                     .background(RoundedRectangle(cornerRadius: side * 0.24, style: .continuous)
@@ -127,6 +153,9 @@ struct DockBar: View {
                     radius: side * 0.18, fontSize: side * 0.28)
         case .otherApps:
             Image(systemName: "square.grid.2x2").font(.system(size: side * 0.44)).foregroundStyle(.white)
+        case .app(let id):
+            AppIcon(image: appIcon(id), name: tile.label, size: side * 0.86,
+                    radius: side * 0.2, fontSize: side * 0.3)
         }
     }
 
@@ -173,6 +202,7 @@ struct DockBar: View {
 private struct DockScrollPhase: ViewModifier {
     @Binding var finger: Bool
     let touched: () -> Void
+    let lifted: () -> Void
 
     static var reported: Bool {
         if #available(iOS 18.0, *) { return true }
@@ -185,11 +215,76 @@ private struct DockScrollPhase: ViewModifier {
                 let down = phase == .tracking || phase == .interacting
                 guard down != finger else { return }
                 finger = down
-                touched()
+                if down { touched() } else { lifted() }
             }
         } else {
             content
         }
+    }
+}
+
+/// iOS 17 has no scroll phases: the Dock's scroll view's own pan tells when a finger goes down and lifts
+/// (DockScrollFinger). The Dock's own scroll to its current tile and a fling's coasting after the lift are no pan,
+/// so they never count. The probe takes no touch of its own.
+private struct DockScrollPan: UIViewRepresentable {
+    let attached: () -> Void
+    let changed: (Bool) -> Void
+
+    func makeUIView(context: Context) -> Probe { Probe() }
+
+    func updateUIView(_ view: Probe, context: Context) {
+        view.attached = attached
+        view.changed = changed
+    }
+
+    final class Probe: UIView {
+        var attached: () -> Void = {}
+        var changed: (Bool) -> Void = { _ in }
+        private var finger = DockScrollFinger()
+        private weak var scrollView: UIScrollView?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            attach()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            attach()
+        }
+
+        private func attach() {
+            guard scrollView == nil, window != nil else { return }
+            var view = superview
+            while let current = view, !(current is UIScrollView) { view = current.superview }
+            guard let found = view as? UIScrollView else { return }
+            scrollView = found
+            found.panGestureRecognizer.addTarget(self, action: #selector(pan(_:)))
+            DispatchQueue.main.async { [attached] in attached() }
+        }
+
+        @objc private func pan(_ recognizer: UIPanGestureRecognizer) {
+            let event: DockScrollFinger.Event
+            switch recognizer.state {
+            case .began: event = .began
+            case .ended, .cancelled, .failed: event = .ended
+            default: return
+            }
+            switch finger.handle(event) {
+            case .restart: changed(finger.down)
+            case .touch, .none: break
+            }
+        }
+
+        deinit { scrollView?.panGestureRecognizer.removeTarget(self, action: nil) }
     }
 }
 
@@ -261,6 +356,12 @@ struct DockLayer: View {
     let items: DockItems
     var shortcuts: [DockShortcut] = []
     var icon: (String) -> UIImage? = { _ in nil }
+    var appIcon: (String) -> UIImage? = { _ in nil }
+    var note: String? = nil
+    /// Full Screen Mirror (owner, 2026-12-06): a touch on the live picture with the Dock shown goes on to the
+    /// picture's own input as it is, and the picture hides the Dock (`DockPresence.tappedOutside`); no catcher
+    /// stands in its way. False: a tap outside the Dock only hides it, as in windows mode.
+    var passesPictureTouches = false
     @Binding var presence: DockPresence
     @Binding var now: TimeInterval
     let pick: (DockTile) -> Void
@@ -273,15 +374,19 @@ struct DockLayer: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             if presence.shown {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance: 0).onEnded { _ in update { $0.tappedOutside(at: $1) } })
-                    .accessibilityHidden(true)
-                DockBar(items: items, shortcuts: shortcuts, icon: icon, pick: { tile in
+                if !passesPictureTouches {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 0).onEnded { _ in update { $0.tappedOutside(at: $1) } })
+                        .accessibilityHidden(true)
+                }
+                DockBar(items: items, shortcuts: shortcuts, icon: icon, appIcon: appIcon, note: note, pick: { tile in
                     update { $0.picked(at: $1) }
                     pick(tile)
                 }, touched: {
                     if presence.wantsDockTouch(at: DockClock.now) { update { $0.touchedDock(at: $1) } }
+                }, lifted: {
+                    update { $0.touchedDock(at: $1) }
                 })
                 .padding(.horizontal, 12)
                 .padding(.bottom, 10)

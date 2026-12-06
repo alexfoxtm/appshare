@@ -966,6 +966,10 @@ struct ScopedPointerPanel: View {
     let compose: () -> Void
     let close: () -> Void
     var trackpadPointerMoved: (CGPoint) -> Void = { _ in }
+    /// The windows-mode Dock is shown: a tap on the panel hides it. Hide Trackpad and the keys still act in that
+    /// same tap; a tap on the trackpad's surface only hides the Dock and reaches nothing on the Mac.
+    var dockShown = false
+    var tappedOutsideDock: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 8) {
@@ -996,11 +1000,13 @@ struct ScopedPointerPanel: View {
                      onModifiersConsumed: { modifiers.consume() }, sendGesture: { client.sendGesture($0, fingers: $1) },
                      acceptsNewPointer: { client.displayView.acceptsNewPointer })
                 .frame(height: height)
+                .overlay { if dockShown { DockOutsideCatcher(tappedOutside: tappedOutsideDock) } }
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
         .background(Palette.bar)
         .tint(Palette.accent)
+        .simultaneousGesture(TapGesture().onEnded(tappedOutsideDock), including: dockShown ? .all : .subviews)
         .accessibilityAction(.escape, close)
     }
 }

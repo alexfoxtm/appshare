@@ -1951,6 +1951,142 @@ final class StreamClient: ObservableObject {
         return link.sendOnCurrent(message.serialized(), connection: connection)
     }
 
+    // MARK: The Mac's Dock (kind 218, MacDock.swift)
+
+    /// The Mac serves its Dock's apps to this session (`WindowList.macDock`). An older Mac does not: the Dock then
+    /// keeps its build 293 tiles.
+    @Published private(set) var macDockAdvertised = false
+    /// This session's last catalog: kept while the same session lasts, so the Dock updates in place when the next
+    /// arrives. Its ids name nothing after the session.
+    @Published private(set) var macDock: MacDockCatalog?
+    /// Each app's icon from the catalog, by app id.
+    @Published private(set) var macDockIcons: [String: UIImage] = [:]
+    private var macDockRequestedAt: ContinuousClock.Instant?
+    private var macDockMode: ViewerMode?
+    /// The open under way and whether it chose a window (App Windows) rather than bringing an app up in Mirror.
+    private var macDockOpening: (offer: String, id: String, choosesWindow: Bool)?
+    /// Decoded Dock icons by their encoded image, for this session (at most 128).
+    private var macDockIconCache: [String: UIImage] = [:]
+
+    /// Asks the Mac for a fresh catalog: when the Dock opens, after an open, when the mode changes. At most every 2 s
+    /// unless `force`.
+    func requestMacDock(force: Bool = false) {
+        guard macDockAdvertised, let connection else { return }
+        let now = ContinuousClock.now
+        if !force, let last = macDockRequestedAt, now - last < .seconds(2) { return }
+        if sendMacDock(MacDockRequest(action: .request), on: connection) { macDockRequestedAt = now }
+    }
+
+    /// One tap on a Dock app. In Full Screen Mirror it needs the live control grant; in App Windows it is a window
+    /// choice, with the picker's switching state until the new window arrives or the Mac says why not.
+    @discardableResult
+    func openMacDockApp(_ id: String) -> Bool {
+        guard macDockAdvertised, let catalog = macDock, let app = catalog.apps.first(where: { $0.id == id }),
+              let connection, lockWhy == nil else { return false }
+        let mirror = viewerModePicked == .mirror && viewerModeState?.active == .mirror
+        let windows = viewerModePicked == .windows && viewerModeState?.active == .windows
+        guard viewerModePending == nil, mirror || windows else { return false }
+        if mirror {
+            guard mirrorInputScope != nil else {
+                viewerModeNotice = viewerMirror?.controlScope != nil ? "Control is still connecting." : "Start Control to open apps from the Dock."
+                return false
+            }
+        } else {
+            guard !switchingWindow, pickerSearchRequest == nil else { return false }
+        }
+        let request = MacDockRequest.open(offer: catalog.offer, id: id)
+        guard sendMacDock(request, on: connection) else { return false }
+        macDockOpening = (catalog.offer, id, windows)
+        if windows {
+            let macID = session?.macID
+            let pin = macID.flatMap { savedMac($0)?.fingerprintData }
+            cancelScopedDivider()
+            let selection = WindowSelection(source: active, launchID: sessionHost, macID: macID, pin: pin)
+            windowSelection = selection
+            closeWindowPicker()
+            expireWindowSelection(selection)
+        } else {
+            onCaretMayMove?()
+            retireVisibleMirrorFieldFocus()
+            viewerModeNotice = "Opening \(app.name)…"
+        }
+        return true
+    }
+
+    private func sendMacDock(_ request: MacDockRequest, on connection: NWConnection) -> Bool {
+        guard connected, pairedMacIsCurrent, hostScopedWindow, lockWhy == nil,
+              UIApplication.shared.applicationState == .active else { return false }
+        let message = StreamMessage(kind: .macDock, timestamp: Date().timeIntervalSince1970,
+                                    isKeyframe: false, payload: Wire.encode(request))
+        return link.sendOnCurrent(message.serialized(), connection: connection)
+    }
+
+    /// A list says whether the Mac still serves its Dock. A mode change asks for a catalog bound to the new mode.
+    private func updateMacDock(_ list: WindowList, locked: Bool) {
+        let advertised = !locked && pairedMacIsCurrent && list.scopedWindow == true && list.macDock == MacDock.version
+        if macDockAdvertised != advertised { macDockAdvertised = advertised }
+        guard advertised else {
+            clearMacDock()
+            return
+        }
+        let mode = list.viewerModes?.active
+        if mode != macDockMode {
+            // The Mac's ids belong to the mode they were given under: drop them and ask again.
+            macDockMode = mode
+            macDockOpening = nil
+            if macDock != nil { macDock = nil }
+            if mode == .mirror || mode == .windows { requestMacDock(force: true) }
+        }
+    }
+
+    private func clearMacDock() {
+        if macDock != nil { macDock = nil }
+        if !macDockIcons.isEmpty { macDockIcons = [:] }
+        macDockRequestedAt = nil
+        macDockMode = nil
+        macDockOpening = nil
+        macDockIconCache = [:]
+        if macDockAdvertised { macDockAdvertised = false }
+    }
+
+    private func receivedMacDock(_ message: MacDockMessage) {
+        guard macDockAdvertised else { return }
+        switch message {
+        case .catalog(let catalog):
+            // Each image is decoded once for the session: a new catalog of the same apps redraws in place.
+            var icons: [String: UIImage] = [:]
+            for app in catalog.apps {
+                guard let encoded = app.iconPNG else { continue }
+                if let image = macDockIconCache[encoded] {
+                    icons[app.id] = image
+                } else if let png = WindowPickerIcon.png(encoded), let image = UIImage(data: png) {
+                    if macDockIconCache.count >= MacDock.maxApps * 2 { macDockIconCache = [:] }
+                    macDockIconCache[encoded] = image
+                    icons[app.id] = image
+                }
+            }
+            macDock = catalog
+            macDockIcons = icons
+        case .result(let result):
+            guard let opening = macDockOpening, opening.offer == result.offer, opening.id == result.id else { return }
+            macDockOpening = nil
+            if opening.choosesWindow {
+                if !result.opened {
+                    if windowSelection != nil { failWindowSelection(note: result.note) }
+                } else if windowSelection != nil, case .window = active {
+                    // The Mac answers after its grant settles (the new window's list comes first on this
+                    // connection), or at once when the app was already the shared one.
+                    windowSelection = nil
+                }
+            } else if result.opened {
+                if viewerModeState?.note == nil { viewerModeNotice = nil }
+            } else {
+                viewerModeNotice = result.note.map { SafeText.label($0, limit: MacDock.maxNote) } ?? "The Mac couldn’t open that app."
+            }
+            requestMacDock(force: true)
+        }
+    }
+
     private func updateWindowPicker(_ list: WindowList, locked: Bool) {
         guard list.scopedWindow == true, list.active != .desktop || ViewerModeState.mirrorPictureScope(in: list, paired: pairedMacIsCurrent) != nil,
               !locked,
@@ -6507,6 +6643,7 @@ final class StreamClient: ObservableObject {
         hostScopedWindow = false
         hasNegotiatedViewerModes = false
         viewerModeState = nil
+        clearMacDock()
         if windowSelection == nil { viewerModePicked = nil }
         viewerModePending = nil
         viewerModeRequest = nil
@@ -8230,6 +8367,7 @@ final class StreamClient: ObservableObject {
                 if self.lockWhy != why { self.lockWhy = why }
                 if self.lockView != view { self.lockView = view }
                 self.updateWindowPicker(list, locked: why != nil)
+                self.updateMacDock(list, locked: why != nil)
                 if let selection = self.windowSelection {
                     if WindowPickerState.endsWaitingChoice(source: selection.source, macID: selection.macID,
                                                           launchID: selection.launchID,
@@ -8424,6 +8562,12 @@ final class StreamClient: ObservableObject {
                           kCGImageSourceThumbnailMaxPixelSize: 160
                       ] as CFDictionary) else { return }
                 self.pickerPreviews[preview.choice] = UIImage(cgImage: image)
+            }
+        case .macDock:
+            guard pairedConnection, let message = MacDockMessage.parse(data) else { return }
+            DispatchQueue.main.async {
+                guard self.connection === receivedOn, self.hostScopedWindow, self.goodbye == nil, self.lockWhy == nil else { return }
+                self.receivedMacDock(message)
             }
         case .sessionThumbnail:
             guard pairedConnection, let preview = ImageBlob.decodeSessionThumbnail(data),

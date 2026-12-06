@@ -218,6 +218,9 @@ struct StreamScreen: View {
     /// The windows-mode Dock over the picture (MirrorDock.swift): the shared app's windows, then the picker.
     @State private var windowDock = DockPresence()
     @State private var windowDockNow: TimeInterval = 0
+    /// Taps on the connected mode bar above this screen (ContentView): each hides a shown windows-mode Dock,
+    /// while the bar's own control acts in the same tap.
+    private var outsideDockTaps = 0
     @State private var appleUpdatePresented = false
     @State private var windowPickerSheetShowing = false
     @State private var disconnectOwner: NWConnection?
@@ -404,8 +407,16 @@ struct StreamScreen: View {
     }
     #endif
 
+    /// The connected mode bar's taps (`outsideDockTaps`).
+    func dismissingDock(on taps: Int) -> StreamScreen {
+        var screen = self
+        screen.outsideDockTaps = taps
+        return screen
+    }
+
     var body: some View {
         streamBody
+            .onChange(of: outsideDockTaps) { _, _ in windowTappedOutsideDock() }
             .fileImporter(isPresented: $fileSender.picking, allowedContentTypes: [.item]) { [generation = fileSender.generation] result in
                 fileSender.picked(result, generation: generation)
             }
@@ -2645,20 +2656,51 @@ struct StreamScreen: View {
         return client.windows.first { $0.id == id }
     }
 
-    /// One tile per window of the shared app, the shown one marked, then the tile that opens the picker.
+    /// With a Mac that serves its Dock: the Mac's apps, then the tile that opens the picker, and the shared app's
+    /// windows on the second page behind Windows. With an older Mac: one tile per window of the shared app, the
+    /// shown one marked, then the picker tile.
     private var windowDockItems: DockItems {
-        guard client.lockWhy == nil, client.lockShade == nil, client.macTerminal == nil, !client.switchingWindow,
-              scenePhase == .active else { return .none }
+        guard windowDockLive else { return .none }
+        let canPick = client.windowPicker != nil && !client.showsInlineAppPicker
+        return DockModel.page(apps: DockModel.apps(client.macDock, enabled: client.viewerModePending == nil),
+                              navigation: windowDockNavigation, picker: DockModel.otherApps(canPick: canPick),
+                              served: client.macDockAdvertised, secondary: windowDock.secondary, windows: true)
+    }
+
+    private var windowDockLive: Bool {
+        client.lockWhy == nil && client.lockShade == nil && client.macTerminal == nil && !client.switchingWindow
+            && scenePhase == .active
+    }
+
+    /// The shared app's windows (the older Mac's Dock, the newer one's second page).
+    private var windowDockNavigation: DockItems {
+        guard windowDockLive else { return .none }
         return DockModel.windows(client.windows, active: client.active, shared: client.hostScopedWindow,
                                  canSwitch: client.canSwitchScopedWindow,
                                  canPick: client.windowPicker != nil && !client.showsInlineAppPicker)
     }
 
-    /// A window tile does what its header tab does; the last tile opens the window picker.
+    /// With the Mac's apps on the first page, Windows turns to the shared app's windows (two or more), and Apps back.
+    private var windowDockShortcuts: [DockShortcut] {
+        guard client.macDockAdvertised, DockModel.hasSecondPage(windowDockNavigation, windows: true) else { return [] }
+        let secondary = windowDock.secondary
+        return [DockShortcut(id: "page", symbol: secondary ? "square.grid.3x3.fill" : "macwindow.on.rectangle",
+                             label: secondary ? "Apps" : "Windows",
+                             accessibilityLabel: secondary ? "Show the Mac’s Dock apps" : "Show this app’s windows",
+                             on: secondary) {
+            let now = DockClock.now
+            windowDock.flipPage(at: now)
+            windowDockNow = now
+        }]
+    }
+
+    /// A window tile does what its header tab does; an app tile shares that Mac app's window; the picker tile opens
+    /// the window picker.
     private func pickWindowDock(_ tile: DockTile) {
         switch tile.action {
         case .window(let id): client.selectScopedWindow(id)
         case .otherApps: showWindowPicker()
+        case .app(let id): client.openMacDockApp(id)
         case .display, .desktop: break
         }
     }
@@ -2682,8 +2724,10 @@ struct StreamScreen: View {
 
     @ViewBuilder private var windowDockLayer: some View {
         if usesScopedViewer, scenePhase == .active, !windowPickerPresented, !settingsOpen {
-            DockLayer(items: windowDockItems, icon: { client.icons[$0] }, presence: $windowDock, now: $windowDockNow,
-                      pick: pickWindowDock)
+            DockLayer(items: windowDockItems, shortcuts: windowDockShortcuts, icon: { client.icons[$0] },
+                      appIcon: { client.macDockIcons[$0] }, note: client.macDockAdvertised && !windowDock.secondary ? client.macDock?.note : nil,
+                      presence: $windowDock, now: $windowDockNow, pick: pickWindowDock)
+                .onChange(of: windowDock.shown) { _, shown in if shown { client.requestMacDock() } }
         }
     }
 
@@ -2817,10 +2861,11 @@ struct StreamScreen: View {
         ScopedPointerPanel(client: client, modifiers: $modifiers, width: width,
                            height: min(150, max(84, height * 0.2)),
                            compose: toggleStreamKeyboard, close: toggleScopedTrackpad,
-                           trackpadPointerMoved: followTrackpadPointer)
+                           trackpadPointerMoved: followTrackpadPointer,
+                           // While the Dock is shown a tap on the trackpad's surface only hides it, as on the
+                           // picture; Hide Trackpad and the keys hide it and act in the same tap.
+                           dockShown: windowDock.shown, tappedOutsideDock: windowTappedOutsideDock)
             .frame(width: width)
-            // While the Dock is shown a tap on the trackpad only hides it, as on the picture.
-            .overlay { if windowDock.shown { DockOutsideCatcher(tappedOutside: windowTappedOutsideDock) } }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .opacity(inlineFieldKeyboard ? 0 : 1)
             .allowsHitTesting(!settingsOpen && !inlineFieldKeyboard)
@@ -2868,6 +2913,8 @@ struct StreamScreen: View {
             guard let startedAt = client.connectedAt else { return }
             client.sendTerminalKey(usage, modifiers: mods, to: client.active, sessionStartedAt: startedAt)
         }, hideKeyboard: { overlay.setKeyboard(shown: false) })
+        // A tap on the keyboard's key bar hides a shown Dock too; the key still acts in the same tap.
+        .simultaneousGesture(TapGesture().onEnded(windowTappedOutsideDock), including: windowDock.shown ? .all : .subviews)
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { scopedKeysHeight = $0 }
     }
 
