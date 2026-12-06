@@ -92,6 +92,12 @@ object Kind {
      * Negotiated by Hello.mirrorWorkspacePreviews. See [MirrorWorkspacePreviews].
      */
     const val MIRROR_WORKSPACE_PREVIEW = 217
+
+    /**
+     * Both ways: a native adjustment of one App Windows slider ([ScopedSlider]), only while the list carries
+     * `scopedSlider` for this device's hello. 218 is the Dock's.
+     */
+    const val SCOPED_SLIDER = 219
 }
 
 class Message(val kind: Int, val timestamp: Double, val isKeyframe: Boolean, val payload: ByteArray)

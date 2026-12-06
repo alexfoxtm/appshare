@@ -95,6 +95,8 @@ data class WindowList(
     val scopedFieldTap: Int? = null,
     val fieldTap: String? = null,
     val fieldTapScope: String? = null,
+    /** 1 ([ScopedSlider.GENERATION]) beside [fieldTapScope]: kind 219 is live for that scope. */
+    val scopedSlider: Int? = null,
     val scopedWindowSwitch: String? = null,
     val sessionCheck: Boolean = false,
     val siblingWindowPreviews: Boolean? = null,
@@ -174,6 +176,7 @@ data class WindowList(
                 scopedFieldTap = fieldTapGeneration,
                 fieldTap = m.str("fieldTap")?.takeIf { fieldTapScope != null && ScopedField.validToken(it) },
                 fieldTapScope = fieldTapScope,
+                scopedSlider = ScopedSlider.GENERATION.takeIf { fieldTapScope != null && m["scopedSlider"] == it.toLong() },
                 locked = locked,
                 offConsole = m.bool("offConsole"),
                 scopedAudio = m.str("scopedAudio"),
@@ -343,7 +346,7 @@ object Payloads {
               screenSignIn: Boolean = false, inlineBackspace: Boolean = false,
               terminalInputFeedback: Boolean = false, scopedFieldContinuation: Boolean = false,
               terminalKeyExtras: Boolean = false, scopedMicSetup: Boolean = false,
-              inlineLiteralInput: Boolean = false, scopedFieldTap: Boolean = false,
+              inlineLiteralInput: Boolean = false, scopedFieldTap: Boolean = false, scopedSlider: Boolean = false,
               inlineSubmit: Boolean = false, scopedSiblingFollow: Boolean = false,
               scopedWindowSwitch: Boolean = false, scopedFieldFocus: Boolean = false,
               compactQuality: Boolean = false, fileReceive: Boolean = false, macTerminal: Boolean = false,
@@ -386,6 +389,7 @@ object Payloads {
             if (scopedMicSetup) put("scopedMicSetup", ScopedMicrophoneSetup.GENERATION)
             if (scopedFieldContinuation) put("scopedFieldContinuation", ScopedField.CONTINUATION_GENERATION)
             if (scopedFieldTap) put("scopedFieldTap", ScopedFieldTap.GENERATION)
+            if (scopedFieldTap && scopedSlider) put("scopedSlider", ScopedSlider.GENERATION)
             if (screenSignIn) {
                 put("screenSignIn", ScreenSignIn.GENERATION)
                 put("screenSignInAccount", ScreenSignIn.ACCOUNT_GENERATION)
