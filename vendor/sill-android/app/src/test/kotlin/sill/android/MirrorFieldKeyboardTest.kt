@@ -5,8 +5,11 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.res.Resources
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import androidx.core.view.descendants
 import org.junit.Assert.assertEquals
@@ -18,6 +21,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import sill.protocol.Input
+import sill.protocol.PointerAction
 import sill.protocol.ScopedFieldFocus
 import sill.protocol.WindowList
 import java.time.Duration
@@ -36,17 +41,23 @@ class MirrorFieldKeyboardTest {
     /** Created only: the stream is its content before it starts and shows, as in MainActivity.onCreate. */
     private val controller = Robolectric.buildActivity(Activity::class.java).create()
     private val activity = controller.get().apply { setTheme(android.R.style.Theme_Material_NoActionBar) }
-    private val list = WindowList.parse("""
+    /** [fieldTap]: the host echoes this viewer's tagged releases (`viewerModes.mirror.fieldTap` 1). */
+    private fun mirrorList(fieldTap: Boolean = false) = WindowList.parse("""
         {"windows":[],"active":{"desktop":{}},"launchID":"fixture","scopedWindow":true,
         "viewerModes":{"generation":"$generation","offered":["mirror","windows"],"active":"mirror",
         "mirror":{"displays":[{"id":"$display","name":"Main"}],"display":"$display","canControl":true,
-        "controlScope":"$control"}}}
+        "controlScope":"$control"${if (fieldTap) ",\"fieldTap\":1" else ""}}}}
     """.trimIndent().toByteArray())!!
-    private val mirror = list.viewerModes!!.mirror!!
+    private var list = mirrorList()
+    private var mirror = list.viewerModes!!.mirror!!
     /** The hint the session holds for the picture (Session.scopedFieldFocusForPicture). */
     private var sessionHint: ScopedFieldFocus? = null
-    private val stream = StreamView(Strings(activity), {}, {}, {}, {}, {}).apply {
+    /** What the stream wrote to the Mac: pointer input, and the Mirror keyboard's keys. */
+    private val sent = mutableListOf<Map<String, Any?>>()
+    private val typed = mutableListOf<Map<String, Any?>>()
+    private val stream = StreamView(Strings(activity), { sent += it }, {}, {}, {}, {}).apply {
         activity.setContentView(this)
+        setVideoSize(1600, 1000)
         measure(View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY))
         layout(0, 0, 800, 1280)
@@ -56,6 +67,7 @@ class MirrorFieldKeyboardTest {
         onHostList(list, 1)
         setViewerMirror(list.viewerModes?.mirrorPictureScope, gallery = false, presented = true)
         mirrorFieldFocusCurrent = { it == sessionHint }
+        onMirrorInput = { typed += it; true }
     }
 
     init {
@@ -83,8 +95,23 @@ class MirrorFieldKeyboardTest {
         override fun getResources(): Resources = strings
     }
 
-    private fun hint(seq: Long, state: ScopedFieldFocus.State = ScopedFieldFocus.State.TEXT, scope: String = control) =
-        ScopedFieldFocus(scope, seq, state)
+    private fun hint(seq: Long, state: ScopedFieldFocus.State = ScopedFieldFocus.State.TEXT, scope: String = control,
+                     fieldTap: String? = null) = ScopedFieldFocus(scope, seq, state, fieldTap = fieldTap)
+
+    /** The host advertises that it echoes tagged releases, and input is ready. */
+    private fun echoingHost() {
+        list = mirrorList(fieldTap = true)
+        mirror = list.viewerModes!!.mirror!!
+        stream.onHostList(list, 1)
+        input(enabled = true)
+    }
+
+    /** The tag on the last release the stream sent, checked against the control scope. */
+    private fun lastTap(): String {
+        val release = sent.last { (it["pointer"] as? Map<*, *>)?.get("_0") == PointerAction.LEFT_UP.wire }["pointer"] as Map<*, *>
+        assertEquals(control, release["fieldTapScope"])
+        return release["fieldTap"] as String
+    }
 
     /** The Mac's hint arrives through MainActivity: the session holds it, then the view gets it. */
     private fun deliver(next: ScopedFieldFocus) {
@@ -118,6 +145,31 @@ class MirrorFieldKeyboardTest {
         stream.dispatchApplyWindowInsets(WindowInsets.Builder().setVisible(WindowInsets.Type.ime(), visible).build())
     }
 
+    /** The person hides the keyboard from the IME after it came up for the Mirror input, the stream focused. */
+    private fun hide() {
+        ime(visible = true)
+        activity.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(stream.windowToken, 0)
+        ime(visible = false)
+        settle()
+    }
+
+    /** A finger taps the middle of the Mirror picture. */
+    private fun tapPicture() {
+        val now = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(now, now, action, 400f, 640f, 0)
+            stream.dispatchTouchEvent(event)
+            event.recycle()
+        }
+        settle()
+    }
+
+    /** The IME commits text into the Mirror keyboard's input. */
+    private fun type(text: String) {
+        val input = stream.descendants.filterIsInstance<TerminalInput>().single()
+        assertTrue(input.onCreateInputConnection(EditorInfo())!!.commitText(text, 1))
+    }
+
     private val up = 1 to true
     private val down = 0 to false
 
@@ -129,26 +181,99 @@ class MirrorFieldKeyboardTest {
         assertEquals(up, keyboard())
     }
 
-    @Test fun aKeyboardThePersonHidesBeforeTheNextRetryStaysDownUntilARetap() {
+    @Test fun aKeyboardThePersonHidesStaysDownForTheAnswerToATapFromBefore() {
         input(enabled = true)
         deliver(hint(1))
         assertEquals(up, keyboard())
-        // The keyboard comes up for the Mirror input, and the person hides it from the IME before the request's next
-        // 100 ms retry, with the stream focused throughout.
-        ime(visible = true)
-        activity.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(stream.windowToken, 0)
-        ime(visible = false)
-        settle()
+        // The person hides it from the IME before the request's next 100 ms retry.
+        hide()
         assertEquals(down, keyboard())
         stream.onScopedFieldFocus(hint(1))
         settle()
         assertEquals(down, keyboard())
+        // The Mac's answer to a tap made before the Hide is a later hint, but no picture tap followed the Hide.
+        deliver(hint(2))
+        assertEquals(down, keyboard())
+        focus(has = false)
+        focus(has = true)
+        input(enabled = false)
+        input(enabled = true)
+        assertEquals(down, keyboard())
+    }
+
+    @Test fun withAnEchoingHostTheEchoOfTheLatestTapOpensTheKeyboardAndEachEditorTypes() {
+        echoingHost()
+        tapPicture()
+        deliver(hint(1, fieldTap = lastTap()))
+        assertEquals(up, keyboard())
+        type("a")
+        // The second editor: its own echo keeps the keyboard up.
+        tapPicture()
+        deliver(hint(2, fieldTap = lastTap()))
+        assertEquals(up, keyboard())
+        type("b")
+        hide()
+        tapPicture()
+        deliver(hint(3, fieldTap = lastTap()))
+        assertEquals(up, keyboard())
+        type("c")
+        assertEquals(listOf("a", "b", "c").map(Input::text), typed)
+    }
+
+    @Test fun withAnEchoingHostAnAnswerToAnEarlierOrUntaggedTapOpensNothing() {
+        echoingHost()
+        tapPicture()
+        deliver(hint(1, fieldTap = lastTap()))
+        assertEquals(up, keyboard())
+        // An editor tap whose answer is still on its way, the Hide, then a tap on no editor: that answer arrives last.
+        tapPicture()
+        val beforeHide = lastTap()
+        hide()
+        tapPicture()
+        // A pending display switch temporarily disarms input. The host still offers tagged replies.
+        stream.setMirrorControls(mirror.copy(controlScope = null), pending = true, inputEnabled = false, hostControlActive = true)
+        deliver(hint(2, fieldTap = beforeHide))
+        assertEquals(down, keyboard())
+        input(enabled = true)
+        assertEquals(down, keyboard())
+        // Two taps with answers in flight: only the second's would open it, and a text hint naming no tap never does.
+        tapPicture()
+        val first = lastTap()
+        tapPicture()
+        deliver(hint(3, fieldTap = first))
+        assertEquals(down, keyboard())
+        deliver(hint(4))
+        assertEquals(down, keyboard())
+        focus(has = false)
+        focus(has = true)
+        assertEquals(down, keyboard())
+    }
+
+    @Test fun aPictureTapAfterTheHideLetsItsAnswerOpenTheKeyboardAndEachEditorTypes() {
+        input(enabled = true)
+        tapPicture()
+        deliver(hint(1))
+        assertEquals(up, keyboard())
+        type("a")
+        hide()
+        assertEquals(down, keyboard())
+        tapPicture()
         deliver(hint(2))
         assertEquals(up, keyboard())
+        type("b")
+        // The second editor's tap: the keyboard stays up and its keys go out.
+        tapPicture()
+        deliver(hint(3))
+        assertEquals(up, keyboard())
+        type("c")
+        assertEquals(listOf("a", "b", "c").map(Input::text), typed)
+        val release = sent.filter { (it["pointer"] as? Map<*, *>)?.get("_0") == PointerAction.LEFT_UP.wire }
+        assertEquals(3, release.size)
     }
 
     @Test fun textThatArrivesUnderASheetOpensTheKeyboardWhenWindowFocusComesBack() {
         input(enabled = true)
+        assertFalse(stream.dismissMirrorKeyboard(byPerson = true)) // Back while the keyboard is already hidden.
         focus(has = false)
         deliver(hint(1))
         assertEquals(down, keyboard())

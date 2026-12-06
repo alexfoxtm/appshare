@@ -6,7 +6,10 @@ data class MirrorKeyboardChange(val open: Boolean, val close: Boolean, val autom
  * The viewer's Mirror keyboard and the Mac's field hints, kept the way App Windows keeps its keyboard: the current
  * text hint opens the keyboard when local input is ready, and opens it again when input comes back after it went
  * away (window focus, the grant's first frame, a sheet), until the person dismisses the keyboard or a later hint
- * replaces it. The caller passes only hints for the current control scope.
+ * replaces it. Once the person puts it away, only a text hint after their next picture tap opens it. With a host
+ * that echoes tagged releases (`ViewerModes.Mirror.fieldTap`), only a text hint that echoes the latest admitted
+ * release for its control scope opens it ([tapped]); an untagged one never does. The caller passes only hints for
+ * the current control scope.
  */
 class MirrorFieldKeyboard {
     /** The latest hint. A hint that does not follow it changes nothing. */
@@ -17,16 +20,31 @@ class MirrorFieldKeyboard {
     /** The open keyboard came from a hint, so a none or secure hint closes it. */
     var automatic = false
         private set
+    /**
+     * The person put the keyboard away ([putAway]) and has not tapped the picture since. The Mac answers a tap
+     * with a later hint, so the answer to a tap made before they put it away can still arrive afterwards; until
+     * the next picture tap no text hint opens the keyboard.
+     */
+    private var awaitingTap = false
+    /**
+     * The latest admitted release's control scope and token, with a host that echoes them. Cleared when the person
+     * puts the keyboard away or changes what the Mac shows ([forgetTap]); a later release replaces it.
+     */
+    private var latestTap: Pair<String, String>? = null
 
-    /** A hint from the Mac. [ready]: local input can take keys for the hint's control scope now. */
-    fun observe(next: ScopedFieldFocus, ready: Boolean, keyboardOpen: Boolean): MirrorKeyboardChange {
+    /**
+     * A hint from the Mac. [ready]: local input can take keys for the hint's control scope now. [tagged]: the host
+     * echoes tagged releases for this scope, so only the echo of the latest one may open the keyboard.
+     */
+    fun observe(next: ScopedFieldFocus, ready: Boolean, keyboardOpen: Boolean, tagged: Boolean = false): MirrorKeyboardChange {
         val previous = hint
         if (previous != null && previous.scope == next.scope && next.seq <= previous.seq) {
             return MirrorKeyboardChange(open = false, close = false, automatic = automatic)
         }
         hint = next
-        wanted = next.state == ScopedFieldFocus.State.TEXT
-        val change = ScopedFieldFocus.mirrorKeyboard(next.state, ready, keyboardOpen, automatic)
+        val answersTap = if (tagged) next.fieldTap != null && latestTap == (next.scope to next.fieldTap) else !awaitingTap
+        wanted = next.state == ScopedFieldFocus.State.TEXT && answersTap
+        val change = ScopedFieldFocus.mirrorKeyboard(next.state, ready && answersTap, keyboardOpen, automatic)
         if (!change.open) automatic = change.automatic
         return change
     }
@@ -48,9 +66,34 @@ class MirrorFieldKeyboard {
         automatic = false
         if (deliberate) wanted = false
     }
+
+    /** The person put the keyboard away (the system's Hide, the keyboard button, Back): closed deliberately, and
+     *  held down until their next picture tap. */
+    fun putAway() {
+        closed(deliberate = true)
+        awaitingTap = true
+        latestTap = null
+    }
+
+    /**
+     * A picture tap went to the Mac: the hint that answers it may open the keyboard. [scope] and [token]: the release
+     * was tagged for that control scope, and only the hint echoing [token] answers it.
+     */
+    fun tapped(scope: String? = null, token: String? = null) {
+        awaitingTap = false
+        latestTap = if (scope != null && token != null) scope to token else null
+    }
+
+    /** The person changed what the Mac shows: no answer to an earlier release opens the keyboard. */
+    fun forgetTap() {
+        latestTap = null
+    }
 }
 
-data class ScopedFieldFocus(val scope: String, val seq: Long, val state: State, val frame: Frame? = null) {
+/** [fieldTap]: the token of the tagged Mirror release a text hint answers (`ScopedFieldTap.mirrorRelease`). */
+data class ScopedFieldFocus(
+    val scope: String, val seq: Long, val state: State, val frame: Frame? = null, val fieldTap: String? = null,
+) {
     enum class State { NONE, TEXT, SECURE }
     data class Frame(val x: Double, val y: Double, val width: Double, val height: Double) {
         val valid get() = x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= 1 && y + height <= 1
@@ -109,7 +152,11 @@ data class ScopedFieldFocus(val scope: String, val seq: Long, val state: State, 
                 Frame(rect.double("x") ?: return null, rect.double("y") ?: return null,
                     rect.double("width") ?: return null, rect.double("height") ?: return null).takeIf { it.valid } ?: return null
             } else null
-            return ScopedFieldFocus(scope, seq, state, frame)
+            val fieldTap = if (body["fieldTap"] != null) {
+                if (state != State.TEXT) return null
+                body.str("fieldTap")?.takeIf(ScopedField::validToken) ?: return null
+            } else null
+            return ScopedFieldFocus(scope, seq, state, frame, fieldTap)
         }
 
         private fun accepts(event: Map<String, Any?>): Boolean {

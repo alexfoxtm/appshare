@@ -70,8 +70,9 @@ final class ScopedFocusedKeyboard {
         for token in activation { NSWorkspace.shared.notificationCenter.removeObserver(token) }
     }
 
-    func refresh(afterTapAt point: CGPoint? = nil) {
-        if let point { sampler.tap(at: point, now: ProcessInfo.processInfo.systemUptime) }
+    /// `fieldTap`: the Mirror viewer's accepted token for this release, echoed by the text hint it finds.
+    func refresh(afterTapAt point: CGPoint? = nil, fieldTap: String? = nil) {
+        if let point { sampler.tap(at: point, now: ProcessInfo.processInfo.systemUptime, fieldTap: fieldTap) }
         if samplePlan.notify() { wait() }
     }
 

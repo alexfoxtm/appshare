@@ -94,8 +94,8 @@ final class FakeMac {
 
     /// The observer's `refresh(afterTapAt:)` (a tap) or `refresh()` (a focus notification) and the retries
     /// that follow, until none asks for another.
-    func run(_ sampler: Sampler, tap point: CGPoint? = nil) {
-        if let point { sampler.tap(at: point, now: clock) }
+    func run(_ sampler: Sampler, tap point: CGPoint? = nil, fieldTap: String? = nil) {
+        if let point { sampler.tap(at: point, now: clock, fieldTap: fieldTap) }
         var due = true, retry = false
         while due, samples < 40 {
             samples += 1
@@ -916,6 +916,38 @@ do {
           "window element: a proof that does not validate answers nil and is not kept")
     proof = nil
     check(proveOnce() == nil && proofs == 4 && validations == 6, "window element: no proof answers nil")
+}
+
+// 9. Tagged Mirror releases (`ScopedFieldTap.mirrorGeneration`): the text hint a release finds in an editor echoes
+// that release's token, and only that one, so a viewer can tell which tap an answer belongs to.
+let tapA = UUID().uuidString.lowercased(), tapB = UUID().uuidString.lowercased(), tapC = UUID().uuidString.lowercased()
+do {
+    let mac = FakeMac()
+    let sampler = Sampler(scope: scope, requiresTapForFocus: true)
+    mac.run(sampler, tap: inEditor, fieldTap: tapA)
+    mac.run(sampler, tap: inEditor, fieldTap: tapB)
+    mac.run(sampler, tap: inEditor)
+    check(mac.texts.map(\.fieldTap) == [tapA, tapB, nil] && mac.sent.allSatisfy { wire($0.hint) == $0.hint },
+          "tagged releases: each editor tap's text echoes its own token on the wire, an untagged tap's echoes none", mac)
+}
+do {
+    // An editor release, then a toolbar release before the editor's sample: the toolbar tap's sample sends nothing,
+    // and the next editor tap's text echoes that tap, never an earlier one. Kind 207 carries a token only on text.
+    let mac = FakeMac()
+    let sampler = Sampler(scope: scope, requiresTapForFocus: true)
+    sampler.tap(at: inEditor, now: mac.clock, fieldTap: tapA)
+    sampler.tap(at: onToolbar, now: mac.clock, fieldTap: tapB)
+    mac.clock += 0.1
+    let toolbar = sampler.sample(mac.io)
+    mac.run(sampler, tap: inEditor, fieldTap: tapC)
+    mac.focus = .init()
+    mac.run(sampler, tap: onToolbar, fieldTap: tapA)
+    let none = ScopedFieldFocus(scope: scope, seq: 9, state: .none, fieldTap: tapA)
+    let upper = ScopedFieldFocus(scope: scope, seq: 9, state: .text, fieldTap: tapA.uppercased())
+    check(toolbar.publish == nil && mac.texts.map(\.fieldTap) == [tapC]
+            && mac.sent.filter { $0.hint.state != .text }.allSatisfy { $0.hint.fieldTap == nil }
+            && ScopedFieldFocus.decode(Wire.encode(none)) == nil && ScopedFieldFocus.decode(Wire.encode(upper)) == nil,
+          "tagged releases: an earlier tap's token never answers a later tap, and none carries no token", mac)
 }
 
 if failures > 0 {

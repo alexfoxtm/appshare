@@ -53,6 +53,14 @@ intercepted): the arrow opened the stock `NSComboBox` list once, the combo's tex
   each while the same grant, recipient control and live frame hold (`ScopedPopupClick.stableMatch`,
   `recoverScopedAdapter`). Only then are the adapter and its callbacks installed (`installScopedAdapter`, the start's
   own code); a later tap uses it. A window that now needs panel routing is left as it is.
+- Full Screen Mirror tap echo. A viewer whose hello carries `mirrorFieldTap` 1 (with `mirrorFieldFocus` 1) gets
+  `viewerModes.mirror.fieldTap` 1 with its control scope. It then tags each admitted release with a fresh lowercase-UUID
+  token, the App Windows tag (`fieldTap`, `fieldTapScope` = the Mirror control scope, `ScopedFieldTap.taggedMirrorRelease`),
+  and the host echoes that token as `fieldTap` in the kind 207 `text` hint that this release finds in an editor
+  (`ScopedFocusSampler.tapToken`). `none`, `secure` and untagged releases carry none. A tag that does not verify for the
+  connection's control scope still releases the button but gets no hint. The token lives with the observer's pending tap,
+  so a later tap, the tap's 0.75 s deadline and the observer's retirement end it. Without the advertisement a viewer keeps
+  its conservative policy (Galaxy: down after a person's dismissal until the next admitted picture tap).
 
 ## Untested
 

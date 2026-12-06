@@ -49,6 +49,9 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
     let requiresTapForFocus: Bool
     private(set) var tapPoint: CGPoint?
     private(set) var tapDeadline: TimeInterval?
+    /// The Mirror viewer's token from the release at `tapPoint` (`ScopedFieldTap`), echoed only by the text hint
+    /// that release finds in an editor. Each tap replaces it, and it ends with its tap.
+    private(set) var tapToken: String?
     private(set) var focus = Focus()
     private(set) var hint: ScopedFieldFocus?
     /// The send point dropped `hint` (`withdraw`), so the viewer still holds the state before it. The next sample
@@ -60,8 +63,9 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
         self.requiresTapForFocus = requiresTapForFocus
     }
 
-    func tap(at point: CGPoint, now: TimeInterval) {
+    func tap(at point: CGPoint, now: TimeInterval, fieldTap: String? = nil) {
         tapPoint = point
+        tapToken = requiresTapForFocus ? fieldTap : nil
         if requiresTapForFocus { tapDeadline = ScopedTapDeadline.forTap(at: now) }
     }
 
@@ -94,6 +98,7 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
         if !awaitingTap {
             tapPoint = nil
             tapDeadline = nil
+            tapToken = nil
         }
         // A retry only serves its tap. Once the tap has expired it reads nothing and sends nothing; a focus
         // notification in the meantime replaces the retry with a sample of its own.
@@ -118,6 +123,8 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
         let tappedEditor = point.flatMap { point in
             current.editor.flatMap { io.frame($0, access)?.contains(point) }
         } == true
+        // The release this text hint answers: only the one whose point is in the editor.
+        var answered: String?
         if requiresTapForFocus {
             if current.state == .text {
                 // The focused editor may survive a toolbar click or change through Tab/Return.
@@ -126,11 +133,14 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
                     focus = current
                     return nil
                 }
+                answered = tapToken
                 tapPoint = nil
                 tapDeadline = nil
+                tapToken = nil
             } else if current.state == .secure {
                 tapPoint = nil
                 tapDeadline = nil
+                tapToken = nil
             }
         }
         if hint != nil, current == focus, !withdrawn {
@@ -150,7 +160,8 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
         guard io.admits(current.state) else { return nil }
         guard ScopedTapDeadline.allows(expiry, at: io.now()) else { return nil }
         focus = current
-        let next = ScopedFieldFocus(scope: scope, seq: (hint?.seq ?? 0) + 1, state: current.state, frame: frame)
+        let next = ScopedFieldFocus(scope: scope, seq: (hint?.seq ?? 0) + 1, state: current.state, frame: frame,
+                                    fieldTap: answered)
         hint = next
         withdrawn = false
         return (next, expiry)
