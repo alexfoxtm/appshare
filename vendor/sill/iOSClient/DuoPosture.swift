@@ -899,4 +899,35 @@ extension DuoPosture {
         let page = ranked.first(where: holds) ?? ranked.first ?? usable
         return place(page)
     }
+
+    /// The visible row after the picker swaps its one-column and two-column subtrees.
+    /// Nil when that row has left the list, so the new subtree starts at the top.
+    static func restoredPickerAnchor(_ anchor: String?, in ids: [String]) -> String? {
+        guard let anchor, ids.contains(anchor) else { return nil }
+        return anchor
+    }
+
+    /// The share card, its message, and Close. A message taller than the card scrolls; Close stays inside.
+    struct ShareCardBox: Equatable {
+        var frame: CGRect
+        var message: CGRect
+        var close: CGRect
+        var messageScrolls: Bool
+    }
+
+    static func shareCardBox(bounds: CGRect, top: CGFloat, left: CGFloat, bottom: CGFloat, right: CGFloat,
+                              division: CGRect?, card: CGSize, message: CGFloat, close: CGFloat,
+                              margin: CGFloat, padding: CGFloat, spacing: CGFloat) -> ShareCardBox {
+        let frame = shareCard(bounds: bounds, top: top, left: left, bottom: bottom, right: right,
+                              division: division, card: card, margin: margin)
+        let pad = max(0, padding)
+        let inner = frame.insetBy(dx: pad, dy: pad)
+        let closeHeight = min(max(0, close), max(0, inner.height))
+        let gapUsed = message > 0 && closeHeight > 0 ? min(max(0, spacing), max(0, inner.height - closeHeight)) : 0
+        let room = max(0, inner.height - closeHeight - gapUsed)
+        let visible = min(max(0, message), room)
+        let messageRect = CGRect(x: inner.minX, y: inner.minY, width: max(0, inner.width), height: visible)
+        let closeRect = CGRect(x: inner.minX, y: inner.maxY - closeHeight, width: max(0, inner.width), height: closeHeight)
+        return ShareCardBox(frame: frame, message: messageRect, close: closeRect, messageScrolls: message > visible + 0.5)
+    }
 }

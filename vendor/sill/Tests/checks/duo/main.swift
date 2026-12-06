@@ -899,6 +899,47 @@ for y in stride(from: CGFloat(400), through: 960, by: 0.5) {
     }
 }
 
+// MARK: - Scroll anchors survive a stack/beside switch, and a tall share card keeps Close inside
+
+check(DuoPosture.restoredPickerAnchor("app-25", in: ["app-01", "app-25", "app-30"]) == "app-25",
+      "the picker keeps the visible app when it switches between one column and two")
+check(DuoPosture.restoredPickerAnchor("win-2", in: ["win-1", "win-2"]) == "win-2",
+      "the picker keeps the visible window when it switches between one column and two")
+check(DuoPosture.restoredPickerAnchor("gone", in: ["app-01"]) == nil,
+      "a row that left the list is not restored")
+check(DuoPosture.restoredPickerAnchor(nil, in: ["app-01"]) == nil, "no anchor stays at the top")
+
+func shareBox(_ bounds: CGRect, top: CGFloat = 0, left: CGFloat = 0, bottom: CGFloat = 0, right: CGFloat = 0,
+              division: CGRect? = nil, message: CGFloat, close: CGFloat = 44,
+              margin: CGFloat = 16, padding: CGFloat = 16, spacing: CGFloat = 12) -> DuoPosture.ShareCardBox {
+    let desired = message + close + spacing + 2 * padding
+    return DuoPosture.shareCardBox(bounds: bounds, top: top, left: left, bottom: bottom, right: right,
+                                   division: division, card: CGSize(width: 340, height: desired),
+                                   message: message, close: close, margin: margin, padding: padding, spacing: spacing)
+}
+let phoneOverflow = shareBox(rect(0, 0, 390, 500), top: 47, bottom: 34, message: 900)
+let phoneUsable = rect(0, 47, 390, 500 - 47 - 34)
+check(phoneUsable.contains(phoneOverflow.frame) && phoneOverflow.frame.height <= phoneUsable.height - 32,
+      "a tall connection error keeps the share card inside the phone's safe rect: \(phoneOverflow.frame)")
+check(phoneOverflow.messageScrolls && phoneOverflow.message.height < 900 &&
+      phoneOverflow.message.maxY <= phoneOverflow.close.minY &&
+      phoneOverflow.close.maxY <= phoneOverflow.frame.maxY - 16 &&
+      phoneOverflow.close.minY >= phoneOverflow.frame.minY,
+      "the overflowing message scrolls and Close stays inside the card")
+let padFit = shareBox(rect(0, 0, 1194, 834), message: 80)
+check(!padFit.messageScrolls && padFit.frame.height == 80 + 44 + 12 + 32 &&
+      padFit.message.height == 80 && padFit.close.height == 44 &&
+      padFit.frame.midX == 597 && padFit.close.maxY <= padFit.frame.maxY - 16,
+      "an iPad card that fits keeps its height and Close inside the card")
+let phoneFit = shareBox(rect(0, 0, 390, 844), top: 59, bottom: 34, message: 40)
+check(!phoneFit.messageScrolls && phoneFit.frame.height == 40 + 44 + 12 + 32 &&
+      phoneFit.frame.maxY <= 844 - 34 && phoneFit.frame.minY >= 59,
+      "a non-folding phone centres a short card in the safe rect")
+let bookOverflow = shareBox(CGRect(origin: .zero, size: book), top: 0, left: 0, bottom: 34, right: 84,
+                            division: bookFold, message: 900)
+check(bookOverflow.frame.maxX <= bookFold.minX && bookOverflow.frame.minX >= 16 &&
+      bookOverflow.messageScrolls && bookOverflow.close.maxY <= bookOverflow.frame.maxY - 16,
+      "a book page clamps the tall share card off the fold and keeps Close inside it")
 
 print(failures == 0 ? "ok: \(checks) checks" : "FAILED: \(failures) of \(checks) checks")
 exit(failures == 0 ? 0 : 1)

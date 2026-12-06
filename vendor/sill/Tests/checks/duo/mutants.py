@@ -262,6 +262,14 @@ MUTANTS = {
                                                    "            return place(bounds)\n"),
     "C2 the share card ignores the division": ("usable.intersects(division),",
                                               "usable.intersects(CGRect.null),"),
+    "A1 a scroll anchor always missing": ("guard let anchor, ids.contains(anchor) else { return nil }",
+                                          "guard let anchor, false else { return nil }"),
+    "A2 a scroll anchor that left the list": ("guard let anchor, ids.contains(anchor) else { return nil }",
+                                              "guard let anchor else { return nil }"),
+    "H1 a tall message stays fully in the card": ("let visible = min(max(0, message), room)",
+                                                  "let visible = max(0, message)"),
+    "H2 Close at the top of the card": ("y: inner.maxY - closeHeight",
+                                       "y: inner.minY"),
 }
 caught = 0
 for name, (old, new) in MUTANTS.items():

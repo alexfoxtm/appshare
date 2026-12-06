@@ -3801,6 +3801,8 @@ struct ScopedWindowPicker: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.duoEnvironment) private var duoEnvironment
     @State private var path: [String] = []
+    @State private var visibleApp: String?
+    @State private var visibleWindow: String?
     @State private var requestID = UUID()
     @State private var loading = true
     @State private var requestProblem: String?
@@ -3890,6 +3892,8 @@ struct ScopedWindowPicker: View {
         }
         .onChange(of: showsInstalledApps) { _, _ in
             path = []
+            visibleApp = nil
+            visibleWindow = nil
             query = ""
             submittedQuery = ""
             searchInFlight = false
@@ -3899,7 +3903,11 @@ struct ScopedWindowPicker: View {
             requestID = UUID()
         }
         .onChange(of: client.windowPicker) { previous, current in
-            if previous?.offer != current?.offer || previous?.query != current?.query { path = [] }
+            if previous?.offer != current?.offer || previous?.query != current?.query {
+                path = []
+                visibleApp = nil
+                visibleWindow = nil
+            }
             guard let current else {
                 query = ""; submittedQuery = ""; searchInFlight = false; searchFocused = false
                 return
@@ -4185,7 +4193,8 @@ struct ScopedWindowPicker: View {
         let hasPinned = suggested != nil || !favorites.isEmpty
         let offersPreviews = mirrorGallery && !showsInstalledApps && client.windowPicker?.previews == WindowPickerState.previewsVersion
         return PickerRows(items: rest, id: \.id, columns: columns,
-                          heading: hasPinned || offersPreviews ? (showsInstalledApps ? "All Apps" : "Running Apps") : nil) { app in
+                          heading: hasPinned || offersPreviews ? (showsInstalledApps ? "All Apps" : "Running Apps") : nil,
+                          visibleItem: $visibleApp) { app in
             appButton(app, offer: offer, names: names, favorites: selected, selectsInPlace: selectsInPlace)
         } pinned: {
             if offersPreviews {
@@ -4321,7 +4330,7 @@ struct ScopedWindowPicker: View {
     }
 
     private func windowList(_ app: AppGroup, offer: String, columns: Int) -> some View {
-        PickerRows(items: app.windows, id: \.id, columns: columns, heading: nil) { window in
+        PickerRows(items: app.windows, id: \.id, columns: columns, heading: nil, visibleItem: $visibleWindow) { window in
             if mirrorGallery {
                 mirrorWindowRow(window, title: windowTitle(window), detail: choiceDetail(window), icon: app.iconPNG)
             } else {
@@ -4356,9 +4365,23 @@ struct ScopedWindowPicker: View {
         let id: KeyPath<Item, ID>
         let columns: Int
         let heading: String?
+        var visibleItem: Binding<ID?>
         @ViewBuilder let row: (Item) -> Row
         @ViewBuilder let pinned: () -> Pinned
-        @State private var visibleItem: ID?
+
+        /// Ignores a nil write from the subtree the stack/beside switch tears down.
+        private var scrollAnchor: Binding<ID?> {
+            let source = visibleItem
+            let ids = items.map { $0[keyPath: id] }
+            return Binding(
+                get: {
+                    guard let current = source.wrappedValue else { return nil }
+                    guard let currentString = current as? String, let strings = ids as? [String] else { return current }
+                    return DuoPosture.restoredPickerAnchor(currentString, in: strings) as? ID
+                },
+                set: { proposed in if let proposed { source.wrappedValue = proposed } }
+            )
+        }
 
         var body: some View {
             ScrollView {
@@ -4371,7 +4394,7 @@ struct ScopedWindowPicker: View {
                 }
                 .padding(.bottom, AppShareDesign.Space.sm)
             }
-            .scrollPosition(id: $visibleItem, anchor: .top)
+            .scrollPosition(id: scrollAnchor, anchor: .top)
         }
 
         private var grid: some View {
