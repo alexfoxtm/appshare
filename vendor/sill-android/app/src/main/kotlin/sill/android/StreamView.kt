@@ -2660,12 +2660,25 @@ class StreamView(
         (context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager)?.isTouchExplorationEnabled == true
 
     private fun dockEligible() = fieldForeground && !signInOpen && !viewerModeLandingVisible && macTerminalPane == null &&
-        !waiting && hostList?.locked != true && viewerMirrorMode && mirrorControls != null && hasMirrorPicture()
+        !waiting && hostList?.locked != true &&
+        (viewerMirrorMode && mirrorControls != null && hasMirrorPicture() || !viewerMirrorMode && hostList?.scopedWindow == true)
 
-    /** The tiles for what is shown now; none while the picture is not there to switch. */
+    /**
+     * The tiles for what is shown now; none while the picture is not there to switch. Full Screen Mirror: displays
+     * and desktops. Windows mode: the shared app's windows, then the picker.
+     */
     private fun refreshDock() {
-        val items = if (!dockEligible()) DockItems.NONE else DockModel.mirror(mirrorControls,
-            canPickDisplay = mirrorActionsAvailable() && !mirrorChanging(), canSwitchDesktop = canSendMirrorInput())
+        val list = hostList
+        val items = when {
+            !dockEligible() -> DockItems.NONE
+            viewerMirrorMode -> DockModel.mirror(mirrorControls,
+                canPickDisplay = mirrorActionsAvailable() && !mirrorChanging(), canSwitchDesktop = canSendMirrorInput())
+            else -> DockModel.windows(list,
+                canSwitch = list?.scopedWindowSwitch != null && !switching && pendingScopedSwitch == null,
+                canPick = chooseWindowSlot() != null && !inlineChooser)
+        }
+        // The handle shows for a few seconds when the Dock gets its tiles, so it can be found, then fades.
+        if (dockItems.isEmpty && !items.isEmpty) dockPresence = dockPresence.touchedScreen(dockClock())
         dockItems = items
         if (items.isEmpty) dockPresence = dockPresence.emptied(dockClock())
         dockBar.show(items, if (viewerMirrorMode && !items.isEmpty) dockShortcuts() else emptyList())
@@ -2734,9 +2747,9 @@ class StreamView(
 
     /** A display tile does what the display picker does; a desktop tile what the desktop rail did. */
     private fun pickDock(tile: DockTile) {
-        val mirror = mirrorControls ?: return
         when (val action = tile.action) {
             is DockAction.Display -> {
+                val mirror = mirrorControls ?: return
                 if (!mirrorActionsAvailable() || mirrorChanging() || action.id == mirror.display ||
                     mirror.displays.none { it.id == action.id }) return
                 setDockPresence(dockPresence.picked(dockClock()))
@@ -2747,6 +2760,7 @@ class StreamView(
                 updateAppBar()
             }
             is DockAction.Desktop -> {
+                val mirror = mirrorControls ?: return
                 if (!canSendMirrorInput() || action.display != mirror.display) return
                 val workspaces = mirror.workspaces
                 val group = workspaces?.displays?.firstOrNull { it.display == mirror.display }
@@ -2764,7 +2778,18 @@ class StreamView(
                     }
                 }
             }
-            is DockAction.Window, DockAction.OtherApps -> Unit
+            is DockAction.Window -> {
+                val list = hostList ?: return
+                if (switching || pendingScopedSwitch != null || list.active == Source.Window(action.id) ||
+                    list.windows.none { it.id == action.id }) return
+                setDockPresence(dockPresence.picked(dockClock()))
+                requestScopedSwitch(list, action.id)
+            }
+            DockAction.OtherApps -> {
+                if (chooseWindowSlot() == null || waiting || inlineChooser) return
+                setDockPresence(dockPresence.picked(dockClock()))
+                onChooseWindow()
+            }
         }
     }
 
@@ -3114,6 +3139,7 @@ class StreamView(
         for (index in tabs.indices) {
             windowTabsRow.getChildAt(index).isEnabled = !switching && pendingScopedSwitch == null
         }
+        refreshDock()
     }
 
     /** Kind 3 and kind 213 bytes for the current listed windows. Absent ids keep the icon and caption. */
@@ -3234,6 +3260,7 @@ class StreamView(
     }
 
     fun refreshAppIcon(bundle: String?) {
+        dockBar.refreshIcons()
         val selected = activeWindow()?.bundleID
         if (bundle != null && bundle != selected) return
         val bitmap = selected?.let(iconForApp)

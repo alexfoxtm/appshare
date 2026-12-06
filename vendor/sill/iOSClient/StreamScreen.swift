@@ -215,6 +215,9 @@ struct StreamScreen: View {
     @State private var fieldInsertionMessage: String?
     @State private var scopedTrackpadShown = false
     @State private var windowPickerPresented = false
+    /// The windows-mode Dock over the picture (MirrorDock.swift): the shared app's windows, then the picker.
+    @State private var windowDock = DockPresence()
+    @State private var windowDockNow: TimeInterval = 0
     @State private var appleUpdatePresented = false
     @State private var windowPickerSheetShowing = false
     @State private var disconnectOwner: NWConnection?
@@ -2480,7 +2483,8 @@ struct StreamScreen: View {
                              chromeTransition: chromeTransition,
                              pictureDropSender: pictureDropSender,
                              trackpadPointerMoved: followTrackpadPointer,
-                             showChrome: { showChrome(by: "an assistive technology") })
+                             showChrome: { showChrome(by: "an assistive technology") },
+                             dock: AnyView(windowDockLayer), noteTouch: noteWindowTouch)
     }
 
     /// The stream panel's shape: rounded inside its margin, square while full screen.
@@ -2508,7 +2512,10 @@ struct StreamScreen: View {
             if !client.hostScopedWindow || (client.active != .none && !client.switchingWindow && client.lockShade == nil && scenePhase == .active) {
                 InputOverlay(videoSize: client.videoSize,
                              send: { client.sendInput($0) },
-                             setOwnPointer: { client.setOwnPointer($0, from: $1) },
+                             setOwnPointer: {
+                                 noteWindowTouch()
+                                 client.setOwnPointer($0, from: $1)
+                             },
                              proxy: overlay,
                              isKeyboardShown: $keyboardShown,
                              latchedModifiers: modifiers.active, lockedModifiers: modifiers.locked,
@@ -2532,6 +2539,9 @@ struct StreamScreen: View {
                     .padding(.bottom, scopedPane?.inset ?? 0)
                     .id(client.hostScopedWindow ? client.active : .none)
             }
+            // The windows-mode Dock floats over the picture's bottom edge, above a docked keyboard.
+            windowDockLayer
+                .padding(.bottom, scopedPane?.inset ?? 0)
         }
     }
 
@@ -2633,6 +2643,39 @@ struct StreamScreen: View {
     private var scopedWindow: WindowInfo? {
         guard case .window(let id) = client.active else { return nil }
         return client.windows.first { $0.id == id }
+    }
+
+    /// One tile per window of the shared app, the shown one marked, then the tile that opens the picker.
+    private var windowDockItems: DockItems {
+        guard client.lockWhy == nil, client.lockShade == nil, client.macTerminal == nil, !client.switchingWindow,
+              scenePhase == .active else { return .none }
+        return DockModel.windows(client.windows, active: client.active, shared: client.hostScopedWindow,
+                                 canSwitch: client.canSwitchScopedWindow,
+                                 canPick: client.windowPicker != nil && !client.showsInlineAppPicker)
+    }
+
+    /// A window tile does what its header tab does; the last tile opens the window picker.
+    private func pickWindowDock(_ tile: DockTile) {
+        switch tile.action {
+        case .window(let id): client.selectScopedWindow(id)
+        case .otherApps: showWindowPicker()
+        case .display, .desktop: break
+        }
+    }
+
+    /// Any touch on the picture brings the Dock's handle back (at most one update a second).
+    private func noteWindowTouch() {
+        let now = DockClock.now
+        guard windowDock.wantsScreenTouch(at: now) else { return }
+        windowDock.touchedScreen(at: now)
+        windowDockNow = now
+    }
+
+    @ViewBuilder private var windowDockLayer: some View {
+        if usesScopedViewer, scenePhase == .active, !windowPickerPresented, !settingsOpen {
+            DockLayer(items: windowDockItems, icon: { client.icons[$0] }, presence: $windowDock, now: $windowDockNow,
+                      pick: pickWindowDock)
+        }
     }
 
     private func showWindowPicker() {

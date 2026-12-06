@@ -201,6 +201,10 @@ struct PortraitStreamScreen: View {
     var trackpadPointerMoved: (CGPoint) -> Void = { _ in }
     /// The hidden picture's Show Controls (HiddenPictureElement).
     var showChrome: () -> Void = {}
+    /// The windows-mode Dock (StreamScreen's), over the picture's bottom edge.
+    var dock: AnyView? = nil
+    /// A touch on the picture, for the Dock's handle.
+    var noteTouch: () -> Void = {}
     private var streamShape: RoundedRectangle { RoundedRectangle(cornerRadius: hidden ? 0 : 12, style: .continuous) }
     /// The Duo's fold across this screen (StreamScreen, iOS 27.1): where the halves split.
     @Environment(\.duoFold) private var duoFold
@@ -637,7 +641,10 @@ struct PortraitStreamScreen: View {
             if !client.hostScopedWindow || (client.active != .none && !client.switchingWindow && client.lockShade == nil && scenePhase == .active) {
                 InputOverlay(videoSize: client.videoSize,
                              send: { client.sendInput($0) },
-                             setOwnPointer: { client.setOwnPointer($0, from: $1) },
+                             setOwnPointer: {
+                                 noteTouch()
+                                 client.setOwnPointer($0, from: $1)
+                             },
                              proxy: overlay,
                              isKeyboardShown: $keyboardShown,
                              latchedModifiers: latched, lockedModifiers: modifiers.locked,
@@ -656,6 +663,7 @@ struct PortraitStreamScreen: View {
                              pictureDropSender: pictureDropSender)
                     .id(client.hostScopedWindow ? client.active : .none)
             }
+            if let dock { dock }
         }
         // Full screen's letterbox is black, as a film's; the panel's own grey otherwise.
         .background(hidden ? Color.black : Palette.panel)

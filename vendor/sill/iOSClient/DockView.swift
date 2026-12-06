@@ -241,7 +241,10 @@ struct DockLayer: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .animation(.spring(duration: 0.3), value: presence.shown)
-        .onChange(of: items.isEmpty) { _, empty in if empty { update { $0.emptied(at: $1) } } }
+        // The handle shows for a few seconds when the Dock gets its tiles, so it can be found, then fades.
+        .onChange(of: items.isEmpty, initial: true) { _, empty in
+            if empty { update { $0.emptied(at: $1) } } else { update { $0.touchedScreen(at: $1) } }
+        }
         .task(id: presence) {
             let start = DockClock.now
             now = start

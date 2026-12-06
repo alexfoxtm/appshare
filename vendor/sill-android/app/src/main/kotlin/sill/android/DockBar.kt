@@ -101,6 +101,14 @@ internal class DockBar(
         if (revealCurrent) post { revealCurrent() }
     }
 
+    /** An app's icon arrived: redraw the window tiles with it. */
+    fun refreshIcons() {
+        if (items.leading.none { it.bundleID != null }) return
+        val (shownItems, shownShortcuts) = items to shortcuts
+        items = DockItems.NONE
+        show(shownItems, shownShortcuts)
+    }
+
     private fun revealCurrent() {
         val key = items.current?.key ?: return
         val child = (0 until row.childCount).map { row.getChildAt(it) }.firstOrNull { it.tag == key } ?: return
