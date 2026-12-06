@@ -10,10 +10,11 @@ import StreamProtocol
 /// it landed on a writable Mac slider, the host answers `open` with that release's token instead of a click. Only the
 /// latest tagged release on the same share scope and input route (connection, session, window and switch scope) can
 /// open one. The adjustment previews a drag here (`Drag`) and sends one `set` per lift that moved the thumb, and only
-/// when the value differs from what the Mac holds or was last asked for; a cancelled touch sends nothing. Only the
-/// latest set's `result` applies: it carries what the Mac read back, which can differ from the request when the slider
-/// snaps. A refusal, or a write without a readback, retires the adjustment: nothing is retried; without a readback the
-/// Mac's value is unknown and nothing is shown as its value. A new tagged release, a changed scope or route, the
+/// when the value differs from what the Mac holds or was last asked for; a cancelled touch sends nothing, and the
+/// control goes back to the adjustment's latest value, whatever answered while the finger was down. Only the latest
+/// set's `result` applies: it carries what the Mac read back, which can differ from the request when the slider snaps.
+/// A refusal, or a write without a readback, retires the adjustment: nothing is retried; without a readback the Mac's
+/// value is unknown and nothing is shown as its value. A new tagged release, a changed scope or route, the
 /// person's dismissal, the scene leaving the front or a new connection ends it: nothing more is sent or applied.
 ///
 /// Pure, main thread in StreamClient; checked in Tests/checks/scoped-slider-client.
@@ -162,6 +163,14 @@ struct ScopedSliderModel: Equatable {
 
         /// The touch lifted: the value to send, nil when it is the one shown at touch-down.
         var released: Double? { value == startValue ? nil : value }
+
+        /// The touch ended, lifted or cancelled (`lifted` false). A lift somewhere new hands its value to `send`, which
+        /// is true when it went out; the control then shows that value. Otherwise it shows the adjustment's latest
+        /// (`shown`), which a result may have changed while the finger was down, not the value from touch-down.
+        func ended(lifted: Bool, on adjustment: Adjustment, send: (Double) -> Bool) -> Double {
+            if lifted, let value = released, send(value) { return value }
+            return adjustment.shown
+        }
     }
 
     private(set) var tap: Tap?

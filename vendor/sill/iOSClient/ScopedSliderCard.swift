@@ -6,19 +6,21 @@ import UIKit
 /// picture once it closes. A system slider at the Mac's value, one evenly spaced position per allowed value when the
 /// slider has them; a drag previews here with the value shown as it moves, and lifting the finger sends that value once
 /// (`StreamClient.setScopedSlider`) when the thumb ended somewhere new. A cancelled touch (a system gesture or the app
-/// leaving the front took it) returns to the value shown before and sends nothing. What the Mac reads back replaces the
-/// preview. A refusal or a result the Mac could not read back leaves the slider inactive with a note, and a value it did
-/// not read back is never shown as its value. VoiceOver adjusts it a step at a time, each step one value sent. Closing
-/// sends nothing.
+/// leaving the front took it), a lift where the touch began, or a release that sent nothing returns to the adjustment's
+/// latest value, including a result that came while the finger was down, and sends nothing. What the Mac reads back
+/// replaces the preview. A refusal or a result the Mac could not read back leaves the slider inactive with a note, and
+/// a value it did not read back is never shown as its value. VoiceOver adjusts it a step at a time, each step one value
+/// sent. Closing sends nothing.
 struct ScopedSliderCard: View {
     let adjustment: ScopedSliderModel.Adjustment
-    let set: (Double) -> Void
+    /// Sends a released value; true when it went out.
+    let set: (Double) -> Bool
     let close: () -> Void
 
     @State private var preview: Double
     @State private var dragging = false
 
-    init(adjustment: ScopedSliderModel.Adjustment, set: @escaping (Double) -> Void, close: @escaping () -> Void) {
+    init(adjustment: ScopedSliderModel.Adjustment, set: @escaping (Double) -> Bool, close: @escaping () -> Void) {
         self.adjustment = adjustment
         self.set = set
         self.close = close
@@ -95,7 +97,8 @@ private struct MacSlider: UIViewRepresentable {
     let adjustment: ScopedSliderModel.Adjustment
     @Binding var preview: Double
     @Binding var dragging: Bool
-    let commit: (Double) -> Void
+    /// True when the value went out.
+    let commit: (Double) -> Bool
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -154,38 +157,34 @@ private struct MacSlider: UIViewRepresentable {
             slider.accessibilityValue = parent.adjustment.readout(drag.value)
         }
 
-        @objc func lifted(_ slider: UISlider) {
+        @objc func lifted(_ slider: UISlider) { end(lifted: true, slider: slider) }
+
+        @objc func cancelled(_ slider: UISlider) { end(lifted: false, slider: slider) }
+
+        /// The touch ended: what it sent, or else the adjustment's latest value (`Drag.ended`).
+        private func end(lifted: Bool, slider: UISlider) {
             guard let drag else { return }
             self.drag = nil
             parent.dragging = false
-            if let value = drag.released {
-                slider.value = Float(parent.adjustment.position(of: value))
-                parent.commit(value)
-            } else {
-                parent.preview = drag.startValue
-                slider.value = Float(drag.startPosition)
-            }
+            show(drag.ended(lifted: lifted, on: parent.adjustment, send: parent.commit), on: slider)
         }
 
-        @objc func cancelled(_ slider: UISlider) {
-            guard let drag else { return }
-            self.drag = nil
-            parent.dragging = false
-            parent.preview = drag.startValue
-            slider.value = Float(drag.startPosition)
-            slider.accessibilityValue = parent.adjustment.readout(drag.startValue)
-        }
-
-        /// VoiceOver's increment or decrement: one step, sent at once.
+        /// VoiceOver's increment or decrement: one step, sent at once; a step that did not go out shows the
+        /// adjustment's latest value again.
         func step(up: Bool, slider: UISlider) {
             guard drag == nil else { return }
             let adjustment = parent.adjustment
             let next = adjustment.stepped(from: parent.preview, up: up)
             guard next != parent.preview else { return }
-            parent.preview = next
-            slider.value = Float(adjustment.position(of: next))
-            slider.accessibilityValue = adjustment.readout(next)
-            parent.commit(next)
+            show(next, on: slider)
+            if !parent.commit(next) { show(adjustment.shown, on: slider) }
+        }
+
+        private func show(_ value: Double, on slider: UISlider) {
+            let adjustment = parent.adjustment
+            parent.preview = value
+            slider.value = Float(adjustment.position(of: value))
+            slider.accessibilityValue = adjustment.confirmed ? adjustment.readout(value) : "Not confirmed"
         }
     }
 }

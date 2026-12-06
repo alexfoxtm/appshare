@@ -173,8 +173,10 @@ let pendingShown = model.adjustment!.shown
 let cancelled = ScopedSliderModel.Drag(position: model.adjustment!.position(of: pendingShown), value: pendingShown)
 var cancelling = cancelled
 cancelling.moved(to: 0.9, on: model.adjustment!)
-// UIKit's .touchCancel: the card goes back to the drag's start and calls nothing.
-check(toward?.value == 0.75 && cancelling.value == 0.9 && cancelled.startValue == 0.75 && model.adjustment?.shown == 0.75
+// UIKit's .touchCancel: the card shows the adjustment's latest value and calls nothing.
+var cancelSends = 0
+let afterCancel = cancelling.ended(lifted: false, on: model.adjustment!) { _ in cancelSends += 1; return true }
+check(toward?.value == 0.75 && cancelling.value == 0.9 && afterCancel == 0.75 && cancelSends == 0
       && model.adjustment?.pending?.edit == token(218), "a cancelled drag toward 0.9 goes back to the pending 0.75 and sends nothing")
 var deliberate = ScopedSliderModel.Drag(position: model.adjustment!.position(of: 0.75), value: 0.75)
 deliberate.moved(to: 0.25, on: model.adjustment!)
@@ -182,6 +184,37 @@ let backSet = model.set(deliberate.released!, liveScope: scope, route: route, ed
 check(backSet?.value == 0.25 && model.set(0.25, liveScope: scope, route: route, edit: token(220)) == nil
       && !model.result(.result(scope: scope, target: token(21), edit: token(218), status: .set, value: 0.75))
       && model.adjustment?.shown == 0.25, "the deliberate return to 0.25 goes once, and the held 0.75 result is stale")
+
+// 0.75 pending, a second drag toward 0.9, and 0.75's result reads back 0.65 while that finger is down: a cancel, or a
+// lift where the touch began, shows the Mac's 0.65, not the 0.75 from touch-down, and sends nothing.
+model.tapped(token: token(106), scope: scope, route: route)
+_ = model.open(.open(scope: scope, target: token(22), tap: token(106), value: 0.25, minimum: 0, maximum: 1, allowed: nil,
+                     label: nil), liveScope: scope, route: route)
+_ = model.set(0.75, liveScope: scope, route: route, edit: token(221))
+var sent: [Double] = []
+func release(_ value: Double, edit: Int) -> Bool {
+    guard let set = model.set(value, liveScope: scope, route: route, edit: token(edit)) else { return false }
+    sent.append(set.value!)
+    return true
+}
+var during = ScopedSliderModel.Drag(position: model.adjustment!.position(of: 0.75), value: model.adjustment!.shown)
+during.moved(to: 0.9, on: model.adjustment!)
+_ = model.result(.result(scope: scope, target: token(22), edit: token(221), status: .set, value: 0.65))
+check(during.ended(lifted: false, on: model.adjustment!) { release($0, edit: 222) } == 0.65 && sent.isEmpty,
+      "a result during the drag, then cancelled: the Mac's 0.65 shows and nothing is sent")
+_ = release(0.9, edit: 223)
+var awayAndBack = ScopedSliderModel.Drag(position: model.adjustment!.position(of: 0.9), value: model.adjustment!.shown)
+awayAndBack.moved(to: 0.4, on: model.adjustment!)
+awayAndBack.moved(to: model.adjustment!.position(of: 0.9), on: model.adjustment!)
+_ = model.result(.result(scope: scope, target: token(22), edit: token(223), status: .set, value: 0.85))
+check(awayAndBack.ended(lifted: true, on: model.adjustment!) { release($0, edit: 224) } == 0.85 && sent == [0.9],
+      "a result during the drag, then lifted where it began: the Mac's 0.85 shows and nothing more is sent")
+_ = release(0.5, edit: 225)
+var retiring = ScopedSliderModel.Drag(position: model.adjustment!.position(of: 0.5), value: model.adjustment!.shown)
+retiring.moved(to: 0.3, on: model.adjustment!)
+_ = model.result(.result(scope: scope, target: token(22), edit: token(225), status: .refused, value: 0.85))
+check(retiring.ended(lifted: true, on: model.adjustment!) { release($0, edit: 226) } == 0.85 && sent == [0.9, 0.5],
+      "refused during the drag, then lifted elsewhere: nothing sent, the Mac's 0.85 shows")
 
 // Refused with no readback: the Mac may have changed the field, so no value is named as the one it kept.
 model.tapped(token: token(108), scope: scope, route: route)
