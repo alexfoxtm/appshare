@@ -230,7 +230,11 @@ class MirrorFieldKeyboardTest {
         val beforeHide = lastTap()
         hide()
         tapPicture()
+        // A pending display switch temporarily disarms input. The host still offers tagged replies.
+        stream.setMirrorControls(mirror.copy(controlScope = null), pending = true, inputEnabled = false, hostControlActive = true)
         deliver(hint(2, fieldTap = beforeHide))
+        assertEquals(down, keyboard())
+        input(enabled = true)
         assertEquals(down, keyboard())
         // Two taps with answers in flight: only the second's would open it, and a text hint naming no tap never does.
         tapPicture()

@@ -1832,9 +1832,10 @@ class StreamView(
     }
 
     private fun presentMirrorFieldFocus(hint: ScopedFieldFocus) {
+        val offer = hostList?.viewerModes?.mirror ?: return
+        if (offer.controlScope != hint.scope) return
         val controlOn = canSendMirrorInput() && mirrorControls?.controlScope == hint.scope
-        val tagged = mirrorControls?.let { it.fieldTap && it.controlScope == hint.scope } == true
-        val change = mirrorFieldKeyboard.observe(hint, controlOn, mirrorInput != null, tagged)
+        val change = mirrorFieldKeyboard.observe(hint, controlOn, mirrorInput != null, tagged = offer.fieldTap)
         if (change.close) dismissMirrorKeyboard() else if (change.open) openMirrorKeyboard(automatic = true)
     }
 
