@@ -15106,12 +15106,26 @@ extension StreamCoordinator {
         macDockMirrorOpen = (attempt, task)
     }
 
+    /// A Dock tile's running app that macOS lists with no process (pid -1): still listed, at the verified installation,
+    /// and the only running app with its bundle id in any case, so no other copy shares the picker's row.
+    private static func macDockPIDlessApp(_ app: NSRunningApplication, bundleID: String, verifiedPath: String) -> Bool {
+        guard app.processIdentifier == -1, !app.isTerminated else { return false }
+        let same = NSWorkspace.shared.runningApplications.filter {
+            !$0.isTerminated && $0.bundleIdentifier?.compare(bundleID, options: .caseInsensitive) == .orderedSame
+        }
+        guard same.count == 1, let only = same.first, only.processIdentifier == -1 else { return false }
+        return InstalledApps.matchesBundle(at: only.bundleURL, verifiedPath: verifiedPath)
+            && InstalledApps.matchesBundle(at: app.bundleURL, verifiedPath: verifiedPath)
+    }
+
     /// App Windows: the app's most recent eligible window, through the window picker's own grant (`grantPicked`):
     /// the first window choice of that exact running copy in the picker's order, else its minimized or off-screen
     /// window, else the app itself (shown on pick, as the picker does); a closed app launches as the installed-app
     /// picker's choice does and waits a bounded time for an eligible window, or ends with that grant's own note.
     /// The share's controls are the picker's, so a Dock tap never grants more than a pick would. After the picker's
-    /// window lookup the running copy must still be running. Right before the grant, and inside it immediately before
+    /// window lookup the running copy must still be running. A running app macOS lists with no process (pid -1) must be
+    /// the only running app with its bundle id, at this installation, before and after that lookup, and shares only a
+    /// helper's window folded under its row; the grant rechecks that helper's process and launch. Right before the grant, and inside it immediately before
     /// each launch, reopen, activation, unminimize, new window or window focus, running app or closed, the Dock must
     /// still list the tile and the installation must be the one the catalog showed (`MacDockActCheck`); the
     /// installation is also checked after every wait of the grant.
@@ -15145,21 +15159,35 @@ extension StreamCoordinator {
             defer { if self.macDockWindowLookup?.id == attempt { self.macDockWindowLookup = nil } }
             let source: WindowPickerBroker.Source
             if let running {
-                guard let launched = WindowOwnerLaunch(app: running) else {
+                // macOS can list an app with no process (pid -1) while a helper owns its windows. It has no launch of
+                // its own, so it must be the only running app with its bundle id, at this installation, before and
+                // after the catalog read; then the picker's row for that bundle is this app.
+                let launched = WindowOwnerLaunch(app: running)
+                let pidless = { Self.macDockPIDlessApp(running, bundleID: entry.bundleID, verifiedPath: url.path) }
+                guard launched != nil || pidless() else {
                     answer(false, "\(entry.name) couldn’t be matched on this Mac.")
                     return
                 }
                 let (sources, _) = await self.pickerCatalog(for: key, includesReopenLast: false, includesIcons: false,
                                                             wanted: wanted)
                 guard wanted() else { return }
-                let live = NSRunningApplication(processIdentifier: running.processIdentifier)
-                guard !running.isTerminated, let live, launched.matches(live) else {
-                    answer(false, "\(entry.name) quit on the Mac.")
+                if let launched {
+                    let live = NSRunningApplication(processIdentifier: running.processIdentifier)
+                    guard !running.isTerminated, let live, launched.matches(live) else {
+                        answer(false, "\(entry.name) quit on the Mac.")
+                        return
+                    }
+                } else if !pidless() {
+                    answer(false, running.isTerminated ? "\(entry.name) quit on the Mac."
+                                                       : "\(entry.name) couldn’t be matched on this Mac.")
                     return
                 }
                 let own = sources.filter { candidate in
                     guard !candidate.isClosedApp,
                           candidate.bundleID.compare(entry.bundleID, options: .caseInsensitive) == .orderedSame else { return false }
+                    // A pid -1 app: only a helper's window folded under its row. The choice keeps the helper's pid and
+                    // launch, which the grant rechecks against the live owner before sharing.
+                    guard let launched else { return candidate.ownerBundleID != nil && candidate.isExactWindow }
                     if candidate.ownerBundleID != nil || candidate.pid == -1 { return true }
                     return candidate.pid == running.processIdentifier && candidate.launched == launched
                 }
