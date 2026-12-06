@@ -198,13 +198,11 @@ enum ScopedTapDeadline {
     }
 }
 
-/// When a `ScopedFocusedKeyboard` samples next. Each sample waits 100 ms on the main actor, so the focus can
-/// settle. A tap or a focus notification starts that wait again. The sampler's own retry and a dropped hint's
-/// report never postpone a sample that is already waiting: that sample may be a newer tap's, and its deadline
-/// does not move.
+/// Schedules a tap's read and the ordinary focus check after Accessibility has settled.
+/// They use a single timer. A focus notification may arrive just before a tap retry is due.
 struct ScopedSampleSchedule {
-    /// How long each sample waits.
-    static var delay: Duration { .milliseconds(100) }
+    static let delay: TimeInterval = 0.1
+    private var focusCheckAt: TimeInterval?
 
     /// A sample is waiting.
     private(set) var waiting = false
@@ -212,7 +210,8 @@ struct ScopedSampleSchedule {
     private(set) var retry = false
 
     /// A new tap starts its own wait. A focus change while a Mirror tap is pending keeps the read already due.
-    mutating func notify(keepDueTime: Bool = false) -> Bool {
+    mutating func notify(keepDueTime: Bool = false, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        focusCheckAt = keepDueTime ? now + Self.delay : nil
         if keepDueTime { return reconcile() }
         waiting = true
         retry = false
@@ -235,6 +234,21 @@ struct ScopedSampleSchedule {
         guard !waiting else { return false }
         waiting = true
         return true
+    }
+
+    /// Preserve the notification's own settled read when a tap sampled earlier. If verification
+    /// crossed the tap deadline, re-read current focus without that expired tap.
+    mutating func nextDelay(started: TimeInterval, finished: TimeInterval, tapDeadline: TimeInterval?,
+                            needsRetry: Bool) -> TimeInterval? {
+        if let focusCheckAt {
+            let crossedDeadline = tapDeadline.map { started < $0 && $0 <= finished } ?? false
+            if started < focusCheckAt || crossedDeadline {
+                _ = reconcile()
+                return max(0, focusCheckAt - finished)
+            }
+            self.focusCheckAt = nil
+        }
+        return needsRetry && resample() ? Self.delay : nil
     }
 
     /// The wait ended and the sample runs now. Returns whether it is only a retry (`ScopedFocusSampler.sample`).

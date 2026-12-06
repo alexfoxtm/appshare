@@ -78,10 +78,10 @@ final class ScopedFocusedKeyboard {
     }
 
     /// Starts the plan's wait, in place of any pending one (`ScopedSampleSchedule`).
-    private func wait() {
+    private func wait(for delay: TimeInterval = ScopedSampleSchedule.delay) {
         pending?.cancel()
         pending = Task { [weak self] in
-            do { try await Task.sleep(for: ScopedSampleSchedule.delay) } catch { return }
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             // A wait cancelled after its sleep ended must not run: the plan already belongs to its replacement.
             guard !Task.isCancelled else { return }
             self?.publishCurrent()
@@ -97,6 +97,8 @@ final class ScopedFocusedKeyboard {
 
     private func publishCurrent() {
         pending = nil
+        let started = ProcessInfo.processInfo.systemUptime
+        let tapDeadline = sampler.tapDeadline
         let retry = samplePlan.fire()
         let outcome = sampler.sample(Sampler.IO(
             now: { ProcessInfo.processInfo.systemUptime },
@@ -111,7 +113,10 @@ final class ScopedFocusedKeyboard {
                 Task { @MainActor in self?.reconcile(next.seq) }
             }
         }
-        if outcome.resample, samplePlan.resample() { wait() }
+        if let delay = samplePlan.nextDelay(started: started, finished: ProcessInfo.processInfo.systemUptime,
+                                            tapDeadline: tapDeadline, needsRetry: outcome.resample) {
+            wait(for: delay)
+        }
     }
 
     private var frontmost: Bool {
