@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit
 /**
  * The Full Screen Mirror toolbar and Dock in a real [StreamView]: the toolbar's Fill/Fit button switches Fill to
  * Fit and back, and each choice is saved; the Dock hides 3 s after the toolbar opens it, with no other event, and
- * the idle handle fades.
+ * the idle handle fades; one display with no Spaces still has a Dock with its shortcuts, and the toolbar opens it.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE, qualifiers = "w375dp-h720dp-mdpi")
@@ -126,6 +126,22 @@ class MirrorDockViewTest {
         idle(1_500)
         assertFalse("the handle has faded 5 s after it showed (alpha ${grip.alpha})",
             grip.visibility == View.VISIBLE && grip.alpha > 0.1f)
+    }
+
+    @Test fun oneDisplayWithNoSpacesStillHasADockWithItsShortcutsAndTheToolbarOpensIt() {
+        val stream = mirror(desktops = false)
+        assertTrue("the handle shows", stream.grip().visibility == View.VISIBLE)
+        val desktop = stream.desktopButton()
+        assertTrue("the toolbar's desktop control is enabled", desktop.isEnabled)
+        desktop.performClick()
+        stream.layOut()
+        assertEquals("it opens the Dock", View.VISIBLE, stream.dock().visibility)
+        val shortcuts = stream.dock().descendants.mapNotNull { it.tag as? String }.filter { it.startsWith("shortcut:") }.toList()
+        assertEquals(listOf("shortcut:scale", "shortcut:keyboard", "shortcut:settings"), shortcuts)
+        val scale = stream.dock().descendants.single { it.tag == "shortcut:scale" }
+        assertTrue(scale.isEnabled)
+        scale.performClick()
+        assertEquals("its Fill/Fit shortcut works", PictureScale.FIT, stream.mirrorScale)
     }
 }
 

@@ -58,6 +58,29 @@ struct DockItems: Equatable {
     var tiles: [DockTile] { leading + trailing }
     var isEmpty: Bool { leading.isEmpty && trailing.isEmpty }
     var current: DockTile? { trailing.first(where: \.current) ?? leading.first(where: \.current) }
+
+    /// Whether the Dock is there to open: it has tiles, or a shortcut after them that can act now. One
+    /// display with no Spaces (an older Mac, or a host that cannot read them) still gets the Mirror
+    /// toolbar's actions from it.
+    func offered(shortcutsEnabled: [Bool]) -> Bool { !isEmpty || shortcutsEnabled.contains(true) }
+}
+
+/// The Mirror toolbar's actions after the Dock's tiles, offered as the toolbar offers them now: Fill or
+/// Fit, the keyboard, then Settings, or Disconnect in its place while a display or mode change is pending,
+/// as the toolbar swaps them.
+enum MirrorDockShortcut: Equatable {
+    case framing, keyboard, settings, disconnect
+
+    struct Offer: Equatable {
+        let shortcut: MirrorDockShortcut
+        let enabled: Bool
+    }
+
+    static func offers(busy: Bool, keyboard: Bool) -> [Offer] {
+        [Offer(shortcut: .framing, enabled: !busy),
+         Offer(shortcut: .keyboard, enabled: !busy && keyboard),
+         busy ? Offer(shortcut: .disconnect, enabled: true) : Offer(shortcut: .settings, enabled: true)]
+    }
 }
 
 enum DockModel {

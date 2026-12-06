@@ -199,6 +199,23 @@ class MirrorDockTest {
     }
 
     @Test
+    fun theDockIsOfferedWithTilesOrAShortcutThatCanAct() {
+        // One display with no Spaces: an older Mac, or a host that cannot read them.
+        val bare = DockModel.mirror(mirror(), canPickDisplay = true, canSwitchDesktop = true)
+        assertTrue(bare.isEmpty)
+        val shortcuts = listOf(
+            DockShortcut("scale", ViewerGlyph.FIT, "Fit", "Fit"),
+            DockShortcut("keyboard", ViewerGlyph.KEYBOARD, "Keyboard", "Show keyboard", enabled = false),
+            DockShortcut("settings", ViewerGlyph.SETTINGS, "Settings", "Settings"),
+        )
+        assertTrue("the Mirror toolbar's actions still offer the Dock", bare.offered(shortcuts))
+        assertFalse("no tiles and no shortcuts", bare.offered(emptyList()))
+        assertFalse("no tiles and no shortcut that can act", bare.offered(shortcuts.map { it.copy(enabled = false) }))
+        val twoDisplays = DockModel.mirror(mirror(displays = listOf(main, side)), canPickDisplay = true, canSwitchDesktop = true)
+        assertTrue("tiles alone offer it (windows mode has no shortcuts)", twoDisplays.offered(emptyList()))
+    }
+
+    @Test
     fun theHandleShowsTheDockOnATapOrAnUpwardSwipe() {
         assertTrue(DockHandle.reveals(0f, 0f, 10f))
         assertTrue(DockHandle.reveals(4f, -6f, 10f))

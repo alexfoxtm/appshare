@@ -83,13 +83,31 @@ let invalidSpaces = ViewerMirrorState.Spaces(revision: revision, current: "999",
 check(DockModel.mirror(mirror(spaces: invalidSpaces), canPickDisplay: true, canSwitchDesktop: true).isEmpty,
       "an invalid Spaces list on one display leaves the Dock empty")
 
-// An older Mac that sends no Spaces: one display gives no Dock, two give display tiles only.
-check(DockModel.mirror(mirror(), canPickDisplay: true, canSwitchDesktop: true).isEmpty, "older Mac, one display: no Dock")
+// An older Mac that sends no Spaces: one display gives no tiles, two give display tiles only.
+let bare = DockModel.mirror(mirror(), canPickDisplay: true, canSwitchDesktop: true)
+check(bare.isEmpty, "older Mac, one display: no tiles")
 let olderTwo = DockModel.mirror(mirror(displays: [main, side]), canPickDisplay: true, canSwitchDesktop: true)
 check(olderTwo.leading.count == 2 && olderTwo.trailing.isEmpty && !olderTwo.divided, "older Mac, two displays: displays only")
 check(DockModel.mirror(nil, canPickDisplay: true, canSwitchDesktop: true) == .none, "no Mirror: no Dock")
 check(DockModel.mirror(mirror(shown: side), canPickDisplay: true, canSwitchDesktop: true) == .none,
       "a shown display missing from the list: no Dock")
+
+// The Dock is there to open with tiles or a shortcut that can act: one display with no Spaces (an older
+// Mac, or a host that cannot read them) still has it for the Mirror toolbar's actions.
+let idle = MirrorDockShortcut.offers(busy: false, keyboard: false)
+check(bare.offered(shortcutsEnabled: idle.map(\.enabled)), "one display with no Spaces: the Dock is offered for its shortcuts")
+check(!bare.offered(shortcutsEnabled: []), "no tiles and no shortcuts: no Dock")
+check(!bare.offered(shortcutsEnabled: [false, false]), "no tiles and no shortcut that can act: no Dock")
+check(olderTwo.offered(shortcutsEnabled: []), "tiles alone offer the Dock (windows mode has no shortcuts)")
+check(idle.map(\.shortcut) == [.framing, .keyboard, .settings], "the toolbar's actions in its order: Fill/Fit, Keyboard, Settings")
+check(idle.map(\.enabled) == [true, false, true], "without input the keyboard cannot act; Fill/Fit and Settings can")
+let typing = MirrorDockShortcut.offers(busy: false, keyboard: true)
+check(typing.map(\.enabled) == [true, true, true], "with input every shortcut can act")
+// While a display or mode change is pending the toolbar offers Disconnect in Settings' place, and so does the Dock.
+let busy = MirrorDockShortcut.offers(busy: true, keyboard: true)
+check(busy.map(\.shortcut) == [.framing, .keyboard, .disconnect], "busy: Disconnect in Settings' place, as on the toolbar")
+check(busy.map(\.enabled) == [false, false, true], "busy: only Disconnect can act, as on the toolbar")
+check(bare.offered(shortcutsEnabled: busy.map(\.enabled)), "busy with no tiles: the Dock still offers Disconnect")
 
 // A Space changed on the Mac while the Dock is open: the same tiles, the mark moved.
 let before = DockModel.mirror(mirror(spaces: spaces(4, current: 1)), canPickDisplay: true, canSwitchDesktop: true)

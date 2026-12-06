@@ -216,6 +216,9 @@ struct DockLayer: View {
 
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
+    /// The Dock is there to open while it has tiles or a shortcut that can act (MirrorDock.swift).
+    private var offered: Bool { items.offered(shortcutsEnabled: shortcuts.map(\.enabled)) }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             if presence.shown {
@@ -232,7 +235,7 @@ struct DockLayer: View {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 10)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else if !items.isEmpty {
+            } else if offered {
                 DockGrip(visible: presence.handleVisible(at: now, assistive: voiceOver)) {
                     update { $0.reveal(at: $1) }
                 }
@@ -241,9 +244,9 @@ struct DockLayer: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .animation(.spring(duration: 0.3), value: presence.shown)
-        // The handle shows for a few seconds when the Dock gets its tiles, so it can be found, then fades.
-        .onChange(of: items.isEmpty, initial: true) { _, empty in
-            if empty { update { $0.emptied(at: $1) } } else { update { $0.touchedScreen(at: $1) } }
+        // The handle shows for a few seconds when the Dock comes, so it can be found, then fades.
+        .onChange(of: offered, initial: true) { _, offered in
+            if offered { update { $0.touchedScreen(at: $1) } } else { update { $0.emptied(at: $1) } }
         }
         .task(id: presence) {
             // Each deadline is applied when it comes and the next one scheduled, even when the model stays

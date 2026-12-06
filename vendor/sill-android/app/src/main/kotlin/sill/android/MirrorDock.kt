@@ -63,6 +63,12 @@ internal data class DockItems(
     val isEmpty get() = leading.isEmpty() && trailing.isEmpty()
     val current get() = trailing.firstOrNull { it.current } ?: leading.firstOrNull { it.current }
 
+    /**
+     * Whether the Dock is there to open: it has tiles, or a shortcut after them that can act now. One display with
+     * no Spaces (an older Mac, or a host that cannot read them) still gets the Mirror toolbar's actions from it.
+     */
+    fun offered(shortcuts: List<DockShortcut>) = !isEmpty || shortcuts.any { it.enabled }
+
     companion object {
         val NONE = DockItems(emptyList(), emptyList())
     }

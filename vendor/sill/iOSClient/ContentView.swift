@@ -514,29 +514,46 @@ struct ContentView: View {
         }
     }
 
-    /// The toolbar's actions, reachable from the Dock as well: Fill or Fit, the keyboard, Mirror Controls.
+    /// The toolbar's actions, reachable from the Dock as well and offered as the toolbar offers them now
+    /// (MirrorDockShortcut): Fill or Fit, the keyboard, Mirror Controls, or Disconnect while busy.
     private var mirrorDockShortcuts: [DockShortcut] {
         let fill = mirrorFraming == .fill
-        return [
-            DockShortcut(id: "framing", symbol: mirrorFramingSymbol, label: fill ? "Fit" : "Fill",
-                         accessibilityLabel: fill ? "Fit the whole Mac display" : "Fill the screen with the Mac display",
-                         enabled: !mirrorBarBusy) {
-                mirrorDock.touchedDock(at: DockClock.now)
-                toggleMirrorFraming()
-            },
-            DockShortcut(id: "keyboard", symbol: "keyboard", label: "Keyboard",
-                         accessibilityLabel: mirrorKeyboard ? "Hide Keyboard" : "Show Keyboard", on: mirrorKeyboard,
-                         enabled: !mirrorBarBusy && client.mirrorInputScope != nil) {
-                mirrorDock.picked(at: DockClock.now)
-                mirrorKeyboardAutomatic = false
-                mirrorOverlay.toggleKeyboard()
-            },
-            DockShortcut(id: "settings", symbol: "gearshape", label: "Settings", accessibilityLabel: "Mirror controls",
-                         on: showingMirrorControls, enabled: !mirrorBarBusy) {
-                mirrorDock.picked(at: DockClock.now)
-                openMirrorControls()
-            },
-        ]
+        return MirrorDockShortcut.offers(busy: mirrorBarBusy, keyboard: client.mirrorInputScope != nil).map { offer in
+            switch offer.shortcut {
+            case .framing:
+                DockShortcut(id: "framing", symbol: mirrorFramingSymbol, label: fill ? "Fit" : "Fill",
+                             accessibilityLabel: fill ? "Fit the whole Mac display" : "Fill the screen with the Mac display",
+                             enabled: offer.enabled) {
+                    mirrorDock.touchedDock(at: DockClock.now)
+                    toggleMirrorFraming()
+                }
+            case .keyboard:
+                DockShortcut(id: "keyboard", symbol: "keyboard", label: "Keyboard",
+                             accessibilityLabel: mirrorKeyboard ? "Hide Keyboard" : "Show Keyboard", on: mirrorKeyboard,
+                             enabled: offer.enabled) {
+                    mirrorDock.picked(at: DockClock.now)
+                    mirrorKeyboardAutomatic = false
+                    mirrorOverlay.toggleKeyboard()
+                }
+            case .settings:
+                DockShortcut(id: "settings", symbol: "gearshape", label: "Settings", accessibilityLabel: "Mirror controls",
+                             on: showingMirrorControls, enabled: offer.enabled) {
+                    mirrorDock.picked(at: DockClock.now)
+                    openMirrorControls()
+                }
+            case .disconnect:
+                DockShortcut(id: "disconnect", symbol: "xmark.circle", label: "Disconnect", accessibilityLabel: "Disconnect",
+                             enabled: offer.enabled) {
+                    mirrorDock.picked(at: DockClock.now)
+                    client.disconnect()
+                }
+            }
+        }
+    }
+
+    /// The Dock is there to open while it has tiles or a shortcut that can act.
+    private var mirrorDockOffered: Bool {
+        mirrorDockItems.offered(shortcutsEnabled: mirrorDockShortcuts.map(\.enabled))
     }
 
     /// Any touch on the picture brings the Dock's handle back (at most one update a second).
@@ -870,16 +887,17 @@ struct ContentView: View {
         let index = mirror.flatMap { state in state.displays.firstIndex(where: { $0.id == state.display }) }
         let face = DesktopDisplays.button(displays: mirror?.displays.count, current: index.map { $0 + 1 },
                                           names: mirror?.displays.map(\.name), desktopStreams: mirror != nil)
-        // It opens and closes the Dock, whose tiles pick displays and desktops.
-        let items = mirrorDockItems
+        // It opens and closes the Dock, whose tiles pick displays and desktops; one display with no Spaces
+        // still has a Dock for the toolbar's actions.
+        let offered = mirrorDockOffered
         return mirrorToolbarButton(open: mirrorDock.shown, symbol: "desktopcomputer", label: "Display",
                                    accessibilityLabel: mirrorDock.shown ? "Hide Dock" : "Show desktops and displays",
                                    metrics: metrics) {
-            guard !items.isEmpty else { return }
+            guard offered else { return }
             mirrorDock.toggle(at: DockClock.now)
             mirrorDockNow = DockClock.now
         }
-        .disabled(items.isEmpty)
+        .disabled(!offered)
         .desktopStops(face, inset: metrics.buttonHeight >= 60 ? 5 : 3.5)
     }
 

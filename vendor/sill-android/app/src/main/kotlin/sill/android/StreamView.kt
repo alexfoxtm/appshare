@@ -250,7 +250,8 @@ class StreamView(
         icon = { iconForApp(it) })
     private val dockGrip = DockGrip(context) { setDockPresence(dockPresence.reveal(dockClock())) }
     private var dockPresence = DockPresence()
-    private var dockItems = DockItems.NONE
+    /** The Dock is there to open: it has tiles, or (Full Screen Mirror) a shortcut that can act. */
+    private var dockOffered = false
     private var dockSwallowing = false
     /** A deadline came: apply it and schedule the next one, even when the model is unchanged (the handle's fade). */
     private val dockTick = Runnable {
@@ -822,7 +823,7 @@ class StreamView(
             }
             // The desktop control opens and closes the Dock, whose tiles pick displays and desktops.
             mirrorHeaderControl(mirrorDisplayButton, context.getString(R.string.viewer_toolbar_desktop)).apply {
-                isEnabled = !dockItems.isEmpty
+                isEnabled = dockOffered
                 mirrorDisplayButton.isEnabled = isEnabled
                 alpha = if (isEnabled) 1f else 0.5f
             }
@@ -2579,11 +2580,14 @@ class StreamView(
                 canSwitch = list?.scopedWindowSwitch != null && !switching && pendingScopedSwitch == null,
                 canPick = chooseWindowSlot() != null && !inlineChooser)
         }
-        // The handle shows for a few seconds when the Dock gets its tiles, so it can be found, then fades.
-        if (dockItems.isEmpty && !items.isEmpty) dockPresence = dockPresence.touchedScreen(dockClock())
-        dockItems = items
-        if (items.isEmpty) dockPresence = dockPresence.emptied(dockClock())
-        dockBar.show(items, if (viewerMirrorMode && !items.isEmpty) dockShortcuts() else emptyList())
+        // Full Screen Mirror's toolbar actions follow the tiles, so one display with no Spaces still has a Dock.
+        val shortcuts = if (viewerMirrorMode && dockEligible()) dockShortcuts() else emptyList()
+        val offered = items.offered(shortcuts)
+        // The handle shows for a few seconds when the Dock comes, so it can be found, then fades.
+        if (!dockOffered && offered) dockPresence = dockPresence.touchedScreen(dockClock())
+        dockOffered = offered
+        if (!offered) dockPresence = dockPresence.emptied(dockClock())
+        dockBar.show(items, shortcuts)
         applyDock()
     }
 
@@ -2611,11 +2615,11 @@ class StreamView(
 
     private fun applyDock() {
         val now = dockClock()
-        val bar = dockPresence.shown && !dockItems.isEmpty
+        val bar = dockPresence.shown && dockOffered
         if ((dockBar.visibility == VISIBLE) != bar) dockBar.visibility = if (bar) VISIBLE else GONE
-        val grip = !dockItems.isEmpty && dockPresence.handleVisible(now, talkBackOn())
+        val grip = dockOffered && dockPresence.handleVisible(now, talkBackOn())
         when {
-            dockItems.isEmpty -> {
+            !dockOffered -> {
                 dockGrip.animate().cancel()
                 dockGrip.visibility = GONE
             }
@@ -2643,7 +2647,7 @@ class StreamView(
     }
 
     private fun toggleDock() {
-        if (dockItems.isEmpty) return
+        if (!dockOffered) return
         setDockPresence(dockPresence.toggled(dockClock()))
     }
 
@@ -2740,7 +2744,7 @@ class StreamView(
             dockSwallowing = false
             val x = ev.x.toInt()
             val y = ev.y.toInt()
-            if (!dockItems.isEmpty && displayedSlot.contains(x, y)) {
+            if (dockOffered && displayedSlot.contains(x, y)) {
                 val now = dockClock()
                 val onDock = dockBar.visibility == VISIBLE && x >= dockBar.left && x < dockBar.right &&
                     y >= dockBar.top && y < dockBar.bottom
@@ -2902,7 +2906,7 @@ class StreamView(
         val controlling = canSendMirrorInput()
         refreshDock()
         if (viewerMirrorMode) {
-            mirrorDisplayButton.isEnabled = !dockItems.isEmpty
+            mirrorDisplayButton.isEnabled = dockOffered
             val controlLabel = context.getString(if (canStopMirrorControl()) R.string.viewer_mirror_stop_control
                 else R.string.viewer_mirror_start_control)
             mirrorControlButton.contentDescription = controlLabel
@@ -2935,7 +2939,7 @@ class StreamView(
             if (viewerMirrorMode && hasMirrorPicture() && !waiting) add(mirrorScaleButton)
             if (mirrorActionsAvailable()) {
                 if (controlling) add(mirrorKeyboardButton)
-                if (!dockItems.isEmpty) add(mirrorDisplayButton)
+                if (dockOffered) add(mirrorDisplayButton)
                 if (mirrorControls?.let { it.canControl && !it.automaticControl } == true) add(mirrorControlButton)
             }
             if (canChangeViewerMode) add(viewerModeButton)
