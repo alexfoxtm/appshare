@@ -2044,6 +2044,13 @@ final class InputOverlayProxy {
     /// The person's own keyboard came up or went: the Keyboard button lights, the tour counts it.
     /// The hardware keyboard's holding never calls it.
     var onOwnChange: ((Bool) -> Void)?
+    /// The person put their own keyboard away themselves: UIKit let go of the input view (the keyboard's
+    /// Hide key, say) without this proxy asking, and a turn later the view is still the current one, in its
+    /// window, in a scene in front, with nothing presented over it. Never for the Keyboard button or a sheet
+    /// that takes it down here, nor for a view leaving its window or a presentation taking the keyboard.
+    var onPersonPutAway: (() -> Void)?
+    /// Inside this proxy's own actions: a first responder let go now was asked for here.
+    private var acting = 0
 
     /// The Keyboard button (and the portrait key row's keyboard cap).
     func toggleKeyboard() { change("the Keyboard button") { $0.toggled() } }
@@ -2107,7 +2114,17 @@ final class InputOverlayProxy {
 
     func resigned(_ view: InputOverlayView) {
         guard view === self.view else { return }
+        let unasked = acting == 0 && policy.isOwn
         change("let go of the keyboard") { $0.resigned(); return [] }
+        guard unasked, onPersonPutAway != nil else { return }
+        // A view taken off screen resigns on its way out, and a presentation takes the keyboard for itself;
+        // a view still showing, under nothing, was let go of by the person.
+        DispatchQueue.main.async { [weak self, weak view] in
+            guard let self, let view, view === self.view, let window = view.window, !view.isFirstResponder,
+                  window.windowScene?.activationState == .foregroundActive,
+                  window.rootViewController?.presentedViewController == nil else { return }
+            self.onPersonPutAway?()
+        }
     }
 
     /// What `onOwnChange` last said.
@@ -2124,6 +2141,8 @@ final class InputOverlayProxy {
                   + (actions.isEmpty ? "" : "; " + actions.map(\.description).joined(separator: ", ")))
         }
         #endif
+        acting += 1
+        defer { acting -= 1 }
         for action in actions {
             switch action {
             case .take(let automatic): view?.take(automatic: automatic)

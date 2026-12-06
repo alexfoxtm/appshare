@@ -202,6 +202,10 @@ struct ContentView: View {
     /// The Mac's text hint that came while the Mirror controls sheet held the keyboard: the sheet's dismissal opens the
     /// keyboard for it if it is still current (finishMirrorControl). The stream's input view stays on screen under the sheet.
     @State private var mirrorKeyboardWaiting: ScopedFieldFocus?
+    /// The person put the Mirror keyboard away themselves (its Hide key, the Keyboard button): a text hint answering a
+    /// tap from before does not bring it back. Their next press on the picture, the Keyboard button, opening the controls
+    /// or a new grant ends it.
+    @State private var mirrorKeyboardPutAway = false
     @State private var mirrorTrackpad = false
     @State private var mirrorToolbarWidth = CGFloat.infinity
     /// iOS 27.1 reports a vertical bar edge for the Mirror screen (`toolbarVerticalEdge`, MirrorBarPlacement).
@@ -341,6 +345,8 @@ struct ContentView: View {
         }
         .onChange(of: client.viewerMirror?.display) { _, _ in mirrorZoom.reset() }
         .onChange(of: client.mirrorInputScope) { _, scope in
+            // A new grant's hints answer taps on it alone: the old grant's put-away keyboard is not its own.
+            mirrorKeyboardPutAway = false
             if scope == nil {
                 mirrorKeyboardAutomatic = false
                 mirrorOverlay.setKeyboard(shown: false)
@@ -489,7 +495,7 @@ struct ContentView: View {
                     VStack(spacing: 0) {
                         mirrorDesktopSurface
                         if mirrorTrackpad, let scope = client.mirrorInputScope {
-                            Trackpad(send: { client.sendViewerMirrorInput($0, scope: scope) },
+                            Trackpad(send: { sendMirrorInput($0, scope: scope) },
                                      setPointer: { client.setOwnPointer($0, from: .trackpad) },
                                      feed: { let feed = client.pointerFeedState; return (feed.anchor, feed.reseeds) },
                                      onFingers: { client.trackpadFingers($0) }, latched: [], onModifiersConsumed: {},
@@ -595,8 +601,7 @@ struct ContentView: View {
                              accessibilityLabel: mirrorKeyboard ? "Hide Keyboard" : "Show Keyboard", on: mirrorKeyboard,
                              enabled: offer.enabled) {
                     mirrorDock.picked(at: DockClock.now)
-                    mirrorKeyboardAutomatic = false
-                    mirrorOverlay.toggleKeyboard()
+                    toggleMirrorKeyboard()
                 }
             case .settings:
                 DockShortcut(id: "settings", symbol: "gearshape", label: "Settings", accessibilityLabel: "Mirror controls",
@@ -644,7 +649,7 @@ struct ContentView: View {
                 .accessibilityLabel("Mac display")
             if scenePhase == .active, !showingMirrorPreviews, !choosingMode {
                 InputOverlay(videoSize: client.videoSize,
-                             send: { if let scope { client.sendViewerMirrorInput($0, scope: scope) } },
+                             send: { if let scope { sendMirrorInput($0, scope: scope) } },
                              setOwnPointer: { point, origin in
                                  noteMirrorTouch()
                                  if scope != nil { client.setOwnPointer(point, from: origin) }
@@ -676,7 +681,23 @@ struct ContentView: View {
         .clipped()
         .onAppear {
             client.onCaretMayMove = { [weak mirrorOverlay] in mirrorOverlay?.caretMayHaveMoved() }
+            mirrorOverlay.onPersonPutAway = { mirrorKeyboardPutAway = true }
         }
+    }
+
+    /// What the picture and its trackpad send the Mac. A press is the person's fresh tap: a field it lands on opens
+    /// the keyboard again after they put it away (`mirrorKeyboardPutAway`).
+    private func sendMirrorInput(_ event: InputEvent, scope: String) {
+        if case .pointer(.leftDown, _, _) = event { mirrorKeyboardPutAway = false }
+        client.sendViewerMirrorInput(event, scope: scope)
+    }
+
+    /// The Keyboard button, wherever it is: the person's own say. Hidden here, a text hint from an earlier tap leaves it
+    /// down; shown here, it is theirs again.
+    private func toggleMirrorKeyboard() {
+        mirrorKeyboardPutAway = mirrorKeyboard
+        mirrorKeyboardAutomatic = false
+        mirrorOverlay.toggleKeyboard()
     }
 
     private var mirrorFraming: StreamZoom.Framing { .saved(mirrorFramingName) }
@@ -714,7 +735,7 @@ struct ContentView: View {
         }
         guard let hint, client.mirrorInputScope == hint.scope, scenePhase == .active,
               !choosingMode, !showingMirrorPreviews,
-              !HardwareKeyboardMonitor.shared.attached, !mirrorKeyboard else { return }
+              !HardwareKeyboardMonitor.shared.attached, !mirrorKeyboard, !mirrorKeyboardPutAway else { return }
         guard !mirrorControlsHoldKeyboard else {
             mirrorKeyboardWaiting = hint
             return
@@ -893,6 +914,8 @@ struct ContentView: View {
             ? client.viewerModeState?.mirrorInputPicture.map { ($0, mirrorKeyboard, mirrorKeyboardAutomatic) } : nil
         mirrorOverlay.setKeyboard(shown: false)
         mirrorOverlay.update(takers: [.settings])
+        // The person's own new step, like a press on the picture: a hint the sheet's dismissal replays answers it.
+        mirrorKeyboardPutAway = false
         mirrorControlsHoldKeyboard = true
         showingMirrorControls = true
     }
@@ -970,10 +993,8 @@ struct ContentView: View {
                                  accessibilityLabel: fill ? "Fit the whole Mac display" : "Fill the screen with the Mac display",
                                  action: toggleMirrorFraming)
                 mirrorRailButton(open: mirrorKeyboard, symbol: "keyboard", label: "Keyboard",
-                                 accessibilityLabel: mirrorKeyboard ? "Hide Keyboard" : "Show Keyboard") {
-                    mirrorKeyboardAutomatic = false
-                    mirrorOverlay.toggleKeyboard()
-                }
+                                 accessibilityLabel: mirrorKeyboard ? "Hide Keyboard" : "Show Keyboard",
+                                 action: toggleMirrorKeyboard)
                 .disabled(client.mirrorInputScope == nil)
                 let face = mirrorDisplayFace
                 mirrorRailButton(open: mirrorDock.shown, symbol: "desktopcomputer", label: "Display",
@@ -1044,10 +1065,8 @@ struct ContentView: View {
                         Spacer(minLength: 0)
                         mirrorFramingButton(metrics: bar)
                         mirrorToolbarButton(open: mirrorKeyboard, symbol: "keyboard", label: "Keyboard",
-                                            accessibilityLabel: mirrorKeyboard ? "Hide Keyboard" : "Show Keyboard", metrics: bar) {
-                            mirrorKeyboardAutomatic = false
-                            mirrorOverlay.toggleKeyboard()
-                        }
+                                            accessibilityLabel: mirrorKeyboard ? "Hide Keyboard" : "Show Keyboard",
+                                            metrics: bar, action: toggleMirrorKeyboard)
                         .disabled(client.mirrorInputScope == nil)
                         mirrorDesktopButton(metrics: bar)
                         if mirrorBarBusy {
