@@ -419,7 +419,7 @@ final class WindowSizer {
 
     /// A pick or a direct tap can focus the exact window already matched to the share.
     static func focusPickedWindow(_ element: AXUIElement, app: NSRunningApplication, allowsAction: () -> Bool) {
-        func canFocus() -> Bool { !IsSecureEventInputEnabled() && AXIsProcessTrusted() && allowsAction() }
+        func canFocus() -> Bool { allowsAction() && !IsSecureEventInputEnabled() && AXIsProcessTrusted() }
         var owner: pid_t = 0
         guard canFocus(), !app.isTerminated, AXUIElementGetPid(element, &owner) == .success,
               owner == app.processIdentifier else { return }

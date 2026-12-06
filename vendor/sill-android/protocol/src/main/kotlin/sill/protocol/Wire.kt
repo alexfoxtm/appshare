@@ -89,6 +89,8 @@ object Kind {
     const val VIEWER_MODE = 216
     // 217 is retired: a picture of a Space the Mirror stream was not showing (2026-12, replaced by the Dock).
     // An older Mac may still send it; the reader skips it as it does any kind it does not know. Do not reuse it.
+    /** Both ways, negotiated by [WindowList.macDock]: the Mac's Dock apps and opening one ([MacDock]). */
+    const val MAC_DOCK = 218
 }
 
 class Message(val kind: Int, val timestamp: Double, val isKeyframe: Boolean, val payload: ByteArray)

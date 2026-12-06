@@ -224,4 +224,66 @@ class MirrorDockTest {
         assertFalse(DockHandle.reveals(40f, -20f, 10f))
         assertFalse(DockHandle.reveals(0f, 40f, 10f))
     }
+
+    // The Mac's Dock (kind 218): its apps first, the old tiles on the second page.
+    private val dockOffer = "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f"
+    private val appIds = listOf("4d5e6f70-8b9c-4dae-9f10-2b3c4d5e6f70", "5e6f7081-9cad-4ebf-a021-3c4d5e6f7081",
+        "6f708192-adbe-4fc0-b132-4d5e6f708192")
+    private val served = sill.protocol.MacDock.Catalog(dockOffer, listOf(
+        sill.protocol.MacDock.App(appIds[0], "Finder", true, null),
+        sill.protocol.MacDock.App(appIds[1], "Notes", false, null),
+        sill.protocol.MacDock.App(appIds[2], "Terminal", true, null)), sill.protocol.MacDock.LIVE_ORDER, null)
+
+    @Test
+    fun theMacsDockAppsInItsOrderEachWithItsOwnIdAndRunningDot() {
+        val apps = DockModel.apps(served, enabled = true)
+        assertEquals(listOf("Finder", "Notes", "Terminal"), apps.map { it.label })
+        assertEquals(appIds.map { "app:$it" }, apps.map { it.key })
+        assertEquals(listOf(true, false, true), apps.map { it.running })
+        assertTrue(apps.none { it.current })
+        assertTrue(apps.all { it.enabled })
+        assertEquals(listOf("Finder, open", "Notes", "Terminal, open"), apps.map { it.description })
+        assertTrue("inert while not allowed", DockModel.apps(served, enabled = false).none { it.enabled })
+        assertTrue(DockModel.apps(null, enabled = true).isEmpty())
+    }
+
+    @Test
+    fun bothModesOpenOnTheAppsAndKeepTheirTilesOnTheSecondPage() {
+        val apps = DockModel.apps(served, enabled = true)
+        val desktopsPage = DockModel.mirror(mirror(spaces = spaces(3, current = 2)), true, true)
+        assertEquals("an older Mac: as before", desktopsPage,
+            DockModel.page(apps, desktopsPage, null, served = false, secondary = false, windows = false))
+        assertEquals(DockItems(apps, emptyList()), DockModel.page(apps, desktopsPage, null, served = true, secondary = false, windows = false))
+        assertEquals("Display turns to the desktops", desktopsPage,
+            DockModel.page(apps, desktopsPage, null, served = true, secondary = true, windows = false))
+        assertEquals("a second page that emptied falls back to the apps", apps,
+            DockModel.page(apps, DockItems.NONE, null, served = true, secondary = true, windows = false).leading)
+
+        val shared = list(listOf(window(9, "Groceries"), window(3, "Notes")), Source.Window(3))
+        val windowTiles = DockModel.windows(shared, canSwitch = true, canPick = true)
+        val picker = DockModel.otherApps(canPick = true)
+        assertEquals(DockItems(apps, listOf(picker)), DockModel.page(apps, windowTiles, picker, served = true, secondary = false, windows = true))
+        val second = DockModel.page(apps, windowTiles, picker, served = true, secondary = true, windows = true)
+        assertEquals("Windows: the shared app's windows, each still separate", windowTiles.leading, second.leading)
+        assertTrue(second.trailing.isEmpty())
+        assertTrue(DockModel.hasSecondPage(windowTiles, windows = true))
+        val lone = DockModel.windows(list(listOf(window(3, "Notes")), Source.Window(3)), true, true)
+        assertFalse("one window: no second page", DockModel.hasSecondPage(lone, windows = true))
+        assertEquals("Other Apps before any window is shared", listOf(picker),
+            DockModel.page(apps, DockItems.NONE, picker, served = true, secondary = false, windows = true).trailing)
+    }
+
+    @Test
+    fun thePageButtonTurnsOnlyAShownDockAndEveryRevealStartsOnTheApps() {
+        var presence = DockPresence().flipPage(0)
+        assertFalse(presence.secondary)
+        presence = presence.reveal(0)
+        assertFalse(presence.secondary)
+        presence = presence.flipPage(2_000)
+        assertTrue(presence.secondary && presence.shown)
+        assertTrue("turning the page is a touch", presence.tick(4_900).shown)
+        presence = presence.flipPage(4_900).flipPage(5_000).tick(8_000)
+        assertFalse(presence.shown || presence.secondary)
+        assertFalse(presence.reveal(9_000).secondary)
+    }
 }

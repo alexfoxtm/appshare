@@ -102,6 +102,9 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// type. The Pencil's position is kept, from `.pencil`, and drawn only with Q2's flip
     /// (`PointerPresence.pencilShowsPointer`), in any layout, as a Pencil here is a mouse.
     var setOwnPointer: (CGPoint?, PointerPresence.Origin) -> Void = { _, _ in }
+    /// The first finger, or a pointer or the Pencil, goes down on the picture. It only watches: the touch goes on
+    /// to this view's input as it would anyway (Full Screen Mirror hides its Dock with it).
+    var onPictureTouch: () -> Void = {}
 
     /// Pan translation already turned into scroll, so each callback sends only the new delta.
     private var lastPanTranslation: CGPoint = .zero
@@ -509,6 +512,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         var changed = false
         switch touch {
         case .down(let id, let point):
+            if zoomStroke.fingers == 0 { onPictureTouch() }
             if scopedWindow {
                 if zoomStroke.fingers == 0 {
                     scopedScrollLanding = point
@@ -934,6 +938,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         guard let touch = Self.pointerTouch(in: touches) else {
             super.touchesBegan(touches, with: event); return
         }
+        onPictureTouch()
         if touch.type == .pencil { pencilTouching = true }
         guard acceptsNewPointer(), pointerPress == nil else { return }
         let point = touch.location(in: self)
@@ -2732,6 +2737,7 @@ struct InputOverlay: UIViewRepresentable {
     var acceptsNewPointer: () -> Bool = { true }
     var inputGrantToken: () -> String? = { "default" }
     var pictureDropSender: AppleFileSender? = nil
+    var onPictureTouch: () -> Void = {}
 
     func makeUIView(context: Context) -> InputOverlayView {
         let view = InputOverlayView(frame: .zero)
@@ -2745,6 +2751,7 @@ struct InputOverlay: UIViewRepresentable {
         uiView.pictureDropSender = pictureDropSender
         uiView.send = send
         uiView.setOwnPointer = setOwnPointer
+        uiView.onPictureTouch = onPictureTouch
         uiView.latchedModifiers = latchedModifiers
         uiView.lockedModifiers = lockedModifiers
         uiView.sendGesture = sendGesture

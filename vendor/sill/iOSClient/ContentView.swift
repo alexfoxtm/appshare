@@ -184,6 +184,8 @@ struct ContentView: View {
     /// The Dock over the Mirror picture (MirrorDock.swift): hidden until its handle or the desktop control.
     @State private var mirrorDock = DockPresence()
     @State private var mirrorDockNow: TimeInterval = 0
+    /// Taps on the windows-mode bar, which hide that screen's Dock (`StreamScreen.dismissingDock`).
+    @State private var modeBarTaps = 0
     @State private var showingMirrorControls = false
     /// The controls sheet holds the Mirror keyboard from openMirrorControls until its dismissal ends (finishMirrorControl).
     /// Done drops showingMirrorControls before that, and the dismissal still restores the keyboard it saved.
@@ -266,6 +268,7 @@ struct ContentView: View {
                             .background(Palette.panel)
                         } else {
                             StreamScreen(client: client)
+                                .dismissingDock(on: modeBarTaps)
                                 .background(Color.black.ignoresSafeArea())
                         }
                     }
@@ -363,6 +366,10 @@ struct ContentView: View {
         // the Dock goes with it, so the Display control never shows a Dock that is not on screen.
         .onChange(of: mirrorDockLive) { _, live in
             if !live { mirrorDock.emptied(at: DockClock.now) }
+        }
+        // The Mac's Dock is read fresh each time the Dock opens (at most every 2 s), and updates in place.
+        .onChange(of: mirrorDock.shown) { _, shown in
+            if shown { client.requestMacDock() }
         }
         // Tells MacMenuHub which window shows this session: the iPad's menu bar shows its menus while
         // it is the app's one window.
@@ -506,9 +513,19 @@ struct ContentView: View {
         }
     }
 
-    /// The Dock's tiles: display tiles with more than one display, then the shown display's desktops. A
-    /// locked Mac and a scene in the background show none.
+    /// The Dock's tiles: with a Mac that serves its Dock, the Mac's apps first, and the displays and desktops on
+    /// the second page behind Display; with an older Mac, display tiles with more than one display, then the
+    /// shown display's desktops. A locked Mac and a scene in the background show none.
     private var mirrorDockItems: DockItems {
+        guard scenePhase == .active, client.lockWhy == nil, client.lockShade == nil, !openingMirrorDisplay else { return .none }
+        return DockModel.page(apps: DockModel.apps(client.macDock, enabled: client.viewerModePending == nil
+                                                      && client.mirrorInputScope != nil),
+                              navigation: mirrorDockNavigation, served: client.macDockAdvertised,
+                              secondary: mirrorDock.secondary, windows: false)
+    }
+
+    /// The displays and desktops (the older Mac's Dock, the newer one's second page).
+    private var mirrorDockNavigation: DockItems {
         guard scenePhase == .active, client.lockWhy == nil, client.lockShade == nil, !openingMirrorDisplay else { return .none }
         return DockModel.mirror(client.viewerMirror, canPickDisplay: client.viewerModePending == nil,
                                 canSwitchDesktop: client.viewerModePending == nil && client.mirrorInputScope != nil)
@@ -525,6 +542,8 @@ struct ContentView: View {
             let catalog = mirror.workspaces.flatMap { $0.valid ? $0.revision : nil }
             guard let revision = catalog ?? mirror.spaces?.revision else { return }
             client.selectMirrorWorkspace(display: display, space: space, revision: revision)
+        case .app(let id):
+            client.openMacDockApp(id)
         case .window, .otherApps:
             break
         }
@@ -534,7 +553,17 @@ struct ContentView: View {
     /// (MirrorDockShortcut): Fill or Fit, the keyboard, Mirror Controls, or Disconnect while busy.
     private var mirrorDockShortcuts: [DockShortcut] {
         let fill = mirrorFraming == .fill
-        return MirrorDockShortcut.offers(busy: mirrorBarBusy, keyboard: client.mirrorInputScope != nil).map { offer in
+        // With the Mac's apps on the first page, Display turns to the displays and desktops, and Apps back.
+        let page: [DockShortcut] = client.macDockAdvertised && DockModel.hasSecondPage(mirrorDockNavigation, windows: false)
+            ? [DockShortcut(id: "page", symbol: mirrorDock.secondary ? "square.grid.3x3.fill" : "desktopcomputer",
+                            label: mirrorDock.secondary ? "Apps" : "Display",
+                            accessibilityLabel: mirrorDock.secondary ? "Show the Mac’s Dock apps" : "Show desktops and displays",
+                            on: mirrorDock.secondary) {
+                let now = DockClock.now
+                mirrorDock.flipPage(at: now)
+                mirrorDockNow = now
+            }] : []
+        return page + MirrorDockShortcut.offers(busy: mirrorBarBusy, keyboard: client.mirrorInputScope != nil).map { offer in
             switch offer.shortcut {
             case .framing:
                 DockShortcut(id: "framing", symbol: mirrorFramingSymbol, label: fill ? "Fit" : "Fill",
@@ -609,13 +638,19 @@ struct ContentView: View {
                              }, hostKeyRepeat: { scope == nil ? nil : client.hostKeyRepeat },
                              readZoom: { mirrorZoom.zoom }, writeZoom: { noteMirrorTouch(); mirrorZoom.set($0) },
                              acceptsNewPointer: { client.displayView.acceptsNewPointer },
-                             inputGrantToken: { scope == client.mirrorInputScope ? scope : nil })
+                             inputGrantToken: { scope == client.mirrorInputScope ? scope : nil },
+                             // Owner, 2026-12-06: a touch on the live picture with the Dock shown hides the Dock and
+                             // goes on to the Mac as it is, once, through this overlay's own grant and gestures.
+                             onPictureTouch: { mirrorTappedOutsideDock() })
                     .id(scope ?? client.viewerModeState?.generation)
             }
             // The Dock floats over the picture's bottom edge and reserves no room: the picture keeps its
-            // size under it. Its touches never reach the Mac.
+            // size under it. Its own touches never reach the Mac; a touch on the picture beside it does.
             if mirrorDockLive {
                 DockLayer(items: mirrorDockItems, shortcuts: mirrorDockShortcuts, icon: { _ in nil },
+                          appIcon: { client.macDockIcons[$0] },
+                          note: client.macDockAdvertised && !mirrorDock.secondary ? client.macDock?.note : nil,
+                          passesPictureTouches: scenePhase == .active && !showingMirrorPreviews && !choosingMode,
                           presence: $mirrorDock, now: $mirrorDockNow, pick: pickMirrorDock)
             }
         }
@@ -960,7 +995,8 @@ struct ContentView: View {
         // still has a Dock for the toolbar's actions.
         let offered = mirrorDockOffered
         return mirrorToolbarButton(open: mirrorDock.shown, symbol: "desktopcomputer", label: "Display",
-                                   accessibilityLabel: mirrorDock.shown ? "Hide Dock" : "Show desktops and displays",
+                                   accessibilityLabel: mirrorDock.shown ? "Hide Dock"
+                                       : client.macDockAdvertised ? "Show Dock" : "Show desktops and displays",
                                    metrics: metrics, opensDock: true) {
             guard offered else { return }
             mirrorDock.toggle(at: DockClock.now)
@@ -1007,6 +1043,10 @@ struct ContentView: View {
         .padding(.horizontal, AppShareDesign.Space.md)
         .foregroundStyle(Palette.text)
         .background(Palette.bar)
+        // A tap anywhere on the bar, its blank part included, hides the windows Dock below; the mode button still
+        // opens the chooser in the same tap.
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { modeBarTaps &+= 1 })
     }
 
     #if DEBUG

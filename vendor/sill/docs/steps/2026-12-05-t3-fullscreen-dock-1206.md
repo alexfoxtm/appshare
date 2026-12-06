@@ -94,6 +94,71 @@ window share it switches the shared app's windows.
 - The Galaxy's Display control opens and closes the Dock while a mode change is pending, as its enabled state
   says (addea00). The display and desktop tiles keep their pending-mode guards.
 
+## Follow-up 294: the Mac's own Dock apps (owner, 2026-12-06)
+
+- Both viewer modes open the Dock on the Mac's own Dock apps, in the Mac's order, pinned closed apps and
+  running ones, each with its own icon and a running dot (kind 218, `MacDock.swift`). The Mac advertises
+  `WindowList.macDock` 1 only to a paired, encrypted, local session with a viewer mode, while unlocked.
+- The Mac reads its Dock read-only (`MacDockReader`): the Dock's accessibility list with AppShare's existing
+  Accessibility trust, sorted along the Dock's axis; without it, the saved pinned apps, marked `saved` with a
+  note. Each app is verified as the installed-app picker verifies a bundle; apps on other volumes are left out.
+- Ids are opaque UUIDs per catalog, bound to the session, the paired key and the viewer-mode selection, valid
+  120 s, opens spaced 0.5 s (`MacDockOffers`). A device names no path, bundle, URL or command.
+- Full Screen Mirror: under the Mirror control grant only, the Mac opens the app as its Dock tile does (no new
+  instance, no prompt), stays in Mirror, and follows the app's front window to another shared display. A Mirror
+  picture limited to certain apps refuses an app that is closed.
+- App Windows: the app's first window in the picker's order, else a minimized one, else the app; a closed app
+  launches through the installed-app pick. It takes the picker's slot like a choose (`grantDock`), so a Dock
+  tap never grants more than a pick would.
+- The desktops and displays (Mirror) and the shared app's separate windows (App Windows) are the Dock's second
+  page, behind Display or Windows. An older Mac keeps the build 293 tiles.
+- Full Screen Mirror only: a tap on the live picture with the Dock open hides the Dock and goes on to the Mac
+  once, through the picture's own grant and gestures (Alex, 07:05). App Windows, the trackpad and every other
+  surface still only hide the Dock.
+- Apple's three review findings: in App Windows the Dock's catcher no longer covers the trackpad panel's
+  buttons, which act on the first tap; a tap on the mode bar or the keyboard's key bar hides the Dock and still
+  acts; on iOS 17 the Dock's scroll view's own pan tells a finger from programmatic motion
+  (`DockScrollFinger`), so the Dock hides 3 s after the last finger.
+
+## Dock taps: the grant, the display and the app checked again (review of 22ddbcfa)
+
+- A Full Screen Mirror tap names the control grant the device showed (`MacDockRequest.control`, the scope its
+  Mirror input carries). The Mac opens nothing under another grant, so a tap from before Stop Control never acts
+  under the next Start Control: “Control changed on the Mac. Try again.”
+- Every tap reads the Dock and the tile's app again, off the main thread, before either mode acts. The Dock must
+  still list that tile, and the tile must still lead to the same bundle, bundle id and installation
+  (`MacDockInstallation`: the bundle folder's identity, and the identity, size and time of its Info.plist and
+  executable). An app unpinned, removed or replaced at the same path, even under the same bundle id, opens
+  nothing. Icons are cached by installation, so a replaced or updated app shows its own.
+- Full Screen Mirror, immediately before the Mac acts and after every wait: the grant, the display (connected,
+  awake, the same one, where it was) and the installation (`MacDockMirrorGate`). In a picture that lists its
+  processes, a running app is brought forward through Accessibility as that exact process, which never
+  launches anything; if it quit meanwhile, the tap is refused. A picture of the whole display still opens the
+  app as its Dock tile does.
+- App Windows: after the picker's window lookup the running copy must still be the one looked up; right before
+  the grant, the installation; a closed app's launch inside the grant keeps checking it.
+- At the act itself (independent recheck of 4d4f6024): `MacDockActCheck` reads the installation and the Dock
+  again, synchronously, immediately before each thing the Mac does for a tap: Mirror's AX bring-forward and its
+  whole-display open; App Windows' launch, reopen (by process or URL), activation, unhide, unminimize, Finder or
+  TextEdit window, Activity Monitor window and the focus of the shared window, for running apps as for closed
+  ones. `openApplicationBounded` evaluates its caller's predicate, the lock and that check right before its
+  workspace request, so a refusal opens nothing. A running app's grant now also keeps checking the installation
+  after every wait. An app unpinned with its bundle still installed, or replaced, during a launch, a
+  capture-readiness wait or a window lookup gets nothing more done for it.
+- Order at the act (independent recheck of afd855de): the check reads the Dock first, its one blocking read, and
+  everything after it reads the state after it: the tile as listed now, the app that listed path leads to now
+  (a pinned link redirected to another app refuses), and the installation there (a bundle replaced while the Dock
+  was read refuses). Its callers then read their own state: the workspace helper the grant, the display, the lock
+  and the deadline, immediately before its request; Mirror the grant and the display before its bring-forward.
+  The running-app reopen helpers (`ScopedReveal.reopen`) take the check and read it after their
+  running-application enumeration, right before the request; the Finder, TextEdit, status menu and Activity
+  Monitor helpers read it inside their own checks right before their press; the shared window's focus reads it
+  before its AX activation and again before the fallback activation. Replayed with the reviewer's inert
+  recording fixture (`~/orca/tmp/as-fullscreen-dock-1206/act-order/record`): every raced case made no request,
+  ordinary closed, running, reopen and focus cases one each.
+- Checked by `Tests/checks/mac-dock` (the wire, the gate, membership, and real bundles in a scratch folder
+  replaced, rewritten and removed) with its mutants, and by `MacDockTest` on the Galaxy.
+
 ## Mac status menu
 
 The black block at the top of the Mac's status menu (“Waiting for a Device” and its discovery paragraph,

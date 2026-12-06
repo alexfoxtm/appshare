@@ -9,6 +9,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import android.view.inputmethod.InputMethodManager
 import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.TextView
@@ -23,6 +24,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import sill.protocol.MacDock
 import sill.protocol.WindowList
 import java.util.concurrent.TimeUnit
 
@@ -38,7 +40,8 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE, qualifiers = "w375dp-h720dp-mdpi")
 class MirrorDockViewTest {
-    private val activity = Robolectric.buildActivity(Activity::class.java).setup().get().apply {
+    private val controller = Robolectric.buildActivity(Activity::class.java).setup()
+    private val activity = controller.get().apply {
         setTheme(android.R.style.Theme_Material_NoActionBar)
     }
     private val saved = mutableListOf<PictureScale>()
@@ -80,13 +83,14 @@ class MirrorDockViewTest {
      * active scoped desktop and a mode generation only.
      */
     private fun offer(desktops: Int = 3, current: Int = 2, displays: Int = 1, control: Boolean = false,
-                      metadata: Boolean = true): WindowList {
+                      metadata: Boolean = true, dock: Boolean = false): WindowList {
         val ids = (1..desktops).joinToString(",") { "\"${100 + it}\"" }
         val screens = listOf(DISPLAY, SIDE).take(displays).joinToString(",") { """{"id":"$it","name":"Display"}""" }
         val grant = if (control) ""","controlScope":"$CONTROL"""" else ""
         val mirror = if (!metadata) "" else
             ""","mirror":{"display":"$DISPLAY","displays":[$screens],"canControl":$control$grant,"spaces":{"revision":"$REVISION","current":"${100 + current}","ids":[$ids]}}"""
-        val json = """{"active":{"desktop":{}},"scopedWindow":true,"windows":[],"viewerModes":{"generation":"$GENERATION","offered":["mirror","windows"],"active":"mirror"$mirror}}"""
+        val served = if (dock) ""","macDock":1""" else ""
+        val json = """{"active":{"desktop":{}},"scopedWindow":true$served,"windows":[],"viewerModes":{"generation":"$GENERATION","offered":["mirror","windows"],"active":"mirror"$mirror}}"""
         return WindowList.parse(json.toByteArray())!!
     }
 
@@ -365,7 +369,148 @@ class MirrorDockViewTest {
         assertEquals("Display closes it again", View.GONE, stream.dock().visibility)
     }
 
+    // MARK: The Mac's Dock (kind 218) and the first picture tap (owner, 2026-12-06)
+
+    private val dockCatalog = MacDock.Catalog(DOCK_OFFER, listOf(
+        MacDock.App(APP_RUNNING, "Notes", true, null), MacDock.App(APP_CLOSED, "Calendar", false, null)), MacDock.LIVE_ORDER, null)
+
+    private fun pointerActions() = sent.mapNotNull { (it["pointer"] as? Map<*, *>)?.get("_0") as? String }
+
+    /** One finger down, [steps] moves of [dy] each, and up, at a point of the picture, as the system dispatches it. */
+    private fun StreamView.gestureAt(x: Float, y: Float, steps: Int = 0, dy: Float = 0f) {
+        val start = SystemClock.uptimeMillis()
+        var at = y
+        fun send(action: Int) {
+            val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x, at, 0)
+            dispatchTouchEvent(event)
+            event.recycle()
+        }
+        send(MotionEvent.ACTION_DOWN)
+        repeat(steps) {
+            idle(16)
+            at += dy
+            send(MotionEvent.ACTION_MOVE)
+        }
+        idle(40)
+        send(MotionEvent.ACTION_UP)
+        idle(600)
+        relayOut()
+    }
+
+    @Test fun aMirrorPictureTapWithTheDockOpenHidesItAndReachesTheMacOnceAsWithTheDockHidden() {
+        val stream = session(offer(control = true), inputEnabled = true)
+        stream.gestureAt(187f, 260f)
+        val hidden = pointerActions()
+        assertEquals("with the Dock hidden a tap on the picture is one click", 1, hidden.count { it == "leftDown" })
+        sent.clear()
+        stream.openWithGrip()
+        assertTrue("the tap point is outside the Dock", !stream.boxOf(stream.dock()).contains(187, 260))
+        stream.gestureAt(187f, 260f)
+        assertEquals("the tap hides the Dock", View.GONE, stream.dock().visibility)
+        assertEquals("and reaches the Mac once, exactly as with the Dock hidden", hidden, pointerActions())
+    }
+
+    @Test fun aDragOnTheMirrorPictureWithTheDockOpenIsTheSameDragNotAClick() {
+        val stream = session(offer(control = true), inputEnabled = true)
+        stream.gestureAt(187f, 200f, steps = 8, dy = 12f)
+        val hidden = pointerActions()
+        sent.clear()
+        stream.openWithGrip()
+        stream.gestureAt(187f, 200f, steps = 8, dy = 12f)
+        assertEquals(View.GONE, stream.dock().visibility)
+        assertEquals("the same gesture as with the Dock hidden, no extra click", hidden, pointerActions())
+    }
+
+    @Test fun withoutAControlGrantAMirrorPictureTapWithTheDockOpenOnlyHidesIt() {
+        val stream = session(offer(control = false))
+        stream.openWithGrip()
+        stream.gestureAt(187f, 260f)
+        assertEquals(View.GONE, stream.dock().visibility)
+        assertTrue("nothing reaches the Mac without its grant: $sent", sent.isEmpty())
+    }
+
+    @Test fun aMacThatServesItsDockOpensOnItsAppsAndATapOpensThatApp() {
+        val opened = mutableListOf<Triple<String, String, Boolean>>()
+        var requests = 0
+        val stream = session(offer(control = true, dock = true), inputEnabled = true)
+        stream.onMacDockRequest = { requests++ }
+        stream.onMacDockOpen = { offer, id, windows -> opened.add(Triple(offer, id, windows)); true }
+        stream.setMacDock(dockCatalog, emptyMap())
+        stream.relayOut()
+        stream.openWithGrip()
+        assertEquals("each opening asks the Mac for its Dock", 1, requests)
+        assertEquals("the Mac's apps in its order, then Display and the toolbar's actions",
+            listOf("app:$APP_RUNNING", "app:$APP_CLOSED", "shortcut:page", "shortcut:scale", "shortcut:keyboard", "shortcut:settings"),
+            stream.dockTags().filter { it.startsWith("app:") || it.startsWith("shortcut:") })
+        stream.dock().descendants.single { it.tag == "app:$APP_CLOSED" }.performClick()
+        assertEquals("a pinned closed app opens by its own catalog id, in Mirror", listOf(Triple(DOCK_OFFER, APP_CLOSED, false)), opened)
+        assertEquals("the pick hides the Dock", View.GONE, stream.dock().visibility)
+        assertTrue("an app tap sends no click to the Mac: $sent", pointerActions().isEmpty())
+    }
+
+    @Test fun displayTurnsToTheDesktopsAndAppsBack() {
+        val stream = session(offer(control = true, dock = true), inputEnabled = true)
+        stream.setMacDock(dockCatalog, emptyMap())
+        stream.relayOut()
+        stream.openWithGrip()
+        stream.dock().descendants.single { it.tag == "shortcut:page" }.performClick()
+        stream.relayOut()
+        assertEquals("Display shows the desktops", listOf("desktop:$DISPLAY:101", "desktop:$DISPLAY:102", "desktop:$DISPLAY:103"),
+            stream.dockTags().filter { it.startsWith("desktop:") })
+        assertTrue("and no apps", stream.dockTags().none { it.startsWith("app:") })
+        stream.dock().descendants.single { it.tag == "shortcut:page" }.performClick()
+        stream.relayOut()
+        assertTrue("Apps comes back", stream.dockTags().contains("app:$APP_RUNNING"))
+        assertEquals(View.VISIBLE, stream.dock().visibility)
+    }
+
+    @Test fun withoutControlTheDockAppsAreInert() {
+        val opened = mutableListOf<String>()
+        val stream = session(offer(control = false, dock = true))
+        stream.onMacDockOpen = { _, id, _ -> opened.add(id); true }
+        stream.setMacDock(dockCatalog, emptyMap())
+        stream.relayOut()
+        stream.openWithGrip()
+        val tile = stream.dock().descendants.single { it.tag == "app:$APP_RUNNING" }
+        assertFalse(tile.isEnabled)
+        tile.performClick()
+        assertTrue(opened.isEmpty())
+    }
+
+    @Test fun theDocksAndTheToolbarsKeyboardOpenTheKeyboardOnTheFirstTapAndTheHidingDockLeavesItUp() {
+        val stream = session(offer(control = true), inputEnabled = true)
+        // The window has focus, as on the device: the keyboard opens only into a focused window.
+        controller.windowFocusChanged(true)
+        // Robolectric leaves its window hidden to views until the app visibility the system would dispatch.
+        org.robolectric.util.ReflectionHelpers.callInstanceMethod<Any>(stream.rootView.parent, "dispatchAppVisibility",
+            org.robolectric.util.ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType, true))
+        idle(100)
+        stream.relayOut()
+        assertTrue(stream.hasWindowFocus())
+        assertEquals(View.VISIBLE, stream.windowVisibility)
+        stream.openWithGrip()
+        stream.tap(stream.dock().descendants.single { it.tag == "shortcut:keyboard" })
+        idle(50)
+        val imm = shadowOf(activity.getSystemService(InputMethodManager::class.java))
+        assertEquals("the pick hides the Dock", View.GONE, stream.dock().visibility)
+        assertNotNull("and the toolbar shows it as up", stream.toolbarButton("viewer_mirror_hide_keyboard"))
+        assertTrue("one tap shows the keyboard", imm.isSoftInputVisible)
+        idle(3_500)
+        stream.relayOut()
+        assertTrue("the Dock gone, the keyboard stays", imm.isSoftInputVisible)
+        stream.tap(stream.toolbarButton("viewer_mirror_hide_keyboard"))
+        assertFalse("the toolbar's keyboard hides it", imm.isSoftInputVisible)
+        stream.openWithGrip()
+        stream.tap(stream.toolbarButton("viewer_mirror_show_keyboard"))
+        idle(50)
+        assertEquals("with the Dock open, the toolbar's keyboard hides the Dock", View.GONE, stream.dock().visibility)
+        assertTrue("and shows the keyboard in the same tap", imm.isSoftInputVisible)
+    }
+
     private companion object {
+        const val DOCK_OFFER = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+        const val APP_RUNNING = "2b3c4d5e-6f70-4b8c-9dae-1f2a3b4c5d6e"
+        const val APP_CLOSED = "3c4d5e6f-7081-4c9d-aebf-2a3b4c5d6e7f"
         const val GENERATION = "00000000-0000-4000-8000-000000000001"
         const val DISPLAY = "00000000-0000-4000-8000-000000000002"
         const val REVISION = "00000000-0000-4000-8000-000000000003"

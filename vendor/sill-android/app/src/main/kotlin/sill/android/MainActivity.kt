@@ -8,6 +8,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
@@ -99,6 +100,7 @@ import sill.protocol.ViewerModes
 import sill.protocol.WindowChoice
 import sill.protocol.WindowList
 import sill.protocol.WindowPicker
+import sill.protocol.MacDock
 import java.io.IOException
 import java.security.SecureRandom
 import java.util.UUID
@@ -220,6 +222,11 @@ class MainActivity : Activity() {
     private val tileReel = SessionThumbnails.Reel()
     private var tileEpoch = 0
     private val icons = ConcurrentHashMap<String, ByteArray>()
+    /** The Mac's Dock for this session (kind 218, MacDockState.kt). Main thread only. */
+    private val macDock = MacDockState<Bitmap> { png -> BitmapFactory.decodeByteArray(png, 0, png.size) }
+    private var macDockWait: Runnable? = null
+    /** What App Windows showed when its Dock open was sent: a newly shared window settles that open too. */
+    private var macDockOpenedFrom: Source? = null
     @Volatile private var apps: List<AppInfo> = emptyList()
     private var busy = false
 
@@ -2682,6 +2689,12 @@ class MainActivity : Activity() {
                 }
             }
         }
+        override fun onMacDock(message: MacDock.Message) {
+            main.post {
+                if (session !== self()) return@post
+                receivedMacDock(message)
+            }
+        }
         override fun onAppIcon(bundleID: String, png: ByteArray) { icons[bundleID] = png }
         override fun onAppList(apps: List<AppInfo>) { this@MainActivity.apps = apps }
         override fun onClipboard(payload: ByteArray) {
@@ -3580,6 +3593,8 @@ class MainActivity : Activity() {
                 bound.sendInlineField(edit, stillAllowed, onUnsent)
         }
         sv.onChooseWindow = { onChooseWindow() }
+        sv.onMacDockRequest = { requestMacDock(force = false) }
+        sv.onMacDockOpen = ::openMacDockApp
         sv.onMirrorGallery = ::showMirrorGallery
         sv.onMirrorWindow = ::focusMirrorWindow
         choiceDialog.onMirrorFocus = ::focusMirrorWindow
@@ -3822,6 +3837,8 @@ class MainActivity : Activity() {
         decoder.shutdown()
         replaceTileStream()
         windowList = null
+        cancelMacDockWait()
+        macDock.clear()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.insetsController?.show(WindowInsets.Type.systemBars())
         (sv.parent as? ViewGroup)?.removeView(sv)
@@ -4469,6 +4486,16 @@ class MainActivity : Activity() {
         rememberCatalogSession()
         streamView?.setInlinePicker(inlinePickerWanted())
         val arrival = windowChoice.noteStream(list, macId, now)
+        if (macDock.observe(list)) {
+            cancelMacDockWait()
+            requestMacDock(force = true)
+        }
+        macDock.opening?.takeIf { it.windows && list.active is Source.Window && list.active != macDockOpenedFrom }?.let {
+            macDock.abandon(it)
+            cancelMacDockWait()
+            streamView?.showSwitching(false)
+        }
+        streamView?.setMacDock(macDock.catalog, macDock.icons)
         streamView?.onHostList(list, fieldStamp)
         val live = signInLive()
         signIn?.onList(list, live, live)
@@ -5318,6 +5345,81 @@ class MainActivity : Activity() {
                 if (soundCheckReply === receive) soundCheckReply = null
             }
         }, 1_500)
+    }
+
+    // ---------------------------------------------------------------- The Mac's Dock (kind 218)
+
+    /** Ask the Mac for its Dock as it is now: on each opening of the Dock (spaced), and on a new viewer mode. */
+    private fun requestMacDock(force: Boolean) {
+        val bound = session ?: return
+        if (!inForeground || streamView == null) return
+        if (!macDock.request(SystemClock.uptimeMillis(), force)) return
+        if (!bound.sendMacDock(MacDock.requestBody())) macDock.requestUnsent()
+    }
+
+    /**
+     * One tap on a Dock app. Full Screen Mirror: the Mac opens or brings up the app in the live picture, under the
+     * control grant the view checked. Windows mode: a window choice, covered as one until the Mac answers.
+     */
+    private fun openMacDockApp(offer: String, id: String, windows: Boolean): Boolean {
+        val bound = session ?: return false
+        if (!inForeground || windowList?.locked == true || pendingViewerMode != null) return false
+        if (windows != (activeViewerMode == ViewerMode.WINDOWS)) return false
+        if (!windows && activeViewerMode != ViewerMode.MIRROR) return false
+        // A Mirror tap names the control grant it was made under, so the Mac refuses it after Stop Control.
+        val control = if (windows) null else {
+            val grant = currentMirrorInputGrant()?.takeIf(::presentsMirrorGrant)
+            grant?.capture?.controlScope ?: run {
+                tell("Start Control to open apps from the Dock.")
+                return false
+            }
+        }
+        val body = MacDock.openBody(offer, id, control) ?: return false
+        val now = SystemClock.uptimeMillis()
+        val opening = macDock.open(offer, id, windows, now) ?: return false
+        if (!bound.sendMacDock(body)) {
+            macDock.abandon(opening)
+            return false
+        }
+        if (windows) {
+            macDockOpenedFrom = windowList?.active
+            closeChooser()
+            streamView?.showSwitching(true)
+        }
+        cancelMacDockWait()
+        val wait = Runnable {
+            macDockWait = null
+            if (macDock.opening != opening) return@Runnable
+            macDock.abandon(opening)
+            if (opening.windows) streamView?.showSwitching(false)
+            if (inForeground) tell("The Mac didn’t answer in time. Try ${opening.name} again.")
+        }
+        macDockWait = wait
+        main.postDelayed(wait, MacDockState.OPEN_WAIT_MS)
+        return true
+    }
+
+    private fun receivedMacDock(message: MacDock.Message) {
+        when (message) {
+            is MacDock.Message.CatalogMessage -> {
+                macDock.received(message.catalog)
+                streamView?.setMacDock(macDock.catalog, macDock.icons)
+            }
+            is MacDock.Message.ResultMessage -> {
+                val opening = macDock.result(message.result) ?: return
+                cancelMacDockWait()
+                if (opening.windows) streamView?.showSwitching(false)
+                if (!message.result.opened && inForeground) {
+                    tell(message.result.note ?: "Couldn’t open ${opening.name}.")
+                }
+                requestMacDock(force = true)
+            }
+        }
+    }
+
+    private fun cancelMacDockWait() {
+        macDockWait?.let { main.removeCallbacks(it) }
+        macDockWait = null
     }
 
     private fun tell(message: String) {

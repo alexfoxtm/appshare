@@ -8,6 +8,12 @@ import StreamProtocol
 // pictures. This file is the part with no drawing: which tiles there are, which one is current, and when
 // the Dock and its handle show. DockView.swift draws it.
 //
+// With a Mac that serves its Dock (kind 218, owner, 2026-12-06), the Dock opens on the Mac's own Dock apps,
+// in the Mac's order, in both modes: one tap opens or brings up that app (`DockModel.apps`), with the dot under
+// a running app as on the Mac. The desktops and displays (Mirror) or the shared app's windows (windows mode)
+// move to the Dock's second page, behind its Display or Windows button (`DockPresence.secondary`). An older Mac
+// keeps the tiles above.
+//
 // The floating capsule, the separate handle that fades when idle and comes back on a touch, and keeping
 // to the picture's page of a folded screen follow Marionette's ControlStrip
 // (github.com/TuringSoftware/Marionette, App/, GPL-3.0): ideas only, none of its code.
@@ -22,6 +28,8 @@ struct DockTile: Identifiable, Equatable {
         case window(UInt32)
         /// Open the window picker for other apps.
         case otherApps
+        /// Open or bring up this app of the Mac's Dock, by its catalog id (kind 218).
+        case app(String)
     }
 
     let action: Action
@@ -34,6 +42,8 @@ struct DockTile: Identifiable, Equatable {
     let current: Bool
     /// False while the tile cannot act: it is current, or the Mac does not allow the change now.
     let enabled: Bool
+    /// An app of the Mac's Dock that is running: the dot under it, as on the Mac.
+    var running = false
 
     var id: String {
         switch action {
@@ -41,6 +51,7 @@ struct DockTile: Identifiable, Equatable {
         case .desktop(let display, let space): "desktop:" + display + ":" + space
         case .window(let id): "window:\(id)"
         case .otherApps: "otherApps"
+        case .app(let id): "app:" + id
         }
     }
 }
@@ -150,9 +161,48 @@ enum DockModel {
                             bundleID: window?.bundleID, current: tab.selected,
                             enabled: canSwitch && !tab.selected)
         }
-        let picker = DockTile(action: .otherApps, label: "Other Apps", accessibilityLabel: "Choose another app or window",
-                              bundleID: nil, current: false, enabled: canPick)
-        return DockItems(leading: leading, trailing: [picker])
+        return DockItems(leading: leading, trailing: [otherApps(canPick: canPick)])
+    }
+
+    /// The tile that opens the window picker, the last of the windows-mode Dock.
+    static func otherApps(canPick: Bool) -> DockTile {
+        DockTile(action: .otherApps, label: "Other Apps", accessibilityLabel: "Choose another app or window",
+                 bundleID: nil, current: false, enabled: canPick)
+    }
+
+    /// The Mac's Dock (kind 218) in the Mac's own order: one tile per app with its name and icon, the dot under a
+    /// running one, none current. `enabled`: whether a tap can act now (Mirror: its live control grant; windows
+    /// mode: no other choice under way).
+    static func apps(_ catalog: MacDockCatalog?, enabled: Bool) -> [DockTile] {
+        (catalog?.apps ?? []).map { app in
+            DockTile(action: .app(app.id), label: app.name,
+                     accessibilityLabel: app.running ? "\(app.name), open" : app.name,
+                     bundleID: nil, current: false, enabled: enabled, running: app.running)
+        }
+    }
+
+    /// The Dock's first page with the Mac's apps: the apps, then in windows mode the tile that opens the picker.
+    static func appsPage(_ apps: [DockTile], picker: DockTile?) -> DockItems {
+        DockItems(leading: apps, trailing: picker.map { [$0] } ?? [])
+    }
+
+    /// Whether the Dock has a second page for this mode: Mirror's displays and desktops, or more than one window
+    /// of the shared app in windows mode.
+    static func hasSecondPage(_ navigation: DockItems, windows: Bool) -> Bool {
+        windows ? navigation.leading.count > 1 : !navigation.isEmpty
+    }
+
+    /// The page a Dock shows with a Mac that serves its Dock: the second page only while it was asked for and
+    /// still has tiles (a page that empties falls back to the apps, with its button gone); an older Mac's Dock
+    /// is its navigation alone. Windows mode's second page holds the shared app's windows without the picker
+    /// tile; `picker` ends the apps page, also before any window is shared.
+    static func page(apps: [DockTile], navigation: DockItems, picker: DockTile? = nil, served: Bool, secondary: Bool,
+                     windows: Bool) -> DockItems {
+        guard served else { return navigation }
+        if secondary, hasSecondPage(navigation, windows: windows) {
+            return windows ? DockItems(leading: navigation.leading, trailing: []) : navigation
+        }
+        return appsPage(apps, picker: picker)
     }
 
     static func short(_ title: String) -> String {
@@ -173,9 +223,19 @@ struct DockPresence: Equatable {
     private(set) var shown = false
     private(set) var hideAt: TimeInterval?
     private(set) var handleUntil: TimeInterval = 0
+    /// The Dock shows its second page (desktops and displays, or the shared app's windows) instead of the Mac's
+    /// apps. Hiding turns back to the apps, so every reveal starts on them.
+    private(set) var secondary = false
 
     mutating func reveal(at now: TimeInterval) {
         shown = true
+        hideAt = now + Self.hideAfter
+    }
+
+    /// The Display or Windows button, and Apps to come back: a touch on the Dock, so its 3 s restart.
+    mutating func flipPage(at now: TimeInterval) {
+        guard shown else { return }
+        secondary.toggle()
         hideAt = now + Self.hideAfter
     }
 
@@ -214,6 +274,7 @@ struct DockPresence: Equatable {
 
     mutating func hide(at now: TimeInterval) {
         shown = false
+        secondary = false
         hideAt = nil
         handleUntil = now + Self.handleFadesAfter
     }
@@ -247,6 +308,32 @@ enum DockScrollTouch {
         if let finger { return finger }
         guard let revealedAt else { return true }
         return now - revealedAt >= ownScrollLands
+    }
+}
+
+/// A finger on the Dock's scroll view, from the scroll view's own pan (iOS 17, which has no scroll phases; iOS 18
+/// reports the same through its phases). The finger going down and lifting restart the 3 s, the lift always, so the
+/// Dock hides 3 s after the last finger; a scroll counts only while the finger is down, so neither the Dock's own
+/// scroll to its current tile nor a fling's coasting after the lift keeps it up.
+struct DockScrollFinger: Equatable {
+    enum Event { case began, moved, ended, offset }
+    /// `restart`: restart the 3 s now; `touch`: a touch on the Dock (recorded when due, `wantsDockTouch`).
+    enum Effect: Equatable { case none, touch, restart }
+
+    private(set) var down = false
+
+    mutating func handle(_ event: Event) -> Effect {
+        switch event {
+        case .began:
+            down = true
+            return .restart
+        case .ended:
+            guard down else { return .none }
+            down = false
+            return .restart
+        case .moved, .offset:
+            return down ? .touch : .none
+        }
     }
 }
 

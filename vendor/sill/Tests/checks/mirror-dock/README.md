@@ -15,6 +15,11 @@ older Mac's picture with no display metadata is live. When the Dock shows and hi
 on it, a pick, a tap outside, nothing left to show) and when its handle fades and comes back; the next wake,
 which is the deadline of what is visible (a Dock opened over a showing handle wakes at its own 3 s); only a
 finger's scroll, not the Dock's own scroll to its current tile, restarts the 3 s; the handle's tap and upward
-swipe.
+swipe. With a Mac that serves its Dock (kind 218, 2026-12-06): the Mac's apps first in its order with their own
+ids, running dots and no current tile, inert while not allowed; Mirror's desktops and displays and windows mode's
+separate windows on the second page (one window makes none; an emptied page falls back to the apps), Other Apps
+on the apps page; the page button only on a shown Dock, a touch that restarts the 3 s, hiding back to the apps.
+On iOS 17 (`DockScrollFinger`), a drag from 2.77 s to 2.88 s hides at 5.88 s and a lift at 1.5 s with coasting
+at 2.4 s hides at 4.5 s: the last finger, not the scroll view's own motion, sets the 3 s.
 
 **Compiles:** `iOSClient/MirrorDock.swift` with the wire types it reads, listed in `module.txt`.

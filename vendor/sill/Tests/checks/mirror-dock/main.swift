@@ -269,6 +269,102 @@ if DockScrollTouch.counts(finger: false, revealedAt: 1.8, now: 1.85), hostScroll
 hostScroll.tick(at: 3)
 check(!hostScroll.shown, "a Space changed on the Mac while the Dock is open: it still hides 3 s after the last touch")
 
+// MARK: The Mac's Dock (kind 218): its apps first, the old tiles on the second page
+
+let dockOffer = "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f"
+let appIDs = ["4d5e6f70-8b9c-4dae-9f10-2b3c4d5e6f70", "5e6f7081-9cad-4ebf-a021-3c4d5e6f7081", "6f708192-adbe-4fc0-b132-4d5e6f708192"]
+let served = MacDockCatalog(offer: dockOffer, apps: [
+    MacDockApp(id: appIDs[0], name: "Finder", running: true),
+    MacDockApp(id: appIDs[1], name: "Notes", running: false),
+    MacDockApp(id: appIDs[2], name: "Terminal", running: true),
+], order: MacDock.liveOrder)
+let appTiles = DockModel.apps(served, enabled: true)
+check(appTiles.map(\.label) == ["Finder", "Notes", "Terminal"], "Dock apps: one tile each, in the Mac's order")
+check(appTiles.map(\.id) == appIDs.map { "app:" + $0 }, "Dock apps: each tile opens its own catalog id")
+check(appTiles.map(\.running) == [true, false, true], "Dock apps: the dot under a running app, none under a closed one")
+check(appTiles.allSatisfy { !$0.current }, "Dock apps: none is current")
+check(appTiles.allSatisfy(\.enabled), "Dock apps: each can act while allowed")
+check(appTiles[0].accessibilityLabel == "Finder, open" && appTiles[1].accessibilityLabel == "Notes",
+      "Dock apps: a running app is read as open")
+check(DockModel.apps(served, enabled: false).allSatisfy { !$0.enabled }, "Dock apps: inert while not allowed (no Control, a pending choice)")
+check(DockModel.apps(nil, enabled: true).isEmpty, "no catalog yet: no app tiles")
+
+let desktopsPage = DockModel.mirror(mirror(spaces: spaces(3, current: 2)), canPickDisplay: true, canSwitchDesktop: true)
+let onePage = DockModel.page(apps: appTiles, navigation: desktopsPage, served: false, secondary: false, windows: false)
+check(onePage == desktopsPage, "an older Mac: the desktops as before, no apps")
+let mirrorApps = DockModel.page(apps: appTiles, navigation: desktopsPage, served: true, secondary: false, windows: false)
+check(mirrorApps.leading == appTiles && mirrorApps.trailing.isEmpty, "Mirror: the Mac's apps alone on the first page")
+let mirrorSecond = DockModel.page(apps: appTiles, navigation: desktopsPage, served: true, secondary: true, windows: false)
+check(mirrorSecond == desktopsPage, "Mirror: Display turns to the desktops and displays")
+check(DockModel.hasSecondPage(desktopsPage, windows: false), "Mirror: desktops make a second page")
+check(!DockModel.hasSecondPage(.none, windows: false), "Mirror: nothing to switch, no second page")
+check(DockModel.page(apps: appTiles, navigation: .none, served: true, secondary: true, windows: false).leading == appTiles,
+      "Mirror: a second page that emptied falls back to the apps")
+
+let windowTiles = DockModel.windows(many, active: .window(5), shared: true, canSwitch: true, canPick: true)
+let picker = DockModel.otherApps(canPick: true)
+let windowApps = DockModel.page(apps: appTiles, navigation: windowTiles, picker: picker, served: true, secondary: false, windows: true)
+check(windowApps.leading == appTiles && windowApps.trailing == [picker], "windows mode: the Mac's apps, then Other Apps")
+let windowSecond = DockModel.page(apps: appTiles, navigation: windowTiles, picker: picker, served: true, secondary: true, windows: true)
+check(windowSecond.leading == windowTiles.leading && windowSecond.trailing.isEmpty,
+      "windows mode: Windows turns to the shared app's windows, each still separate")
+check(DockModel.hasSecondPage(windowTiles, windows: true), "windows mode: two windows make a second page")
+let lone = DockModel.windows([many[0]], active: .window(many[0].id), shared: true, canSwitch: true, canPick: true)
+check(!DockModel.hasSecondPage(lone, windows: true), "windows mode: one window, no second page")
+check(DockModel.page(apps: appTiles, navigation: .none, picker: picker, served: true, secondary: false, windows: true).trailing == [picker],
+      "windows mode: Other Apps before any window is shared")
+check(DockModel.page(apps: appTiles, navigation: windowTiles, picker: picker, served: false, secondary: false, windows: true) == windowTiles,
+      "windows mode, an older Mac: the windows and the picker as before")
+
+var paging = DockPresence()
+paging.flipPage(at: 0)
+check(!paging.secondary, "the page button does nothing while the Dock is hidden")
+paging.reveal(at: 0)
+check(!paging.secondary, "the Dock opens on the apps")
+paging.flipPage(at: 2)
+check(paging.secondary && paging.shown, "Display or Windows turns to the second page")
+paging.tick(at: 4.9)
+check(paging.shown, "turning the page is a touch: still up 2.9 s later")
+paging.flipPage(at: 4.9)
+check(!paging.secondary, "Apps turns back")
+paging.flipPage(at: 5)
+paging.tick(at: 8)
+check(!paging.shown && !paging.secondary, "hidden 3 s after the last touch, back on the apps")
+paging.reveal(at: 9)
+check(!paging.secondary, "every reveal starts on the apps")
+
+// iOS 17's finger, from the Dock's scroll view's own pan (DockScrollFinger). A lift restarts the 3 s every time;
+// a move counts only while the finger is down; the Dock's own scroll and a fling's coasting are no touch.
+func replay(_ events: [(TimeInterval, DockScrollFinger.Event)], revealAt: TimeInterval = 0) -> DockPresence {
+    var presence = DockPresence()
+    var finger = DockScrollFinger()
+    presence.reveal(at: revealAt)
+    for (time, event) in events {
+        presence.tick(at: time)
+        switch finger.handle(event) {
+        case .restart: presence.touchedDock(at: time)
+        case .touch: if presence.wantsDockTouch(at: time) { presence.touchedDock(at: time) }
+        case .none: break
+        }
+    }
+    return presence
+}
+var drag = replay([(2.70, .offset), (2.77, .began), (2.80, .moved), (2.84, .offset), (2.88, .ended), (2.95, .offset)])
+drag.tick(at: 5.87)
+check(drag.shown, "iOS 17: a drag from 2.77 s to 2.88 s keeps the Dock up at 5.87 s")
+drag.tick(at: 5.88)
+check(!drag.shown, "iOS 17: and it hides 3 s after the finger lifted (5.88 s), not later")
+var fling = replay([(1.0, .began), (1.2, .moved), (1.5, .ended), (2.4, .offset)])
+fling.tick(at: 4.49)
+check(fling.shown, "iOS 17: up just before 3 s after a lift at 1.5 s")
+fling.tick(at: 4.5)
+check(!fling.shown, "iOS 17: hidden 3 s after the lift; the coasting at 2.4 s is no touch")
+var own = replay([(1.0, .offset), (2.0, .offset)])
+own.tick(at: 3)
+check(!own.shown, "iOS 17: the Dock's own scroll alone never keeps it up")
+var stray = DockScrollFinger()
+check(stray.handle(.ended) == .none, "a lift with no finger down is nothing")
+
 // MARK: The handle's gestures
 
 check(DockHandle.reveals(dx: 0, dy: 0), "a tap on the handle")

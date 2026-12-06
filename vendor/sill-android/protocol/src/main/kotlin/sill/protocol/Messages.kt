@@ -112,6 +112,8 @@ data class WindowList(
     /** 1 when this catalog is the verified Virtual Desktop. Older hosts omit it. */
     val virtualDesktop: Int? = null,
     val viewerModes: ViewerModes.State? = null,
+    /** 1 when this Mac serves its Dock's apps (kind 218, [MacDock]). Absent on an older Mac. */
+    val macDock: Int? = null,
 ) {
     companion object {
         fun parse(payload: ByteArray): WindowList? {
@@ -191,6 +193,7 @@ data class WindowList(
                 screenSignInDisplay = signInDisplay,
                 screenSignInStatus = ScreenSignIn.Feedback.entries.find { it.wire == m.str("screenSignInStatus") },
                 virtualDesktop = WindowPicker.exactOne(m["virtualDesktop"]),
+                macDock = WindowPicker.exactOne(m["macDock"]),
                 screenSignInHandoff = ScreenSignIn.HANDOFF_GENERATION.takeIf {
                     signInDisplay != null && locked == true && m.bool("offConsole") != true &&
                         scopedWindow == true && active == Source.None && picker == null &&

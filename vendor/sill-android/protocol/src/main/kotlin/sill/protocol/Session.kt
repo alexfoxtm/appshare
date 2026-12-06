@@ -38,6 +38,8 @@ interface SessionListener {
     /** Kind 213. [shot] is already limited to the current paired foreground window list. */
     fun onSessionThumbnail(shot: SessionThumbnails.Shot) {}
     fun onPickerPreview(shot: PickerPreviews.Shot) {}
+    /** Kind 218 from a Mac that advertises it: its Dock's apps, or the answer to opening one. */
+    fun onMacDock(message: MacDock.Message) {}
     fun onAppIcon(bundleID: String, png: ByteArray) {}
     fun onAppList(apps: List<AppInfo>) {}
     fun onHostSettings(state: Map<String, Any?>) {}
@@ -598,6 +600,16 @@ class Session(
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) {
             // Ended.
+        }
+    }
+
+    /** Kind 218, only to a paired Mac whose current list advertises its Dock, and only while it still does. */
+    fun sendMacDock(payload: ByteArray): Boolean {
+        if (!paired || ended.get() || payload.size > MacDock.MAX_REQUEST_BYTES || !MacDock.advertised(windowList)) return false
+        val generation = windowList?.viewerModes?.generation
+        return enqueueSend(Kind.MAC_DOCK, payload) {
+            val live = windowList
+            !ended.get() && MacDock.advertised(live) && live?.viewerModes?.generation == generation
         }
     }
 
@@ -1307,6 +1319,9 @@ class Session(
                 val offer = pickerPreviewOffer ?: return
                 val shot = PickerPreviews.parse(m.payload) ?: return
                 if (offer == shot.offer) listener.onPickerPreview(shot)
+            }
+            Kind.MAC_DOCK -> if (paired && MacDock.advertised(windowList)) {
+                MacDock.parse(m.payload)?.let { listener.onMacDock(it) }
             }
             Kind.APP_ICON -> ImageBlob.icon(m.payload)?.let { listener.onAppIcon(it.first, it.second) }
             Kind.APP_LIST -> (Json.parse(m.payload) as? List<*>)?.let { l ->
