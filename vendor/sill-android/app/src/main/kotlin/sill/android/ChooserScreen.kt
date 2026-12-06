@@ -173,7 +173,11 @@ internal object ChooserScreen {
     )
     private val footerIds = setOf("requirement", "version")
     private val actionIds = setOf("networkCancel", "signIn", "signOut", "signOutToo")
-    private val styleToggle = Any()
+
+    /** Stable identity for focusable Connect controls across column repopulation and fold rebuilds. */
+    private data class FocusKey(val id: String)
+
+    private val styleToggle = FocusKey("slot:styleToggle")
 
     fun populate(
         column: LinearLayout,
@@ -187,7 +191,9 @@ internal object ChooserScreen {
         val scale = if (density <= 0f) 1f else density
         val context = column.context
         val slots = Surfaces.visible(Surfaces.CHOOSER, model.caps)
-        val restoreToggleFocus = column.findFocus()?.tag === styleToggle
+        val focused = column.findFocus()
+        val focusKey = focused?.tag as? FocusKey
+        val touchFocusable = focused?.isFocusableInTouchMode == true
         val kept = footer.takeIf { it.parent === column }
         val drop = (0 until column.childCount).map { column.getChildAt(it) }.filter { it !== kept }
         drop.forEach { column.removeView(it) }
@@ -221,11 +227,15 @@ internal object ChooserScreen {
                 }
                 "styleToggle" -> add(header(context, model, true, scale), 0)
                 "status" -> add(statusLine(context, model), DesignTokens.Space.MD_DP)
-                "updateLink" -> add(plain(context, slot.label, model.onUpdateLink, scale), DesignTokens.Space.SM_DP)
+                "updateLink" -> add(plain(context, slot.label, model.onUpdateLink, scale).apply {
+                    tag = FocusKey("slot:updateLink")
+                }, DesignTokens.Space.SM_DP)
                 "macRow" -> add(macBlock(context, model, columnWidthPx, scale, fontScale), DesignTokens.Space.SM_DP)
                 "looking" -> add(lookingRow(context, model, scale), DesignTokens.Space.MD_DP)
                 "searchNearby" -> add(
-                    actionRow(context, DiscoveryStyle.Copy.SEARCH_NEARBY, DiscoveryStyle.radioMark(scale), model.onSearchNearby, scale),
+                    actionRow(context, DiscoveryStyle.Copy.SEARCH_NEARBY, DiscoveryStyle.radioMark(scale), model.onSearchNearby, scale).apply {
+                        tag = FocusKey("slot:searchNearby")
+                    },
                     DesignTokens.Space.SM_DP,
                 )
                 "alsoLooking" -> add(
@@ -233,16 +243,25 @@ internal object ChooserScreen {
                     DesignTokens.Space.SM_DP,
                 )
                 "addMac" -> add(
-                    actionRow(context, DiscoveryStyle.Copy.ADD_MAC, DiscoveryStyle.plusMark(scale), model.onAddMac, scale),
+                    actionRow(context, DiscoveryStyle.Copy.ADD_MAC, DiscoveryStyle.plusMark(scale), model.onAddMac, scale).apply {
+                        tag = FocusKey("slot:addMac")
+                    },
                     DesignTokens.Space.SM_DP,
                 )
                 "permissionSetup" -> model.onPermissions?.let {
-                    add(plain(context, slot.label, it, scale), DesignTokens.Space.SM_DP)
+                    add(plain(context, slot.label, it, scale).apply {
+                        tag = FocusKey("slot:permissionSetup")
+                    }, DesignTokens.Space.SM_DP)
                 }
             }
         }
         bindFooter(footer, model, scale, stacked)
-        if (restoreToggleFocus) column.findViewWithTag<View>(styleToggle)?.requestFocus()
+        if (focusKey != null) {
+            column.findViewWithTag<View>(focusKey)?.let { target ->
+                if (touchFocusable && !target.isFocusableInTouchMode) target.isFocusableInTouchMode = true
+                target.requestFocus()
+            }
+        }
     }
 
     /** Full page at [pageWidthDp] (820 or 375), column centred the way [DiscoveryStyle.column] centres it. */
@@ -354,18 +373,29 @@ internal object ChooserScreen {
         return row
     }
 
+    private fun entryKeys(prefix: String, entries: List<ChooserEntry>): List<FocusKey> {
+        val seen = HashMap<String, Int>()
+        return entries.map { entry ->
+            val base = "$prefix:${entry.title}\u0000${entry.detail}"
+            val count = seen.getOrDefault(base, 0)
+            seen[base] = count + 1
+            FocusKey("$base#$count")
+        }
+    }
+
     private fun macBlock(context: Context, model: ChooserModel, columnWidthPx: Int, density: Float, fontScale: Float): View {
         val widthDp = if (density > 0f) columnWidthPx / density else columnWidthPx.toFloat()
         val columns = if (model.macs.size > 1 && fontScale < 1.3f && widthDp >= 480f) 2 else 1
-        if (!model.tiles) return listCard(context, model.macs, density)
+        val keys = entryKeys("mac", model.macs)
+        if (!model.tiles) return listCard(context, model.macs, keys, density)
         val grid = LinearLayout(context)
         grid.orientation = LinearLayout.VERTICAL
         val gap = dp(DesignTokens.Space.SM_DP, density)
-        model.macs.chunked(columns).forEachIndexed { index, rowItems ->
+        model.macs.zip(keys).chunked(columns).forEachIndexed { index, rowItems ->
             val row = LinearLayout(context)
             row.orientation = LinearLayout.HORIZONTAL
-            rowItems.forEachIndexed { columnIndex, entry ->
-                row.addView(tile(context, entry, density), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            rowItems.forEachIndexed { columnIndex, (entry, key) ->
+                row.addView(tile(context, entry, key, density), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                     if (columnIndex < columns - 1) marginEnd = gap
                 })
             }
@@ -379,18 +409,18 @@ internal object ChooserScreen {
         return grid
     }
 
-    private fun listCard(context: Context, entries: List<ChooserEntry>, density: Float): View {
+    private fun listCard(context: Context, entries: List<ChooserEntry>, keys: List<FocusKey>, density: Float): View {
         val card = LinearLayout(context)
         card.orientation = LinearLayout.VERTICAL
         DiscoveryStyle.applyCard(card)
         entries.forEachIndexed { index, entry ->
             if (index > 0) card.addView(divider(context, density))
-            card.addView(workspaceRow(context, entry, density))
+            card.addView(workspaceRow(context, entry, keys[index], density))
         }
         return card
     }
 
-    private fun tile(context: Context, entry: ChooserEntry, density: Float): View {
+    private fun tile(context: Context, entry: ChooserEntry, key: FocusKey, density: Float): View {
         val card = LinearLayout(context)
         card.orientation = LinearLayout.VERTICAL
         DiscoveryStyle.applyCard(card)
@@ -419,11 +449,11 @@ internal object ChooserScreen {
         detail.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         text.addView(detail, gap(density))
         card.addView(text)
-        bindRow(card, entry)
+        bindRow(card, entry, key)
         return card
     }
 
-    private fun workspaceRow(context: Context, entry: ChooserEntry, density: Float): View {
+    private fun workspaceRow(context: Context, entry: ChooserEntry, key: FocusKey, density: Float): View {
         val row = LinearLayout(context)
         row.orientation = LinearLayout.HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
@@ -460,11 +490,12 @@ internal object ChooserScreen {
         row.addView(slot, LinearLayout.LayoutParams(slotPx, slotPx).apply {
             marginStart = dp(DiscoveryStyle.ICON_GAP_DP, density)
         })
-        bindRow(row, entry)
+        bindRow(row, entry, key)
         return row
     }
 
-    private fun bindRow(row: View, entry: ChooserEntry) {
+    private fun bindRow(row: View, entry: ChooserEntry, key: FocusKey) {
+        row.tag = key
         row.contentDescription = entry.spoken
         row.isClickable = true
         row.isFocusable = true
@@ -536,6 +567,7 @@ internal object ChooserScreen {
                 val primary = slot.role == Surfaces.Role.PRIMARY
                 val label = connectLabel ?: slot.label
                 Button(context).apply {
+                    tag = FocusKey("slot:${slot.id}")
                     text = label
                     contentDescription = label
                     DiscoveryStyle.styleAction(this, primary = primary, compact = true)
@@ -604,13 +636,15 @@ internal object ChooserScreen {
             card.addView(hint)
         }
         if (slots.any { it.id == "networkRow" }) {
-            for (entry in model.peers) {
+            val peerKeys = entryKeys("peer", model.peers)
+            model.peers.forEachIndexed { index, entry ->
                 card.addView(divider(context, density))
-                card.addView(workspaceRow(context, entry, density))
+                card.addView(workspaceRow(context, entry, peerKeys[index], density))
             }
         }
         if (slots.any { it.id == "cancelConnection" }) {
             val cancel = plain(context, "Cancel Connection", model.onCancelConnection, density)
+            cancel.tag = FocusKey("slot:cancelConnection")
             cancel.setPadding(dp(DesignTokens.Layout.TEXT_RAIL_DP, density), cancel.paddingTop, gutter, cancel.paddingBottom)
             card.addView(cancel)
         }

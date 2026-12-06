@@ -141,6 +141,13 @@ final class ShareViewController: UIViewController {
     private let detailLabel = UILabel()
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let cancelButton = UIButton(type: .system)
+    private let card = UIView()
+    private let messageScroll = UIScrollView()
+    private let messageStack = UIStackView()
+    private var cardLeft: NSLayoutConstraint?
+    private var cardTop: NSLayoutConstraint?
+    private var cardWidth: NSLayoutConstraint?
+    private var cardHeight: NSLayoutConstraint?
 
     private let handoffQueue = DispatchQueue(label: "dev.appshare.share.handoff", qos: .userInitiated)
     private let cancelState = CancelController()
@@ -161,11 +168,66 @@ final class ShareViewController: UIViewController {
         beginShareFlow()
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard let cardLeft, let cardTop, let cardWidth, let cardHeight else { return }
+        let gutter = CGFloat(AppShareDesign.Layout.gutter)
+        let spacing = CGFloat(AppShareDesign.Space.lg)
+        func closeMetrics(innerWidth: CGFloat) -> CGSize {
+            let width = max(0, innerWidth)
+            let fit = cancelButton.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+            return CGSize(
+                width: min(fit.width, width),
+                height: max(fit.height, CGFloat(AppShareDesign.MinTarget.ios)))
+        }
+        func messageHeight(innerWidth: CGFloat) -> CGFloat {
+            let width = max(0, innerWidth)
+            statusLabel.preferredMaxLayoutWidth = width
+            detailLabel.preferredMaxLayoutWidth = width
+            return messageStack.systemLayoutSizeFitting(
+                CGSize(width: width, height: 0),
+                withHorizontalFittingPriority: .required,
+                verticalFittingPriority: .fittingSizeLevel).height
+        }
+        func place(message: CGFloat, width: CGFloat, closeSize: CGSize) -> DuoPosture.ShareCardBox {
+            let desired = message + closeSize.height + spacing + 2 * gutter
+            return DuoPosture.shareCardBox(
+                bounds: view.bounds,
+                top: view.safeAreaInsets.top,
+                left: view.safeAreaInsets.left,
+                bottom: view.safeAreaInsets.bottom,
+                right: view.safeAreaInsets.right,
+                division: shareDivision(),
+                card: CGSize(width: width, height: desired),
+                message: message, close: closeSize.height, closeWidth: closeSize.width,
+                margin: gutter, padding: gutter, spacing: spacing)
+        }
+        let defaultInner = 340 - 2 * gutter
+        var box = place(message: messageHeight(innerWidth: defaultInner), width: 340,
+                        closeSize: closeMetrics(innerWidth: defaultInner))
+        if box.frame.width + 0.5 < 340 {
+            let inner = max(0, box.frame.width - 2 * gutter)
+            box = place(message: messageHeight(innerWidth: inner), width: box.frame.width,
+                        closeSize: closeMetrics(innerWidth: inner))
+        }
+        let x = box.frame.minX - view.bounds.minX
+        let y = box.frame.minY - view.bounds.minY
+        if abs(cardLeft.constant - x) > 0.5 { cardLeft.constant = x }
+        if abs(cardTop.constant - y) > 0.5 { cardTop.constant = y }
+        if abs(cardWidth.constant - box.frame.width) > 0.5 { cardWidth.constant = box.frame.width }
+        if abs(cardHeight.constant - box.frame.height) > 0.5 { cardHeight.constant = box.frame.height }
+    }
+
+    /// Active fold only. Flat and every OS before the reserved-region API keep a nil division.
+    private func shareDivision() -> CGRect? {
+        guard #available(iOS 27.1, *) else { return nil }
+        return view.reservedRegions(kind: .division).first { $0.isActive }?.frame
+    }
+
     private func setupUI() {
         func neutral(_ rgb: UInt32) -> UIColor { UIColor(white: CGFloat(rgb & 255) / 255, alpha: 1) }
         view.backgroundColor = neutral(AppShareDesign.Neutral.canvas)
 
-        let card = UIView()
         card.backgroundColor = neutral(AppShareDesign.Neutral.surface)
         card.translatesAutoresizingMaskIntoConstraints = false
         card.layer.cornerRadius = AppShareDesign.Layout.cardRadius
@@ -199,28 +261,46 @@ final class ShareViewController: UIViewController {
         cancelButton.configuration = config
         cancelButton.addTarget(self, action: #selector(cancelTapped), for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [spinner, statusLabel, detailLabel, cancelButton])
-        stack.axis = .vertical
-        stack.alignment = .center
-        stack.spacing = AppShareDesign.Space.sm
-        stack.setCustomSpacing(AppShareDesign.Space.lg, after: detailLabel)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(stack)
+        let gutter = CGFloat(AppShareDesign.Layout.gutter)
+        messageStack.axis = .vertical
+        messageStack.alignment = .fill
+        messageStack.spacing = AppShareDesign.Space.sm
+        messageStack.translatesAutoresizingMaskIntoConstraints = false
+        messageStack.addArrangedSubview(spinner)
+        messageStack.addArrangedSubview(statusLabel)
+        messageStack.addArrangedSubview(detailLabel)
+        messageScroll.translatesAutoresizingMaskIntoConstraints = false
+        messageScroll.addSubview(messageStack)
+        cancelButton.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(messageScroll)
+        card.addSubview(cancelButton)
 
-        let preferredWidth = card.widthAnchor.constraint(equalToConstant: 340)
-        preferredWidth.priority = .defaultHigh
+        let left = card.leftAnchor.constraint(equalTo: view.leftAnchor)
+        let top = card.topAnchor.constraint(equalTo: view.topAnchor)
+        let width = card.widthAnchor.constraint(equalToConstant: 340)
+        let height = card.heightAnchor.constraint(equalToConstant: 160)
+        cardLeft = left
+        cardTop = top
+        cardWidth = width
+        cardHeight = height
         NSLayoutConstraint.activate([
-            preferredWidth,
+            left, top, width, height,
             cancelButton.heightAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(AppShareDesign.MinTarget.ios)),
-            card.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            cancelButton.centerXAnchor.constraint(equalTo: card.centerXAnchor),
+            cancelButton.leadingAnchor.constraint(greaterThanOrEqualTo: card.leadingAnchor, constant: gutter),
+            cancelButton.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -gutter),
+            cancelButton.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -gutter),
 
-            card.widthAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor, constant: -2 * AppShareDesign.Layout.gutter),
+            messageScroll.topAnchor.constraint(equalTo: card.topAnchor, constant: gutter),
+            messageScroll.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: gutter),
+            messageScroll.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -gutter),
+            messageScroll.bottomAnchor.constraint(equalTo: cancelButton.topAnchor, constant: -CGFloat(AppShareDesign.Space.lg)),
 
-            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: AppShareDesign.Layout.gutter),
-            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -AppShareDesign.Layout.gutter),
-            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: AppShareDesign.Layout.gutter),
-            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -AppShareDesign.Layout.gutter),
+            messageStack.topAnchor.constraint(equalTo: messageScroll.contentLayoutGuide.topAnchor),
+            messageStack.bottomAnchor.constraint(equalTo: messageScroll.contentLayoutGuide.bottomAnchor),
+            messageStack.leadingAnchor.constraint(equalTo: messageScroll.contentLayoutGuide.leadingAnchor),
+            messageStack.trailingAnchor.constraint(equalTo: messageScroll.contentLayoutGuide.trailingAnchor),
+            messageStack.widthAnchor.constraint(equalTo: messageScroll.frameLayoutGuide.widthAnchor),
         ])
     }
 
@@ -272,6 +352,7 @@ final class ShareViewController: UIViewController {
             var cfg = self.cancelButton.configuration
             cfg?.title = "Close"
             self.cancelButton.configuration = cfg
+            self.view.setNeedsLayout()
         }
     }
 
@@ -304,6 +385,7 @@ final class ShareViewController: UIViewController {
         }
         stagingLock.withLock { stagingDir = dir }
         detailLabel.text = providers.count == 1 ? "Preparing 1 item…" : "Preparing \(providers.count) items…"
+        view.setNeedsLayout()
 
         stageAllProviders(providers, into: dir) { [weak self] result in
             guard let self, !self.cancelState.isCancelled else { return }
@@ -312,6 +394,7 @@ final class ShareViewController: UIViewController {
                 self.fail(message: err.message)
             case .success(let staged):
                 self.detailLabel.text = "Handing off to AppShare…"
+                self.view.setNeedsLayout()
                 self.handoffToHostApp(staged)
             }
         }

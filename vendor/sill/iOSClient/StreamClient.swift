@@ -3134,7 +3134,7 @@ final class StreamClient: ObservableObject {
         PictureInPicturePolicy.pictureWatched(sceneForegroundActive: sceneInFront, pip: pictureInPictureState)
     }
 
-    private var owningViewerScene: UIWindowScene? {
+    var owningViewerScene: UIWindowScene? {
         MacMenuHub.shared.window(for: self)?.windowScene
             ?? macSignIn?.webView?.window?.windowScene ?? displayView.window?.windowScene
     }

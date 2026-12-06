@@ -110,6 +110,7 @@
 		A1000001000000000000A196 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F196 /* PrivacyInfo.xcprivacy */; };
 		B2040001000000000000A201 /* UploadNames.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2040001000000000000F201 /* UploadNames.swift */; };
 		B2040001000000000000A203 /* DesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2040001000000000000F203 /* DesignTokens.swift */; };
+		B2040001000000000000A204 /* DuoPosture.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FB01 /* DuoPosture.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -611,6 +612,7 @@
 				B2040001000000000000A192 /* SharedInbox.swift in Sources */,
 				B2040001000000000000A201 /* UploadNames.swift in Sources */,
 				B2040001000000000000A203 /* DesignTokens.swift in Sources */,
+				B2040001000000000000A204 /* DuoPosture.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -2387,7 +2387,8 @@ class MainActivity : Activity() {
         return when { rate >= 110 -> 120; rate >= 85 -> 90; else -> 60 }
     }
 
-    private fun virtualDesktopTurn(): Int = when (windowManager.defaultDisplay.rotation) {
+    /** Quarter turns of this activity's window. The default display can be the other panel on a foldable. */
+    private fun virtualDesktopTurn(): Int = when (display?.rotation) {
         android.view.Surface.ROTATION_90 -> 1
         android.view.Surface.ROTATION_180 -> 2
         android.view.Surface.ROTATION_270 -> 3

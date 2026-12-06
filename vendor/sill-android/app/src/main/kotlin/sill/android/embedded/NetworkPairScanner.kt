@@ -3,6 +3,7 @@ package sill.android.embedded
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Insets
 import android.graphics.Rect
@@ -47,8 +48,15 @@ import sill.protocol.PairLink
 internal class NetworkPairScanner : ComponentActivity() {
     private lateinit var previewView: PreviewView
     private lateinit var cameraArea: FrameLayout
+    private lateinit var headingView: TextView
     private lateinit var statusView: TextView
     private lateinit var cameraAction: Button
+    private lateinit var cancelAction: Button
+    private lateinit var actionsColumn: LinearLayout
+    private lateinit var viewfinder: PairingViewfinder
+    private lateinit var scaffold: ScannerScaffold
+    private var appliedDensityDpi = 0
+    private var appliedMetricsDpi = 0
     private var selectedNodeID: String? = null
     private val analyzer = Executors.newSingleThreadExecutor()
     private var provider: ProcessCameraProvider? = null
@@ -93,6 +101,19 @@ internal class NetworkPairScanner : ComponentActivity() {
         super.onDestroy()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!::cameraAction.isInitialized) return
+        val metricsDpi = resources.displayMetrics.densityDpi
+        if (appliedDensityDpi != newConfig.densityDpi || appliedMetricsDpi != metricsDpi) {
+            applyDensity()
+        }
+        // The window changed size or the hinge moved. ScannerScaffold reads FoldWatch on layout,
+        // so the page moves without restarting the camera or resetting the scroll.
+        if (::scaffold.isInitialized) scaffold.requestLayout()
+        if (window.peekDecorView() != null) window.decorView.requestLayout()
+    }
+
     private fun makeContent() {
         previewView = PreviewView(this).apply {
             setBackgroundColor(DesignTokens.Neutral.CANVAS)
@@ -100,32 +121,26 @@ internal class NetworkPairScanner : ComponentActivity() {
             scaleType = PreviewView.ScaleType.FIT_CENTER
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        val heading = TextView(this).apply {
+        headingView = TextView(this).apply {
             text = DiscoveryStyle.Copy.SCAN
-            textSize = 22f
             setTextColor(DesignTokens.Neutral.TEXT)
             typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, 600, false)
             isAccessibilityHeading = true
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
-            setPadding(dp(DesignTokens.Layout.GUTTER_DP), dp(DesignTokens.Space.SM_DP),
-                dp(DesignTokens.Layout.GUTTER_DP), dp(DesignTokens.Space.SM_DP))
         }
+        viewfinder = PairingViewfinder(this)
         cameraArea = FrameLayout(this).apply {
             visibility = View.GONE
             setBackgroundColor(DesignTokens.Neutral.CANVAS)
             addView(previewView, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-            addView(PairingViewfinder(this@NetworkPairScanner), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(viewfinder, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }
         statusView = TextView(this).apply {
-            DiscoveryStyle.styleBody(this)
             gravity = Gravity.CENTER
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-            setPadding(0, dp(DesignTokens.Space.SM_DP), 0, dp(DesignTokens.Space.SM_DP))
         }
         message("Point the camera at the pairing QR code on your Mac.")
         cameraAction = Button(this).apply {
-            DiscoveryStyle.styleAction(this, primary = true, compact = true)
             setOnClickListener {
                 when (ViewerPermission.CAMERA.action(this@NetworkPairScanner)) {
                     PermissionAction.ALLOWED -> refreshCameraAccess()
@@ -134,39 +149,60 @@ internal class NetworkPairScanner : ComponentActivity() {
                 }
             }
         }
-        val cancel = Button(this).apply {
+        cancelAction = Button(this).apply {
             setText(android.R.string.cancel)
-            DiscoveryStyle.styleAction(this, primary = false, compact = true)
             setOnClickListener { finish() }
         }
-        val actions = LinearLayout(this).apply {
+        actionsColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val pad = dp(DesignTokens.Layout.GUTTER_DP)
-            setPadding(pad, dp(DesignTokens.Space.SM_DP), pad, pad)
-            background = DiscoveryStyle.card(resources.displayMetrics.density)
             addView(statusView, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            addView(cameraAction, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-                topMargin = dp(DesignTokens.Space.SM_DP)
-            })
-            addView(cancel, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-                topMargin = dp(DesignTokens.Space.SM_DP)
-            })
+            addView(cameraAction, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(cancelAction, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(heading, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            addView(cameraArea, LinearLayout.LayoutParams(MATCH_PARENT, dp(240)))
-            addView(actions, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-                topMargin = dp(DesignTokens.Space.SM_DP)
-            })
+            addView(headingView, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(cameraArea, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(actionsColumn, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
+        applyDensity()
         val scroll = ScrollView(this).apply {
             isFillViewport = true
             isFocusable = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             addView(column, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
-        setContentView(ScannerScaffold(this, scroll, cameraArea))
+        scaffold = ScannerScaffold(this, scroll, cameraArea)
+        setContentView(scaffold)
+    }
+
+    /** Pixel sizes from the display the activity is on now. The scan itself keeps running. */
+    private fun applyDensity() {
+        appliedDensityDpi = resources.configuration.densityDpi
+        appliedMetricsDpi = resources.displayMetrics.densityDpi
+        headingView.textSize = 22f
+        headingView.minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
+        headingView.setPadding(dp(DesignTokens.Layout.GUTTER_DP), dp(DesignTokens.Space.SM_DP),
+            dp(DesignTokens.Layout.GUTTER_DP), dp(DesignTokens.Space.SM_DP))
+        DiscoveryStyle.styleBody(statusView)
+        statusView.setPadding(0, dp(DesignTokens.Space.SM_DP), 0, dp(DesignTokens.Space.SM_DP))
+        DiscoveryStyle.styleAction(cameraAction, primary = true, compact = true)
+        DiscoveryStyle.styleAction(cancelAction, primary = false, compact = true)
+        // styleAction sets the text min. The theme's view minimum stays at the density from construction.
+        val touch = dp(DesignTokens.MinTarget.ANDROID)
+        for (button in listOf(cameraAction, cancelAction)) {
+            button.minimumWidth = touch
+            button.minimumHeight = touch
+        }
+        val pad = dp(DesignTokens.Layout.GUTTER_DP)
+        actionsColumn.setPadding(pad, dp(DesignTokens.Space.SM_DP), pad, pad)
+        actionsColumn.background = DiscoveryStyle.card(resources.displayMetrics.density)
+        (cameraAction.layoutParams as LinearLayout.LayoutParams).topMargin = dp(DesignTokens.Space.SM_DP)
+        (cancelAction.layoutParams as LinearLayout.LayoutParams).topMargin = dp(DesignTokens.Space.SM_DP)
+        cameraArea.layoutParams.height = dp(240)
+        (actionsColumn.layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(DesignTokens.Space.SM_DP)
+        viewfinder.refreshForDensity()
+        if (window.peekDecorView() != null) window.decorView.requestLayout()
     }
 
     private fun refreshCameraAccess() {
@@ -424,8 +460,18 @@ private class PairingViewfinder(context: Context) : View(context) {
         isFocusable = false
     }
 
+    fun refreshForDensity() {
+        paint.strokeWidth = 2 * resources.displayMetrics.density
+        rebuildFrame(width, height)
+        invalidate()
+    }
+
     override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
         super.onSizeChanged(width, height, oldWidth, oldHeight)
+        rebuildFrame(width, height)
+    }
+
+    private fun rebuildFrame(width: Int, height: Int) {
         val inset = DesignTokens.Space.XL_DP * resources.displayMetrics.density
         val side = (minOf(width, height) - 2 * inset).coerceAtLeast(0f).coerceAtMost(280 * resources.displayMetrics.density)
         frame.set((width - side) / 2, (height - side) / 2, (width + side) / 2, (height + side) / 2)

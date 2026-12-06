@@ -95,3 +95,28 @@ object ViewportSize {
         return width.coerceIn(1.0, 16384.0) to height.coerceIn(1.0, 16384.0)
     }
 }
+
+/** Width of the pane a control is measured in, not the whole display. */
+object WindowBand {
+    const val MEDIUM_DP = 600
+    const val EXPANDED_DP = 840
+
+    enum class WidthClass { COMPACT, MEDIUM, EXPANDED }
+
+    fun widthClass(widthDp: Int): WidthClass = when {
+        widthDp >= EXPANDED_DP -> WidthClass.EXPANDED
+        widthDp >= MEDIUM_DP -> WidthClass.MEDIUM
+        else -> WidthClass.COMPACT
+    }
+}
+
+/**
+ * List beside detail when the measured pane is at least medium width and tall enough
+ * that a landscape cover (short side under this height) stays one column.
+ */
+object PickerArrangement {
+    const val MIN_HEIGHT_DP = 480
+
+    fun beside(widthDp: Int, heightDp: Int): Boolean =
+        widthDp >= WindowBand.MEDIUM_DP && heightDp >= MIN_HEIGHT_DP
+}

@@ -25,6 +25,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.util.Consumer
+import androidx.core.view.doOnLayout
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.java.layout.WindowInfoTrackerCallbackAdapter
@@ -520,6 +521,14 @@ internal class DiscoveryScaffold(private val activity: Activity) : FrameLayout(a
             bars.left, bars.top, bars.right, bars.bottom, direction,
         ).joinToString(":")
         if (key == appliedKey) return
+        val savedFocus = findFocus()?.takeIf(::keptAcrossRebuild)?.let { focused ->
+            SavedFocus(
+                target = focused,
+                tag = focused.tag,
+                inFooter = isDescendant(focused, footer),
+                touchFocusable = focused.isFocusableInTouchMode,
+            )
+        }
         placing = true
         try {
             rebuild(placement)
@@ -528,9 +537,22 @@ internal class DiscoveryScaffold(private val activity: Activity) : FrameLayout(a
             placing = false
         }
         onPlaced?.invoke(placement)
+        if (savedFocus != null) restoreFocus(savedFocus)
     }
 
+    private data class SavedFocus(
+        val target: View,
+        val tag: Any?,
+        val inFooter: Boolean,
+        val touchFocusable: Boolean,
+    )
+
     private fun rebuild(placement: DiscoveryStyle.Placement) {
+        // New scroll views are built for the page, so read the old ones before they are detached.
+        val columnHost = scrollAncestor(column)
+        val columnOffset = columnHost?.scrollY ?: 0
+        val footerHost = scrollAncestor(footer)
+        val footerOffset = if (footerHost != null && footerHost !== columnHost) footerHost.scrollY else 0
         (footer.parent as? ViewGroup)?.removeView(footer)
         (column.parent as? ViewGroup)?.removeView(column)
         removeAllViews()
@@ -550,6 +572,61 @@ internal class DiscoveryScaffold(private val activity: Activity) : FrameLayout(a
             footerFrame.addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
             mount(scroll, footer, placement, topPad = dp(12), bottomPad = bars.bottom + dp(12))
             addView(footerFrame, footerParams)
+            restoreScroll(footer, footerOffset)
+        }
+        restoreScroll(column, columnOffset)
+    }
+
+    /** True when [view] is the list or the manual footer, both of which are reattached. */
+    private fun keptAcrossRebuild(view: View): Boolean =
+        isDescendant(view, column) || isDescendant(view, footer)
+
+    private fun isDescendant(view: View, ancestor: View): Boolean {
+        var current: View? = view
+        while (current != null) {
+            if (current === ancestor) return true
+            current = current.parent as? View
+        }
+        return false
+    }
+
+    private fun scrollAncestor(view: View): ScrollView? {
+        var parent = view.parent
+        while (parent is View) {
+            if (parent is ScrollView) return parent
+            parent = parent.parent
+        }
+        return null
+    }
+
+    private fun restoreScroll(child: View, offset: Int, allowRetry: Boolean = true) {
+        if (offset <= 0) return
+        val scroll = scrollAncestor(child) ?: return
+        scroll.doOnLayout {
+            val content = scroll.getChildAt(0) ?: return@doOnLayout
+            val viewport = (scroll.height - scroll.paddingTop - scroll.paddingBottom).coerceAtLeast(0)
+            val max = (content.height - viewport).coerceAtLeast(0)
+            // A layout before the column is measured reports no range. One later pass can see it.
+            if (allowRetry && max == 0 && content.height == 0) {
+                scroll.post { restoreScroll(child, offset, allowRetry = false) }
+                return@doOnLayout
+            }
+            scroll.scrollTo(0, offset.coerceAtMost(max))
+        }
+    }
+
+    private fun restoreFocus(saved: SavedFocus) {
+        val container = if (saved.inFooter) footer else column
+        val host = scrollAncestor(container) ?: container
+        host.doOnLayout {
+            val replacement = if (saved.target.isAttachedToWindow) saved.target
+            else saved.tag?.let { container.findViewWithTag<View>(it) }
+            if (replacement != null && replacement.isAttachedToWindow) {
+                if (saved.touchFocusable && !replacement.isFocusableInTouchMode) {
+                    replacement.isFocusableInTouchMode = true
+                }
+                replacement.requestFocus()
+            }
         }
     }
 

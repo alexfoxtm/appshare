@@ -829,3 +829,151 @@ extension DuoPosture {
         }
     }
 }
+
+extension DuoPosture {
+    /// Apps beside that app's windows, or one column. A vertical fold uses its two pages when each
+    /// can hold a pane. Otherwise a regular-width page wide enough for both splits inside that page
+    /// (the lower tabletop page, or the upper one when the keyboard crowds it). Compact width stays
+    /// one column, including a closed cover held sideways.
+    enum PickerLevels: Equatable {
+        case stack(CGRect)
+        case beside(list: CGRect, detail: CGRect)
+    }
+
+    func pickerLevels(in size: CGSize, regularWidth: Bool, headerHeight: CGFloat, minimumHeight: CGFloat,
+                      minimumWidth: CGFloat, minimumPane: CGFloat, gutter: CGFloat) -> PickerLevels {
+        let bounds = CGRect(origin: .zero, size: size)
+        let fold = info(in: size)
+        if let band = fold.verticalBand, band.width > 0, let pages = fold.pages(in: bounds) {
+            let list = clearOfOcclusions(pages.leading)
+            let detail = clearOfOcclusions(pages.trailing)
+            if list.width >= minimumPane && detail.width >= minimumPane &&
+                list.height >= minimumHeight && detail.height >= minimumHeight {
+                return .beside(list: list, detail: detail)
+            }
+        }
+        let page = pickerPage(in: size, headerHeight: headerHeight, minimumHeight: minimumHeight, minimumWidth: minimumWidth)
+        guard regularWidth else { return .stack(page) }
+        let gap = max(0, gutter)
+        guard page.width >= 2 * minimumPane + gap, page.height >= minimumHeight else { return .stack(page) }
+        let preferred = (page.width * 0.4).rounded(.down)
+        let listWidth = min(max(minimumPane, preferred), page.width - minimumPane - gap)
+        let list = CGRect(x: page.minX, y: page.minY, width: listWidth, height: page.height)
+        let detailX = page.minX + listWidth + gap
+        let detail = CGRect(x: detailX, y: page.minY, width: page.maxX - detailX, height: page.height)
+        return .beside(list: list, detail: detail)
+    }
+
+    /// A card in one clear page of `bounds`. Each inset is that physical edge. An active division
+    /// keeps the card off the band; without one, the card is centred in the safe rect.
+    static func shareCard(bounds: CGRect, top: CGFloat, left: CGFloat, bottom: CGFloat, right: CGFloat,
+                          division: CGRect?, card: CGSize, margin: CGFloat) -> CGRect {
+        let usable = CGRect(x: bounds.minX + left, y: bounds.minY + top,
+                            width: max(0, bounds.width - left - right),
+                            height: max(0, bounds.height - top - bottom))
+        func place(_ page: CGRect) -> CGRect {
+            let inset = max(0, margin)
+            let roomW = max(0, page.width - 2 * inset)
+            let roomH = max(0, page.height - 2 * inset)
+            let width = min(max(0, card.width), roomW)
+            let height = min(max(0, card.height), roomH)
+            let x = min(max(page.midX - width / 2, page.minX + inset), page.maxX - inset - width)
+            let y = min(max(page.midY - height / 2, page.minY + inset), page.maxY - inset - height)
+            return CGRect(x: x, y: y, width: width, height: height)
+        }
+        guard let division, !division.isNull, !division.isEmpty, usable.intersects(division),
+              let pages = FoldInfo.known(division).pages(in: usable) else {
+            return place(usable)
+        }
+        let horizontal = division.width >= division.height
+        let choices = [pages.leading, pages.trailing].filter { $0.width > 0 && $0.height > 0 }
+        func holds(_ page: CGRect) -> Bool {
+            page.width >= card.width + 2 * margin && page.height >= card.height + 2 * margin
+        }
+        let ranked = choices.sorted { a, b in
+            let areaA = a.width * a.height
+            let areaB = b.width * b.height
+            if areaA != areaB { return areaA > areaB }
+            return horizontal ? a.minY > b.minY : a.minX < b.minX
+        }
+        let page = ranked.first(where: holds) ?? ranked.first ?? usable
+        return place(page)
+    }
+
+    /// The visible row after the picker swaps its one-column and two-column subtrees.
+    /// Nil when that row has left the list, so the new subtree starts at the top.
+    static func restoredPickerAnchor(_ anchor: String?, in ids: [String]) -> String? {
+        guard let anchor, ids.contains(anchor) else { return nil }
+        return anchor
+    }
+
+    /// Restores the visible row across a stack/beside switch from both pinned sections
+    /// (Last Shared, Favorites) and the main grid.
+    static func restoredPickerAnchor(_ anchor: String?, pinned: [String], items: [String]) -> String? {
+        if let hit = restoredPickerAnchor(anchor, in: pinned) { return hit }
+        return restoredPickerAnchor(anchor, in: items)
+    }
+
+    /// Interface orientation of an Apple window scene, decoupled from UIKit so pure checks can test it.
+    enum InterfaceOrientation: Equatable {
+        case unknown
+        case portrait
+        case portraitUpsideDown
+        case landscapeLeft
+        case landscapeRight
+    }
+
+    /// Quarter turns matching Galaxy's Display.getRotation() wire convention:
+    /// 0 upright, 1 device turned 90 degrees counterclockwise (bottom edge on right;
+    /// UIInterfaceOrientation.landscapeRight), 2 upside-down, 3 device turned 90 degrees
+    /// clockwise (bottom edge on left; UIInterfaceOrientation.landscapeLeft).
+    static func virtualDesktopTurn(for orientation: InterfaceOrientation) -> Int {
+        switch orientation {
+        case .portrait: return 0
+        case .landscapeRight: return 1
+        case .portraitUpsideDown: return 2
+        case .landscapeLeft: return 3
+        case .unknown: return 0
+        }
+    }
+
+    /// Quarter turns for one stream client's own window scene. Uses that client's attached scene;
+    /// falls back to the sole connected scene only when there is one window, never borrowing
+    /// another active window's orientation.
+    static func virtualDesktopTurn(owningSceneOrientation: InterfaceOrientation?,
+                                   connectedSceneOrientations: [InterfaceOrientation]) -> Int {
+        if let own = owningSceneOrientation { return virtualDesktopTurn(for: own) }
+        guard connectedSceneOrientations.count == 1, let sole = connectedSceneOrientations.first else {
+            return 0
+        }
+        return virtualDesktopTurn(for: sole)
+    }
+
+    /// The share card, its message, and Close. A message taller than the card scrolls; Close stays inside.
+    struct ShareCardBox: Equatable {
+        var frame: CGRect
+        var message: CGRect
+        var close: CGRect
+        var messageScrolls: Bool
+    }
+
+    static func shareCardBox(bounds: CGRect, top: CGFloat, left: CGFloat, bottom: CGFloat, right: CGFloat,
+                              division: CGRect?, card: CGSize, message: CGFloat, close: CGFloat,
+                              closeWidth: CGFloat? = nil,
+                              margin: CGFloat, padding: CGFloat, spacing: CGFloat) -> ShareCardBox {
+        let frame = shareCard(bounds: bounds, top: top, left: left, bottom: bottom, right: right,
+                              division: division, card: card, margin: margin)
+        let pad = max(0, padding)
+        let inner = frame.insetBy(dx: pad, dy: pad)
+        let innerWidth = max(0, inner.width)
+        let closeHeight = min(max(0, close), max(0, inner.height))
+        let gapUsed = message > 0 && closeHeight > 0 ? min(max(0, spacing), max(0, inner.height - closeHeight)) : 0
+        let room = max(0, inner.height - closeHeight - gapUsed)
+        let visible = min(max(0, message), room)
+        let messageRect = CGRect(x: inner.minX, y: inner.minY, width: innerWidth, height: visible)
+        let actionWidth = min(max(0, closeWidth ?? innerWidth), innerWidth)
+        let closeRect = CGRect(x: inner.midX - actionWidth / 2, y: inner.maxY - closeHeight,
+                               width: actionWidth, height: closeHeight)
+        return ShareCardBox(frame: frame, message: messageRect, close: closeRect, messageScrolls: message > visible + 0.5)
+    }
+}

@@ -26,7 +26,7 @@ extension StreamClient {
         if measured.localCursor == nil { measured.localCursor = localCursorState.wanted }
         if virtualDesktopConnection === connection {
             var panel = measured
-            panel.virtualDesktopTurn = Self.virtualDesktopTurn
+            panel.virtualDesktopTurn = virtualDesktopTurn
             panel.virtualDesktopCustom = false
             panel.fitSharedWindow = nil
             measuredPanel = panel
@@ -124,14 +124,30 @@ extension StreamClient {
         if let latest = measuredPanel ?? lastViewport { sendViewport(latest) }
     }
 
-    /// Quarter turns of this device, sent only on a Virtual Desktop catalog. An unknown orientation stays upright.
-    static var virtualDesktopTurn: Int {
-        switch UIDevice.current.orientation {
-        case .portrait: return 0
-        case .landscapeLeft: return 1
-        case .portraitUpsideDown: return 2
-        case .landscapeRight: return 3
-        default: return 0
+    /// Quarter turns of this client's own window, sent only on a Virtual Desktop catalog.
+    /// Reads this stream client's attached window scene (not another window's scene in
+    /// multi-window sessions) and maps UIKit's interface orientation to Galaxy's wire turns.
+    var virtualDesktopTurn: Int {
+        if let scene = owningViewerScene {
+            return DuoPosture.virtualDesktopTurn(
+                owningSceneOrientation: Self.interfaceOrientation(scene.effectiveGeometry.interfaceOrientation),
+                connectedSceneOrientations: []
+            )
+        }
+        let connected = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .map { Self.interfaceOrientation($0.effectiveGeometry.interfaceOrientation) }
+        return DuoPosture.virtualDesktopTurn(owningSceneOrientation: nil, connectedSceneOrientations: connected)
+    }
+
+    private static func interfaceOrientation(_ orientation: UIInterfaceOrientation) -> DuoPosture.InterfaceOrientation {
+        switch orientation {
+        case .portrait: return .portrait
+        case .portraitUpsideDown: return .portraitUpsideDown
+        case .landscapeLeft: return .landscapeLeft
+        case .landscapeRight: return .landscapeRight
+        case .unknown: return .unknown
+        @unknown default: return .unknown
         }
     }
 
