@@ -27,6 +27,8 @@ object ViewerModes {
         val pictureScope: String? = null,
         val automaticControl: Boolean = false,
         val workspaces: Workspaces? = null,
+        /** The host echoes this viewer's tagged releases for [controlScope] (`ScopedFieldTap.MIRROR_GENERATION`). */
+        val fieldTap: Boolean = false,
     )
 
     data class State(
@@ -82,7 +84,8 @@ object ViewerModes {
         return Mirror(Collections.unmodifiableList(parsed.values.toList()), selected, canControl, controlScope,
             parseSpaces(mirror.obj("spaces")), inputPaused = "inputPaused" in mirror && mirror.bool("inputPaused") != false,
             pictureScope = pictureScope, automaticControl = mirror.bool("automaticControl") == true,
-            workspaces = parseWorkspaces(mirror.obj("workspaces"), parsed.keys))
+            workspaces = parseWorkspaces(mirror.obj("workspaces"), parsed.keys),
+            fieldTap = controlScope != null && mirror["fieldTap"] == ScopedFieldTap.MIRROR_GENERATION.toLong())
     }
 
     private fun parseWorkspaces(value: Map<String, Any?>?, displays: Set<String>): Workspaces? {
@@ -156,8 +159,10 @@ object ViewerModes {
         val kind = event.keys.singleOrNull() ?: return null
         val body = event[kind] as? Map<*, *> ?: return null
         val valid = when (kind) {
-            "pointer" -> body.keys == setOf("_0", "x", "y") &&
-                PointerAction.entries.any { it.wire == body["_0"] } &&
+            "pointer" -> (body.keys == setOf("_0", "x", "y") && PointerAction.entries.any { it.wire == body["_0"] } ||
+                body.keys == setOf("_0", "x", "y", "fieldTap", "fieldTapScope") && body["_0"] == PointerAction.LEFT_UP.wire &&
+                (body["fieldTap"] as? String)?.let(ScopedField::validToken) == true &&
+                body["fieldTapScope"] == controlScope) &&
                 normalized(body["x"]) && normalized(body["y"])
             "scroll" -> body.keys == setOf("x", "y", "dx", "dy") && PictureScroll.allowed(event)
             "scrollGesture" -> body.keys == setOf("_0", "x", "y") && PictureScroll.allowed(event)

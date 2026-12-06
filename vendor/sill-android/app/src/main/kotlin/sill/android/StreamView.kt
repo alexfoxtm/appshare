@@ -1833,7 +1833,8 @@ class StreamView(
 
     private fun presentMirrorFieldFocus(hint: ScopedFieldFocus) {
         val controlOn = canSendMirrorInput() && mirrorControls?.controlScope == hint.scope
-        val change = mirrorFieldKeyboard.observe(hint, controlOn, mirrorInput != null)
+        val tagged = mirrorControls?.let { it.fieldTap && it.controlScope == hint.scope } == true
+        val change = mirrorFieldKeyboard.observe(hint, controlOn, mirrorInput != null, tagged)
         if (change.close) dismissMirrorKeyboard() else if (change.open) openMirrorKeyboard(automatic = true)
     }
 
@@ -2024,6 +2025,7 @@ class StreamView(
         touch.cancelGesture(notify = release)
         if (release) heldMirrorKeys.values.forEach { send(Input.key(it, down = false, modifiers = 0L)) }
         heldMirrorKeys.clear()
+        if (deliberate) mirrorFieldKeyboard.forgetTap()
         dismissMirrorKeyboard(deliberate = deliberate)
     }
 
@@ -2556,6 +2558,8 @@ class StreamView(
             // the keyboard again only for its own control scope, once input is back.
             cancelMirrorInput(notify = false, deliberate = false)
         }
+        // Another display, grant or picture: no answer to a release made before it opens the keyboard.
+        if (displayChanged || previous?.controlScope != mirror?.controlScope) mirrorFieldKeyboard.forgetTap()
         if (displayChanged || previous?.displays != mirror?.displays || pending) mirrorDisplayPicker?.dismiss()
         if (previous?.spaces != mirror?.spaces || pending || spacePending || !inputEnabled) mirrorSpacePicker?.dismiss()
         mirrorControls = mirror
@@ -4383,8 +4387,16 @@ class StreamView(
     }
 
     private fun pointer(action: PointerAction, p: Pair<Double, Double>) {
-        // The Mac answers a Mirror release with a field hint, which may open a keyboard the person put away.
-        if (viewerMirrorMode && action == PointerAction.LEFT_UP && canSendMirrorInput()) mirrorFieldKeyboard.tapped()
+        if (viewerMirrorMode && action == PointerAction.LEFT_UP && canSendMirrorInput()) {
+            // The Mac answers a Mirror release with a field hint, which may open a keyboard the person put away. A host
+            // that echoes tagged releases names the release a text hint answers, so only this one's answer opens it.
+            val scope = mirrorControls?.takeIf { it.fieldTap }?.controlScope
+            val token = scope?.let { UUID.randomUUID().toString() }
+            val tagged = if (scope != null && token != null) ScopedFieldTap.mirrorRelease(p.first, p.second, token, scope) else null
+            mirrorFieldKeyboard.tapped(scope.takeIf { tagged != null }, token.takeIf { tagged != null })
+            send(tagged ?: Input.pointer(action, p.first, p.second))
+            return
+        }
         send(Input.pointer(action, p.first, p.second))
     }
 

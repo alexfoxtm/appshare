@@ -375,6 +375,7 @@ object Payloads {
             if (scopedWindowSwitch && scopedFieldFocus) {
                 put("scopedFieldFocus", ScopedFieldFocus.GENERATION)
                 put("mirrorFieldFocus", 1)
+                put("mirrorFieldTap", ScopedFieldTap.MIRROR_GENERATION)
             }
             if (scopedDivider) put("scopedDivider", ScopedDivider.GENERATION)
             if (inlineBackspace) put("inlineBackspace", InlineField.BACKSPACE_GENERATION)
