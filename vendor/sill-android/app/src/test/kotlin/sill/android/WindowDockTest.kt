@@ -1,9 +1,11 @@
 package sill.android
 
 import android.app.Activity
+import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import android.widget.HorizontalScrollView
 import androidx.core.view.descendants
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -12,15 +14,17 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import sill.protocol.Source
 import sill.protocol.WindowInfo
 import sill.protocol.WindowList
+import java.util.concurrent.TimeUnit
 
 /**
  * The windows-mode Dock in a real [StreamView]: hidden at first, its handle shows it, a tile per window of the shared
  * app and the picker tile last; a window tile switches as the header tab does and hides the Dock; a tap on the picture
- * outside it hides it and goes no further.
+ * outside it hides it and goes no further; opened with many windows, it shows the current one.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE, qualifiers = "w375dp-h720dp-mdpi")
@@ -100,6 +104,23 @@ class WindowDockTest {
         down.recycle()
         up.recycle()
         assertTrue(switches.isEmpty())
+    }
+
+    @Test fun openingTheDockWithManyWindowsShowsTheCurrentTile() {
+        val many = list.copy(windows = (1L..16L).map { WindowInfo(it, "Window $it", "Notes", "com.apple.Notes", 100, 100) },
+            active = Source.Window(16))
+        stream.onHostList(many, 1)
+        stream.layOut()
+        shadowOf(Looper.getMainLooper()).idleFor(200, TimeUnit.MILLISECONDS)
+        reveal()
+        shadowOf(Looper.getMainLooper()).idleFor(200, TimeUnit.MILLISECONDS)
+        val scroll = dock().descendants.filterIsInstance<HorizontalScrollView>().single()
+        val row = scroll.getChildAt(0)
+        val tile = dock().descendants.single { it.tag == "window:16" }
+        assertTrue("the tiles do not fit, so the Dock scrolls", row.width > scroll.width && scroll.width > 0)
+        val left = row.left + tile.left
+        assertTrue("window 16 at ${left}..${left + tile.width} is in view at ${scroll.scrollX}..${scroll.scrollX + scroll.width}",
+            left >= scroll.scrollX && left + tile.width <= scroll.scrollX + scroll.width)
     }
 
     @Test fun theShownWindowClosingTakesTheDockAway() {

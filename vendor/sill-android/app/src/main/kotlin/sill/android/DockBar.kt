@@ -59,6 +59,8 @@ internal class DockBar(
     private var items = DockItems.NONE
     private var shortcuts = emptyList<DockShortcut>()
     private val side get() = dp(46)
+    /** The current tile is scrolled into view at the next layout that has room: after new tiles, and on opening. */
+    private var revealPending = false
 
     init {
         background = GradientDrawable().apply {
@@ -79,6 +81,20 @@ internal class DockBar(
 
     val shown get() = items
 
+    /** Opening the Dock shows the current tile, even if the tiles came while it was hidden and had no size. */
+    override fun setVisibility(visibility: Int) {
+        if (visibility == VISIBLE && this.visibility != VISIBLE) revealPending = true
+        super.setVisibility(visibility)
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (revealPending && scroll.width > 0) {
+            revealPending = false
+            revealCurrent()
+        }
+    }
+
     /** Every touch on the Dock stays on it: none reaches the picture under it. */
     @SuppressLint("ClickableViewAccessibility")
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -98,7 +114,7 @@ internal class DockBar(
         next.trailing.forEach { row.addView(tileView(it)) }
         if (nextShortcuts.isNotEmpty() && !next.isEmpty) row.addView(divider())
         nextShortcuts.forEach { row.addView(shortcutView(it)) }
-        if (revealCurrent) post { revealCurrent() }
+        if (revealCurrent) revealPending = true
     }
 
     /** An app's icon arrived: redraw the window tiles with it. */
