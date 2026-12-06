@@ -269,6 +269,7 @@ class MirrorFieldKeyboardTest {
 
     @Test fun textThatArrivesUnderASheetOpensTheKeyboardWhenWindowFocusComesBack() {
         input(enabled = true)
+        assertFalse(stream.dismissMirrorKeyboard(byPerson = true)) // Back while the keyboard is already hidden.
         focus(has = false)
         deliver(hint(1))
         assertEquals(down, keyboard())

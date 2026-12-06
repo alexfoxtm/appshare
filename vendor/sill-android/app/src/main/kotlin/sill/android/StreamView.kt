@@ -2001,8 +2001,9 @@ class StreamView(
      * their next picture tap, even one answering a tap they made before.
      */
     fun dismissMirrorKeyboard(hide: Boolean = true, deliberate: Boolean = true, byPerson: Boolean = false): Boolean {
-        if (byPerson) mirrorFieldKeyboard.putAway() else mirrorFieldKeyboard.closed(deliberate)
         val pending = mirrorKeyboardOnFocus
+        if (byPerson && mirrorInput == null && !pending) return false
+        if (byPerson) mirrorFieldKeyboard.putAway() else mirrorFieldKeyboard.closed(deliberate)
         mirrorKeyboardOnFocus = false
         val input = mirrorInput ?: return pending
         mirrorInput = null
