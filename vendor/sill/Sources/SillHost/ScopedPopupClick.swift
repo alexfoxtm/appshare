@@ -162,6 +162,28 @@ enum ScopedPopupClick {
         return false
     }
 
+    /// A tap on a native list row that nothing on its verified hit path takes as a press. AppKit tables and outlines
+    /// (a sidebar, a message list) expose no `AXPress` on their rows or cells: a click selects the row. `roles` are the
+    /// hit path's roles, leaf first, without the window. Returns the indices of the nearest row and of its table or
+    /// outline, the row's parent on the same path, or nil: web content keeps its exact click, and a hit outside a
+    /// row selects nothing.
+    static func nativeRowSelection(roles: [String?], web: Bool) -> (row: Int, container: Int)? {
+        guard !web, let row = roles.firstIndex(of: "AXRow"), row + 1 < roles.count,
+              let parent = roles[row + 1], parent == "AXTable" || parent == "AXOutline" else { return nil }
+        return (row, row + 1)
+    }
+
+    enum RowSelection: Equatable { case accepted, refused, unknown }
+
+    /// What a row selection's write and read-back say. A read-back is the proof either way: the container holds
+    /// exactly the row, or it holds something else (the app kept its selection, for a header row say). Without one,
+    /// a write the app answered with success is accepted, and a failed one (a busy app can time out yet still select)
+    /// is neither accepted nor refused, like a failed native press.
+    static func rowSelection(wrote: Bool, exactlyTheRow: Bool?) -> RowSelection {
+        if let exactlyTheRow { return exactlyTheRow ? .accepted : .refused }
+        return wrote ? .accepted : .unknown
+    }
+
     /// Not on the frame's edge. `CGRect.contains` includes the minimum edges.
     static func strictlyInside(_ point: CGPoint, _ frame: CGRect) -> Bool {
         guard frame.width > 0, frame.height > 0, frame.width.isFinite, frame.height.isFinite,

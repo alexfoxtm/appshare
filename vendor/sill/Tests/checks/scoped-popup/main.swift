@@ -62,6 +62,36 @@ check(!ScopedPopupClick.pressWasNoOp(control("AXPopUpButton", before: true, afte
 check(!ScopedPopupClick.pressWasNoOp(control("AXPopUpButton", before: false, after: nil)), "a missing expanded value is not proof of a no-op")
 check(!ScopedPopupClick.pressWasNoOp(control("AXMenuItem", before: false, after: false)), "a menu item is not a popup-trigger no-op")
 
+// A native list row: AppKit's sidebar and message-list shapes, leaf first, without the window.
+func rowSelection(_ roles: [String?], web: Bool = false) -> [Int]? {
+    ScopedPopupClick.nativeRowSelection(roles: roles, web: web).map { [$0.row, $0.container] }
+}
+check(rowSelection(["AXStaticText", "AXCell", "AXRow", "AXOutline", "AXScrollArea", "AXSplitGroup"]) == [2, 3],
+      "a tap on an outline row's text selects that row in its outline")
+check(rowSelection(["AXStaticText", "AXCell", "AXRow", "AXTable", "AXScrollArea", "AXSplitGroup"]) == [2, 3],
+      "a tap on a table row's text selects that row in its table")
+check(rowSelection(["AXImage", "AXRow", "AXTable"]) == [1, 2] && rowSelection(["AXRow", "AXOutline"]) == [0, 1],
+      "an icon in the row or the row itself selects the row")
+check(rowSelection(["AXStaticText", "AXCell", "AXRow", "AXTable", "AXCell", "AXRow", "AXOutline"]) == [2, 3],
+      "a table inside an outline row selects the inner row, the one tapped")
+check(rowSelection(["AXStaticText", "AXCell", "AXRow", "AXOutline"], web: true) == nil,
+      "a row in web content keeps its exact web click")
+check(rowSelection(["AXSplitGroup"]) == nil && rowSelection(["AXScrollArea", "AXSplitGroup"]) == nil
+      && rowSelection(["AXTable", "AXScrollArea"]) == nil && rowSelection(["AXButton", "AXToolbar"]) == nil,
+      "a pane, a table's empty area or a toolbar selects no row")
+check(rowSelection(["AXStaticText", "AXRow", "AXList"]) == nil && rowSelection(["AXCell", "AXRow"]) == nil
+      && rowSelection(["AXCell", "AXRow", nil, "AXTable"]) == nil,
+      "a row whose parent on the path is no table or outline, or unread, selects nothing")
+check(ScopedPopupClick.rowSelection(wrote: true, exactlyTheRow: true) == .accepted
+      && ScopedPopupClick.rowSelection(wrote: false, exactlyTheRow: true) == .accepted,
+      "the container holding exactly the row confirms the tap, even after a slow write")
+check(ScopedPopupClick.rowSelection(wrote: true, exactlyTheRow: false) == .refused
+      && ScopedPopupClick.rowSelection(wrote: false, exactlyTheRow: false) == .refused,
+      "a container that kept another selection refuses the tap")
+check(ScopedPopupClick.rowSelection(wrote: true, exactlyTheRow: nil) == .accepted
+      && ScopedPopupClick.rowSelection(wrote: false, exactlyTheRow: nil) == .unknown,
+      "without a read-back, only a successful write is accepted, and a failed one claims nothing")
+
 func passing() -> ScopedPopupClick.Gate {
     .init(allowsAction: true, trusted: true, secureInput: false, postEventAccess: true, launchMatches: true,
           frontmost: true, windowFocused: true, pointInside: true, uncovered: true, targetAtPoint: true,
