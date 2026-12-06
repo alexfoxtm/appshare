@@ -73,6 +73,9 @@ class ScopedSliderPanelTest {
         drag(bar, to = 2)
         assertEquals(listOf(20.0), sets.map { it.value })
         assertEquals(target, sets.single().target)
+        drag(bar, to = 3, cancel = true)
+        assertEquals("cancelling the next drag restores the pending value", listOf(2, "20"), listOf(bar.progress, bar.stateDescription))
+        assertEquals(listOf(20.0), sets.map { it.value })
         present(result(sets.last().edit!!, "set", 20.0))
         assertEquals(listOf(2, "20"), listOf(bar.progress, bar.stateDescription))
 

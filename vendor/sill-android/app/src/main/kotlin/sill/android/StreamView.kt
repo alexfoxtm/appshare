@@ -1435,7 +1435,7 @@ class StreamView(
     private fun releaseScopedSlider(position: Int, from: Int) {
         val list = hostList ?: return dropScopedSlider()
         val message = scopedSlider.release(position, from) ?: return showScopedSlider()
-        if (!onScopedSlider(fieldStamp, list, message)) dropScopedSlider()
+        if (onScopedSlider(fieldStamp, list, message)) showScopedSlider() else dropScopedSlider()
     }
 
     fun clearEphemeral() {
