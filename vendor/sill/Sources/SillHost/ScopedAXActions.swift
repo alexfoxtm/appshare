@@ -374,17 +374,18 @@ final class ScopedAXActions {
                 }
                 return
             }
-            // An enclosing Mail cell that does not take the press yields to the element whose popup read failed.
-            // A readable checkbox or button, and a cell that takes its own press, stay the routed target.
-            // The same yield runs outside Mail, and an unknown routed role is a possible cell: a failed
-            // cell-role read cannot keep the cell press. Only a cell (or an unknown role) that does not
-            // take its own press yields; a known non-cell keeps the routed element.
+            // An enclosing cell that does not take the press yields to the element whose popup read failed.
+            // The path already read this target's role. A non-cell role from that read, or from a later
+            // success, is kept: a timeout must not turn a button or checkbox into a possible cell, and
+            // the popup lookup runs only while the target is still a cell or an unknown role. A cell
+            // whose role read fails, with no button or checkbox evidence, still yields. A cell that
+            // takes its own press, and a readable button, checkbox, or group, keep the routed target.
             let considerYield = press && !web.saw && (held.map({ $0 < routed }) ?? false)
                 && routed + 1 < nodes.count
-            let yieldRole: String? = considerYield ? access.readString(nodes[routed], kAXRoleAttribute) : "__nonCell__"
+            let yieldRole: String? = considerYield ? access.roleForCellYield(nodes[routed]) : "__nonCell__"
             let yieldIsCellOrUnknown = considerYield
                 && (yieldRole == nil || yieldRole == (kAXCellRole as String))
-            let yieldTakesPress = considerYield && popupRead(routed).takesPress
+            let yieldTakesPress = yieldIsCellOrUnknown && popupRead(routed).takesPress
             let pressed = ScopedPopupClick.routedPress(routed: routed, held: held, routedIsCell: routedIsCell,
                                                        routedTakesPress: routedTakesPress,
                                                        routedCellOrUnknown: yieldIsCellOrUnknown,
@@ -1328,26 +1329,50 @@ struct ScopedAXAccess {
         var saw = false
     }
 
+    /// Successful role reads for this tap. A later failure does not erase one: the path's protection
+    /// read is the evidence a yield reuses, so a timeout cannot turn a button or checkbox into a cell.
+    final class RoleNotes {
+        private var found: [(element: AXUIElement, role: String)] = []
+
+        func note(_ element: AXUIElement, _ role: String) {
+            if let index = found.firstIndex(where: { CFEqual($0.element, element) }) {
+                found[index].role = role
+            } else {
+                found.append((element, role))
+            }
+        }
+
+        func role(of element: AXUIElement) -> String? {
+            found.first(where: { CFEqual($0.element, element) })?.role
+        }
+    }
+
+    let roleNotes = RoleNotes()
+
     func path(from leaf: AXUIElement, through root: AXUIElement, pid: pid_t, web: WebSeen? = nil) -> [AXUIElement]? {
-        ScopedAXPath.resolve(from: leaf, through: root, withinBudget: { hasTime }, allowed: { node in
+        let notes = roleNotes
+        return ScopedAXPath.resolve(from: leaf, through: root, withinBudget: { hasTime }, allowed: { node in
             var owner: pid_t = 0
             return prepare(node) && AXUIElementGetPid(node, &owner) == .success && owner == pid
-                && Self.unprotected(node, prepare: prepare, web: web)
+                && Self.unprotected(node, prepare: prepare, web: web, noteRole: { notes.note($0, $1) })
         }, parent: { element($0, kAXParentAttribute) })
     }
 
-    static func unprotected(_ element: AXUIElement, prepare: (AXUIElement) -> Bool, web: WebSeen? = nil) -> Bool {
-        protection(element, prepare: prepare, web: web) == false
+    static func unprotected(_ element: AXUIElement, prepare: (AXUIElement) -> Bool, web: WebSeen? = nil,
+                            noteRole: ((AXUIElement, String) -> Void)? = nil) -> Bool {
+        protection(element, prepare: prepare, web: web, noteRole: noteRole) == false
     }
 
     /// Nil means the protection metadata could not be verified.
-    static func protection(_ element: AXUIElement, prepare: (AXUIElement) -> Bool, web: WebSeen? = nil) -> Bool? {
+    static func protection(_ element: AXUIElement, prepare: (AXUIElement) -> Bool, web: WebSeen? = nil,
+                           noteRole: ((AXUIElement, String) -> Void)? = nil) -> Bool? {
         for attribute in [kAXRoleAttribute, kAXSubroleAttribute] {
             guard prepare(element) else { return nil }
             var value: CFTypeRef?
             let result = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
             if attribute == kAXSubroleAttribute, result == .attributeUnsupported || result == .noValue { continue }
             guard result == .success, let name = value as? String else { return nil }
+            if attribute == kAXRoleAttribute { noteRole?(element, name) }
             if name == "AXWebArea" { web?.saw = true }
             if ScopedPopupClick.roleIsProtected(name, subrole: nil, protectedContent: nil) { return true }
         }
@@ -1359,6 +1384,19 @@ struct ScopedAXAccess {
         }
         if result == .attributeUnsupported || result == .noValue { return false }
         return nil
+    }
+
+    /// Role for the cell yield. A non-empty non-cell role already read on this tap is reused and not
+    /// read again. A cell, or a target with no such role, is read once; a failure keeps a cell role
+    /// already seen, or leaves the role unknown so the yield can still treat it as a possible cell.
+    func roleForCellYield(_ node: AXUIElement) -> String? {
+        if let known = roleNotes.role(of: node), !known.isEmpty, known != (kAXCellRole as String) {
+            return known
+        }
+        if let fresh = readString(node, kAXRoleAttribute) {
+            return fresh
+        }
+        return roleNotes.role(of: node)
     }
 
     func element(_ node: AXUIElement, _ attribute: String) -> AXUIElement? {
@@ -1583,6 +1621,9 @@ struct ScopedAXAccess {
     func read(_ node: AXUIElement, _ attribute: String) -> CFTypeRef? {
         var value: CFTypeRef?
         guard prepare(node), AXUIElementCopyAttributeValue(node, attribute as CFString, &value) == .success else { return nil }
+        if attribute == kAXRoleAttribute, let name = value as? String {
+            roleNotes.note(node, name)
+        }
         return value
     }
 
