@@ -336,22 +336,36 @@ final class ScopedAXActions {
         }
 
         // What each element's action list said, kept for the row decision: an unread list is not a missing action.
+        // One popup read per element: the route and the cell check share it, so a failed read is not asked twice.
         let nodes = Array(candidates)
-        let (routed, lookups) = ScopedPopupClick.route(
+        var popupReads: [Int: (takesPress: Bool, popup: ScopedPopupClick.PopupCapability)] = [:]
+        func popupRead(_ index: Int) -> (takesPress: Bool, popup: ScopedPopupClick.PopupCapability) {
+            if let cached = popupReads[index] { return cached }
+            let read = ScopedAXAccess.pointerRead(nodes[index], prepare: access.prepare)
+            popupReads[index] = read
+            return read
+        }
+        let (routed, lookups, held) = ScopedPopupClick.route(
             count: nodes.count, press: press, lookup: { access.actionLookup(action, on: nodes[$0]) },
-            pointerRole: { ScopedAXAccess.pointerRole(nodes[$0], prepare: access.prepare) })
+            pointerRole: { popupRead($0).takesPress },
+            popup: { popupRead($0).popup })
+        let retained = held.map { nodes[$0] }
         if let routed {
             // An outline row's own cell that lists a press its app may answer without selecting the row (Mail's
             // sidebar): a tap on the cell's plain body selects the row as a click does, through the row gate and an
             // exact read-back, instead of pressing it. Exactly one of the two runs. A pointer control, anything in the
             // cell that takes the press itself, and a row whose selection cannot be set keep the press.
-            if press, !web.saw, cellPressIsBody, routed + 1 < nodes.count,
-               access.readString(nodes[routed], kAXRoleAttribute) == (kAXCellRole as String),
-               !ScopedAXAccess.pointerRole(nodes[routed], prepare: access.prepare),
+            // The role and popup reads stay behind the same conditions as before, so a non-cell target is not read again.
+            let considerCell = press && !web.saw && cellPressIsBody && routed + 1 < nodes.count
+            let routedIsCell = considerCell
+                && access.readString(nodes[routed], kAXRoleAttribute) == (kAXCellRole as String)
+            let routedTakesPress = routedIsCell && popupRead(routed).takesPress
+            if routedIsCell, !routedTakesPress,
                let selected = selectNativeRow(on: candidates,
                                               lookups: lookups + [access.actionLookup(action, on: nodes[routed + 1])],
                                               at: point, justFocused: justFocusedWindow, access: access,
-                                              allowsAction: allowsAction, bodyCell: routed) {
+                                              allowsAction: allowsAction, bodyCell: routed,
+                                              unreadablePopup: retained) {
                 popupLog.notice("row.cellBody outcome=\(selected.label, privacy: .public)")
                 switch selected {
                 case .accepted: onAccepted()
@@ -360,13 +374,17 @@ final class ScopedAXActions {
                 }
                 return
             }
-            pressTarget(nodes[routed], along: Array(path))
+            // An enclosing Mail cell that does not take the press yields to the element whose popup read failed.
+            // A readable checkbox or button, and a cell that takes its own press, stay the routed target.
+            let pressed = ScopedPopupClick.routedPress(routed: routed, held: held, routedIsCell: routedIsCell,
+                                                       routedTakesPress: routedTakesPress)
+            pressTarget(nodes[pressed], along: Array(path))
             return
         }
         // A native table or outline row (a sidebar, a message list) or collection item has no press: a click selects it.
         if press, !web.saw, let selected = selectNativeRow(on: candidates, lookups: lookups, at: point,
                                                            justFocused: justFocusedWindow, access: access,
-                                                           allowsAction: allowsAction) {
+                                                           allowsAction: allowsAction, unreadablePopup: retained) {
             switch selected {
             case .accepted: onAccepted()
             case .refused(let refusal, let why): report(refusal, why: why)
@@ -444,9 +462,11 @@ final class ScopedAXActions {
     /// (`ScopedPopupClick.rowSelection`). Nil when the hit is on no such row or item or the container's selection
     /// cannot be set: the tap goes on as before. `bodyCell`, the index of a cell whose press was routed here
     /// (`cellPressIsBody`), must be the selected row's own cell, and the fresh hit has to show that same cell.
+    /// `unreadablePopup` is the element whose popup read failed. The fresh hit has to still contain it.
     private func selectNativeRow(on candidates: ArraySlice<AXUIElement>, lookups: [ScopedPopupClick.ActionLookup],
                                  at point: CGPoint, justFocused: Bool, access: ScopedAXAccess,
-                                 allowsAction: () -> Bool, bodyCell: Int? = nil) -> RowOutcome? {
+                                 allowsAction: () -> Bool, bodyCell: Int? = nil,
+                                 unreadablePopup: AXUIElement? = nil) -> RowOutcome? {
         let nodes = Array(candidates)
         guard let shape = selectionShape(nodes, access: access),
               let found = ScopedPopupClick.nativeSelection(roles: shape.roles, subroles: shape.subroles,
@@ -467,7 +487,8 @@ final class ScopedAXActions {
         }
         func refusalNow() -> ScopedPopupClick.Refusal? {
             rowRefusal(row: row, container: container, at: point, justFocused: justFocused,
-                       allowsAction: allowsAction, leaf: itemLeaf, section: itemSection, cell: directCell)
+                       allowsAction: allowsAction, leaf: itemLeaf, section: itemSection, cell: directCell,
+                       unreadablePopup: unreadablePopup)
         }
         // The selection read after the fresh hit, then the grant. Shared by both selection attributes.
         // A mismatch or an unreadable selection is not acceptance. The grant check does not undo a write.
@@ -539,7 +560,8 @@ final class ScopedAXActions {
     /// (`ScopedPopupClick.rowStillHit`).
     private func rowRefusal(row: AXUIElement, container: AXUIElement, at point: CGPoint, justFocused: Bool,
                             allowsAction: () -> Bool, leaf: AXUIElement? = nil,
-                            section: AXUIElement? = nil, cell: AXUIElement? = nil) -> ScopedPopupClick.Refusal? {
+                            section: AXUIElement? = nil, cell: AXUIElement? = nil,
+                            unreadablePopup: AXUIElement? = nil) -> ScopedPopupClick.Refusal? {
         let access = ScopedAXAccess()
         func gate(_ hit: ScopedPopupClick.Hit) -> ScopedPopupClick.Gate {
             ScopedPopupClick.rowWriteGate(
@@ -552,7 +574,7 @@ final class ScopedAXActions {
         if let refusal = ScopedPopupClick.refusal(gate(screen)) { return refusal }
         return ScopedPopupClick.refusal(gate(rowHit(at: point, row: row, container: container, access: access,
                                                     allowsAction: allowsAction, leaf: leaf, section: section,
-                                                    cell: cell)))
+                                                    cell: cell, unreadablePopup: unreadablePopup)))
     }
 
     /// The system's element at `point`, and this app's own element there, for a row selection: owned by this app,
@@ -560,7 +582,8 @@ final class ScopedAXActions {
     /// pointer click's hit, no nearby geometry stands in for the row.
     private func rowHit(at point: CGPoint, row: AXUIElement, container: AXUIElement,
                         access: ScopedAXAccess, allowsAction: () -> Bool, leaf: AXUIElement? = nil,
-                        section: AXUIElement? = nil, cell: AXUIElement? = nil) -> ScopedPopupClick.Hit {
+                        section: AXUIElement? = nil, cell: AXUIElement? = nil,
+                        unreadablePopup: AXUIElement? = nil) -> ScopedPopupClick.Hit {
         let miss = ScopedPopupClick.Hit(ownerMatches: false, unprotected: false, inWindow: false, coversTarget: false)
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.05)
@@ -615,7 +638,8 @@ final class ScopedAXActions {
                                                                 actions: actions, web: web.saw,
                                                                 cellPressIsBody: cellPressIsBody, row: row,
                                                                 container: container, leaf: leaf, section: section,
-                                                                cell: cell, same: { CFEqual($0, $1) }))
+                                                                cell: cell, unreadablePopup: unreadablePopup,
+                                                                same: { CFEqual($0, $1) }))
     }
 
     /// A real left click, only while the shared window is the focused front window and `target`

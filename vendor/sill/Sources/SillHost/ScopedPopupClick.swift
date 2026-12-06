@@ -347,9 +347,13 @@ enum ScopedPopupClick {
     /// row's own cell from the original tap: the fresh path has to show that same cell directly under that same
     /// row. A replacement cell, or the bare row with the cell gone, is not that tap. Another plain text leaf whose
     /// parent is still that cell is. A row that was not reached through that cell passes no cell.
+    /// `unreadablePopup` is the element whose popup read failed on the original tap. The fresh path has to still
+    /// contain that same element. Plain text that replaces it, even in the same cell, is not that tap. Nil when no
+    /// such read failed, so another plain text leaf in the same cell still selects the row.
     static func rowStillHit<Node>(path: [Node], roles: [String?], subroles: [String?] = [], actions: [ActionLookup],
                                   web: Bool, cellPressIsBody: Bool = false, row: Node, container: Node,
                                   leaf: Node? = nil, section: Node? = nil, cell: Node? = nil,
+                                  unreadablePopup: Node? = nil,
                                   same: (Node, Node) -> Bool) -> Bool {
         guard let found = nativeSelection(roles: roles, subroles: subroles, actions: actions, web: web,
                                           cellPressIsBody: cellPressIsBody),
@@ -366,6 +370,9 @@ enum ScopedPopupClick {
             let at = found.item - 1
             guard at >= 0, same(path[at], cell) else { return false }
         }
+        if let unreadablePopup {
+            guard path.contains(where: { same($0, unreadablePopup) }) else { return false }
+        }
         return true
     }
 
@@ -374,15 +381,30 @@ enum ScopedPopupClick {
     /// has a popup), whichever is nearer, so an inner control wins over a distant ancestor that offers the action.
     /// `lookups` is what each element's action list said up to there (all of them when nothing takes the tap): a
     /// native row is selected only when nothing does (`nativeRowSelection`).
+    /// `held` is the nearest element whose popup read failed and whose action list did not list the press. That
+    /// result stays with the tap: an enclosing cell is not pressed in its place (`routedPress`), and a row is not
+    /// selected once the element is gone (`rowStillHit`). A readable checkbox or button still stops the walk.
+    /// `popup` defaults to absent, so a caller that only knows roles and action lists is unchanged.
     static func route(count: Int, press: Bool, lookup: (Int) -> ActionLookup,
-                      pointerRole: (Int) -> Bool) -> (routed: Int?, lookups: [ActionLookup]) {
+                      pointerRole: (Int) -> Bool,
+                      popup: (Int) -> PopupCapability = { _ in .absent }) -> (routed: Int?, lookups: [ActionLookup], held: Int?) {
         var lookups: [ActionLookup] = []
+        var held: Int?
         for index in 0..<max(0, count) {
             let found = lookup(index)
             lookups.append(found)
-            if found == .lists || (press && pointerRole(index)) { return (index, lookups) }
+            if found == .lists || (press && pointerRole(index)) { return (index, lookups, held) }
+            if press, held == nil, popup(index) == .unreadable { held = index }
         }
-        return (nil, lookups)
+        return (nil, lookups, held)
+    }
+
+    /// The element a press runs on once `route` has stopped. An enclosing cell that does not itself take the press
+    /// yields to the earlier element whose popup read failed. A cell that takes the press, and any target that is
+    /// not that cell, keeps the routed element, so a readable checkbox or button still handles its own label.
+    static func routedPress(routed: Int, held: Int?, routedIsCell: Bool, routedTakesPress: Bool) -> Int {
+        if routedIsCell, !routedTakesPress, let held, held < routed { return held }
+        return routed
     }
 
     /// The proof a missing scoped adapter is re-acquired on, the same one a share's start takes: two samples of the

@@ -72,6 +72,32 @@ check(route([.lacks, .lacks, .lists], pointer: [0]) == (0, 1) && route([.lacks, 
       "the innermost pointer role or press wins over a distant ancestor that offers a press")
 check(route([.lacks, .lacks, .lacks, .lacks]) == (nil, 4) && route([.lacks, .unread], pointer: [1], press: false) == (nil, 2),
       "nothing taking the tap reads every action list for the row decision, and only a press takes a pointer role")
+func routeHeld(_ lists: [ScopedPopupClick.ActionLookup], unreadable: Set<Int> = [],
+               pointer: Set<Int> = []) -> (routed: Int?, held: Int?) {
+    let found = ScopedPopupClick.route(count: lists.count, press: true, lookup: { lists[$0] },
+                                       pointerRole: { pointer.contains($0) },
+                                       popup: { unreadable.contains($0) ? .unreadable : .absent })
+    return (found.routed, found.held)
+}
+let groupOverCell = routeHeld([.lacks, .lists], unreadable: [0])
+let buttonOverCell = routeHeld([.unread, .lists], unreadable: [0])
+let labelUnderButton = routeHeld([.lacks, .lists], unreadable: [0])
+let labelUnderCheckbox = routeHeld([.lacks, .lacks], unreadable: [0], pointer: [1])
+let cellListsUnreadable = routeHeld([.lists], unreadable: [0])
+check(groupOverCell == (1, 0)
+      && ScopedPopupClick.routedPress(routed: 1, held: groupOverCell.held, routedIsCell: true, routedTakesPress: false) == 0
+      && buttonOverCell == (1, 0)
+      && ScopedPopupClick.routedPress(routed: 1, held: buttonOverCell.held, routedIsCell: true, routedTakesPress: false) == 0,
+      "a group or button whose popup read failed is pressed instead of the enclosing cell")
+check(labelUnderButton == (1, 0)
+      && ScopedPopupClick.routedPress(routed: 1, held: labelUnderButton.held, routedIsCell: false, routedTakesPress: false) == 1
+      && labelUnderCheckbox == (1, 0)
+      && ScopedPopupClick.routedPress(routed: 1, held: labelUnderCheckbox.held, routedIsCell: false, routedTakesPress: false) == 1,
+      "a readable button or checkbox still handles its own label when that label's popup read failed")
+check(cellListsUnreadable == (0, nil)
+      && ScopedPopupClick.routedPress(routed: 0, held: nil, routedIsCell: true, routedTakesPress: false) == 0
+      && ScopedPopupClick.routedPress(routed: 1, held: 0, routedIsCell: true, routedTakesPress: true) == 1,
+      "a cell that lists the press keeps it, and a cell that takes its own press is not yielded")
 
 // The scoped click limit (80 ms) is charged only by a tap the host can use.
 var lastTap: TimeInterval = 10
@@ -311,6 +337,22 @@ check(!mailCellStill(["other cell", "row", "outline"], actions: [.lists, .lacks,
       && !mailCellStill(["text", "other cell", "row", "outline"], actions: [.lacks, .lists, .lacks, .lacks])
       && !mailCellStill(["row", "outline"]),
       "a replacement cell, or the bare row, is not the original Mail cell")
+check(!ScopedPopupClick.rowStillHit(
+        path: ["replacement", "cell", "row", "outline"],
+        roles: ["AXStaticText", "AXCell", "AXRow", "AXOutline"],
+        actions: [.lacks, .lists, .lacks], web: false, cellPressIsBody: true,
+        row: "row", container: "outline", cell: "cell", unreadablePopup: "group", same: ==)
+      && ScopedPopupClick.rowStillHit(
+        path: ["other text", "cell", "row", "outline"],
+        roles: ["AXStaticText", "AXCell", "AXRow", "AXOutline"],
+        actions: [.lacks, .lists, .lacks], web: false, cellPressIsBody: true,
+        row: "row", container: "outline", cell: "cell", same: ==)
+      && ScopedPopupClick.rowStillHit(
+        path: ["group", "cell", "row", "outline"],
+        roles: ["AXGroup", "AXCell", "AXRow", "AXOutline"],
+        actions: [.lacks, .lists, .lacks], web: false, cellPressIsBody: true,
+        row: "row", container: "outline", cell: "cell", unreadablePopup: "group", same: ==),
+      "plain text that replaces an element whose popup read failed does not select the row, and the same element still on the path does")
 check(ScopedPopupClick.popupCapability(.success, value: true) == .present
       && ScopedPopupClick.popupCapability(.success, value: false) == .absent
       && ScopedPopupClick.popupCapability(.success, value: "none") == .absent
