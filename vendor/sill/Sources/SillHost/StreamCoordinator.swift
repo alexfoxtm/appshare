@@ -10994,6 +10994,7 @@ extension StreamCoordinator {
                         actions.apply(event, fieldTap: fieldTap, beforeClick: recordSiblingClick,
                                       onAccepted: boostAdaptive, onRefused: refused, allowsAction: scopedActionAllowed(share))
                     } else if case .pointer(.leftUp, _, _) = event {
+                        sessionLog.notice("tap.refused code=tapUnconfirmed why=noAdapter")
                         refused(.tapUnconfirmed)
                     }
                 }

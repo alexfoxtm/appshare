@@ -4,7 +4,8 @@ import Carbon
 import os
 import StreamProtocol
 
-/// Only actions exposed by an AX element proved to descend from the selected window are used.
+/// Only actions exposed by an AX element proved to descend from the selected window are used. A native table or
+/// outline row on that proven path, which has no press, takes its selection instead, as a click does.
 /// Pointer motion is local on the viewer. Drag, global gestures and menu-bar commands do not
 /// enter this adapter. Web popups and exact hits in web content can use one
 /// foreground-verified left click (`ScopedPopupClick`). Chromium drops `postToPid`, so the click is posted to the
@@ -124,9 +125,12 @@ final class ScopedAXActions {
             return
         }
         guard x.isFinite, y.isFinite, (0..<1).contains(x), (0..<1).contains(y) else { return }
-        func report(_ refusal: ScopedPopupClick.Refusal? = nil) {
+        func report(_ refusal: ScopedPopupClick.Refusal? = nil, why: String? = nil) {
             guard selectsField, allowsAction() else { return }
-            onRefused(refusal == .occluded ? .tapBlocked : .tapUnconfirmed)
+            let code: SessionCheck.Code = refusal == .occluded ? .tapBlocked : .tapUnconfirmed
+            // A fixed branch label only (no element, title or point), so refused taps can be counted by branch.
+            popupLog.notice("tap.refused code=\(code.rawValue, privacy: .public) why=\(why ?? refusal?.rawValue ?? "pointer", privacy: .public)")
+            onRefused(code)
         }
         pendingPopupRetry?.cancel()
         pendingPopupRetry = nil
@@ -147,7 +151,7 @@ final class ScopedAXActions {
               AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
               let hit, let path = access.path(from: hit, through: window, pid: pid, web: web) else {
             if selectsField { fieldEditor?.clear() }
-            report()
+            report(why: "path")
             return
         }
         let candidates = path.dropLast()
@@ -311,10 +315,24 @@ final class ScopedAXActions {
             fieldEditor?.clear()
         }
 
-        if let target = candidates.first(where: {
-            access.supports(action, on: $0) || (press && ScopedAXAccess.pointerRole($0, prepare: access.prepare))
-        }) {
-            pressTarget(target, along: Array(path))
+        // What each element's action list said, kept for the row decision: an unread list is not a missing action.
+        let nodes = Array(candidates)
+        let (routed, lookups) = ScopedPopupClick.route(
+            count: nodes.count, press: press, lookup: { access.actionLookup(action, on: nodes[$0]) },
+            pointerRole: { ScopedAXAccess.pointerRole(nodes[$0], prepare: access.prepare) })
+        if let routed {
+            pressTarget(nodes[routed], along: Array(path))
+            return
+        }
+        // A native table or outline row (a sidebar, a message list) has no press: a click selects it.
+        if press, !web.saw, let selected = selectNativeRow(on: candidates, lookups: lookups, at: point,
+                                                           justFocused: justFocusedWindow, access: access,
+                                                           allowsAction: allowsAction) {
+            switch selected {
+            case .accepted: onAccepted()
+            case .refused(let refusal, let why): report(refusal, why: why)
+            case .unknown: break
+            }
             return
         }
         let exactWebFallback = press && postPointerEvents && web.saw && !candidates.isEmpty
@@ -339,7 +357,7 @@ final class ScopedAXActions {
             pressTarget(hit, along: path, exactHit: true)
             return
         }
-        guard let scroll, access.hasTime else { report(); return }
+        guard let scroll, access.hasTime else { report(why: access.hasTime ? "noAction" : "budget"); return }
         for candidate in candidates {
             guard access.hasTime else { return }
             guard let bar = access.element(candidate, kAXVerticalScrollBarAttribute) else { continue }
@@ -350,6 +368,123 @@ final class ScopedAXActions {
             access.scroll(bar, by: scroll, allowsAction: allowsAction)
             return
         }
+    }
+
+    enum RowOutcome {
+        case accepted
+        case refused(ScopedPopupClick.Refusal?, why: String)
+        case unknown
+    }
+
+    /// A left tap on a native table or outline row that nothing on the verified hit path took as a press
+    /// (`ScopedPopupClick.nativeRowSelection`: plain row content whose action lists were read). The row's table or
+    /// outline, its parent on that path, is set to exactly that row through Accessibility, as a click selects it.
+    /// The container's selection is read first: exactly the row is the click's whole effect, and an unreadable one
+    /// is not written blind. Immediately before the write, or before accepting the row already selected, the row
+    /// must still be what the tap reaches (`rowRefusal`). Only an exact read-back accepts
+    /// (`ScopedPopupClick.rowSelection`). Nil when the hit is on no such row or the container's selection cannot be
+    /// set: the tap goes on as before.
+    private func selectNativeRow(on candidates: ArraySlice<AXUIElement>, lookups: [ScopedPopupClick.ActionLookup],
+                                 at point: CGPoint, justFocused: Bool, access: ScopedAXAccess,
+                                 allowsAction: () -> Bool) -> RowOutcome? {
+        let nodes = Array(candidates)
+        var roles: [String?] = []
+        for node in nodes {
+            guard access.hasTime else { return nil }
+            roles.append(access.readString(node, kAXRoleAttribute))
+            // The row's parent is the last role the decision needs.
+            if roles.count >= 2, roles[roles.count - 2] == "AXRow" { break }
+        }
+        guard let found = ScopedPopupClick.nativeRowSelection(roles: roles, actions: lookups, web: false) else { return nil }
+        let row = nodes[found.row], container = nodes[found.container]
+        guard ScopedAXAccess.settable(container, kAXSelectedRowsAttribute, prepare: access.prepare) == true else { return nil }
+        func exactlyTheRow(_ value: CFTypeRef?) -> Bool? {
+            (value as? [AXUIElement]).map { $0.count == 1 && CFEqual($0[0], row) }
+        }
+        switch ScopedPopupClick.rowStep(before: exactlyTheRow(access.read(container, kAXSelectedRowsAttribute))) {
+        case .unread:
+            return .refused(nil, why: "rowUnread")
+        case .alreadySelected:
+            if let refusal = rowRefusal(row: row, container: container, at: point, justFocused: justFocused,
+                                        allowsAction: allowsAction) {
+                return refusal == .denied ? .unknown : .refused(refusal, why: "rowStale")
+            }
+            return .accepted
+        case .write:
+            break
+        }
+        guard allowsAction(), access.prepare(container) else { return .unknown }
+        if let refusal = rowRefusal(row: row, container: container, at: point, justFocused: justFocused,
+                                    allowsAction: allowsAction) {
+            return refusal == .denied ? .unknown : .refused(refusal, why: "rowStale")
+        }
+        _ = AXUIElementSetAttributeValue(container, kAXSelectedRowsAttribute as CFString, [row] as CFArray)
+        switch ScopedPopupClick.rowSelection(after: exactlyTheRow(access.read(container, kAXSelectedRowsAttribute))) {
+        case .accepted: return .accepted
+        case .refused: return .refused(nil, why: "row")
+        case .unknown: return .unknown
+        }
+    }
+
+    /// Why a row selection may not happen now, read fresh after the tap's earlier reads: the grant, trust, secure
+    /// input, the launch, focus, the point inside the live frame and uncovered (a window of the same app included),
+    /// and the system's element at the point owned by this app, unprotected, on a path into the shared window that
+    /// still holds that row inside that table or outline (`ScopedPopupClick.rowStillHit`).
+    private func rowRefusal(row: AXUIElement, container: AXUIElement, at point: CGPoint, justFocused: Bool,
+                            allowsAction: () -> Bool) -> ScopedPopupClick.Refusal? {
+        let access = ScopedAXAccess()
+        func gate(_ hit: ScopedPopupClick.Hit) -> ScopedPopupClick.Gate {
+            ScopedPopupClick.rowWriteGate(
+                allowsAction: allowsAction(), trusted: AXIsProcessTrusted(), secureInput: IsSecureEventInputEnabled(),
+                launchMatches: NSRunningApplication(processIdentifier: pid).map { launched.matches($0) } == true,
+                windowFocused: WindowSizer.isFocused(window, pid: pid), justFocused: justFocused,
+                pointInside: ScopedPopupClick.strictlyInside(point, frame), uncovered: pointUncovered(point), hit: hit)
+        }
+        let screen = ScopedPopupClick.Hit(ownerMatches: true, unprotected: true, inWindow: true, coversTarget: true)
+        if let refusal = ScopedPopupClick.refusal(gate(screen)) { return refusal }
+        return ScopedPopupClick.refusal(gate(rowHit(at: point, row: row, container: container, access: access)))
+    }
+
+    /// The system's element at `point`, and this app's own element there, for a row selection: owned by this app,
+    /// unprotected, and on a path into the shared window through that row and its table or outline. Unlike a
+    /// pointer click's hit, no nearby geometry stands in for the row.
+    private func rowHit(at point: CGPoint, row: AXUIElement, container: AXUIElement,
+                        access: ScopedAXAccess) -> ScopedPopupClick.Hit {
+        let miss = ScopedPopupClick.Hit(ownerMatches: false, unprotected: false, inWindow: false, coversTarget: false)
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.05)
+        var top: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &top) == .success,
+              let top else { return miss }
+        var owner: pid_t = 0
+        guard AXUIElementGetPid(top, &owner) == .success, owner == pid else { return miss }
+        guard ScopedAXAccess.unprotected(top, prepare: access.prepare) else {
+            return .init(ownerMatches: true, unprotected: false, inWindow: false, coversTarget: false)
+        }
+        var appHit: AXUIElement?
+        let web = ScopedAXAccess.WebSeen()
+        guard access.prepare(app),
+              AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &appHit) == .success,
+              let appHit, let path = access.path(from: appHit, through: window, pid: pid, web: web) else {
+            return .init(ownerMatches: true, unprotected: true, inWindow: false, coversTarget: false)
+        }
+        // The fresh path read as the tap's own routing reads it: roles up to the row's parent, and up to the row
+        // what each element's action list says, a pointer role taking the press.
+        let nodes = Array(path.dropLast())
+        var roles: [String?] = []
+        for node in nodes {
+            roles.append(access.readString(node, kAXRoleAttribute))
+            if roles.count >= 2, roles[roles.count - 2] == "AXRow" { break }
+        }
+        let actions: [ScopedPopupClick.ActionLookup] = roles.firstIndex(of: "AXRow").map { rowIndex in
+            nodes[...rowIndex].map { node in
+                let lookup = access.actionLookup(kAXPressAction, on: node)
+                return lookup == .lacks && ScopedAXAccess.pointerRole(node, prepare: access.prepare) ? .lists : lookup
+            }
+        } ?? []
+        return .init(ownerMatches: true, unprotected: true, inWindow: true,
+                     coversTarget: ScopedPopupClick.rowStillHit(path: nodes, roles: roles, actions: actions, web: web.saw,
+                                                                row: row, container: container, same: { CFEqual($0, $1) }))
     }
 
     /// A real left click, only while the shared window is the focused front window and `target`
@@ -1156,10 +1291,15 @@ struct ScopedAXAccess {
     }
 
     func supports(_ action: String, on node: AXUIElement) -> Bool {
+        actionLookup(action, on: node) == .lists
+    }
+
+    /// Whether `node`'s action list holds `action`, lacks it, or could not be read (`ScopedPopupClick.actionLookup`).
+    func actionLookup(_ action: String, on node: AXUIElement) -> ScopedPopupClick.ActionLookup {
+        guard prepare(node) else { return .unread }
         var names: CFArray?
-        guard prepare(node), AXUIElementCopyActionNames(node, &names) == .success,
-              let names = names as? [String] else { return false }
-        return names.contains(action)
+        let error = AXUIElementCopyActionNames(node, &names)
+        return ScopedPopupClick.actionLookup(error, names: names as? [String], action: action)
     }
 
     func frame(of node: AXUIElement) -> CGRect? {

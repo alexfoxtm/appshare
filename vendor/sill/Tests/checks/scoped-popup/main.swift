@@ -62,6 +62,125 @@ check(!ScopedPopupClick.pressWasNoOp(control("AXPopUpButton", before: true, afte
 check(!ScopedPopupClick.pressWasNoOp(control("AXPopUpButton", before: false, after: nil)), "a missing expanded value is not proof of a no-op")
 check(!ScopedPopupClick.pressWasNoOp(control("AXMenuItem", before: false, after: false)), "a menu item is not a popup-trigger no-op")
 
+// Where a tap goes on its hit path, leaf first: the nearest press or pointer role; a row only when nothing takes it.
+func route(_ lists: [ScopedPopupClick.ActionLookup], pointer: Set<Int> = [], press: Bool = true) -> (Int?, Int) {
+    let routed = ScopedPopupClick.route(count: lists.count, press: press, lookup: { lists[$0] },
+                                        pointerRole: { pointer.contains($0) })
+    return (routed.routed, routed.lookups.count)
+}
+check(route([.lacks, .lacks, .lists], pointer: [0]) == (0, 1) && route([.lacks, .lists, .lists]) == (1, 2),
+      "the innermost pointer role or press wins over a distant ancestor that offers a press")
+check(route([.lacks, .lacks, .lacks, .lacks]) == (nil, 4) && route([.lacks, .unread], pointer: [1], press: false) == (nil, 2),
+      "nothing taking the tap reads every action list for the row decision, and only a press takes a pointer role")
+
+// A native list row: AppKit's sidebar and message-list shapes, leaf first, without the window. Every element's action
+// list was read and lacks a press unless a case says otherwise.
+func rowSelection(_ roles: [String?], web: Bool = false, actions: [ScopedPopupClick.ActionLookup]? = nil) -> [Int]? {
+    ScopedPopupClick.nativeRowSelection(roles: roles, actions: actions ?? roles.map { _ in .lacks }, web: web)
+        .map { [$0.row, $0.container] }
+}
+check(rowSelection(["AXStaticText", "AXCell", "AXRow", "AXOutline", "AXScrollArea", "AXSplitGroup"]) == [2, 3],
+      "a tap on an outline row's text selects that row in its outline")
+check(rowSelection(["AXStaticText", "AXCell", "AXRow", "AXTable", "AXScrollArea", "AXSplitGroup"]) == [2, 3],
+      "a tap on a table row's text selects that row in its table")
+check(rowSelection(["AXImage", "AXRow", "AXTable"]) == [1, 2] && rowSelection(["AXRow", "AXOutline"]) == [0, 1]
+      && rowSelection(["AXStaticText", "AXGroup", "AXCell", "AXRow", "AXTable"]) == [3, 4],
+      "an icon in the row, a plain group in its cell, or the row itself selects the row")
+check(rowSelection(["AXStaticText", "AXCell", "AXRow", "AXTable", "AXCell", "AXRow", "AXOutline"]) == [2, 3],
+      "a table inside an outline row selects the inner row, the one tapped")
+check(rowSelection(["AXStaticText", "AXCell", "AXRow", "AXOutline"], web: true) == nil,
+      "a row in web content keeps its exact web click")
+check(rowSelection(["AXSplitGroup"]) == nil && rowSelection(["AXScrollArea", "AXSplitGroup"]) == nil
+      && rowSelection(["AXTable", "AXScrollArea"]) == nil && rowSelection(["AXButton", "AXToolbar"]) == nil,
+      "a pane, a table's empty area or a toolbar selects no row")
+check(rowSelection(["AXStaticText", "AXRow", "AXList"]) == nil && rowSelection(["AXCell", "AXRow"]) == nil
+      && rowSelection(["AXCell", "AXRow", nil, "AXTable"]) == nil,
+      "a row whose parent on the path is no table or outline, or unread, selects nothing")
+check(rowSelection(["AXButton", "AXCell", "AXRow", "AXTable"], actions: [.unread, .lacks, .lacks, .lacks]) == nil,
+      "a button in a row whose action list could not be read never selects its row")
+check(rowSelection(["AXStaticText", "AXCell", "AXRow", "AXTable"], actions: [.lacks, .unread, .lacks, .lacks]) == nil
+      && rowSelection(["AXStaticText", "AXCell", "AXRow", "AXTable"], actions: [.lacks, .lacks, .unread, .lacks]) == nil,
+      "nor does plain text whose cell's or row's action list could not be read")
+check(rowSelection(["AXStaticText", "AXCell", "AXRow", "AXTable"], actions: [.lacks, .lacks, .lacks, .unread]) == [2, 3],
+      "the table's own action list does not decide the row")
+check(rowSelection(["AXStaticText", "AXCell", "AXRow", "AXTable"], actions: [.lacks, .lacks]) == nil,
+      "an action list never looked up does not count as read")
+check(rowSelection(["AXButton", "AXCell", "AXRow", "AXTable"]) == nil
+      && rowSelection(["AXCheckBox", "AXRow", "AXOutline"]) == nil
+      && rowSelection(["AXTextField", "AXCell", "AXRow", "AXTable"]) == nil
+      && rowSelection(["AXUnknown", "AXCell", "AXRow", "AXTable"]) == nil
+      && rowSelection([nil, "AXCell", "AXRow", "AXTable"]) == nil,
+      "a control in a row, an unknown element or an unread role is no row content, even without a press")
+check(ScopedPopupClick.actionLookup(.success, names: ["AXPress", "AXShowMenu"], action: "AXPress") == .lists
+      && ScopedPopupClick.actionLookup(.success, names: ["AXShowMenu"], action: "AXPress") == .lacks
+      && ScopedPopupClick.actionLookup(.success, names: [], action: "AXPress") == .lacks,
+      "a read action list lists or lacks the action")
+check(ScopedPopupClick.actionLookup(.noValue, names: nil, action: "AXPress") == .lacks
+      && ScopedPopupClick.actionLookup(.actionUnsupported, names: nil, action: "AXPress") == .lacks
+      && ScopedPopupClick.actionLookup(.attributeUnsupported, names: nil, action: "AXPress") == .lacks,
+      "an element with no actions lacks it")
+check(ScopedPopupClick.actionLookup(.cannotComplete, names: nil, action: "AXPress") == .unread
+      && ScopedPopupClick.actionLookup(.invalidUIElement, names: nil, action: "AXPress") == .unread
+      && ScopedPopupClick.actionLookup(.failure, names: nil, action: "AXPress") == .unread
+      && ScopedPopupClick.actionLookup(.notImplemented, names: nil, action: "AXPress") == .unread
+      && ScopedPopupClick.actionLookup(.success, names: nil, action: "AXPress") == .unread,
+      "a timeout, a gone element, a failure or an unreadable reply is not a missing action")
+
+check(ScopedPopupClick.rowStep(before: true) == .alreadySelected, "a row already the only selection is not written again")
+check(ScopedPopupClick.rowStep(before: false) == .write, "another readable selection is written")
+check(ScopedPopupClick.rowStep(before: nil) == .unread, "an unreadable selection is not written blind")
+check(ScopedPopupClick.rowSelection(after: true) == .accepted,
+      "the container holding exactly the row confirms the tap, even after a slow write")
+check(ScopedPopupClick.rowSelection(after: false) == .refused, "a container that kept another selection refuses the tap")
+check(ScopedPopupClick.rowSelection(after: nil) == .unknown,
+      "without a read-back the write is neither confirmed nor refused, whatever it returned")
+
+// The fresh hit before the write: leaf first, without the window, roles and action lists read again.
+func stillHit(_ path: [String], roles: [String?]? = nil, actions: [ScopedPopupClick.ActionLookup]? = nil,
+              web: Bool = false) -> Bool {
+    let roles = roles ?? path.map { node -> String? in
+        node.hasPrefix("row") ? "AXRow" : ["text": "AXStaticText", "cell": "AXCell", "table": "AXTable",
+                                           "outline": "AXOutline", "button": "AXButton"][node] ?? "AXGroup"
+    }
+    return ScopedPopupClick.rowStillHit(path: path, roles: roles, actions: actions ?? path.map { _ in .lacks }, web: web,
+                                        row: "row 1", container: "table", same: ==)
+}
+check(stillHit(["text", "cell", "row 1", "table", "scroll"]),
+      "the same row in the same table under the point, through plain content, may be selected")
+check(!stillHit(["button", "neighbor"]), "a cover over the row since the tap stops it")
+check(!stillHit(["text", "cell", "row 2", "table"]), "another row under the point stops it")
+check(!stillHit(["text", "cell", "row 1", "outline"]) && !stillHit(["row 1"]),
+      "the row under another parent, or with none, stops it")
+check(!stillHit(["button", "cell", "row 1", "table"])
+      && !stillHit(["text", "cell", "row 1", "table"], actions: [.lists, .lacks, .lacks, .lacks])
+      && !stillHit(["text", "cell", "row 1", "table"], actions: [.lacks, .unread, .lacks, .lacks])
+      && !stillHit(["text", "cell", "row 1", "table"], web: true),
+      "a button that appeared in the row since the tap, content now offering a press or a pointer control, an unreadable action list or web content stops it")
+func rowGate(allowsAction: Bool = true, secureInput: Bool = false, launchMatches: Bool = true, focused: Bool = true,
+             justFocused: Bool = false, inside: Bool = true, uncovered: Bool = true,
+             hit: ScopedPopupClick.Hit = .init(ownerMatches: true, unprotected: true, inWindow: true, coversTarget: true))
+    -> ScopedPopupClick.Refusal? {
+    ScopedPopupClick.refusal(ScopedPopupClick.rowWriteGate(
+        allowsAction: allowsAction, trusted: true, secureInput: secureInput, launchMatches: launchMatches,
+        windowFocused: focused, justFocused: justFocused, pointInside: inside, uncovered: uncovered, hit: hit))
+}
+check(rowGate() == nil, "a row write passes with everything current, and asks for no event-posting access")
+check(rowGate(allowsAction: false) == .denied, "a revoked grant stops the write")
+check(rowGate(secureInput: true) == .secureInput, "secure input stops it")
+check(rowGate(launchMatches: false) == .launchMismatch, "another launch of the app stops it")
+check(rowGate(focused: false) == .unfocused, "a window that lost focus since the tap stops it")
+check(rowGate(focused: false, justFocused: true) == nil, "a window this tap has just focused need not be focused yet")
+check(rowGate(inside: false) == .outside, "a point outside the live frame stops it")
+check(rowGate(uncovered: false) == .occluded, "a window covering the point since the tap, of the same app too, stops it")
+check(rowGate(hit: .init(ownerMatches: false, unprotected: false, inWindow: false, coversTarget: false)) == .foreign,
+      "another app's element at the point stops it")
+check(rowGate(hit: .init(ownerMatches: true, unprotected: false, inWindow: false, coversTarget: false)) == .protectedContent,
+      "protected content at the point stops it")
+check(rowGate(hit: .init(ownerMatches: true, unprotected: true, inWindow: false, coversTarget: false)) == .notInWindow,
+      "a path that no longer reaches the shared window stops it")
+check(rowGate(hit: .init(ownerMatches: true, unprotected: true, inWindow: true, coversTarget: false)) == .missingTarget,
+      "a changed row or container stops it")
+
 func passing() -> ScopedPopupClick.Gate {
     .init(allowsAction: true, trusted: true, secureInput: false, postEventAccess: true, launchMatches: true,
           frontmost: true, windowFocused: true, pointInside: true, uncovered: true, targetAtPoint: true,
@@ -286,8 +405,6 @@ check(actions.contains("let exactWebFallback = press && postPointerEvents && web
       && actions.contains("pressTarget(hit, along: path, exactHit: true)"),
       "live web hits with no AX action use the exact hit route in the shared dispatcher")
 check(actions.contains("ScopedPopupClick.pressWasNoOp"), "a collapsed popup falls back after AXPress")
-check(actions.contains("access.supports(action, on: $0) || (press && ScopedAXAccess.pointerRole"),
-      "innermost pointerRole wins over a distant ancestor that exposes AXPress")
 check(!actions.contains("depth <= 16"), "the depth-16 cap is gone")
 check(!actions.contains("visited < 300"), "the node cap is the shared budget, not a second literal")
 let coordinator = try! String(contentsOfFile: "Sources/SillHost/StreamCoordinator.swift", encoding: .utf8)

@@ -1,3 +1,4 @@
+import ApplicationServices
 import CoreGraphics
 import Foundation
 
@@ -160,6 +161,100 @@ enum ScopedPopupClick {
         }
         if let number = value as? NSNumber { return number.intValue != 0 }
         return false
+    }
+
+    /// What an element's action list says about one action: it lists it, it was read and lacks it, or it could not
+    /// be read (a busy app's timeout, an element gone). Only a read list can say an action is missing.
+    enum ActionLookup: Equatable { case lists, lacks, unread }
+
+    static func actionLookup(_ error: AXError, names: [String]?, action: String) -> ActionLookup {
+        switch error {
+        case .success:
+            guard let names else { return .unread }
+            return names.contains(action) ? .lists : .lacks
+        case .noValue, .attributeUnsupported, .actionUnsupported: return .lacks
+        default: return .unread
+        }
+    }
+
+    /// What a row's own content may be: text, an image, its cell or a plain group. A control in a row (a button, a
+    /// checkbox, a field) is never row content, even when its action list does not offer a press.
+    static let plainRowContent: Set<String> = ["AXStaticText", "AXImage", "AXCell", "AXGroup"]
+
+    /// A tap on a native list row that nothing on its verified hit path takes as a press. AppKit tables and outlines
+    /// (a sidebar, a message list) expose no `AXPress` on their rows or cells: a click selects the row. `roles` are the
+    /// hit path's roles, leaf first, without the window, and `actions` what each element's action list said about the
+    /// tap's action. Returns the indices of the nearest row and of its table or outline, the row's parent on the same
+    /// path, or nil: web content keeps its exact click, a hit outside a row selects nothing, and so does a hit on
+    /// anything in the row that is not plain content, or whose action list (or the row's) could not be read, since an
+    /// unread list may hide the control's own action.
+    static func nativeRowSelection(roles: [String?], actions: [ActionLookup], web: Bool) -> (row: Int, container: Int)? {
+        guard !web, let row = roles.firstIndex(of: "AXRow"), row + 1 < roles.count,
+              let parent = roles[row + 1], parent == "AXTable" || parent == "AXOutline",
+              actions.count > row, actions[...row].allSatisfy({ $0 == .lacks }),
+              roles[..<row].allSatisfy({ $0.map(plainRowContent.contains) == true }) else { return nil }
+        return (row, row + 1)
+    }
+
+    enum RowSelection: Equatable { case accepted, refused, unknown }
+
+    /// What the container's selection, read before the write, allows: exactly the row already (the click's whole
+    /// effect, nothing to write), something else (write it), or nothing readable (no write: the tap is not confirmed).
+    enum RowStep: Equatable { case alreadySelected, write, unread }
+
+    static func rowStep(before exactlyTheRow: Bool?) -> RowStep {
+        guard let exactlyTheRow else { return .unread }
+        return exactlyTheRow ? .alreadySelected : .write
+    }
+
+    /// What a row selection's read-back after the write says. Only a read-back is proof: the container holds exactly
+    /// the row (accepted, even after a slow write), or something else (the app kept its selection, for a header row
+    /// say: refused). Without one the write is neither accepted nor refused, whatever the write returned, and it is
+    /// never written again.
+    static func rowSelection(after exactlyTheRow: Bool?) -> RowSelection {
+        guard let exactlyTheRow else { return .unknown }
+        return exactlyTheRow ? .accepted : .refused
+    }
+
+    /// The row the tap resolved is still what the tap selects: on a fresh hit path (leaf first, without the window,
+    /// with each element's `roles` and `actions` read again, a pointer role counted as listing the press), the row
+    /// decision (`nativeRowSelection`) lands on that same row with that same table or outline as its parent. A
+    /// control or anything else that is not plain row content appearing over the row since the tap, an element now
+    /// offering the press, an action list that cannot be read or web content stops it, as it would the tap itself.
+    static func rowStillHit<Node>(path: [Node], roles: [String?], actions: [ActionLookup], web: Bool,
+                                  row: Node, container: Node, same: (Node, Node) -> Bool) -> Bool {
+        guard let found = nativeRowSelection(roles: roles, actions: actions, web: web),
+              found.container < path.count else { return false }
+        return same(path[found.row], row) && same(path[found.container], container)
+    }
+
+    /// Where a tap goes on its verified hit path, leaf first: the nearest element whose action list lists the
+    /// action, or, for a press, the nearest pointer role (a popup, menu, radio, checkbox or tab control, or one that
+    /// has a popup), whichever is nearer, so an inner control wins over a distant ancestor that offers the action.
+    /// `lookups` is what each element's action list said up to there (all of them when nothing takes the tap): a
+    /// native row is selected only when nothing does (`nativeRowSelection`).
+    static func route(count: Int, press: Bool, lookup: (Int) -> ActionLookup,
+                      pointerRole: (Int) -> Bool) -> (routed: Int?, lookups: [ActionLookup]) {
+        var lookups: [ActionLookup] = []
+        for index in 0..<max(0, count) {
+            let found = lookup(index)
+            lookups.append(found)
+            if found == .lists || (press && pointerRole(index)) { return (index, lookups) }
+        }
+        return (nil, lookups)
+    }
+
+    /// The gate a row selection passes immediately before its write, or before accepting a row already selected:
+    /// the pointer gate's checks that apply to one Accessibility write into the shared window. No event is posted, so
+    /// posting access is not asked; the window must be focused unless this tap has just focused it (activation
+    /// completes asynchronously, and the write goes to the verified container either way).
+    static func rowWriteGate(allowsAction: Bool, trusted: Bool, secureInput: Bool, launchMatches: Bool,
+                             windowFocused: Bool, justFocused: Bool, pointInside: Bool, uncovered: Bool,
+                             hit: Hit) -> Gate {
+        Gate(allowsAction: allowsAction, trusted: trusted, secureInput: secureInput, postEventAccess: true,
+             launchMatches: launchMatches, frontmost: true, windowFocused: windowFocused || justFocused,
+             pointInside: pointInside, uncovered: uncovered, targetAtPoint: hit.coversTarget,
+             targetInWindow: hit.inWindow, unprotected: hit.unprotected, ownerMatches: hit.ownerMatches)
     }
 
     /// Not on the frame's edge. `CGRect.contains` includes the minimum edges.
