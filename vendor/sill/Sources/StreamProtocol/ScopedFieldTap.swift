@@ -2,6 +2,9 @@ import Foundation
 
 public enum ScopedFieldTap {
     public static let generation = 1
+    /// Hello `mirrorFieldTap` and `ViewerMirrorState.fieldTap`: the same tag on a Full Screen Mirror release, with the
+    /// Mirror control scope as `fieldTapScope`, echoed in kind 207 (`ScopedFieldFocus.fieldTap`).
+    public static let mirrorGeneration = 1
 
     public enum Decision: Equatable {
         case untagged
@@ -35,5 +38,20 @@ public enum ScopedFieldTap {
               ScopedFieldEdit.isValidToken(identifier), let scope = pointer.fieldTapScope,
               ScopedFieldEdit.isValidToken(scope), scope == expectedScope() else { return .reject }
         return .accepted(identifier)
+    }
+
+    /// A Full Screen Mirror release tagged with the viewer's fresh lowercase-UUID token:
+    /// `{"pointer":{"_0":"leftUp","x":…,"y":…,"fieldTap":token,"fieldTapScope":controlScope}}`. The sender adds
+    /// `scopedWindowSwitch` (the control scope) as for every Mirror input (`ScopedWindowSwitch.encode`). Nil unless the
+    /// event is a left-button release and both values are lowercase UUIDs.
+    public static func taggedMirrorRelease(_ event: InputEvent, fieldTap: String, scope: String) -> Data? {
+        guard case .pointer(.leftUp, _, _) = event, ScopedFieldEdit.isValidToken(fieldTap),
+              ScopedFieldEdit.isValidToken(scope),
+              var object = (try? JSONSerialization.jsonObject(with: Wire.encode(event))) as? [String: Any],
+              var pointer = object["pointer"] as? [String: Any] else { return nil }
+        pointer["fieldTap"] = fieldTap
+        pointer["fieldTapScope"] = scope
+        object["pointer"] = pointer
+        return try? JSONSerialization.data(withJSONObject: object)
     }
 }

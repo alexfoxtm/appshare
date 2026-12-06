@@ -284,6 +284,8 @@ package final class StreamCoordinator {
     private var scopedSiblingFollowHellos: Set<ObjectIdentifier> = []
     private var scopedWindowSwitchHellos: [ObjectIdentifier: NWConnection] = [:]
     private var scopedFieldFocusHellos: Set<ObjectIdentifier> = []
+    /// Mirror viewers that tag their releases and read the echo (`ScopedFieldTap.mirrorGeneration`).
+    private var mirrorFieldTapHellos: [ObjectIdentifier: NWConnection] = [:]
     private var mirrorFieldFocusHellos: [ObjectIdentifier: NWConnection] = [:]
     private var mirrorWorkspaceHellos: [ObjectIdentifier: NWConnection] = [:]
     private var mirrorWorkspacePreviewHellos: [ObjectIdentifier: NWConnection] = [:]
@@ -1244,6 +1246,7 @@ package final class StreamCoordinator {
                 self.scopedWindowSwitchHellos[id] = nil
                 self.scopedFieldFocusHellos.remove(id)
                 self.mirrorFieldFocusHellos[id] = nil
+                self.mirrorFieldTapHellos[id] = nil
                 self.mirrorWorkspaceHellos[id] = nil
                 self.mirrorWorkspacePreviewHellos[id] = nil
                 self.scopedScrollHellos[id] = nil
@@ -1686,6 +1689,8 @@ package final class StreamCoordinator {
                     if hello.scopedFieldFocus == ScopedFieldFocus.generation { self.scopedFieldFocusHellos.insert(id) }
                     if hello.scopedFieldFocus == ScopedFieldFocus.generation, hello.mirrorFieldFocus == 1 {
                         self.mirrorFieldFocusHellos[id] = connection
+                        self.mirrorFieldTapHellos[id] =
+                            hello.mirrorFieldTap == ScopedFieldTap.mirrorGeneration ? connection : nil
                     }
                     if let share = self.publishedScopedShare, share.connection === connection {
                         if share.pointerRequested, !self.synthetic, share.fitElement == nil,
@@ -9267,7 +9272,9 @@ extension StreamCoordinator {
                                          inputPaused: mirrorInputPaused ? true : nil,
                                          pictureScope: capture.generation.uuidString.lowercased(),
                                          automaticControl: session.automaticMirrorControl ? true : nil,
-                                         workspaces: mirrorWorkspaceHellos[id] === connection ? mirrorWorkspaces : nil)
+                                         workspaces: mirrorWorkspaceHellos[id] === connection ? mirrorWorkspaces : nil,
+                                         fieldTap: controlScope != nil && mirrorFieldTaps(id, connection)
+                                             ? ScopedFieldTap.mirrorGeneration : nil)
             }
             list.viewerModes = session.offer(offeredViewerModes(to: connection), at: lock.revision, mirror: mirror)
             if let mirror {
@@ -11694,8 +11701,19 @@ extension StreamCoordinator {
             injector.apply(event, in: .null, from: id)
             if case .pointer(.leftUp, let x, let y) = event,
                let point = VirtualDesktopMode.globalTarget(x: x, y: y, window: mirror.bounds) {
-                refreshMirrorFieldFocus(at: point, capture: mirror, connection: connection, scope: scope,
-                                        authorized: authorized)
+                // The release always goes through, so a held button never sticks. A tag that does not verify for
+                // this connection's control scope gets no hint at all.
+                switch ScopedFieldTap.decision(in: message.payload,
+                                               expectedScope: mirrorFieldTaps(id, connection) ? scope : nil) {
+                case .untagged:
+                    refreshMirrorFieldFocus(at: point, capture: mirror, connection: connection, scope: scope,
+                                            authorized: authorized)
+                case .accepted(let fieldTap):
+                    refreshMirrorFieldFocus(at: point, capture: mirror, connection: connection, scope: scope,
+                                            fieldTap: fieldTap, authorized: authorized)
+                case .reject:
+                    break
+                }
             }
             return
         }
@@ -11721,8 +11739,15 @@ extension StreamCoordinator {
         injector.apply(event, in: mirror.bounds, from: id, repeatAuthorization: keyboardAllowed, scrollAuthorization: pointerAllowed)
     }
 
+    /// Whether this Mirror recipient negotiated tagged releases on this connection (`ScopedFieldTap.mirrorGeneration`).
+    private func mirrorFieldTaps(_ id: ObjectIdentifier, _ connection: NWConnection) -> Bool {
+        mirrorFieldTapHellos[id] === connection && mirrorFieldFocusHellos[id] === connection
+            && scopedFieldFocusHellos.contains(id)
+    }
+
+    /// `fieldTap`: the viewer's verified token for this release, echoed by the text hint that answers it.
     private func refreshMirrorFieldFocus(at point: CGPoint, capture mirror: MirrorCapture,
-                                         connection: NWConnection, scope: String,
+                                         connection: NWConnection, scope: String, fieldTap: String? = nil,
                                          authorized: @escaping () -> Bool) {
         // The tap's deadline, from when the host handles its release. The `none` for a release over no admitted
         // window carries it to the send point, as the observer's hints carry theirs.
@@ -11744,7 +11769,7 @@ extension StreamCoordinator {
         let watchedWindow = MirrorKeyboardWindow(epoch: mirror.epoch, scope: scope, window: clicked.id,
                                                  pid: clicked.pid, launched: launched)
         if mirrorKeyboardWindow == watchedWindow, let observer = mirrorFocusedKeyboard {
-            observer.refresh(afterTapAt: point)
+            observer.refresh(afterTapAt: point, fieldTap: fieldTap)
             return
         }
         mirrorFocusedKeyboard = nil
@@ -11789,10 +11814,11 @@ extension StreamCoordinator {
                                                        admits: { $0 == .none ? captureCurrent() : current() }) {
             [weak self] hint, deadline, dropped in
             guard let self else { return }
-            self.sendMirrorFieldFocus(hint.state, frame: hint.frame, capture: mirror, connection: connection,
-                                      scope: scope, deadline: deadline, dropped: dropped, current: captureCurrent)
+            self.sendMirrorFieldFocus(hint.state, frame: hint.frame, fieldTap: hint.fieldTap, capture: mirror,
+                                      connection: connection, scope: scope, deadline: deadline, dropped: dropped,
+                                      current: captureCurrent)
         }
-        mirrorFocusedKeyboard?.refresh(afterTapAt: point)
+        mirrorFocusedKeyboard?.refresh(afterTapAt: point, fieldTap: fieldTap)
     }
 
     private func retireMirrorFieldFocus() {
@@ -11811,14 +11837,18 @@ extension StreamCoordinator {
     /// `deadline`: the Mirror tap's deadline the hint answers (`ScopedTapDeadline`), checked again at the send point,
     /// or nil for a hint no tap waits for. `dropped`: runs on the network queue if the send point drops the hint
     /// because that deadline has passed.
+    /// `fieldTap`: the echo for a text hint, sent only to a recipient that negotiated tagged releases.
     private func sendMirrorFieldFocus(_ state: ScopedFieldFocus.State, frame: ScopedFieldFocus.Frame?,
+                                      fieldTap: String? = nil,
                                       capture mirror: MirrorCapture, connection: NWConnection, scope: String,
                                       deadline: TimeInterval?, dropped: (@Sendable () -> Void)?, current: () -> Bool) {
         guard current(), !mirrorInputPaused,
               mirrorFieldFocusHellos[mirror.recipient] === connection,
               publication.mirrorInputScope(for: mirror.recipient, generation: mirror.generation) == scope else { return }
         mirrorFieldFocusSequence += 1
-        let hint = ScopedFieldFocus(scope: scope, seq: mirrorFieldFocusSequence, state: state, frame: frame)
+        let echo = state == .text && mirrorFieldTaps(mirror.recipient, connection) ? fieldTap : nil
+        let hint = ScopedFieldFocus(scope: scope, seq: mirrorFieldFocusSequence, state: state, frame: frame,
+                                    fieldTap: echo)
         let message = StreamMessage(kind: .scopedFieldFocus, timestamp: Date().timeIntervalSince1970,
                                     isKeyframe: false, payload: Wire.encode(hint))
         server.sendScoped(message, to: connection, generation: mirror.generation, deadline: deadline, dropped: dropped)

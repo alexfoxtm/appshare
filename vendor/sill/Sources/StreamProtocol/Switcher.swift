@@ -251,10 +251,14 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
     /// The paired viewer opted in to Control when it explicitly chooses Mirror.
     public let automaticControl: Bool?
     public let workspaces: Workspaces?
+    /// 1 (`ScopedFieldTap.mirrorGeneration`) with `controlScope`, to a recipient whose hello carried `mirrorFieldTap`
+    /// 1: the host echoes the token of a tagged release in the text hint that answers it (`ScopedFieldFocus.fieldTap`).
+    /// Nil from an older host, which a viewer keeps its conservative untagged policy for.
+    public let fieldTap: Int?
 
     public init(displays: [Display], display: String, canControl: Bool, controlScope: String? = nil,
                 spaces: Spaces? = nil, inputPaused: Bool? = nil, pictureScope: String? = nil,
-                automaticControl: Bool? = nil, workspaces: Workspaces? = nil) {
+                automaticControl: Bool? = nil, workspaces: Workspaces? = nil, fieldTap: Int? = nil) {
         self.displays = displays
         self.display = display
         self.canControl = canControl
@@ -264,6 +268,7 @@ public struct ViewerMirrorState: Codable, Equatable, Sendable {
         self.pictureScope = pictureScope
         self.automaticControl = automaticControl
         self.workspaces = workspaces
+        self.fieldTap = fieldTap
     }
 
     public static func isDisplayID(_ id: String) -> Bool {

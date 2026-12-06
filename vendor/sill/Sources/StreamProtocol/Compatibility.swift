@@ -143,6 +143,10 @@ public struct Hello: Codable, Sendable, Equatable {
     public var scopedFieldFocus: Int?
     /// 1 accepts tap-triggered field-focus metadata scoped to a Full Screen Mirror Control grant.
     public var mirrorFieldFocus: Int?
+    /// 1 (`ScopedFieldTap.mirrorGeneration`), with `mirrorFieldFocus` 1: once the list carries
+    /// `ViewerMirrorState.fieldTap`, this viewer tags its Mirror releases and opens its keyboard only for a text hint
+    /// that echoes its latest one.
+    public var mirrorFieldTap: Int?
     /// 1 accepts per-display Mac workspace topology and exact workspace selection in Mirror.
     public var mirrorWorkspaces: Int?
     /// 1 accepts a composed picture of each Space the Mirror stream is not showing (kind 217).

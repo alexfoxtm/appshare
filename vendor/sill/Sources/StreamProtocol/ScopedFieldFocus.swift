@@ -27,18 +27,25 @@ public struct ScopedFieldFocus: Codable, Equatable, Sendable {
     public let seq: Int64
     public let state: State
     public let frame: Frame?
+    /// Full Screen Mirror: the viewer's token from the tagged release this text hint answers
+    /// (`ScopedFieldTap.taggedMirrorRelease`). The host echoes it only when that exact release landed in the focused
+    /// editor and only to a viewer whose list carried `ViewerMirrorState.fieldTap`. Nil on every other hint and from
+    /// an older host; an older viewer ignores the key.
+    public let fieldTap: String?
 
-    public init(scope: String, seq: Int64, state: State, frame: Frame? = nil) {
+    public init(scope: String, seq: Int64, state: State, frame: Frame? = nil, fieldTap: String? = nil) {
         self.scope = scope
         self.seq = seq
         self.state = state
         self.frame = frame
+        self.fieldTap = fieldTap
     }
 
     public static func decode(_ payload: Data) -> Self? {
         guard payload.count <= 512, let hint = Wire.decode(Self.self, from: payload),
               WindowPickerMessage.isLowercaseUUID(hint.scope), hint.seq > 0,
-              hint.frame.map({ hint.state == .text && $0.isValid }) ?? true else { return nil }
+              hint.frame.map({ hint.state == .text && $0.isValid }) ?? true,
+              hint.fieldTap.map({ hint.state == .text && WindowPickerMessage.isLowercaseUUID($0) }) ?? true else { return nil }
         return hint
     }
 

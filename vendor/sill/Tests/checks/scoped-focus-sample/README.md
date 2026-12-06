@@ -37,6 +37,11 @@ into an ordinary sample at the same time. The Mirror window the observer reads (
 proved once and validated once per sample; an element that stops validating is proved again, and a new
 proof counts only once it validates too.
 
+A tagged Mirror release (`ScopedFieldTap.mirrorGeneration`) is echoed only by the `text` hint that this
+release finds in an editor: each editor tap's `text` carries its own token on the wire, an untagged tap's
+carries none, a toolbar release that lands before an earlier editor release is sampled replaces that
+earlier token, and `none` carries no token (kind 207 also refuses one on `none` or in upper case).
+
 **Compiles:** `Sources/SillHost/ScopedFocusSample.swift` and `Sources/SillHost/ScopedPublication.swift`
 with the wire types listed in `module.txt`, as one module, and this folder's `main.swift`. `run.sh
 --mutants` runs `mutants.py`.
