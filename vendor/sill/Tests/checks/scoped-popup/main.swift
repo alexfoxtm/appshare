@@ -293,6 +293,32 @@ check(!collectionStill(leaf: "replacement") && !collectionStill(section: "other 
 check(!collectionStill(actions: [.lacks, .failed, .lists, .lacks])
       && !collectionStill(actions: [.lacks, .failed, .lacks, .unread]),
       "a section that lists a press, or a collection whose action list was not read, is not item content")
+func mailCellStill(_ path: [String], cell: String = "cell",
+                   actions: [ScopedPopupClick.ActionLookup]? = nil) -> Bool {
+    let roles = path.map { node -> String? in
+        ["text": "AXStaticText", "other text": "AXStaticText", "cell": "AXCell", "other cell": "AXCell",
+         "row": "AXRow", "outline": "AXOutline"][node]
+    }
+    return ScopedPopupClick.rowStillHit(path: path, roles: roles, actions: actions ?? path.map { _ in .lacks },
+                                        web: false, cellPressIsBody: true, row: "row", container: "outline",
+                                        cell: cell, same: ==)
+}
+check(mailCellStill(["text", "cell", "row", "outline"])
+      && mailCellStill(["other text", "cell", "row", "outline"])
+      && mailCellStill(["cell", "row", "outline"], actions: [.lists, .lacks, .lacks]),
+      "the same Mail cell directly under the row, or another plain text leaf in it, may be selected")
+check(!mailCellStill(["other cell", "row", "outline"], actions: [.lists, .lacks, .lacks])
+      && !mailCellStill(["text", "other cell", "row", "outline"], actions: [.lacks, .lists, .lacks, .lacks])
+      && !mailCellStill(["row", "outline"]),
+      "a replacement cell, or the bare row, is not the original Mail cell")
+check(ScopedPopupClick.popupCapability(.success, value: true) == .present
+      && ScopedPopupClick.popupCapability(.success, value: false) == .absent
+      && ScopedPopupClick.popupCapability(.success, value: "none") == .absent
+      && ScopedPopupClick.popupCapability(.attributeUnsupported, value: nil) == .absent
+      && ScopedPopupClick.popupCapability(.noValue, value: nil) == .absent
+      && ScopedPopupClick.popupCapability(.cannotComplete, value: nil) == .unreadable
+      && ScopedPopupClick.popupCapability(.failure, value: nil) == .unreadable,
+      "an unreadable popup capability is not a known absence")
 func rowGate(allowsAction: Bool = true, secureInput: Bool = false, launchMatches: Bool = true, focused: Bool = true,
              justFocused: Bool = false, inside: Bool = true, uncovered: Bool = true,
              hit: ScopedPopupClick.Hit = .init(ownerMatches: true, unprotected: true, inWindow: true, coversTarget: true))
@@ -532,6 +558,8 @@ check(!ScopedPopupClick.hasElectronRuntime(bundleID: "test.other") { $0 == "Code
       "renamed runtime detection requires both the Codex bundle ID and its framework")
 
 let actions = try! String(contentsOfFile: "Sources/SillHost/ScopedAXActions.swift", encoding: .utf8)
+check(actions.contains("cell: directCell") && actions.contains("popupCapability"),
+      "the fresh Mail hit keeps its direct cell, and a failed popup read is not treated as absent")
 check(actions.contains("ScopedPopupClick.admit"), "findActionable uses the shared depth budget")
 check(actions.contains("ScopedPopupClick.branchAllowed"), "findActionable rejects foreign and protected branches")
 check(!actions.contains("guard exactLeaf != nil else { return true }")

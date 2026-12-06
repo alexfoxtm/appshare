@@ -163,6 +163,22 @@ enum ScopedPopupClick {
         return false
     }
 
+    /// What one read of `AXHasPopup` established. Unsupported or absent is not a popup. A failed
+    /// read did not establish that either: the element is not plain row content, and the tap does
+    /// not fall through to selecting the row behind it.
+    enum PopupCapability: Equatable { case absent, present, unreadable }
+
+    static func popupCapability(_ error: AXError, value: Any?) -> PopupCapability {
+        switch error {
+        case .success:
+            return hasPopup(from: value) ? .present : .absent
+        case .attributeUnsupported, .noValue:
+            return .absent
+        default:
+            return .unreadable
+        }
+    }
+
     /// What an element's action list says about one action: it lists it, it was read and lacks it, or it could not
     /// be read (a busy app's timeout, an element gone). Only a read list can say an action is missing.
     /// What an element's action list says about an action. `failed` is Accessibility's generic `failure`, kept apart
@@ -309,10 +325,13 @@ enum ScopedPopupClick {
     /// stay with the represented item when a view is reused, so they are not read as its identity. The caller has
     /// already required this path to reach the same window. A control or anything else that is not plain row content
     /// appearing over the row since the tap, an element now offering the press, an action list that cannot be read
-    /// or web content stops it, as it would the tap itself.
+    /// or web content stops it, as it would the tap itself. Mail's direct-cell body passes `cell`, the outline
+    /// row's own cell from the original tap: the fresh path has to show that same cell directly under that same
+    /// row. A replacement cell, or the bare row with the cell gone, is not that tap. Another plain text leaf whose
+    /// parent is still that cell is. A row that was not reached through that cell passes no cell.
     static func rowStillHit<Node>(path: [Node], roles: [String?], subroles: [String?] = [], actions: [ActionLookup],
                                   web: Bool, cellPressIsBody: Bool = false, row: Node, container: Node,
-                                  leaf: Node? = nil, section: Node? = nil,
+                                  leaf: Node? = nil, section: Node? = nil, cell: Node? = nil,
                                   same: (Node, Node) -> Bool) -> Bool {
         guard let found = nativeSelection(roles: roles, subroles: subroles, actions: actions, web: web,
                                           cellPressIsBody: cellPressIsBody),
@@ -324,6 +343,10 @@ enum ScopedPopupClick {
         if let section {
             let at = found.item + 1
             guard at < path.count, same(path[at], section) else { return false }
+        }
+        if let cell {
+            let at = found.item - 1
+            guard at >= 0, same(path[at], cell) else { return false }
         }
         return true
     }
