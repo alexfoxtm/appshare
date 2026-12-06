@@ -146,6 +146,8 @@ public enum StreamMessageKind: UInt8 {
     // 217 is retired: a picture of a Space the Mirror stream was not showing (2026-12, replaced by the Dock).
     // A build that still sends it reaches a newer one as `unknown`, which readers skip. Do not reuse it.
     case macDock = 218 // both ways, negotiated by `WindowList.macDock`: the Mac's Dock apps and opening one (MacDock.swift)
+    case scopedSlider = 219 // both ways: JSON ScopedSlider, a native adjustment of one App Windows slider, only while
+                            // the list carries `scopedSlider` for a device whose hello said it (218 is the Dock's)
     case unknown = 255       // never sent: what parseHeader yields for a kind this build does not know
 }
 

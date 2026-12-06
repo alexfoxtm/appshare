@@ -774,7 +774,8 @@ class MainActivity : Activity() {
             if (!it.hideKeyboard()) streamView?.showViewerModeOptions()
             return
         }
-        if (streamView?.dismissMirrorKeyboard(byPerson = true) == true || streamView?.dismissInlineKeyboard() == true ||
+        if (streamView?.dismissScopedSlider() == true ||
+            streamView?.dismissMirrorKeyboard(byPerson = true) == true || streamView?.dismissInlineKeyboard() == true ||
             streamView?.dismissTerminalKeyboard() == true ||
             streamView?.dismissScopedKeyboard(manual = true) == true ||
             streamView?.dismissComposer() == true || choiceDialog.navigateBack()) return
@@ -2611,6 +2612,10 @@ class MainActivity : Activity() {
         override fun onAudio(payload: ByteArray) {
             audio?.takeIf { it.session === self() }?.receive(payload)
         }
+        override fun onScopedSlider(message: sill.protocol.ScopedSlider) {
+            val bound = self()
+            main.post { if (session === bound) streamView?.presentScopedSlider(message) }
+        }
         override fun onScopedFieldFocus(hint: sill.protocol.ScopedFieldFocus) {
             val bound = self()
             main.post {
@@ -3570,6 +3575,11 @@ class MainActivity : Activity() {
             val bound = fieldSession
             canSendViewerInput() && bound != null && stamp == fieldStamp && session === bound &&
                 bound.sendScopedFieldTap(list, x, y, id)
+        }
+        sv.onScopedSlider = { stamp, list, message ->
+            val bound = fieldSession
+            canSendViewerInput() && bound != null && stamp == fieldStamp && session === bound &&
+                bound.sendScopedSlider(list, message)
         }
         sv.onTerminalInput = { stamp, list, events, stillAllowed ->
             val bound = fieldSession

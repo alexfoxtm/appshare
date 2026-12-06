@@ -57,6 +57,8 @@ interface SessionListener {
     fun onScopedFieldEdit(payload: ByteArray) {}
     fun onInlineFieldEdit(ack: InlineField.Ack) {}
     fun onScopedFieldFocus(hint: ScopedFieldFocus) {}
+    /** Kind 219 `open` or `result` for the current list's slider scope ([ScopedSlider.scope]). */
+    fun onScopedSlider(message: ScopedSlider) {}
     /** Every pong, including an 8-byte time ping and a Paste's 16-byte receipt. */
     fun onPong(payload: ByteArray) {}
     /**
@@ -195,7 +197,7 @@ class Session(
         Payloads.hello(appVersion, build, deviceName, scopedAudio = canListenForAudio,
             scopedScroll = paired, scopedDivider = paired, screenSignIn = paired, inlineBackspace = paired,
             terminalInputFeedback = paired, scopedFieldContinuation = paired, terminalKeyExtras = paired,
-            scopedMicSetup = paired, inlineLiteralInput = paired, scopedFieldTap = paired, inlineSubmit = paired,
+            scopedMicSetup = paired, inlineLiteralInput = paired, scopedFieldTap = paired, scopedSlider = paired, inlineSubmit = paired,
             scopedSiblingFollow = paired, scopedWindowSwitch = paired, scopedFieldFocus = paired, compactQuality = paired,
             fileReceive = paired, macTerminal = supportsMacTerminal, virtualDesktop = paired, sessionCheck = paired,
             sessionThumbnails = paired, viewerModes = supportsViewerModes, mirrorAutomaticControl = supportsViewerModes)
@@ -542,6 +544,37 @@ class Session(
             return
         }
         sendJson(Kind.INPUT, scopedEvent)
+    }
+
+    /**
+     * Kind 219 `set` for [expected]'s slider scope. Dropped unless the latest list still has that scope, window and
+     * launch when it is written, so a queued edit cannot reach the next share.
+     */
+    fun sendScopedSlider(expected: WindowList, message: ScopedSlider): Boolean {
+        val scope = ScopedSlider.scope(expected) ?: return false
+        if (message.op != ScopedSlider.Op.SET || message.scope != scope || !message.isValid) return false
+        fun current(): Boolean {
+            val latest = windowList ?: return false
+            return !ended.get() && goodbye == null && ScopedSlider.scope(latest) == scope && latest.active == expected.active &&
+                latest.launchID == expected.launchID && pictureInputCurrent(expected.scopedWindowSwitch)
+        }
+        if (!paired || !current()) return false
+        val bytes = Wire.encode(Kind.SCOPED_SLIDER, Json.bytes(message.toMap()))
+        return try {
+            writer.execute {
+                if (!current()) return@execute
+                try {
+                    val sink = out ?: return@execute
+                    sink.write(bytes)
+                    sink.flush()
+                } catch (e: IOException) {
+                    end(null, e)
+                }
+            }
+            true
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            false
+        }
     }
 
     /** Exactly one click, fenced to the same window and negotiated host at the writer. */
@@ -1366,6 +1399,14 @@ class Session(
                     } else listener.onScopedFieldFocus(hint)
                 }
             }
+            Kind.SCOPED_SLIDER -> {
+                val message = ScopedSlider.parse(m.payload)
+                val list = windowList
+                if (paired && goodbye == null && message != null && message.op != ScopedSlider.Op.SET &&
+                    message.scope == ScopedSlider.scope(list) && pictureInputCurrent(list?.scopedWindowSwitch)) {
+                    listener.onScopedSlider(message)
+                }
+            }
             Kind.SCREEN_SIGN_IN -> {
                 if (target.pin == null || target.plain) return
                 when (m.payload.firstOrNull()?.toInt()) {
@@ -1383,7 +1424,7 @@ class Session(
     }
 
     private fun onWindowList(received: WindowList) {
-        val scoped = if (!paired) received.copy(macTerminal = null, macTerminalResume = null, macTerminalPersistence = null, terminalKeyExtras = null, scopedFieldTap = null, fieldTap = null, fieldTapScope = null, scopedWindowSwitch = null, scopedWindowSwitchFailed = false, scopedFrameRate = null) else received
+        val scoped = if (!paired) received.copy(macTerminal = null, macTerminalResume = null, macTerminalPersistence = null, terminalKeyExtras = null, scopedFieldTap = null, fieldTap = null, fieldTapScope = null, scopedSlider = null, scopedWindowSwitch = null, scopedWindowSwitchFailed = false, scopedFrameRate = null) else received
         val list = if (!supportsViewerModes && scoped.viewerModes != null) scoped.copy(viewerModes = null) else scoped
         val previous = windowList
         val desktopChanged = (previous?.active == Source.Desktop || list.active == Source.Desktop) &&

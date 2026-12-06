@@ -397,6 +397,9 @@ public struct WindowList: Codable {
     public var fieldTapScope: String?
     /// The direct tap that established the current verified inline or committed field grant.
     public var fieldTap: String?
+    /// 1 (`ScopedSlider.generation`) beside `fieldTapScope`, only to the share's writing recipient whose hello said
+    /// `scopedSlider` 1 and `scopedFieldTap` 1: kind 219 messages for that scope are live. Absent: none are.
+    public var scopedSlider: Int?
     /// Random, picked once per launch of the host and the same in every list to every device: two
     /// connections whose lists carry the same one reach the same running host. A name cannot tell
     /// that (two Macs can share one, and mDNS renames neither when they share no link), and a

@@ -2441,6 +2441,7 @@ final class StreamServer {
                 : header.kind == .sessionThumbnailPreference ? SessionThumbnailPreference.maxBytes
                 : header.kind == .sessionCheck ? SessionCheck.maxBytes
                 : header.kind == .scopedDividerDrag ? ScopedDividerDrag.maxPayloadBytes
+                : header.kind == .scopedSlider ? ScopedSlider.maxPayloadBytes
                 : header.kind == .screenSignIn ? ScreenSignIn.maxDevicePayloadBytes
                 : header.kind == .fileTransfer ? max(FileTransfer.maxDevicePayloadBytes, FileTransfer.chunkHeaderBytes + (uploadWindow?.bytes ?? 0))
                 : header.kind == .viewerMode ? 256

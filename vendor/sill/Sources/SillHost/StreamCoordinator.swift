@@ -297,6 +297,8 @@ package final class StreamCoordinator {
     private var inlineLiteralInputHellos: [ObjectIdentifier: NWConnection] = [:]
     private var inlineSubmitHellos: [ObjectIdentifier: NWConnection] = [:]
     private var scopedFieldTapHellos: [ObjectIdentifier: NWConnection] = [:]
+    /// Connections whose hello said `scopedSlider` 1 (kind 219, `ScopedSlider`).
+    private var scopedSliderHellos: [ObjectIdentifier: NWConnection] = [:]
     private var scopedFieldContinuationHellos: [ObjectIdentifier: NWConnection] = [:]
     /// AppShare: connections whose hello said `screenSignIn` 1 (ScreenSignIn), the sign-in offers and the one attempt.
     /// `includesDisplay`: the hello also said `screenSignInAccount` 1 and `screenSignInDisplay` 1 (the interactive view).
@@ -1263,6 +1265,7 @@ package final class StreamCoordinator {
                 self.inlineLiteralInputHellos[id] = nil
                 self.inlineSubmitHellos[id] = nil
                 self.scopedFieldTapHellos[id] = nil
+                self.scopedSliderHellos[id] = nil
                 self.scopedFieldContinuationHellos[id] = nil
                 self.screenSignInGone(id)
                 let coordinatorDisconnect = self.explicitDisconnects.remove(id) != nil
@@ -1625,6 +1628,13 @@ package final class StreamCoordinator {
                 Task { @MainActor in
                     guard let self, self.scopedWindowMode, self.connections[id] === connection else { return }
                     self.scopedFieldTapHellos[id] = connection
+                    if self.scopedShare?.connection === connection { self.sendScopedCatalog() }
+                }
+            }
+            if hello.scopedSlider == ScopedSlider.generation {
+                Task { @MainActor in
+                    guard let self, self.scopedWindowMode, self.connections[id] === connection else { return }
+                    self.scopedSliderHellos[id] = connection
                     if self.scopedShare?.connection === connection { self.sendScopedCatalog() }
                 }
             }
@@ -8317,6 +8327,7 @@ extension StreamCoordinator {
         share.actions?.endStroke()
         share.actions?.fieldEditor?.clear()
         share.actions?.inlineEditor?.revoke()
+        share.slider?.forget()
         clipboard.setEnabled(false)
         microphone?.fence()
         microphone?.bind(.none)
@@ -8804,6 +8815,7 @@ extension StreamCoordinator {
         restoreFits(keeping: sibling, stopping: share, keepFitForReconnect: keepFitForReconnect)
         share.actions?.fieldEditor?.clear()
         share.actions?.inlineEditor?.revoke()
+        share.slider?.forget()
         scopedWatch?.cancel()
         scopedWatch = nil
         if cutConnection {
@@ -9332,6 +9344,7 @@ extension StreamCoordinator {
             if authorizedRecipient, fieldTap, share.actions != nil || share.usesPanelPointer {
                 list.scopedFieldTap = ScopedFieldTap.generation
                 list.fieldTapScope = share.publication.generation.uuidString.lowercased()
+                if scopedSliderRecipient(share, id: id) { list.scopedSlider = ScopedSlider.generation }
             }
             if let actions = share.actions {
                 let authorized = authorizedRecipient && allowsScopedAX(share)
@@ -9831,6 +9844,31 @@ extension StreamCoordinator {
             && scopedShare === share && publication.grant == share.publication && active == share.source
     }
 
+    /// Kind 219 for `id`: the share's controlling recipient, on the connection whose hello said `scopedSlider` 1 and
+    /// `scopedFieldTap` 1, with the exact-window adapter (not the panel pointer) and its slider session.
+    private func scopedSliderRecipient(_ share: ScopedWindowShare, id: ObjectIdentifier) -> Bool {
+        scopedSliderHellos[id] === share.connection && scopedFieldTapHellos[id] === share.connection
+            && ownsScopedControl(share, for: id) && share.actions != nil && share.slider != nil && !share.usesPanelPointer
+    }
+
+    private func sendScopedSlider(_ message: ScopedSlider, share: ScopedWindowShare) {
+        server.sendScoped(StreamMessage(kind: .scopedSlider, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
+                                        payload: message.encoded), to: share.connection,
+                          generation: share.publication.generation)
+    }
+
+    /// Kind 219 `set` from the share's recipient: one write to the slider its open named, answered with `result`.
+    fileprivate func handleScopedSlider(_ message: StreamMessage, share: ScopedWindowShare) {
+        let id = share.publication.recipient
+        guard let request = ScopedSlider.decode(message.payload), request.op == .set, let slider = share.slider else { return }
+        // Control, the connection's capabilities or the lock changed: the target is stale.
+        guard scopedSliderRecipient(share, id: id) else { slider.forget(); return }
+        guard let reply = slider.set(request, scope: share.publication.generation.uuidString.lowercased(),
+                                     allowsAction: scopedActionAllowed(share)) else { return }
+        if reply.status == .set { capture.boostAdaptive(scope: share.publication.generation) }
+        sendScopedSlider(reply, share: share)
+    }
+
     private func allowsScopedAX(_ share: ScopedWindowShare) -> Bool {
         lockReading == .unlocked && scopedShare === share && publication.grant == share.publication
             && share.connection.state == .ready && !share.refitting && share.liveBounds() == share.frame
@@ -10227,6 +10265,7 @@ extension StreamCoordinator {
         actions.pointerWatch = self.pointer
         share.actions?.releaseWheel(why: "replaced")
         share.actions = actions
+        share.slider = ScopedSliderAccessibility.session(window: match, pid: pid)
         actions.fieldEditor?.onSelectionChange = { [weak self, weak share] in
             guard let self, let share, self.scopedShare === share,
                   share.terminal?.setFieldInputActive(share.routesInputToField) == true else { return }
@@ -10302,6 +10341,7 @@ extension StreamCoordinator {
         share.actions?.endStroke()
         share.actions?.fieldEditor?.clear()
         share.actions?.inlineEditor?.revoke()
+        share.slider?.forget()
         Task { @MainActor [weak self] in
             guard let self else { return }
             let ok = await self.rebindBoundsOnce(share)
@@ -10389,6 +10429,7 @@ extension StreamCoordinator {
         share.terminal?.invalidateInput()
         share.actions?.fieldEditor?.clear()
         share.actions?.inlineEditor?.revoke()
+        share.slider?.forget()
         microphone?.fence()
         audioFollow()
         return Task { @MainActor [weak self, weak share] in
@@ -10938,6 +10979,15 @@ extension StreamCoordinator {
             handleScopedDividerDrag(message, share: share)
             return
         }
+        if message.kind == .scopedSlider {
+            // Picture input's gates first: while the share refits or is paused in the background, or without capture
+            // permission or its exact bounds, the target is retired, so the set is refused and writes nothing.
+            if share.refitting || share.backgroundPaused || !captureAllowed() || share.liveBounds() != share.frame {
+                share.slider?.forget()
+            }
+            handleScopedSlider(message, share: share)
+            return
+        }
         let keyExtras = !share.routesInputToField && terminalKeyExtrasHellos[id] === connection
         let event = message.kind == .input && message.payload.count <= 18_432
             ? Wire.decode(InputEvent.self, from: message.payload) : nil
@@ -11055,6 +11105,16 @@ extension StreamCoordinator {
                             share.siblingClick = (order, focus)
                         }
                     }
+                }
+                // A tagged release on a slider of the exact window opens the device's own adjustment instead of a
+                // click (kind 219): nothing is pressed or written, and the point supplies no value.
+                if case .pointer(.leftUp, let x, let y) = event, let fieldTap, let slider = share.slider,
+                   scopedSliderRecipient(share, id: id), allowsScopedAX(share),
+                   let open = slider.open(at: CGPoint(x: bounds.minX + x * bounds.width, y: bounds.minY + y * bounds.height),
+                                          tap: fieldTap, scope: share.publication.generation.uuidString.lowercased(),
+                                          allowsAction: scopedActionAllowed(share)) {
+                    sendScopedSlider(open, share: share)
+                    return
                 }
                 if share.usesPanelPointer {
                     recordSiblingClick?()

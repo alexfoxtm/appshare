@@ -62,7 +62,59 @@ intercepted): the arrow opened the stock `NSComboBox` list once, the combo's tex
   so a later tap, the tap's 0.75 s deadline and the observer's retirement end it. Without the advertisement a viewer keeps
   its conservative policy (Galaxy: down after a person's dismissal until the next admitted picture tap).
 
+## Native slider (kind 219)
+
+- Negotiation. A device says `scopedSlider` 1 in its hello with `scopedFieldTap` 1. The host lists `scopedSlider` 1
+  beside `fieldTapScope` only to the share's controlling recipient with the exact-window adapter (not the panel
+  pointer). Older peers never see the key and keep the click.
+- Open. A verified tagged left release (`fieldTap` for this `fieldTapScope`) that hits an enabled `AXSlider` with a
+  settable `AXValue` in the exact window, directly or through its `AXValueIndicator`, gets
+  `{"op":"open","scope","target","tap","value","min","max","allowed"?,"label"?}` instead of a click. The open presses,
+  clicks and writes nothing. `target` is a fresh lowercase UUID for this open, and `tap` echoes the release. The values
+  are finite, `min < max`, and the value lies inside. `allowed` is the slider's `AXAllowedValues` (2…64, strictly
+  increasing, inside the bounds), absent when the slider is continuous. `label` is its `AXTitle` or `AXDescription`
+  (at most 80 characters), when it has one. A slider whose numbers do not fit gets the earlier click.
+- Set. The device previews locally and sends `{"op":"set","scope","target","edit","value"}` once per release with a
+  fresh `edit`. Kind 219 passes picture input's gates first. While the share refits or is paused in the background,
+  or without capture permission, its exact bounds or control, the target is retired; pause, refit, capture restart and
+  stop retire it as well. The host answers each `edit` once, and ignores its repeats, even after other edits. It
+  refuses, without writing or retrying, when any of these holds:
+  - another or a retired target is named;
+  - the action is no longer allowed;
+  - the slider is gone, disabled, not settable, outside the exact window, or its `AXIdentifier` changed (an element the
+    app reused for another control);
+  - its bounds or allowed values changed;
+  - the value is outside them, or not exactly one of the allowed values. Listed values are compared exactly, so `0` and
+    `1e-8` stay apart on a 0…100 range; only a continuous slider has a tolerance.
+  Each set of numbers counts only if the control was still the one offered (same identity, enabled, settable, and,
+  read last, on a path through the exact window) both before and after reading them. A value equal to the Mac's
+  answers `unchanged`. Otherwise the host runs that same check right before the setter, then the grant check, writes
+  `AXValue` once, and answers
+  `{"op":"result","scope","target","edit","status":"set|unchanged|refused","value"?}`:
+  - Accessibility refused the write: `refused`.
+  - It succeeded: `set` with the Mac's value read back, which can differ when the app coerces it. If that value
+    cannot be read from the same control in the same window and on the same scale, `set` comes without a value and the
+    target is retired; the device shows no value as confirmed.
+  Both retire the target. Accessibility has no transaction across processes: every read and the write are separate
+  calls into the app. These checks narrow the time in which a change can slip in; they do not lock the control.
+- Galaxy shows a compact panel at the bottom of the picture with a platform SeekBar. It has the slider's label only when
+  the Mac sent one, the value, and no buttons. A drag previews locally, and letting go sends one `set`. Each TalkBack or
+  keyboard step is a release.
+  - A touch the system cancels sends nothing and puts the thumb back.
+  - A touch that ends where it began sends nothing, so the Mac's own number is not replaced by a nearby position.
+  - A release sends unless its value is the one last asked for. That is the pending request's while one is out, so
+    going back to the Mac's value before the first result still reaches the Mac; otherwise it is the Mac's.
+  - Values show, on screen and to TalkBack, with enough places to tell every selectable value apart (25.4 on 0…100,
+    0.002 next to 0).
+  Only the open answering the latest tagged release for the current scope shows it. Only the result for the latest edit
+  moves it, so an older readback never overwrites a newer adjustment. A refusal, a `set` without the Mac's value, a
+  picture tap, Back, or a change of share, scope, window, lock or session closes it without a write. A `set` that cannot
+  be sent closes it as well.
+
 ## Untested
 
-Real Mail rows, the installed host, devices and live focus or Secure Event Input transitions. The adapter recovery
+Real Mail rows, the installed host, devices and live focus or Secure Event Input transitions. The kind 219 replay
+through the real Accessibility adapter against AppKit sliders (continuous, right-to-left, tick-snapped, unevenly listed,
+coerced, disabled, replaced and rescaled) is built but did not run: with the console locked, Accessibility exposes no
+windows for the fixture. The adapter recovery
 was checked through its decision function and a host build; no live share started without a match.

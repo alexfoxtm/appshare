@@ -84,6 +84,8 @@ import sill.protocol.ScopedFrameRate
 import sill.protocol.ScreenSignIn
 import sill.protocol.SessionThumbnails
 import sill.protocol.ScopedPointer
+import sill.protocol.ScopedSlider
+import sill.protocol.ScopedSliderAdjuster
 import sill.protocol.Shortcuts
 import sill.protocol.TerminalShortcut
 import sill.protocol.WindowPicker
@@ -203,6 +205,9 @@ class StreamView(
     private var fieldTapOpenUntil = 0L
     private var inlineAnchor: InlineAnchor? = null
     private val inlineNotice = TextView(context)
+    /** Kind 219: the Mac slider a tagged tap opened, shown in [sliderPanel] until a tap, Back or a share change. */
+    private val scopedSlider = ScopedSliderAdjuster()
+    private val sliderPanel = ScopedSliderPanel(context) { position, from -> releaseScopedSlider(position, from) }
     private var inlineNoticeMessage: String? = null
     private var sessionInputNotice: String? = null
     private var inputNoticeRevision = 0L
@@ -422,6 +427,8 @@ class StreamView(
     var onTrackpadChange: (Boolean) -> Unit = {}
     var onViewportChanged: () -> Unit = {}
     var onScopedFieldTap: (Long, WindowList, Double, Double, String) -> Boolean = { _, _, _, _, _ -> false }
+    /** Sends one kind 219 `set` for the list it was opened under; false when it could not be sent. */
+    var onScopedSlider: (Long, WindowList, ScopedSlider) -> Boolean = { _, _, _ -> false }
     var onTerminalInput: (Long, WindowList, List<Map<String, Any?>>, () -> Boolean) -> Boolean = { _, _, _, _ -> false }
     var onScopedFieldInput: (Long, ScopedFieldFocus, Boolean, List<Map<String, Any?>>, () -> Boolean) -> Boolean = { _, _, _, _, _ -> false }
     var onFieldInsert: (Long, ByteArray, stillAllowed: () -> Boolean, onUnsent: () -> Unit) -> Boolean = { _, _, _, _ -> false }
@@ -572,6 +579,7 @@ class StreamView(
         inlineNotice.accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
         inlineNotice.visibility = GONE
         addView(inlineNotice, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        addView(sliderPanel, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
 
         waitBox.orientation = LinearLayout.VERTICAL
         waitBox.gravity = Gravity.CENTER
@@ -1411,6 +1419,44 @@ class StreamView(
     }
 
     /** Drops the field, the rejection, and the trackpad cursor. Preferences stay. */
+    /**
+     * A kind 219 message the session let through for the current scope: an `open` shows the adjustment when it answers
+     * the latest tagged release; a `result` for the edit sent moves it to the Mac's value, or closes it when refused.
+     * Anything else changes nothing.
+     */
+    fun presentScopedSlider(message: ScopedSlider) {
+        when (message.op) {
+            ScopedSlider.Op.OPEN -> scopedSlider.open(message, ScopedSlider.scope(hostList)) ?: return
+            ScopedSlider.Op.RESULT -> if (scopedSlider.result(message) == ScopedSliderAdjuster.Outcome.IGNORED) return
+            ScopedSlider.Op.SET -> return
+        }
+        showScopedSlider()
+    }
+
+    /** Back: closes a shown adjustment without a write. */
+    fun dismissScopedSlider(): Boolean {
+        if (!sliderPanel.isShowing) return false
+        dropScopedSlider()
+        return true
+    }
+
+    private fun dropScopedSlider() {
+        scopedSlider.forget()
+        showScopedSlider()
+    }
+
+    private fun showScopedSlider() = sliderPanel.show(scopedSlider.shown)
+
+    /**
+     * The person let go: one `set` unless the thumb did not move or it is the value last asked for, in which case the
+     * panel shows that value again (not a nearby position's). An edit that cannot be sent closes the adjustment.
+     */
+    private fun releaseScopedSlider(position: Int, from: Int) {
+        val list = hostList ?: return dropScopedSlider()
+        val message = scopedSlider.release(position, from) ?: return showScopedSlider()
+        if (onScopedSlider(fieldStamp, list, message)) showScopedSlider() else dropScopedSlider()
+    }
+
     fun clearEphemeral() {
         main.removeCallbacks(clearTapFlash)
         tapFlashPoint = null
@@ -1419,6 +1465,7 @@ class StreamView(
         dismissTerminalKeyboard()
         focusedKeyboard.observe(null)
         dismissScopedKeyboard()
+        dropScopedSlider()
         clearInlineField()
         dismissComposer()
         field.disconnect()
@@ -1447,6 +1494,8 @@ class StreamView(
             cancelMirrorInput(notify = false)
         }
         if (sourceChanged || gestureScopeChanged || list.scopedWindow != previous.scopedWindow || list.locked == true) cancelFieldOpening()
+        if (sourceChanged || gestureScopeChanged || ScopedSlider.scope(previous) != ScopedSlider.scope(list) ||
+            list.scopedWindow != previous?.scopedWindow || list.locked == true) dropScopedSlider()
         if (TerminalShortcut.offered(previous) != TerminalShortcut.offered(list)) setTerminalControl(false)
         if (sourceChanged || ScopedFieldFocus.scope(list) != focusedKeyboard.hint?.scope) {
             focusedKeyboard.observe(null)
@@ -2205,6 +2254,7 @@ class StreamView(
     /** The session object changed or ended. The draft is not carried onto the next one. */
     fun onFieldSession(sessionStamp: Long) {
         if (sessionStamp == fieldStamp) return
+        dropScopedSlider()
         setViewerMirror(null, gallery = false)
         setMirrorControls(null, pending = false, inputEnabled = false)
         dismissTerminalKeyboard()
@@ -4076,6 +4126,7 @@ class StreamView(
         }
         positionDock(slot)
         positionInlineUi(videoRect(), slot.toRectF())
+        positionSliderPanel(slot.toRectF())
         terminalInput?.let { input ->
             if (slot.width > 0 && slot.height > 0) input.layout(slot.left, slot.top, slot.left + 1, slot.top + 1)
         }
@@ -4124,6 +4175,19 @@ class StreamView(
         val x = room.centerX().toInt() - inlineNotice.measuredWidth / 2
         val y = (room.bottom.toInt() - inlineNotice.measuredHeight - inset).coerceAtLeast(room.top.toInt())
         inlineNotice.layout(x, y, x + inlineNotice.measuredWidth, y + inlineNotice.measuredHeight)
+    }
+
+    /** The adjustment sits at the bottom of the picture's room, above any inline notice, at most 360 dp wide. */
+    private fun positionSliderPanel(room: RectF) {
+        if (!sliderPanel.isShowing || room.isEmpty) return
+        val inset = dp(DesignTokens.Space.SM_DP)
+        val width = minOf(room.width().toInt() - 2 * inset, dp(360)).coerceAtLeast(0)
+        sliderPanel.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(room.height().toInt(), MeasureSpec.AT_MOST))
+        val bottom = if (inlineNotice.visibility == VISIBLE) inlineNotice.top - inset else room.bottom.toInt() - inset
+        val x = room.centerX().toInt() - width / 2
+        val y = (bottom - sliderPanel.measuredHeight).coerceAtLeast(room.top.toInt())
+        sliderPanel.layout(x, y, x + width, y + sliderPanel.measuredHeight)
     }
 
     private fun positionFoldChrome() {
@@ -4599,13 +4663,23 @@ class StreamView(
         val tap = expectInlineField(p, list)
         if (list?.scopedFieldTap == ScopedFieldTap.GENERATION) {
             val id = tap?.id
-            if (id != null && !onScopedFieldTap(fieldStamp, list, p.first, p.second, id)) inlineTap = null
-        } else send(click)
+            // Before the send: the Mac's open for this release can only answer the latest one.
+            scopedSlider.tapped(tap?.scope, id)
+            if (id != null && !onScopedFieldTap(fieldStamp, list, p.first, p.second, id)) {
+                inlineTap = null
+                scopedSlider.tapped(null, null)
+            }
+        } else {
+            scopedSlider.tapped(null, null)
+            send(click)
+        }
+        showScopedSlider()
         openTerminalKeyboard(soft = true)
     }
 
     private fun exactRight(p: Pair<Double, Double>) {
         cancelFieldOpening()
+        dropScopedSlider()
         ScopedPointer.rightUp(p.first, p.second)?.let { send(it) }
     }
 

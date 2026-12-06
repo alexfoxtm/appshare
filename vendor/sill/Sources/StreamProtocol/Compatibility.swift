@@ -166,6 +166,9 @@ public struct Hello: Codable, Sendable, Equatable {
     public var inlineSubmit: Int?
     /// 1 opts in to associating an exact left-up tap with its verified field grant.
     public var scopedFieldTap: Int?
+    /// 1 (`ScopedSlider.generation`), only with `scopedFieldTap` 1: once the list carries `WindowList.scopedSlider`, a
+    /// tagged App Windows release on a Mac slider may be answered by kind 219 `open` instead of a click.
+    public var scopedSlider: Int?
     /// 1 opts in to a verified same-field successor token in an inserted kind 201 receipt.
     public var scopedFieldContinuation: Int?
     /// 1 opts in to `WindowList.terminalInput` 0 when requested terminal input could not start.
