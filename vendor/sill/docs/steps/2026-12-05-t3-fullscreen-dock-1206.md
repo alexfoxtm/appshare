@@ -57,6 +57,25 @@ window share it switches the shared app's windows.
 - Checks: `mirror-space-previews` is deleted. `protocol`, `pointer-control` and `display-wake` cover the
   retired kind. `DesktopPicturesRetiredTest` covers the Galaxy hello and kind 217.
 
+## Review 1 fixes
+
+- The Galaxy toolbar's Fit/Fill button switches again (d95a069): the header's gate runs only offered actions,
+  and the scale button is now offered whenever the picture is there. `MirrorDockViewTest` runs the real
+  StreamView in Full Screen Mirror under Robolectric, with `NamedStrings` for the app's strings.
+- The Dock hides 3 s after the last touch even when it opened over a showing handle (0f06162).
+  `DockPresence.nextChange` is the deadline of what is visible, so a covered handle's old deadline no longer
+  stands in for the Dock's. Both viewers apply each wake and schedule the next even when the model is unchanged,
+  so the Galaxy's idle handle fades on time.
+- Every Full Screen Mirror session has a Dock (81baf0c): `DockItems.offered` is true with tiles or a shortcut
+  that can act, so one display with no Spaces still has its handle, the toolbar's control and the shortcuts.
+  On Apple, `MirrorDockShortcut.offers` gives the shortcuts as the toolbar offers them, with Disconnect in
+  Settings' place while a change is pending.
+- A tap on the Mirror toolbar hides the Dock, and the toolbar's action runs in the same tap (444122a). The
+  desktop control still opens and closes the Dock itself.
+- The Galaxy Dock opens scrolled to the current tile, even when its tiles came while it was hidden (ffd5fc3).
+- Kept as it was: on a Mac older than build 176, which cannot switch windows in place, the window tiles stay
+  dimmed and inert, as the header tabs are there, and Other Apps still opens the picker.
+
 ## Not done here
 
 - The closed Duo's outer screen keeps the Dock over the picture. A column in the system's side strip is left
