@@ -290,6 +290,55 @@ class MirrorDockViewTest {
         assertTrue("with the Dock hidden the same tap on the trackpad reaches the Mac", sent.isNotEmpty())
     }
 
+    @Test fun aSpaceChangedOnTheMacScrollsItsTileIntoViewAndTheDockStillHidesThreeSecondsAfterTheLastTouch() {
+        val stream = session(offer(desktops = 16, current = 1, control = true), inputEnabled = true)
+        stream.openWithGrip()
+        idle(1_800)
+        stream.refresh(offer(desktops = 16, current = 16, control = true), inputEnabled = true)
+        idle(50)
+        stream.relayOut()
+        val scroll = stream.dock().descendants.filterIsInstance<HorizontalScrollView>().single()
+        val tile = stream.dock().descendants.single { it.tag == "desktop:$DISPLAY:116" }
+        val left = scroll.getChildAt(0).left + tile.left
+        assertTrue("the tiles do not fit, so the Dock scrolls", scroll.getChildAt(0).width > scroll.width && scroll.width > 0)
+        assertTrue("desktop 16 at $left..${left + tile.width} is scrolled into view at ${scroll.scrollX}..${scroll.scrollX + scroll.width}",
+            left >= scroll.scrollX && left + tile.width <= scroll.scrollX + scroll.width)
+        assertEquals("still up 1.85 s after the last touch", View.VISIBLE, stream.dock().visibility)
+        idle(1_250)
+        assertEquals("the Dock's own scroll is no touch: hidden 3 s after the handle opened it", View.GONE,
+            stream.dock().visibility)
+    }
+
+    @Test fun aFingerScrollOnTheDockStillRestartsItsThreeSeconds() {
+        val stream = session(offer(desktops = 16, current = 1, control = true), inputEnabled = true)
+        stream.openWithGrip()
+        idle(2_000)
+        val box = stream.boxOf(stream.dock())
+        val y = box.exactCenterY()
+        var x = box.exactCenterX()
+        val start = SystemClock.uptimeMillis()
+        fun send(action: Int) {
+            val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x, y, 0)
+            stream.dispatchTouchEvent(event)
+            event.recycle()
+        }
+        send(MotionEvent.ACTION_DOWN)
+        repeat(5) {
+            idle(20)
+            x -= 30f
+            send(MotionEvent.ACTION_MOVE)
+        }
+        idle(20)
+        send(MotionEvent.ACTION_UP)
+        stream.relayOut()
+        assertTrue("the finger scrolled the Dock", stream.dock().descendants.filterIsInstance<HorizontalScrollView>().single().scrollX > 0)
+        idle(1_750)
+        assertEquals("a finger scroll on the Dock restarts its 3 s: still up 3.9 s after opening", View.VISIBLE,
+            stream.dock().visibility)
+        idle(1_500)
+        assertEquals("and it hides 3 s after that touch", View.GONE, stream.dock().visibility)
+    }
+
     private companion object {
         const val GENERATION = "00000000-0000-4000-8000-000000000001"
         const val DISPLAY = "00000000-0000-4000-8000-000000000002"

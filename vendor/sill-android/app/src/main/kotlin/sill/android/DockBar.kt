@@ -50,12 +50,9 @@ internal class DockBar(
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.TOP
     }
-    private val scroll = object : HorizontalScrollView(context) {
-        override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
-            super.onScrollChanged(l, t, oldl, oldt)
-            touched()
-        }
-    }
+    // Only a finger on the Dock restarts its 3 s ([dispatchTouchEvent], a finger's scroll included). The Dock's own
+    // scroll to its current tile, when it opens or the Mac changes the current desktop, is no touch.
+    private val scroll = HorizontalScrollView(context)
     private var items = DockItems.NONE
     private var shortcuts = emptyList<DockShortcut>()
     private val side get() = dp(46)

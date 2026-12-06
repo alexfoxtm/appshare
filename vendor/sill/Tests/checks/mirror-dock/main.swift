@@ -251,6 +251,24 @@ touchedOpen.reveal(at: 2)
 touchedOpen.touchedDock(at: 4)
 check(touchedOpen.nextChange(after: 4) == 7, "a touch on the Dock moves the wake with its 3 s")
 
+// Only a finger's scroll restarts the Dock's 3 s. The Dock scrolls by itself to its current tile when it
+// opens or the Mac changes the current desktop: where the system reports the finger (iOS 18 and later) that
+// decides; where it cannot (iOS 17), a scroll soon after the Dock's own is that one.
+check(DockScrollTouch.counts(finger: true, revealedAt: 10, now: 10.1), "a finger's scroll counts, even right after the Dock's own")
+check(!DockScrollTouch.counts(finger: false, revealedAt: 10, now: 11.8), "the Dock's own scroll with no finger is no touch")
+check(!DockScrollTouch.counts(finger: false, revealedAt: nil, now: 20), "no finger: no touch, whatever the time")
+check(!DockScrollTouch.counts(finger: nil, revealedAt: 10, now: 10.1), "unreported: the Dock's own scroll just now is no touch")
+check(DockScrollTouch.counts(finger: nil, revealedAt: 10, now: 10.6), "unreported: a later scroll is a finger's")
+check(DockScrollTouch.counts(finger: nil, revealedAt: nil, now: 0), "unreported, no scroll of its own yet: a finger's")
+// The Mac changes the current desktop at 1.8 s after opening: the Dock still hides 3 s after the last touch.
+var hostScroll = DockPresence()
+hostScroll.reveal(at: 0)
+if DockScrollTouch.counts(finger: false, revealedAt: 1.8, now: 1.85), hostScroll.wantsDockTouch(at: 1.85) {
+    hostScroll.touchedDock(at: 1.85)
+}
+hostScroll.tick(at: 3)
+check(!hostScroll.shown, "a Space changed on the Mac while the Dock is open: it still hides 3 s after the last touch")
+
 // MARK: The handle's gestures
 
 check(DockHandle.reveals(dx: 0, dy: 0), "a tap on the handle")

@@ -28,10 +28,15 @@ struct DockBar: View {
     var shortcuts: [DockShortcut] = []
     var icon: (String) -> UIImage? = { _ in nil }
     let pick: (DockTile) -> Void
-    /// Any touch on the Dock, a scroll included: it restarts the Dock's 3 s.
+    /// A finger on the Dock, its scroll included: it restarts the Dock's 3 s. The Dock's own scroll to its
+    /// current tile does not (DockScrollTouch).
     let touched: () -> Void
 
     @ScaledMetric(relativeTo: .body) private var side: CGFloat = 46
+    /// When the Dock last scrolled itself to its current tile.
+    @State private var revealedAt: TimeInterval?
+    /// A finger on the Dock's scroll view, as iOS 18 and later report it (DockScrollPhase).
+    @State private var fingerOnScroll = false
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -43,9 +48,15 @@ struct DockBar: View {
                     })
                 }
                 .coordinateSpace(.named("dock"))
-                .onPreferenceChange(DockScroll.self) { _ in touched() }
+                .onPreferenceChange(DockScroll.self) { _ in
+                    if DockScrollTouch.counts(finger: DockScrollPhase.reported ? fingerOnScroll : nil,
+                                              revealedAt: revealedAt, now: DockClock.now) { touched() }
+                }
+                .modifier(DockScrollPhase(finger: $fingerOnScroll, touched: touched))
                 .onChange(of: items.current?.id, initial: true) { _, id in
-                    if let id { scroll.scrollTo(id, anchor: .center) }
+                    guard let id else { return }
+                    revealedAt = DockClock.now
+                    scroll.scrollTo(id, anchor: .center)
                 }
             }
         }
@@ -153,6 +164,32 @@ struct DockBar: View {
         }
         .frame(minWidth: max(44, side), minHeight: 44)
         .contentShape(Rectangle())
+    }
+}
+
+/// iOS 18 and later report when a finger is on the Dock's scroll view (tracking or interacting): it going
+/// down and lifting count as touches on the Dock, and its scroll in between does. Earlier systems cannot
+/// tell; DockScrollTouch then goes by the time since the Dock's own scroll.
+private struct DockScrollPhase: ViewModifier {
+    @Binding var finger: Bool
+    let touched: () -> Void
+
+    static var reported: Bool {
+        if #available(iOS 18.0, *) { return true }
+        return false
+    }
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, phase in
+                let down = phase == .tracking || phase == .interacting
+                guard down != finger else { return }
+                finger = down
+                touched()
+            }
+        } else {
+            content
+        }
     }
 }
 

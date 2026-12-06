@@ -148,7 +148,7 @@ internal data class DockPresence(
     /** The toolbar's desktop control. */
     fun toggled(now: Long) = if (shown) hidden(now) else reveal(now)
 
-    /** A touch on the Dock, a scroll included, restarts its 3 s. */
+    /** A finger on the Dock, its scroll included, restarts its 3 s; the Dock's own scroll to its current tile does not. */
     fun touchedDock(now: Long) = if (shown) copy(hideAt = now + HIDE_AFTER_MS) else this
 
     /** Whether a touch on the Dock must be recorded now: a scroll reports every frame, a quarter second is enough. */

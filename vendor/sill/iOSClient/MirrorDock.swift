@@ -184,7 +184,8 @@ struct DockPresence: Equatable {
         if shown { hide(at: now) } else { reveal(at: now) }
     }
 
-    /// A touch on the Dock, a scroll included, restarts its 3 s.
+    /// A finger on the Dock, its scroll included, restarts its 3 s; the Dock's own scroll to its current tile
+    /// does not (DockScrollTouch).
     mutating func touchedDock(at now: TimeInterval) {
         if shown { hideAt = now + Self.hideAfter }
     }
@@ -230,6 +231,22 @@ struct DockPresence: Equatable {
     /// Whether a touch on the picture must be recorded now: once a second is enough for a 4 s fade.
     func wantsScreenTouch(at now: TimeInterval) -> Bool {
         handleUntil - now < Self.handleFadesAfter - 1
+    }
+}
+
+/// Which scrolls of the Dock are touches on it: only a finger's. The Dock scrolls by itself to keep its
+/// current tile in view, when it opens or the Mac changes the current desktop, and that must not restart
+/// its 3 s. `finger`: whether a finger is on the Dock's scroll view, where the system tells (iOS 18 and
+/// later); nil where it cannot (iOS 17), and then a scroll soon after the Dock's own (`revealedAt`) is taken
+/// as that one.
+enum DockScrollTouch {
+    /// How long the Dock's own scroll to its current tile takes to land.
+    static let ownScrollLands: TimeInterval = 0.5
+
+    static func counts(finger: Bool?, revealedAt: TimeInterval?, now: TimeInterval) -> Bool {
+        if let finger { return finger }
+        guard let revealedAt else { return true }
+        return now - revealedAt >= ownScrollLands
     }
 }
 
