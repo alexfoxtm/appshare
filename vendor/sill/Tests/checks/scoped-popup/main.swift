@@ -213,6 +213,12 @@ check(ScopedPopupClick.nativeSelection(roles: tileRoles, subroles: tileSubroles,
       && rowSelection(["AXStaticText", "AXCell", "AXRow", "AXTable"], actions: [.failed, .lacks, .lacks]) == nil,
       "a failed list on tapped content, on a bare item, on an embedded control, in web content, outside a collection, or "
           + "anywhere in a table row selects nothing")
+check(ScopedPopupClick.nativeSelection(roles: tileRoles, subroles: tileSubroles, actions: [.lacks, .failed, .failed, .lacks, .lacks], web: false) == nil
+      && ScopedPopupClick.nativeSelection(roles: tileRoles, subroles: tileSubroles, actions: [.lacks, .failed, .lacks, .unread, .lacks], web: false) == nil
+      && ScopedPopupClick.nativeSelection(roles: tileRoles, subroles: tileSubroles, actions: [.lacks, .failed, .lists, .lacks, .lacks], web: false) == nil
+      && ScopedPopupClick.nativeSelection(roles: tileRoles, subroles: tileSubroles, actions: [.lacks, .failed, .lacks, .lists, .lacks], web: false) == nil
+      && ScopedPopupClick.nativeSelection(roles: tileRoles, subroles: tileSubroles, actions: [.lacks, .failed, .lacks], web: false) == nil,
+      "a section or collection whose press was not read as absent keeps ordinary routing; the stock failure stays on the item")
 
 // What a tap edits, and a compound editor's own button.
 check(ScopedPopupClick.editorRole("AXSearchField") && ScopedPopupClick.editorRole("AXComboBox")
@@ -271,6 +277,22 @@ check(!stillHit(["button", "cell", "row 1", "table"])
       && !stillHit(["text", "cell", "row 1", "table"], actions: [.lacks, .unread, .lacks, .lacks])
       && !stillHit(["text", "cell", "row 1", "table"], web: true),
       "a button that appeared in the row since the tap, content now offering a press or a pointer control, an unreadable action list or web content stops it")
+func collectionStill(leaf: String = "leaf", item: String = "item", section: String = "section",
+                     collection: String = "collection",
+                     actions: [ScopedPopupClick.ActionLookup] = [.lacks, .failed, .lacks, .lacks]) -> Bool {
+    ScopedPopupClick.rowStillHit(
+        path: [leaf, item, section, collection],
+        roles: ["AXStaticText", "AXGroup", "AXList", "AXList"],
+        subroles: [nil, nil, "AXSectionList", "AXCollectionList"],
+        actions: actions, web: false, row: "item", container: "collection", leaf: "leaf", section: "section", same: ==)
+}
+check(collectionStill(), "the same leaf, item, section and collection may still be selected")
+check(!collectionStill(leaf: "replacement") && !collectionStill(section: "other section")
+      && !collectionStill(item: "other item") && !collectionStill(collection: "other collection"),
+      "a reused item group under a replacement leaf, or another section, item or collection, is not the tapped item")
+check(!collectionStill(actions: [.lacks, .failed, .lists, .lacks])
+      && !collectionStill(actions: [.lacks, .failed, .lacks, .unread]),
+      "a section that lists a press, or a collection whose action list was not read, is not item content")
 func rowGate(allowsAction: Bool = true, secureInput: Bool = false, launchMatches: Bool = true, focused: Bool = true,
              justFocused: Bool = false, inside: Bool = true, uncovered: Bool = true,
              hit: ScopedPopupClick.Hit = .init(ownerMatches: true, unprotected: true, inWindow: true, coversTarget: true))

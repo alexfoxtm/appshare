@@ -224,18 +224,21 @@ enum ScopedPopupClick {
     /// `subroles` alongside `roles`: plain item content, each with an action list read without a press, then the item
     /// `AXGroup`, its `AXList`/`AXSectionList`, and that list's `AXList`/`AXCollectionList`. The stock item's own action
     /// list answers Accessibility's generic failure (immediately, at any timeout). Only there, only below readable
-    /// plain content that was tapped, and only in this shape, does that pass; the selection's write gate proves the rest
-    /// (section and collection membership, a settable `AXSelectedChildren`, a fresh hit and an exact read-back). A hit on
-    /// the item itself needs its list read. Any other group or list, a control in the item, or content whose action list
-    /// was not read selects nothing. Returns the item's index and the collection's, whose selected children are set.
+    /// plain content that was tapped, and only in this shape, does that pass. The section and the collection must each
+    /// have been read and lack the press: a failure, a timeout or a press on either keeps ordinary routing and is not
+    /// item selection. The selection's write gate proves the rest (section and collection membership, a settable
+    /// `AXSelectedChildren`, a fresh hit of the same leaf and section, and an exact read-back). A hit on the item
+    /// itself needs its list read. Any other group or list, a control in the item, or content whose action list was
+    /// not read selects nothing. Returns the item's index and the collection's, whose selected children are set.
     static func nativeItemSelection(roles: [String?], subroles: [String?], actions: [ActionLookup],
                                     web: Bool) -> (item: Int, collection: Int)? {
         guard !web, let section = subroles.firstIndex(of: "AXSectionList"), section >= 1,
               section + 1 < roles.count, section + 1 < subroles.count,
               roles[section - 1] == "AXGroup", roles[section] == "AXList",
               roles[section + 1] == "AXList", subroles[section + 1] == "AXCollectionList",
-              actions.count >= section, actions[..<(section - 1)].allSatisfy({ $0 == .lacks }),
+              actions.count > section + 1, actions[..<(section - 1)].allSatisfy({ $0 == .lacks }),
               actions[section - 1] == .lacks || (actions[section - 1] == .failed && section >= 2),
+              actions[section] == .lacks, actions[section + 1] == .lacks,
               roles[..<(section - 1)].allSatisfy({ $0.map(plainRowContent.contains) == true }) else { return nil }
         return (section - 1, section + 1)
     }
@@ -300,16 +303,29 @@ enum ScopedPopupClick {
     /// without the window, with each element's `roles`, `subroles` and `actions` read again, a pointer role counted
     /// as taking the press, which no selection accepts), the decision (`nativeSelection`, with the tap's own
     /// `cellPressIsBody`) lands on that same row with that same table or outline as its parent, or on that same item
-    /// in that same collection. A
-    /// control or anything else that is not plain row content appearing over the row since the tap, an element now
-    /// offering the press, an action list that cannot be read or web content stops it, as it would the tap itself.
+    /// in that same collection. A collection also passes `leaf` and `section`: the hit has to be that same leaf in
+    /// that same section. A recycled item group whose tapped child was replaced, or the same group now under another
+    /// section, is not the tapped item. The stock item lists `AXIdentifier` and `AXIndex`; neither value was shown to
+    /// stay with the represented item when a view is reused, so they are not read as its identity. The caller has
+    /// already required this path to reach the same window. A control or anything else that is not plain row content
+    /// appearing over the row since the tap, an element now offering the press, an action list that cannot be read
+    /// or web content stops it, as it would the tap itself.
     static func rowStillHit<Node>(path: [Node], roles: [String?], subroles: [String?] = [], actions: [ActionLookup],
                                   web: Bool, cellPressIsBody: Bool = false, row: Node, container: Node,
+                                  leaf: Node? = nil, section: Node? = nil,
                                   same: (Node, Node) -> Bool) -> Bool {
         guard let found = nativeSelection(roles: roles, subroles: subroles, actions: actions, web: web,
                                           cellPressIsBody: cellPressIsBody),
-              found.container < path.count else { return false }
-        return same(path[found.item], row) && same(path[found.container], container)
+              found.item < path.count, found.container < path.count,
+              same(path[found.item], row), same(path[found.container], container) else { return false }
+        if let leaf {
+            guard same(path[0], leaf) else { return false }
+        }
+        if let section {
+            let at = found.item + 1
+            guard at < path.count, same(path[at], section) else { return false }
+        }
+        return true
     }
 
     /// Where a tap goes on its verified hit path, leaf first: the nearest element whose action list lists the
