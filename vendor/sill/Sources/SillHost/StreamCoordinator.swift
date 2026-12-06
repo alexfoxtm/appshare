@@ -11736,8 +11736,10 @@ extension StreamCoordinator {
             return (element, mirror.bounds)
         }
         mirrorFocusedKeyboard = ScopedFocusedKeyboard(pid: clicked.pid, scope: scope, target: target,
-                                                       requiresTapForFocus: true) { [weak self] hint in
-            guard let self, hint.state == .none ? captureCurrent() : current() else { return }
+                                                       requiresTapForFocus: true,
+                                                       admits: { $0 == .none ? captureCurrent() : current() }) {
+            [weak self] hint in
+            guard let self else { return }
             self.sendMirrorFieldFocus(hint.state, frame: hint.frame, capture: mirror, connection: connection,
                                       scope: scope, current: captureCurrent)
         }

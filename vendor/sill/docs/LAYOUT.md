@@ -6,7 +6,8 @@ Below, "this file" means CLAUDE.md, and "Build and run below" means docs/BUILD-A
 - `Sources/StreamProtocol/ScopedFieldFocus.swift` defines kind 207 and the
   focus sequence attached to kind 8. `Sources/SillHost/ScopedFocusedKeyboard.swift`
   observes the focused editor and gates plain input for the exact scoped share.
-  `ScopedKeyboardDelivery.swift` checks Secure Event Input ownership and posts
+  `ScopedFocusSample.swift` decides what each of its samples sends, checked in
+  `Tests/checks/scoped-focus-sample`. `ScopedKeyboardDelivery.swift` checks Secure Event Input ownership and posts
   keyboard events. iPad uses the responder in `iOSClient/InlineFieldInput.swift`. Galaxy uses
   `ScopedKeyboardState` and the existing native IME input view in `StreamView`.
   Pure checks live in `Tests/checks/scoped-field-focus`.

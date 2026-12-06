@@ -1,0 +1,8 @@
+Sources/StreamProtocol/Compatibility.swift
+Sources/StreamProtocol/Input.swift
+Sources/StreamProtocol/ScopedDivider.swift
+Sources/StreamProtocol/ScopedFieldFocus.swift
+Sources/StreamProtocol/StreamMessage.swift
+Sources/StreamProtocol/Switcher.swift
+Sources/SillHost/ScopedFocusSample.swift
+flags: -package-name sill

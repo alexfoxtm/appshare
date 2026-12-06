@@ -6,45 +6,39 @@ import StreamProtocol
 /// Owns focus metadata and exact-editor input for one published scoped share.
 @MainActor
 final class ScopedFocusedKeyboard {
-    private struct Focus: Equatable {
-        var state: ScopedFieldFocus.State = .none
-        var editor: AXUIElement?
-        var focused: AXUIElement?
-        var window: AXUIElement?
-    }
-
     private struct Context {
         let path: [AXUIElement]
         let window: AXUIElement
         let focusedPID: pid_t
     }
 
+    private typealias Sampler = ScopedFocusSampler<AXUIElement, AXUIElement, Context, ScopedAXAccess>
+    private typealias Focus = Sampler.Focus
+
     private let pid: pid_t
     private let app: AXUIElement
-    private let scope: String
     private let target: () -> (AXUIElement, CGRect)?
     private let secureInputOwner: () -> pid_t?
+    private let admits: (ScopedFieldFocus.State) -> Bool
     private let publish: (ScopedFieldFocus) -> Void
-    private let requiresTapForFocus: Bool
+    private let sampler: Sampler
     private var observation: AXObserver?
     private var activation: [NSObjectProtocol] = []
     private var pending: Task<Void, Never>?
-    private var tapPoint: CGPoint?
-    private var tapDeadline: TimeInterval?
-    private var focus = Focus()
-    private var hint: ScopedFieldFocus?
 
+    /// `admits` is checked for every hint before it is sent.
     init(pid: pid_t, scope: String, target: @escaping () -> (AXUIElement, CGRect)?,
          secureInputOwner: @escaping () -> pid_t? = ScopedKeyboardDelivery.consoleSecureInputOwner,
          requiresTapForFocus: Bool = false,
+         admits: @escaping (ScopedFieldFocus.State) -> Bool = { _ in true },
          publish: @escaping (ScopedFieldFocus) -> Void) {
         self.pid = pid
         self.app = AXUIElementCreateApplication(pid)
-        self.scope = scope
         self.target = target
         self.secureInputOwner = secureInputOwner
+        self.admits = admits
         self.publish = publish
-        self.requiresTapForFocus = requiresTapForFocus
+        self.sampler = Sampler(scope: scope, requiresTapForFocus: requiresTapForFocus)
         var observer: AXObserver?
         if AXObserverCreate(pid, { _, _, _, context in
             guard let context else { return }
@@ -74,10 +68,7 @@ final class ScopedFocusedKeyboard {
     }
 
     func refresh(afterTapAt point: CGPoint? = nil) {
-        if let point {
-            tapPoint = point
-            if requiresTapForFocus { tapDeadline = ProcessInfo.processInfo.systemUptime + 0.75 }
-        }
+        if let point { sampler.tap(at: point, now: ProcessInfo.processInfo.systemUptime) }
         pending?.cancel()
         pending = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
@@ -86,55 +77,16 @@ final class ScopedFocusedKeyboard {
     }
 
     private func publishCurrent() {
-        let awaitingTap = requiresTapForFocus && tapDeadline.map { ProcessInfo.processInfo.systemUptime < $0 } == true
-        let point = !requiresTapForFocus || awaitingTap ? tapPoint : nil
-        if !awaitingTap {
-            tapPoint = nil
-            tapDeadline = nil
-        }
-        defer {
-            if requiresTapForFocus, tapPoint != nil,
-               tapDeadline.map({ ProcessInfo.processInfo.systemUptime < $0 }) == true {
-                refresh()
-            }
-        }
-        let access = ScopedAXAccess()
-        let window = target()
-        let current = readContext(window: window?.0, access: access).map { readFocus($0, access: access) } ?? Focus()
-        let tappedEditor = point.flatMap { point in
-            current.editor.flatMap { access.frame(of: $0)?.contains(point) }
-        } == true
-        if requiresTapForFocus {
-            if current.state == .text {
-                // The focused editor may survive a toolbar click or change through Tab/Return.
-                // Keep observing it without reopening a keyboard the person dismissed.
-                guard tappedEditor else {
-                    focus = current
-                    return
-                }
-                tapPoint = nil
-                tapDeadline = nil
-            } else if current.state == .secure {
-                tapPoint = nil
-                tapDeadline = nil
-            }
-        }
-        if hint != nil, current == focus {
-            // A re-tap can reopen the keyboard without an AX focus-change notification.
-            guard tappedEditor else { return }
-        }
-        focus = current
-        var frame: ScopedFieldFocus.Frame?
-        if current.state == .text, let editor = current.editor, let bounds = window?.1,
-           let rect = access.frame(of: editor)?.intersection(bounds), !rect.isEmpty, bounds.width > 0, bounds.height > 0 {
-            let x = (rect.minX - bounds.minX) / bounds.width
-            let y = (rect.minY - bounds.minY) / bounds.height
-            frame = .init(x: x, y: y, width: min(1 - x, rect.width / bounds.width),
-                          height: min(1 - y, rect.height / bounds.height))
-        }
-        let next = ScopedFieldFocus(scope: scope, seq: (hint?.seq ?? 0) + 1, state: current.state, frame: frame)
-        hint = next
-        publish(next)
+        let outcome = sampler.sample(Sampler.IO(
+            now: { ProcessInfo.processInfo.systemUptime },
+            target: target,
+            budget: { ScopedAXAccess(deadline: $0) },
+            readContext: { self.readContext(window: $0, access: $1) },
+            readFocus: { self.readFocus($0, access: $1) },
+            frame: { $1.frame(of: $0) },
+            admits: admits))
+        if let next = outcome.publish { publish(next) }
+        if outcome.resample { refresh() }
     }
 
     private var frontmost: Bool {
@@ -175,7 +127,7 @@ final class ScopedFocusedKeyboard {
 
     @discardableResult
     func apply(_ event: InputEvent, payload: Data) -> Bool {
-        guard let hint, hint.matchesInput(payload), let sharedWindow = target()?.0 else { return false }
+        guard let hint = sampler.hint, hint.matchesInput(payload), let sharedWindow = target()?.0 else { return false }
 
         let result = ScopedKeyboardDelivery.post(event, to: pid, layoutOnly: hint.state != .text) {
             let access = ScopedAXAccess()
@@ -184,7 +136,7 @@ final class ScopedFocusedKeyboard {
                 return false
             }
             let current = hint.state == .none ? Focus() : readFocus(context, access: access)
-            guard ScopedKeyboardDelivery.allowsFocus(hint: hint.state, live: current.state, sameEditor: current == focus),
+            guard ScopedKeyboardDelivery.allowsFocus(hint: hint.state, live: current.state, sameEditor: current == sampler.focus),
                   target()?.0 == sharedWindow, let focused = context.path.first,
                   ScopedKeyboardDelivery.allowsSystemFocus(app: pid, focusedPID: context.focusedPID,
                                                             focused: focused, read: access.element) else {
