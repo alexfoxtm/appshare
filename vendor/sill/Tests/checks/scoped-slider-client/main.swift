@@ -6,6 +6,12 @@ import Foundation
 var fails = 0, passes = 0
 func check(_ ok: Bool, _ name: String) { if ok { passes += 1; print("ok   \(name)") } else { fails += 1; print("FAIL \(name)") } }
 func token(_ n: Int) -> String { String(format: "90000000-0000-4000-8000-%012d", n) }
+extension ScopedSliderModel {
+    /// A link that takes every set, unless a check hands `set` its own.
+    mutating func set(_ value: Double, liveScope: String?, route: String?, edit: String) -> ScopedSlider? {
+        set(value, liveScope: liveScope, route: route, edit: edit) { _ in true }
+    }
+}
 
 let scope = token(1), otherScope = token(2), route = "c1|1.0|window(11)|g1"
 func list(slider: Bool = true, tap: Int? = ScopedFieldTap.generation, tapScope: String? = scope,
@@ -193,9 +199,7 @@ _ = model.open(.open(scope: scope, target: token(22), tap: token(106), value: 0.
 _ = model.set(0.75, liveScope: scope, route: route, edit: token(221))
 var sent: [Double] = []
 func release(_ value: Double, edit: Int) -> Bool {
-    guard let set = model.set(value, liveScope: scope, route: route, edit: token(edit)) else { return false }
-    sent.append(set.value!)
-    return true
+    model.set(value, liveScope: scope, route: route, edit: token(edit)) { sent.append($0.value!); return true } != nil
 }
 var during = ScopedSliderModel.Drag(position: model.adjustment!.position(of: 0.75), value: model.adjustment!.shown)
 during.moved(to: 0.9, on: model.adjustment!)
@@ -215,6 +219,31 @@ retiring.moved(to: 0.3, on: model.adjustment!)
 _ = model.result(.result(scope: scope, target: token(22), edit: token(225), status: .refused, value: 0.85))
 check(retiring.ended(lifted: true, on: model.adjustment!) { release($0, edit: 226) } == 0.85 && sent == [0.9, 0.5],
       "refused during the drag, then lifted elsewhere: nothing sent, the Mac's 0.85 shows")
+
+// The link would not take a set (its connection held for a move): nothing awaits a result, the note says so, and the
+// same value can be released again once it takes it.
+model.tapped(token: token(107), scope: scope, route: route)
+_ = model.open(.open(scope: scope, target: token(23), tap: token(107), value: 0.25, minimum: 0, maximum: 1, allowed: nil,
+                     label: nil), liveScope: scope, route: route)
+var offered = 0
+check(model.set(0.8, liveScope: scope, route: route, edit: token(227)) { _ in offered += 1; return false } == nil
+      && offered == 1 && model.adjustment?.pending == nil && model.adjustment?.shown == 0.25
+      && model.adjustment?.undelivered == true && model.adjustment?.note == "Couldn't send that to the Mac. Try again.",
+      "the link refused 0.8: nothing pending, 0.25 shown, and the note says it was not sent")
+var held = ScopedSliderModel.Drag(position: model.adjustment!.position(of: 0.25), value: model.adjustment!.shown)
+held.moved(to: 0.8, on: model.adjustment!)
+check(held.ended(lifted: true, on: model.adjustment!) { _ in false } == 0.25,
+      "the touch whose set the link refused goes back to the 0.25 shown")
+let retried = model.set(0.8, liveScope: scope, route: route, edit: token(228))
+check(retried?.value == 0.8 && model.adjustment?.pending?.edit == token(228) && model.adjustment?.undelivered == false
+      && model.adjustment?.note == "Setting on the Mac…", "0.8 released again on a live link: sent once")
+check(model.set(0.6, liveScope: scope, route: route, edit: token(229)) { _ in false } == nil
+      && model.adjustment?.pending?.edit == token(228) && model.adjustment?.shown == 0.8 && model.adjustment?.undelivered == true,
+      "with 0.8 in flight the link refused 0.6: 0.8 still awaits its result")
+check(model.result(.result(scope: scope, target: token(23), edit: token(228), status: .set, value: 0.8))
+      && model.adjustment?.macValue == 0.8 && model.set(0.8, liveScope: scope, route: route, edit: token(230)) == nil
+      && model.adjustment?.undelivered == false && model.adjustment?.note == nil,
+      "0.8's result applies; a release where the Mac is clears the note and sends nothing")
 
 // Refused with no readback: the Mac may have changed the field, so no value is named as the one it kept.
 model.tapped(token: token(108), scope: scope, route: route)

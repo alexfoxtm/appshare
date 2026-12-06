@@ -8,9 +8,9 @@ import UIKit
 /// (`StreamClient.setScopedSlider`) when the thumb ended somewhere new. A cancelled touch (a system gesture or the app
 /// leaving the front took it), a lift where the touch began, or a release that sent nothing returns to the adjustment's
 /// latest value, including a result that came while the finger was down, and sends nothing. What the Mac reads back
-/// replaces the preview. A refusal or a result the Mac could not read back leaves the slider inactive with a note, and
-/// a value it did not read back is never shown as its value. VoiceOver adjusts it a step at a time, each step one value
-/// sent. Closing sends nothing.
+/// replaces the preview. A set the connection would not take says so and can be released again. A refusal or a result
+/// the Mac could not read back leaves the slider inactive with a note, and a value it did not read back is never shown
+/// as its value. VoiceOver adjusts it a step at a time, each step one value sent. Closing sends nothing.
 struct ScopedSliderCard: View {
     let adjustment: ScopedSliderModel.Adjustment
     /// Sends a released value; true when it went out.

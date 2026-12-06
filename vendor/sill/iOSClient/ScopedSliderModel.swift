@@ -11,11 +11,13 @@ import StreamProtocol
 /// latest tagged release on the same share scope and input route (connection, session, window and switch scope) can
 /// open one. The adjustment previews a drag here (`Drag`) and sends one `set` per lift that moved the thumb, and only
 /// when the value differs from what the Mac holds or was last asked for; a cancelled touch sends nothing, and the
-/// control goes back to the adjustment's latest value, whatever answered while the finger was down. Only the latest
-/// set's `result` applies: it carries what the Mac read back, which can differ from the request when the slider snaps.
-/// A refusal, or a write without a readback, retires the adjustment: nothing is retried; without a readback the Mac's
-/// value is unknown and nothing is shown as its value. A new tagged release, a changed scope or route, the
-/// person's dismissal, the scene leaving the front or a new connection ends it: nothing more is sent or applied.
+/// control goes back to the adjustment's latest value, whatever answered while the finger was down. A set the link
+/// would not take (the connection is held for a move) is never left waiting: the adjustment stays where it was, says
+/// so, and the same value can be released again. Only the latest set's `result` applies: it carries what the Mac read
+/// back, which can differ from the request when the slider snaps. A refusal, or a write without a readback, retires
+/// the adjustment: nothing is retried; without a readback the Mac's value is unknown and nothing is shown as its value.
+/// A new tagged release, a changed scope or route, the person's dismissal, the scene leaving the front or a new
+/// connection ends it: nothing more is sent or applied.
 ///
 /// Pure, main thread in StreamClient; checked in Tests/checks/scoped-slider-client.
 struct ScopedSliderModel: Equatable {
@@ -50,6 +52,9 @@ struct ScopedSliderModel: Equatable {
         var retired = false
         /// The set awaiting its result.
         var pending: Pending?
+        /// The person's latest release never left this device: the link would not take its set, so nothing awaits a
+        /// result for it and the same value can be released again.
+        var undelivered = false
         /// The latest answered set's status.
         var status: ScopedSlider.Status?
 
@@ -110,9 +115,10 @@ struct ScopedSliderModel: Equatable {
             return self.value(at: value + (up ? 1 : -1) * (maximum - minimum) / 20)
         }
 
-        /// The line under the slider: a set awaiting its result, or why the slider went
+        /// The line under the slider: a release that never left, a set awaiting its result, or why the slider went
         /// inactive. Only a value the Mac read back is named as the one it kept.
         var note: String? {
+            if undelivered { return "Couldn't send that to the Mac. Try again." }
             if pending != nil { return "Setting on the Mac…" }
             if status == .refused {
                 return confirmed ? "The Mac kept \(readout(macValue))." : "The Mac didn't take the change."
@@ -209,23 +215,30 @@ struct ScopedSliderModel: Equatable {
         return true
     }
 
-    /// The person released the control at `value`: the `set` to send, under the fresh token `edit`, or nil when
-    /// nothing should go (no live adjustment on this scope and route, or the value is what the Mac holds or was
-    /// already asked for).
-    mutating func set(_ value: Double, liveScope: String?, route: String?, edit: String) -> ScopedSlider? {
+    /// The person released the control at `value`: the `set` under the fresh token `edit`, handed to `send`, which
+    /// is true when the link took it. Returns the set when it went out; it then awaits its result. Nil when nothing
+    /// went: no live adjustment on this scope and route, the value is what the Mac holds or was already asked for, or
+    /// the link would not take it, which changes nothing but `undelivered`.
+    mutating func set(_ value: Double, liveScope: String?, route: String?, edit: String,
+                      send: (ScopedSlider) -> Bool) -> ScopedSlider? {
         guard var adjustment, !adjustment.retired, adjustment.scope == liveScope, adjustment.route == route,
               ScopedFieldEdit.isValidToken(edit) else { return nil }
         let requested = adjustment.snapped(value)
         // A set in flight already asks for this value; otherwise the Mac holds it, when that is known.
-        if let pending = adjustment.pending {
-            guard requested != pending.value else { return nil }
-        } else if adjustment.confirmed {
-            guard requested != adjustment.macValue else { return nil }
+        let unneeded = adjustment.pending.map { requested == $0.value }
+            ?? (adjustment.confirmed && requested == adjustment.macValue)
+        let set = ScopedSlider.set(scope: adjustment.scope, target: adjustment.target, edit: edit, value: requested)
+        guard !unneeded, send(set) else {
+            // The latest release asked for nothing new, or never left: only the note can change.
+            adjustment.undelivered = !unneeded
+            self.adjustment = adjustment
+            return nil
         }
         adjustment.pending = Pending(edit: edit, value: requested)
         adjustment.status = nil
+        adjustment.undelivered = false
         self.adjustment = adjustment
-        return .set(scope: adjustment.scope, target: adjustment.target, edit: edit, value: requested)
+        return set
     }
 
     /// The host's `result`: applied only to the open adjustment's latest set. True when it changed the adjustment.

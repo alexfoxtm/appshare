@@ -1646,17 +1646,20 @@ final class StreamClient: ObservableObject {
     }
 
     /// The person let go of the slider at `value`: one `set` on the open adjustment's scope and route, when the value
-    /// differs from what the Mac holds or was last asked for. True when it asked for one.
+    /// differs from what the Mac holds or was last asked for. True when it went out; a set the link would not take (a
+    /// held connection) is not left awaiting a result (`ScopedSliderModel.set`).
     @discardableResult
     func setScopedSlider(_ value: Double) -> Bool {
-        guard sliderTakesInput, let owner = connection,
-              let set = sliderModel.set(value, liveScope: sliderLiveScope, route: pressRoute?.scope,
-                                        edit: UUID().uuidString.lowercased()) else { return false }
+        guard sliderTakesInput, let owner = connection else { return false }
+        let link = sessionLink
+        let sent = sliderModel.set(value, liveScope: sliderLiveScope, route: pressRoute?.scope,
+                                   edit: UUID().uuidString.lowercased()) { set in
+            let message = StreamMessage(kind: .scopedSlider, timestamp: Date().timeIntervalSince1970,
+                                        isKeyframe: false, payload: set.encoded)
+            return link.sendOnCurrent(message.serialized(), connection: owner)
+        }
         publishScopedSlider()
-        let message = StreamMessage(kind: .scopedSlider, timestamp: Date().timeIntervalSince1970,
-                                    isKeyframe: false, payload: set.encoded)
-        _ = sessionLink.sendOnCurrent(message.serialized(), connection: owner)
-        return true
+        return sent != nil
     }
 
     /// The person closed the slider: nothing more is sent, and a late result changes nothing.
