@@ -103,6 +103,8 @@ let second = offers.issue([notes], for: s1, key: k1, scope: windowsMode, now: 20
 check(offers.resolve(offer: o1, id: ids[0], for: s1, key: k1, scope: windowsMode, now: 201) == .stale,
       "a newer catalog makes the older one stale")
 let o2 = second.offer.uuidString.lowercased(), n2 = second.ids[0].uuidString.lowercased()
+check(offers.resolve(offer: o1, id: n2, for: s1, key: k1, scope: windowsMode, now: 201) == .stale,
+      "the older catalog's id with a current app's id resolves nothing")
 check(offers.resolve(offer: o2, id: n2, for: s1, key: k1, scope: windowsMode, now: 201) == .entry(notes), "the newer one resolves")
 _ = offers.issue([calendar], for: s2, key: k2, scope: mirrorMode, now: 210)
 offers.revoke(key: k1)
@@ -130,11 +132,12 @@ let bottom = MacDockLayout.items([
     tile("/Users/u/Downloads", subrole: "AXFolderDockItem", at: CGPoint(x: 900, y: 1000)),
     tile("/Applications/Calendar.app", running: nil, at: CGPoint(x: 200, y: 1000)),
     tile("/Users/u/Documents/Report.pdf", at: CGPoint(x: 400, y: 1000)),
+    tile("/Users/u/Downloads/Installer.app", subrole: "AXFileDockItem", at: CGPoint(x: 450, y: 1000)),
     tile("https://example.com/Evil.app", at: CGPoint(x: 500, y: 1000)),
     tile("/Applications/Finder.app", running: true, at: CGPoint(x: 600, y: 1000)),
 ])
 check(bottom.map(\.url.lastPathComponent) == ["Finder.app", "Calendar.app", "Notes.app"],
-      "a bottom Dock: application tiles left to right; separators, folders, files, web URLs and repeats left out")
+      "a bottom Dock: application tiles left to right; separators, folders, files (an .app file tile too), web URLs and repeats left out")
 check(bottom.map(\.running) == [true, false, true], "the running flags follow, unknown as closed")
 let side = MacDockLayout.items([
     tile("/Applications/B.app", at: CGPoint(x: 0, y: 400)),
