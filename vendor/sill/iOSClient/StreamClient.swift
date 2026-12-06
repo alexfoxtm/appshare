@@ -1169,6 +1169,10 @@ final class StreamClient: ObservableObject {
     @Published private(set) var viewerModeNotice: String?
     @Published private var presentedMirrorInputPicture: ViewerModeState.MirrorInputPicture?
     @Published private(set) var mirrorFieldFocus: ScopedFieldFocus?
+    /// The person's latest Mirror release this connection sent tagged (`ScopedFieldTap.taggedMirrorRelease`), with the
+    /// grant and picture it went to. Nil before one, after an untagged release, a new picture or connection, and once the
+    /// person puts the keyboard away (`forgetMirrorTap`).
+    private var mirrorLatestTap: (token: String, scope: String, picture: ViewerModeState.MirrorInputPicture)?
     private var viewerModeRequest: ViewerModeRequest?
     private var viewerModeAttempt: UUID?
     private var viewerModeNeedsTerminal = false
@@ -1247,8 +1251,38 @@ final class StreamClient: ObservableObject {
     func sendViewerMirrorInput(_ event: InputEvent, scope: String) {
         guard mirrorInputScope == scope else { return }
         if TextInputRules.movesCaret(event) { onCaretMayMove?() }
-        _ = sendViewerMirrorMessage(.input, payload: Wire.encode(event), scope: scope)
+        guard case .pointer(.leftUp, _, _) = event, mirrorEchoesTaps else {
+            _ = sendViewerMirrorMessage(.input, payload: Wire.encode(event), scope: scope)
+            return
+        }
+        // Each release is the person's newest tap: only the text hint echoing it may open the keyboard.
+        mirrorLatestTap = nil
+        let token = UUID().uuidString.lowercased()
+        guard let tagged = ScopedFieldTap.taggedMirrorRelease(event, fieldTap: token, scope: scope) else {
+            _ = sendViewerMirrorMessage(.input, payload: Wire.encode(event), scope: scope)
+            return
+        }
+        if sendViewerMirrorMessage(.input, payload: tagged, scope: scope),
+           let picture = viewerModeState?.mirrorInputPicture {
+            mirrorLatestTap = (token, scope, picture)
+        }
     }
+
+    /// The Mac echoes the token of a tagged Mirror release in the text hint that answers it (`ViewerMirrorState.fieldTap`).
+    private var mirrorEchoesTaps: Bool { viewerMirror?.fieldTap == ScopedFieldTap.mirrorGeneration }
+
+    /// Whether a current Mirror text hint may open the keyboard by itself. A Mac that echoes taps: only the hint that
+    /// answers the person's latest release, on its grant and picture, while they have not put the keyboard away since.
+    /// An older Mac: the view's own rule decides (ContentView's `mirrorKeyboardPutAway`).
+    func mirrorHintAnswersLatestTap(_ hint: ScopedFieldFocus) -> Bool {
+        guard mirrorEchoesTaps else { return true }
+        guard let tap = mirrorLatestTap, let echo = hint.fieldTap else { return false }
+        return echo == tap.token && hint.scope == tap.scope && mirrorInputScope == tap.scope
+            && viewerModeState?.mirrorInputPicture == tap.picture
+    }
+
+    /// The person put the Mirror keyboard away: no answer to a tap from before opens it again.
+    func forgetMirrorTap() { mirrorLatestTap = nil }
 
     @discardableResult
     func sendViewerMirrorGesture(_ gesture: TrackpadGesture, scope: String) -> Bool {
@@ -1388,6 +1422,7 @@ final class StreamClient: ObservableObject {
         if next != nil, !hasNegotiatedViewerModes { hasNegotiatedViewerModes = true }
         if viewerModeState?.mirrorInputPicture != next?.mirrorInputPicture || locked {
             presentedMirrorInputPicture = nil
+            mirrorLatestTap = nil
             if let hint = mirrorFieldFocus, hint.scope == next?.mirror?.controlScope {
                 retireVisibleMirrorFieldFocus()
             } else {
@@ -4431,6 +4466,7 @@ final class StreamClient: ObservableObject {
             hello.mirrorAutomaticControl = 1
             hello.scopedFieldFocus = ScopedFieldFocus.generation
             hello.mirrorFieldFocus = 1
+            hello.mirrorFieldTap = ScopedFieldTap.mirrorGeneration
             hello.mirrorWorkspaces = ViewerMirrorState.Workspaces.version
             hello.compactQuality = 1
             hello.viewerCredit = 1
@@ -5345,6 +5381,7 @@ final class StreamClient: ObservableObject {
         scopedPictureScope = nil
         presentedMirrorInputPicture = nil
         mirrorFieldFocus = nil
+        mirrorLatestTap = nil
         windowPicker = nil
         pickerDeniedUntil = nil
         pickerLastRequest.removeAll()
@@ -6573,6 +6610,7 @@ final class StreamClient: ObservableObject {
         scopedPictureScope = nil
         presentedMirrorInputPicture = nil
         mirrorFieldFocus = nil
+        mirrorLatestTap = nil
         windowPicker = nil
         pickerDeniedUntil = nil
         pickerLastRequest.removeAll()

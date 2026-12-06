@@ -204,7 +204,8 @@ struct ContentView: View {
     @State private var mirrorKeyboardWaiting: ScopedFieldFocus?
     /// The person put the Mirror keyboard away themselves (its Hide key, the Keyboard button): a text hint answering a
     /// tap from before does not bring it back. Their next press on the picture, the Keyboard button, opening the controls
-    /// or a new grant ends it.
+    /// or a new grant ends it. A Mac that echoes taps also forgets the tap before (`StreamClient.forgetMirrorTap`): only
+    /// the hint answering a later release opens it, whatever else they press meanwhile.
     @State private var mirrorKeyboardPutAway = false
     @State private var mirrorTrackpad = false
     @State private var mirrorToolbarWidth = CGFloat.infinity
@@ -681,7 +682,10 @@ struct ContentView: View {
         .clipped()
         .onAppear {
             client.onCaretMayMove = { [weak mirrorOverlay] in mirrorOverlay?.caretMayHaveMoved() }
-            mirrorOverlay.onPersonPutAway = { mirrorKeyboardPutAway = true }
+            mirrorOverlay.onPersonPutAway = {
+                mirrorKeyboardPutAway = true
+                client.forgetMirrorTap()
+            }
         }
     }
 
@@ -696,6 +700,7 @@ struct ContentView: View {
     /// down; shown here, it is theirs again.
     private func toggleMirrorKeyboard() {
         mirrorKeyboardPutAway = mirrorKeyboard
+        if mirrorKeyboard { client.forgetMirrorTap() }
         mirrorKeyboardAutomatic = false
         mirrorOverlay.toggleKeyboard()
     }
@@ -735,7 +740,8 @@ struct ContentView: View {
         }
         guard let hint, client.mirrorInputScope == hint.scope, scenePhase == .active,
               !choosingMode, !showingMirrorPreviews,
-              !HardwareKeyboardMonitor.shared.attached, !mirrorKeyboard, !mirrorKeyboardPutAway else { return }
+              !HardwareKeyboardMonitor.shared.attached, !mirrorKeyboard, !mirrorKeyboardPutAway,
+              client.mirrorHintAnswersLatestTap(hint) else { return }
         guard !mirrorControlsHoldKeyboard else {
             mirrorKeyboardWaiting = hint
             return
