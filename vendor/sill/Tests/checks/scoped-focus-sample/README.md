@@ -14,8 +14,8 @@ the tap sends one `text` before it expires, and a focus notification while the p
 `none` that would close the keyboard; a password field focused then still sends `secure`. A Mirror
 control scope that ends during that check,
 read from the real `ScopedPublication`, sends nothing. A window check, an answer or an admission check
-that ends after the tap's deadline sends nothing late, reads nothing more and schedules no further
-sample. A tap's hint carries the tap's deadline, which `ScopedTapDeadline` (the network queue's send
+that ends after the tap's deadline cannot publish a hint for that tap. A pending focus notification
+can still read the current state after expiry and report a password field or loss of focus. A tap's hint carries the tap's deadline, which `ScopedTapDeadline` (the network queue's send
 point uses it) refuses once passed; other hints carry none. A retry that comes after its tap expired
 sends nothing (a secure field focused meanwhile included), and a focus notification still does. The
 `none` for a tap released over no admitted window carries the same deadline as a tap the sampler handles
@@ -27,9 +27,12 @@ the Mac's `secure` or `none`, untimed, so the viewer leaves `text`, with or with
 sample never sends a dropped `text` late, which still needs a live tap. A hint delivered in time is not
 sent again, and a drop reported after a later hint asks for nothing and changes nothing.
 
-When the observer samples (`ScopedSampleSchedule`), checked with the real plan in a model of the main
-actor: a tap or a focus notification starts the 100 ms wait again, while a retry and a drop report never
-postpone a sample that already waits. An older hint's drop report that lands while a newer edit tap's
+The observer uses one timer for the Mirror tap retry and the settled focus check. A new tap starts a
+100 ms wait. During that tap, a focus notification schedules its own settled read and preserves the
+next tap retry. The retry cadence accounts for actual read time and excludes timer wake-up delay.
+When the next regular retry would exceed the deadline, the host makes a final check if time permits.
+A focus change after that final check can request an immediate read while the tap is still valid.
+App Windows keeps its 100 ms focus debounce. An older hint's drop report that lands while a newer edit tap's
 sample waits leaves that sample at its time (102 ms after the tap), so the tap's `text` goes out before
 its deadline; under 29f33c5d the report restarted the wait and the tap sent nothing. A drop report with
 nothing waiting samples once and resends the Mac's `secure`; one that lands while a retry waits turns it

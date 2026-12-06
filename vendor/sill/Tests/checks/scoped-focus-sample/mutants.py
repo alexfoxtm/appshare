@@ -48,7 +48,7 @@ M += [
      "        guard !waiting else { return false }\n        waiting = true\n        return true\n"),
     ("a drop report never asks for a sample", F, RECONCILE, "        retry = false\n        return false\n"),
     ("a focus notification keeps a waiting retry a retry", F,
-     "        waiting = true\n        retry = false\n        return true\n", "        waiting = true\n        return true\n"),
+     "        waiting = true\n        retry = false\n        return Self.delay\n", "        waiting = true\n        return Self.delay\n"),
     ("a retry replaces a waiting sample", F, "        guard !waiting else { return false }\n        waiting = true\n        retry = true\n",
      "        waiting = true\n        retry = true\n"),
     ("a sample that ran still counts as waiting", F, "        defer { retry = false }\n        waiting = false\n",

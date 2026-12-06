@@ -73,15 +73,18 @@ final class ScopedFocusedKeyboard {
     /// `fieldTap`: the Mirror viewer's accepted token for this release, echoed by the text hint it finds.
     func refresh(afterTapAt point: CGPoint? = nil, fieldTap: String? = nil) {
         if let point { sampler.tap(at: point, now: ProcessInfo.processInfo.systemUptime, fieldTap: fieldTap) }
-        let pendingMirrorTap = point == nil && sampler.requiresTapForFocus && sampler.tapPoint != nil
-        if samplePlan.notify(keepDueTime: pendingMirrorTap) { wait() }
+        if let delay = samplePlan.notify(pendingTapDeadline: point == nil ? sampler.tapDeadline : nil) {
+            wait(for: delay)
+        }
     }
 
     /// Starts the plan's wait, in place of any pending one (`ScopedSampleSchedule`).
     private func wait(for delay: TimeInterval = ScopedSampleSchedule.delay) {
         pending?.cancel()
+        let wake = ContinuousClock.now.advanced(by: .seconds(delay))
+        let tolerance: Duration? = sampler.tapDeadline == nil ? nil : .zero
         pending = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            do { try await Task.sleep(until: wake, tolerance: tolerance, clock: .continuous) } catch { return }
             // A wait cancelled after its sleep ended must not run: the plan already belongs to its replacement.
             guard !Task.isCancelled else { return }
             self?.publishCurrent()

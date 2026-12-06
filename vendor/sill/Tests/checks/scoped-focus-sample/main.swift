@@ -746,8 +746,9 @@ final class Observer {
     /// `refresh(afterTapAt:)`, or `refresh()` with no point (a focus notification).
     func refresh(afterTapAt point: CGPoint? = nil) {
         if let point { sampler.tap(at: point, now: mac.clock) }
-        let pendingMirrorTap = point == nil && sampler.requiresTapForFocus && sampler.tapPoint != nil
-        if plan.notify(keepDueTime: pendingMirrorTap, now: mac.clock) { due = mac.clock + 0.1 }
+        if let delay = plan.notify(pendingTapDeadline: point == nil ? sampler.tapDeadline : nil, now: mac.clock) {
+            due = mac.clock + delay
+        }
     }
 
     /// The observer's `publishCurrent`, at the time its wait ends.
@@ -882,14 +883,14 @@ do {
     let o = Observer()
     o.mac.focus = .init()
     o.post(at: 0) { o.refresh(afterTapAt: inEditor) }
-    o.post(at: 0.630) {
+    o.post(at: 0.530) {
         o.mac.focus = .init(state: .text, editor: editor)
         o.mac.frames.removeValue(forKey: editor)
         o.refresh()
     }
-    o.post(at: 0.715) { o.mac.frames[editor] = editorRect }
+    o.post(at: 0.615) { o.mac.frames[editor] = editorRect }
     o.run(until: 1)
-    check(o.viewer?.state == .text && near(o.mac.sent.last?.at, 0.730),
+    check(o.viewer?.state == .text && near(o.mac.sent.last?.at, 0.630),
           "a frame that settles after the retry is available at the notification's original read", o.mac)
 }
 
@@ -908,8 +909,7 @@ for settled in [ScopedFieldFocus.State.secure, .none] {
 }
 
 do {
-    // A focus notification while the tap's retry waits replaces it with an ordinary sample: after the tap expired,
-    // a password field that took focus is still sent.
+    // A late password focus notification is handled before the tap expires.
     let o = Observer()
     o.post(at: 0) { o.refresh(afterTapAt: inEditor) }
     o.post(at: 1) { o.refresh(afterTapAt: onToolbar) }
@@ -918,19 +918,38 @@ do {
         o.refresh()
     }
     o.run(until: 2.5)
-    check(o.mac.sent.map(\.hint.state) == [.text, .secure] && near(o.mac.sent.last?.at, 1.8)
+    check(o.mac.sent.map(\.hint.state) == [.text, .secure] && o.mac.sent.last.map { (1.72..<1.75).contains($0.at) } == true
             && o.viewer?.state == .secure,
-          "a focus notification while the tap's retry waits: secure goes out at the waiting sample time, 1.800, after the tap expired", o.mac)
+          "secure focus at 1.720 is sampled before the pending tap expires at 1.750", o.mac)
+}
+
+// A window notification at 0.360 must not move the tap's 0.700 retry when an editor settles later.
+for (readyAt, notifyEditor, expectedRead) in [(0.690, false, 0.700), (0.690, true, 0.700), (0.718, false, 0.725)] {
+    let o = Observer()
+    o.mac.focus = .init()
+    o.post(at: 0) { o.refresh(afterTapAt: inEditor) }
+    o.post(at: 0.360) {
+        o.mac.focus = .init(state: .text, editor: editor)
+        o.mac.frames.removeValue(forKey: editor)
+        o.refresh()
+    }
+    o.post(at: readyAt) {
+        o.mac.frames[editor] = editorRect
+        if notifyEditor { o.refresh() }
+    }
+    o.run(until: 1)
+    check(o.viewer?.state == .text && near(o.mac.sent.last?.at, expectedRead),
+          "window focus settles between retries; the tap reads the frame at \(expectedRead) (second notice: \(notifyEditor))", o.mac)
 }
 
 do {
     // The plan itself.
     var plan = ScopedSampleSchedule()
-    check(plan.notify() && plan.waiting && !plan.fire() && !plan.waiting, "plan: a notification's sample is ordinary")
+    check(plan.notify() == ScopedSampleSchedule.delay && plan.waiting && !plan.fire() && !plan.waiting, "plan: a notification's sample is ordinary")
     check(plan.resample() && plan.retry && plan.fire() && !plan.waiting && !plan.retry,
           "plan: a retry after a sample starts a wait of its own, and samples as a retry")
     _ = plan.resample()
-    check(plan.notify() && !plan.retry && !plan.fire(), "plan: a notification restarts a waiting retry as ordinary")
+    check(plan.notify() == ScopedSampleSchedule.delay && !plan.retry && !plan.fire(), "plan: a notification restarts a waiting retry as ordinary")
     _ = plan.notify()
     check(!plan.resample() && !plan.retry && !plan.fire(), "plan: a retry never replaces a waiting sample")
     check(plan.reconcile() && plan.waiting && !plan.fire(), "plan: a drop report with nothing waiting starts a wait")
