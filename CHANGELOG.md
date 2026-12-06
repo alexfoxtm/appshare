@@ -4,6 +4,14 @@ All notable changes to AppShare are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.6.2, build 293
+
+- Full Screen Mirror fills the viewer by default. Switch to Fit to see the entire display. Each viewer remembers the setting.
+- Open the bottom Dock to switch displays or Mac desktops. It closes after a selection or three seconds of inactivity. Desktop tiles use labels. Window previews remain available in the app picker.
+- In App Windows, the Dock lists the shared app’s windows and includes an Other Apps tile.
+
+[Build 293 release notes](https://github.com/alexfoxtm/appshare/releases/tag/v0.6.2-293)
+
 ## [0.6.2] — build 184 for iPhone and iPad
 
 Installed on iPhone Duo and MJ iPad on 2026-12-02. [iOS release v0.6.2-184](https://github.com/alexfoxtm/appshare/releases/tag/v0.6.2-184)
