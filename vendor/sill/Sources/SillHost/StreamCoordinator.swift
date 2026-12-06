@@ -11712,7 +11712,7 @@ extension StreamCoordinator {
         ScopedAXActions.enableManualAccessibility(for: app) {
             current() && Self.frontWindow(at: point)?.id == clicked.id
         }
-        var provedWindow: AXUIElement?
+        var provedWindow = ScopedProvedWindow<AXUIElement>()
         let target = { () -> (AXUIElement, CGRect)? in
             guard current(),
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == clicked.pid,
@@ -11723,19 +11723,15 @@ extension StreamCoordinator {
                   let raw = row[kCGWindowBounds as String] as? NSDictionary,
                   let bounds = CGRect(dictionaryRepresentation: raw as CFDictionary),
                   bounds.intersects(mirror.bounds) else { return nil }
-            if let element = provedWindow,
-               !WindowSizer.isFocused(element, pid: clicked.pid)
-                || !WindowSizer.mirrorElementIsCurrent(element, windowID: clicked.id, pid: clicked.pid,
-                                                       bounds: bounds, allowsAction: current) {
-                provedWindow = nil
-            }
-            if provedWindow == nil {
-                provedWindow = WindowSizer.mirrorElement(windowID: clicked.id, pid: clicked.pid,
-                                                         bounds: bounds, allowsAction: current)
-            }
-            guard let element = provedWindow, WindowSizer.isFocused(element, pid: clicked.pid),
-                  WindowSizer.mirrorElementIsCurrent(element, windowID: clicked.id, pid: clicked.pid,
-                                                      bounds: bounds, allowsAction: current) else { return nil }
+            // One validation per sample: every sample runs this check before its reads, and each validation
+            // asks the app and the window server again.
+            guard let element = provedWindow.current(prove: {
+                WindowSizer.mirrorElement(windowID: clicked.id, pid: clicked.pid, bounds: bounds, allowsAction: current)
+            }, valid: { element in
+                WindowSizer.isFocused(element, pid: clicked.pid)
+                    && WindowSizer.mirrorElementIsCurrent(element, windowID: clicked.id, pid: clicked.pid,
+                                                          bounds: bounds, allowsAction: current)
+            }) else { return nil }
             return (element, mirror.bounds)
         }
         mirrorFocusedKeyboard = ScopedFocusedKeyboard(pid: clicked.pid, scope: scope, target: target,

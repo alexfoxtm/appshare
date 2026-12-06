@@ -25,6 +25,7 @@ final class ScopedFocusedKeyboard {
     private var observation: AXObserver?
     private var activation: [NSObjectProtocol] = []
     private var pending: Task<Void, Never>?
+    private var samplePlan = ScopedSampleSchedule()
 
     /// `admits` is checked for every hint before it is sent. `publish` gets each hint with the deadline of the
     /// Mirror tap it answers (`ProcessInfo.systemUptime`), or nil, for the send point to check again, and the
@@ -71,20 +72,30 @@ final class ScopedFocusedKeyboard {
 
     func refresh(afterTapAt point: CGPoint? = nil) {
         if let point { sampler.tap(at: point, now: ProcessInfo.processInfo.systemUptime) }
-        schedule(retry: false)
+        if samplePlan.notify() { wait() }
     }
 
-    /// The next sample, 100 ms from now, in place of any pending one. `retry`: the sampler asked for it; a
-    /// tap or a notification before it fires replaces it with an ordinary sample.
-    private func schedule(retry: Bool) {
+    /// Starts the plan's wait, in place of any pending one (`ScopedSampleSchedule`).
+    private func wait() {
         pending?.cancel()
         pending = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-            self?.publishCurrent(retry: retry)
+            do { try await Task.sleep(for: ScopedSampleSchedule.delay) } catch { return }
+            // A wait cancelled after its sleep ended must not run: the plan already belongs to its replacement.
+            guard !Task.isCancelled else { return }
+            self?.publishCurrent()
         }
     }
 
-    private func publishCurrent(retry: Bool) {
+    /// A hint the send point dropped counts as never sent. The report lands after the drop, maybe after a sample
+    /// that skipped the same state as sent, so the next sample sends what the viewer missed. A sample already
+    /// waiting, maybe a newer tap's, keeps its time.
+    private func reconcile(_ seq: Int64) {
+        if sampler.withdraw(seq), samplePlan.reconcile() { wait() }
+    }
+
+    private func publishCurrent() {
+        pending = nil
+        let retry = samplePlan.fire()
         let outcome = sampler.sample(Sampler.IO(
             now: { ProcessInfo.processInfo.systemUptime },
             target: target,
@@ -94,15 +105,11 @@ final class ScopedFocusedKeyboard {
             frame: { $1.frame(of: $0) },
             admits: admits), retry: retry)
         if let next = outcome.publish {
-            // A tap's hint the send point dropped counts as never sent. The report lands after the drop, maybe after
-            // a sample that skipped the same state as sent, so sample again to send what the viewer missed.
             publish(next, outcome.deadline) { [weak self] in
-                Task { @MainActor in
-                    if self?.sampler.withdraw(next.seq) == true { self?.refresh() }
-                }
+                Task { @MainActor in self?.reconcile(next.seq) }
             }
         }
-        if outcome.resample { schedule(retry: true) }
+        if outcome.resample, samplePlan.resample() { wait() }
     }
 
     private var frontmost: Bool {

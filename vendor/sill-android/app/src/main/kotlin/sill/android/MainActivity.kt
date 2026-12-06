@@ -3571,6 +3571,7 @@ class MainActivity : Activity() {
             canSendViewerInput() && bound != null && stamp == fieldStamp && session === bound &&
                 bound.sendTerminalInput(list, events, stillAllowed)
         }
+        sv.mirrorFieldFocusCurrent = { hint -> session?.scopedFieldFocusForPicture() == hint }
         sv.onScopedFieldInput = { stamp, hint, manual, events, stillAllowed ->
             val bound = fieldSession
             canSendViewerInput() && bound != null && stamp == fieldStamp && session === bound &&

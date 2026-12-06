@@ -6,11 +6,13 @@ after a tap or a focus change, which reads it makes, and when it samples again. 
 Mirror editor tap sends `text` with its frame, a re-tap sends it again, a toolbar tap or a focus event
 alone sends nothing, a tap on no editor sends `none` once, a secure field sends `secure`, and a window
 share sends the focused editor without a tap; these traces also hold on the decision as it was before
-the slow-window fix, except that a retry after the tap expired now reads nothing. A window share and a
-Mirror sample started by a focus notification keep the budget from the sample's start, window check
-included (a 20 ms check, a 222 ms context read and a 12 ms focus read send `none`, as before). A
-window check that is slow but succeeds (260 ms) still leaves a pending tap's editor reads their budget,
-so the tap sends one `text` before it expires. A Mirror control scope that ends during that check,
+the slow-window fix, except that a retry after the tap expired now reads nothing. A window share keeps
+the budget from the sample's start, window check included (a 20 ms check, a 222 ms context read and a
+12 ms focus read send `none`, as before). Every Mirror sample budgets its editor reads after its window
+check: a check that is slow but succeeds (260 ms) still leaves a pending tap's reads their budget, so
+the tap sends one `text` before it expires, and a focus notification while the person types sends no
+`none` that would close the keyboard; a password field focused then still sends `secure`. A Mirror
+control scope that ends during that check,
 read from the real `ScopedPublication`, sends nothing. A window check, an answer or an admission check
 that ends after the tap's deadline sends nothing late, reads nothing more and schedules no further
 sample. A tap's hint carries the tap's deadline, which `ScopedTapDeadline` (the network queue's send
@@ -24,6 +26,16 @@ focus notification's sample can run first and skip the same state; the report's 
 the Mac's `secure` or `none`, untimed, so the viewer leaves `text`, with or without a notification. That
 sample never sends a dropped `text` late, which still needs a live tap. A hint delivered in time is not
 sent again, and a drop reported after a later hint asks for nothing and changes nothing.
+
+When the observer samples (`ScopedSampleSchedule`), checked with the real plan in a model of the main
+actor: a tap or a focus notification starts the 100 ms wait again, while a retry and a drop report never
+postpone a sample that already waits. An older hint's drop report that lands while a newer edit tap's
+sample waits leaves that sample at its time (102 ms after the tap), so the tap's `text` goes out before
+its deadline; under 29f33c5d the report restarted the wait and the tap sent nothing. A drop report with
+nothing waiting samples once and resends the Mac's `secure`; one that lands while a retry waits turns it
+into an ordinary sample at the same time. The Mirror window the observer reads (`ScopedProvedWindow`) is
+proved once and validated once per sample; an element that stops validating is proved again, and a new
+proof counts only once it validates too.
 
 **Compiles:** `Sources/SillHost/ScopedFocusSample.swift` and `Sources/SillHost/ScopedPublication.swift`
 with the wire types listed in `module.txt`, as one module, and this folder's `main.swift`. `run.sh

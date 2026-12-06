@@ -67,7 +67,7 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
 
     /// The send point dropped the hint with this `seq` because its tap had expired (`ScopedTapDeadline.admits`).
     /// If it is still the latest hint, it counts as never sent, and this returns true: the observer must sample
-    /// again, as after a focus notification. The report reaches the main actor after the drop, so a sample may
+    /// again (`ScopedSampleSchedule.reconcile`). The report reaches the main actor after the drop, so a sample may
     /// already have found the same state and skipped it as sent, and a still field sends no notification. A later
     /// hint has replaced it otherwise, nothing changes, and this returns false.
     @discardableResult
@@ -100,17 +100,17 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
         if retry, expiry == nil { return nil }
         let window: (Window, CGRect)?
         let access: Budget
-        if let expiry {
-            // A pending Mirror tap verifies its window before the editor reads start their budget. The window
-            // check runs on budgets of its own, and one that was slow but succeeded (260 ms) used to leave the
-            // editor no time, so the tap sent `none` and no keyboard opened.
+        if requiresTapForFocus {
+            // A Mirror sample verifies its window before the editor reads start their budget. The window check
+            // runs on budgets of its own and can be slow but succeed (260 ms). Counted in, it left the reads no
+            // time: a tap sent `none` and opened no keyboard, and a focus notification while the person typed
+            // sent `none` and closed the keyboard the tap had opened. A pending tap's deadline still bounds it all.
             window = io.target()
             let verified = io.now()
             guard ScopedTapDeadline.allows(expiry, at: verified) else { return nil }
-            access = io.budget(min(verified + Self.readBudget, expiry))
+            access = io.budget(min(verified + Self.readBudget, expiry ?? .infinity))
         } else {
-            // Every other sample (a window share, a Mirror focus notification) keeps the budget it always had,
-            // from the sample's start, window check included.
+            // A window share keeps the budget it always had, from the sample's start, window check included.
             access = io.budget(io.now() + Self.readBudget)
             window = io.target()
         }
@@ -184,5 +184,64 @@ enum ScopedTapDeadline {
         if allows(deadline, at: now) { return true }
         dropped?()
         return false
+    }
+}
+
+/// When a `ScopedFocusedKeyboard` samples next. Each sample waits 100 ms on the main actor, so the focus can
+/// settle. A tap or a focus notification starts that wait again. The sampler's own retry and a dropped hint's
+/// report never postpone a sample that is already waiting: that sample may be a newer tap's, and its deadline
+/// does not move.
+struct ScopedSampleSchedule {
+    /// How long each sample waits.
+    static var delay: Duration { .milliseconds(100) }
+
+    /// A sample is waiting.
+    private(set) var waiting = false
+    /// The waiting sample is only the retry the last sample asked for (`Outcome.resample`).
+    private(set) var retry = false
+
+    /// A tap or a focus notification: an ordinary sample in place of any waiting one. Always true: start the wait.
+    mutating func notify() -> Bool {
+        waiting = true
+        retry = false
+        return true
+    }
+
+    /// The sample that just ran asked for a retry. True: start the wait.
+    mutating func resample() -> Bool {
+        guard !waiting else { return false }
+        waiting = true
+        retry = true
+        return true
+    }
+
+    /// The sampler withdrew a hint the send point dropped (`ScopedFocusSampler.withdraw`): the next ordinary
+    /// sample sends what it finds. A waiting sample keeps its time and becomes ordinary if it was a retry. True
+    /// only when nothing waits: start the wait.
+    mutating func reconcile() -> Bool {
+        retry = false
+        guard !waiting else { return false }
+        waiting = true
+        return true
+    }
+
+    /// The wait ended and the sample runs now. Returns whether it is only a retry (`ScopedFocusSampler.sample`).
+    mutating func fire() -> Bool {
+        defer { retry = false }
+        waiting = false
+        return retry
+    }
+}
+
+/// The window element a Mirror observer reads (`StreamCoordinator.refreshMirrorFieldFocus`), proved once and kept
+/// across samples. Each sample validates the kept element once; an element that no longer validates is proved
+/// again, and a new proof counts only once it validates too.
+struct ScopedProvedWindow<Element> {
+    private(set) var element: Element?
+
+    mutating func current(prove: () -> Element?, valid: (Element) -> Bool) -> Element? {
+        if let element, valid(element) { return element }
+        element = prove().flatMap { valid($0) ? $0 : nil }
+        return element
     }
 }

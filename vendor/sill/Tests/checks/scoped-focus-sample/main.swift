@@ -250,7 +250,8 @@ do {
           "window share, window check 20 ms, context 222 ms, focus 12 ms: none, as e88e6aab sends", mac)
 }
 
-// A Mirror sample that a focus notification started, with no tap waiting, keeps that budget as well.
+// A Mirror sample that a focus notification started, with no tap waiting, verifies its window before its budget
+// starts too, as a tap's sample does (follow-up for build 294). It used to keep the window share's budget.
 
 do {
     let mac = FakeMac()
@@ -258,16 +259,51 @@ do {
     mac.focus = .init()
     mac.run(Sampler(scope: scope, requiresTapForFocus: true))
     check(mac.sentLog == "none 1 at 0.120" && mac.samples == 1 && mac.budgets.count == 1
-            && abs(mac.budgets[0] - 0.35) < 1e-9,
-          "Mirror focus notification with a 20 ms window check: the budget runs from the sample's start", mac)
+            && abs(mac.budgets[0] - 0.37) < 1e-9,
+          "Mirror focus notification with a 20 ms window check: the budget runs from the window check's end", mac)
 }
 
 do {
     let mac = FakeMac()
     reviewTimings(mac)
     mac.run(Sampler(scope: scope, requiresTapForFocus: true))
-    check(mac.sentLog == "none 1 at 0.350" && mac.samples == 1,
-          "Mirror focus notification, window check 20 ms, context 222 ms, focus 12 ms: none, as e88e6aab sends", mac)
+    check(mac.sentLog == "nothing" && mac.samples == 1 && mac.budgets.count == 1 && abs(mac.budgets[0] - 0.37) < 1e-9,
+          "Mirror focus notification, window check 20 ms, context 222 ms, focus 12 ms: the editor is read, "
+            + "and an editor without a tap sends nothing (29f33c5d sent none)", mac)
+}
+
+// The person types into the editor a tap opened the keyboard for. A focus notification arrives meanwhile (an app
+// activation, an editor that re-announces its focus) and the window check now takes 260 ms. The editor is still
+// focused, so nothing goes out and the viewer's keyboard stays up. 29f33c5d started the budget before that check,
+// read nothing in time, and sent none, which closes a keyboard a hint opened.
+do {
+    let mac = FakeMac()
+    let sampler = Sampler(scope: scope, requiresTapForFocus: true)
+    mac.run(sampler, tap: inEditor)
+    mac.clock = 1
+    mac.targetDelay = 0.26
+    mac.readDelay = 0.03
+    mac.run(sampler)
+    check(mac.sentLog == "text 1 \(textFrame) at 0.100" && mac.samples == 2,
+          "typing after an editor tap, focus notification with a 260 ms window check: no none, the keyboard stays up",
+          mac)
+    mac.focus = .init(state: .secure, editor: 9)
+    mac.clock = 2
+    mac.run(sampler)
+    check(mac.sentLog == "text 1 \(textFrame) at 0.100, secure 2 at 2.420",
+          "then a password field takes focus with the same slow window check: secure goes out", mac)
+}
+
+// A window share keeps its budget from the sample's start, so the same notification there sends none, as before.
+do {
+    let mac = FakeMac()
+    let sampler = Sampler(scope: scope, requiresTapForFocus: false)
+    mac.run(sampler)
+    mac.clock = 1
+    mac.targetDelay = 0.26
+    mac.run(sampler)
+    check(mac.sentLog == "text 1 \(textFrame) at 0.100, none 2 at 1.360" && abs(mac.budgets[1] - 1.35) < 1e-9,
+          "window share, focus notification with a 260 ms window check: unchanged, none", mac)
 }
 
 // 1. A window check that is slow but succeeds (260 ms in the diagnosis's probe) leaves the editor reads
@@ -473,8 +509,9 @@ do {
 // counts as never sent. `HintPath` stands for one observer, the send point and a viewer: the send point's decision
 // is ScopedTapDeadline.admits, its drop report is the observer's (ScopedFocusedKeyboard), and the viewer keeps the
 // last hint that follows its previous one (ScopedFieldFocus.follows). The report runs on the main actor after the
-// drop (`land`), as the observer's Task does: a withdrawal that asks for a sample schedules an ordinary one 100 ms
-// later (`refresh()`), and `runDue` runs it.
+// drop (`land`), as the observer's Task does: a withdrawal goes to the observer's real plan
+// (ScopedSampleSchedule.reconcile), which here has no sample waiting, so it schedules one 100 ms later, and
+// `runDue` runs it. The samples a test steps itself stand for focus notifications.
 
 do {
     // A tap released over no admitted window gets `none` at once (StreamCoordinator.refreshMirrorFieldFocus), bound
@@ -516,7 +553,8 @@ final class HintPath {
 
     /// Drop reports the send point has posted to the main actor and the main actor has not run yet.
     var reports: [Int64] = []
-    /// When the sample the observer scheduled after a drop report is due, if one is.
+    /// The observer's plan for its next sample, and when the sample it waits for is due, if one is.
+    var plan = ScopedSampleSchedule()
     var due: TimeInterval?
 
     /// The send point gets to the outcome's hint at `time`. A drop posts its report; `land` runs it.
@@ -528,11 +566,10 @@ final class HintPath {
         }
     }
 
-    /// The main actor runs the posted drop reports at `time`, as the observer's report does: it withdraws the hint,
-    /// and when the sampler asks for a sample, `refresh()` schedules an ordinary one 100 ms later.
+    /// The main actor runs the posted drop reports at `time`, as the observer's `reconcile` does.
     func land(at time: TimeInterval) {
         for seq in reports {
-            if sampler.withdraw(seq) { due = time + 0.1 }
+            if sampler.withdraw(seq), plan.reconcile() { due = time + 0.1 }
         }
         reports = []
     }
@@ -542,7 +579,7 @@ final class HintPath {
     func runDue() -> Sampler.Outcome? {
         guard let time = due else { return nil }
         due = nil
-        return step(at: time)
+        return step(at: time, retry: plan.fire())
     }
 
     /// One sample at `time`, its hint reaching the send point at `queued` (at once by default). A report from that
@@ -684,6 +721,201 @@ do {
     path.sampler.tap(at: inEditor, now: 2)
     check(path.step(at: 2.1).publish?.state == .text && path.viewer?.state == .text,
           "dropped text: a new tap on the editor sends text", path.mac)
+}
+
+// 7. When the observer samples (`ScopedSampleSchedule`). `Observer` runs one observer on a fake main actor with the
+// real plan: a tap's message runs as a main-actor job (its click lands, then `refresh(afterTapAt:)`), each sample
+// runs 100 ms after the plan starts its wait, the network queue's send point gets to each hint `queueDelay` later,
+// and a drop report reaches the main actor as a job of its own. The main actor runs one thing at a time, so a job
+// posted while a sample reads runs after that sample.
+final class Observer {
+    let mac = FakeMac()
+    let sampler = Sampler(scope: scope, requiresTapForFocus: true)
+    var plan = ScopedSampleSchedule()
+    /// When the sample the plan waits for is due.
+    var due: TimeInterval?
+    var viewer: ScopedFieldFocus?
+    /// When each sample started.
+    var starts: [TimeInterval] = []
+    /// How long after its sample each hint reaches the send point.
+    var queueDelay: (ScopedFieldFocus) -> TimeInterval = { _ in 0 }
+    private var jobs: [(at: TimeInterval, run: () -> Void)] = []
+
+    func post(at time: TimeInterval, _ job: @escaping () -> Void) { jobs.append((time, job)) }
+
+    /// `refresh(afterTapAt:)`, or `refresh()` with no point (a focus notification).
+    func refresh(afterTapAt point: CGPoint? = nil) {
+        if let point { sampler.tap(at: point, now: mac.clock) }
+        if plan.notify() { due = mac.clock + 0.1 }
+    }
+
+    /// The observer's `publishCurrent`, at the time its wait ends.
+    private func fire(at time: TimeInterval) {
+        mac.clock = max(mac.clock, time)
+        due = nil
+        let retry = plan.fire()
+        starts.append(mac.clock)
+        let outcome = sampler.sample(mac.io, retry: retry)
+        if let hint = outcome.publish {
+            mac.sent.append((mac.clock, hint))
+            let at = mac.clock + queueDelay(hint)
+            if ScopedTapDeadline.admits(outcome.deadline, at: at, dropped: {
+                self.post(at: at) {
+                    if self.sampler.withdraw(hint.seq), self.plan.reconcile() { self.due = self.mac.clock + 0.1 }
+                }
+            }), let received = wire(hint), received.follows(viewer, scope: scope) {
+                viewer = received
+            }
+        }
+        if outcome.resample, plan.resample() { due = mac.clock + 0.1 }
+    }
+
+    /// Runs the main actor's jobs and due samples in time order, each once the main actor is free, up to `end`.
+    func run(until end: TimeInterval) {
+        while true {
+            let job = jobs.indices.min { jobs[$0].at < jobs[$1].at }
+            let jobAt = job.map { jobs[$0].at } ?? .infinity
+            let next = min(jobAt, due ?? .infinity)
+            guard next <= end else { return }
+            if let job, jobAt <= (due ?? .infinity) {
+                let run = jobs.remove(at: job).run
+                mac.clock = max(mac.clock, jobAt)
+                run()
+            } else {
+                fire(at: next)
+            }
+        }
+    }
+}
+
+let password = CGPoint(x: 245, y: 210)
+let passwordRect = CGRect(x: 200, y: 200, width: 200, height: 24)
+
+/// The review's replay of 29f33c5d: a tap on a password field at 0 whose lookup ends at 0.684, and a newer tap on
+/// the editor whose message reaches the main actor during that lookup, so it runs at 0.684. The password field's
+/// secure reaches the send point at 0.769, past its 0.750 deadline, and is dropped; its report lands at 0.769,
+/// before the newer tap's sample, which is due at 0.784. That lookup takes 390 ms of window check and 200 ms of
+/// editor reads, so it must start on time to answer before its own deadline at 1.434.
+func newerTap(slow: Bool) -> Observer {
+    let o = Observer()
+    o.mac.focus = .init(state: .secure, editor: 9)
+    o.mac.frames[9] = passwordRect
+    o.mac.targetDelay = 0.575
+    o.mac.readDelay = 0.003
+    o.queueDelay = { $0.state == .secure ? 0.085 : 0 }
+    o.post(at: 0) { o.refresh(afterTapAt: password) }
+    o.post(at: 0.6) {
+        o.mac.focus = .init(state: .text, editor: editor)
+        o.mac.targetDelay = slow ? 0.39 : 0
+        o.mac.afterRead = { name in if slow, name == "context" { o.mac.clock += 0.195 } }
+        o.refresh(afterTapAt: inEditor)
+    }
+    o.run(until: 3)
+    return o
+}
+
+for slow in [true, false] {
+    let o = newerTap(slow: slow)
+    let kind = slow ? "slow" : "fast"
+    check(o.mac.sent.first?.hint.state == .secure && near(o.mac.sent.first?.at, 0.684),
+          "newer \(kind) tap: the password field's secure is answered at 0.684", o.mac)
+    check(o.starts.count == 2 && near(o.starts.last, 0.784),
+          "newer \(kind) tap: the older drop report leaves the newer tap's sample at 0.784, 100 ms after its tap "
+            + "(29f33c5d moved it to 0.869)", o.mac)
+    check(o.mac.sent.map(\.hint.state) == [.secure, .text] && o.mac.sent.last.map { $0.at < 1.434 } == true
+            && o.viewer?.state == .text && o.viewer?.seq == 2,
+          "newer \(kind) tap: text reaches the viewer before 1.434, so its keyboard opens", o.mac)
+}
+
+do {
+    // The review's control: with no newer tap, the dropped secure still reaches the viewer through the report.
+    let o = Observer()
+    o.mac.focus = .init(state: .secure, editor: 9)
+    o.mac.targetDelay = 0.575
+    o.mac.readDelay = 0.003
+    o.queueDelay = { _ in 0.085 }
+    o.post(at: 0) { o.refresh(afterTapAt: password) }
+    o.run(until: 3)
+    check(o.mac.sent.map(\.hint.state) == [.secure, .secure] && near(o.starts.last, 0.869)
+            && o.viewer?.state == .secure && o.mac.sent.last.map { $0.hint.seq == 2 } == true,
+          "a dropped secure with no sample waiting: the report's sample at 0.869 sends it again, untimed", o.mac)
+}
+
+do {
+    // A drop report that lands while the tap's own retry waits: the retry keeps its time and samples as an ordinary
+    // sample, so the none the send point dropped reaches the viewer with no focus notification at all.
+    let o = Observer()
+    o.post(at: 0) { o.refresh(afterTapAt: inEditor) }
+    o.post(at: 1) {
+        o.mac.focus = .init()
+        o.mac.targetDelay = 0.64
+        o.mac.readDelay = 0.003
+        o.refresh(afterTapAt: onToolbar)
+    }
+    o.queueDelay = { $0.seq == 2 ? 0.01 : 0 }
+    o.run(until: 2.5)
+    check(o.mac.sent.map(\.hint.state) == [.text, .none, .none] && o.viewer?.state == ScopedFieldFocus.State.none
+            && o.starts.count == 3 && near(o.starts.last, 1.846),
+          "a drop report while the tap's retry waits: that sample keeps 1.846 and sends none, untimed", o.mac)
+}
+
+do {
+    // A focus notification while the tap's retry waits replaces it with an ordinary sample: after the tap expired,
+    // a password field that took focus is still sent.
+    let o = Observer()
+    o.post(at: 0) { o.refresh(afterTapAt: inEditor) }
+    o.post(at: 1) { o.refresh(afterTapAt: onToolbar) }
+    o.post(at: 1.72) {
+        o.mac.focus = .init(state: .secure, editor: 9)
+        o.refresh()
+    }
+    o.run(until: 2.5)
+    check(o.mac.sent.map(\.hint.state) == [.text, .secure] && near(o.mac.sent.last?.at, 1.82)
+            && o.viewer?.state == .secure,
+          "a focus notification while the tap's retry waits: secure goes out at 1.820, after the tap expired", o.mac)
+}
+
+do {
+    // The plan itself.
+    var plan = ScopedSampleSchedule()
+    check(plan.notify() && plan.waiting && !plan.fire() && !plan.waiting, "plan: a notification's sample is ordinary")
+    check(plan.resample() && plan.retry && plan.fire() && !plan.waiting && !plan.retry,
+          "plan: a retry after a sample starts a wait of its own, and samples as a retry")
+    _ = plan.resample()
+    check(plan.notify() && !plan.retry && !plan.fire(), "plan: a notification restarts a waiting retry as ordinary")
+    _ = plan.notify()
+    check(!plan.resample() && !plan.retry && !plan.fire(), "plan: a retry never replaces a waiting sample")
+    check(plan.reconcile() && plan.waiting && !plan.fire(), "plan: a drop report with nothing waiting starts a wait")
+    _ = plan.notify()
+    check(!plan.reconcile() && plan.waiting && !plan.fire(), "plan: a drop report keeps a waiting sample's time")
+    _ = plan.resample()
+    check(!plan.reconcile() && !plan.retry && plan.waiting && !plan.fire(),
+          "plan: a drop report keeps a waiting retry's time and makes it ordinary")
+    check(ScopedSampleSchedule.delay == .milliseconds(100), "plan: each sample waits 100 ms")
+}
+
+// 8. The Mirror window element (`ScopedProvedWindow`): validated once per sample, proved again only when the kept
+// element no longer validates, and a proof that does not validate is not kept.
+do {
+    var window = ScopedProvedWindow<Int>()
+    var proofs = 0, validations = 0
+    var valid: Set<Int> = [4]
+    var proof: Int? = 4
+    func proveOnce() -> Int? {
+        window.current(prove: { proofs += 1; return proof }, valid: { validations += 1; return valid.contains($0) })
+    }
+    check(proveOnce() == 4 && proofs == 1 && validations == 1, "window element: the first sample proves and validates it")
+    check(proveOnce() == 4 && proofs == 1 && validations == 2,
+          "window element: a later sample validates the kept element once (29f33c5d validated it twice)")
+    valid = [5]
+    proof = 5
+    check(proveOnce() == 5 && proofs == 2 && validations == 4 && window.element == 5,
+          "window element: one that no longer validates is proved again")
+    valid = []
+    check(proveOnce() == nil && window.element == nil && proofs == 3,
+          "window element: a proof that does not validate answers nil and is not kept")
+    proof = nil
+    check(proveOnce() == nil && proofs == 4 && validations == 6, "window element: no proof answers nil")
 }
 
 if failures > 0 {

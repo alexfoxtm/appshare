@@ -2,6 +2,54 @@ package sill.protocol
 
 data class MirrorKeyboardChange(val open: Boolean, val close: Boolean, val automatic: Boolean)
 
+/**
+ * The viewer's Mirror keyboard and the Mac's field hints, kept the way App Windows keeps its keyboard: the current
+ * text hint opens the keyboard when local input is ready, and opens it again when input comes back after it went
+ * away (window focus, the grant's first frame, a sheet), until the person dismisses the keyboard or a later hint
+ * replaces it. The caller passes only hints for the current control scope.
+ */
+class MirrorFieldKeyboard {
+    /** The latest hint. A hint that does not follow it changes nothing. */
+    var hint: ScopedFieldFocus? = null
+        private set
+    /** The current text hint still wants the keyboard. */
+    private var wanted = false
+    /** The open keyboard came from a hint, so a none or secure hint closes it. */
+    var automatic = false
+        private set
+
+    /** A hint from the Mac. [ready]: local input can take keys for the hint's control scope now. */
+    fun observe(next: ScopedFieldFocus, ready: Boolean, keyboardOpen: Boolean): MirrorKeyboardChange {
+        val previous = hint
+        if (previous != null && previous.scope == next.scope && next.seq <= previous.seq) {
+            return MirrorKeyboardChange(open = false, close = false, automatic = automatic)
+        }
+        hint = next
+        wanted = next.state == ScopedFieldFocus.State.TEXT
+        val change = ScopedFieldFocus.mirrorKeyboard(next.state, ready, keyboardOpen, automatic)
+        if (!change.open) automatic = change.automatic
+        return change
+    }
+
+    /** Whether to open the keyboard for the current text hint now that local input may be ready again. */
+    fun resumes(ready: Boolean, keyboardOpen: Boolean): Boolean =
+        wanted && ready && !keyboardOpen && hint?.state == ScopedFieldFocus.State.TEXT
+
+    /** The keyboard opened for a hint ([observe] or [resumes]). */
+    fun opened() {
+        automatic = true
+    }
+
+    /**
+     * The keyboard went, or a pending open was given up. [deliberate]: the person dismissed it or changed what the
+     * Mac shows, so the hint no longer opens it; otherwise local input only went away for now.
+     */
+    fun closed(deliberate: Boolean) {
+        automatic = false
+        if (deliberate) wanted = false
+    }
+}
+
 data class ScopedFieldFocus(val scope: String, val seq: Long, val state: State, val frame: Frame? = null) {
     enum class State { NONE, TEXT, SECURE }
     data class Frame(val x: Double, val y: Double, val width: Double, val height: Double) {

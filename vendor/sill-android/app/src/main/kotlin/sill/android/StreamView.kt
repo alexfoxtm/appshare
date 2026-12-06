@@ -75,6 +75,7 @@ import sill.protocol.DividerMotion
 import sill.protocol.ScopedDivider
 import sill.protocol.ScopedDividerDrag
 import sill.protocol.ScopedField
+import sill.protocol.MirrorFieldKeyboard
 import sill.protocol.ScopedFieldFocus
 import sill.protocol.ScopedFieldTap
 import sill.protocol.ScopedFit
@@ -272,8 +273,10 @@ class StreamView(
     private var mirrorRequestedDisplay: String? = null
     private var mirrorInput: TerminalInput? = null
     private var mirrorKeyboardOnFocus = false
-    /** True only while the keyboard was opened by a Mirror text-field hint, not the toolbar button. */
-    private var mirrorKeyboardFromHint = false
+    /** The Mac's Mirror field hints and the keyboard they open, as App Windows keeps its own (MirrorFieldKeyboard). */
+    private val mirrorFieldKeyboard = MirrorFieldKeyboard()
+    /** Whether the session still holds this hint for the picture's control scope (Session.scopedFieldFocusForPicture). */
+    internal var mirrorFieldFocusCurrent: (ScopedFieldFocus) -> Boolean = { false }
     private var mirrorDisplayPicker: AlertDialog? = null
     private val mirrorKeys = HorizontalScrollView(context)
     private val mirrorModifiers = mutableMapOf<Long, Button>()
@@ -655,7 +658,7 @@ class StreamView(
             val visible = insets.isVisible(WindowInsets.Type.ime())
             if (imeVisible && !visible) {
                 retireTerminalInput()
-                if (mirrorInput != null) dismissMirrorKeyboard(hide = false)
+                if (mirrorInput != null && fieldImeTarget !== mirrorInput) dismissMirrorKeyboard(hide = false)
                 if (scopedInput != null && fieldImeTarget !== scopedInput) dismissScopedKeyboard(hide = false, manual = true)
             }
             imeVisible = visible
@@ -1271,10 +1274,10 @@ class StreamView(
         super.onWindowVisibilityChanged(visibility)
         if (!gesturesLive) return
         if (visibility == VISIBLE) {
-            post { resumeFieldKeyboards(); syncScopedKeyboard() }
+            post { resumeFieldKeyboards(); syncScopedKeyboard(); resumeMirrorKeyboard() }
         } else {
             touch.cancelGesture()
-            if (viewerMirrorMode) cancelMirrorInput(notify = true)
+            if (viewerMirrorMode) cancelMirrorInput(notify = true, deliberate = false)
             terminalKeyboardOnFocus = null
             retireTerminalInput()
             dismissScopedKeyboard()
@@ -1284,7 +1287,7 @@ class StreamView(
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         if (!hasWindowFocus && gesturesLive) {
-            if (viewerMirrorMode) cancelMirrorInput(notify = true)
+            if (viewerMirrorMode) cancelMirrorInput(notify = true, deliberate = false)
             terminalKeyboardOnFocus = null
             retireTerminalInput()
             dismissScopedKeyboard()
@@ -1297,6 +1300,7 @@ class StreamView(
                 mirrorKeyboardOnFocus = false
                 openMirrorKeyboard()
             }
+            resumeMirrorKeyboard()
             resumeFieldKeyboards()
             syncScopedKeyboard()
             val current = terminalKeyboardOnFocus
@@ -1311,7 +1315,7 @@ class StreamView(
     fun setFieldForeground(foreground: Boolean) {
         val picturesAgain = foreground && !fieldForeground && viewerMirrorMode
         if (!foreground && viewerMirrorMode) {
-            cancelMirrorInput(notify = true)
+            cancelMirrorInput(notify = true, deliberate = false)
             mirrorSpacePicker?.dismiss()
             clearMirrorWorkspacePictures()
         }
@@ -1758,7 +1762,7 @@ class StreamView(
     private fun requestFieldIme(input: View) {
         cancelFieldImeRequest()
         val deadline = (SystemClock.uptimeMillis() + FIELD_IME_WINDOW_MS).let { end ->
-            if (fieldTapOpenUntil == 0L || scopedInput === input) end else min(end, fieldTapOpenUntil)
+            if (fieldTapOpenUntil == 0L || scopedInput === input || mirrorInput === input) end else min(end, fieldTapOpenUntil)
         }
         val request = object : Runnable {
             private var tookFocus = input.hasFocus()
@@ -1766,13 +1770,14 @@ class StreamView(
             override fun run() {
                 if (fieldImeRequest !== this) return
                 if ((!fieldForeground || waiting || signInOpen || !hasWindowFocus() || tookFocus && !input.hasFocus() ||
-                        (inlineInput !== input && fieldInput !== input && scopedInput !== input)) || SystemClock.uptimeMillis() >= deadline) {
+                        (inlineInput !== input && fieldInput !== input && scopedInput !== input && mirrorInput !== input) ||
+                        (mirrorInput === input && !canSendMirrorInput())) || SystemClock.uptimeMillis() >= deadline) {
                     cancelFieldImeRequest(input)
                     return
                 }
                 val manager = context.getSystemService(InputMethodManager::class.java)
                 if (imeVisible && manager?.isActive(input) == true) {
-                    if (scopedInput !== input) fieldTapOpenUntil = 0L
+                    if (scopedInput !== input && mirrorInput !== input) fieldTapOpenUntil = 0L
                     cancelFieldImeRequest(input)
                     return
                 }
@@ -1822,9 +1827,22 @@ class StreamView(
 
     private fun presentMirrorFieldFocus(hint: ScopedFieldFocus) {
         val controlOn = canSendMirrorInput() && mirrorControls?.controlScope == hint.scope
-        val change = ScopedFieldFocus.mirrorKeyboard(hint.state, controlOn, mirrorInput != null, mirrorKeyboardFromHint)
-        if (change.close) dismissMirrorKeyboard() else if (change.open) openMirrorKeyboard()
-        mirrorKeyboardFromHint = if (change.open) mirrorInput != null else change.automatic
+        val change = mirrorFieldKeyboard.observe(hint, controlOn, mirrorInput != null)
+        if (change.close) dismissMirrorKeyboard() else if (change.open) openMirrorKeyboard(automatic = true)
+    }
+
+    /**
+     * Local input may be ready again (window focus back, the grant presented, a sheet closed, the view shown): the
+     * Mac's current text hint opens the keyboard it could not open, or opens again one that went with input, unless
+     * the person dismissed it. Only the hint the session still holds for this control scope counts.
+     */
+    private fun resumeMirrorKeyboard() {
+        if (!viewerMirrorMode) return
+        val hint = mirrorFieldKeyboard.hint ?: return
+        val ready = canSendMirrorInput() && mirrorControls?.controlScope == hint.scope
+        if (mirrorFieldKeyboard.resumes(ready && mirrorFieldFocusCurrent(hint), mirrorInput != null)) {
+            openMirrorKeyboard(automatic = true)
+        }
     }
 
     private fun canOpenScopedKeyboard(): Boolean = !viewerMirrorMode && macTerminalPane == null && !waiting && !signInOpen &&
@@ -1929,7 +1947,8 @@ class StreamView(
         if (fromSheet && !hasWindowFocus()) mirrorKeyboardOnFocus = true else openMirrorKeyboard()
     }
 
-    private fun openMirrorKeyboard() {
+    /** [automatic]: a Mac text hint opens it, so a later none or secure hint closes it. */
+    private fun openMirrorKeyboard(automatic: Boolean = false) {
         if (!canSendMirrorInput() || !hasWindowFocus() || !isAttachedToWindow || windowVisibility != VISIBLE) return
         if (mirrorKeys.childCount == 0) buildMirrorKeys()
         val input = TerminalInput(context,
@@ -1940,15 +1959,13 @@ class StreamView(
         mirrorInput = input
         addView(input, indexOfChild(touch), LayoutParams(1, 1))
         if (!input.requestFocus()) {
-            dismissMirrorKeyboard(hide = false)
+            dismissMirrorKeyboard(hide = false, deliberate = false)
             return
         }
+        if (automatic) mirrorFieldKeyboard.opened()
         updateAppBar()
-        input.post {
-            if (input === mirrorInput && input.hasFocus() && hasWindowFocus() && canSendMirrorInput()) {
-                showNativeKeyboard(input)
-            }
-        }
+        // As App Windows asks for its field keyboard: again until the keyboard shows for this input.
+        requestFieldIme(input)
     }
 
     private fun sendMirrorKeyboardInput(origin: TerminalInput, events: List<Map<String, Any?>>): Boolean {
@@ -1970,12 +1987,17 @@ class StreamView(
         return sent
     }
 
-    fun dismissMirrorKeyboard(hide: Boolean = true): Boolean {
-        mirrorKeyboardFromHint = false
+    /**
+     * [deliberate]: the person dismissed the keyboard or changed what the Mac shows, so the current text hint no longer
+     * opens it; otherwise local input only went away and the hint opens it again when input comes back.
+     */
+    fun dismissMirrorKeyboard(hide: Boolean = true, deliberate: Boolean = true): Boolean {
+        mirrorFieldKeyboard.closed(deliberate)
         val pending = mirrorKeyboardOnFocus
         mirrorKeyboardOnFocus = false
         val input = mirrorInput ?: return pending
         mirrorInput = null
+        cancelFieldImeRequest(input)
         val token = input.windowToken
         input.retire()
         removeView(input)
@@ -1988,12 +2010,13 @@ class StreamView(
         return true
     }
 
-    private fun cancelMirrorInput(notify: Boolean) {
+    /** [deliberate] as for [dismissMirrorKeyboard]. */
+    private fun cancelMirrorInput(notify: Boolean, deliberate: Boolean = true) {
         val release = notify && canSendMirrorInput()
         touch.cancelGesture(notify = release)
         if (release) heldMirrorKeys.values.forEach { send(Input.key(it, down = false, modifiers = 0L)) }
         heldMirrorKeys.clear()
-        dismissMirrorKeyboard()
+        dismissMirrorKeyboard(deliberate = deliberate)
     }
 
     private fun newInlineInput(): InlineInput {
@@ -2514,12 +2537,16 @@ class StreamView(
         if (previous == mirror && mirrorPending == pending && mirrorInputEnabled == inputEnabled &&
             mirrorHostControlActive == hostControlActive && mirrorSpacePending == spacePending &&
             mirrorOverviewCloseAvailable == overviewCloseAvailable &&
-            (pending || !mirrorChanging())) return
+            (pending || !mirrorChanging())) {
+            resumeMirrorKeyboard()
+            return
+        }
         val displayChanged = previous?.display != mirror?.display
         if (displayChanged || previous?.controlScope != mirror?.controlScope ||
             mirrorInputEnabled != inputEnabled || mirrorPending != pending || previous?.canControl != mirror?.canControl) {
-            // The writer may already have moved to another grant. Never close an old stroke on it.
-            cancelMirrorInput(notify = false)
+            // The writer may already have moved to another grant. Never close an old stroke on it. The hint opens
+            // the keyboard again only for its own control scope, once input is back.
+            cancelMirrorInput(notify = false, deliberate = false)
         }
         if (displayChanged || previous?.displays != mirror?.displays || pending) mirrorDisplayPicker?.dismiss()
         if (previous?.spaces != mirror?.spaces || pending || spacePending || !inputEnabled) mirrorSpacePicker?.dismiss()
@@ -2541,6 +2568,7 @@ class StreamView(
         if (viewerMirrorMode) refreshFold()
         updateAppBar()
         touch.updatePanActions()
+        resumeMirrorKeyboard()
     }
 
     private fun mirrorActionsAvailable() = hasMirrorPicture() && !waiting && !signInOpen &&
