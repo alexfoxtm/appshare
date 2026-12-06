@@ -2927,6 +2927,8 @@ class StreamView(
         }
         offeredHeaderActions = buildList {
             if (mirrorGalleryAvailable && hasMirrorPicture() && !waiting && !signInOpen) add(mirrorGalleryButton)
+            // Fill or Fit, as the button's own enabled state and the Dock's shortcut allow it.
+            if (viewerMirrorMode && hasMirrorPicture() && !waiting) add(mirrorScaleButton)
             if (mirrorActionsAvailable()) {
                 if (controlling) add(mirrorKeyboardButton)
                 if (!dockItems.isEmpty) add(mirrorDisplayButton)
