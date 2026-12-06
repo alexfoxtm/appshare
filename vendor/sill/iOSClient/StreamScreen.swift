@@ -3803,6 +3803,8 @@ struct ScopedWindowPicker: View {
     @State private var path: [String] = []
     @State private var visibleApp: String?
     @State private var visibleWindow: String?
+    @State private var visiblePreview: String?
+    @State private var visibleWindowPreview: String?
     @State private var requestID = UUID()
     @State private var loading = true
     @State private var requestProblem: String?
@@ -3894,6 +3896,8 @@ struct ScopedWindowPicker: View {
             path = []
             visibleApp = nil
             visibleWindow = nil
+            visiblePreview = nil
+            visibleWindowPreview = nil
             query = ""
             submittedQuery = ""
             searchInFlight = false
@@ -3907,6 +3911,8 @@ struct ScopedWindowPicker: View {
                 path = []
                 visibleApp = nil
                 visibleWindow = nil
+                visiblePreview = nil
+                visibleWindowPreview = nil
             }
             guard let current else {
                 query = ""; submittedQuery = ""; searchInFlight = false; searchFocused = false
@@ -4191,20 +4197,26 @@ struct ScopedWindowPicker: View {
         let favorites = remaining.filter { app in app.bundleID.map(selected.contains) == true }
         let rest = remaining.filter { app in app.bundleID.map(selected.contains) != true }
         let hasPinned = suggested != nil || !favorites.isEmpty
+        let pinnedIDs = ([suggested?.id].compactMap { $0 }) + favorites.map(\.id)
         let offersPreviews = mirrorGallery && !showsInstalledApps && client.windowPicker?.previews == WindowPickerState.previewsVersion
         return PickerRows(items: rest, id: \.id, columns: columns,
                           heading: hasPinned || offersPreviews ? (showsInstalledApps ? "All Apps" : "Running Apps") : nil,
+                          pinnedIDs: pinnedIDs,
                           visibleItem: $visibleApp) { app in
             appButton(app, offer: offer, names: names, favorites: selected, selectsInPlace: selectsInPlace)
         } pinned: {
             if offersPreviews {
-                appPreviewStrip(apps)
+                appPreviewStrip(apps, visiblePreview: $visiblePreview)
             }
             if let suggested {
                 VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
                     PickerRowsHeading("Last Shared")
-                    appButton(suggested, offer: offer, names: names, favorites: selected, selectsInPlace: selectsInPlace)
-                        .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
+                    VStack(spacing: 0) {
+                        appButton(suggested, offer: offer, names: names, favorites: selected, selectsInPlace: selectsInPlace)
+                            .id(suggested.id)
+                    }
+                    .scrollTargetLayout()
+                    .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
                 }
             }
             if !favorites.isEmpty {
@@ -4213,8 +4225,10 @@ struct ScopedWindowPicker: View {
                     VStack(spacing: 0) {
                         ForEach(favorites) { app in
                             appButton(app, offer: offer, names: names, favorites: selected, selectsInPlace: selectsInPlace)
+                                .id(app.id)
                         }
                     }
+                    .scrollTargetLayout()
                     .background(Palette.bar, in: RoundedRectangle(cornerRadius: AppShareDesign.Layout.cardRadius))
                 }
             }
@@ -4230,7 +4244,7 @@ struct ScopedWindowPicker: View {
     }
 
     @ViewBuilder
-    private func appPreviewStrip(_ apps: [AppGroup]) -> some View {
+    private func appPreviewStrip(_ apps: [AppGroup], visiblePreview: Binding<String?>) -> some View {
         let offscreen = client.windowPicker?.offscreenPreviews == WindowPickerState.offscreenPreviewsVersion
             && client.windowPicker?.windowPreviews == WindowPickerState.windowPreviewsVersion
         let previews = apps.flatMap { app in
@@ -4241,6 +4255,11 @@ struct ScopedWindowPicker: View {
                 return AppPreview(window: choice, name: app.name, image: image, iconPNG: app.iconPNG)
             }
         }
+        let previewIDs = previews.map(\.id)
+        let previewAnchor = Binding<String?>(
+            get: { DuoPosture.restoredPickerAnchor(visiblePreview.wrappedValue, in: previewIDs) },
+            set: { proposed in if let proposed { visiblePreview.wrappedValue = proposed } }
+        )
         if !path.isEmpty { PickerRowsHeading("Window Previews") }
         if previews.isEmpty {
             Text("No window images are available. Window names appear below.")
@@ -4278,12 +4297,16 @@ struct ScopedWindowPicker: View {
                             } label: { card.contentShape(Rectangle()) }
                             .buttonStyle(.plain)
                             .accessibilityHint("Brings this Mac window forward")
+                            .id(preview.id)
                         } else {
                             card
+                                .id(preview.id)
                         }
                     }
                 }
+                .scrollTargetLayout()
             }
+            .scrollPosition(id: previewAnchor, anchor: .leading)
         }
     }
 
@@ -4341,7 +4364,7 @@ struct ScopedWindowPicker: View {
             }
         } pinned: {
             if mirrorGallery, !showsInstalledApps {
-                appPreviewStrip([app])
+                appPreviewStrip([app], visiblePreview: $visibleWindowPreview)
             }
         }
     }
@@ -4365,6 +4388,7 @@ struct ScopedWindowPicker: View {
         let id: KeyPath<Item, ID>
         let columns: Int
         let heading: String?
+        var pinnedIDs: [ID] = []
         var visibleItem: Binding<ID?>
         @ViewBuilder let row: (Item) -> Row
         @ViewBuilder let pinned: () -> Pinned
@@ -4372,12 +4396,15 @@ struct ScopedWindowPicker: View {
         /// Ignores a nil write from the subtree the stack/beside switch tears down.
         private var scrollAnchor: Binding<ID?> {
             let source = visibleItem
+            let pinned = pinnedIDs
             let ids = items.map { $0[keyPath: id] }
             return Binding(
                 get: {
                     guard let current = source.wrappedValue else { return nil }
-                    guard let currentString = current as? String, let strings = ids as? [String] else { return current }
-                    return DuoPosture.restoredPickerAnchor(currentString, in: strings) as? ID
+                    guard let currentString = current as? String,
+                          let pinnedStrings = pinned as? [String],
+                          let strings = ids as? [String] else { return current }
+                    return DuoPosture.restoredPickerAnchor(currentString, pinned: pinnedStrings, items: strings) as? ID
                 },
                 set: { proposed in if let proposed { source.wrappedValue = proposed } }
             )

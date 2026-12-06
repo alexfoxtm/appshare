@@ -126,6 +126,9 @@ check({ if case .stack = pickerLevels(.unknown, size(390, 844), regular: false) 
 let widePad = besidePages(pickerLevels(.unknown, size(1194, 834), regular: true))
 check(widePad != nil && (widePad?.0.width ?? 0) >= 280 && (widePad?.1.width ?? 0) >= 280,
       "a regular-width iPad uses the same list and detail split")
+let largePhoneLandscape = besidePages(pickerLevels(.unknown, size(932, 430), regular: true))
+check(largePhoneLandscape != nil && (largePhoneLandscape?.0.width ?? 0) >= 280 && (largePhoneLandscape?.1.width ?? 0) >= 280,
+      "a large iPhone in landscape (regular width) splits beside cleanly")
 let shareCard = CGSize(width: 340, height: 180)
 let coverCard = DuoPosture.shareCard(bounds: CGRect(origin: .zero, size: size(466, 678)),
                                       top: 0, left: 0, bottom: 34, right: 84,
@@ -940,6 +943,90 @@ let bookOverflow = shareBox(CGRect(origin: .zero, size: book), top: 0, left: 0, 
 check(bookOverflow.frame.maxX <= bookFold.minX && bookOverflow.frame.minX >= 16 &&
       bookOverflow.messageScrolls && bookOverflow.close.maxY <= bookOverflow.frame.maxY - 16,
       "a book page clamps the tall share card off the fold and keeps Close inside it")
+
+// MARK: - Fix round 2: favorites & previews restore, cross-viewer virtual desktop turns, per-window orientation, centered share action
+
+let twelveFavorites = (1...12).map { String(format: "fav-%02d", $0) }
+check(DuoPosture.restoredPickerAnchor("fav-06", pinned: twelveFavorites, items: []) == "fav-06",
+      "a catalog of 12 favorite apps with empty rest restores the visible favorite across stack/beside")
+check(DuoPosture.restoredPickerAnchor("last-shared", pinned: ["last-shared", "fav-01"], items: ["app-01", "app-02"]) == "last-shared",
+      "Last Shared restores across stack/beside")
+check(DuoPosture.restoredPickerAnchor("app-02", pinned: ["last-shared", "fav-01"], items: ["app-01", "app-02"]) == "app-02",
+      "ordinary grid apps still restore when pinned sections exist")
+check(DuoPosture.restoredPickerAnchor("gone", pinned: twelveFavorites, items: ["app-01"]) == nil &&
+      DuoPosture.restoredPickerAnchor(nil, pinned: twelveFavorites, items: ["app-01"]) == nil,
+      "missing or nil anchor does not restore when pinned sections exist")
+let galleryPreviews = (1...8).map { String(format: "win-%02d", $0) }
+check(DuoPosture.restoredPickerAnchor("win-06", in: galleryPreviews) == "win-06" &&
+      DuoPosture.restoredPickerAnchor("win-99", in: galleryPreviews) == nil,
+      "Mirror gallery horizontal preview anchor restores present previews and clears removed ones")
+
+// Wire convention matching Galaxy Display.getRotation():
+// 0 upright, 1 device CCW (bottom edge right = UIInterfaceOrientation.landscapeRight), 2 upside-down, 3 device CW (.landscapeLeft).
+check(DuoPosture.virtualDesktopTurn(for: .portrait) == 0, "portrait upright is turn 0")
+check(DuoPosture.virtualDesktopTurn(for: .landscapeRight) == 1, "counterclockwise landscape (UIInterfaceOrientation.landscapeRight) is turn 1 like Galaxy ROTATION_90")
+check(DuoPosture.virtualDesktopTurn(for: .portraitUpsideDown) == 2, "portrait upside-down is turn 2")
+check(DuoPosture.virtualDesktopTurn(for: .landscapeLeft) == 3, "clockwise landscape (UIInterfaceOrientation.landscapeLeft) is turn 3 like Galaxy ROTATION_270")
+check(DuoPosture.virtualDesktopTurn(for: .unknown) == 0, "unknown orientation stays upright (0)")
+
+// Per-window orientation: two simultaneous active scenes (e.g. portrait iPad + landscape external display).
+check(DuoPosture.virtualDesktopTurn(owningSceneOrientation: .portrait,
+                                    connectedSceneOrientations: [.landscapeRight, .portrait]) == 0,
+      "portrait iPad window reports 0 even when a landscape external display scene comes first")
+check(DuoPosture.virtualDesktopTurn(owningSceneOrientation: .landscapeRight,
+                                    connectedSceneOrientations: [.portrait, .landscapeRight]) == 1,
+      "landscape external display window reports 1 even when a portrait iPad scene comes first")
+check(DuoPosture.virtualDesktopTurn(owningSceneOrientation: .landscapeLeft,
+                                    connectedSceneOrientations: [.portrait, .landscapeLeft]) == 3,
+      "clockwise landscape second window reports 3 from its own scene")
+check(DuoPosture.virtualDesktopTurn(owningSceneOrientation: nil,
+                                    connectedSceneOrientations: [.landscapeRight, .portrait]) == 0,
+      "unattached client never borrows another window's orientation when multiple scenes exist")
+check(DuoPosture.virtualDesktopTurn(owningSceneOrientation: nil,
+                                    connectedSceneOrientations: [.landscapeRight]) == 1,
+      "single-window fallback uses the sole connected scene when no owning scene is attached yet")
+
+func shareBoxWithClose(_ bounds: CGRect, top: CGFloat = 0, left: CGFloat = 0, bottom: CGFloat = 0, right: CGFloat = 0,
+                       division: CGRect? = nil, message: CGFloat, close: CGFloat = 44, closeWidth: CGFloat,
+                       margin: CGFloat = 16, padding: CGFloat = 16, spacing: CGFloat = 12) -> DuoPosture.ShareCardBox {
+    let desired = message + close + spacing + 2 * padding
+    return DuoPosture.shareCardBox(bounds: bounds, top: top, left: left, bottom: bottom, right: right,
+                                   division: division, card: CGSize(width: 340, height: desired),
+                                   message: message, close: close, closeWidth: closeWidth,
+                                   margin: margin, padding: padding, spacing: spacing)
+}
+let phoneDefaultAction = shareBoxWithClose(rect(0, 0, 390, 844), top: 59, bottom: 34, message: 40, closeWidth: 92)
+check(!phoneDefaultAction.messageScrolls &&
+      phoneDefaultAction.close.width == 92 &&
+      abs(phoneDefaultAction.close.midX - phoneDefaultAction.frame.midX) < 0.001 &&
+      phoneDefaultAction.close.minX > phoneDefaultAction.frame.minX + 16 &&
+      phoneDefaultAction.close.maxX < phoneDefaultAction.frame.maxX - 16 &&
+      phoneDefaultAction.close.maxY == phoneDefaultAction.frame.maxY - 16,
+      "ordinary 390 pt phone with default text centres Cancel/Close at its intrinsic width: \(phoneDefaultAction.close)")
+let phoneLargeAction = shareBoxWithClose(rect(0, 0, 390, 500), top: 47, bottom: 34, message: 900, close: 58, closeWidth: 360)
+check(phoneLargeAction.messageScrolls &&
+      phoneLargeAction.close.width == 308 &&
+      abs(phoneLargeAction.close.midX - phoneLargeAction.frame.midX) < 0.001 &&
+      phoneLargeAction.message.maxY <= phoneLargeAction.close.minY &&
+      phoneLargeAction.close.maxY <= phoneLargeAction.frame.maxY - 16,
+      "large Dynamic Type on phone clamps wide Close inside card gutters and scrolls message")
+let padDefaultAction = shareBoxWithClose(rect(0, 0, 1194, 834), message: 80, closeWidth: 92)
+let padLargeAction = shareBoxWithClose(rect(0, 0, 1194, 834), message: 900, close: 58, closeWidth: 220)
+check(!padDefaultAction.messageScrolls && padDefaultAction.close.width == 92 &&
+      abs(padDefaultAction.close.midX - padDefaultAction.frame.midX) < 0.001 &&
+      padLargeAction.messageScrolls && padLargeAction.close.width == 220 &&
+      abs(padLargeAction.close.midX - padLargeAction.frame.midX) < 0.001,
+      "iPad centres Close at intrinsic width for both default and large text")
+let bookDefaultAction = shareBoxWithClose(CGRect(origin: .zero, size: book), bottom: 34, right: 84,
+                                          division: bookFold, message: 40, closeWidth: 92)
+let bookLargeAction = shareBoxWithClose(CGRect(origin: .zero, size: book), bottom: 34, right: 84,
+                                        division: bookFold, message: 900, close: 58, closeWidth: 360)
+check(bookDefaultAction.frame.maxX <= bookFold.minX && bookDefaultAction.close.width == 92 &&
+      abs(bookDefaultAction.close.midX - bookDefaultAction.frame.midX) < 0.001 &&
+      bookLargeAction.frame.maxX <= bookFold.minX && bookLargeAction.messageScrolls &&
+      bookLargeAction.close.width == bookLargeAction.frame.width - 32 &&
+      bookLargeAction.close.maxY <= bookLargeAction.frame.maxY - 16,
+      "Duo book pose keeps Close centred and off the fold for default and large text")
 
 print(failures == 0 ? "ok: \(checks) checks" : "FAILED: \(failures) of \(checks) checks")
 exit(failures == 0 ? 0 : 1)

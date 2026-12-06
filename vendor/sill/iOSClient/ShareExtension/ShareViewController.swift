@@ -173,7 +173,13 @@ final class ShareViewController: UIViewController {
         guard let cardLeft, let cardTop, let cardWidth, let cardHeight else { return }
         let gutter = CGFloat(AppShareDesign.Layout.gutter)
         let spacing = CGFloat(AppShareDesign.Space.lg)
-        let close = max(cancelButton.bounds.height, CGFloat(AppShareDesign.MinTarget.ios))
+        func closeMetrics(innerWidth: CGFloat) -> CGSize {
+            let width = max(0, innerWidth)
+            let fit = cancelButton.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+            return CGSize(
+                width: min(fit.width, width),
+                height: max(fit.height, CGFloat(AppShareDesign.MinTarget.ios)))
+        }
         func messageHeight(innerWidth: CGFloat) -> CGFloat {
             let width = max(0, innerWidth)
             statusLabel.preferredMaxLayoutWidth = width
@@ -183,8 +189,8 @@ final class ShareViewController: UIViewController {
                 withHorizontalFittingPriority: .required,
                 verticalFittingPriority: .fittingSizeLevel).height
         }
-        func place(message: CGFloat, width: CGFloat) -> DuoPosture.ShareCardBox {
-            let desired = message + close + spacing + 2 * gutter
+        func place(message: CGFloat, width: CGFloat, closeSize: CGSize) -> DuoPosture.ShareCardBox {
+            let desired = message + closeSize.height + spacing + 2 * gutter
             return DuoPosture.shareCardBox(
                 bounds: view.bounds,
                 top: view.safeAreaInsets.top,
@@ -193,12 +199,16 @@ final class ShareViewController: UIViewController {
                 right: view.safeAreaInsets.right,
                 division: shareDivision(),
                 card: CGSize(width: width, height: desired),
-                message: message, close: close, margin: gutter, padding: gutter, spacing: spacing)
+                message: message, close: closeSize.height, closeWidth: closeSize.width,
+                margin: gutter, padding: gutter, spacing: spacing)
         }
-        var box = place(message: messageHeight(innerWidth: 340 - 2 * gutter), width: 340)
+        let defaultInner = 340 - 2 * gutter
+        var box = place(message: messageHeight(innerWidth: defaultInner), width: 340,
+                        closeSize: closeMetrics(innerWidth: defaultInner))
         if box.frame.width + 0.5 < 340 {
             let inner = max(0, box.frame.width - 2 * gutter)
-            box = place(message: messageHeight(innerWidth: inner), width: box.frame.width)
+            box = place(message: messageHeight(innerWidth: inner), width: box.frame.width,
+                        closeSize: closeMetrics(innerWidth: inner))
         }
         let x = box.frame.minX - view.bounds.minX
         let y = box.frame.minY - view.bounds.minY
@@ -276,8 +286,9 @@ final class ShareViewController: UIViewController {
         NSLayoutConstraint.activate([
             left, top, width, height,
             cancelButton.heightAnchor.constraint(greaterThanOrEqualToConstant: CGFloat(AppShareDesign.MinTarget.ios)),
-            cancelButton.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: gutter),
-            cancelButton.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -gutter),
+            cancelButton.centerXAnchor.constraint(equalTo: card.centerXAnchor),
+            cancelButton.leadingAnchor.constraint(greaterThanOrEqualTo: card.leadingAnchor, constant: gutter),
+            cancelButton.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -gutter),
             cancelButton.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -gutter),
 
             messageScroll.topAnchor.constraint(equalTo: card.topAnchor, constant: gutter),
@@ -341,6 +352,7 @@ final class ShareViewController: UIViewController {
             var cfg = self.cancelButton.configuration
             cfg?.title = "Close"
             self.cancelButton.configuration = cfg
+            self.view.setNeedsLayout()
         }
     }
 
@@ -373,6 +385,7 @@ final class ShareViewController: UIViewController {
         }
         stagingLock.withLock { stagingDir = dir }
         detailLabel.text = providers.count == 1 ? "Preparing 1 item…" : "Preparing \(providers.count) items…"
+        view.setNeedsLayout()
 
         stageAllProviders(providers, into: dir) { [weak self] result in
             guard let self, !self.cancelState.isCancelled else { return }
@@ -381,6 +394,7 @@ final class ShareViewController: UIViewController {
                 self.fail(message: err.message)
             case .success(let staged):
                 self.detailLabel.text = "Handing off to AppShare…"
+                self.view.setNeedsLayout()
                 self.handoffToHostApp(staged)
             }
         }

@@ -103,7 +103,7 @@ internal class WindowChoiceDialog(
     private var searchFailure: String? = null
     private var onCatalog: (Boolean) -> Unit = {}
     private var onQuery: (String) -> Unit = {}
-    private var cancel: () -> Unit = {}
+    private var onCancel: () -> Unit = {}
     private var queryField: EditText? = null
     private var clearSearch: ImageButton? = null
     private var searchButton: ImageButton? = null
@@ -120,12 +120,17 @@ internal class WindowChoiceDialog(
     private var levelsBeside = false
     /** Height the pane offers before the dialog shrinks to its content. */
     private var offeredHeightPx = 0
-    /** Item identity of the first visible app or window. Survives publishList replacing the rows. */
-    private var appAnchorId: String? = null
-    private var windowAnchorId: String? = null
+    /** Item identity and viewport offset of the first visible app or window. Survives publishList replacing the rows. */
+    private sealed class ScrollAnchor {
+        data object Top : ScrollAnchor()
+        data class Row(val tag: String, val offsetInViewport: Int) : ScrollAnchor()
+    }
+    private var appAnchor: ScrollAnchor? = null
+    private var windowAnchor: ScrollAnchor? = null
     private var pendingAppRestore = false
     private var pendingWindowRestore = false
     private var revealWindowTop = false
+    private var besideSplit: LinearLayout? = null
     private var previewCards: Map<String, PickerPreviews.Card>? = null
     private var previewAvailable = false
     private var previewBlock: LinearLayout? = null
@@ -137,6 +142,9 @@ internal class WindowChoiceDialog(
         previewCards = cards
         val block = previewBlock ?: return
         fillPreviewBlock(block, offer)
+        if (!inline) {
+            dialog?.takeIf { it.isShowing }?.let(::positionDialog)
+        }
     }
 
     fun clearPreviews() {
@@ -280,18 +288,19 @@ internal class WindowChoiceDialog(
         viewportFitsTwoColumns = false
         levelsBeside = false
         offeredHeightPx = 0
-        appAnchorId = null
-        windowAnchorId = null
+        appAnchor = null
+        windowAnchor = null
         pendingAppRestore = false
         pendingWindowRestore = false
         revealWindowTop = false
+        besideSplit = null
         choose = { _, _ -> }
         request = {}
         requestPreviews = {}
         onPage = { _, _ -> }
         onCatalog = {}
         onQuery = {}
-        cancel = {}
+        onCancel = {}
     }
 
     private fun bind(
@@ -328,7 +337,7 @@ internal class WindowChoiceDialog(
         request = onRequest
         requestPreviews = onPreview
         this.onPage = onPage
-        cancel = onCancel
+        this.onCancel = onCancel
         this.onCatalog = onCatalog
         this.onQuery = onQuery
         val next = choices.filter { choice ->
@@ -575,6 +584,7 @@ internal class WindowChoiceDialog(
         }
         val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         cards.clear()
+        besideSplit = null
         previewBlock = null
         previewRail = null
         val failure = searchFailure
@@ -644,8 +654,6 @@ internal class WindowChoiceDialog(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.TOP
         }
-        val viewport = besideViewport()
-        val paneHeight = if (viewport > 0) LinearLayout.LayoutParams.MATCH_PARENT else LinearLayout.LayoutParams.WRAP_CONTENT
         val listPane = ColumnScroll(APP_SCROLL)
         val detailPane = ColumnScroll(WINDOW_SCROLL)
         val listBody = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -667,13 +675,14 @@ internal class WindowChoiceDialog(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
         ))
         val gap = dp(DesignTokens.Layout.GUTTER_DP)
-        split.addView(listPane, LinearLayout.LayoutParams(0, paneHeight, 2f))
-        split.addView(detailPane, LinearLayout.LayoutParams(0, paneHeight, 3f).apply {
+        split.addView(listPane, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 2f))
+        split.addView(detailPane, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 3f).apply {
             marginStart = gap
         })
+        besideSplit = split
         body.addView(split, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
-            if (viewport > 0) viewport else LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
         ))
     }
 
@@ -693,6 +702,7 @@ internal class WindowChoiceDialog(
         val current = dialog
         if (current?.isShowing == true && dialogContainer != null) {
             current.setTitle(title)
+            positionDialog(current)
             return
         }
         dismissView()
@@ -706,18 +716,22 @@ internal class WindowChoiceDialog(
                 FrameLayout.LayoutParams.MATCH_PARENT,
             ))
         }
-        val created = PickerDialog(activity).apply {
+        val created = PickerDialog(activity) { this@WindowChoiceDialog.onCancel() }.apply {
             setTitle(title)
             setView(frame)
-            setButton(AlertDialog.BUTTON_NEGATIVE, "Cancel") { _, _ -> cancel() }
-            setOnCancelListener { cancel() }
+            setButton(AlertDialog.BUTTON_NEGATIVE, "Cancel") { _, _ -> deliverOwnerCancel() }
+            setOnCancelListener { deliverOwnerCancel() }
         }
         dialog = created
+        positionDialog(created)
+        created.getButton(AlertDialog.BUTTON_NEGATIVE)?.contentDescription = "Cancel"
+    }
+
+    private fun positionDialog(target: AlertDialog) {
         GalaxyChrome.show(
-            created, sheet = true, anchor = activity.window.decorView, workspace = dialogWorkspace, keyboardInput = true,
+            target, sheet = true, anchor = activity.window.decorView, workspace = dialogWorkspace, keyboardInput = true,
             maxWidthDp = PICKER_MAX_WIDTH_DP, keepKeyboardInPane = true,
         )
-        created.getButton(AlertDialog.BUTTON_NEGATIVE)?.contentDescription = "Cancel"
     }
 
     private fun catalogTabs(loading: Boolean): View {
@@ -880,14 +894,88 @@ internal class WindowChoiceDialog(
                 listHost?.getChildAt(0)?.forceLayout()
                 cards.forEach { it.forceLayout() }
             }
+            sizeBesideSplit(column, width, heightMeasureSpec)
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         }
 
+        private fun sizeBesideSplit(column: View, width: Int, heightMeasureSpec: Int) {
+            val split = besideSplit ?: return
+            val body = split.parent as? LinearLayout ?: return
+            if (body.parent !== listHost) return
+            val lp = split.layoutParams ?: return
+            val heightMode = MeasureSpec.getMode(heightMeasureSpec)
+            if (heightMode == MeasureSpec.UNSPECIFIED) {
+                if (lp.height != ViewGroup.LayoutParams.WRAP_CONTENT) {
+                    lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                    invalidateBesideMeasure(column, body, split)
+                }
+                return
+            }
+            val innerWidth = (width - column.paddingLeft - column.paddingRight).coerceAtLeast(0)
+            val childWidthSpec = MeasureSpec.makeMeasureSpec(innerWidth, MeasureSpec.EXACTLY)
+            val unspecified = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+            var chrome = column.paddingTop + column.paddingBottom +
+                (listHost?.let { it.paddingTop + it.paddingBottom } ?: 0) +
+                body.paddingTop + body.paddingBottom
+            tabsHost?.takeIf { it.visibility != View.GONE }?.let { host ->
+                host.measure(childWidthSpec, unspecified)
+                chrome += host.measuredHeight
+            }
+            searchHost?.takeIf { it.visibility != View.GONE }?.let { host ->
+                host.measure(childWidthSpec, unspecified)
+                chrome += host.measuredHeight
+            }
+            for (index in 0 until body.childCount) {
+                val sibling = body.getChildAt(index)
+                if (sibling === split || sibling.visibility == View.GONE) continue
+                sibling.measure(childWidthSpec, unspecified)
+                val margins = sibling.layoutParams as? ViewGroup.MarginLayoutParams
+                chrome += sibling.measuredHeight + (margins?.topMargin ?: 0) + (margins?.bottomMargin ?: 0)
+            }
+            val viewportHeight = (MeasureSpec.getSize(heightMeasureSpec) - paddingTop - paddingBottom).coerceAtLeast(0)
+            val minRoom = minOf(dp(DesignTokens.MinTarget.ANDROID), viewportHeight)
+            val room = (viewportHeight - chrome).coerceAtLeast(minRoom)
+            val target = if (heightMode == MeasureSpec.AT_MOST) {
+                val gap = dp(DesignTokens.Layout.GUTTER_DP)
+                val usable = (innerWidth - gap).coerceAtLeast(0)
+                val listWidth = (usable * 2f / 5f).toInt().coerceAtLeast(0)
+                val detailWidth = (usable - listWidth).coerceAtLeast(0)
+                val listPane = split.getChildAt(0) as? ScrollView
+                val detailPane = split.getChildAt(1) as? ScrollView
+                val listNatural = listPane?.getChildAt(0)?.let { child ->
+                    child.measure(MeasureSpec.makeMeasureSpec(listWidth, MeasureSpec.EXACTLY), unspecified)
+                    child.measuredHeight + listPane.paddingTop + listPane.paddingBottom
+                } ?: 0
+                val detailNatural = detailPane?.getChildAt(0)?.let { child ->
+                    child.measure(MeasureSpec.makeMeasureSpec(detailWidth, MeasureSpec.EXACTLY), unspecified)
+                    child.measuredHeight + detailPane.paddingTop + detailPane.paddingBottom
+                } ?: 0
+                val natural = maxOf(listNatural, detailNatural)
+                if (natural > 0) minOf(natural, room) else room
+            } else {
+                room
+            }
+            if (lp.height != target) {
+                lp.height = target
+                invalidateBesideMeasure(column, body, split)
+            }
+        }
+
+        private fun invalidateBesideMeasure(column: View, body: View, split: LinearLayout) {
+            column.forceLayout()
+            listHost?.forceLayout()
+            body.forceLayout()
+            split.forceLayout()
+            for (index in 0 until split.childCount) split.getChildAt(index).forceLayout()
+        }
+
         override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-            val identity = pendingAppRestore || pendingWindowRestore || revealWindowTop
-            if (identity) {
+            val outerIdentity = !levelsBeside && (
+                revealWindowTop || (drill != null && pendingWindowRestore) || (drill == null && pendingAppRestore)
+            )
+            if (outerIdentity) {
                 super.onLayout(changed, left, top, right, bottom)
-                if (!levelsBeside) restoreOuterIdentity()
+                restoreOuterIdentity()
                 return
             }
             // Retain the first visible choice when the same rows move between columns.
@@ -906,10 +994,10 @@ internal class WindowChoiceDialog(
             }
             if (drill != null && pendingWindowRestore) {
                 pendingWindowRestore = false
-                scrollToTag(windowAnchorId)
+                scrollToAnchor(windowAnchor)
             } else if (drill == null && pendingAppRestore) {
                 pendingAppRestore = false
-                scrollToTag(appAnchorId)
+                scrollToAnchor(appAnchor)
             }
         }
 
@@ -955,19 +1043,46 @@ internal class WindowChoiceDialog(
             val pending = if (tag == APP_SCROLL) pendingAppRestore else pendingWindowRestore
             if (!pending) return
             if (tag == APP_SCROLL) pendingAppRestore = false else pendingWindowRestore = false
-            scrollToTag(if (tag == APP_SCROLL) appAnchorId else windowAnchorId)
+            scrollToAnchor(if (tag == APP_SCROLL) appAnchor else windowAnchor)
         }
     }
 
     /** System Back clears a beside selection before the dialog's own cancel. */
-    private inner class PickerDialog(context: Context) : AlertDialog(context) {
+    private inner class PickerDialog(
+        context: Context,
+        private val onOwnerCancel: () -> Unit,
+    ) : AlertDialog(context) {
+        private var ownerCancelDelivered = false
+        private val backCallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            android.window.OnBackInvokedCallback {
+                if (!navigateBack()) this@PickerDialog.cancel()
+            }
+        } else null
+
+        fun deliverOwnerCancel() {
+            if (ownerCancelDelivered) return
+            ownerCancelDelivered = true
+            drill = null
+            onOwnerCancel()
+        }
+
         override fun onStart() {
             super.onStart()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY) {
-                    if (!navigateBack()) cancel()
+                // Default priority stays below the platform IME callback registered while typing.
+                backCallback?.let {
+                    onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                        OnBackInvokedDispatcher.PRIORITY_DEFAULT, it,
+                    )
                 }
             }
+        }
+
+        override fun onStop() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+            }
+            super.onStop()
         }
 
         @Deprecated("Android 13 and later deliver Back through OnBackInvokedCallback.")
@@ -1278,16 +1393,6 @@ internal class WindowChoiceDialog(
         return View.MeasureSpec.getSize(heightMeasureSpec)
     }
 
-    /** Room under the tabs and search, so each beside column can scroll on its own. */
-    private fun besideViewport(): Int {
-        if (!levelsBeside) return 0
-        val scroll = chooserScroll ?: return 0
-        if (scroll.height <= 0) return 0
-        val chrome = (tabsHost?.height ?: 0) + (searchHost?.height ?: 0) +
-            (chooserColumn?.paddingTop ?: 0) + (chooserColumn?.paddingBottom ?: 0)
-        return (scroll.height - chrome).coerceAtLeast(dp(DesignTokens.MinTarget.ANDROID))
-    }
-
     private fun appTag(group: WindowPicker.AppGroup) = "app:${group.key}"
 
     private fun windowTag(id: String) = "win:$id"
@@ -1296,18 +1401,20 @@ internal class WindowChoiceDialog(
         val root = chooserScroll ?: return
         val appScroll = (root.findTagged(APP_SCROLL) as? ScrollView) ?: if (drill == null) root else null
         val winScroll = (root.findTagged(WINDOW_SCROLL) as? ScrollView) ?: if (drill != null) root else null
-        if (appScroll != null && !pendingAppRestore) visibleTag(appScroll, "app:")?.let { appAnchorId = it }
-        if (winScroll != null && !pendingWindowRestore && !revealWindowTop) {
-            visibleTag(winScroll, "win:")?.let { windowAnchorId = it }
+        if (appScroll != null && !pendingAppRestore && appScroll.height > 0) {
+            appAnchor = if (appScroll.scrollY <= 0) ScrollAnchor.Top else visibleAnchor(appScroll, "app:")
+        }
+        if (winScroll != null && !pendingWindowRestore && !revealWindowTop && winScroll.height > 0) {
+            windowAnchor = if (winScroll.scrollY <= 0) ScrollAnchor.Top else visibleAnchor(winScroll, "win:")
         }
     }
 
     private fun armScrollRestore() {
-        pendingAppRestore = appAnchorId != null
-        pendingWindowRestore = !revealWindowTop && windowAnchorId != null
+        pendingAppRestore = appAnchor != null
+        pendingWindowRestore = !revealWindowTop && windowAnchor != null
     }
 
-    private fun visibleTag(scroll: ScrollView, prefix: String): String? {
+    private fun visibleAnchor(scroll: ScrollView, prefix: String): ScrollAnchor.Row? {
         if (scroll.height <= 0) return null
         var bestTag: String? = null
         var bestTop = Int.MAX_VALUE
@@ -1327,14 +1434,20 @@ internal class WindowChoiceDialog(
             }
         }
         walk(scroll)
-        return bestTag
+        return bestTag?.let { ScrollAnchor.Row(it, bestTop) }
     }
 
-    private fun ScrollView.scrollToTag(tag: String?) {
-        val target = tag?.let { findTagged(it) } ?: return
-        val rect = Rect(0, 0, target.width, target.height)
-        offsetDescendantRectToMyCoords(target, rect)
-        scrollTo(0, rect.top.coerceAtLeast(0))
+    private fun ScrollView.scrollToAnchor(anchor: ScrollAnchor?) {
+        when (anchor) {
+            null -> Unit
+            ScrollAnchor.Top -> scrollTo(0, 0)
+            is ScrollAnchor.Row -> {
+                val target = findTagged(anchor.tag) ?: return
+                val rect = Rect(0, 0, target.width, target.height)
+                offsetDescendantRectToMyCoords(target, rect)
+                scrollTo(0, (rect.top - anchor.offsetInViewport).coerceAtLeast(0))
+            }
+        }
     }
 
     private fun View.findTagged(tag: String): View? {

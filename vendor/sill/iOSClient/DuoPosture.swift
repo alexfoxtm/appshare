@@ -907,6 +907,48 @@ extension DuoPosture {
         return anchor
     }
 
+    /// Restores the visible row across a stack/beside switch from both pinned sections
+    /// (Last Shared, Favorites) and the main grid.
+    static func restoredPickerAnchor(_ anchor: String?, pinned: [String], items: [String]) -> String? {
+        if let hit = restoredPickerAnchor(anchor, in: pinned) { return hit }
+        return restoredPickerAnchor(anchor, in: items)
+    }
+
+    /// Interface orientation of an Apple window scene, decoupled from UIKit so pure checks can test it.
+    enum InterfaceOrientation: Equatable {
+        case unknown
+        case portrait
+        case portraitUpsideDown
+        case landscapeLeft
+        case landscapeRight
+    }
+
+    /// Quarter turns matching Galaxy's Display.getRotation() wire convention:
+    /// 0 upright, 1 device turned 90 degrees counterclockwise (bottom edge on right;
+    /// UIInterfaceOrientation.landscapeRight), 2 upside-down, 3 device turned 90 degrees
+    /// clockwise (bottom edge on left; UIInterfaceOrientation.landscapeLeft).
+    static func virtualDesktopTurn(for orientation: InterfaceOrientation) -> Int {
+        switch orientation {
+        case .portrait: return 0
+        case .landscapeRight: return 1
+        case .portraitUpsideDown: return 2
+        case .landscapeLeft: return 3
+        case .unknown: return 0
+        }
+    }
+
+    /// Quarter turns for one stream client's own window scene. Uses that client's attached scene;
+    /// falls back to the sole connected scene only when there is one window, never borrowing
+    /// another active window's orientation.
+    static func virtualDesktopTurn(owningSceneOrientation: InterfaceOrientation?,
+                                   connectedSceneOrientations: [InterfaceOrientation]) -> Int {
+        if let own = owningSceneOrientation { return virtualDesktopTurn(for: own) }
+        guard connectedSceneOrientations.count == 1, let sole = connectedSceneOrientations.first else {
+            return 0
+        }
+        return virtualDesktopTurn(for: sole)
+    }
+
     /// The share card, its message, and Close. A message taller than the card scrolls; Close stays inside.
     struct ShareCardBox: Equatable {
         var frame: CGRect
@@ -917,17 +959,21 @@ extension DuoPosture {
 
     static func shareCardBox(bounds: CGRect, top: CGFloat, left: CGFloat, bottom: CGFloat, right: CGFloat,
                               division: CGRect?, card: CGSize, message: CGFloat, close: CGFloat,
+                              closeWidth: CGFloat? = nil,
                               margin: CGFloat, padding: CGFloat, spacing: CGFloat) -> ShareCardBox {
         let frame = shareCard(bounds: bounds, top: top, left: left, bottom: bottom, right: right,
                               division: division, card: card, margin: margin)
         let pad = max(0, padding)
         let inner = frame.insetBy(dx: pad, dy: pad)
+        let innerWidth = max(0, inner.width)
         let closeHeight = min(max(0, close), max(0, inner.height))
         let gapUsed = message > 0 && closeHeight > 0 ? min(max(0, spacing), max(0, inner.height - closeHeight)) : 0
         let room = max(0, inner.height - closeHeight - gapUsed)
         let visible = min(max(0, message), room)
-        let messageRect = CGRect(x: inner.minX, y: inner.minY, width: max(0, inner.width), height: visible)
-        let closeRect = CGRect(x: inner.minX, y: inner.maxY - closeHeight, width: max(0, inner.width), height: closeHeight)
+        let messageRect = CGRect(x: inner.minX, y: inner.minY, width: innerWidth, height: visible)
+        let actionWidth = min(max(0, closeWidth ?? innerWidth), innerWidth)
+        let closeRect = CGRect(x: inner.midX - actionWidth / 2, y: inner.maxY - closeHeight,
+                               width: actionWidth, height: closeHeight)
         return ShareCardBox(frame: frame, message: messageRect, close: closeRect, messageScrolls: message > visible + 0.5)
     }
 }

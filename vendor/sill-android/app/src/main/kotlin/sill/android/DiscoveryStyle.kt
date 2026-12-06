@@ -521,6 +521,14 @@ internal class DiscoveryScaffold(private val activity: Activity) : FrameLayout(a
             bars.left, bars.top, bars.right, bars.bottom, direction,
         ).joinToString(":")
         if (key == appliedKey) return
+        val savedFocus = findFocus()?.takeIf(::keptAcrossRebuild)?.let { focused ->
+            SavedFocus(
+                target = focused,
+                tag = focused.tag,
+                inFooter = isDescendant(focused, footer),
+                touchFocusable = focused.isFocusableInTouchMode,
+            )
+        }
         placing = true
         try {
             rebuild(placement)
@@ -529,7 +537,15 @@ internal class DiscoveryScaffold(private val activity: Activity) : FrameLayout(a
             placing = false
         }
         onPlaced?.invoke(placement)
+        if (savedFocus != null) restoreFocus(savedFocus)
     }
+
+    private data class SavedFocus(
+        val target: View,
+        val tag: Any?,
+        val inFooter: Boolean,
+        val touchFocusable: Boolean,
+    )
 
     private fun rebuild(placement: DiscoveryStyle.Placement) {
         // New scroll views are built for the page, so read the old ones before they are detached.
@@ -537,7 +553,6 @@ internal class DiscoveryScaffold(private val activity: Activity) : FrameLayout(a
         val columnOffset = columnHost?.scrollY ?: 0
         val footerHost = scrollAncestor(footer)
         val footerOffset = if (footerHost != null && footerHost !== columnHost) footerHost.scrollY else 0
-        val focused = findFocus()?.takeIf(::keptAcrossRebuild)
         (footer.parent as? ViewGroup)?.removeView(footer)
         (column.parent as? ViewGroup)?.removeView(column)
         removeAllViews()
@@ -560,14 +575,16 @@ internal class DiscoveryScaffold(private val activity: Activity) : FrameLayout(a
             restoreScroll(footer, footerOffset)
         }
         restoreScroll(column, columnOffset)
-        if (focused != null) restoreFocus(focused)
     }
 
     /** True when [view] is the list or the manual footer, both of which are reattached. */
-    private fun keptAcrossRebuild(view: View): Boolean {
+    private fun keptAcrossRebuild(view: View): Boolean =
+        isDescendant(view, column) || isDescendant(view, footer)
+
+    private fun isDescendant(view: View, ancestor: View): Boolean {
         var current: View? = view
         while (current != null) {
-            if (current === column || current === footer) return true
+            if (current === ancestor) return true
             current = current.parent as? View
         }
         return false
@@ -598,10 +615,18 @@ internal class DiscoveryScaffold(private val activity: Activity) : FrameLayout(a
         }
     }
 
-    private fun restoreFocus(target: View) {
-        val host = scrollAncestor(target) ?: target
+    private fun restoreFocus(saved: SavedFocus) {
+        val container = if (saved.inFooter) footer else column
+        val host = scrollAncestor(container) ?: container
         host.doOnLayout {
-            if (target.isAttachedToWindow) target.requestFocus()
+            val replacement = if (saved.target.isAttachedToWindow) saved.target
+            else saved.tag?.let { container.findViewWithTag<View>(it) }
+            if (replacement != null && replacement.isAttachedToWindow) {
+                if (saved.touchFocusable && !replacement.isFocusableInTouchMode) {
+                    replacement.isFocusableInTouchMode = true
+                }
+                replacement.requestFocus()
+            }
         }
     }
 

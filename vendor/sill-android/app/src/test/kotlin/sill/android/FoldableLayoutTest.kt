@@ -1,8 +1,10 @@
 package sill.android
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ContextWrapper
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.Looper
@@ -14,8 +16,10 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
+import android.window.OnBackInvokedCallback
 import androidx.core.view.descendants
 import androidx.window.layout.FoldingFeature
 import org.junit.Assert.assertEquals
@@ -421,8 +425,333 @@ class FoldableLayoutTest {
         assertTrue(root.descendants.filterIsInstance<TextView>().any { it.text == "Choose an app" })
     }
 
-    private fun activity(): Activity = Robolectric.buildActivity(Activity::class.java).setup().get().apply {
+    @Test
+    @Config(manifest = Config.NONE, qualifiers = "w850dp-h800dp-mdpi")
+    fun modalCancelAndFinalBackDeliverOwnerCallbackOnce() {
+        val activity = activity()
+        activity.applicationInfo.javaClass
+            .getMethod("setEnableOnBackInvokedCallback", Boolean::class.javaPrimitiveType)
+            .invoke(activity.applicationInfo, true)
+        var cancels = 0
+        val rows = listOf(
+            WindowPicker.Choice("a", "Example", "Doc A"),
+            WindowPicker.Choice("b", "Example", "Doc B"),
+        )
+        val picker = WindowChoiceDialog(activity) { Rect(0, 120, 850, 800) }
+        fun showModal(galleryOnly: Boolean = false): AlertDialog {
+            picker.show(
+                WindowPicker.Phase.READY, rows, 0, 1, null, "offer", null,
+                { _, _ -> }, {}, { _, _ -> }, { cancels++ },
+                supportsSearch = true, galleryOnly = galleryOnly,
+            )
+            val dlg = ShadowAlertDialog.getLatestAlertDialog()
+            repeat(5) { shadowOf(Looper.getMainLooper()).idle() }
+            return dlg
+        }
+
+        // Cancel button with no selection.
+        val first = showModal()
+        first.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(first.isShowing)
+        assertEquals("Cancel button must deliver owner callback once", 1, cancels)
+
+        // Final legacy Back with no selection.
+        val second = showModal()
+        second.onBackPressed()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(second.isShowing)
+        assertEquals("final onBackPressed must deliver owner callback once", 2, cancels)
+
+        // Cancel button with an app selected in beside mode still dismisses and notifies owner once.
+        val third = showModal()
+        val thirdRoot = third.window!!.decorView as ViewGroup
+        thirdRoot.descendants.first { it.isClickable && it.contentDescription?.startsWith("Example") == true }.performClick()
+        repeat(5) { shadowOf(Looper.getMainLooper()).idle() }
+        third.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(third.isShowing)
+        assertEquals("Cancel with beside selection must deliver owner callback once", 3, cancels)
+
+        // Final predictive Back callback with no selection.
+        val fourth = showModal()
+        val dispatcher = backDispatcher(fourth)
+        val top = dispatcher.javaClass.getMethod("getTopCallback").invoke(dispatcher) as OnBackInvokedCallback
+        top.onBackInvoked()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(fourth.isShowing)
+        assertEquals("predictive Back dismissal must deliver owner callback once", 4, cancels)
+
+        // Mirror gallery modal: Cancel and final Back each notify owner once.
+        val galleryCancel = showModal(galleryOnly = true)
+        galleryCancel.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(galleryCancel.isShowing)
+        assertEquals("Mirror gallery Cancel must deliver owner callback once", 5, cancels)
+
+        val galleryBack = showModal(galleryOnly = true)
+        galleryBack.onBackPressed()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(galleryBack.isShowing)
+        assertEquals("Mirror gallery Back must deliver owner callback once", 6, cancels)
+
+        // Phone without a hinge (null workspace): Cancel and Back each notify owner once.
+        val phonePicker = WindowChoiceDialog(activity) { null }
+        phonePicker.show(
+            WindowPicker.Phase.READY, rows, 0, 1, null, "offer", null,
+            { _, _ -> }, {}, { _, _ -> }, { cancels++ }, supportsSearch = true,
+        )
+        val phoneDialog = ShadowAlertDialog.getLatestAlertDialog()
+        repeat(5) { shadowOf(Looper.getMainLooper()).idle() }
+        phoneDialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(phoneDialog.isShowing)
+        assertEquals("phone modal Cancel must deliver owner callback once", 7, cancels)
+
+        phonePicker.show(
+            WindowPicker.Phase.READY, rows, 0, 1, null, "offer", null,
+            { _, _ -> }, {}, { _, _ -> }, { cancels++ }, supportsSearch = true,
+        )
+        val phoneBackDialog = ShadowAlertDialog.getLatestAlertDialog()
+        repeat(5) { shadowOf(Looper.getMainLooper()).idle() }
+        phoneBackDialog.onBackPressed()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(phoneBackDialog.isShowing)
+        assertEquals("phone modal Back must deliver owner callback once", 8, cancels)
+    }
+
+    @Test
+    @Config(manifest = Config.NONE, qualifiers = "w850dp-h800dp-mdpi")
+    fun predictiveBackDismissesKeyboardBeforePickerAndKeepsDraft() {
+        val activity = activity()
+        activity.applicationInfo.javaClass
+            .getMethod("setEnableOnBackInvokedCallback", Boolean::class.javaPrimitiveType)
+            .invoke(activity.applicationInfo, true)
+        var cancels = 0
+        val rows = listOf(
+            WindowPicker.Choice("a", "Example", "Doc A"),
+            WindowPicker.Choice("b", "Example", "Doc B"),
+        )
+        val picker = WindowChoiceDialog(activity) { Rect(0, 120, 850, 800) }
+        picker.show(
+            WindowPicker.Phase.READY, rows, 0, 1, null, "offer", null,
+            { _, _ -> }, {}, { _, _ -> }, { cancels++ },
+            supportsSearch = true,
+        )
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        repeat(5) { shadowOf(Looper.getMainLooper()).idle() }
+        val root = dialog.window!!.decorView as ViewGroup
+        val field = root.descendants.filterIsInstance<EditText>().single()
+        field.requestFocus()
+        field.setText("draft query")
+
+        val dispatcher = backDispatcher(dialog)
+        var imeCalls = 0
+        val ime = OnBackInvokedCallback { imeCalls++ }
+        dispatcher.javaClass
+            .getMethod("registerOnBackInvokedCallbackUnchecked", OnBackInvokedCallback::class.java, Int::class.javaPrimitiveType)
+            .invoke(dispatcher, ime, 0)
+
+        // With keyboard open and no app selected: IME wins Back, picker stays open with draft.
+        val firstTop = dispatcher.javaClass.getMethod("getTopCallback").invoke(dispatcher) as OnBackInvokedCallback
+        firstTop.onBackInvoked()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertSame("IME callback must win over picker while keyboard is open", ime, firstTop)
+        assertEquals(1, imeCalls)
+        assertTrue(dialog.isShowing)
+        assertEquals(0, cancels)
+        assertEquals("draft query", root.descendants.filterIsInstance<EditText>().single().text?.toString())
+
+        // With keyboard open and an app selected in beside mode: IME still wins ahead of popping detail.
+        root.descendants.first { it.isClickable && it.contentDescription?.startsWith("Example") == true }.performClick()
+        repeat(5) { shadowOf(Looper.getMainLooper()).idle() }
+        assertTrue(root.descendants.filterIsInstance<TextView>().any { it.text == "Doc A" })
+        val secondTop = dispatcher.javaClass.getMethod("getTopCallback").invoke(dispatcher) as OnBackInvokedCallback
+        secondTop.onBackInvoked()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertSame("IME callback must still win with a beside app selected", ime, secondTop)
+        assertEquals(2, imeCalls)
+        assertTrue(dialog.isShowing)
+        assertTrue(root.descendants.filterIsInstance<TextView>().any { it.text == "Doc A" })
+        assertEquals("draft query", root.descendants.filterIsInstance<EditText>().single().text?.toString())
+        assertEquals(0, cancels)
+
+        // Once the keyboard closes (IME unregisters), picker Back pops detail first, then closes and notifies owner.
+        dispatcher.javaClass
+            .getMethod("unregisterOnBackInvokedCallback", OnBackInvokedCallback::class.java)
+            .invoke(dispatcher, ime)
+        val thirdTop = dispatcher.javaClass.getMethod("getTopCallback").invoke(dispatcher) as OnBackInvokedCallback
+        thirdTop.onBackInvoked()
+        repeat(5) { shadowOf(Looper.getMainLooper()).idle() }
+        assertTrue("first Back after keyboard closes must clear beside selection", dialog.isShowing)
+        assertTrue(root.descendants.filterIsInstance<TextView>().any { it.text == "Choose an app" })
+        assertFalse(root.descendants.filterIsInstance<TextView>().any { it.text == "Doc A" })
+        assertEquals("draft query", root.descendants.filterIsInstance<EditText>().single().text?.toString())
+        assertEquals(0, cancels)
+
+        val fourthTop = dispatcher.javaClass.getMethod("getTopCallback").invoke(dispatcher) as OnBackInvokedCallback
+        fourthTop.onBackInvoked()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse("final Back must close the dialog", dialog.isShowing)
+        assertEquals("final Back must deliver owner callback once", 1, cancels)
+    }
+
+    @Test
+    @Config(manifest = Config.NONE, qualifiers = "w900dp-h950dp-mdpi")
+    fun shortTabletopModalShowsFirstWindowAndInlineResizeFitsViewport() {
+        val activity = activity()
+        val modal = WindowChoiceDialog(activity) { Rect(0, 120, 850, 800) }
+        val nineWindows = (0..8).map { WindowPicker.Choice("id$it", "Example", "Doc $it") }
+        modal.show(WindowPicker.Phase.READY, nineWindows, 0, 1, null, "offer", null, { _, _ -> }, {}, { _, _ -> }, {})
+        val dlg = ShadowAlertDialog.getLatestAlertDialog()
+        val root = dlg.window!!.decorView as ViewGroup
+        repeat(5) { shadowOf(Looper.getMainLooper()).idle() }
+        assertTrue(root.descendants.filterIsInstance<TextView>().any { it.text == "Choose an app" })
+
+        val row = root.descendants.first { it.isClickable && it.contentDescription?.startsWith("Example") == true }
+        row.performClick()
+        repeat(5) { shadowOf(Looper.getMainLooper()).idle() }
+        val doc = root.descendants.filterIsInstance<TextView>().first { it.text == "Doc 0" }
+        val detail = root.descendants.filterIsInstance<ScrollView>().first { it.tag == "windows" }
+        assertTrue(
+            "first window must be visible on screen (detail height=${detail.height}, decor=${root.width}x${root.height})",
+            doc.getGlobalVisibleRect(Rect()) && onScreen(detail, doc),
+        )
+
+        // Inline same-arrangement resize: shrinking from 750x850 to 750x500 must keep beside columns inside the viewport.
+        val outer = FrameLayout(activity)
+        val host = FrameLayout(activity)
+        activity.setContentView(outer)
+        outer.addView(host)
+        val inline = WindowChoiceDialog(activity) { null }
+        val fortyApps = (0 until 40).flatMap { i ->
+            (0..1).map { j -> WindowPicker.Choice("id-$i-$j", "App %02d".format(i), "Doc $i.$j") }
+        }
+        inline.showInline(
+            host, WindowPicker.Phase.READY, fortyApps, 0, 1, null, "offer", null,
+            { _, _ -> }, {}, { _, _ -> }, supportsSearch = true, supportsAllApps = true,
+        )
+        fun layoutInline(w: Int, h: Int) {
+            host.layoutParams = FrameLayout.LayoutParams(w, h)
+            repeat(5) {
+                outer.measure(
+                    View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(950, View.MeasureSpec.EXACTLY),
+                )
+                outer.layout(0, 0, 900, 950)
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+        }
+        layoutInline(750, 850)
+        val outerScroll = host.descendants.filterIsInstance<ScrollView>().first()
+        val appScrollTall = host.descendants.filterIsInstance<ScrollView>().first { it.tag == "apps" }
+        val initialHeight = appScrollTall.height
+        assertTrue("tall beside column must fit inside outer viewport", initialHeight in 1..outerScroll.height)
+
+        layoutInline(750, 500)
+        val appScrollShort = host.descendants.filterIsInstance<ScrollView>().first { it.tag == "apps" }
+        assertTrue(
+            "shrunk beside column (${appScrollShort.height}) must fit inside shorter viewport (${outerScroll.height})",
+            appScrollShort.height in 1..outerScroll.height && appScrollShort.height < initialHeight,
+        )
+
+        // With preview action above the split, the beside columns shrink further to fit inside the 500 px viewport.
+        inline.showInline(
+            host, WindowPicker.Phase.READY, fortyApps, 0, 1, null, "offer", null,
+            { _, _ -> }, {}, { _, _ -> }, supportsSearch = true, supportsAllApps = true, previewAvailable = true,
+        )
+        layoutInline(750, 500)
+        val appScrollWithPreviewHeader = host.descendants.filterIsInstance<ScrollView>().first { it.tag == "apps" }
+        assertTrue(
+            "preview header above split must be subtracted from column height (${appScrollWithPreviewHeader.height} vs ${appScrollShort.height})",
+            appScrollWithPreviewHeader.height in 1 until appScrollShort.height,
+        )
+    }
+
+    @Test
+    @Config(manifest = Config.NONE, qualifiers = "w900dp-h950dp-mdpi")
+    fun foldingAndRefreshingAtTopKeepSearchAndTabsVisible() {
+        val activity = activity()
+        val outer = FrameLayout(activity)
+        val host = FrameLayout(activity)
+        activity.setContentView(outer)
+        outer.addView(host)
+        val picker = WindowChoiceDialog(activity) { null }
+        val fortyApps = (0 until 40).flatMap { i ->
+            (0..1).map { j -> WindowPicker.Choice("id-$i-$j", "App %02d".format(i), "Doc $i.$j") }
+        }
+        fun show(note: String? = null) {
+            picker.showInline(
+                host, WindowPicker.Phase.READY, fortyApps, 0, 1, null, "offer", note,
+                { _, _ -> }, {}, { _, _ -> }, supportsSearch = true, supportsAllApps = true,
+            )
+        }
+        fun layoutInline(w: Int, h: Int) {
+            host.layoutParams = FrameLayout.LayoutParams(w, h)
+            repeat(5) {
+                outer.measure(
+                    View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(950, View.MeasureSpec.EXACTLY),
+                )
+                outer.layout(0, 0, 900, 950)
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+        }
+
+        // At the very top in wide beside mode -> fold to narrow 390 dp: stay at top with tabs & Search visible.
+        show()
+        layoutInline(750, 700)
+        val searchBefore = host.descendants.filterIsInstance<EditText>().single()
+        val tabsBefore = host.descendants.filterIsInstance<RadioGroup>().single()
+        assertTrue(searchBefore.getGlobalVisibleRect(Rect()))
+        assertTrue(tabsBefore.getGlobalVisibleRect(Rect()))
+
+        layoutInline(390, 700)
+        val scroll = host.descendants.filterIsInstance<ScrollView>().first()
+        val searchAfterFold = host.descendants.filterIsInstance<EditText>().single()
+        val tabsAfterFold = host.descendants.filterIsInstance<RadioGroup>().single()
+        assertEquals("folding from the top must keep scroll at 0", 0, scroll.scrollY)
+        assertTrue("Search must remain visible after folding at the top", searchAfterFold.getGlobalVisibleRect(Rect()))
+        assertTrue("catalog tabs must remain visible after folding at the top", tabsAfterFold.getGlobalVisibleRect(Rect()))
+
+        // Refreshing a ready catalog at top on an ordinary narrow phone must keep scroll at 0 and Search visible.
+        show("refresh-1")
+        layoutInline(390, 600)
+        assertEquals("refreshing at top on a phone must keep scroll at 0", 0, scroll.scrollY)
+        assertTrue(host.descendants.filterIsInstance<EditText>().single().getGlobalVisibleRect(Rect()))
+
+        // Partial scroll above the first app row preserves the exact viewport offset on refresh.
+        scroll.scrollTo(0, 40)
+        assertEquals(40, scroll.scrollY)
+        show("refresh-2")
+        layoutInline(390, 600)
+        assertEquals("refreshing with partial scroll must preserve anchor offset", 40, scroll.scrollY)
+    }
+
+    private fun backDispatcher(dialog: AlertDialog): Any {
+        val decor = dialog.window!!.decorView
+        val root = View::class.java.getMethod("getViewRootImpl").invoke(decor)
+        return checkNotNull(root.javaClass.getMethod("getOnBackInvokedDispatcher").invoke(root))
+    }
+
+    private fun activity(): Activity = Robolectric.buildActivity(PickerTestActivity::class.java).setup().get().apply {
         setTheme(android.R.style.Theme_Material_NoActionBar)
+    }
+
+    private class PickerTestActivity : Activity() {
+        private var wrappedResources: Resources? = null
+
+        @Suppress("DEPRECATION")
+        override fun getResources(): Resources {
+            val base = super.getResources()
+            return wrappedResources ?: object : Resources(base.assets, base.displayMetrics, base.configuration) {
+                override fun getText(id: Int): CharSequence =
+                    if (id == R.string.viewer_window_gallery) "Window Previews" else base.getText(id)
+
+                override fun getString(id: Int): String =
+                    if (id == R.string.viewer_window_gallery) "Window Previews" else base.getString(id)
+            }.also { wrappedResources = it }
+        }
     }
 
     private fun settle(dialog: android.app.AlertDialog) {

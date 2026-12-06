@@ -270,6 +270,22 @@ MUTANTS = {
                                                   "let visible = max(0, message)"),
     "H2 Close at the top of the card": ("y: inner.maxY - closeHeight",
                                        "y: inner.minY"),
+    "A3 pinned favorites/last-shared anchor ignored": ("if let hit = restoredPickerAnchor(anchor, in: pinned) { return hit }",
+                                                       "if let hit = restoredPickerAnchor(anchor, in: []) { return hit }"),
+    "A4 ordinary items anchor ignored when pinned exists": ("return restoredPickerAnchor(anchor, in: items)",
+                                                            "return nil"),
+    "V1 counterclockwise landscape inverted": ("case .landscapeRight: return 1",
+                                               "case .landscapeRight: return 3"),
+    "V1b clockwise landscape inverted": ("case .landscapeLeft: return 3",
+                                         "case .landscapeLeft: return 1"),
+    "V2 owning window scene ignored for another scene": ("if let own = owningSceneOrientation { return virtualDesktopTurn(for: own) }",
+                                                         "if let own = connectedSceneOrientations.first { return virtualDesktopTurn(for: own) }"),
+    "V3 unattached client borrows another window's orientation": ("guard connectedSceneOrientations.count == 1, let sole = connectedSceneOrientations.first else {",
+                                                                  "guard let sole = connectedSceneOrientations.first else {"),
+    "H3 Close stretched across full card width": ("let actionWidth = min(max(0, closeWidth ?? innerWidth), innerWidth)",
+                                                  "let actionWidth = innerWidth"),
+    "H4 Close left-aligned instead of centred": ("x: inner.midX - actionWidth / 2, y: inner.maxY - closeHeight",
+                                                 "x: inner.minX, y: inner.maxY - closeHeight"),
 }
 caught = 0
 for name, (old, new) in MUTANTS.items():
