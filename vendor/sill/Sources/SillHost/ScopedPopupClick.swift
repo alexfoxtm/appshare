@@ -402,8 +402,14 @@ enum ScopedPopupClick {
     /// The element a press runs on once `route` has stopped. An enclosing cell that does not itself take the press
     /// yields to the earlier element whose popup read failed. A cell that takes the press, and any target that is
     /// not that cell, keeps the routed element, so a readable checkbox or button still handles its own label.
-    static func routedPress(routed: Int, held: Int?, routedIsCell: Bool, routedTakesPress: Bool) -> Int {
+    /// `routedCellOrUnknown` is the same yield without the Mail gate: the routed role read as `AXCell`, or that
+    /// read failing (nil), while `routedCellTakesPress` says whether that cell takes its own press. An unknown
+    /// role is treated as a possible cell, so a failed cell-role read cannot keep the cell press.
+    static func routedPress(routed: Int, held: Int?, routedIsCell: Bool, routedTakesPress: Bool,
+                            routedCellOrUnknown: Bool = false,
+                            routedCellTakesPress: Bool = false) -> Int {
         if routedIsCell, !routedTakesPress, let held, held < routed { return held }
+        if routedCellOrUnknown, !routedCellTakesPress, let held, held < routed { return held }
         return routed
     }
 

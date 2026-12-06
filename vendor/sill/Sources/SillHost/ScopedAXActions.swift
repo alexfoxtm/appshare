@@ -376,8 +376,19 @@ final class ScopedAXActions {
             }
             // An enclosing Mail cell that does not take the press yields to the element whose popup read failed.
             // A readable checkbox or button, and a cell that takes its own press, stay the routed target.
+            // The same yield runs outside Mail, and an unknown routed role is a possible cell: a failed
+            // cell-role read cannot keep the cell press. Only a cell (or an unknown role) that does not
+            // take its own press yields; a known non-cell keeps the routed element.
+            let considerYield = press && !web.saw && (held.map({ $0 < routed }) ?? false)
+                && routed + 1 < nodes.count
+            let yieldRole: String? = considerYield ? access.readString(nodes[routed], kAXRoleAttribute) : "__nonCell__"
+            let yieldIsCellOrUnknown = considerYield
+                && (yieldRole == nil || yieldRole == (kAXCellRole as String))
+            let yieldTakesPress = considerYield && popupRead(routed).takesPress
             let pressed = ScopedPopupClick.routedPress(routed: routed, held: held, routedIsCell: routedIsCell,
-                                                       routedTakesPress: routedTakesPress)
+                                                       routedTakesPress: routedTakesPress,
+                                                       routedCellOrUnknown: yieldIsCellOrUnknown,
+                                                       routedCellTakesPress: yieldTakesPress)
             pressTarget(nodes[pressed], along: Array(path))
             return
         }
