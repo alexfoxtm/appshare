@@ -78,6 +78,58 @@ class ScopedFieldFocusTest {
         assertEquals(MirrorKeyboardChange(true, false, true), ScopedFieldFocus.mirrorKeyboard(text, true, false, false))
     }
 
+    @Test fun mirrorFieldKeyboardOpensWhenInputIsReadyAndKeepsADeliberateDismissal() {
+        val keyboard = MirrorFieldKeyboard()
+        val nothing = MirrorKeyboardChange(open = false, close = false, automatic = false)
+        val text = ScopedFieldFocus(scope, 3, ScopedFieldFocus.State.TEXT)
+        // The editor tap's text arrives before input is ready (no window focus, the grant's first frame not shown).
+        assertEquals(nothing, keyboard.observe(text, ready = false, keyboardOpen = false))
+        assertFalse(keyboard.resumes(ready = false, keyboardOpen = false))
+        assertTrue(keyboard.resumes(ready = true, keyboardOpen = false))
+        keyboard.opened()
+        assertTrue(keyboard.automatic)
+        assertFalse(keyboard.resumes(ready = true, keyboardOpen = true))
+        // Input goes away for a moment (window focus, a grant flap) and comes back: so does the keyboard.
+        keyboard.closed(deliberate = false)
+        assertFalse(keyboard.automatic)
+        assertTrue(keyboard.resumes(ready = true, keyboardOpen = false))
+        keyboard.opened()
+        // The person dismisses it: it stays down, and the same hint delivered again changes nothing.
+        keyboard.closed(deliberate = true)
+        assertFalse(keyboard.resumes(ready = true, keyboardOpen = false))
+        assertEquals(nothing, keyboard.observe(text, ready = true, keyboardOpen = false))
+        assertFalse(keyboard.resumes(ready = true, keyboardOpen = false))
+        // A re-tap on the same editor is a later hint, which opens it once.
+        val again = text.copy(seq = 4)
+        assertEquals(MirrorKeyboardChange(true, false, true), keyboard.observe(again, ready = true, keyboardOpen = false))
+        keyboard.opened()
+        assertEquals(MirrorKeyboardChange(false, false, true), keyboard.observe(again, ready = true, keyboardOpen = true))
+        // A password field closes the keyboard a hint opened, and nothing brings it back.
+        val secure = ScopedFieldFocus(scope, 5, ScopedFieldFocus.State.SECURE)
+        assertEquals(MirrorKeyboardChange(false, true, false), keyboard.observe(secure, ready = true, keyboardOpen = true))
+        keyboard.closed(deliberate = true)
+        assertFalse(keyboard.resumes(ready = true, keyboardOpen = false))
+        assertEquals(nothing, keyboard.observe(again, ready = true, keyboardOpen = false))
+        assertFalse(keyboard.resumes(ready = true, keyboardOpen = false))
+    }
+
+    @Test fun mirrorFieldKeyboardLeavesThePersonsKeyboardAndFollowsANewScope() {
+        val keyboard = MirrorFieldKeyboard()
+        val nothing = MirrorKeyboardChange(open = false, close = false, automatic = false)
+        // The person opened the keyboard: text does not take it over, and none leaves it up.
+        assertEquals(nothing, keyboard.observe(ScopedFieldFocus(scope, 1, ScopedFieldFocus.State.TEXT), true, true))
+        assertEquals(nothing, keyboard.observe(ScopedFieldFocus(scope, 2, ScopedFieldFocus.State.NONE), true, true))
+        assertFalse(keyboard.resumes(ready = true, keyboardOpen = false))
+        // A text hint whose open was given up because the person or the Mac changed context opens nothing later.
+        keyboard.observe(ScopedFieldFocus(scope, 3, ScopedFieldFocus.State.TEXT), ready = false, keyboardOpen = false)
+        keyboard.closed(deliberate = true)
+        assertFalse(keyboard.resumes(ready = true, keyboardOpen = false))
+        // A new control scope starts its own sequence.
+        val other = "00000000-0000-0000-0000-000000000002"
+        assertEquals(MirrorKeyboardChange(true, false, true),
+            keyboard.observe(ScopedFieldFocus(other, 1, ScopedFieldFocus.State.TEXT), ready = true, keyboardOpen = false))
+    }
+
     @Test fun mirrorFieldFocusFollowsTheControlScopeAndRejectsAStaleOrForeignHint() {
         FocusFixture().use { fixture ->
             fixture.list(mirrorList(control))

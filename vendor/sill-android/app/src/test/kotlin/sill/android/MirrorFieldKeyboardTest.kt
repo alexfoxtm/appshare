@@ -1,0 +1,212 @@
+package sill.android
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.res.Resources
+import android.os.Looper
+import android.view.View
+import android.view.WindowInsets
+import android.view.inputmethod.InputMethodManager
+import androidx.core.view.descendants
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import sill.protocol.ScopedFieldFocus
+import sill.protocol.WindowList
+import java.time.Duration
+
+/**
+ * The Mirror keyboard on the real StreamView: a Mac text hint (kind 207, as Session hands it over) opens the native
+ * keyboard when local input is ready, as App Windows' field keyboard does, and only for the hint the session still
+ * holds. Window focus and the grant's input stand in for a sheet over the stream and the grant's first frame.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE, qualifiers = "w800dp-h1280dp-mdpi")
+class MirrorFieldKeyboardTest {
+    private val generation = "00000000-0000-4000-8000-000000000010"
+    private val display = "00000000-0000-4000-8000-000000000011"
+    private val control = "00000000-0000-4000-8000-000000000012"
+    /** Created only: the stream is its content before it starts and shows, as in MainActivity.onCreate. */
+    private val controller = Robolectric.buildActivity(Activity::class.java).create()
+    private val activity = controller.get().apply { setTheme(android.R.style.Theme_Material_NoActionBar) }
+    private val list = WindowList.parse("""
+        {"windows":[],"active":{"desktop":{}},"launchID":"fixture","scopedWindow":true,
+        "viewerModes":{"generation":"$generation","offered":["mirror","windows"],"active":"mirror",
+        "mirror":{"displays":[{"id":"$display","name":"Main"}],"display":"$display","canControl":true,
+        "controlScope":"$control"}}}
+    """.trimIndent().toByteArray())!!
+    private val mirror = list.viewerModes!!.mirror!!
+    /** The hint the session holds for the picture (Session.scopedFieldFocusForPicture). */
+    private var sessionHint: ScopedFieldFocus? = null
+    private val stream = StreamView(Strings(activity), {}, {}, {}, {}, {}).apply {
+        activity.setContentView(this)
+        measure(View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY))
+        layout(0, 0, 800, 1280)
+        onWindowFeature(null)
+        setViewerModePresentation(ViewerModeChoices(ViewerMode.MIRROR, setOf(ViewerMode.MIRROR, ViewerMode.WINDOWS)),
+            landing = false)
+        onHostList(list, 1)
+        setViewerMirror(list.viewerModes?.mirrorPictureScope, gallery = false, presented = true)
+        mirrorFieldFocusCurrent = { it == sessionHint }
+    }
+
+    init {
+        // Robolectric's window manager shows an added window only when asked to (it reads this when the window is
+        // added); otherwise the stream's window stays GONE, as if the activity were never shown.
+        val marked = System.setProperty(MARK_WINDOWS_VISIBLE, "true")
+        try {
+            controller.start().resume().visible()
+        } finally {
+            if (marked == null) System.clearProperty(MARK_WINDOWS_VISIBLE) else System.setProperty(MARK_WINDOWS_VISIBLE, marked)
+        }
+        focus(has = true)
+        check(stream.windowVisibility == View.VISIBLE && stream.hasWindowFocus()) { "the stream is not on screen" }
+    }
+
+    /** The app's strings stand in as their ids: this module's tests run without the app's resource table. */
+    private class Strings(base: Context) : ContextWrapper(base) {
+        @Suppress("DEPRECATION")
+        private val strings = object : Resources(base.resources.assets, base.resources.displayMetrics,
+            base.resources.configuration) {
+            override fun getText(id: Int): CharSequence =
+                try { super.getText(id) } catch (_: NotFoundException) { "string #$id" }
+        }
+
+        override fun getResources(): Resources = strings
+    }
+
+    private fun hint(seq: Long, state: ScopedFieldFocus.State = ScopedFieldFocus.State.TEXT, scope: String = control) =
+        ScopedFieldFocus(scope, seq, state)
+
+    /** The Mac's hint arrives through MainActivity: the session holds it, then the view gets it. */
+    private fun deliver(next: ScopedFieldFocus) {
+        sessionHint = next
+        stream.onScopedFieldFocus(next)
+        settle()
+    }
+
+    /** Posted work and a layout pass run; the keyboard request repeats every 100 ms, so it has asked by then. */
+    private fun settle() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300))
+
+    private fun focus(has: Boolean) {
+        controller.windowFocusChanged(has)
+        settle()
+    }
+
+    private fun input(enabled: Boolean) {
+        stream.setMirrorControls(mirror, pending = false, inputEnabled = enabled)
+        settle()
+    }
+
+    /** The Mirror keyboard's input view, and whether the native keyboard was asked up for it. */
+    private fun keyboard(): Pair<Int, Boolean> {
+        val inputs = stream.descendants.filterIsInstance<TerminalInput>().toList()
+        val manager = activity.getSystemService(InputMethodManager::class.java)
+        return inputs.size to (inputs.singleOrNull()?.hasFocus() == true && shadowOf(manager).isSoftInputVisible)
+    }
+
+    /** The system's IME insets reach the stream, as when the keyboard shows or hides. */
+    private fun ime(visible: Boolean) {
+        stream.dispatchApplyWindowInsets(WindowInsets.Builder().setVisible(WindowInsets.Type.ime(), visible).build())
+    }
+
+    private val up = 1 to true
+    private val down = 0 to false
+
+    @Test fun anEditorTapsTextOpensTheNativeKeyboardOnce() {
+        input(enabled = true)
+        deliver(hint(1))
+        assertEquals(up, keyboard())
+        deliver(hint(2))
+        assertEquals(up, keyboard())
+    }
+
+    @Test fun aKeyboardThePersonHidesBeforeTheNextRetryStaysDownUntilARetap() {
+        input(enabled = true)
+        deliver(hint(1))
+        assertEquals(up, keyboard())
+        // The keyboard comes up for the Mirror input, and the person hides it from the IME before the request's next
+        // 100 ms retry, with the stream focused throughout.
+        ime(visible = true)
+        activity.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(stream.windowToken, 0)
+        ime(visible = false)
+        settle()
+        assertEquals(down, keyboard())
+        stream.onScopedFieldFocus(hint(1))
+        settle()
+        assertEquals(down, keyboard())
+        deliver(hint(2))
+        assertEquals(up, keyboard())
+    }
+
+    @Test fun textThatArrivesUnderASheetOpensTheKeyboardWhenWindowFocusComesBack() {
+        input(enabled = true)
+        focus(has = false)
+        deliver(hint(1))
+        assertEquals(down, keyboard())
+        focus(has = true)
+        assertEquals(up, keyboard())
+    }
+
+    @Test fun textThatArrivesBeforeTheGrantTakesInputOpensTheKeyboardWhenItDoes() {
+        input(enabled = false)
+        deliver(hint(1))
+        assertEquals(down, keyboard())
+        input(enabled = true)
+        assertEquals(up, keyboard())
+    }
+
+    @Test fun aKeyboardThatWentWithWindowFocusComesBackButNotOnceThePersonDismissedIt() {
+        input(enabled = true)
+        deliver(hint(1))
+        focus(has = false)
+        assertEquals(down, keyboard())
+        focus(has = true)
+        assertEquals(up, keyboard())
+        assertTrue(stream.dismissMirrorKeyboard())
+        assertEquals(down, keyboard())
+        focus(has = false)
+        focus(has = true)
+        input(enabled = false)
+        input(enabled = true)
+        stream.onScopedFieldFocus(hint(1))
+        settle()
+        assertEquals(down, keyboard())
+        // A re-tap on the same editor is a later hint: it opens the keyboard again.
+        deliver(hint(2))
+        assertEquals(up, keyboard())
+    }
+
+    @Test fun aStaleForeignOrSecureHintOpensNothing() {
+        input(enabled = true)
+        deliver(hint(1))
+        focus(has = false)
+        sessionHint = null
+        focus(has = true)
+        assertEquals(down, keyboard())
+        deliver(hint(1, scope = "00000000-0000-4000-8000-000000000013"))
+        assertEquals(down, keyboard())
+        deliver(hint(2))
+        assertEquals(up, keyboard())
+        deliver(hint(3, ScopedFieldFocus.State.SECURE))
+        assertEquals(down, keyboard())
+        focus(has = false)
+        focus(has = true)
+        input(enabled = false)
+        input(enabled = true)
+        assertEquals(down, keyboard())
+        assertFalse(stream.dismissMirrorKeyboard())
+    }
+
+    private companion object {
+        const val MARK_WINDOWS_VISIBLE = "robolectric.areWindowsMarkedVisible"
+    }
+}

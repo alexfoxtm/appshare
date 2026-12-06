@@ -1007,7 +1007,12 @@ final class ScopedAXActions {
 /// One time budget for the complete pointer action. Set a short timeout on the exact element
 /// before each AX call, including the final write, and cap that timeout at the remaining budget.
 struct ScopedAXAccess {
-    private let deadline = ProcessInfo.processInfo.systemUptime + 0.25
+    private let deadline: TimeInterval
+
+    /// `deadline` is a `ProcessInfo.systemUptime` time, 0.25 s from now by default.
+    init(deadline: TimeInterval = ProcessInfo.processInfo.systemUptime + 0.25) {
+        self.deadline = deadline
+    }
 
     var hasTime: Bool { ProcessInfo.processInfo.systemUptime < deadline }
 

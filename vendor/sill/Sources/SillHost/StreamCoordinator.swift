@@ -9411,7 +9411,7 @@ extension StreamCoordinator {
                           !share.backgroundPaused, !share.switchingSibling, self.allowsScopedAX(share),
                           let window = share.fitElement else { return nil }
                     return (window, share.frame)
-                }, publish: { [weak self, weak share] hint in
+                }, publish: { [weak self, weak share] hint, _, _ in
                     guard let self, let share, self.scopedFocusRecipient(share, id: id) else { return }
                     let message = StreamMessage(kind: .scopedFieldFocus, timestamp: Date().timeIntervalSince1970,
                                                 isKeyframe: false, payload: Wire.encode(hint))
@@ -11592,6 +11592,9 @@ extension StreamCoordinator {
     private func refreshMirrorFieldFocus(at point: CGPoint, capture mirror: MirrorCapture,
                                          connection: NWConnection, scope: String,
                                          authorized: @escaping () -> Bool) {
+        // The tap's deadline, from when the host handles its release. The `none` for a release over no admitted
+        // window carries it to the send point, as the observer's hints carry theirs.
+        let deadline = ScopedTapDeadline.forTap()
         let id = mirror.recipient
         guard mirrorFieldFocusHellos[id] === connection, scopedFieldFocusHellos.contains(id),
               authorized(), captureAllowed(), !mirrorInputPaused else { return }
@@ -11603,7 +11606,7 @@ extension StreamCoordinator {
             mirrorKeyboardWindow = nil
             mirrorFieldFocusAttempt = nil
             sendMirrorFieldFocus(.none, frame: nil, capture: mirror, connection: connection,
-                                 scope: scope, current: authorized)
+                                 scope: scope, deadline: deadline, dropped: nil, current: authorized)
             return
         }
         let watchedWindow = MirrorKeyboardWindow(epoch: mirror.epoch, scope: scope, window: clicked.id,
@@ -11627,7 +11630,7 @@ extension StreamCoordinator {
         ScopedAXActions.enableManualAccessibility(for: app) {
             current() && Self.frontWindow(at: point)?.id == clicked.id
         }
-        var provedWindow: AXUIElement?
+        var provedWindow = ScopedProvedWindow<AXUIElement>()
         let target = { () -> (AXUIElement, CGRect)? in
             guard current(),
                   NSWorkspace.shared.frontmostApplication?.processIdentifier == clicked.pid,
@@ -11638,26 +11641,24 @@ extension StreamCoordinator {
                   let raw = row[kCGWindowBounds as String] as? NSDictionary,
                   let bounds = CGRect(dictionaryRepresentation: raw as CFDictionary),
                   bounds.intersects(mirror.bounds) else { return nil }
-            if let element = provedWindow,
-               !WindowSizer.isFocused(element, pid: clicked.pid)
-                || !WindowSizer.mirrorElementIsCurrent(element, windowID: clicked.id, pid: clicked.pid,
-                                                       bounds: bounds, allowsAction: current) {
-                provedWindow = nil
-            }
-            if provedWindow == nil {
-                provedWindow = WindowSizer.mirrorElement(windowID: clicked.id, pid: clicked.pid,
-                                                         bounds: bounds, allowsAction: current)
-            }
-            guard let element = provedWindow, WindowSizer.isFocused(element, pid: clicked.pid),
-                  WindowSizer.mirrorElementIsCurrent(element, windowID: clicked.id, pid: clicked.pid,
-                                                      bounds: bounds, allowsAction: current) else { return nil }
+            // One validation per sample: every sample runs this check before its reads, and each validation
+            // asks the app and the window server again.
+            guard let element = provedWindow.current(prove: {
+                WindowSizer.mirrorElement(windowID: clicked.id, pid: clicked.pid, bounds: bounds, allowsAction: current)
+            }, valid: { element in
+                WindowSizer.isFocused(element, pid: clicked.pid)
+                    && WindowSizer.mirrorElementIsCurrent(element, windowID: clicked.id, pid: clicked.pid,
+                                                          bounds: bounds, allowsAction: current)
+            }) else { return nil }
             return (element, mirror.bounds)
         }
         mirrorFocusedKeyboard = ScopedFocusedKeyboard(pid: clicked.pid, scope: scope, target: target,
-                                                       requiresTapForFocus: true) { [weak self] hint in
-            guard let self, hint.state == .none ? captureCurrent() : current() else { return }
+                                                       requiresTapForFocus: true,
+                                                       admits: { $0 == .none ? captureCurrent() : current() }) {
+            [weak self] hint, deadline, dropped in
+            guard let self else { return }
             self.sendMirrorFieldFocus(hint.state, frame: hint.frame, capture: mirror, connection: connection,
-                                      scope: scope, current: captureCurrent)
+                                      scope: scope, deadline: deadline, dropped: dropped, current: captureCurrent)
         }
         mirrorFocusedKeyboard?.refresh(afterTapAt: point)
     }
@@ -11669,14 +11670,18 @@ extension StreamCoordinator {
         mirrorFieldFocusAttempt = nil
         guard let mirror = mirrorCapture, let connection = connections[mirror.recipient],
               let scope = publication.mirrorInputScope(for: mirror.recipient, generation: mirror.generation) else { return }
-        sendMirrorFieldFocus(.none, frame: nil, capture: mirror, connection: connection, scope: scope) {
+        sendMirrorFieldFocus(.none, frame: nil, capture: mirror, connection: connection, scope: scope,
+                             deadline: nil, dropped: nil) {
             self.mirrorCapture?.epoch == mirror.epoch && self.connections[mirror.recipient] === connection
         }
     }
 
+    /// `deadline`: the Mirror tap's deadline the hint answers (`ScopedTapDeadline`), checked again at the send point,
+    /// or nil for a hint no tap waits for. `dropped`: runs on the network queue if the send point drops the hint
+    /// because that deadline has passed.
     private func sendMirrorFieldFocus(_ state: ScopedFieldFocus.State, frame: ScopedFieldFocus.Frame?,
                                       capture mirror: MirrorCapture, connection: NWConnection, scope: String,
-                                      current: () -> Bool) {
+                                      deadline: TimeInterval?, dropped: (@Sendable () -> Void)?, current: () -> Bool) {
         guard current(), !mirrorInputPaused,
               mirrorFieldFocusHellos[mirror.recipient] === connection,
               publication.mirrorInputScope(for: mirror.recipient, generation: mirror.generation) == scope else { return }
@@ -11684,7 +11689,7 @@ extension StreamCoordinator {
         let hint = ScopedFieldFocus(scope: scope, seq: mirrorFieldFocusSequence, state: state, frame: frame)
         let message = StreamMessage(kind: .scopedFieldFocus, timestamp: Date().timeIntervalSince1970,
                                     isKeyframe: false, payload: Wire.encode(hint))
-        server.sendScoped(message, to: connection, generation: mirror.generation)
+        server.sendScoped(message, to: connection, generation: mirror.generation, deadline: deadline, dropped: dropped)
     }
 
     private func focusMirrorWindow(_ gesture: TrackpadGesture, capture mirror: MirrorCapture,
