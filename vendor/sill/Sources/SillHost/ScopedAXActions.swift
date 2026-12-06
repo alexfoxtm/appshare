@@ -232,10 +232,23 @@ final class ScopedAXActions {
                 _ = AXUIElementPerformAction(target, action as CFString)
             }
         }
+        // Set only when a stored non-cell role kept the routed element. Press preparation
+        // reads that element again; a successful change to a cell that does not take the
+        // press is sent to this held control instead. A timed-out read leaves the role empty.
+        var heldForStaleRole: AXUIElement?
         func pressTarget(_ target: AXUIElement, along chain: [AXUIElement], exactHit: Bool = false) {
+            let staleHeld = heldForStaleRole
+            heldForStaleRole = nil
             guard allowsAction() else { return }
             let onHitPath = path.contains { CFEqual($0, target) }
             var control = access.popupControl(target, along: chain, knownWeb: onHitPath && web.saw)
+            if let staleHeld, press, !CFEqual(staleHeld, target),
+               control.role == (kAXCellRole as String),
+               !ScopedPopupClick.authorizesPress(role: control.role, subrole: control.subrole,
+                                                 popup: control.hasPopup ? .present : .absent) {
+                pressTarget(staleHeld, along: chain, exactHit: exactHit)
+                return
+            }
             if press, control.inWebTree, !ScopedPopupClick.prefersPointer(control) {
                 control.inOpenPopup = evaluateOpenPopup(using: access)
             } else if press, control.inWebTree, ScopedPopupClick.isPopupTrigger(control), openPopup != nil {
@@ -380,6 +393,8 @@ final class ScopedAXActions {
             // the popup lookup runs only while the target is still a cell or an unknown role. A cell
             // whose role read fails, with no button or checkbox evidence, still yields. A cell that
             // takes its own press, and a readable button, checkbox, or group, keep the routed target.
+            // That choice is not a second role lookup. Press preparation reads the role for its own
+            // control, and a successful AXCell from that read is reconciled before dispatch.
             let considerYield = press && !web.saw && (held.map({ $0 < routed }) ?? false)
                 && routed + 1 < nodes.count
             let yieldRole: String? = considerYield ? access.roleForCellYield(nodes[routed]) : "__nonCell__"
@@ -390,6 +405,8 @@ final class ScopedAXActions {
                                                        routedTakesPress: routedTakesPress,
                                                        routedCellOrUnknown: yieldIsCellOrUnknown,
                                                        routedCellTakesPress: yieldTakesPress)
+            heldForStaleRole = considerYield && pressed == routed
+                && yieldRole != nil && yieldRole != (kAXCellRole as String) ? retained : nil
             pressTarget(nodes[pressed], along: Array(path))
             return
         }
