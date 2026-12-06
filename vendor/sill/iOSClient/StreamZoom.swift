@@ -11,8 +11,12 @@ import Foundation
 ///
 /// The picture is drawn scaled about the pane's middle, then moved by `offset` (`ZoomedStreamView`:
 /// `.scaleEffect(scale).offset(offset)` on the stream's view), so a point `u` of the pane as it is at
-/// 1× shows at `c + scale·(u − c) + offset`, `c` the pane's middle. The offset stays within
-/// `±size·(scale − 1)/2` on each axis, so the zoomed picture always covers its pane. The input view
+/// 1× shows at `c + scale·(u − c) + offset`, `c` the pane's middle. The offset is kept against the picture,
+/// not the pane (`picture`, the stream's shape, fitted in the pane at 1×): on an axis where the zoomed
+/// picture is larger than the pane it covers the pane, so a pan never brings a bar in, and on an axis where
+/// it is smaller it stays centred. With no picture known the pane is the picture, as before. Full Screen
+/// Mirror's Fill (`framing`; owner, 2026-12-05 and 2026-12-06) starts at the scale where the picture covers
+/// the pane, cropped at two edges, and a pinch zooms in from there to five times that. The input view
 /// takes every touch back through `unzoomedPoint` before it makes it a fraction of the frame, and a
 /// scroll's movement through `unzoomedDelta`, so a tap, a click, the Pencil, a hover and a scroll land
 /// on the pixel shown under the finger, and the content under a scrolling finger moves with it.
@@ -22,49 +26,119 @@ import Foundation
 struct StreamZoom: Equatable, Sendable {
     static let minScale: CGFloat = 1
     static let maxScale: CGFloat = 5
+
+    /// Fit shows the whole picture with bars where its shape and the pane's differ; Fill covers the pane.
+    enum Framing: String, Equatable, Sendable {
+        case fit, fill
+
+        /// Where each viewer keeps the last choice (UserDefaults).
+        static let key = "AppShare.mirrorFraming"
+        /// Full Screen Mirror starts in Fill.
+        static let standard = Framing.fill
+
+        var toggled: Framing { self == .fill ? .fit : .fill }
+
+        static func saved(_ raw: String?) -> Framing { raw.flatMap(Framing.init(rawValue:)) ?? standard }
+    }
     /// A stroke that leaves the picture under this is the whole picture again (`settle`): the 1 % or so
     /// between them shows nothing more, and two fingers on a picture that looks whole would otherwise
     /// move it rather than scroll the Mac (`Stroke`).
     static let wholeBelow: CGFloat = 1.02
 
-    /// 1 to 5.
+    /// `floor` to five times `floor`: 1 to 5 in Fit.
     private(set) var scale: CGFloat = 1
     /// How far the scaled picture is moved, in the pane's points; zero at 1×.
     private(set) var offset: CGSize = .zero
     /// The pane the offset was made in: the last pinch's, or the last `resized(to:)`.
     private(set) var pane: CGSize = .zero
+    /// Fit everywhere but Full Screen Mirror, which sets it from the viewer's choice.
+    private(set) var framing: Framing = .fit
+    /// The stream's size (any size of its shape). Zero: not known, and the pane stands for it.
+    private(set) var picture: CGSize = .zero
 
     var isZoomed: Bool { scale > Self.minScale }
 
-    /// The whole picture.
+    /// The picture at 1× in a pane of `size`: fitted, as the stream's view draws it.
+    func content(in size: CGSize) -> CGSize {
+        guard picture.width > 0, picture.height > 0, size.width > 0, size.height > 0 else { return size }
+        let fit = min(size.width / picture.width, size.height / picture.height)
+        return CGSize(width: picture.width * fit, height: picture.height * fit)
+    }
+
+    /// The scale where a picture of this shape first covers a pane of `size`: 1 when either is unknown.
+    static func coverScale(picture: CGSize, pane size: CGSize) -> CGFloat {
+        guard picture.width > 0, picture.height > 0, size.width > 0, size.height > 0 else { return minScale }
+        let fit = min(size.width / picture.width, size.height / picture.height)
+        return max(minScale, max(size.width / (picture.width * fit), size.height / (picture.height * fit)))
+    }
+
+    /// The least scale in a pane of `size`: 1 in Fit, the cover scale in Fill.
+    func floor(in size: CGSize) -> CGFloat {
+        framing == .fill ? Self.coverScale(picture: picture, pane: size) : Self.minScale
+    }
+
+    /// The greatest: five times the floor.
+    func ceiling(in size: CGSize) -> CGFloat { floor(in: size) * Self.maxScale }
+
+    /// How far the picture may move at `scale` in a pane of `size` and still never show a bar on an axis it
+    /// covers (centred on an axis it does not).
+    func limits(scale: CGFloat, in size: CGSize) -> CGSize {
+        let shown = content(in: size)
+        return CGSize(width: max(0, (shown.width * scale - size.width) / 2),
+                      height: max(0, (shown.height * scale - size.height) / 2))
+    }
+
+    /// The whole picture in this framing: Fit's whole picture, or Fill's covering one, centred.
     mutating func reset() {
-        scale = Self.minScale
+        scale = floor(in: pane)
         offset = .zero
     }
 
-    /// One step of a pinch in a pane of `size`: the scale times `factor` (kept to 1×–5×), and the point
-    /// of the picture that was under `from` (the fingers' last midpoint) now under `to` (their midpoint
-    /// now), as far as the pane's edges allow. Reaching 1× is the whole picture, centred.
+    /// Fill or Fit (the Mirror toolbar's toggle): the picture starts whole in the new framing.
+    mutating func setFraming(_ next: Framing) {
+        framing = next
+        reset()
+    }
+
+    /// The stream's shape changed (another display, the first frame): the zoom over the floor stays.
+    mutating func setPicture(_ size: CGSize) {
+        let next = size.width > 0 && size.height > 0 ? size : .zero
+        guard next != picture else { return }
+        let ratio = scale / max(Self.minScale, floor(in: pane))
+        picture = next
+        settleInside(scale: ratio * floor(in: pane), in: pane)
+    }
+
+    /// `scale` kept to the floor and ceiling of a pane of `size`, and the offset kept inside the picture.
+    private mutating func settleInside(scale wanted: CGFloat, in size: CGSize) {
+        let low = floor(in: size)
+        scale = min(low * Self.maxScale, max(low, wanted))
+        let edge = limits(scale: scale, in: size)
+        offset = CGSize(width: min(edge.width, max(-edge.width, offset.width)),
+                        height: min(edge.height, max(-edge.height, offset.height)))
+    }
+
+    /// One step of a pinch in a pane of `size`: the scale times `factor` (kept to the floor and five times
+    /// it: 1×–5× in Fit), and the point of the picture that was under `from` (the fingers' last midpoint)
+    /// now under `to` (their midpoint now), as far as the picture's edges allow. Reaching 1× in Fit is the
+    /// whole picture, centred; at Fill's floor the picture still pans inside its cropped edges.
     mutating func pinch(factor: CGFloat, from: CGPoint, to: CGPoint, in size: CGSize) {
         guard size.width > 0, size.height > 0, factor > 0, factor.isFinite else { return }
         pane = size
-        let oldScale = max(Self.minScale, scale)
-        let nextScale = min(Self.maxScale, max(Self.minScale, oldScale * factor))
-        if nextScale <= Self.minScale + 0.001 {
-            reset()
-            return
-        }
+        let low = floor(in: size)
+        let oldScale = max(low, scale)
+        var nextScale = min(low * Self.maxScale, max(low, oldScale * factor))
+        if nextScale <= low + 0.001 { nextScale = low }
         let cx = size.width / 2
         let cy = size.height / 2
         let ratio = nextScale / oldScale
         let rawX = (to.x - cx) - (from.x - cx - offset.width) * ratio
         let rawY = (to.y - cy) - (from.y - cy - offset.height) * ratio
-        let maxX = size.width * (nextScale - 1) / 2
-        let maxY = size.height * (nextScale - 1) / 2
+        let edge = limits(scale: nextScale, in: size)
         scale = nextScale
         offset = CGSize(
-            width: min(maxX, max(-maxX, rawX)),
-            height: min(maxY, max(-maxY, rawY))
+            width: min(edge.width, max(-edge.width, rawX)),
+            height: min(edge.height, max(-edge.height, rawY))
         )
     }
 
@@ -88,22 +162,27 @@ struct StreamZoom: Equatable, Sendable {
         if shift != .zero { pinch(factor: 1, from: .zero, to: shift, in: pane) }
     }
 
-    /// The stroke that zoomed is over: a picture left within `wholeBelow` of the whole is the whole one.
+    /// The stroke that zoomed is over: a picture left within `wholeBelow` of the floor is at the floor
+    /// (Fit's whole picture; Fill's covering one where the fingers left it).
     mutating func settle() {
-        if scale < Self.wholeBelow { reset() }
+        let low = floor(in: pane)
+        if scale < low * Self.wholeBelow { settleInside(scale: low, in: pane) }
     }
 
     /// The pane is another size (a turn, the other layout, Split View or Stage Manager, a fold of the
-    /// iPhone Duo, Larger Picture's pane at the picture's shape): the zoom stays, and so does the point
-    /// of the picture at the pane's middle (the offset in proportion, which keeps it inside the edges).
+    /// iPhone Duo, Larger Picture's pane at the picture's shape): the zoom over the floor stays, and so
+    /// does the point of the picture at the pane's middle (the offset in proportion, kept inside the edges).
     mutating func resized(to size: CGSize) {
         guard size.width > 0, size.height > 0 else { return }
         defer { pane = size }
-        guard isZoomed, pane.width > 0, pane.height > 0, pane != size else { return }
-        let maxX = size.width * (scale - 1) / 2
-        let maxY = size.height * (scale - 1) / 2
-        offset = CGSize(width: min(maxX, max(-maxX, offset.width * size.width / pane.width)),
-                        height: min(maxY, max(-maxY, offset.height * size.height / pane.height)))
+        guard pane.width > 0, pane.height > 0 else {
+            settleInside(scale: max(scale, floor(in: size)), in: size)
+            return
+        }
+        guard pane != size else { return }
+        let ratio = scale / max(Self.minScale, floor(in: pane))
+        offset = CGSize(width: offset.width * size.width / pane.width, height: offset.height * size.height / pane.height)
+        settleInside(scale: ratio * floor(in: size), in: size)
     }
 
     /// A point of the pane on screen, back to where it is in the picture at 1×: what the input view

@@ -235,6 +235,7 @@ class StreamView(
     private val mirrorDisplayButton = ImageButton(context)
     private val mirrorControlButton = ImageButton(context)
     private val mirrorKeyboardButton = ImageButton(context)
+    private val mirrorScaleButton = ImageButton(context)
     private var defaultBarChildren = emptyList<Pair<View, LinearLayout.LayoutParams>>()
     private var defaultHeaderChildren = emptyList<Pair<View, LinearLayout.LayoutParams>>()
     private val mirrorHeaderColumns = LinkedHashMap<ImageButton, LinearLayout>()
@@ -518,6 +519,15 @@ class StreamView(
 
     var drawMode = false
     var onDrawModeChange: (Boolean) -> Unit = {}
+    /** Fill or Fit for Full Screen Mirror; the viewer remembers the last choice (MainActivity's preferences). */
+    internal var mirrorScale = PictureScale.DEFAULT
+        set(value) {
+            if (field == value) return
+            field = value
+            resetZoom()
+            updateAppBar()
+        }
+    internal var onMirrorScaleChange: (PictureScale) -> Unit = {}
 
     init {
         setBackgroundColor(DesignTokens.Neutral.CANVAS)
@@ -752,6 +762,7 @@ class StreamView(
                     mirrorGalleryButton.visibility = GONE
                     headerAction(mirrorKeyboardButton, ViewerGlyph.KEYBOARD, "") { toggleMirrorKeyboard() }
                     headerAction(mirrorDisplayButton, ViewerGlyph.MIRROR, "", ::nextMirrorDisplay)
+                    headerAction(mirrorScaleButton, ViewerGlyph.FIT, "", ::toggleMirrorScale)
                     headerAction(mirrorControlButton, ViewerGlyph.POINTER, "", ::requestMirrorControl)
                     headerAction(viewerModeButton, ViewerGlyph.VIEWS, "", ::showViewerModeOptions)
                     viewerModeButton.visibility = GONE
@@ -803,6 +814,16 @@ class StreamView(
                 isEnabled = canSendMirrorInput()
                 mirrorKeyboardButton.isEnabled = isEnabled
                 alpha = if (isEnabled) 1f else 0.5f
+            }
+            mirrorHeaderControl(mirrorScaleButton, mirrorScaleLabel()).apply {
+                isEnabled = hasMirrorPicture() && !waiting
+                mirrorScaleButton.isEnabled = isEnabled
+                alpha = if (isEnabled) 1f else 0.5f
+            }
+            // Five columns share a narrow cover screen; each keeps at least the minimum target.
+            val columnWidth = ((page.width - 2 * inset) / 5).coerceIn(dp(DesignTokens.MinTarget.ANDROID) + dp(4), dp(66))
+            for (column in mirrorHeaderColumns.values) {
+                if (column.layoutParams.width != columnWidth) column.layoutParams = LinearLayout.LayoutParams(columnWidth, LayoutParams.WRAP_CONTENT)
             }
             mirrorHeaderControl(mirrorDisplayButton, context.getString(R.string.viewer_toolbar_desktop)).apply {
                 isEnabled = mirrorActionsAvailable() && !mirrorChanging() && (mirrorControls?.displays?.size ?: 0) > 1
@@ -904,10 +925,11 @@ class StreamView(
             return
         }
         val views = mirrorHeaderControl(viewerModeButton, context.getString(R.string.viewer_toolbar_views))
+        val scale = mirrorHeaderControl(mirrorScaleButton, mirrorScaleLabel())
         val keyboard = mirrorHeaderControl(mirrorKeyboardButton, context.getString(R.string.viewer_toolbar_keyboard))
         val desktop = mirrorHeaderControl(mirrorDisplayButton, context.getString(R.string.viewer_toolbar_desktop))
         val settings = mirrorHeaderControl(sessionButton, context.getString(R.string.viewer_toolbar_settings))
-        for (column in listOf(views, keyboard, desktop, settings)) (column.parent as? ViewGroup)?.removeView(column)
+        for (column in listOf(views, scale, keyboard, desktop, settings)) (column.parent as? ViewGroup)?.removeView(column)
         bar.addView(views)
         if (wide) {
             bar.addView(mirrorPreviewRail, LinearLayout.LayoutParams(0, mirrorPreviewRail.compactMinimumHeight, 1f))
@@ -915,6 +937,7 @@ class StreamView(
             bar.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
             addView(mirrorPreviewRail, LayoutParams(1, 1))
         }
+        bar.addView(scale)
         bar.addView(keyboard)
         bar.addView(desktop)
         bar.addView(settings)
@@ -2820,6 +2843,12 @@ class StreamView(
                 else R.string.viewer_mirror_show_keyboard)
             mirrorKeyboardButton.contentDescription = keyboardLabel
             mirrorKeyboardButton.tooltipText = keyboardLabel
+            val scaleLabel = context.getString(if (mirrorScale == PictureScale.FILL) R.string.viewer_mirror_scale_to_fit
+                else R.string.viewer_mirror_scale_to_fill)
+            mirrorScaleButton.contentDescription = scaleLabel
+            mirrorScaleButton.tooltipText = scaleLabel
+            mirrorScaleButton.setImageDrawable(viewerIcon(if (mirrorScale == PictureScale.FILL) ViewerGlyph.FIT else ViewerGlyph.FILL))
+            mirrorHeaderColumns[mirrorScaleButton]?.let { (it.getChildAt(1) as? TextView)?.text = mirrorScaleLabel() }
             touch.contentDescription = context.getString(R.string.viewer_mirror_picture)
         }
         offeredHeaderActions = buildList {
@@ -3162,7 +3191,9 @@ class StreamView(
             if (canSendMirrorInput()) onMirrorGesture(gesture)
         } }
         val zoom = panel.group(context.getString(R.string.viewer_mirror_zoom_title))
-        command(zoom, context.getString(R.string.viewer_mirror_fit), ViewerGlyph.FIT, ::resetZoom)
+        command(zoom, context.getString(if (mirrorScale == PictureScale.FILL) R.string.viewer_mirror_fit
+            else R.string.viewer_mirror_fill), if (mirrorScale == PictureScale.FILL) ViewerGlyph.FIT else ViewerGlyph.FILL,
+            ::toggleMirrorScale)
         command(zoom, context.getString(R.string.viewer_mirror_zoom_in), ViewerGlyph.ZOOM_IN) { changeZoom(1.25f) }
         command(zoom, context.getString(R.string.viewer_mirror_zoom_out), ViewerGlyph.ZOOM_OUT) { changeZoom(0.8f) }
         val audio = panel.group(context.getString(R.string.viewer_mirror_audio_title))
@@ -3777,13 +3808,14 @@ class StreamView(
         return RectF(r.centerX() - w / 2, r.centerY() - h / 2, r.centerX() + w / 2, r.centerY() + h / 2)
     }
 
+    /** Fill only in Full Screen Mirror. A window share fits, as before. */
+    private fun pictureScale() = if (viewerMirrorMode) mirrorScale else PictureScale.FIT
+
+    private fun RectF.toBox() = PictureBox(left, top, right, bottom)
+
     private fun projectPicture(slot: PixelRect, applyKeyboardPan: Boolean = true): StreamPicture {
         val room = pictureFitRoom()
-        val f = fitted(room)
-        val w = f.width() * zoom; val h = f.height() * zoom
-        val cx = f.centerX() + panX; val cy = f.centerY() + panY
-        val base = PixelRect((cx - w / 2).toInt(), (cy - h / 2).toInt(),
-            (cx + w / 2).toInt(), (cy + h / 2).toInt())
+        val base = PictureFill.frame(room.toBox(), videoW, videoH, pictureScale(), zoom, panX, panY)
         val cropped = keyboardCrop(slot, room)
         // Leave room for the line being edited and its controls on either side of the tap.
         val focusedBottom = focusedKeyboard.hint?.frame?.takeIf { scopedInput != null }?.let { it.y + it.height }
@@ -3808,7 +3840,7 @@ class StreamView(
             fit.right.toInt(), fit.bottom.toInt()), slot, false, null, 0)
         return fittedPicture.previewRailLayout(slot, mirrorPreviewRail.compactMinimumWidth,
             railHeight, gutter, dp(DesignTokens.Space.SM_DP), dp(DesignTokens.MinTarget.ANDROID),
-            reuseLetterbox = zoom == 1f && !keyboardCropsPicture())
+            reuseLetterbox = zoom == 1f && pictureScale() == PictureScale.FIT && !keyboardCropsPicture())
     }
 
     private fun videoRect(): RectF = displayedPicture.frame.toRectF()
@@ -4160,13 +4192,10 @@ class StreamView(
 
     private fun clampPan(slot: PixelRect) {
         val r = pictureFitRoom()
-        val f = fitted(r)
         val bounds = if (keyboardCrop(slot, r)) r else slot.toRectF()
-        val w = f.width() * zoom; val h = f.height() * zoom
-        val maxX = max(0f, (w - bounds.width()) / 2); val maxY = max(0f, (h - bounds.height()) / 2)
-        val baseX = bounds.centerX() - f.centerX(); val baseY = bounds.centerY() - f.centerY()
-        panX = (panX - baseX).coerceIn(-maxX, maxX) + baseX
-        panY = (panY - baseY).coerceIn(-maxY, maxY) + baseY
+        val (x, y) = PictureFill.clampPan(r.toBox(), bounds.toBox(), videoW, videoH, pictureScale(), zoom, panX, panY)
+        panX = x
+        panY = y
     }
 
     private fun panPicture(dx: Float, dy: Float, slot: PixelRect = pictureSlot()) {
@@ -4202,6 +4231,17 @@ class StreamView(
         keyboardPanY = 0f
     }
 
+    private fun mirrorScaleLabel() = context.getString(
+        if (mirrorScale == PictureScale.FILL) R.string.viewer_toolbar_fit else R.string.viewer_toolbar_fill)
+
+    /** Fill and Fit swap with one tap. The picture starts whole in the new scale; a stroke in flight ends here. */
+    private fun toggleMirrorScale() {
+        if (!viewerMirrorMode) return
+        touch.cancelGesture()
+        mirrorScale = mirrorScale.toggled()
+        onMirrorScaleChange(mirrorScale)
+    }
+
     private fun changeZoom(factor: Float) {
         val room = displayedPicture.visible.toRectF()
         val focalX = room.centerX()
@@ -4216,7 +4256,7 @@ class StreamView(
         if (before.width <= 0 || before.height <= 0) return
         val x = (fromX - before.left) / before.width
         val y = (fromY - before.top) / before.height
-        zoom = scale.coerceIn(1f, 5f)
+        zoom = PictureFill.clampZoom(scale)
         val after = projectPicture(slot).frame
         panPicture(toX - (after.left + after.width * x), toY - (after.top + after.height * y), slot)
     }

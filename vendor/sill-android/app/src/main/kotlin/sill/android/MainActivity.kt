@@ -3549,6 +3549,8 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences("sill", MODE_PRIVATE)
         sv.drawMode = prefs.getBoolean("drawMode", false)
         sv.onDrawModeChange = { on -> prefs.edit().putBoolean("drawMode", on).apply() }
+        sv.mirrorScale = PictureScale.of(prefs.getString("mirrorPictureScale", null))
+        sv.onMirrorScaleChange = { scale -> prefs.edit().putString("mirrorPictureScale", scale.key).apply() }
         sv.macShortcuts = store.macShortcuts
         sv.onMacShortcutsChange = { on -> store.macShortcuts = on }
         sv.trackpadMode = false

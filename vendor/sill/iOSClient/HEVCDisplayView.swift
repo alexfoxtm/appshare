@@ -1303,6 +1303,21 @@ final class StreamZoomModel: ObservableObject {
         z.resized(to: size)
         set(z)
     }
+
+    /// The stream's shape: the pan is kept inside the picture, and Fill covers with it.
+    func pictureChanged(to size: CGSize) {
+        var z = zoom
+        z.setPicture(size)
+        set(z)
+    }
+
+    /// Full Screen Mirror's Fill or Fit: the picture starts whole in it.
+    func setFraming(_ framing: StreamZoom.Framing) {
+        guard framing != zoom.framing else { return }
+        var z = zoom
+        z.setFraming(framing)
+        set(z)
+    }
 }
 
 /// The stream's view as the picture's zoom shows it: scaled about the pane's middle and moved
@@ -1313,6 +1328,8 @@ struct ZoomedStreamView: View {
     @ObservedObject var zoom: StreamZoomModel
     var scopedPane: StreamFit.Pane? = nil
     var keyboardMotion = KeyboardFrameMonitor.Motion()
+    /// The stream's size, for Full Screen Mirror's Fill and its pan clamp. Nil keeps the pane as the picture.
+    var picture: CGSize? = nil
 
     private var displayedZoom: StreamZoom {
         guard let scopedPane else { return zoom.zoom }
@@ -1329,6 +1346,9 @@ struct ZoomedStreamView: View {
             }
             .onChange(of: scopedPane) { _, pane in
                 if let pane { zoom.paneResized(to: pane.zoomSize) }
+            }
+            .onChange(of: picture, initial: true) { _, size in
+                if let size { zoom.pictureChanged(to: size) }
             }
             .scaleEffect(scopedPane == nil ? current.scale : 1)
             .offset(scopedPane == nil ? current.offset : .zero)

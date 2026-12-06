@@ -10,7 +10,7 @@ import sill.protocol.DesignTokens
 import kotlin.math.min
 
 /** Glyphs for the shared session actions. Their buttons supply the accessible names and hit bounds. */
-internal enum class ViewerGlyph { WINDOW, MIRROR, VIEWS, APP_MENU, TERMINAL, KEYBOARD, POINTER, MORE, FIT, ZOOM_IN, ZOOM_OUT, TRACKPAD, SPEAKER, SETTINGS, DOWNLOAD, CLOSE, POWER, DISCONNECT, FRAME_RATE, NEXT }
+internal enum class ViewerGlyph { WINDOW, MIRROR, VIEWS, APP_MENU, TERMINAL, KEYBOARD, POINTER, MORE, FIT, FILL, ZOOM_IN, ZOOM_OUT, TRACKPAD, SPEAKER, SETTINGS, DOWNLOAD, CLOSE, POWER, DISCONNECT, FRAME_RATE, NEXT }
 
 internal class ViewerIcon(private val glyph: ViewerGlyph, private val pixels: Int, private val ink: Int = DesignTokens.Neutral.TEXT) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -94,6 +94,11 @@ internal class ViewerIcon(private val glyph: ViewerGlyph, private val pixels: In
             ViewerGlyph.FIT -> {
                 line(5f, 5f, 12f, 12f); line(5f, 5f, 10f, 5f); line(5f, 5f, 5f, 10f)
                 line(12f, 12f, 19f, 19f); line(19f, 19f, 14f, 19f); line(19f, 19f, 19f, 14f)
+            }
+            ViewerGlyph.FILL -> {
+                box(3f, 5f, 21f, 19f)
+                line(6.5f, 8.5f, 10f, 8.5f); line(6.5f, 8.5f, 6.5f, 11f)
+                line(17.5f, 15.5f, 14f, 15.5f); line(17.5f, 15.5f, 17.5f, 13f)
             }
             ViewerGlyph.ZOOM_IN, ViewerGlyph.ZOOM_OUT -> {
                 ring(10f, 10f, 6f)

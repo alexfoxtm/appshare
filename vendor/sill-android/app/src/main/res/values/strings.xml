@@ -3,6 +3,8 @@
     <string name="viewer_toolbar_keyboard">Keyboard</string>
     <string name="viewer_toolbar_desktop">Display</string>
     <string name="viewer_toolbar_settings">Settings</string>
+    <string name="viewer_toolbar_fill">Fill</string>
+    <string name="viewer_toolbar_fit">Fit</string>
     <string name="app_name">AppShare</string>
     <string name="viewer_choose_view">Choose a view</string>
     <string name="viewer_change_view">Change view</string>
@@ -47,6 +49,9 @@
     <string name="viewer_mirror_close_overview">Close Mission Control</string>
     <string name="viewer_mirror_overview_timeout">The Mac hasn’t confirmed that Mission Control closed.</string>
     <string name="viewer_mirror_fit">Fit Display</string>
+    <string name="viewer_mirror_fill">Fill Screen</string>
+    <string name="viewer_mirror_scale_to_fit">Fit the whole Mac display</string>
+    <string name="viewer_mirror_scale_to_fill">Fill the screen with the Mac display</string>
     <string name="viewer_mirror_audio_title">Audio</string>
     <string name="viewer_mirror_hear_audio">Hear Mac Audio</string>
     <string name="viewer_mirror_mute_audio">Mute Mac Audio</string>

@@ -608,5 +608,184 @@ do {
     zoom.followPointer(CGPoint(x: -0.2, y: 0.5), in: picture)
     check("an invalid trackpad position does not move the picture", zoom == before)
 }
+
+// MARK: - Fill and Fit (owner, 2026-12-05 and 2026-12-06), and the pan kept against the picture
+
+/// The picture panes of the qualified screens, under the toolbar: the 13-inch iPad both ways, the Galaxy Fold's
+/// cover and inner screens (pixels; only the shape matters), and the iPhone Duo closed, open and half folded.
+let framingPanes: [(String, CGSize)] = [
+    ("iPad 13-inch landscape", CGSize(width: 1376, height: 944)), ("iPad 13-inch portrait", CGSize(width: 1032, height: 1288)),
+    ("Fold cover", CGSize(width: 1080, height: 2244)), ("Fold inner", CGSize(width: 1968, height: 1908)),
+    ("Duo closed", CGSize(width: 382, height: 678)), ("Duo closed sideways", CGSize(width: 594, height: 466)),
+    ("Duo open", CGSize(width: 951, height: 603)), ("Duo open upright", CGSize(width: 669, height: 885)),
+    ("Duo half folded, upper page", CGSize(width: 669, height: 455.5)), ("Duo half folded, book page", CGSize(width: 455.5, height: 669)),
+]
+let macPictures = [CGSize(width: 3024, height: 1964), CGSize(width: 1920, height: 1080)]
+
+/// The picture's corners on screen: at 1× it is fitted and centred in the pane.
+func pictureCorners(_ z: Z, _ pane: CGSize) -> (CGPoint, CGPoint) {
+    let c = z.content(in: pane)
+    let origin = CGPoint(x: (pane.width - c.width) / 2, y: (pane.height - c.height) / 2)
+    return (z.zoomedPoint(origin, in: pane), z.zoomedPoint(CGPoint(x: origin.x + c.width, y: origin.y + c.height), in: pane))
+}
+func pictureCovers(_ z: Z, _ pane: CGSize) -> Bool {
+    let (tl, br) = pictureCorners(z, pane)
+    return tl.x <= 0.01 && tl.y <= 0.01 && br.x >= pane.width - 0.01 && br.y >= pane.height - 0.01
+}
+func pictureInside(_ z: Z, _ pane: CGSize) -> Bool {
+    let (tl, br) = pictureCorners(z, pane)
+    return tl.x >= -0.01 && tl.y >= -0.01 && br.x <= pane.width + 0.01 && br.y <= pane.height + 0.01
+}
+func twoEdgesMet(_ z: Z, _ pane: CGSize) -> Bool {
+    let (tl, br) = pictureCorners(z, pane)
+    return (near(tl.x, 0, 0.01) && near(br.x, pane.width, 0.01)) || (near(tl.y, 0, 0.01) && near(br.y, pane.height, 0.01))
+}
+/// Never a bar: on each axis the picture either covers the pane or is centred in it.
+func noBarFromPanning(_ z: Z, _ pane: CGSize) -> Bool {
+    let (tl, br) = pictureCorners(z, pane)
+    func axis(_ low: CGFloat, _ high: CGFloat, _ extent: CGFloat) -> Bool {
+        high - low >= extent - 0.01 ? (low <= 0.01 && high >= extent - 0.01) : near(low, extent - high, 0.01)
+    }
+    return axis(tl.x, br.x, pane.width) && axis(tl.y, br.y, pane.height)
+}
+func framed(_ framing: Z.Framing, _ picture: CGSize, _ pane: CGSize) -> Z {
+    var z = Z()
+    z.resized(to: pane)
+    z.setPicture(picture)
+    z.setFraming(framing)
+    return z
+}
+
+do {
+    var fillCovers = true, fillCrops = true, fitWhole = true, fitIsOne = true, pans = true, reaches = true, floorPans = true
+    for (name, pane) in framingPanes {
+        for picture in macPictures {
+            let fill = framed(.fill, picture, pane)
+            if !pictureCovers(fill, pane) { fillCovers = false; print("  Fill does not cover \(name) \(picture): \(str(fill))") }
+            if !twoEdgesMet(fill, pane) { fillCrops = false; print("  Fill crops more than two edges on \(name)") }
+            if !near(fill.scale, Z.coverScale(picture: picture, pane: pane)) { fillCovers = false }
+            let fit = framed(.fit, picture, pane)
+            if !pictureInside(fit, pane) || !twoEdgesMet(fit, pane) { fitWhole = false; print("  Fit is not whole on \(name)") }
+            if fit.scale != 1 || fit.offset != .zero || fit.isZoomed { fitIsOne = false }
+            let middle = CGPoint(x: pane.width / 2, y: pane.height / 2)
+            for push in [CGPoint(x: -1e5, y: 0), CGPoint(x: 1e5, y: 0), CGPoint(x: 0, y: -1e5), CGPoint(x: 0, y: 1e5),
+                         CGPoint(x: 1e5, y: -1e5), CGPoint(x: 33, y: -12)] {
+                var moved = fill
+                moved.pinch(factor: 1, from: middle, to: CGPoint(x: middle.x + push.x, y: middle.y + push.y), in: pane)
+                if !pictureCovers(moved, pane) { pans = false; print("  a pan shows a bar on \(name): \(str(moved))") }
+                if push.x != 0 || push.y != 0, moved.scale != fill.scale { floorPans = false }
+            }
+            // All the way along the cropped axis, the picture's own edge meets the pane's.
+            var far = fill
+            far.pinch(factor: 1, from: .zero, to: CGPoint(x: 1e5, y: 1e5), in: pane)
+            let (tl, _) = pictureCorners(far, pane)
+            if !near(tl.x, 0, 0.01) || !near(tl.y, 0, 0.01) { reaches = false }
+            if far.offset == .zero && Z.coverScale(picture: picture, pane: pane) > 1.001 { floorPans = false }
+        }
+    }
+    check("Fill covers every qualified pane at the cover scale, both Mac shapes", fillCovers)
+    check("Fill is cropped at two opposite edges only (the picture keeps its shape)", fillCrops)
+    check("Fit shows the whole picture, meeting two opposite edges of every pane", fitWhole)
+    check("Fit starts at 1×, centred, not zoomed", fitIsOne)
+    check("panning a filled picture never brings a bar in, on every pane", pans)
+    check("a pan all the way meets the picture's own edge", reaches)
+    check("at Fill's floor two fingers pan the cropped picture and the scale stays", floorPans)
+}
+
+do {
+    // The fix: a zoomed Fit picture moves inside the picture, not the pane (iPad upright, letterboxed top and bottom).
+    let pane = CGSize(width: 1032, height: 1288), picture = CGSize(width: 3024, height: 1964)
+    var ok = true
+    for factor in [CGFloat(1.2), 1.5, 1.9, 2.0, 3.0, 5.0] {
+        var z = framed(.fit, picture, pane)
+        let middle = CGPoint(x: pane.width / 2, y: pane.height / 2)
+        z.pinch(factor: factor, from: middle, to: middle, in: pane)
+        for push in [CGPoint(x: 0, y: 1e5), CGPoint(x: 0, y: -1e5), CGPoint(x: 1e5, y: 1e5), CGPoint(x: -1e5, y: -1e5)] {
+            var moved = z
+            moved.pinch(factor: 1, from: middle, to: CGPoint(x: middle.x + push.x, y: middle.y + push.y), in: pane)
+            if !noBarFromPanning(moved, pane) { ok = false; print("  \(factor)× pushed \(str(push)): \(str(moved))") }
+        }
+    }
+    check("a zoomed Fit picture pans inside its own edges: covers the axes it outgrew, centred on the others", ok)
+    var short = framed(.fit, picture, pane)
+    short.pinch(factor: 1.5, from: CGPoint(x: 516, y: 644), to: CGPoint(x: 516, y: 644 + 400), in: pane)
+    check("a picture still shorter than the pane stays centred top to bottom (no bar pulled in)", short.offset.height == 0)
+    var unknown = Z()
+    unknown.pinch(factor: 2, from: .zero, to: CGPoint(x: 1e5, y: 1e5), in: pane)
+    check("with no picture known the pane stands for it, as before", near(unknown.offset.width, pane.width / 2) && near(unknown.offset.height, pane.height / 2))
+}
+
+do {
+    let pane = CGSize(width: 951, height: 603), picture = CGSize(width: 3024, height: 1964)
+    let floor = Z.coverScale(picture: picture, pane: pane)
+    let middle = CGPoint(x: pane.width / 2, y: pane.height / 2)
+    var z = framed(.fill, picture, pane)
+    z.pinch(factor: 2, from: middle, to: middle, in: pane)
+    check("a pinch zooms in from Fill (2× its floor)", near(z.scale, 2 * floor) && pictureCovers(z, pane))
+    z.pinch(factor: 100, from: middle, to: middle, in: pane)
+    check("Fill's ceiling is five times its floor", near(z.scale, 5 * floor) && near(z.ceiling(in: pane), 5 * floor))
+    z.pinch(factor: 0.001, from: middle, to: middle, in: pane)
+    check("pinching all the way out stops at Fill's floor, still covering", near(z.scale, floor) && pictureCovers(z, pane))
+
+    var panned = framed(.fill, picture, pane)
+    panned.pinch(factor: 1, from: middle, to: CGPoint(x: middle.x - 40, y: middle.y - 40), in: pane)
+    let left = panned
+    panned.settle()
+    check("the lift after a pan at Fill's floor leaves the picture where the fingers left it", panned == left && panned.offset != .zero)
+    var slight = framed(.fill, picture, pane)
+    slight.pinch(factor: 1.01, from: middle, to: middle, in: pane)
+    slight.settle()
+    check("a lift within 2 % of Fill's floor is the floor", slight.scale == floor)
+
+    // A turn or a fold: Fill stays Fill on the new pane, and a zoom over it keeps its ratio.
+    var turned = framed(.fill, picture, CGSize(width: 1376, height: 944))
+    turned.resized(to: CGSize(width: 1032, height: 1288))
+    check("a turn keeps Fill on the new pane", near(turned.scale, Z.coverScale(picture: picture, pane: CGSize(width: 1032, height: 1288)))
+          && pictureCovers(turned, CGSize(width: 1032, height: 1288)))
+    var folded = framed(.fill, picture, CGSize(width: 669, height: 885))
+    folded.pinch(factor: 2, from: CGPoint(x: 334, y: 442), to: CGPoint(x: 334, y: 442), in: CGSize(width: 669, height: 885))
+    folded.resized(to: CGSize(width: 669, height: 455.5))
+    check("a fold keeps the zoom over Fill's floor and the cover", near(folded.scale, 2 * Z.coverScale(picture: picture, pane: CGSize(width: 669, height: 455.5)))
+          && pictureCovers(folded, CGSize(width: 669, height: 455.5)))
+
+    // The toggle.
+    var toggled = framed(.fill, picture, pane)
+    toggled.pinch(factor: 3, from: middle, to: CGPoint(x: 10, y: 10), in: pane)
+    toggled.setFraming(.fit)
+    check("Fit is one tap from Fill: the whole picture, centred", toggled.scale == 1 && toggled.offset == .zero && pictureInside(toggled, pane))
+    toggled.setFraming(.fill)
+    check("and Fill again from Fit: the covering picture, centred", near(toggled.scale, floor) && toggled.offset == .zero)
+
+    // Fill to Fit and back while two fingers pinch: the stroke carries on inside the new framing's range.
+    var live = framed(.fill, picture, pane)
+    var stroke = S()
+    stroke.down(1, at: CGPoint(x: 400, y: 300), zoom: live)
+    stroke.down(2, at: CGPoint(x: 500, y: 300), zoom: live)
+    stroke.moved([1: CGPoint(x: 380, y: 300), 2: CGPoint(x: 540, y: 300)], zoom: &live, in: pane)
+    live.setFraming(.fit)
+    stroke.moved([1: CGPoint(x: 360, y: 300), 2: CGPoint(x: 560, y: 300)], zoom: &live, in: pane)
+    live.setFraming(.fill)
+    stroke.moved([1: CGPoint(x: 370, y: 300), 2: CGPoint(x: 550, y: 300)], zoom: &live, in: pane)
+    stroke.up(1, zoom: &live)
+    stroke.up(2, zoom: &live)
+    check("switching framing during a pinch keeps the picture inside Fill's range and covering",
+          live.scale >= floor - 0.001 && live.scale <= 5 * floor + 0.001 && pictureCovers(live, pane) && stroke.owner == .none)
+
+    // A new picture shape (another display) keeps Fill.
+    var reshaped = framed(.fill, picture, pane)
+    reshaped.setPicture(CGSize(width: 1920, height: 1080))
+    check("another display's shape keeps Fill at its new cover scale",
+          near(reshaped.scale, Z.coverScale(picture: CGSize(width: 1920, height: 1080), pane: pane)) && pictureCovers(reshaped, pane))
+    var first = Z()
+    first.setFraming(.fill)
+    first.setPicture(picture)
+    first.resized(to: pane)
+    check("Fill chosen before the first pane and frame arrive covers once they do", near(first.scale, floor) && pictureCovers(first, pane))
+}
+
+check("Full Screen Mirror starts in Fill and remembers a choice by its name",
+      Z.Framing.saved(nil) == .fill && Z.Framing.saved("fit") == .fit && Z.Framing.saved("stretch") == .fill
+          && Z.Framing.standard == .fill && Z.Framing.fill.toggled == .fit && Z.Framing.fit.toggled == .fill)
+
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)

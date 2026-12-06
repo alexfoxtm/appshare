@@ -199,6 +199,8 @@ struct ContentView: View {
     @State private var mirrorControlsKeyboard: (picture: ViewerModeState.MirrorInputPicture, shown: Bool, automatic: Bool)?
     @State private var showingMirrorControlHelp = false
     @State private var mirrorZoom = StreamZoomModel()
+    /// Fill or Fit for Full Screen Mirror, remembered on this device (StreamZoom.Framing).
+    @AppStorage(StreamZoom.Framing.key) private var mirrorFramingName = StreamZoom.Framing.standard.rawValue
     @State private var mirrorOverlay = InputOverlayProxy()
     @State private var mirrorKeyboard = false
     @State private var mirrorKeyboardAutomatic = false
@@ -303,6 +305,9 @@ struct ContentView: View {
         }
         let workspaceLifecycle = sheets.onChange(of: client.viewerMirror, initial: true) { _, mirror in
             if let mirror { mirrorWorkspaceTiles = workspaceTiles(in: mirror) }
+        }
+        .onChange(of: mirrorFramingName, initial: true) { _, name in
+            mirrorZoom.setFraming(.saved(name))
         }
         let mirrorLifecycle = workspaceLifecycle.alert("Allow Control on the Mac", isPresented: $showingMirrorControlHelp) {
             Button("OK", role: .cancel) {}
@@ -615,7 +620,7 @@ struct ContentView: View {
     private var mirrorSurface: some View {
         let scope = client.mirrorInputScope
         return ZStack {
-            ZoomedStreamView(client: client, zoom: mirrorZoom)
+            ZoomedStreamView(client: client, zoom: mirrorZoom, picture: client.videoSize)
                 .accessibilityLabel("Mac display")
             if scenePhase == .active, !showingMirrorPreviews, !choosingMode {
                 InputOverlay(videoSize: client.videoSize,
@@ -637,6 +642,25 @@ struct ContentView: View {
         .onAppear {
             client.onCaretMayMove = { [weak mirrorOverlay] in mirrorOverlay?.caretMayHaveMoved() }
         }
+    }
+
+    private var mirrorFraming: StreamZoom.Framing { .saved(mirrorFramingName) }
+
+    /// The toggle's symbol shows what a tap does: fit the whole display, or fill the screen.
+    private var mirrorFramingSymbol: String {
+        mirrorFraming == .fill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+    }
+
+    /// Fill and Fit swap with one tap, and the choice is remembered (owner, 2026-12-05).
+    private func toggleMirrorFraming() {
+        mirrorFramingName = mirrorFraming.toggled.rawValue
+    }
+
+    private func mirrorFramingButton(metrics: BarMetrics) -> some View {
+        let fill = mirrorFraming == .fill
+        return mirrorToolbarButton(open: false, symbol: mirrorFramingSymbol, label: fill ? "Fit" : "Fill",
+                                   accessibilityLabel: fill ? "Fit the whole Mac display" : "Fill the screen with the Mac display",
+                                   metrics: metrics, action: toggleMirrorFraming)
     }
 
     private func changeMirrorZoom(_ factor: CGFloat) {
@@ -690,7 +714,8 @@ struct ContentView: View {
                     }
                 }
                 Section("Zoom") {
-                    mirrorControlRow("Fit Display", icon: "arrow.down.right.and.arrow.up.left", action: mirrorZoom.reset)
+                    mirrorControlRow(mirrorFraming == .fill ? "Fit Display" : "Fill Screen",
+                                     icon: mirrorFramingSymbol, action: toggleMirrorFraming)
                     mirrorControlRow("Zoom In", icon: "plus.magnifyingglass") { changeMirrorZoom(1.25) }
                     mirrorControlRow("Zoom Out", icon: "minus.magnifyingglass") { changeMirrorZoom(0.8) }
                 }
@@ -828,7 +853,7 @@ struct ContentView: View {
 
     private var mirrorModeBar: some View {
         let metrics = mirrorToolbarWidth < 600 ? BarMetrics.compact : mirrorBarMetrics
-        let minimumWidth = metrics.padding * 2 + metrics.buttonWidth * 4 + metrics.gap * 4 + metrics.thumbWidth
+        let minimumWidth = metrics.padding * 2 + metrics.buttonWidth * 5 + metrics.gap * 5 + metrics.thumbWidth
         let stacksStrip = mirrorToolbarWidth < minimumWidth
         let height = metrics.height + (stacksStrip ? metrics.thumbHeight + 2 * metrics.thumbPad : 0)
         return VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
@@ -836,7 +861,7 @@ struct ContentView: View {
                 let posture = DuoPosture.read(geometry, duoEnvironment)
                 let workspace = posture.toolbar(in: CGRect(origin: .zero, size: geometry.size))
                 let room = workspace.room
-                let (bar, stripWidth) = metrics.clearing(workspace.fold, width: room.width, buttons: 3)
+                let (bar, stripWidth) = metrics.clearing(workspace.fold, width: room.width, buttons: 4)
                 VStack(spacing: 0) {
                     HStack(spacing: bar.gap) {
                         mirrorToolbarButton(open: choosingMode, symbol: "rectangle.3.group", label: "Views",
@@ -850,6 +875,7 @@ struct ContentView: View {
                         } else {
                             Spacer(minLength: 0)
                         }
+                        mirrorFramingButton(metrics: bar)
                         mirrorToolbarButton(open: mirrorKeyboard, symbol: "keyboard", label: "Keyboard",
                                             accessibilityLabel: mirrorKeyboard ? "Hide Keyboard" : "Show Keyboard", metrics: bar) {
                             mirrorKeyboardAutomatic = false
