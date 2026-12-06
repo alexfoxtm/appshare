@@ -15118,23 +15118,39 @@ extension StreamCoordinator {
             && InstalledApps.matchesBundle(at: app.bundleURL, verifiedPath: verifiedPath)
     }
 
+    /// The main app a file belongs to: the closest `.app` at or above `url`, links resolved, whose `Info.plist` names
+    /// `bundleID`; an `.app` with another identifier on the way (a helper, a nested framework app) is passed over. Nil
+    /// when there is none, or when an `.app` on the way has no readable identifier, so its ownership is unknown. A copy
+    /// of the app nested inside another is its own owner, not the outer one's.
+    nonisolated private static func macDockOwningApp(of url: URL?, bundleID: String) -> String? {
+        guard let url, url.isFileURL else { return nil }
+        var node = url.resolvingSymlinksInPath().standardizedFileURL
+        while node.pathComponents.count > 1 {
+            if node.pathExtension.compare("app", options: .caseInsensitive) == .orderedSame {
+                guard let info = try? NSDictionary(contentsOf: node.appendingPathComponent("Contents/Info.plist"), error: ()),
+                      let id = info["CFBundleIdentifier"] as? String, !id.isEmpty else { return nil }
+                if id.compare(bundleID, options: .caseInsensitive) == .orderedSame { return node.path }
+            }
+            node = node.deletingLastPathComponent()
+        }
+        return nil
+    }
+
     /// A helper window folded under a Dock tile's row belongs to that tile's installation: the process at `pid` is still
-    /// running with this launch, and macOS reports both its bundle and its executable, each strictly inside the
-    /// verified bundle once links are resolved, compared by whole path components (`X.app/Contents/…` is inside
-    /// `X.app`; `X 2.app/…` and another copy are not). Bundle ids prove nothing here: every copy's helper has the same.
-    /// Without that evidence the window is not the tile's. `ifGone` is the answer when that process no longer runs
-    /// with this launch: false when choosing; true while granting, where the grant's own owner checks refuse it.
-    nonisolated private static func macDockHelperInstalled(pid: Int32, launched: WindowOwnerLaunch,
+    /// running with this launch, and macOS reports both its bundle and its executable, and for each the closest
+    /// enclosing app with the tile's bundle id (`macDockOwningApp`) is exactly the verified bundle. Path prefixes and
+    /// bundle ids prove nothing here: every copy's helper has the same ids, and a second copy nested inside this one
+    /// lies under its path. Without that evidence the window is not the tile's. `ifGone` is the answer when that
+    /// process no longer runs with this launch: false when choosing; true while granting, where the grant's own owner
+    /// checks (pid, launch and window) refuse it.
+    nonisolated private static func macDockHelperInstalled(pid: Int32, launched: WindowOwnerLaunch, bundleID: String,
                                                            verifiedPath: String, ifGone: Bool = false) -> Bool {
         guard pid > 0, let live = NSRunningApplication(processIdentifier: pid), !live.isTerminated,
               launched.matches(live) else { return ifGone }
-        let root = URL(fileURLWithPath: verifiedPath).standardizedFileURL.pathComponents
-        func inside(_ url: URL?) -> Bool {
-            guard let url, url.isFileURL, root.count > 1 else { return false }
-            let parts = url.resolvingSymlinksInPath().standardizedFileURL.pathComponents
-            return parts.count > root.count && Array(parts.prefix(root.count)) == root
-        }
-        return inside(live.bundleURL) && inside(live.executableURL)
+        guard let bundle = live.bundleURL, let executable = live.executableURL else { return false }
+        let root = URL(fileURLWithPath: verifiedPath).resolvingSymlinksInPath().standardizedFileURL.path
+        return macDockOwningApp(of: bundle, bundleID: bundleID) == root
+            && macDockOwningApp(of: executable, bundleID: bundleID) == root
     }
 
     /// App Windows: the app's most recent eligible window, through the window picker's own grant (`grantPicked`):
@@ -15146,8 +15162,8 @@ extension StreamCoordinator {
     /// the only running app with its bundle id, at this installation, before and after that lookup, and shares only a
     /// helper's window folded under its row; the grant rechecks that helper's process and launch. Any helper window
     /// folded under the row, for either kind of running app, is a choice only while its live process's bundle and
-    /// executable are inside this installation (`macDockHelperInstalled`), checked before choosing and again whenever
-    /// the grant checks it is still wanted. Right before the grant, and inside it immediately before
+    /// executable both belong to this installation (`macDockHelperInstalled`: the closest enclosing app with the tile's
+    /// bundle id is this one), checked before choosing and again whenever the grant checks it is still wanted. Right before the grant, and inside it immediately before
     /// each launch, reopen, activation, unminimize, new window or window focus, running app or closed, the Dock must
     /// still list the tile and the installation must be the one the catalog showed (`MacDockActCheck`); the
     /// installation is also checked after every wait of the grant.
@@ -15209,11 +15225,12 @@ extension StreamCoordinator {
                     guard !candidate.isClosedApp,
                           candidate.bundleID.compare(entry.bundleID, options: .caseInsensitive) == .orderedSame else { return false }
                     // A helper's window folded under the row, pid -1 app or not: only when the helper's live process
-                    // is inside this installation. The choice keeps the helper's pid and launch, which the grant
+                    // belongs to this installation. The choice keeps the helper's pid and launch, which the grant
                     // rechecks against the live owner, with this proof, until it shares.
                     if candidate.ownerBundleID != nil {
                         return candidate.isExactWindow
-                            && Self.macDockHelperInstalled(pid: candidate.pid, launched: candidate.launched, verifiedPath: url.path)
+                            && Self.macDockHelperInstalled(pid: candidate.pid, launched: candidate.launched,
+                                                           bundleID: entry.bundleID, verifiedPath: url.path)
                     }
                     // Otherwise only the running copy's own windows; a pid -1 app has none, and a row with no process
                     // proves no installation.
@@ -15247,10 +15264,12 @@ extension StreamCoordinator {
             let sameInstallation: @Sendable () -> Bool = { entry.installation.stillAt(entry.bundlePath) }
             // A folded helper's process must stay inside it as well, through the grant's last check. A helper that
             // quit or relaunched meanwhile is the grant's owner checks' to refuse, with their own note.
-            let helper = source.ownerBundleID == nil ? nil : (pid: source.pid, launched: source.launched, path: url.path)
+            let helper = source.ownerBundleID == nil ? nil
+                : (pid: source.pid, launched: source.launched, bundleID: entry.bundleID, path: url.path)
             let helperInstalled: @Sendable () -> Bool = {
                 helper.map {
-                    Self.macDockHelperInstalled(pid: $0.pid, launched: $0.launched, verifiedPath: $0.path, ifGone: true)
+                    Self.macDockHelperInstalled(pid: $0.pid, launched: $0.launched, bundleID: $0.bundleID,
+                                                verifiedPath: $0.path, ifGone: true)
                 } ?? true
             }
             Stats.shared.bump(running == nil ? "macDock.windows.launch" : "macDock.windows.share")
