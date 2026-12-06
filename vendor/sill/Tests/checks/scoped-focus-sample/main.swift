@@ -943,6 +943,107 @@ for (readyAt, notifyEditor, expectedRead) in [(0.690, false, 0.700), (0.690, tru
 }
 
 do {
+    // +640 schedules +740. +730 reads immediately before the frame exists at +737. The +740 read
+    // still finds the editor, and the newer notice keeps a settled check after it.
+    let o = Observer()
+    o.mac.focus = .init()
+    o.post(at: 0) { o.refresh(afterTapAt: inEditor) }
+    o.post(at: 0.640) { o.refresh() }
+    o.post(at: 0.730) {
+        o.mac.focus = .init(state: .text, editor: editor)
+        o.mac.frames.removeValue(forKey: editor)
+        o.refresh()
+    }
+    o.post(at: 0.737) { o.mac.frames[editor] = editorRect }
+    o.run(until: 1.2)
+    let text = o.mac.sent.filter { $0.hint.state == .text }
+    check(text.count == 1 && near(text.first?.at, 0.740) && o.viewer?.state == .text
+            && o.starts.contains { near($0, 0.700) } && o.starts.contains { near($0, 0.725) }
+            && o.starts.contains { near($0, 0.730) } && o.starts.contains { near($0, 0.740) }
+            && o.starts.contains { near($0, 0.830) },
+          "a +730 notice keeps the +740 read that finds the frame at +737", o.mac)
+}
+
+do {
+    // The same window, then several editor notices, none of which sees the frame yet.
+    let o = Observer()
+    o.mac.focus = .init()
+    o.post(at: 0) { o.refresh(afterTapAt: inEditor) }
+    o.post(at: 0.640) { o.refresh() }
+    for notice in [0.730, 0.732, 0.735] {
+        o.post(at: notice) {
+            o.mac.focus = .init(state: .text, editor: editor)
+            o.mac.frames.removeValue(forKey: editor)
+            o.refresh()
+        }
+    }
+    o.post(at: 0.737) { o.mac.frames[editor] = editorRect }
+    o.run(until: 1.2)
+    let text = o.mac.sent.filter { $0.hint.state == .text }
+    check(text.count == 1 && near(text.first?.at, 0.740) && o.viewer?.state == .text
+            && [0.730, 0.732, 0.735, 0.740].allSatisfy { time in o.starts.contains { near($0, time) } },
+          "repeated notices before the frame still sample the carried +740 read", o.mac)
+}
+
+do {
+    // The frame is already readable at the immediate +730 read.
+    let o = Observer()
+    o.mac.focus = .init()
+    o.post(at: 0) { o.refresh(afterTapAt: inEditor) }
+    o.post(at: 0.640) { o.refresh() }
+    o.post(at: 0.730) {
+        o.mac.focus = .init(state: .text, editor: editor)
+        o.mac.frames[editor] = editorRect
+        o.refresh()
+    }
+    o.run(until: 1.2)
+    let text = o.mac.sent.filter { $0.hint.state == .text }
+    check(text.count == 1 && near(text.first?.at, 0.730) && o.viewer?.state == .text
+            && !o.starts.contains { near($0, 0.740) },
+          "a +730 notice whose frame is ready sends text immediately", o.mac)
+}
+
+do {
+    // The review's timed reads: 1 ms to verify the window and 0.3 ms for each Accessibility read.
+    // The inconclusive +730 sample must not replace the +740 sample that sends text.
+    let o = Observer()
+    o.mac.focus = .init()
+    o.mac.targetDelay = 0.001
+    o.mac.readDelay = 0.0003
+    o.post(at: 0) { o.refresh(afterTapAt: inEditor) }
+    o.post(at: 0.640) { o.refresh() }
+    o.post(at: 0.730) {
+        o.mac.focus = .init(state: .text, editor: editor)
+        o.mac.frames.removeValue(forKey: editor)
+        o.refresh()
+    }
+    o.post(at: 0.737) { o.mac.frames[editor] = editorRect }
+    o.run(until: 1.2)
+    let text = o.mac.sent.filter { $0.hint.state == .text }
+    let sentAt = text.first?.at ?? 0
+    check(text.count == 1 && sentAt > 0.742 && sentAt < 0.743 && sentAt < 0.750
+            && o.starts.contains { abs($0 - 0.740) < 0.000_001 },
+          "timed +730/+737 reads still send the editor from the carried +740 sample", o.mac)
+}
+
+do {
+    // The first notice's settled read is already past expiry. The +730 read cannot extend the tap.
+    let o = Observer()
+    o.mac.focus = .init()
+    o.post(at: 0) { o.refresh(afterTapAt: inEditor) }
+    o.post(at: 0.655) { o.refresh() }
+    o.post(at: 0.730) {
+        o.mac.focus = .init(state: .text, editor: editor)
+        o.mac.frames.removeValue(forKey: editor)
+        o.refresh()
+    }
+    o.post(at: 0.737) { o.mac.frames[editor] = editorRect }
+    o.run(until: 1.2)
+    check(o.mac.sent.allSatisfy { $0.hint.state != .text } && o.viewer?.state != .text,
+          "a settled read due after expiry is not kept as a late text sample", o.mac)
+}
+
+do {
     // The plan itself.
     var plan = ScopedSampleSchedule()
     check(plan.notify() == ScopedSampleSchedule.delay && plan.waiting && !plan.fire() && !plan.waiting, "plan: a notification's sample is ordinary")

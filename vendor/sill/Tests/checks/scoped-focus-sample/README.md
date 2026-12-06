@@ -32,6 +32,9 @@ The observer uses one timer for the Mirror tap retry and the settled focus check
 next tap retry. The retry cadence accounts for actual read time and excludes timer wake-up delay.
 When the next regular retry would exceed the deadline, the host makes a final check if time permits.
 A focus change after that final check can request an immediate read while the tap is still valid.
+That immediate read keeps a sample already due before the tap expires. If it finds no usable frame,
+the earlier sample still runs while the tap is valid, and the newer notification keeps its own
+settled check. The tap's deadline does not move.
 App Windows keeps its 100 ms focus debounce. An older hint's drop report that lands while a newer edit tap's
 sample waits leaves that sample at its time (102 ms after the tap), so the tap's `text` goes out before
 its deadline; under 29f33c5d the report restarted the wait and the tap sent nothing. A drop report with
