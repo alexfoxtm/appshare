@@ -150,7 +150,14 @@ private struct MacSlider: UIViewRepresentable {
         }
 
         @objc func valueChanged(_ slider: UISlider) {
-            guard var drag else { return }
+            guard var drag else {
+                // No touch of ours is in progress, yet the control moved: UISlider's own gesture settling after the
+                // touch ended. On iOS 27 a cancelled touch is followed by changes that put the thumb back where the
+                // gesture left it, after `end` already showed the adjustment's latest value. Nothing is sent for them,
+                // and the thumb stays on the value shown.
+                slider.value = Float(parent.adjustment.position(of: parent.preview))
+                return
+            }
             drag.moved(to: Double(slider.value), on: parent.adjustment)
             self.drag = drag
             parent.preview = drag.value
