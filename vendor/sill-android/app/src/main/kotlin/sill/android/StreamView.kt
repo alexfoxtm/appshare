@@ -71,6 +71,7 @@ import sill.protocol.HostScope
 import sill.protocol.InlineField
 import sill.protocol.InlineFieldEditor
 import sill.protocol.Input
+import sill.protocol.MacDock
 import sill.protocol.DividerMotion
 import sill.protocol.ScopedDivider
 import sill.protocol.ScopedDividerDrag
@@ -247,16 +248,25 @@ class StreamView(
     private val dockBar = DockBar(context, pick = ::pickDock, shortcut = ::dockShortcut,
         touched = { if (dockPresence.wantsDockTouch(dockClock())) setDockPresence(dockPresence.touchedDock(dockClock())) },
         glyph = { viewerIcon(it) },
-        icon = { iconForApp(it) })
+        icon = { iconForApp(it) },
+        appIcon = { macDockIcons[it] })
     private val dockGrip = DockGrip(context) { setDockPresence(dockPresence.reveal(dockClock())) }
     private var dockPresence = DockPresence()
+    /** The Mac's Dock (kind 218) as MainActivity last got it for this session, and its decoded icons by app id. */
+    private var macDockCatalog: MacDock.Catalog? = null
+    private var macDockIcons: Map<String, Bitmap> = emptyMap()
+    /** The Dock opened: MainActivity asks the Mac for a fresh catalog (throttled there). */
+    var onMacDockRequest: () -> Unit = {}
+    /** A Dock app tapped: MainActivity sends the open for (offer, id), in windows mode as a window choice. */
+    var onMacDockOpen: (offer: String, id: String, windows: Boolean) -> Boolean = { _, _, _ -> false }
     /** The Dock is there to open: it has tiles, or (Full Screen Mirror) a shortcut that can act. */
     private var dockOffered = false
     private var dockSwallowing = false
     /** A deadline came: apply it and schedule the next one, even when the model is unchanged (the handle's fade). */
     private val dockTick = Runnable {
+        val page = dockPresence.secondary
         dockPresence = dockPresence.tick(dockClock())
-        applyDock()
+        if (page != dockPresence.secondary) refreshDock() else applyDock()
     }
     private var mirrorControls: ViewerModes.Mirror? = null
     private var mirrorPending = false
@@ -2572,28 +2582,65 @@ class StreamView(
         (viewerMirrorMode && hasMirrorPicture() || !viewerMirrorMode && hostList?.scopedWindow == true)
 
     /**
-     * The tiles for what is shown now; none while the picture is not there to switch. Full Screen Mirror: displays
-     * and desktops. Windows mode: the shared app's windows, then the picker.
+     * The tiles for what is shown now; none while the picture is not there to switch. With a Mac that serves its
+     * Dock: the Mac's apps first (then, in windows mode, the picker), and the displays and desktops or the shared
+     * app's windows on the second page. With an older Mac: Full Screen Mirror's displays and desktops, or windows
+     * mode's shared app windows, then the picker.
      */
     private fun refreshDock() {
         val list = hostList
-        val items = when {
-            !dockEligible() -> DockItems.NONE
-            viewerMirrorMode -> DockModel.mirror(mirrorControls,
+        val eligible = dockEligible()
+        val windows = !viewerMirrorMode
+        val navigation = when {
+            !eligible -> DockItems.NONE
+            !windows -> DockModel.mirror(mirrorControls,
                 canPickDisplay = mirrorActionsAvailable() && !mirrorChanging(), canSwitchDesktop = canSendMirrorInput())
             else -> DockModel.windows(list,
                 canSwitch = list?.scopedWindowSwitch != null && !switching && pendingScopedSwitch == null,
                 canPick = chooseWindowSlot() != null && !inlineChooser)
         }
+        val served = eligible && MacDock.advertised(list)
+        val items = if (!eligible) DockItems.NONE else DockModel.page(
+            apps = DockModel.apps(macDockCatalog, enabled = macDockAppsEnabled()), navigation = navigation,
+            picker = if (windows) DockModel.otherApps(canPick = chooseWindowSlot() != null && !inlineChooser) else null,
+            served = served, secondary = dockPresence.secondary, windows = windows)
+        // With the Mac's apps on the first page, Display or Windows turns to the second page, and Apps back.
+        val page = if (served && DockModel.hasSecondPage(navigation, windows)) listOf(pageShortcut(windows)) else emptyList()
         // Full Screen Mirror's toolbar actions follow the tiles, so one display with no Spaces still has a Dock.
-        val shortcuts = if (viewerMirrorMode && dockEligible()) dockShortcuts() else emptyList()
+        val shortcuts = page + if (!windows && eligible) dockShortcuts() else emptyList()
         val offered = items.offered(shortcuts)
         // The handle shows for a few seconds when the Dock comes, so it can be found, then fades.
         if (!dockOffered && offered) dockPresence = dockPresence.touchedScreen(dockClock())
         dockOffered = offered
         if (!offered) dockPresence = dockPresence.emptied(dockClock())
-        dockBar.show(items, shortcuts)
+        dockBar.show(items, shortcuts, macDockCatalog?.note?.takeIf { served && !dockPresence.secondary })
         applyDock()
+    }
+
+    /** Whether a Dock app can open now: Full Screen Mirror's live control grant, or no other window choice under way. */
+    private fun macDockAppsEnabled() = if (viewerMirrorMode) canSendMirrorInput() else
+        !switching && pendingScopedSwitch == null && !waiting && viewerModeChoices?.pending == null
+
+    private fun pageShortcut(windows: Boolean): DockShortcut {
+        val second = dockPresence.secondary
+        return when {
+            second -> DockShortcut("page", ViewerGlyph.VIEWS, "Apps", "Show the Mac’s Dock apps", on = true)
+            windows -> DockShortcut("page", ViewerGlyph.WINDOW, "Windows", "Show this app’s windows")
+            else -> DockShortcut("page", ViewerGlyph.MIRROR, "Display", "Show desktops and displays")
+        }
+    }
+
+    /**
+     * The Mac's Dock for this session (kind 218), or none. A new catalog redraws the apps in place; its icons come
+     * decoded, cached by MainActivity for this Mac and session.
+     */
+    fun setMacDock(catalog: MacDock.Catalog?, icons: Map<String, Bitmap>) {
+        if (catalog == macDockCatalog && icons == macDockIcons) return
+        val iconsChanged = icons != macDockIcons
+        macDockCatalog = catalog
+        macDockIcons = icons
+        refreshDock()
+        if (iconsChanged) dockBar.refreshIcons()
     }
 
     /** Fill or Fit, the keyboard and the Mirror controls: the header's actions, reachable from the Dock too. */
@@ -2614,8 +2661,11 @@ class StreamView(
 
     private fun setDockPresence(next: DockPresence) {
         if (next == dockPresence) return
+        val previous = dockPresence
         dockPresence = next
-        applyDock()
+        if (previous.secondary != next.secondary) refreshDock() else applyDock()
+        // Each opening asks the Mac for its Dock as it is now.
+        if (!previous.shown && next.shown && MacDock.advertised(hostList)) onMacDockRequest()
     }
 
     private fun applyDock() {
@@ -2701,11 +2751,20 @@ class StreamView(
                 setDockPresence(dockPresence.picked(dockClock()))
                 onChooseWindow()
             }
+            // Full Screen Mirror: the Mac opens or brings up the app in the live picture, under the control grant.
+            // Windows mode: the Mac shares that app's window, as a window choice.
+            is DockAction.App -> {
+                val catalog = macDockCatalog ?: return
+                if (!MacDock.advertised(hostList) || catalog.apps.none { it.id == action.id } || !macDockAppsEnabled()) return
+                setDockPresence(dockPresence.picked(dockClock()))
+                onMacDockOpen(catalog.offer, action.id, !viewerMirrorMode)
+            }
         }
     }
 
     private fun dockShortcut(key: String) {
         when (key) {
+            "page" -> setDockPresence(dockPresence.flipPage(dockClock()))
             "scale" -> {
                 setDockPresence(dockPresence.touchedDock(dockClock()))
                 if (hasMirrorPicture() && !waiting) toggleMirrorScale()
@@ -2741,8 +2800,9 @@ class StreamView(
     }
 
     /**
-     * With the Dock shown, a touch anywhere outside it hides the Dock. On an input surface, the picture or the
-     * trackpad, that is all it does: the touch goes no further, so nothing reaches the Mac. Elsewhere (the header,
+     * With the Dock shown, a touch anywhere outside it hides the Dock. On the trackpad, and on windows mode's picture,
+     * that is all it does: the touch goes no further, so nothing reaches the Mac. On Full Screen Mirror's picture the
+     * same touch also goes on to the picture's input, once (owner, 2026-12-06). Elsewhere (the header,
      * its title, a button, a blank part of the screen) the touch goes on, so a control still acts in the same tap;
      * Full Screen Mirror's desktop control opens and closes the Dock itself. Any touch on the picture brings the
      * handle back.
@@ -2757,10 +2817,14 @@ class StreamView(
             if (dockOffered && dockPresence.shown) {
                 val onDock = dockBar.visibility == VISIBLE && x >= dockBar.left && x < dockBar.right &&
                     y >= dockBar.top && y < dockBar.bottom
-                val onInput = onPicture || displayedPad?.contains(x, y) == true
+                val onPad = displayedPad?.contains(x, y) == true
+                val onInput = onPicture || onPad
                 if (!onDock && (onInput || !hits(mirrorHeaderColumns[mirrorDisplayButton] ?: mirrorDisplayButton, x, y))) {
                     setDockPresence(dockPresence.tappedOutside(now))
-                    if (onInput) {
+                    // Full Screen Mirror (owner, 2026-12-06): a touch on the live picture hides the Dock and goes on
+                    // to the picture's own input as it is, once, under its own grant and gestures. The trackpad and
+                    // windows mode's picture only hide it.
+                    if (onInput && !(viewerMirrorMode && onPicture && !onPad)) {
                         dockSwallowing = true
                         return true
                     }

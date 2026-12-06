@@ -1,5 +1,6 @@
 package sill.android
 
+import sill.protocol.MacDock
 import sill.protocol.SafeText
 import sill.protocol.Source
 import sill.protocol.ViewerModes
@@ -15,6 +16,11 @@ import kotlin.math.max
  * windows, and the last tile opens the window picker. It replaces the desktop pictures. This file is the part
  * with no drawing, the same rules as the Apple viewer's MirrorDock.swift; DockBar.kt draws it.
  *
+ * With a Mac that serves its Dock (kind 218, owner, 2026-12-06), the Dock opens on the Mac's own Dock apps, in the
+ * Mac's order, in both modes: one tap opens or brings up that app ([DockModel.apps]), with the dot under a running
+ * app as on the Mac. The desktops and displays (Mirror) or the shared app's windows (windows mode) move to the Dock's
+ * second page, behind its Display or Windows button ([DockPresence.secondary]). An older Mac keeps the tiles above.
+ *
  * The floating capsule, the separate handle that fades when idle and comes back on a touch, and keeping to the
  * picture's page of a folded screen follow Marionette's ControlStrip (github.com/TuringSoftware/Marionette,
  * App/, GPL-3.0): ideas only, none of its code.
@@ -29,6 +35,8 @@ internal sealed interface DockAction {
     data class Window(val id: Long) : DockAction
     /** Open the window picker for other apps. */
     data object OtherApps : DockAction
+    /** Open or bring up this app of the Mac's Dock, by its catalog id (kind 218). */
+    data class App(val id: String) : DockAction
 }
 
 internal data class DockTile(
@@ -42,12 +50,15 @@ internal data class DockTile(
     val current: Boolean,
     /** False while the tile cannot act: it is current, or the Mac does not allow the change now. */
     val enabled: Boolean,
+    /** An app of the Mac's Dock that is running: the dot under it, as on the Mac. */
+    val running: Boolean = false,
 ) {
     val key: String get() = when (action) {
         is DockAction.Display -> "display:${action.id}"
         is DockAction.Desktop -> "desktop:${action.display}:${action.space}"
         is DockAction.Window -> "window:${action.id}"
         DockAction.OtherApps -> "otherApps"
+        is DockAction.App -> "app:${action.id}"
     }
 }
 
@@ -123,8 +134,43 @@ internal object DockModel {
             DockTile(DockAction.Window(window.id), short(title), if (app.isEmpty()) title else "$app, $title",
                 window.bundleID, current, canSwitch && !current)
         }
-        val picker = DockTile(DockAction.OtherApps, "Other Apps", "Choose another app or window", null, false, canPick)
-        return DockItems(windows, listOf(picker))
+        return DockItems(windows, listOf(otherApps(canPick)))
+    }
+
+    /** The tile that opens the window picker, the last of the windows-mode Dock. */
+    fun otherApps(canPick: Boolean) =
+        DockTile(DockAction.OtherApps, "Other Apps", "Choose another app or window", null, false, canPick)
+
+    /**
+     * The Mac's Dock (kind 218) in the Mac's own order: one tile per app with its name and icon, the dot under a
+     * running one, none current. [enabled]: whether a tap can act now (Mirror: its live control grant; windows mode:
+     * no other choice under way).
+     */
+    fun apps(catalog: MacDock.Catalog?, enabled: Boolean): List<DockTile> = catalog?.apps.orEmpty().map { app ->
+        DockTile(DockAction.App(app.id), app.name, if (app.running) "${app.name}, open" else app.name, null,
+            current = false, enabled = enabled, running = app.running)
+    }
+
+    /**
+     * Whether the Dock has a second page for this mode: Mirror's displays and desktops, or more than one window of
+     * the shared app in windows mode.
+     */
+    fun hasSecondPage(navigation: DockItems, windows: Boolean) =
+        if (windows) navigation.leading.size > 1 else !navigation.isEmpty
+
+    /**
+     * The page a Dock shows with a Mac that serves its Dock: the second page only while it was asked for and still
+     * has tiles (a page that empties falls back to the apps, with its button gone); an older Mac's Dock is its
+     * navigation alone. Windows mode's second page holds the shared app's windows without the picker tile; [picker]
+     * ends the apps page, also before any window is shared.
+     */
+    fun page(apps: List<DockTile>, navigation: DockItems, picker: DockTile?, served: Boolean, secondary: Boolean,
+             windows: Boolean): DockItems {
+        if (!served) return navigation
+        if (secondary && hasSecondPage(navigation, windows)) {
+            return if (windows) DockItems(navigation.leading, emptyList()) else navigation
+        }
+        return DockItems(apps, listOfNotNull(picker))
     }
 
     fun short(title: String): String =
@@ -142,8 +188,16 @@ internal data class DockPresence(
     val shown: Boolean = false,
     val hideAt: Long? = null,
     val handleUntil: Long = 0L,
+    /**
+     * The Dock shows its second page (desktops and displays, or the shared app's windows) instead of the Mac's apps.
+     * Hiding turns back to the apps ([hidden] starts afresh), so every reveal starts on them.
+     */
+    val secondary: Boolean = false,
 ) {
     fun reveal(now: Long) = copy(shown = true, hideAt = now + HIDE_AFTER_MS)
+
+    /** The Display or Windows button, and Apps to come back: a touch on the Dock, so its 3 s restart. */
+    fun flipPage(now: Long) = if (shown) copy(secondary = !secondary, hideAt = now + HIDE_AFTER_MS) else this
 
     /** The toolbar's desktop control. */
     fun toggled(now: Long) = if (shown) hidden(now) else reveal(now)

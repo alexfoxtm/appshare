@@ -45,6 +45,8 @@ internal class DockBar(
     private val touched: () -> Unit,
     private val glyph: (ViewerGlyph) -> android.graphics.drawable.Drawable,
     private val icon: (String) -> Bitmap? = { null },
+    /** A Mac Dock app's own icon, by its catalog id (kind 218). */
+    private val appIcon: (String) -> Bitmap? = { null },
 ) : FrameLayout(context) {
     private val row = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -55,6 +57,8 @@ internal class DockBar(
     private val scroll = HorizontalScrollView(context)
     private var items = DockItems.NONE
     private var shortcuts = emptyList<DockShortcut>()
+    /** Why the Mac's Dock is empty or partial, shown in the bar when it has no apps to show. */
+    private var note: String? = null
     private val side get() = dp(46)
     /** The current tile is scrolled into view at the next layout that has room: after new tiles, and on opening. */
     private var revealPending = false
@@ -100,26 +104,39 @@ internal class DockBar(
         return true
     }
 
-    fun show(next: DockItems, nextShortcuts: List<DockShortcut>) {
-        if (next == items && nextShortcuts == shortcuts) return
+    fun show(next: DockItems, nextShortcuts: List<DockShortcut>, nextNote: String? = null) {
+        if (next == items && nextShortcuts == shortcuts && nextNote == note) return
         val revealCurrent = next.current?.key != items.current?.key || next.tiles.map { it.key } != items.tiles.map { it.key }
         items = next
         shortcuts = nextShortcuts
+        note = nextNote
         row.removeAllViews()
+        if (next.leading.isEmpty() && nextNote != null) row.addView(noteView(nextNote))
         next.leading.forEach { row.addView(tileView(it)) }
         if (next.divided) row.addView(divider())
         next.trailing.forEach { row.addView(tileView(it)) }
-        if (nextShortcuts.isNotEmpty() && !next.isEmpty) row.addView(divider())
+        if (nextShortcuts.isNotEmpty() && (!next.isEmpty || (next.leading.isEmpty() && nextNote != null))) row.addView(divider())
         nextShortcuts.forEach { row.addView(shortcutView(it)) }
         if (revealCurrent) revealPending = true
     }
 
-    /** An app's icon arrived: redraw the window tiles with it. */
+    /** An app's icon arrived: redraw the window and Mac Dock tiles with it. */
     fun refreshIcons() {
-        if (items.leading.none { it.bundleID != null }) return
+        if (items.leading.none { it.bundleID != null || it.action is DockAction.App }) return
         val (shownItems, shownShortcuts) = items to shortcuts
         items = DockItems.NONE
-        show(shownItems, shownShortcuts)
+        show(shownItems, shownShortcuts, note)
+    }
+
+    private fun noteView(text: String) = TextView(context).apply {
+        this.text = text
+        textSize = 12f
+        setTextColor(Color.argb(0xE6, 0xFF, 0xFF, 0xFF))
+        maxWidth = dp(220)
+        gravity = Gravity.CENTER_VERTICAL
+        minHeight = side
+        setPadding(dp(6), 0, dp(6), 0)
+        tag = "note"
     }
 
     private fun revealCurrent() {
@@ -159,9 +176,26 @@ internal class DockBar(
             }
             is DockAction.Display -> glyphView(ViewerGlyph.MIRROR)
             DockAction.OtherApps -> glyphView(ViewerGlyph.VIEWS)
+            // The Mac app's own icon; until it comes (or when the Mac has none), its initial on the plate.
+            is DockAction.App -> appIcon(action.id)?.let { bitmap ->
+                ImageView(context).apply {
+                    setImageBitmap(bitmap)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    val inset = dp(3)
+                    setPadding(inset, inset, inset, inset)
+                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                }
+            } ?: TextView(context).apply {
+                text = tile.label.trim().let { if (it.isEmpty()) "" else it.substring(0, it.offsetByCodePoints(0, 1)) }.uppercase()
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                textSize = 18f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
         }
         val caption = if (tile.action is DockAction.Desktop) null else tile.label
-        return column(face, caption, tile.current, tile.current, tile.description) { pick(tile) }.apply {
+        return column(face, caption, tile.current, tile.current || tile.running, tile.description) { pick(tile) }.apply {
             tag = tile.key
             isEnabled = tile.enabled
             alpha = if (tile.enabled || tile.current) 1f else 0.5f

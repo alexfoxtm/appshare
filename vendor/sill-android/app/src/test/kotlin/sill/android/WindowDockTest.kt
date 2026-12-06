@@ -10,6 +10,7 @@ import android.widget.HorizontalScrollView
 import android.widget.TextView
 import androidx.core.view.descendants
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -170,5 +171,51 @@ class WindowDockTest {
         stream.layOut()
         assertEquals(View.GONE, dock().visibility)
         assertEquals(View.GONE, grip().visibility)
+    }
+
+    @Test fun aMacThatServesItsDockShowsItsAppsThenOtherAppsAndTheWindowsBehindWindows() {
+        val opened = mutableListOf<Triple<String, String, Boolean>>()
+        stream.onMacDockOpen = { offer, id, windows -> opened.add(Triple(offer, id, windows)); true }
+        stream.onHostList(list.copy(macDock = 1), 1)
+        stream.setMacDock(sill.protocol.MacDock.Catalog(DOCK_OFFER, listOf(
+            sill.protocol.MacDock.App(APP_RUNNING, "Notes", true, null),
+            sill.protocol.MacDock.App(APP_CLOSED, "Calendar", false, null)), sill.protocol.MacDock.LIVE_ORDER, null), emptyMap())
+        stream.layOut()
+        reveal()
+        val tags = { dock().descendants.mapNotNull { it.tag as? String }.filter { it.startsWith("app:") || it.startsWith("window:") || it == "otherApps" || it.startsWith("shortcut:") }.toList() }
+        assertEquals("the Mac's apps, Other Apps, then Windows",
+            listOf("app:$APP_RUNNING", "app:$APP_CLOSED", "otherApps", "shortcut:page"), tags())
+        dock().descendants.single { it.tag == "app:$APP_RUNNING" }.performClick()
+        assertEquals("an app tile shares that app, as a window choice", listOf(Triple(DOCK_OFFER, APP_RUNNING, true)), opened)
+        assertEquals(View.GONE, dock().visibility)
+        reveal()
+        assertEquals("the next opening starts on the apps", "app:$APP_RUNNING", tags().first())
+        dock().descendants.single { it.tag == "shortcut:page" }.performClick()
+        stream.layOut()
+        assertEquals("Windows: each window of the shared app, separately", listOf("window:1", "window:2", "window:3", "shortcut:page"), tags())
+        dock().descendants.single { it.tag == "window:2" }.performClick()
+        assertEquals("a window tile still switches as its tab does", listOf(2L), switches)
+        reveal()
+        val pending = dock().descendants.single { it.tag == "app:$APP_CLOSED" }
+        assertFalse("while that switch is pending the apps wait", pending.isEnabled)
+        pending.performClick()
+        assertEquals("one choice at a time", 1, opened.size)
+    }
+
+    @Test fun inAppWindowsAPictureTapWithTheDockOpenStillOnlyHidesIt() {
+        stream.onHostList(list.copy(macDock = 1), 1)
+        stream.layOut()
+        reveal()
+        val now = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 180f, 300f, 0)
+        assertTrue("the tap goes no further than the Dock", stream.dispatchTouchEvent(down))
+        assertEquals(View.GONE, dock().visibility)
+        down.recycle()
+    }
+
+    private companion object {
+        const val DOCK_OFFER = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+        const val APP_RUNNING = "2b3c4d5e-6f70-4b8c-9dae-1f2a3b4c5d6e"
+        const val APP_CLOSED = "3c4d5e6f-7081-4c9d-aebf-2a3b4c5d6e7f"
     }
 }
