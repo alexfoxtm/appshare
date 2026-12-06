@@ -15,7 +15,8 @@ import StreamProtocol
 /// would not take (the connection is held for a move) is never left waiting: the adjustment stays where it was, says
 /// so, and the same value can be released again. Only the latest set's `result` applies: it carries what the Mac read
 /// back, which can differ from the request when the slider snaps. A refusal, or a write without a readback, retires
-/// the adjustment: nothing is retried; without a readback the Mac's value is unknown and nothing is shown as its value.
+/// the adjustment: nothing is retried, and that receipt replaces an earlier "couldn't send" note. Without a readback
+/// the Mac's value is unknown and nothing is shown as its value.
 /// A new tagged release, a changed scope or route, the person's dismissal, the scene leaving the front or a new
 /// connection ends it: nothing more is sent or applied.
 ///
@@ -259,7 +260,11 @@ struct ScopedSliderModel: Equatable {
             // Nothing was written, but the Mac did not say what it holds, which may have changed there.
             adjustment.confirmed = false
         }
-        if status == .refused || !adjustment.confirmed { adjustment.retired = true }
+        if status == .refused || !adjustment.confirmed {
+            adjustment.retired = true
+            // The Mac's last word replaces an earlier local rejection. A live adjustment can still be retried.
+            adjustment.undelivered = false
+        }
         adjustment.pending = nil
         adjustment.status = status
         self.adjustment = adjustment

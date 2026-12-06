@@ -10,7 +10,8 @@ import UIKit
 /// latest value, including a result that came while the finger was down, and sends nothing. What the Mac reads back
 /// replaces the preview. A set the connection would not take says so and can be released again. A refusal or a result
 /// the Mac could not read back leaves the slider inactive with a note, and a value it did not read back is never shown
-/// as its value. VoiceOver adjusts it a step at a time, each step one value sent. Closing sends nothing.
+/// as its value. That retired control is disabled in SwiftUI and stays disabled in UIKit; a later touch or VoiceOver
+/// step does not preview another number or send. Closing sends nothing and stays available.
 struct ScopedSliderCard: View {
     let adjustment: ScopedSliderModel.Adjustment
     /// Sends a released value; true when it went out.
@@ -60,6 +61,7 @@ struct ScopedSliderCard: View {
                 Text(adjustment.readout(adjustment.minimum))
                     .accessibilityHidden(true)
                 MacSlider(adjustment: adjustment, preview: $preview, dragging: $dragging, commit: set)
+                    .disabled(adjustment.retired)
                     .frame(height: 44)
                 Text(adjustment.readout(adjustment.maximum))
                     .accessibilityHidden(true)
@@ -131,7 +133,13 @@ private struct MacSlider: UIViewRepresentable {
         let positions = adjustment.positions
         slider.minimumValue = Float(positions.lowerBound)
         slider.maximumValue = Float(positions.upperBound)
+        if adjustment.retired {
+            coordinator.drag = nil
+            if dragging { dragging = false }
+            if preview != adjustment.shown { preview = adjustment.shown }
+        }
         if coordinator.drag == nil { slider.value = Float(adjustment.position(of: preview)) }
+        slider.keepsDisabled = adjustment.retired
         slider.isEnabled = !adjustment.retired
         slider.accessibilityLabel = adjustment.label ?? "Mac slider"
         slider.accessibilityValue = adjustment.confirmed ? adjustment.readout(preview) : "Not confirmed"
@@ -145,11 +153,19 @@ private struct MacSlider: UIViewRepresentable {
         init(_ parent: MacSlider) { self.parent = parent }
 
         @objc func touchDown(_ slider: UISlider) {
+            guard !parent.adjustment.retired else {
+                holdRetired(slider)
+                return
+            }
             drag = ScopedSliderModel.Drag(position: Double(slider.value), value: parent.preview)
             parent.dragging = true
         }
 
         @objc func valueChanged(_ slider: UISlider) {
+            guard !parent.adjustment.retired else {
+                holdRetired(slider)
+                return
+            }
             guard var drag else {
                 // No touch of ours is in progress, yet the control moved: UISlider's own gesture settling after the
                 // touch ended. On iOS 27 a cancelled touch is followed by changes that put the thumb back where the
@@ -173,12 +189,20 @@ private struct MacSlider: UIViewRepresentable {
             guard let drag else { return }
             self.drag = nil
             parent.dragging = false
+            if parent.adjustment.retired {
+                holdRetired(slider)
+                return
+            }
             show(drag.ended(lifted: lifted, on: parent.adjustment, send: parent.commit), on: slider)
         }
 
         /// VoiceOver's increment or decrement: one step, sent at once; a step that did not go out shows the
         /// adjustment's latest value again.
         func step(up: Bool, slider: UISlider) {
+            guard !parent.adjustment.retired else {
+                holdRetired(slider)
+                return
+            }
             guard drag == nil else { return }
             let adjustment = parent.adjustment
             let next = adjustment.stepped(from: parent.preview, up: up)
@@ -193,12 +217,32 @@ private struct MacSlider: UIViewRepresentable {
             slider.value = Float(adjustment.position(of: value))
             slider.accessibilityValue = adjustment.confirmed ? adjustment.readout(value) : "Not confirmed"
         }
+
+        /// A retired control keeps the unconfirmed presentation. A stale drag or accessibility callback does not
+        /// display a guessed number or send another edit.
+        private func holdRetired(_ slider: UISlider) {
+            drag = nil
+            parent.dragging = false
+            let adjustment = parent.adjustment
+            parent.preview = adjustment.shown
+            (slider as? AdjustableSlider)?.keepsDisabled = true
+            slider.isEnabled = false
+            slider.value = Float(adjustment.position(of: adjustment.shown))
+            slider.accessibilityValue = adjustment.confirmed ? adjustment.readout(adjustment.shown) : "Not confirmed"
+        }
     }
 }
 
 /// A UISlider whose VoiceOver adjustments go through the Mac slider's own steps instead of a tenth of the range.
 private final class AdjustableSlider: UISlider {
     var step: ((Bool) -> Void)?
+    /// While the Mac has retired the target, a later enablement write from the hosting hierarchy stays off.
+    var keepsDisabled = false
+
+    override var isEnabled: Bool {
+        get { super.isEnabled }
+        set { super.isEnabled = keepsDisabled ? false : newValue }
+    }
 
     override func accessibilityIncrement() { step?(true) }
     override func accessibilityDecrement() { step?(false) }

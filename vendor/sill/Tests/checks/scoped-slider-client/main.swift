@@ -256,5 +256,29 @@ check(model.result(.result(scope: scope, target: token(24), edit: token(231), st
       && model.set(0.65, liveScope: scope, route: route, edit: token(232)) == nil,
       "refused without a readback: unconfirmed, retired, and no value claimed as kept")
 
+// A local rejection while an earlier set is still in flight must not keep "Try again" after the Mac retires it.
+model.tapped(token: token(109), scope: scope, route: route)
+_ = model.open(.open(scope: scope, target: token(25), tap: token(109), value: 0.25, minimum: 0, maximum: 1, allowed: nil,
+                     label: nil), liveScope: scope, route: route)
+_ = model.set(0.75, liveScope: scope, route: route, edit: token(233))
+check(model.set(0.9, liveScope: scope, route: route, edit: token(234)) { _ in false } == nil
+      && model.adjustment?.undelivered == true && model.adjustment?.pending?.value == 0.75,
+      "a rejected 0.9 while 0.75 is in flight leaves the send-failure note")
+check(model.result(.result(scope: scope, target: token(25), edit: token(233), status: .set, value: nil))
+      && model.adjustment?.retired == true && model.adjustment?.undelivered == false
+      && model.adjustment?.note == "The Mac didn't confirm the value."
+      && model.set(0.9, liveScope: scope, route: route, edit: token(235)) == nil,
+      "a set without a readback retires the target and replaces the send-failure note")
+model.tapped(token: token(110), scope: scope, route: route)
+_ = model.open(.open(scope: scope, target: token(26), tap: token(110), value: 0.25, minimum: 0, maximum: 1, allowed: nil,
+                     label: nil), liveScope: scope, route: route)
+_ = model.set(0.75, liveScope: scope, route: route, edit: token(236))
+_ = model.set(0.9, liveScope: scope, route: route, edit: token(237)) { _ in false }
+check(model.result(.result(scope: scope, target: token(26), edit: token(236), status: .refused, value: nil))
+      && model.adjustment?.retired == true && model.adjustment?.undelivered == false
+      && model.adjustment?.note == "The Mac didn't take the change."
+      && model.set(0.9, liveScope: scope, route: route, edit: token(238)) == nil,
+      "a refusal without a readback retires the target and replaces the send-failure note")
+
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)

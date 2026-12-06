@@ -13,7 +13,8 @@ value before any result is still sent; continuous values move on a step that fit
 sit at even positions and are matched exactly (0 and 1e-8 on 0…100 stay apart); only the latest set's `result`
 applies, with the Mac's readback; a refusal names only a value the Mac read back, and a refusal or set without a
 readback is unconfirmed;
-both retire the adjustment, after which nothing is sent or retried; readouts keep the Mac's precision (25.4, 0.002);
+both retire the adjustment, after which nothing is sent or retried, and that receipt replaces an earlier note that the
+link would not take a later release; readouts keep the Mac's precision (25.4, 0.002);
 a newer release, a new scope or route, or closing ends it, after which nothing is sent or applied.
 
 **Compiles:** `iOSClient/ScopedSliderModel.swift` with `Sources/StreamProtocol`.
