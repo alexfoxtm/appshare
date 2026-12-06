@@ -24,6 +24,37 @@ Verified with the disposable AppKit fixture replays in `~/orca/tmp/appshare-mail
 pointer delivered): the full run and its Accessibility-only variant hold 30 of 30 expectations, and the changed-child
 case (a button inserted over row 1 while the selection is read) now refuses and keeps row 2.
 
+## Combo box arrows and custom search fields
+
+- A tap on an editable combo box's arrow (or a search field's own button), the enabled `AXButton` directly inside
+  the editor on the hit path whose action list lists the press, presses that button through the usual press path
+  instead of focusing the editor, so the list opens (`ScopedPopupClick.editorButtonTakesPress`). A tap on the combo's
+  text still edits it; a disabled or unreadable button, or a button inside a plain text field, leaves the editor.
+- A field that reports the `AXSearchField` role itself is an editor everywhere (`ScopedPopupClick.editorRole`), as
+  the focused keyboard already treated it; a tap at its frame now selects it. Secure and other-window fields refuse
+  as before.
+
+Verified with the disposable AppKit fixture (`~/orca/tmp/appshare-mail-window-tap-294/b-native`, pointer clicks
+intercepted): the arrow opened the stock `NSComboBox` list once, the combo's text chose the editor, the custom
+`AXSearchField` was chosen, and the search, secure, row and stock-control cases kept their results.
+
+## Tap limit and a missing adapter
+
+- The 80 ms tap limit and the wheel's 0.36 s limit are charged only by a point the host can use
+  (`ScopedPopupClick.admit`): a tap parked on the picture's trailing edge (1.0) or a non-finite point is refused
+  before it is charged, so the next interior tap is not dropped. Usable taps keep their spacing.
+- A point at 0 is usable (some destinations act on the leading pixel), but it maps onto the window's leading
+  edge, which the strict row and pointer gates refuse as outside. Such a refusal gives the tap's charge back
+  (`ScopedPopupClick.refund`, the adapter's `onOutside`), only while no later tap has been charged, so a left or
+  top edge release no longer drops an interior tap 50 ms later and usable taps keep their 80 ms spacing.
+- A controlled ordinary share that started before its window could be identified exactly had no adapter, and every
+  tap refused until the window was picked again. A refused tap (discarded) now starts one bounded retry of the start's
+  own proof: the exact window, owner process and launch at the share's bound frame, two equal samples 80 ms apart,
+  each while the same grant, recipient control and live frame hold (`ScopedPopupClick.stableMatch`,
+  `recoverScopedAdapter`). Only then are the adapter and its callbacks installed (`installScopedAdapter`, the start's
+  own code); a later tap uses it. A window that now needs panel routing is left as it is.
+
 ## Untested
 
-Real Mail rows, the installed host, devices and live focus or Secure Event Input transitions.
+Real Mail rows, the installed host, devices and live focus or Secure Event Input transitions. The adapter recovery
+was checked through its decision function and a host build; no live share started without a match.

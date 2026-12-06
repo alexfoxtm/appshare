@@ -196,6 +196,22 @@ enum ScopedPopupClick {
         return (row, row + 1)
     }
 
+    /// The roles a tap edits instead of pressing: a text field, a text area, a combo box and a search field that
+    /// reports its own role (the focused keyboard's editors too). The element must still be enabled and writable.
+    static func editorRole(_ role: String) -> Bool {
+        ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role)
+    }
+
+    /// A compound editor's own button (a combo box's arrow, a search field's search or cancel button), directly
+    /// inside the editor on the hit path: a press on it acts as a click on it does (the list opens) instead of
+    /// focusing the editor, while a tap on the editor's text still edits. Only an enabled `AXButton` whose action
+    /// list was read and lists the press, directly inside a combo box or a search field.
+    static func editorButtonTakesPress(role: String?, enabled: Bool?, press: ActionLookup,
+                                       editorRole: String?, editorSubrole: String?) -> Bool {
+        role == "AXButton" && enabled != false && press == .lists
+            && (editorRole == "AXComboBox" || editorRole == "AXSearchField" || editorSubrole == "AXSearchField")
+    }
+
     enum RowSelection: Equatable { case accepted, refused, unknown }
 
     /// What the container's selection, read before the write, allows: exactly the row already (the click's whole
@@ -242,6 +258,40 @@ enum ScopedPopupClick {
             if found == .lists || (press && pointerRole(index)) { return (index, lookups) }
         }
         return (nil, lookups)
+    }
+
+    /// The proof a missing scoped adapter is re-acquired on, the same one a share's start takes: two samples of the
+    /// exact window match, a pause apart, that agree, each read only while the share is still current. A missing,
+    /// changed or late sample gives nothing, and a later tap tries again.
+    @MainActor
+    static func stableMatch<Element>(sample: () -> Element?, same: (Element, Element) -> Bool,
+                                     current: () -> Bool, pause: () async -> Void) async -> Element? {
+        guard current(), let first = sample(), current() else { return nil }
+        await pause()
+        guard current(), let second = sample(), current(), same(first, second) else { return nil }
+        return second
+    }
+
+    /// A scoped tap or wheel point the host can act on: finite and inside the half-open picture on both axes (a
+    /// point at 1.0 is past the last pixel).
+    static func usablePoint(x: Double, y: Double) -> Bool {
+        x.isFinite && y.isFinite && (0..<1).contains(x) && (0..<1).contains(y)
+    }
+
+    /// The scoped input rate limit. Only an event it admits moves `last`: a point the host cannot use is refused
+    /// first, so it never delays the next usable tap, while usable events keep their spacing.
+    static func admit(x: Double, y: Double, now: TimeInterval, last: inout TimeInterval,
+                      spacing: TimeInterval) -> Bool {
+        guard usablePoint(x: x, y: y), now - last >= spacing else { return false }
+        last = now
+        return true
+    }
+
+    /// A charged tap the destination then refused because its point is outside what it may act on (the strict frame:
+    /// a point at 0 maps onto the window's leading edge) gives its charge back, so it does not delay the next usable
+    /// tap; only while no later tap has been charged since, so the limit between usable taps holds.
+    static func refund(last: inout TimeInterval, charged: TimeInterval, previous: TimeInterval) {
+        if last == charged { last = previous }
     }
 
     /// The gate a row selection passes immediately before its write, or before accepting a row already selected:

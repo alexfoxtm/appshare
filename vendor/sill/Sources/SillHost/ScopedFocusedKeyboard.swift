@@ -140,7 +140,7 @@ final class ScopedFocusedKeyboard {
             if protected { return Focus(state: .secure, editor: node, focused: context.path.first, window: context.window) }
         }
         for node in context.path.dropLast() {
-            guard let editor = ScopedAXAccess.textEditor(node, prepare: access.prepare, includeSearchField: true) else {
+            guard let editor = ScopedAXAccess.textEditor(node, prepare: access.prepare) else {
                 return Focus()
             }
             if editor { return Focus(state: .text, editor: node, focused: context.path.first, window: context.window) }

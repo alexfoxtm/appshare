@@ -106,7 +106,7 @@ final class ScopedAXActions {
 
     func apply(_ event: InputEvent, fieldTap: String? = nil, beforeClick: (() -> Void)? = nil,
                onAccepted: () -> Void = {}, onRefused: @escaping (SessionCheck.Code) -> Void = { _ in },
-               allowsAction: @escaping () -> Bool) {
+               onOutside: @escaping () -> Void = {}, allowsAction: @escaping () -> Bool) {
         let x: Double, y: Double, action: String
         var scroll: Double?
         var selectsField = false
@@ -126,6 +126,8 @@ final class ScopedAXActions {
         }
         guard x.isFinite, y.isFinite, (0..<1).contains(x), (0..<1).contains(y) else { return }
         func report(_ refusal: ScopedPopupClick.Refusal? = nil, why: String? = nil) {
+            // Nothing was done, because the point is outside what the gate may act on.
+            if refusal == .outside { onOutside() }
             guard selectsField, allowsAction() else { return }
             let code: SessionCheck.Code = refusal == .occluded ? .tapBlocked : .tapUnconfirmed
             // A fixed branch label only (no element, title or point), so refused taps can be counted by branch.
@@ -300,12 +302,27 @@ final class ScopedAXActions {
             }
         }
         if selectsField {
-            for field in candidates {
+            for (offset, field) in candidates.enumerated() {
                 guard let isEditor = ScopedAXAccess.textEditor(field, prepare: access.prepare), access.hasTime else {
                     fieldEditor?.clear()
                     return
                 }
                 if isEditor {
+                    // A combo box's arrow or a search field's button, directly inside the editor on the path, takes
+                    // the press as a click on it does; the editor's text still edits.
+                    if offset > 0 {
+                        let button = candidates[candidates.startIndex + offset - 1]
+                        if ScopedPopupClick.editorButtonTakesPress(
+                            role: access.readString(button, kAXRoleAttribute),
+                            enabled: access.flag(button, kAXEnabledAttribute),
+                            press: access.actionLookup(action, on: button),
+                            editorRole: access.readString(field, kAXRoleAttribute),
+                            editorSubrole: access.readString(field, kAXSubroleAttribute)) {
+                            fieldEditor?.clear()
+                            pressTarget(button, along: Array(path))
+                            return
+                        }
+                    }
                     guard allowsAction() else { return }
                     onAccepted()
                     fieldEditor?.select(field, fieldTap: fieldTap, allowsAction: allowsAction)
@@ -1227,17 +1244,14 @@ struct ScopedAXAccess {
         return .value(names)
     }
 
+    /// Whether a tap edits `element` (`ScopedPopupClick.editorRole`, enabled, a writable text, value or selection):
+    /// the same editors for a tap, the bounded editor search and the focused keyboard.
     static func textEditor(_ element: AXUIElement, prepare: (AXUIElement) -> Bool) -> Bool? {
-        textEditor(element, prepare: prepare, includeSearchField: false)
-    }
-
-    static func textEditor(_ element: AXUIElement, prepare: (AXUIElement) -> Bool, includeSearchField: Bool) -> Bool? {
         var value: CFTypeRef?
         guard prepare(element),
               AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &value) == .success,
               let role = value as? String else { return nil }
-        guard role == kAXTextFieldRole || role == kAXTextAreaRole || role == kAXComboBoxRole ||
-            (includeSearchField && role == "AXSearchField") else { return false }
+        guard ScopedPopupClick.editorRole(role) else { return false }
         value = nil
         guard prepare(element) else { return nil }
         switch AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &value) {
