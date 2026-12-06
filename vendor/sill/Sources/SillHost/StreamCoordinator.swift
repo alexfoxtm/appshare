@@ -9434,7 +9434,7 @@ extension StreamCoordinator {
                           !share.backgroundPaused, !share.switchingSibling, self.allowsScopedAX(share),
                           let window = share.fitElement else { return nil }
                     return (window, share.frame)
-                }, publish: { [weak self, weak share] hint in
+                }, publish: { [weak self, weak share] hint, _ in
                     guard let self, let share, self.scopedFocusRecipient(share, id: id) else { return }
                     let message = StreamMessage(kind: .scopedFieldFocus, timestamp: Date().timeIntervalSince1970,
                                                 isKeyframe: false, payload: Wire.encode(hint))
@@ -11738,10 +11738,10 @@ extension StreamCoordinator {
         mirrorFocusedKeyboard = ScopedFocusedKeyboard(pid: clicked.pid, scope: scope, target: target,
                                                        requiresTapForFocus: true,
                                                        admits: { $0 == .none ? captureCurrent() : current() }) {
-            [weak self] hint in
+            [weak self] hint, deadline in
             guard let self else { return }
             self.sendMirrorFieldFocus(hint.state, frame: hint.frame, capture: mirror, connection: connection,
-                                      scope: scope, current: captureCurrent)
+                                      scope: scope, deadline: deadline, current: captureCurrent)
         }
         mirrorFocusedKeyboard?.refresh(afterTapAt: point)
     }
@@ -11758,9 +11758,10 @@ extension StreamCoordinator {
         }
     }
 
+    /// `deadline`: the Mirror tap's deadline the hint answers (`ScopedTapDeadline`), checked again at the send point.
     private func sendMirrorFieldFocus(_ state: ScopedFieldFocus.State, frame: ScopedFieldFocus.Frame?,
                                       capture mirror: MirrorCapture, connection: NWConnection, scope: String,
-                                      current: () -> Bool) {
+                                      deadline: TimeInterval? = nil, current: () -> Bool) {
         guard current(), !mirrorInputPaused,
               mirrorFieldFocusHellos[mirror.recipient] === connection,
               publication.mirrorInputScope(for: mirror.recipient, generation: mirror.generation) == scope else { return }
@@ -11768,7 +11769,7 @@ extension StreamCoordinator {
         let hint = ScopedFieldFocus(scope: scope, seq: mirrorFieldFocusSequence, state: state, frame: frame)
         let message = StreamMessage(kind: .scopedFieldFocus, timestamp: Date().timeIntervalSince1970,
                                     isKeyframe: false, payload: Wire.encode(hint))
-        server.sendScoped(message, to: connection, generation: mirror.generation)
+        server.sendScoped(message, to: connection, generation: mirror.generation, deadline: deadline)
     }
 
     private func focusMirrorWindow(_ gesture: TrackpadGesture, capture mirror: MirrorCapture,

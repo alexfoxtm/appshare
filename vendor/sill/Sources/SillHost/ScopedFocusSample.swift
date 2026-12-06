@@ -33,7 +33,10 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
     struct Outcome {
         /// The hint to send now.
         var publish: ScopedFieldFocus?
-        /// Sample again shortly: a Mirror tap is still waiting for its editor.
+        /// The deadline of the Mirror tap this hint answers, on `IO.now`'s clock, or nil when no tap waits for
+        /// it. The send point checks it again (`ScopedTapDeadline`).
+        var deadline: TimeInterval?
+        /// Sample again shortly: a Mirror tap is still waiting for its editor. Pass `retry: true` to that sample.
         var resample: Bool
     }
 
@@ -59,13 +62,15 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
         if requiresTapForFocus { tapDeadline = now + Self.tapWindow }
     }
 
-    func sample(_ io: IO) -> Outcome {
-        let next = decide(io)
+    /// `retry`: this sample is only the retry an earlier one asked for (`Outcome.resample`), with no tap or
+    /// focus notification since.
+    func sample(_ io: IO, retry: Bool = false) -> Outcome {
+        let next = decide(io, retry: retry)
         let resample = requiresTapForFocus && tapPoint != nil && tapDeadline.map { io.now() < $0 } == true
-        return Outcome(publish: next, resample: resample)
+        return Outcome(publish: next?.hint, deadline: next?.deadline, resample: resample)
     }
 
-    private func decide(_ io: IO) -> ScopedFieldFocus? {
+    private func decide(_ io: IO, retry: Bool) -> (hint: ScopedFieldFocus, deadline: TimeInterval?)? {
         let now = io.now()
         let awaitingTap = requiresTapForFocus && tapDeadline.map { now < $0 } == true
         let point = !requiresTapForFocus || awaitingTap ? tapPoint : nil
@@ -75,13 +80,25 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
             tapPoint = nil
             tapDeadline = nil
         }
-        // Verify the window before the editor reads start their budget. The window check runs on budgets of
-        // its own, and one that was slow but succeeded (260 ms) used to leave the editor no time, so the tap
-        // sent `none` and no keyboard opened.
-        let window = io.target()
-        let verified = io.now()
-        if let expiry, verified >= expiry { return nil }
-        let access = io.budget(min(verified + Self.readBudget, expiry ?? .infinity))
+        // A retry only serves its tap. Once the tap has expired it reads nothing and sends nothing; a focus
+        // notification in the meantime replaces the retry with a sample of its own.
+        if retry, expiry == nil { return nil }
+        let window: (Window, CGRect)?
+        let access: Budget
+        if let expiry {
+            // A pending Mirror tap verifies its window before the editor reads start their budget. The window
+            // check runs on budgets of its own, and one that was slow but succeeded (260 ms) used to leave the
+            // editor no time, so the tap sent `none` and no keyboard opened.
+            window = io.target()
+            let verified = io.now()
+            guard ScopedTapDeadline.allows(expiry, at: verified) else { return nil }
+            access = io.budget(min(verified + Self.readBudget, expiry))
+        } else {
+            // Every other sample (a window share, a Mirror focus notification) keeps the budget it always had,
+            // from the sample's start, window check included.
+            access = io.budget(io.now() + Self.readBudget)
+            window = io.target()
+        }
         let current = io.readContext(window?.0, access).map { io.readFocus($0, access) } ?? Focus()
         let tappedEditor = point.flatMap { point in
             current.editor.flatMap { io.frame($0, access)?.contains(point) }
@@ -113,13 +130,23 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
             frame = .init(x: x, y: y, width: min(1 - x, rect.width / bounds.width),
                           height: min(1 - y, rect.height / bounds.height))
         }
-        // Check again once the reads are done: a tap's answer never goes out past its deadline, nor after the
-        // share or its control scope ended during the lookup.
-        if let expiry, io.now() >= expiry { return nil }
+        // Check again once the reads and the admission check are done: a tap's answer never goes out past its
+        // deadline, nor after the share or its control scope ended during the lookup.
         guard io.admits(current.state) else { return nil }
+        guard ScopedTapDeadline.allows(expiry, at: io.now()) else { return nil }
         focus = current
         let next = ScopedFieldFocus(scope: scope, seq: (hint?.seq ?? 0) + 1, state: current.state, frame: frame)
         hint = next
-        return next
+        return (next, expiry)
+    }
+}
+
+/// A Mirror tap's deadline on the host's uptime clock (`ProcessInfo.systemUptime`, the sampler's `IO.now`).
+/// The sampler checks it after its reads and the admission check, and `StreamServer.sendScoped` checks it once
+/// more at its send point on the network queue, so a tap's hint never goes out after the tap expired.
+enum ScopedTapDeadline {
+    /// Whether a hint bound to `deadline` may still go out at `now`. nil: no tap waits for the hint.
+    static func allows(_ deadline: TimeInterval?, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        deadline.map { now < $0 } ?? true
     }
 }

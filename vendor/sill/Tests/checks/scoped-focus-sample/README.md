@@ -6,10 +6,16 @@ after a tap or a focus change, which reads it makes, and when it samples again. 
 Mirror editor tap sends `text` with its frame, a re-tap sends it again, a toolbar tap or a focus event
 alone sends nothing, a tap on no editor sends `none` once, a secure field sends `secure`, and a window
 share sends the focused editor without a tap; these traces also hold on the decision as it was before
-the slow-window fix. A window check that is slow but succeeds (260 ms) still leaves the editor reads
-their budget, so the tap sends one `text` before it expires. A Mirror control scope that ends during
-that check, read from the real `ScopedPublication`, sends nothing. A window check or an answer that
-comes after the tap's deadline sends nothing late, reads nothing more and schedules no further sample.
+the slow-window fix, except that a retry after the tap expired now reads nothing. A window share and a
+Mirror sample started by a focus notification keep the budget from the sample's start, window check
+included (a 20 ms check, a 222 ms context read and a 12 ms focus read send `none`, as before). A
+window check that is slow but succeeds (260 ms) still leaves a pending tap's editor reads their budget,
+so the tap sends one `text` before it expires. A Mirror control scope that ends during that check,
+read from the real `ScopedPublication`, sends nothing. A window check, an answer or an admission check
+that ends after the tap's deadline sends nothing late, reads nothing more and schedules no further
+sample. A tap's hint carries the tap's deadline, which `ScopedTapDeadline` (the network queue's send
+point uses it) refuses once passed; other hints carry none. A retry that comes after its tap expired
+sends nothing (a secure field focused meanwhile included), and a focus notification still does.
 
 **Compiles:** `Sources/SillHost/ScopedFocusSample.swift` and `Sources/SillHost/ScopedPublication.swift`
 with the wire types listed in `module.txt`, as one module, and this folder's `main.swift`. `run.sh

@@ -20,18 +20,19 @@ final class ScopedFocusedKeyboard {
     private let target: () -> (AXUIElement, CGRect)?
     private let secureInputOwner: () -> pid_t?
     private let admits: (ScopedFieldFocus.State) -> Bool
-    private let publish: (ScopedFieldFocus) -> Void
+    private let publish: (ScopedFieldFocus, TimeInterval?) -> Void
     private let sampler: Sampler
     private var observation: AXObserver?
     private var activation: [NSObjectProtocol] = []
     private var pending: Task<Void, Never>?
 
-    /// `admits` is checked for every hint before it is sent.
+    /// `admits` is checked for every hint before it is sent. `publish` gets each hint with the deadline of the
+    /// Mirror tap it answers (`ProcessInfo.systemUptime`), or nil, for the send point to check again.
     init(pid: pid_t, scope: String, target: @escaping () -> (AXUIElement, CGRect)?,
          secureInputOwner: @escaping () -> pid_t? = ScopedKeyboardDelivery.consoleSecureInputOwner,
          requiresTapForFocus: Bool = false,
          admits: @escaping (ScopedFieldFocus.State) -> Bool = { _ in true },
-         publish: @escaping (ScopedFieldFocus) -> Void) {
+         publish: @escaping (ScopedFieldFocus, TimeInterval?) -> Void) {
         self.pid = pid
         self.app = AXUIElementCreateApplication(pid)
         self.target = target
@@ -69,14 +70,20 @@ final class ScopedFocusedKeyboard {
 
     func refresh(afterTapAt point: CGPoint? = nil) {
         if let point { sampler.tap(at: point, now: ProcessInfo.processInfo.systemUptime) }
+        schedule(retry: false)
+    }
+
+    /// The next sample, 100 ms from now, in place of any pending one. `retry`: the sampler asked for it; a
+    /// tap or a notification before it fires replaces it with an ordinary sample.
+    private func schedule(retry: Bool) {
         pending?.cancel()
         pending = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-            self?.publishCurrent()
+            self?.publishCurrent(retry: retry)
         }
     }
 
-    private func publishCurrent() {
+    private func publishCurrent(retry: Bool) {
         let outcome = sampler.sample(Sampler.IO(
             now: { ProcessInfo.processInfo.systemUptime },
             target: target,
@@ -84,9 +91,9 @@ final class ScopedFocusedKeyboard {
             readContext: { self.readContext(window: $0, access: $1) },
             readFocus: { self.readFocus($0, access: $1) },
             frame: { $1.frame(of: $0) },
-            admits: admits))
-        if let next = outcome.publish { publish(next) }
-        if outcome.resample { refresh() }
+            admits: admits), retry: retry)
+        if let next = outcome.publish { publish(next, outcome.deadline) }
+        if outcome.resample { schedule(retry: true) }
     }
 
     private var frontmost: Bool {

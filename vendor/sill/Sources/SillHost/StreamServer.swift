@@ -2294,10 +2294,12 @@ final class StreamServer {
     /// a window list to a session that is not the recipient. `offer`: the kind 202 offer whose titles the list
     /// carries, judged here, on the network queue, against the gate, the same connection and the offer still
     /// being live (ScopedPublication.admitsWaitingList). Every list belongs to the lock reading it was built under.
+    /// `deadline`: a Mirror tap's kind 207 hint is dropped if it reaches the send point after its tap expired
+    /// (ScopedTapDeadline).
     func sendScoped(_ message: StreamMessage, to connection: NWConnection, generation: UUID?, offer: UUID? = nil,
                     listLock: LockGate.Snapshot? = nil, uploadGrant: UUID? = nil,
                     signInFence: ScreenSignInFence.Snapshot? = nil, modeState: ViewerModeState? = nil,
-                    viewerForeground: (@Sendable () -> Bool)? = nil) {
+                    viewerForeground: (@Sendable () -> Bool)? = nil, deadline: TimeInterval? = nil) {
         let id = ObjectIdentifier(connection)
         let data = message.serialized()
         queue.async { [self] in
@@ -2341,6 +2343,7 @@ final class StreamServer {
                 Stats.shared.bump("picker.withheld")
                 return
             }
+            guard ScopedTapDeadline.allows(deadline) else { return }
             if let uploadGrant {
                 guard whileUploadAuthorized(uploadGrant, for: id, at: currentLock, { send(data, to: client) }) != nil else { return }
             } else {

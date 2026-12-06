@@ -3,7 +3,7 @@ import Foundation
 
 // Drives ScopedFocusSampler, the decision behind each ScopedFocusedKeyboard sample, with a fake clock,
 // a fake window check and fake Accessibility answers. `run` stands in for the observer's refresh:
-// a sample 100 ms after the tap, and another 100 ms after each sample that asks for one.
+// a sample 100 ms after the tap or focus notification, and a retry 100 ms after each sample that asks for one.
 
 var failures = 0
 /// A failing case names what its Mac was sent.
@@ -92,14 +92,16 @@ final class FakeMac {
             admits: { self.admits($0) })
     }
 
-    /// The observer's `refresh(afterTapAt:)` and the samples that follow, until none asks for another.
+    /// The observer's `refresh(afterTapAt:)` (a tap) or `refresh()` (a focus notification) and the retries
+    /// that follow, until none asks for another.
     func run(_ sampler: Sampler, tap point: CGPoint? = nil) {
         if let point { sampler.tap(at: point, now: clock) }
-        var due = true
+        var due = true, retry = false
         while due, samples < 40 {
             samples += 1
             clock += 0.1
-            let outcome = sampler.sample(io)
+            let outcome = retry ? sampler.sample(io, retry: true) : sampler.sample(io)
+            retry = true
             if let hint = outcome.publish {
                 sent.append((clock, hint))
                 note("send " + describe(hint))
@@ -132,7 +134,8 @@ let textFrame = "0.200,0.125,0.200,0.030"
 func sample(at time: String, _ events: String...) -> [String] { events.map { "\(time) \($0)" } }
 
 // 4. The ordinary fast path and a window share decide exactly as before: the same reads, the same hints
-// at the same times, and no extra samples. These traces hold on the unchanged decision too.
+// at the same times, and no extra samples. These traces hold on the unchanged decision too, except that a
+// retry that comes after its tap expired (0.800 below) no longer reads anything (5 below).
 
 do {
     let mac = FakeMac()
@@ -154,8 +157,8 @@ do {
     for time in ["0.100", "0.200", "0.300", "0.400", "0.500", "0.600", "0.700"] {
         expected += sample(at: time, "target", "context", "focus", "frame")
     }
-    expected += sample(at: "0.800", "target", "context", "focus")
-    check(mac.trace == expected, "fast path: a toolbar tap beside the focused editor watches until the tap expires and sends nothing")
+    check(mac.trace == expected && mac.samples == 8,
+          "fast path: a toolbar tap beside the focused editor watches until the tap expires and sends nothing", mac)
 }
 
 do {
@@ -163,10 +166,10 @@ do {
     mac.focus = .init()
     mac.run(Sampler(scope: scope, requiresTapForFocus: true), tap: inEditor)
     var expected = sample(at: "0.100", "target", "context", "focus", "send none 1")
-    for time in ["0.200", "0.300", "0.400", "0.500", "0.600", "0.700", "0.800"] {
+    for time in ["0.200", "0.300", "0.400", "0.500", "0.600", "0.700"] {
         expected += sample(at: time, "target", "context", "focus")
     }
-    check(mac.trace == expected, "fast path: a tap on no editor sends none once")
+    check(mac.trace == expected && mac.samples == 8, "fast path: a tap on no editor sends none once", mac)
 }
 
 do {
@@ -214,6 +217,57 @@ do {
     check(mac.budgets.count == starts.count && zip(mac.budgets, starts).allSatisfy { abs($0 - $1 - 0.25) < 1e-9 },
           "window share: each sample reads the editor within 0.25 s")
     check(mac.samples == 5, "window share: no sample asks for another")
+}
+
+// The window share's window check takes real time too: it asks the window server for the window's live
+// bounds even with the element cached. Its editor reads keep the budget from the sample's start, as before.
+// With the review's timings (a 20 ms window check, a context read that takes 222 ms over several reads, a
+// 12 ms focus read) the focus read runs out of budget and the share sends none, as e88e6aab did.
+
+do {
+    let mac = FakeMac()
+    mac.targetDelay = 0.02
+    let sampler = Sampler(scope: scope, requiresTapForFocus: false)
+    mac.run(sampler)
+    mac.run(sampler, tap: inEditor)
+    check(mac.sentLog == "text 1 \(textFrame) at 0.120, text 2 \(textFrame) at 0.240" && mac.samples == 2,
+          "window share with a 20 ms window check: the same hints", mac)
+    check(mac.budgets.count == 2 && abs(mac.budgets[0] - 0.35) < 1e-9 && abs(mac.budgets[1] - 0.47) < 1e-9,
+          "window share with a 20 ms window check: each sample's budget runs from its start, window check included", mac)
+}
+
+func reviewTimings(_ mac: FakeMac) {
+    mac.targetDelay = 0.020
+    mac.readDelay = 0.012
+    mac.afterRead = { name in if name == "context" { mac.clock += 0.210 } }
+}
+
+do {
+    let mac = FakeMac()
+    reviewTimings(mac)
+    mac.run(Sampler(scope: scope, requiresTapForFocus: false))
+    check(mac.sentLog == "none 1 at 0.350" && mac.budgets.count == 1 && abs(mac.budgets[0] - 0.35) < 1e-9,
+          "window share, window check 20 ms, context 222 ms, focus 12 ms: none, as e88e6aab sends", mac)
+}
+
+// A Mirror sample that a focus notification started, with no tap waiting, keeps that budget as well.
+
+do {
+    let mac = FakeMac()
+    mac.targetDelay = 0.02
+    mac.focus = .init()
+    mac.run(Sampler(scope: scope, requiresTapForFocus: true))
+    check(mac.sentLog == "none 1 at 0.120" && mac.samples == 1 && mac.budgets.count == 1
+            && abs(mac.budgets[0] - 0.35) < 1e-9,
+          "Mirror focus notification with a 20 ms window check: the budget runs from the sample's start", mac)
+}
+
+do {
+    let mac = FakeMac()
+    reviewTimings(mac)
+    mac.run(Sampler(scope: scope, requiresTapForFocus: true))
+    check(mac.sentLog == "none 1 at 0.350" && mac.samples == 1,
+          "Mirror focus notification, window check 20 ms, context 222 ms, focus 12 ms: none, as e88e6aab sends", mac)
 }
 
 // 1. A window check that is slow but succeeds (260 ms in the diagnosis's probe) leaves the editor reads
@@ -335,6 +389,84 @@ do {
     }
     mac.run(Sampler(scope: scope, requiresTapForFocus: true), tap: inEditor)
     check(mac.sent.isEmpty && mac.samples == 1, "an answer that arrives after the tap deadline is dropped", mac)
+}
+
+// 5. A tap's hint never goes out after the tap's deadline, wherever the time goes: in the admission check,
+// on the way to the network queue's send point, or in a retry that runs after the tap expired.
+
+do {
+    // The review's case: the window is verified at 0.749 and the admission check takes 2 ms.
+    let mac = FakeMac()
+    mac.targetDelay = 0.649
+    mac.admits = { _ in mac.clock += 0.002; return true }
+    mac.run(Sampler(scope: scope, requiresTapForFocus: true), tap: inEditor)
+    check(mac.sent.isEmpty && mac.samples == 1, "admission check that ends past the tap deadline (749 ms + 2 ms): no text", mac)
+}
+
+do {
+    let mac = FakeMac()
+    mac.targetDelay = 0.647
+    mac.admits = { _ in mac.clock += 0.002; return true }
+    mac.run(Sampler(scope: scope, requiresTapForFocus: true), tap: inEditor)
+    check(mac.sentLog == "text 1 \(textFrame) at 0.749", "admission check that ends before the tap deadline (747 ms + 2 ms): text", mac)
+}
+
+do {
+    // The sampler hands a tap's hint out with the tap's deadline; the network queue's send point
+    // (StreamServer.sendScoped) checks it with ScopedTapDeadline when it gets to the hint.
+    let mac = FakeMac()
+    mac.targetDelay = 0.64
+    let sampler = Sampler(scope: scope, requiresTapForFocus: true)
+    sampler.tap(at: inEditor, now: 0)
+    mac.clock = 0.1
+    let queued = sampler.sample(mac.io)
+    check(queued.publish?.state == .text && abs(mac.clock - 0.74) < 1e-9 && queued.deadline == 0.75,
+          "send point: a tap's text hint queued at 0.740 carries the tap's 0.750 deadline", mac)
+    check(ScopedTapDeadline.allows(queued.deadline, at: 0.749),
+          "send point: the hint is sent when the queue reaches it before the deadline")
+    check(!ScopedTapDeadline.allows(queued.deadline, at: 0.751),
+          "send point: the hint is not sent when the queue reaches it after the deadline")
+
+    let share = Sampler(scope: scope, requiresTapForFocus: false)
+    mac.targetDelay = 0
+    let shared = share.sample(mac.io)
+    mac.focus = .init()
+    let noticed = Sampler(scope: scope, requiresTapForFocus: true).sample(mac.io)
+    check(shared.publish?.state == .text && shared.deadline == nil && noticed.publish?.state == ScopedFieldFocus.State.none
+            && noticed.deadline == nil && ScopedTapDeadline.allows(nil, at: 1e9),
+          "send point: a window share's hint and a Mirror focus notification's carry no deadline and always go out", mac)
+}
+
+do {
+    // The review's case: a toolbar miss at 0.700 asks for a retry; at 0.800 a secure field is focused, and
+    // no tap or focus notification came since. The tap has expired, so the retry sends nothing.
+    let mac = FakeMac()
+    let sampler = Sampler(scope: scope, requiresTapForFocus: true)
+    sampler.tap(at: onToolbar, now: 0)
+    mac.clock = 0.7
+    let miss = sampler.sample(mac.io)
+    check(miss.publish == nil && miss.resample, "expired tap retry: the toolbar miss at 0.700 asks for a retry", mac)
+    mac.focus = .init(state: .secure, editor: 9)
+    mac.frames[9] = editorRect
+    mac.clock = 0.8
+    let reads = mac.trace.count
+    let retry = sampler.sample(mac.io, retry: true)
+    check(retry.publish == nil && !retry.resample && mac.trace.count == reads,
+          "expired tap retry: at 0.800 with a secure field focused it reads nothing and sends no secure", mac)
+    mac.run(sampler)
+    check(mac.sentLog == "secure 1 at 0.900", "expired tap retry: a focus notification afterwards still sends secure", mac)
+}
+
+do {
+    // A focus notification before the retry fires replaces it, and its sample publishes as before.
+    let mac = FakeMac()
+    let sampler = Sampler(scope: scope, requiresTapForFocus: true)
+    sampler.tap(at: onToolbar, now: 0)
+    mac.clock = 0.7
+    _ = sampler.sample(mac.io)
+    mac.focus = .init(state: .secure, editor: 9)
+    mac.run(sampler)
+    check(mac.sentLog == "secure 1 at 0.800", "a focus notification in place of an expired retry still sends secure", mac)
 }
 
 if failures > 0 {
