@@ -22,5 +22,11 @@ M = [
     ("a retry still samples after its tap expired", F, "        if retry, expiry == nil { return nil }\n", ""),
     ("samples with no tap waiting budgeted after the window check (4d52f7a6)", F, EARLY,
      "            window = io.target()\n            access = io.budget(io.now() + Self.readBudget)\n"),
+    ("a tap's deadline not 0.75 s after the tap", F, "        now + window\n", "        now + 1\n"),
+    ("the send point drops a hint without reporting it (f30274d2)", F, "        dropped?()\n", ""),
+    ("a dropped hint still counts as sent", F, "if hint?.seq == seq { withdrawn = true }", "_ = seq"),
+    ("a dropped hint still suppresses the same state", F, "current == focus, !withdrawn {", "current == focus {"),
+    ("a drop reported after a later hint withdraws that one", F, "if hint?.seq == seq {", "if hint != nil {"),
+    ("a new hint keeps the withdrawal", F, "        withdrawn = false\n", ""),
 ]
 sys.exit(0 if module.mutate("scoped-focus-sample", M, sys.argv[1]) else 1)

@@ -20,19 +20,20 @@ final class ScopedFocusedKeyboard {
     private let target: () -> (AXUIElement, CGRect)?
     private let secureInputOwner: () -> pid_t?
     private let admits: (ScopedFieldFocus.State) -> Bool
-    private let publish: (ScopedFieldFocus, TimeInterval?) -> Void
+    private let publish: (ScopedFieldFocus, TimeInterval?, @escaping @Sendable () -> Void) -> Void
     private let sampler: Sampler
     private var observation: AXObserver?
     private var activation: [NSObjectProtocol] = []
     private var pending: Task<Void, Never>?
 
     /// `admits` is checked for every hint before it is sent. `publish` gets each hint with the deadline of the
-    /// Mirror tap it answers (`ProcessInfo.systemUptime`), or nil, for the send point to check again.
+    /// Mirror tap it answers (`ProcessInfo.systemUptime`), or nil, for the send point to check again, and the
+    /// report for the send point to call, from any queue, if it drops the hint because that deadline has passed.
     init(pid: pid_t, scope: String, target: @escaping () -> (AXUIElement, CGRect)?,
          secureInputOwner: @escaping () -> pid_t? = ScopedKeyboardDelivery.consoleSecureInputOwner,
          requiresTapForFocus: Bool = false,
          admits: @escaping (ScopedFieldFocus.State) -> Bool = { _ in true },
-         publish: @escaping (ScopedFieldFocus, TimeInterval?) -> Void) {
+         publish: @escaping (ScopedFieldFocus, TimeInterval?, @escaping @Sendable () -> Void) -> Void) {
         self.pid = pid
         self.app = AXUIElementCreateApplication(pid)
         self.target = target
@@ -92,7 +93,12 @@ final class ScopedFocusedKeyboard {
             readFocus: { self.readFocus($0, access: $1) },
             frame: { $1.frame(of: $0) },
             admits: admits), retry: retry)
-        if let next = outcome.publish { publish(next, outcome.deadline) }
+        if let next = outcome.publish {
+            // A tap's hint the send point dropped counts as never sent, so a later sample sends what the viewer missed.
+            publish(next, outcome.deadline) { [weak self] in
+                Task { @MainActor in self?.sampler.withdraw(next.seq) }
+            }
+        }
         if outcome.resample { schedule(retry: true) }
     }
 

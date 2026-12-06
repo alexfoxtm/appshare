@@ -469,6 +469,132 @@ do {
     check(mac.sentLog == "secure 1 at 0.800", "a focus notification in place of an expired retry still sends secure", mac)
 }
 
+// 6. Every tap hint carries its tap's deadline to the network queue's send point, and a hint the send point drops
+// counts as never sent. `HintPath` stands for one observer, the send point and a viewer: the send point's decision
+// is ScopedTapDeadline.admits, its drop report is the observer's (ScopedFocusedKeyboard), and the viewer keeps the
+// last hint that follows its previous one (ScopedFieldFocus.follows).
+
+do {
+    // A tap released over no admitted window gets `none` at once (StreamCoordinator.refreshMirrorFieldFocus), bound
+    // to the deadline of a tap the host handles at that moment, the same one the sampler gives a tap.
+    let released: TimeInterval = 2
+    let deadline: TimeInterval? = ScopedTapDeadline.forTap(at: released)
+    let sampler = Sampler(scope: scope, requiresTapForFocus: true)
+    sampler.tap(at: inEditor, now: released)
+    check(deadline == 2.75 && deadline == sampler.tapDeadline,
+          "release over no admitted window: the none carries the tap's deadline, 0.75 s after the release")
+    check(ScopedTapDeadline.admits(deadline, at: 2.749, dropped: nil),
+          "release over no admitted window: the none goes out when the queue reaches it before the deadline")
+    check(!ScopedTapDeadline.admits(deadline, at: 2.8, dropped: nil),
+          "release over no admitted window: the none is not sent when the queue reaches it at 0.800 s")
+}
+
+do {
+    var drops = 0
+    let sent = ScopedTapDeadline.admits(0.75, at: 0.749, dropped: { drops += 1 })
+    let late = ScopedTapDeadline.admits(0.75, at: 0.751, dropped: { drops += 1 })
+    let untimed = ScopedTapDeadline.admits(nil, at: 1e9, dropped: { drops += 1 })
+    check(sent && !late && untimed && drops == 1, "send point: only a hint it drops after its tap expired is reported")
+}
+
+final class HintPath {
+    let mac = FakeMac()
+    let sampler = Sampler(scope: scope, requiresTapForFocus: true)
+    var viewer: ScopedFieldFocus?
+
+    /// One sample at `time`, its hint held before the send point.
+    func sample(at time: TimeInterval, retry: Bool = false) -> Sampler.Outcome {
+        mac.clock = time
+        let outcome = sampler.sample(mac.io, retry: retry)
+        if let hint = outcome.publish { mac.sent.append((mac.clock, hint)) }
+        return outcome
+    }
+
+    /// The send point gets to the outcome's hint at `time`.
+    func queue(_ outcome: Sampler.Outcome, at time: TimeInterval) {
+        guard let hint = outcome.publish else { return }
+        let sampler = self.sampler
+        if ScopedTapDeadline.admits(outcome.deadline, at: time, dropped: { sampler.withdraw(hint.seq) }),
+           let received = wire(hint), received.follows(viewer, scope: scope) {
+            viewer = received
+        }
+    }
+
+    /// One sample at `time`, its hint reaching the send point at `queued` (at once by default).
+    @discardableResult
+    func step(at time: TimeInterval, queued: TimeInterval? = nil, retry: Bool = false) -> Sampler.Outcome {
+        let outcome = sample(at: time, retry: retry)
+        queue(outcome, at: queued ?? time)
+        return outcome
+    }
+
+    /// A viewer that holds text from an editor tap at 0, and a tap at 1.000 that waits until 1.750.
+    static func afterText(thenTapAt point: CGPoint) -> HintPath {
+        let path = HintPath()
+        path.sampler.tap(at: inEditor, now: 0)
+        path.step(at: 0.1)
+        path.sampler.tap(at: point, now: 1)
+        return path
+    }
+}
+
+do {
+    // Re-check 1's case: the viewer holds text. A tap on a secure field in the same window at 1.000 is answered at
+    // 1.740, and the queue reaches that secure at 1.751, after the tap's deadline, and drops it. A focus
+    // notification at 1.850 finds the same secure field and sends it, so the viewer ends at secure.
+    let path = HintPath.afterText(thenTapAt: inEditor)
+    check(path.viewer?.state == .text, "dropped secure: the viewer starts at text", path.mac)
+    path.mac.focus = .init(state: .secure, editor: 9)
+    path.mac.frames[9] = editorRect
+    let late = path.step(at: 1.74, queued: 1.751)
+    check(late.publish?.state == .secure && late.deadline == 1.75 && path.viewer?.state == .text,
+          "dropped secure: the tap's secure, queued past its 1.750 deadline, is dropped", path.mac)
+    let notified = path.step(at: 1.85)
+    check(notified.publish?.state == .secure && notified.deadline == nil && path.viewer?.state == .secure,
+          "dropped secure: a focus notification afterwards sends secure, and the viewer ends at secure", path.mac)
+    check(path.step(at: 1.95).publish == nil,
+          "dropped secure: once sent, the same secure field is not sent again", path.mac)
+}
+
+do {
+    // The same with text to none: a tap at 1.000 where nothing editable has focus is answered at 1.740 with none,
+    // which the queue drops at 1.751. The tap's retry at 1.840 comes after its deadline and sends nothing; a focus
+    // notification at 1.850 sends none.
+    let path = HintPath.afterText(thenTapAt: onToolbar)
+    path.mac.focus = .init()
+    let late = path.step(at: 1.74, queued: 1.751)
+    check(late.publish?.state == ScopedFieldFocus.State.none && late.deadline == 1.75 && late.resample
+            && path.viewer?.state == .text,
+          "dropped none: the tap's none, queued past its 1.750 deadline, is dropped", path.mac)
+    check(path.step(at: 1.84, retry: true).publish == nil, "dropped none: the expired retry sends nothing", path.mac)
+    let notified = path.step(at: 1.85)
+    check(notified.publish?.state == ScopedFieldFocus.State.none && path.viewer?.state == ScopedFieldFocus.State.none,
+          "dropped none: a focus notification afterwards sends none, and the viewer ends at none", path.mac)
+}
+
+do {
+    // Controls. A secure that reaches the queue in time is sent once: the focus notification sends nothing more.
+    let path = HintPath.afterText(thenTapAt: inEditor)
+    path.mac.focus = .init(state: .secure, editor: 9)
+    path.step(at: 1.74, queued: 1.745)
+    check(path.step(at: 1.85).publish == nil && path.viewer?.state == .secure && path.mac.sent.count == 2,
+          "secure delivered in time: a focus notification afterwards sends nothing more", path.mac)
+}
+
+do {
+    // A drop reported after a later hint went out changes nothing: a none from a focus notification at 1.745
+    // replaced the secure before the queue got to the secure at 1.751 and dropped it.
+    let path = HintPath.afterText(thenTapAt: inEditor)
+    path.mac.focus = .init(state: .secure, editor: 9)
+    let late = path.sample(at: 1.74)
+    path.mac.focus = .init()
+    path.step(at: 1.745)
+    path.queue(late, at: 1.751)
+    check(late.publish?.state == .secure && path.viewer?.state == ScopedFieldFocus.State.none
+            && path.step(at: 1.85).publish == nil,
+          "a drop reported after a later hint went out: nothing is sent again", path.mac)
+}
+
 if failures > 0 {
     print("\(failures) failed")
     exit(1)

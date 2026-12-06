@@ -15,7 +15,12 @@ read from the real `ScopedPublication`, sends nothing. A window check, an answer
 that ends after the tap's deadline sends nothing late, reads nothing more and schedules no further
 sample. A tap's hint carries the tap's deadline, which `ScopedTapDeadline` (the network queue's send
 point uses it) refuses once passed; other hints carry none. A retry that comes after its tap expired
-sends nothing (a secure field focused meanwhile included), and a focus notification still does.
+sends nothing (a secure field focused meanwhile included), and a focus notification still does. The
+`none` for a tap released over no admitted window carries the same deadline as a tap the sampler handles
+then (`ScopedTapDeadline.forTap`), so the send point drops it once passed. A hint the send point drops
+for its deadline is reported back (`ScopedTapDeadline.admits`) and counts as never sent: after a dropped
+`secure` or `none`, the next focus notification sends the Mac's state, so the viewer leaves `text`. A
+hint delivered in time is not sent again, and a drop reported after a later hint changes nothing.
 
 **Compiles:** `Sources/SillHost/ScopedFocusSample.swift` and `Sources/SillHost/ScopedPublication.swift`
 with the wire types listed in `module.txt`, as one module, and this folder's `main.swift`. `run.sh

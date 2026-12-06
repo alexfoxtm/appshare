@@ -41,7 +41,7 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
     }
 
     /// How long a Mirror tap waits for its editor.
-    static var tapWindow: TimeInterval { 0.75 }
+    static var tapWindow: TimeInterval { ScopedTapDeadline.window }
     /// How long one sample's editor reads may take together (`ScopedAXAccess`'s budget).
     static var readBudget: TimeInterval { 0.25 }
 
@@ -51,6 +51,9 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
     private(set) var tapDeadline: TimeInterval?
     private(set) var focus = Focus()
     private(set) var hint: ScopedFieldFocus?
+    /// The send point dropped `hint` (`withdraw`), so the viewer still holds the state before it. The next sample
+    /// then sends what it finds even when that matches `focus`.
+    private var withdrawn = false
 
     init(scope: String, requiresTapForFocus: Bool) {
         self.scope = scope
@@ -59,7 +62,14 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
 
     func tap(at point: CGPoint, now: TimeInterval) {
         tapPoint = point
-        if requiresTapForFocus { tapDeadline = now + Self.tapWindow }
+        if requiresTapForFocus { tapDeadline = ScopedTapDeadline.forTap(at: now) }
+    }
+
+    /// The send point dropped the hint with this `seq` because its tap had expired (`ScopedTapDeadline.admits`).
+    /// If it is still the latest hint, it counts as never sent. A later hint has replaced it otherwise, and nothing
+    /// changes.
+    func withdraw(_ seq: Int64) {
+        if hint?.seq == seq { withdrawn = true }
     }
 
     /// `retry`: this sample is only the retry an earlier one asked for (`Outcome.resample`), with no tap or
@@ -118,7 +128,7 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
                 tapDeadline = nil
             }
         }
-        if hint != nil, current == focus {
+        if hint != nil, current == focus, !withdrawn {
             // A re-tap can reopen the keyboard without an AX focus-change notification.
             guard tappedEditor else { return nil }
         }
@@ -137,6 +147,7 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
         focus = current
         let next = ScopedFieldFocus(scope: scope, seq: (hint?.seq ?? 0) + 1, state: current.state, frame: frame)
         hint = next
+        withdrawn = false
         return (next, expiry)
     }
 }
@@ -145,8 +156,28 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
 /// The sampler checks it after its reads and the admission check, and `StreamServer.sendScoped` checks it once
 /// more at its send point on the network queue, so a tap's hint never goes out after the tap expired.
 enum ScopedTapDeadline {
+    /// How long a Mirror tap waits for its answer.
+    static var window: TimeInterval { 0.75 }
+
+    /// The deadline of a Mirror tap the host handles at `now`: the observer's sampler gives each tap this one
+    /// (`ScopedFocusSampler.tap`), and so does the `none` that goes out at once for a tap released over no
+    /// admitted window (`StreamCoordinator.refreshMirrorFieldFocus`).
+    static func forTap(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> TimeInterval {
+        now + window
+    }
+
     /// Whether a hint bound to `deadline` may still go out at `now`. nil: no tap waits for the hint.
     static func allows(_ deadline: TimeInterval?, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         deadline.map { now < $0 } ?? true
+    }
+
+    /// The send point's decision (`StreamServer.sendScoped`, on the network queue): whether the hint goes out now.
+    /// When its tap has expired, `dropped` runs, so the observer that made the hint counts it as never sent
+    /// (`ScopedFocusSampler.withdraw`) and its next sample sends the state the viewer missed.
+    static func admits(_ deadline: TimeInterval?, at now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+                       dropped: (() -> Void)?) -> Bool {
+        if allows(deadline, at: now) { return true }
+        dropped?()
+        return false
     }
 }
