@@ -47,6 +47,8 @@ final class ScopedWindowShare {
     var usesPanelPointer = false
     var panelScrollStroke: ScopedScroll.Stroke?
     var actions: ScopedAXActions?
+    /// Kind 219's native slider adjustment in the adapter's exact window (`ScopedSliderSession`), replaced with it.
+    var slider: ScopedSliderSession<AXUIElement>?
     /// A retry of the exact window match for a missing adapter is under way (`recoverScopedAdapter`).
     var recoveringAdapter = false
     var focusedKeyboard: ScopedFocusedKeyboard?

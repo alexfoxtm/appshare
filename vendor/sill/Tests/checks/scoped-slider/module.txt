@@ -1,0 +1,11 @@
+flags: -parse-as-library
+Sources/StreamProtocol/ScopedSlider.swift
+Sources/StreamProtocol/ScopedFieldEdit.swift
+Sources/StreamProtocol/SafeText.swift
+Sources/StreamProtocol/StreamMessage.swift
+Sources/StreamProtocol/Switcher.swift
+Sources/StreamProtocol/ScopedDivider.swift
+Sources/StreamProtocol/InlineFieldEdit.swift
+Sources/StreamProtocol/Input.swift
+Sources/StreamProtocol/ScopedFieldTap.swift
+Sources/SillHost/ScopedSliderSession.swift

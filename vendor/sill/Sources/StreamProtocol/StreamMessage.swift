@@ -144,6 +144,8 @@ public enum StreamMessageKind: UInt8 {
     case sessionThumbnailPreference = 214 // paired viewer → host: scoped sibling preview preference
     case viewerMode = 216 // paired viewer → host: a mode request bound to its offer generation
     case mirrorWorkspacePreview = 217 // host → flagged Mirror viewer: one Space the stream is not showing
+    case scopedSlider = 219 // both ways: JSON ScopedSlider, a native adjustment of one App Windows slider, only while
+                            // the list carries `scopedSlider` for a device whose hello said it (218 is the Dock's)
     case unknown = 255       // never sent: what parseHeader yields for a kind this build does not know
 }
 
