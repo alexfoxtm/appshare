@@ -76,6 +76,24 @@ window share it switches the shared app's windows.
 - Kept as it was: on a Mac older than build 176, which cannot switch windows in place, the window tiles stay
   dimmed and inert, as the header tabs are there, and Other Apps still opens the picker.
 
+## Review 2 fixes
+
+- An older Mac's view-only Full Screen Mirror session has a Dock on the Galaxy too (b8a1cb9). The Dock now
+  follows the admitted Mirror picture rather than its control metadata, which an older Mac does not send. The
+  tiles, the keyboard and every remote action still follow the control grants. Apple already worked this way.
+- On Apple, the Dock and the toolbar's Display control need a live Mirror picture (c4c9bd0,
+  `MirrorDockSurface`). Once the Mac's capture stops, or while the display opens, the lock screen shows, a
+  sheet covers the picture or the scene is not active, there is no Dock to show and Display is dimmed. A live
+  session whose Dock has only the toolbar's actions still has it.
+- A tap anywhere outside the Dock hides it, on both viewers (3b0e991): the windows header (a blank part or the
+  title), the trackpad, and the whole Mirror toolbar with its padding and notice. A button still acts in the
+  same tap. A tap on the picture or the trackpad only hides the Dock and sends nothing to the Mac.
+- Only a finger on the Dock restarts its 3 s (4aafbe8). The Dock's own scroll to its current tile, when it
+  opens or the Mac changes the desktop, no longer does. On Apple, iOS 18 reports the finger
+  (`onScrollPhaseChange`). On iOS 17, `DockScrollTouch` ignores scrolls in the 0.5 s after the Dock's own.
+- The Galaxy's Display control opens and closes the Dock while a mode change is pending, as its enabled state
+  says (addea00). The display and desktop tiles keep their pending-mode guards.
+
 ## Not done here
 
 - The closed Duo's outer screen keeps the Dock over the picture. A column in the system's side strip is left
