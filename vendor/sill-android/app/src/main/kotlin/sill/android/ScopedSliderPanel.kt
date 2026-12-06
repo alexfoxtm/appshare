@@ -3,6 +3,7 @@ package sill.android
 import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.accessibility.AccessibilityEvent
 import android.widget.LinearLayout
 import android.widget.SeekBar
@@ -13,15 +14,22 @@ import sill.protocol.ScopedSliderAdjuster
 /**
  * The compact native adjustment for a Mac slider (kind 219): the slider's own label when it has one, the value, and a
  * platform [SeekBar] over the slider's positions (each allowed value, or a continuous scale). A drag only previews;
- * letting go, or one TalkBack or keyboard step, reports the position through [onRelease]. The picture stays visible
+ * letting go, or one TalkBack or keyboard step, reports the position and where it began through [onRelease]. A
+ * cancelled touch (the system took the gesture) reports nothing and puts the thumb back. The picture stays visible
  * around it, and it has no buttons: a picture tap, Back or any change of share closes it.
  */
-internal class ScopedSliderPanel(context: Context, private val onRelease: (Int) -> Unit) : LinearLayout(context) {
+internal class ScopedSliderPanel(context: Context, private val onRelease: (position: Int, from: Int) -> Unit) :
+    LinearLayout(context) {
     private val title = TextView(context)
     private val valueText = TextView(context)
     val seekBar = SeekBar(context)
     private var shown: ScopedSliderAdjuster.Shown? = null
     private var tracking = false
+    /** Where the touch under way began, and whether the system cancelled it. */
+    private var touchStart = 0
+    private var cancelled = false
+    /** The bar's position before its latest change: where a TalkBack or keyboard step began. */
+    private var lastProgress = 0
 
     init {
         orientation = VERTICAL
@@ -45,16 +53,32 @@ internal class ScopedSliderPanel(context: Context, private val onRelease: (Int) 
         row.addView(valueText, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         seekBar.minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
+        // SeekBar ends tracking the same way for a lift and a cancel; only the lift is a release.
+        seekBar.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> cancelled = false
+                MotionEvent.ACTION_CANCEL -> cancelled = true
+            }
+            false
+        }
         seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
+                val before = lastProgress
+                lastProgress = progress
                 preview(progress)
                 // TalkBack and keyboard steps arrive without a touch: each one is a release.
-                if (fromUser && !tracking) onRelease(progress)
+                if (fromUser && !tracking) onRelease(progress, before)
             }
-            override fun onStartTrackingTouch(bar: SeekBar) { tracking = true }
+            override fun onStartTrackingTouch(bar: SeekBar) {
+                tracking = true
+                touchStart = bar.progress
+            }
             override fun onStopTrackingTouch(bar: SeekBar) {
                 tracking = false
-                onRelease(bar.progress)
+                if (cancelled) {
+                    cancelled = false
+                    show(shown)
+                } else onRelease(bar.progress, touchStart)
             }
         })
         addView(seekBar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -62,7 +86,10 @@ internal class ScopedSliderPanel(context: Context, private val onRelease: (Int) 
 
     val isShowing: Boolean get() = visibility == VISIBLE
 
-    /** Shows [next] at its confirmed value, or hides the panel for null. A drag under way is left alone. */
+    /**
+     * Shows [next] at the value last asked for while its result is pending, else at the Mac's own value; hides the
+     * panel for null. A drag under way is left alone.
+     */
     fun show(next: ScopedSliderAdjuster.Shown?) {
         val opened = next != null && next.open.target != shown?.open?.target
         shown = next
@@ -79,9 +106,10 @@ internal class ScopedSliderPanel(context: Context, private val onRelease: (Int) 
         seekBar.keyProgressIncrement = if (next.discrete) 1 else ScopedSliderAdjuster.CONTINUOUS_STEPS / 20
         if (tracking) preview(seekBar.progress)
         else {
-            seekBar.progress = next.positionOf(next.confirmed)
-            // The Mac's own value, which a continuous position only approximates.
-            display(next.format(next.confirmed))
+            val value = next.requested?.takeIf { next.pending != null } ?: next.confirmed
+            seekBar.progress = next.positionOf(value)
+            // That number itself, which a continuous position only approximates.
+            display(next.format(value))
         }
         if (opened) {
             visibility = VISIBLE

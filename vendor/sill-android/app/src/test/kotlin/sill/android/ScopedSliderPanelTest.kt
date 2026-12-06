@@ -87,6 +87,14 @@ class ScopedSliderPanelTest {
         assertFalse(bar.isShown)
         assertEquals(2, sets.size)
         assertFalse(stream.dismissScopedSlider())
+
+        // The screen and TalkBack read the Mac's tenth on a 0…100 slider, and the readback after a drag.
+        tapPicture()
+        present(open(taps.last(), """"value":25.4,"min":0,"max":100"""))
+        assertEquals(listOf(254, "25.4"), listOf(bar.progress, bar.stateDescription))
+        drag(bar, to = 700)
+        present(result(sets.last().edit!!, "set", 70.2))
+        assertEquals(listOf(702, "70.2"), listOf(bar.progress, bar.stateDescription))
     }
 
     @Test fun staleOpensTapsShareChangesAndRefusalsCloseItWithoutAWrite() {
@@ -110,6 +118,9 @@ class ScopedSliderPanelTest {
 
         tapPicture()
         present(open(taps.last(), """"value":5,"min":0,"max":100""", nextScope))
+        drag(bar(), to = 900, cancel = true)
+        assertEquals("a cancelled touch sends nothing", emptyList<ScopedSlider>(), sets)
+        assertEquals("and puts the thumb back", listOf(50, "5"), listOf(bar().progress, bar().stateDescription))
         drag(bar(), to = 900)
         val edit = sets.single().edit!!
         present(result(edit, "refused", null))
@@ -144,13 +155,14 @@ class ScopedSliderPanelTest {
 
     private fun panelShown() = bar().isShown
 
-    /** A finger presses the thumb's track, moves to position [to] and lets go. */
-    private fun drag(bar: SeekBar, to: Int) {
+    /** A finger presses the thumb's track, moves to position [to] and lets go (or the system cancels the touch). */
+    private fun drag(bar: SeekBar, to: Int, cancel: Boolean = false) {
         val room = bar.width - bar.paddingLeft - bar.paddingRight
         val x = bar.paddingLeft + room * to.toFloat() / bar.max
         val y = bar.height / 2f
         val now = SystemClock.uptimeMillis()
-        for ((action, dx) in listOf(MotionEvent.ACTION_DOWN to x, MotionEvent.ACTION_MOVE to x + 0.4f, MotionEvent.ACTION_UP to x)) {
+        val last = if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP
+        for ((action, dx) in listOf(MotionEvent.ACTION_DOWN to x, MotionEvent.ACTION_MOVE to x + 0.4f, last to x)) {
             val event = MotionEvent.obtain(now, now, action, dx, y, 0)
             bar.dispatchTouchEvent(event)
             event.recycle()

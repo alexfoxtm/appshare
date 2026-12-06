@@ -207,7 +207,7 @@ class StreamView(
     private val inlineNotice = TextView(context)
     /** Kind 219: the Mac slider a tagged tap opened, shown in [sliderPanel] until a tap, Back or a share change. */
     private val scopedSlider = ScopedSliderAdjuster()
-    private val sliderPanel = ScopedSliderPanel(context) { position -> releaseScopedSlider(position) }
+    private val sliderPanel = ScopedSliderPanel(context) { position, from -> releaseScopedSlider(position, from) }
     private var inlineNoticeMessage: String? = null
     private var sessionInputNotice: String? = null
     private var inputNoticeRevision = 0L
@@ -1428,10 +1428,13 @@ class StreamView(
 
     private fun showScopedSlider() = sliderPanel.show(scopedSlider.shown)
 
-    /** The person let go: one `set` unless it is the Mac's value. An edit that cannot be sent closes the adjustment. */
-    private fun releaseScopedSlider(position: Int) {
+    /**
+     * The person let go: one `set` unless the thumb did not move or it is the value last asked for, in which case the
+     * panel shows that value again (not a nearby position's). An edit that cannot be sent closes the adjustment.
+     */
+    private fun releaseScopedSlider(position: Int, from: Int) {
         val list = hostList ?: return dropScopedSlider()
-        val message = scopedSlider.release(position) ?: return
+        val message = scopedSlider.release(position, from) ?: return showScopedSlider()
         if (!onScopedSlider(fieldStamp, list, message)) dropScopedSlider()
     }
 

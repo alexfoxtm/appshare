@@ -1,8 +1,13 @@
 package sill.protocol
 
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.text.NumberFormat
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.log10
 import kotlin.math.roundToInt
 
 /**
@@ -121,13 +126,17 @@ data class ScopedSlider(
 /**
  * The device's side of one kind 219 adjustment, without views: which open it shows, what a release sends, and which
  * results move it. Only the open that echoes the latest tagged release for the current scope shows; a later open
- * replaces it. A release sends one `set` with a fresh edit, and nothing when the value is the confirmed one. Only the
- * result for the target shown and the latest edit sent moves it (`set` and `unchanged` show the Mac's value; `refused`
- * closes it). The tap's position never supplies a value.
+ * replaces it. A release that moved the thumb sends one `set` with a fresh edit, unless its value is the one last asked
+ * for (the pending request, else the Mac's). Only the result for the target shown and the latest edit sent moves it
+ * (`set` and `unchanged` with the Mac's value show it; `refused`, or a result without the Mac's value, closes it). The
+ * tap's position never supplies a value.
  */
 class ScopedSliderAdjuster(private val newToken: () -> String = { UUID.randomUUID().toString() }) {
-    /** The adjustment shown: its open message, the value the Mac last confirmed, and the edit awaiting its result. */
-    data class Shown(val open: ScopedSlider, val confirmed: Double, val pending: String?) {
+    /**
+     * The adjustment shown: its open message, the value the Mac last confirmed, and the edit awaiting its result with
+     * the value it asked for.
+     */
+    data class Shown(val open: ScopedSlider, val confirmed: Double, val pending: String?, val requested: Double? = null) {
         val steps: Int get() = open.allowed?.let { it.size - 1 } ?: CONTINUOUS_STEPS
         val discrete: Boolean get() = open.allowed != null
 
@@ -140,25 +149,44 @@ class ScopedSliderAdjuster(private val newToken: () -> String = { UUID.randomUUI
             return if (p == steps) hi else lo + (hi - lo) * p / steps
         }
 
-        /** The control position nearest a value. */
+        /** The control position of a value: a listed value's own, else the nearest. */
         fun positionOf(value: Double): Int {
-            open.allowed?.let { list -> return list.indices.minBy { abs(list[it] - value) } }
+            open.allowed?.let { list ->
+                return list.indexOfFirst { it == value }.takeIf { it >= 0 } ?: list.indices.minBy { abs(list[it] - value) }
+            }
             val lo = open.min!!
             val hi = open.max!!
             return (((value - lo) / (hi - lo)) * steps).roundToInt().coerceIn(0, steps)
         }
 
-        fun same(a: Double, b: Double): Boolean = abs(a - b) <= (open.max!! - open.min!!) * 1e-9
+        /** Listed values are the same only when equal; continuous ones within a billionth of the range. */
+        fun same(a: Double, b: Double): Boolean =
+            if (discrete) a == b else abs(a - b) <= (open.max!! - open.min!!) * 1e-9
 
-        /** The value as the slider's own numbers suggest: whole numbers when its bounds and steps are whole. */
-        fun format(value: Double): String {
-            val lo = open.min!!
-            val hi = open.max!!
-            val whole = (listOf(lo, hi) + open.allowed.orEmpty()).all { it == Math.rint(it) } &&
-                (open.allowed != null || hi - lo >= CONTINUOUS_STEPS / 10)
-            return if (whole) value.roundToInt().toString()
-            else String.format(Locale.getDefault(), "%.2f", value).trimEnd('0').trimEnd('.', ',')
+        /**
+         * Decimal places that tell every selectable value apart: each listed value as written (0.002 → 3), or the
+         * continuous scale's step (0…100 → 1, so 25.4 shows; 0…1 → 3). At most [MAX_DECIMALS].
+         */
+        val decimals: Int get() {
+            val list = open.allowed
+                ?: return ceil(-log10((open.max!! - open.min!!) / CONTINUOUS_STEPS) - 1e-9).toInt().coerceIn(0, MAX_DECIMALS)
+            return (0..MAX_DECIMALS).firstOrNull { d -> list.all { BigDecimal(it.toString()).stripTrailingZeros().scale() <= d } }
+                ?: (0..MAX_DECIMALS).firstOrNull { d -> list.map { rounded(it, d) }.toSet().size == list.size }
+                ?: MAX_DECIMALS
         }
+
+        /** The value with [decimals] places at most, in the device's locale; the same text for the screen and TalkBack. */
+        fun format(value: Double): String {
+            val places = decimals
+            return NumberFormat.getNumberInstance(Locale.getDefault()).apply {
+                minimumFractionDigits = 0
+                maximumFractionDigits = places
+                isGroupingUsed = false
+            }.format(rounded(value, places))
+        }
+
+        private fun rounded(value: Double, places: Int): BigDecimal =
+            BigDecimal(value).setScale(places, RoundingMode.HALF_EVEN).let { if (it.signum() == 0) BigDecimal.ZERO else it }
     }
 
     var shown: Shown? = null
@@ -179,13 +207,19 @@ class ScopedSliderAdjuster(private val newToken: () -> String = { UUID.randomUUI
         return Shown(message, message.value!!, null).also { shown = it }
     }
 
-    /** The person let go at [position]: the `set` to send, or null when it is the confirmed value. */
-    fun release(position: Int): ScopedSlider? {
+    /**
+     * The person let go at [position], having started at [from] (where the touch or the step began): the `set` to send,
+     * or null when the thumb did not move (the Mac's own number stays, not a nearby position's) or its value is the one
+     * last asked for: the pending request's, so going back to the Mac's value before its result still sends, else the
+     * Mac's.
+     */
+    fun release(position: Int, from: Int): ScopedSlider? {
         val current = shown ?: return null
+        if (position == from) return null
         val value = current.valueAt(position)
-        if (current.same(value, current.confirmed)) return null
+        if (current.same(value, current.requested ?: current.confirmed)) return null
         val edit = newToken()
-        shown = current.copy(pending = edit)
+        shown = current.copy(pending = edit, requested = value)
         return ScopedSlider.set(current.open.scope, current.open.target, edit, value)
     }
 
@@ -194,11 +228,13 @@ class ScopedSliderAdjuster(private val newToken: () -> String = { UUID.randomUUI
         val current = shown ?: return Outcome.IGNORED
         if (message.op != ScopedSlider.Op.RESULT || message.scope != current.open.scope ||
             message.target != current.open.target || message.edit == null || message.edit != current.pending) return Outcome.IGNORED
-        if (message.status == ScopedSlider.Status.REFUSED) {
+        // A refusal, or a write whose value the Mac could not read back: nothing to show as confirmed.
+        val value = message.value
+        if (message.status == ScopedSlider.Status.REFUSED || value == null) {
             shown = null
             return Outcome.CLOSED
         }
-        shown = current.copy(confirmed = message.value ?: current.confirmed, pending = null)
+        shown = current.copy(confirmed = value, pending = null, requested = null)
         return Outcome.MOVED
     }
 
@@ -213,5 +249,7 @@ class ScopedSliderAdjuster(private val newToken: () -> String = { UUID.randomUUI
     companion object {
         /** A continuous slider's control positions. */
         const val CONTINUOUS_STEPS = 1000
+        /** The most decimal places a value shows. */
+        const val MAX_DECIMALS = 10
     }
 }

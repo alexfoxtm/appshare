@@ -96,9 +96,17 @@ intercepted): the arrow opened the stock `NSComboBox` list once, the combo's tex
   Both retire the target.
 - Galaxy shows a compact panel at the bottom of the picture with a platform SeekBar. It has the slider's label only when
   the Mac sent one, the value, and no buttons. A drag previews locally, and letting go sends one `set`. Each TalkBack or
-  keyboard step is a release. Only the open answering the latest tagged release for the current scope shows it. Only the
-  result for the latest edit moves it. A refusal, a picture tap, Back, or a change of share, scope, window, lock or
-  session closes it without a write. A `set` that cannot be sent closes it as well.
+  keyboard step is a release.
+  - A touch the system cancels sends nothing and puts the thumb back.
+  - A touch that ends where it began sends nothing, so the Mac's own number is not replaced by a nearby position.
+  - A release sends unless its value is the one last asked for. That is the pending request's while one is out, so
+    going back to the Mac's value before the first result still reaches the Mac; otherwise it is the Mac's.
+  - Values show, on screen and to TalkBack, with enough places to tell every selectable value apart (25.4 on 0…100,
+    0.002 next to 0).
+  Only the open answering the latest tagged release for the current scope shows it. Only the result for the latest edit
+  moves it, so an older readback never overwrites a newer adjustment. A refusal, a `set` without the Mac's value, a
+  picture tap, Back, or a change of share, scope, window, lock or session closes it without a write. A `set` that cannot
+  be sent closes it as well.
 
 ## Untested
 

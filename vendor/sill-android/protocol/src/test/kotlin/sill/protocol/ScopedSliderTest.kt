@@ -31,23 +31,38 @@ class ScopedSliderTest {
         adjuster.tapped(scope, tap)
         val stepped = adjuster.open(open(target, tap, """"value":5,"min":0,"max":100,"allowed":[0,5,20,100],"label":"Volume""""), scope)!!
         assertEquals(listOf(3, 1, 5.0, "5"), listOf(stepped.steps, stepped.positionOf(5.0), stepped.confirmed, stepped.format(5.0)))
-        val set = adjuster.release(2)!!
+        val set = adjuster.release(2, from = 1)!!
         assertEquals("""{"op":"set","scope":"$scope","target":"$target","edit":"${edit(1)}","value":20}""", Json.write(set.toMap()))
         assertEquals(set, ScopedSlider.parse(Json.bytes(set.toMap())))
         assertEquals(ScopedSliderAdjuster.Outcome.MOVED, adjuster.result(result(target, edit(1), "set", 20)))
         assertEquals(20.0, adjuster.shown!!.confirmed)
-        assertNull(adjuster.release(2), "the Mac's value is not sent again")
-        assertEquals(100.0, adjuster.release(3)!!.value, "a second edit of the same slider")
+        assertNull(adjuster.release(2, from = 1), "the Mac's value is not sent again")
+        assertEquals(100.0, adjuster.release(3, from = 2)!!.value, "a second edit of the same slider")
 
         // A continuous (or reversed: the Mac's value runs the same way) slider the Mac coerces: the device shows what the
         // Mac holds, not the request.
         adjuster.tapped(scope, laterTap)
         adjuster.open(open(nextTarget, laterTap, """"value":0.25,"min":0,"max":1"""), scope)!!
-        val continuous = adjuster.release(810)!!
+        val continuous = adjuster.release(810, from = 250)!!
         assertEquals(0.81, continuous.value)
         assertEquals(ScopedSliderAdjuster.Outcome.MOVED, adjuster.result(result(nextTarget, continuous.edit!!, "set", 0.8)))
         assertEquals(listOf(0.8, 800), adjuster.shown!!.let { listOf(it.confirmed, it.positionOf(it.confirmed)) })
         assertEquals("0.8", adjuster.shown!!.format(0.8))
+
+        // Going back to the Mac's value before the first result still sends, in order; the older result moves nothing.
+        val away = adjuster.release(250, from = 800)!!
+        val back = adjuster.release(800, from = 250)!!
+        assertEquals(listOf(0.25, 0.8), listOf(away.value, back.value))
+        assertEquals(ScopedSliderAdjuster.Outcome.IGNORED, adjuster.result(result(nextTarget, away.edit!!, "set", 0.25)))
+        assertEquals(listOf(0.8, 800), adjuster.shown!!.let { listOf(it.requested, it.positionOf(it.requested!!)) })
+        assertEquals(ScopedSliderAdjuster.Outcome.MOVED, adjuster.result(result(nextTarget, back.edit!!, "set", 0.8)))
+
+        // Every selectable value reads apart: a tenth on 0…100, adjacent ticks near zero, each listed value exactly.
+        val tenths = ScopedSliderAdjuster.Shown(open(target, tap, """"value":25.4,"min":0,"max":100""", scope), 25.4, null)
+        assertEquals(listOf("25.4", "25", "0"), listOf(tenths.format(25.4), tenths.format(25.0), tenths.format(-0.0)))
+        val fine = ScopedSliderAdjuster.Shown(open(target, tap, """"value":0,"min":0,"max":100,"allowed":[0,1.0E-8,0.002,100]""", scope), 0.0, null)
+        assertEquals(listOf("0", "0.00000001", "0.002", "100"), listOf(0.0, 1e-8, 0.002, 100.0).map(fine::format))
+        assertEquals(listOf(1, 2, false), listOf(fine.positionOf(1e-8), fine.positionOf(0.002), fine.same(0.0, 1e-8)))
 
         // The session hands a current open over, and writes a set for the same share once.
         val opened = mutableListOf<ScopedSlider>()
@@ -96,8 +111,8 @@ class ScopedSliderTest {
         // An old edit's result does not move a newer edit; a refusal closes it; nothing answers after it is forgotten.
         adjuster.tapped(scope, tap)
         assertNotNull(adjuster.open(open(target, tap, valid), scope))
-        val firstEdit = adjuster.release(400)!!.edit!!
-        val second = adjuster.release(600)!!
+        val firstEdit = adjuster.release(400, from = 50)!!.edit!!
+        val second = adjuster.release(600, from = 400)!!
         val secondEdit = second.edit!!
         assertEquals(ScopedSliderAdjuster.Outcome.IGNORED, adjuster.result(result(target, firstEdit, "set", 40)))
         assertEquals(ScopedSliderAdjuster.Outcome.IGNORED, adjuster.result(result(nextTarget, secondEdit, "set", 60)))
@@ -105,6 +120,15 @@ class ScopedSliderTest {
         assertEquals(ScopedSliderAdjuster.Outcome.CLOSED, adjuster.result(result(target, secondEdit, "refused", null)))
         assertNull(adjuster.shown)
         assertEquals(ScopedSliderAdjuster.Outcome.IGNORED, adjuster.result(result(target, secondEdit, "set", 60)))
+
+        // A touch that ends where it began sends nothing, not the position's rounded 0.25 for the Mac's 0.25049; a write
+        // the Mac could not read back closes it without showing any value as confirmed.
+        adjuster.tapped(scope, tap)
+        assertNotNull(adjuster.open(open(target, tap, """"value":0.25049,"min":0,"max":1"""), scope))
+        assertNull(adjuster.release(250, from = 250))
+        val unread = adjuster.release(700, from = 250)!!
+        assertEquals(ScopedSliderAdjuster.Outcome.CLOSED, adjuster.result(result(target, unread.edit!!, "set", null)))
+        assertNull(adjuster.shown)
 
         // The session drops another share's open, and a queued set whose share was replaced before the write.
         val opened = mutableListOf<ScopedSlider>()
