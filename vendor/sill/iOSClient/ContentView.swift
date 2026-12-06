@@ -465,6 +465,8 @@ struct ContentView: View {
                                      sendGesture: { client.sendViewerMirrorGesture(TrackpadGesture(gesture: $0.rawValue, fingers: $1), scope: scope) },
                                      acceptsNewPointer: { client.mirrorInputScope == scope })
                                 .frame(height: min(130, page.height / 3))
+                                // While the Dock is shown a tap on the trackpad only hides it, as on the picture.
+                                .overlay { if mirrorDock.shown { DockOutsideCatcher(tappedOutside: mirrorTappedOutsideDock) } }
                                 .padding(AppShareDesign.Space.sm)
                                 .id(scope)
                         }
@@ -473,6 +475,9 @@ struct ContentView: View {
                     .position(x: page.midX, y: page.midY)
 
                 }
+                // The rest of the screen around the picture's page (the other page of a folded screen, the
+                // trackpad's margin): a tap there hides a shown Dock too.
+                .background { if mirrorDock.shown { DockOutsideCatcher(tappedOutside: mirrorTappedOutsideDock) } }
             } else {
                 Text("Mirroring has stopped.")
                     .foregroundStyle(Palette.muted)
@@ -855,8 +860,6 @@ struct ContentView: View {
                         }
                     }
                     .frame(height: bar.height)
-                    // A tap between the buttons is a tap outside the Dock too.
-                    .background(Color.clear.contentShape(Rectangle()).onTapGesture(perform: mirrorToolbarTouched))
                 }
                 .frame(width: max(0, room.width - 2 * bar.padding), height: height)
                 .padding(.horizontal, bar.padding)
@@ -866,16 +869,22 @@ struct ContentView: View {
             .onGeometryChange(for: CGFloat.self, of: { geometry in
                 DuoPosture.read(geometry, duoEnvironment).toolbar(in: CGRect(origin: .zero, size: geometry.size)).room.width
             }) { mirrorToolbarWidth = $0 }
+            // The notice lines take no touch of their own: a tap on them reaches the catcher below.
             if let notice = client.viewerModeNotice {
                 Text(notice).font(.caption).foregroundStyle(Palette.muted)
                     .padding(.horizontal, metrics.padding)
                     .padding(.bottom, AppShareDesign.Space.xs)
+                    .allowsHitTesting(false)
             } else if client.viewerMirror?.inputPaused == true {
                 Text("Input paused while Mission Control is open.").font(.caption).foregroundStyle(Palette.muted)
                     .padding(.horizontal, metrics.padding)
                     .padding(.bottom, AppShareDesign.Space.xs)
+                    .allowsHitTesting(false)
             }
         }
+        // A tap anywhere on the toolbar outside its buttons (between them, its side padding, the notice) is a
+        // tap outside the Dock too; each button hides the Dock itself and still acts in the same tap.
+        .background(Color.clear.contentShape(Rectangle()).onTapGesture(perform: mirrorTappedOutsideDock))
         .background(Palette.bar.ignoresSafeArea(edges: .top))
 
     }
@@ -884,9 +893,9 @@ struct ContentView: View {
         client.viewerModePending != nil || client.lockWhy != nil || client.lockShade != nil
     }
 
-    /// A tap on the Mirror toolbar is a tap outside the Dock: it hides a shown Dock, and the toolbar's action
-    /// still runs in the same tap.
-    private func mirrorToolbarTouched() {
+    /// A tap outside the Dock (the Mirror toolbar, the trackpad, a blank part of the screen) hides a shown Dock;
+    /// on the toolbar its action still runs in the same tap.
+    private func mirrorTappedOutsideDock() {
         guard mirrorDock.shown else { return }
         let now = DockClock.now
         mirrorDock.tappedOutside(at: now)
@@ -899,7 +908,7 @@ struct ContentView: View {
                                      action: @escaping () -> Void) -> some View {
         BarButton(open: open, width: metrics.buttonWidth, height: metrics.buttonHeight,
                   accessibilityLabel: accessibilityLabel, action: {
-                      if !opensDock { mirrorToolbarTouched() }
+                      if !opensDock { mirrorTappedOutsideDock() }
                       action()
                   }) {
             VStack(spacing: metrics.buttonSpacing) {

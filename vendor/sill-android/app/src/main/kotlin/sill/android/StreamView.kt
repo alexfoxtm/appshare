@@ -2741,29 +2741,32 @@ class StreamView(
     }
 
     /**
-     * With the Dock shown, a touch on the picture outside it hides the Dock and goes no further. A touch on the Full
-     * Screen Mirror toolbar hides it too, and the toolbar's action still runs in the same tap; the desktop control
-     * opens and closes the Dock itself. Any touch on the picture brings the handle back.
+     * With the Dock shown, a touch anywhere outside it hides the Dock. On an input surface, the picture or the
+     * trackpad, that is all it does: the touch goes no further, so nothing reaches the Mac. Elsewhere (the header,
+     * its title, a button, a blank part of the screen) the touch goes on, so a control still acts in the same tap;
+     * Full Screen Mirror's desktop control opens and closes the Dock itself. Any touch on the picture brings the
+     * handle back.
      */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
             dockSwallowing = false
             val x = ev.x.toInt()
             val y = ev.y.toInt()
-            if (dockOffered && displayedSlot.contains(x, y)) {
-                val now = dockClock()
+            val now = dockClock()
+            val onPicture = dockOffered && displayedSlot.contains(x, y)
+            if (dockOffered && dockPresence.shown) {
                 val onDock = dockBar.visibility == VISIBLE && x >= dockBar.left && x < dockBar.right &&
                     y >= dockBar.top && y < dockBar.bottom
-                if (dockPresence.shown && !onDock) {
+                val onInput = onPicture || displayedPad?.contains(x, y) == true
+                if (!onDock && (onInput || !hits(mirrorHeaderColumns[mirrorDisplayButton] ?: mirrorDisplayButton, x, y))) {
                     setDockPresence(dockPresence.tappedOutside(now))
-                    dockSwallowing = true
-                    return true
+                    if (onInput) {
+                        dockSwallowing = true
+                        return true
+                    }
                 }
-                if (dockPresence.wantsScreenTouch(now)) setDockPresence(dockPresence.touchedScreen(now))
-            } else if (dockPresence.shown && viewerMirrorMode && hits(bar, x, y) &&
-                !hits(mirrorHeaderColumns[mirrorDisplayButton] ?: mirrorDisplayButton, x, y)) {
-                setDockPresence(dockPresence.tappedOutside(dockClock()))
             }
+            if (onPicture && dockPresence.wantsScreenTouch(now)) setDockPresence(dockPresence.touchedScreen(now))
         }
         if (dockSwallowing) {
             if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) dockSwallowing = false

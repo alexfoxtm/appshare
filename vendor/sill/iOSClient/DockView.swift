@@ -204,6 +204,20 @@ struct DockGrip: View {
     }
 }
 
+/// A clear catcher for a place outside the Dock while it is shown: a touch on it only hides the Dock and
+/// goes no further. Over an input surface beside the picture (a trackpad) nothing reaches the Mac, as on
+/// the picture; behind the content it takes the blank parts of the screen.
+struct DockOutsideCatcher: View {
+    let tappedOutside: () -> Void
+
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onEnded { _ in tappedOutside() })
+            .accessibilityHidden(true)
+    }
+}
+
 /// The Dock and its handle over the bottom of a picture, with a full-size catcher behind a shown Dock: a
 /// tap outside the Dock hides it and goes no further. `tick` keeps the 3 s and the handle's fade.
 struct DockLayer: View {

@@ -2671,6 +2671,15 @@ struct StreamScreen: View {
         windowDockNow = now
     }
 
+    /// A tap outside the windows-mode Dock (the header, its title, a button, the trackpad, a blank part of the
+    /// screen) hides a shown Dock.
+    private func windowTappedOutsideDock() {
+        guard windowDock.shown else { return }
+        let now = DockClock.now
+        windowDock.tappedOutside(at: now)
+        windowDockNow = now
+    }
+
     @ViewBuilder private var windowDockLayer: some View {
         if usesScopedViewer, scenePhase == .active, !windowPickerPresented, !settingsOpen {
             DockLayer(items: windowDockItems, icon: { client.icons[$0] }, presence: $windowDock, now: $windowDockNow,
@@ -2687,7 +2696,9 @@ struct StreamScreen: View {
         windowPickerPresented = true
     }
 
-    private func scopedHeader(fold: FoldInfo, width: CGFloat, compactMenu: Bool = false, oneRow: Bool = false) -> ScopedWindowHeader {
+    /// The windows-mode header. While the Dock is shown, any tap on it (a blank part, the title, a button) also
+    /// hides the Dock, and the header's control still acts in the same tap; otherwise the header is untouched.
+    private func scopedHeader(fold: FoldInfo, width: CGFloat, compactMenu: Bool = false, oneRow: Bool = false) -> some View {
         let pages = fold.bookHeaderWidths(in: width)
         return ScopedWindowHeader(
             client: client, window: scopedWindow, leadingInset: scopedHeaderLeadingInset, barWidth: width,
@@ -2710,6 +2721,7 @@ struct StreamScreen: View {
             menusOpened: menusOpened, menusClosed: menusClosed,
             settings: { setSettings(true) }, disconnect: requestDisconnect
         )
+        .simultaneousGesture(TapGesture().onEnded(windowTappedOutsideDock), including: windowDock.shown ? .all : .subviews)
     }
 
     private func requestDisconnect() {
@@ -2785,6 +2797,8 @@ struct StreamScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // The blank parts around the picture: a tap there hides a shown Dock too.
+        .background { if windowDock.shown { DockOutsideCatcher(tappedOutside: windowTappedOutsideDock) } }
         .background(Color.black)
         .overlay(alignment: .topLeading) {
             if let laptop, showHeader {
@@ -2805,6 +2819,8 @@ struct StreamScreen: View {
                            compose: toggleStreamKeyboard, close: toggleScopedTrackpad,
                            trackpadPointerMoved: followTrackpadPointer)
             .frame(width: width)
+            // While the Dock is shown a tap on the trackpad only hides it, as on the picture.
+            .overlay { if windowDock.shown { DockOutsideCatcher(tappedOutside: windowTappedOutsideDock) } }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .opacity(inlineFieldKeyboard ? 0 : 1)
             .allowsHitTesting(!settingsOpen && !inlineFieldKeyboard)

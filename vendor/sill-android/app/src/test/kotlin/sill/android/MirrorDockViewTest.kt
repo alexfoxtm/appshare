@@ -90,9 +90,12 @@ class MirrorDockViewTest {
         return WindowList.parse(json.toByteArray())!!
     }
 
-    /** The view as MainActivity drives it for [list]: the picture admitted, the Mirror metadata (if any) and its grant. */
+    /**
+     * The view as MainActivity drives it for [list]: the picture admitted, the Mirror metadata (if any) and its
+     * grant. Everything it would send to the Mac, pointer and keyboard alike, lands in [sent].
+     */
     private fun session(list: WindowList, inputEnabled: Boolean = false): StreamView =
-        StreamView(NamedStrings(activity), {}, {}, {}, {}, {}).apply {
+        StreamView(NamedStrings(activity), { sent.add(it) }, {}, {}, {}, {}).apply {
             activity.setContentView(this)
             onMirrorScaleChange = { saved.add(it) }
             onMirrorInput = { sent.addAll(it); true }
@@ -265,6 +268,26 @@ class MirrorDockViewTest {
         assertEquals("Display closes it again", View.GONE, stream.dock().visibility)
         stream.tapAt(187f, 400f)
         assertTrue("with no grant a tap on the picture sends nothing to the Mac", sent.isEmpty())
+    }
+
+    @Test fun aTapOnTheTrackpadHidesTheDockAndSendsNothingToTheMac() {
+        val stream = session(offer(control = true), inputEnabled = true)
+        stream.trackpadMode = true
+        stream.relayOut()
+        val pad = stream.descendants.filterIsInstance<TextView>().single { it.isShown && it.text.startsWith("Trackpad") }
+        val box = stream.boxOf(pad)
+        stream.openWithGrip()
+        assertTrue("the trackpad is outside the Dock", !Rect.intersects(box, stream.boxOf(stream.dock())))
+        stream.tapAt(box.exactCenterX(), box.exactCenterY())
+        assertEquals("a tap on the trackpad hides the Dock", View.GONE, stream.dock().visibility)
+        assertTrue("and sends nothing to the Mac: $sent", sent.isEmpty())
+        stream.openWithGrip()
+        stream.tap(stream.scaleButton())
+        assertEquals("a toolbar button still hides it", View.GONE, stream.dock().visibility)
+        assertEquals("and still acts in the same tap", PictureScale.FIT, stream.mirrorScale)
+        assertTrue(sent.isEmpty())
+        stream.tapAt(box.exactCenterX(), box.exactCenterY())
+        assertTrue("with the Dock hidden the same tap on the trackpad reaches the Mac", sent.isNotEmpty())
     }
 
     private companion object {

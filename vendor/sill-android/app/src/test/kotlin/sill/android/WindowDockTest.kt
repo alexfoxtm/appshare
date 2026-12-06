@@ -1,11 +1,13 @@
 package sill.android
 
 import android.app.Activity
+import android.graphics.Rect
 import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.widget.HorizontalScrollView
+import android.widget.TextView
 import androidx.core.view.descendants
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -24,7 +26,8 @@ import java.util.concurrent.TimeUnit
 /**
  * The windows-mode Dock in a real [StreamView]: hidden at first, its handle shows it, a tile per window of the shared
  * app and the picker tile last; a window tile switches as the header tab does and hides the Dock; a tap on the picture
- * outside it hides it and goes no further; opened with many windows, it shows the current one.
+ * outside it hides it and goes no further; opened with many windows, it shows the current one; a tap on a blank part
+ * of the header or on the title hides it, and the header's control still acts in the same tap.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE, qualifiers = "w375dp-h720dp-mdpi")
@@ -121,6 +124,44 @@ class WindowDockTest {
         val left = row.left + tile.left
         assertTrue("window 16 at ${left}..${left + tile.width} is in view at ${scroll.scrollX}..${scroll.scrollX + scroll.width}",
             left >= scroll.scrollX && left + tile.width <= scroll.scrollX + scroll.width)
+    }
+
+    /** A finger down and up at a point of the view, dispatched from its top as the system does. */
+    private fun tapAt(x: Float, y: Float) {
+        val now = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0)
+        val up = MotionEvent.obtain(now, now + 40, MotionEvent.ACTION_UP, x, y, 0)
+        stream.dispatchTouchEvent(down)
+        stream.dispatchTouchEvent(up)
+        down.recycle()
+        up.recycle()
+        shadowOf(Looper.getMainLooper()).idleFor(50, TimeUnit.MILLISECONDS)
+        stream.layOut()
+    }
+
+    private fun boxOf(target: View): Rect {
+        val box = Rect()
+        target.getDrawingRect(box)
+        stream.offsetDescendantRectToMyCoords(target, box)
+        return box
+    }
+
+    @Test fun aTapOnABlankPartOfTheHeaderOrOnTheTitleHidesTheDockAndTheHeaderStillActs() {
+        // The header's title: the shared app's name, over the shown window's title.
+        val title = stream.descendants.filterIsInstance<TextView>().single { it.isShown && it.text.toString() == "Notes" }
+        val header = (title.parent as View).parent as View
+        val bar = boxOf(header)
+        assertTrue("the header is above the Dock's picture", bar.bottom <= 360)
+        reveal()
+        tapAt(bar.left + 3f, bar.exactCenterY())
+        assertEquals("a tap on a blank part of the header hides the Dock", View.GONE, dock().visibility)
+        assertTrue("and does nothing else", switches.isEmpty() && chosen == 0)
+        reveal()
+        val text = boxOf(title)
+        tapAt(text.exactCenterX(), text.exactCenterY())
+        assertEquals("a tap on the title hides the Dock", View.GONE, dock().visibility)
+        assertEquals("and the title still opens the picker in the same tap", 1, chosen)
+        assertTrue(switches.isEmpty())
     }
 
     @Test fun theShownWindowClosingTakesTheDockAway() {
