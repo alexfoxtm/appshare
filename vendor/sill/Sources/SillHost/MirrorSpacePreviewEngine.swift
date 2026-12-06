@@ -6,9 +6,11 @@ import StreamProtocol
 ///
 /// The caller sends it. This type does not publish the window list and does not ask for a keyframe.
 /// One capture pass runs at a time. Cancelling a pass keeps its slot until that pass has returned.
+/// Each pass walks due Spaces ordered by last attempt (never attempted first, ties in catalog order) so
+/// slow or hung windows on any number of Spaces cannot starve a healthy Space.
 /// A screenshot uses the thumbnail path's timeout. The first one that does not return records that Space's
-/// attempt and ends the pass so other due Spaces are not starved, and a picture that arrives after that
-/// pass ended is not stored. A pass that is no longer for the live grant sends nothing.
+/// attempt and ends the pass, and a picture that arrives after that pass ended is not stored.
+/// A pass that is no longer for the live grant sends nothing.
 @MainActor
 final class MirrorSpacePreviewEngine {
     struct Desk {
@@ -50,6 +52,12 @@ final class MirrorSpacePreviewEngine {
         var minimized: @MainActor (Set<pid_t>) -> [MirrorSpacePreviews.WindowMark]
         var spaces: @MainActor (CGWindowID) -> [String]
         var now: @MainActor () -> TimeInterval
+    }
+
+    private struct Target {
+        var desk: Desk
+        var space: String
+        var key: String
     }
 
     private let environment: Environment
@@ -100,18 +108,27 @@ final class MirrorSpacePreviewEngine {
         let open = MirrorSpacePreviews.Decision(flagged: flagged, holdsGrant: holdsGrant, locked: locked,
                                                 switching: switching, secondsSinceRefresh: nil, bytesChanged: true)
         var listed: [MirrorSpacePreviews.Desk] = []
+        var byKey: [String: Target] = [:]
         for desk in pictured {
             for space in desk.ids {
-                listed.append(.init(display: desk.displayUUID, space: space, streamed: desk.streamed && space == desk.current))
+                let streamed = desk.streamed && space == desk.current
+                listed.append(.init(display: desk.displayUUID, space: space, streamed: streamed))
+                let key = MirrorSpacePreviews.Store.key(display: desk.displayUUID, space: space)
+                if !streamed, byKey[key] == nil {
+                    byKey[key] = Target(desk: desk, space: space, key: key)
+                }
             }
         }
-        let due = Set(MirrorSpacePreviews.due(desks: listed, store: store, now: now, decision: open))
-        guard !due.isEmpty, live() else { return }
+        let orderedDue = MirrorSpacePreviews.orderDue(
+            MirrorSpacePreviews.due(desks: listed, store: store, now: now, decision: open),
+            store: store
+        )
+        let targets = orderedDue.compactMap { byKey[$0] }
+        guard !targets.isEmpty, live() else { return }
         guard let token = pass.start() else { return }
-        let snapshot = pictured
         let job = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.capture(desks: snapshot, due: due, passStarted: now, token: token,
+            await self.capture(targets: targets, passStarted: now, token: token,
                                live: live, admitsApplication: admitsApplication, send: send)
             // A later pass cannot start until finish, so this task is still the current one.
             self.task = nil
@@ -120,7 +137,7 @@ final class MirrorSpacePreviewEngine {
         task = job
     }
 
-    private func capture(desks: [Desk], due: Set<String>, passStarted: TimeInterval, token: MirrorSpacePreviews.Pass.Token,
+    private func capture(targets: [Target], passStarted: TimeInterval, token: MirrorSpacePreviews.Pass.Token,
                          live: @MainActor () -> Bool, admitsApplication: @MainActor (pid_t?) -> Bool,
                          send: @MainActor (Data) -> Void) async {
         guard pass.current(token), live() else { return }
@@ -139,61 +156,61 @@ final class MirrorSpacePreviewEngine {
             placed.append((window, order, environment.spaces(window.id)))
         }
         var shots: [CGWindowID: CGImage?] = [:]
-        for desk in desks {
-            for space in desk.ids {
-                let key = MirrorSpacePreviews.Store.key(display: desk.displayUUID, space: space)
-                guard due.contains(key), pass.current(token), live() else { continue }
-                let streamed = desk.streamed && space == desk.current
-                guard !streamed else { continue }
-                let chosen = placed.filter { $0.spaces.contains(space) }.prefix(MirrorSpacePreviews.windowCap)
-                var images: [CGImage?] = []
-                var frames: [MirrorSpacePreviews.Window] = []
-                for item in chosen {
-                    guard pass.current(token), live() else { return }
-                    guard admitsApplication(item.window.pid) else { continue }
-                    let image: CGImage?
-                    if let cached = shots[item.window.id] {
-                        image = cached
-                    } else {
-                        let fetched = await item.window.capture()
-                        switch MirrorSpacePreviews.ShotBudget.decide(returned: !fetched.hung,
-                                                                      passCurrent: pass.current(token) && live(),
-                                                                      hasImage: fetched.image != nil) {
-                        case .endPass:
-                            store.touch(key, at: MirrorSpacePreviews.refreshStamp(produced: environment.now(), passStarted: passStarted))
-                            pass.cancel()
-                            return
-                        case .discard:
-                            return
-                        case .blank, .keep:
-                            guard admitsApplication(item.window.pid) else { continue }
-                            let taken = fetched.image
-                            shots[item.window.id] = taken
-                            image = taken
-                        }
-                    }
-                    guard pass.current(token), live() else { return }
-                    images.append(image)
-                    frames.append(.init(frame: item.window.frame, minimized: false, order: item.order))
-                }
-                guard let composed = MirrorSpacePreviews.compose(images: images, windows: frames, display: desk.bounds,
-                                                                 card: MirrorSpacePreviews.card, background: nil),
-                      let jpeg = MirrorSpacePreviews.jpegData(composed, maxBytes: MirrorWorkspacePreview.maxBytes - MirrorWorkspacePreview.prefixBytes),
-                      let display = UUID(uuidString: desk.displayUUID), let spaceID = UInt64(space), spaceID > 0,
-                      let payload = MirrorWorkspacePreview.encode(display: display, space: spaceID, jpeg: jpeg) else {
-                    if pass.current(token), live() {
+        for target in targets {
+            guard pass.current(token), live() else { return }
+            let desk = target.desk
+            let space = target.space
+            let key = target.key
+            let streamed = desk.streamed && space == desk.current
+            guard !streamed else { continue }
+            let chosen = placed.filter { $0.spaces.contains(space) }.prefix(MirrorSpacePreviews.windowCap)
+            var images: [CGImage?] = []
+            var frames: [MirrorSpacePreviews.Window] = []
+            for item in chosen {
+                guard pass.current(token), live() else { return }
+                guard admitsApplication(item.window.pid) else { continue }
+                let image: CGImage?
+                if let cached = shots[item.window.id] {
+                    image = cached
+                } else {
+                    let fetched = await item.window.capture()
+                    switch MirrorSpacePreviews.ShotBudget.decide(returned: !fetched.hung,
+                                                                  passCurrent: pass.current(token) && live(),
+                                                                  hasImage: fetched.image != nil) {
+                    case .endPass:
                         store.touch(key, at: MirrorSpacePreviews.refreshStamp(produced: environment.now(), passStarted: passStarted))
+                        pass.cancel()
+                        return
+                    case .discard:
+                        return
+                    case .blank, .keep:
+                        guard admitsApplication(item.window.pid) else { continue }
+                        let taken = fetched.image
+                        shots[item.window.id] = taken
+                        image = taken
                     }
-                    continue
                 }
                 guard pass.current(token), live() else { return }
-                let produced = MirrorSpacePreviews.refreshStamp(produced: environment.now(), passStarted: passStarted)
-                if store.changed(key, bytes: jpeg) {
-                    store.store(key, bytes: jpeg, at: produced)
-                    send(payload)
-                } else {
-                    store.touch(key, at: produced)
+                images.append(image)
+                frames.append(.init(frame: item.window.frame, minimized: false, order: item.order))
+            }
+            guard let composed = MirrorSpacePreviews.compose(images: images, windows: frames, display: desk.bounds,
+                                                             card: MirrorSpacePreviews.card, background: nil),
+                  let jpeg = MirrorSpacePreviews.jpegData(composed, maxBytes: MirrorWorkspacePreview.maxBytes - MirrorWorkspacePreview.prefixBytes),
+                  let display = UUID(uuidString: desk.displayUUID), let spaceID = UInt64(space), spaceID > 0,
+                  let payload = MirrorWorkspacePreview.encode(display: display, space: spaceID, jpeg: jpeg) else {
+                if pass.current(token), live() {
+                    store.touch(key, at: MirrorSpacePreviews.refreshStamp(produced: environment.now(), passStarted: passStarted))
                 }
+                continue
+            }
+            guard pass.current(token), live() else { return }
+            let produced = MirrorSpacePreviews.refreshStamp(produced: environment.now(), passStarted: passStarted)
+            if store.changed(key, bytes: jpeg) {
+                store.store(key, bytes: jpeg, at: produced)
+                send(payload)
+            } else {
+                store.touch(key, at: produced)
             }
         }
     }

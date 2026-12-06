@@ -152,20 +152,42 @@ enum MirrorSpacePreviews {
         return keys
     }
 
+    /// Order due Spaces for a capture pass: never-attempted Spaces first, then least recently
+    /// attempted Spaces, breaking ties by catalog order.
+    static func orderDue(_ keys: [String], store: Store) -> [String] {
+        keys.enumerated().sorted { left, right in
+            switch (store.lastAttempt(left.element), store.lastAttempt(right.element)) {
+            case (nil, nil):
+                return left.offset < right.offset
+            case (nil, .some):
+                return true
+            case (.some, nil):
+                return false
+            case (.some(let a), .some(let b)):
+                return a == b ? left.offset < right.offset : a < b
+            }
+        }.map(\.element)
+    }
+
     struct Store {
         private var pictures: [String: Data] = [:]
         private var refreshed: [String: TimeInterval] = [:]
+        private var attempts: [String: UInt64] = [:]
+        private var nextAttempt: UInt64 = 0
 
         static func key(display: String, space: String) -> String { display + ":" + space }
 
         mutating func reset() {
             pictures.removeAll()
             refreshed.removeAll()
+            attempts.removeAll()
+            nextAttempt = 0
         }
 
         mutating func retain(_ keys: Set<String>) {
             pictures = pictures.filter { keys.contains($0.key) }
             refreshed = refreshed.filter { keys.contains($0.key) }
+            attempts = attempts.filter { keys.contains($0.key) }
         }
 
         func picture(_ key: String) -> Data? { pictures[key] }
@@ -175,10 +197,12 @@ enum MirrorSpacePreviews {
         mutating func store(_ key: String, bytes: Data, at time: TimeInterval) {
             pictures[key] = bytes
             refreshed[key] = time
+            recordAttempt(key)
         }
 
         mutating func touch(_ key: String, at time: TimeInterval) {
             refreshed[key] = time
+            recordAttempt(key)
         }
 
         func secondsSince(_ key: String, now: TimeInterval) -> TimeInterval? {
@@ -187,9 +211,18 @@ enum MirrorSpacePreviews {
             return now - at
         }
 
-        /// Drop the JPEGs sent to one viewer and keep each Space's refresh time.
+        func lastAttempt(_ key: String) -> UInt64? {
+            attempts[key]
+        }
+
+        /// Drop the JPEGs sent to one viewer and keep each Space's refresh time and attempt order.
         mutating func forgetSent() {
             pictures.removeAll()
+        }
+
+        private mutating func recordAttempt(_ key: String) {
+            nextAttempt += 1
+            attempts[key] = nextAttempt
         }
     }
 

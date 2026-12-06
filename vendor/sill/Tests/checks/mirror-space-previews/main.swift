@@ -310,6 +310,25 @@ check("fixed-list Mirror admits only a still-running app with matching launch da
         && !MirrorSpacePreviews.admitsWindow(pid: nil, ownPID: 999, includedApplications: fixedAllowed, runningLaunchDate: { runningApps[$0] })
         && !MirrorSpacePreviews.admitsWindow(pid: 999, ownPID: 999, includedApplications: fixedAllowed, runningLaunchDate: { runningApps[$0] }))
 
+var orderStore = MirrorSpacePreviews.Store()
+let catalogKeys = ["d:2", "d:3", "d:4", "d:5"]
+check("orderDue starts in catalog order when no Space has been attempted",
+      MirrorSpacePreviews.orderDue(catalogKeys, store: orderStore) == ["d:2", "d:3", "d:4", "d:5"])
+orderStore.touch("d:3", at: 100)
+orderStore.touch("d:2", at: 100)
+check("orderDue puts never-attempted Spaces first, then least recently attempted even on equal timestamps",
+      MirrorSpacePreviews.orderDue(catalogKeys, store: orderStore) == ["d:4", "d:5", "d:3", "d:2"])
+orderStore.store("d:4", bytes: Data([4]), at: 102)
+orderStore.forgetSent()
+check("forgetSent keeps attempt order",
+      MirrorSpacePreviews.orderDue(catalogKeys, store: orderStore) == ["d:5", "d:3", "d:2", "d:4"])
+orderStore.retain(["d:2", "d:4", "d:5"])
+let afterRetain = MirrorSpacePreviews.orderDue(["d:2", "d:3", "d:4", "d:5"], store: orderStore)
+orderStore.reset()
+let afterReset = MirrorSpacePreviews.orderDue(catalogKeys, store: orderStore)
+check("retain drops a removed Space's attempt record and reset restores catalog order",
+      afterRetain == ["d:3", "d:5", "d:2", "d:4"] && afterReset == ["d:2", "d:3", "d:4", "d:5"])
+
 await runEngineChecks()
 
 final class OnceGate: @unchecked Sendable {
@@ -336,16 +355,23 @@ final class LockedBox<Value>: @unchecked Sendable {
 }
 
 func boundedSyntheticShot(timeout: TimeInterval,
+                          onTimeout: (@Sendable () -> Void)? = nil,
                           invoke: @escaping @Sendable (@escaping @Sendable ((UInt8, UInt8, UInt8)?) -> Void) -> Void) async -> MirrorSpacePreviewEngine.Fetch {
     let once = OnceGate()
     let deadline = DispatchTime.now() + timeout
     let outcome: (timedOut: Bool, color: (UInt8, UInt8, UInt8)?) = await withCheckedContinuation { continuation in
         DispatchQueue.global().asyncAfter(deadline: deadline) {
-            if once.first() { continuation.resume(returning: (true, nil)) }
+            if once.first() {
+                onTimeout?()
+                continuation.resume(returning: (true, nil))
+            }
         }
         DispatchQueue.global(qos: .utility).async {
             guard DispatchTime.now() < deadline else {
-                if once.first() { continuation.resume(returning: (true, nil)) }
+                if once.first() {
+                    onTimeout?()
+                    continuation.resume(returning: (true, nil))
+                }
                 return
             }
             invoke { color in
@@ -359,6 +385,17 @@ func boundedSyntheticShot(timeout: TimeInterval,
           let image = MirrorSpacePreviews.solid(size: CGSize(width: 20, height: 20),
                                                 red: color.0, green: color.1, blue: color.2) else { return .empty }
     return .ready(image)
+}
+
+func fairBeforeRepeat(_ requests: [CGWindowID], allDue: Set<CGWindowID>) -> Bool {
+    for index in requests.indices {
+        let id = requests[index]
+        if let next = requests[(index + 1)...].firstIndex(of: id) {
+            let between = Set(requests[(index + 1)..<next])
+            if !allDue.subtracting([id]).isSubset(of: between) { return false }
+        }
+    }
+    return true
 }
 
 func decodeJPEG(_ data: Data) -> CGImage? {
@@ -869,6 +906,514 @@ func runEngineChecks() async {
         let pixel = card.map { sample($0, 104, 66) }
         check("normal Mirror without a fixed list still pictures later-launched apps and excludes own windows",
               done && starts.withLock { $0 } == [41] && pixel.map { closeColor($0, 20, 200, 60) } == true)
+    }
+
+    // 9. Reviewer's six-slow case through the production engine with the real 2 s ShotBudget.timeout:
+    //    Spaces 2-7 return after 2.25 s, Space 8 after 10 ms. Space 8's card arrives within 7 passes
+    //    even after Space 2 becomes due again, and no slow Space jumps ahead or violates its 10 s interval.
+    do {
+        let starts = LockedBox<[(id: CGWindowID, at: TimeInterval)]>([])
+        let timeoutFinished = LockedBox<[CGWindowID: TimeInterval]>([:])
+        func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+        func makeWindow(id: CGWindowID) -> MirrorSpacePreviewEngine.SourceWindow {
+            MirrorSpacePreviewEngine.SourceWindow(id: id, pid: 100, own: false, windowLayer: 0, frame: fullFrame) {
+                let result = await boundedSyntheticShot(timeout: MirrorSpacePreviews.ShotBudget.timeout) { done in
+                    starts.withLock { $0.append((id, ProcessInfo.processInfo.systemUptime)) }
+                    let delay: TimeInterval = (2...7).contains(id) ? 2.25 : 0.01
+                    let color: (UInt8, UInt8, UInt8) = id == 8 ? (20, 200, 60) : (200, 60, 40)
+                    DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
+                        done(color)
+                    }
+                }
+                if result.hung {
+                    timeoutFinished.withLock { if $0[id] == nil { $0[id] = now() } }
+                }
+                return result
+            }
+        }
+
+        let engine = MirrorSpacePreviewEngine(environment: .init(
+            windows: { (2...8).map { makeWindow(id: CGWindowID($0)) } },
+            minimized: { _ in [] },
+            spaces: { [String($0)] },
+            now: now
+        ))
+        let recipient = NSObject()
+        let desk = MirrorSpacePreviewEngine.Desk(displayUUID: UUID().uuidString.lowercased(), bounds: bounds,
+                                                 current: "1", ids: (1...8).map(String.init), streamed: true)
+        var sent: [MirrorWorkspacePreview] = []
+        var card8Pass: Int?
+        for passNumber in 1...7 {
+            engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                            locked: false, switching: false, now: now(), desks: [desk],
+                            live: { true }, admitsApplication: { _ in true },
+                            send: {
+                                if let decoded = MirrorWorkspacePreview.decode($0) {
+                                    sent.append(decoded)
+                                    if decoded.space == 8 && card8Pass == nil { card8Pass = passNumber }
+                                }
+                            })
+            let ended = await waitUntil({ !engine.passInFlight }, timeout: 3.5)
+            precondition(ended)
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let requested = starts.withLock { $0 }
+        let ids = requested.map(\.id)
+        let ends = timeoutFinished.withLock { $0 }
+        let allDue = Set((2...8).map(CGWindowID.init))
+        let intervalsHeld = {
+            var seen = Set<CGWindowID>()
+            for entry in requested {
+                if !seen.insert(entry.id).inserted {
+                    guard let firstEnd = ends[entry.id],
+                          entry.at - firstEnd >= MirrorSpacePreviews.refreshInterval - 0.05 else {
+                        return false
+                    }
+                }
+            }
+            return true
+        }()
+        let card8Pixel = sent.first(where: { $0.space == 8 }).flatMap { decodeJPEG($0.jpeg) }.map { sample($0, 104, 66) }
+        check("reviewer six-slow case (real 2 s budget): Space 8's card arrives within 7 passes without starvation",
+              card8Pass != nil && card8Pass! <= 7
+                && card8Pixel.map { closeColor($0, 20, 200, 60) } == true
+                && fairBeforeRepeat(ids, allDue: allDue)
+                && intervalsHeld)
+    }
+
+    // 10. K slow Spaces before one healthy Space for K = 1, 3, 6, and 7:
+    //     each healthy card arrives within K+1 passes, and no slow Space is retried before every other
+    //     due Space had its turn or before its own 10 s interval.
+    for k in [1, 3, 6, 7] {
+        let slowRange = 2...(k + 1)
+        let healthyID = CGWindowID(k + 2)
+        let clockBox = LockedBox<TimeInterval>(1_000)
+        let starts = LockedBox<[(id: CGWindowID, at: TimeInterval)]>([])
+        let timeoutEnds = LockedBox<[CGWindowID: TimeInterval]>([:])
+        let shotTimeout: TimeInterval = 0.05
+
+        func makeWindow(id: CGWindowID) -> MirrorSpacePreviewEngine.SourceWindow {
+            MirrorSpacePreviewEngine.SourceWindow(id: id, pid: 100, own: false, windowLayer: 0, frame: fullFrame) {
+                let result = await boundedSyntheticShot(timeout: shotTimeout, onTimeout: {
+                    clockBox.withLock { $0 += MirrorSpacePreviews.ShotBudget.timeout }
+                }) { done in
+                    let t = clockBox.withLock { $0 }
+                    starts.withLock { $0.append((id, t)) }
+                    let isSlow = slowRange.contains(Int(id))
+                    let delay: TimeInterval = isSlow ? 0.15 : 0.005
+                    let color: (UInt8, UInt8, UInt8) = isSlow ? (200, 60, 40) : (20, 200, 60)
+                    DispatchQueue.global().asyncAfter(deadline: .now() + delay) { done(color) }
+                }
+                if result.hung {
+                    let t = clockBox.withLock { $0 }
+                    timeoutEnds.withLock { if $0[id] == nil { $0[id] = t } }
+                }
+                return result
+            }
+        }
+
+        let engine = MirrorSpacePreviewEngine(environment: .init(
+            windows: { (2...(k + 2)).map { makeWindow(id: CGWindowID($0)) } },
+            minimized: { _ in [] },
+            spaces: { [String($0)] },
+            now: { clockBox.withLock { $0 } }
+        ))
+        let recipient = NSObject()
+        let desk = MirrorSpacePreviewEngine.Desk(displayUUID: UUID().uuidString.lowercased(), bounds: bounds,
+                                                 current: "1", ids: (1...(k + 2)).map(String.init), streamed: true)
+        var sent: [MirrorWorkspacePreview] = []
+        var healthyPass: Int?
+        for passNumber in 1...(k + 1) {
+            engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                            locked: false, switching: false, now: clockBox.withLock { $0 }, desks: [desk],
+                            live: { true }, admitsApplication: { _ in true },
+                            send: {
+                                if let decoded = MirrorWorkspacePreview.decode($0) {
+                                    sent.append(decoded)
+                                    if decoded.space == UInt64(healthyID) && healthyPass == nil { healthyPass = passNumber }
+                                }
+                            })
+            let ended = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+            precondition(ended)
+            clockBox.withLock { $0 += 0.1 }
+        }
+        let requested = starts.withLock { $0 }
+        let ids = requested.map(\.id)
+        let ends = timeoutEnds.withLock { $0 }
+        let allDue = Set((2...(k + 2)).map(CGWindowID.init))
+        let intervalsHeld = {
+            var seen = Set<CGWindowID>()
+            for entry in requested {
+                if !seen.insert(entry.id).inserted {
+                    guard let firstEnd = ends[entry.id],
+                          entry.at - firstEnd >= MirrorSpacePreviews.refreshInterval else {
+                        return false
+                    }
+                }
+            }
+            return true
+        }()
+        let pixel = sent.first(where: { $0.space == UInt64(healthyID) }).flatMap { decodeJPEG($0.jpeg) }.map { sample($0, 104, 66) }
+        check("K=\(k) slow Spaces before one healthy Space: healthy card arrives within \(k + 1) passes with fair order",
+              healthyPass != nil && healthyPass! <= k + 1
+                && pixel.map { closeColor($0, 20, 200, 60) } == true
+                && fairBeforeRepeat(ids, allDue: allDue)
+                && intervalsHeld)
+    }
+
+    // 10b. Delayed-poll check for K = 3: even if 11 s pass after Pass 1 (so Space 2 is due again at Pass 2),
+    //      Spaces 3, 4, and healthy Space 5 still take their turns before Space 2 is retried.
+    do {
+        let clockBox = LockedBox<TimeInterval>(1_500)
+        let starts = LockedBox<[CGWindowID]>([])
+        let shotTimeout: TimeInterval = 0.05
+        func makeWindow(id: CGWindowID) -> MirrorSpacePreviewEngine.SourceWindow {
+            MirrorSpacePreviewEngine.SourceWindow(id: id, pid: 100, own: false, windowLayer: 0, frame: fullFrame) {
+                await boundedSyntheticShot(timeout: shotTimeout, onTimeout: {
+                    clockBox.withLock { $0 += MirrorSpacePreviews.ShotBudget.timeout }
+                }) { done in
+                    starts.withLock { $0.append(id) }
+                    let delay: TimeInterval = id <= 4 ? 0.15 : 0.005
+                    DispatchQueue.global().asyncAfter(deadline: .now() + delay) { done((20, 200, 60)) }
+                }
+            }
+        }
+        let engine = MirrorSpacePreviewEngine(environment: .init(
+            windows: { (2...5).map { makeWindow(id: CGWindowID($0)) } },
+            minimized: { _ in [] },
+            spaces: { [String($0)] },
+            now: { clockBox.withLock { $0 } }
+        ))
+        let recipient = NSObject()
+        let desk = MirrorSpacePreviewEngine.Desk(displayUUID: UUID().uuidString.lowercased(), bounds: bounds,
+                                                 current: "1", ids: ["1", "2", "3", "4", "5"], streamed: true)
+        var sent: [UInt64] = []
+        for passNumber in 1...4 {
+            engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                            locked: false, switching: false, now: clockBox.withLock { $0 }, desks: [desk],
+                            live: { true }, admitsApplication: { _ in true },
+                            send: { if let decoded = MirrorWorkspacePreview.decode($0) { sent.append(decoded.space) } })
+            let ended = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+            precondition(ended)
+            // After Pass 1, jump 11 s so Space 2 is already past its 10 s interval.
+            clockBox.withLock { $0 += (passNumber == 1 ? 11.0 : 0.1) }
+        }
+        let ids = starts.withLock { $0 }
+        check("K=3 with delayed poll past Space 2's interval still gives 3, 4, and 5 a turn before retrying Space 2",
+              ids == [2, 3, 4, 5, 2] && sent == [5]
+                && fairBeforeRepeat(ids, allDue: [2, 3, 4, 5]))
+    }
+
+    // 11. Neighbour: every Space slow (7 slow Spaces, 2 full rounds) — each tried in turn, nothing sent,
+    //     every pass stays bounded to one timed-out capture, and intervals hold.
+    do {
+        let clockBox = LockedBox<TimeInterval>(2_000)
+        let starts = LockedBox<[(id: CGWindowID, at: TimeInterval)]>([])
+        let firstEnd = LockedBox<[CGWindowID: TimeInterval]>([:])
+        let shotTimeout: TimeInterval = 0.04
+        func makeSlow(id: CGWindowID) -> MirrorSpacePreviewEngine.SourceWindow {
+            MirrorSpacePreviewEngine.SourceWindow(id: id, pid: 100, own: false, windowLayer: 0, frame: fullFrame) {
+                let result = await boundedSyntheticShot(timeout: shotTimeout, onTimeout: {
+                    clockBox.withLock { $0 += MirrorSpacePreviews.ShotBudget.timeout }
+                }) { done in
+                    let t = clockBox.withLock { $0 }
+                    starts.withLock { $0.append((id, t)) }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) { done((200, 60, 40)) }
+                }
+                if result.hung {
+                    let t = clockBox.withLock { $0 }
+                    firstEnd.withLock { if $0[id] == nil { $0[id] = t } }
+                }
+                return result
+            }
+        }
+        let engine = MirrorSpacePreviewEngine(environment: .init(
+            windows: { (2...8).map { makeSlow(id: CGWindowID($0)) } },
+            minimized: { _ in [] },
+            spaces: { [String($0)] },
+            now: { clockBox.withLock { $0 } }
+        ))
+        let recipient = NSObject()
+        let desk = MirrorSpacePreviewEngine.Desk(displayUUID: UUID().uuidString.lowercased(), bounds: bounds,
+                                                 current: "1", ids: (1...8).map(String.init), streamed: true)
+        var sent: [UInt64] = []
+        var allBounded = true
+        for _ in 1...14 {
+            let beforeCount = starts.withLock { $0.count }
+            let wallStart = ProcessInfo.processInfo.systemUptime
+            engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                            locked: false, switching: false, now: clockBox.withLock { $0 }, desks: [desk],
+                            live: { true }, admitsApplication: { _ in true },
+                            send: { if let decoded = MirrorWorkspacePreview.decode($0) { sent.append(decoded.space) } })
+            let ended = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+            let wallElapsed = ProcessInfo.processInfo.systemUptime - wallStart
+            let passCaptures = starts.withLock { $0.count } - beforeCount
+            if !ended || passCaptures != 1 || wallElapsed >= 0.35 { allBounded = false }
+            clockBox.withLock { $0 += 0.1 }
+        }
+        let requested = starts.withLock { $0 }
+        let ids = requested.map(\.id)
+        let ends = firstEnd.withLock { $0 }
+        let expected: [CGWindowID] = [2, 3, 4, 5, 6, 7, 8, 2, 3, 4, 5, 6, 7, 8]
+        let intervalsOK = requested.count == 14 && (0..<7).allSatisfy { idx in
+            let second = requested[idx + 7]
+            guard let end = ends[second.id] else { return false }
+            return second.at - end >= MirrorSpacePreviews.refreshInterval
+        }
+        check("when every Space is slow, each is tried in turn across rounds, nothing sends, and every pass is bounded",
+              ids == expected && sent.isEmpty && allBounded && intervalsOK)
+    }
+
+    // 12. Neighbour: slow Spaces become fast again — all cards arrive after their intervals.
+    do {
+        let clockBox = LockedBox<TimeInterval>(3_000)
+        let slowBox = LockedBox<Bool>(true)
+        let shotTimeout: TimeInterval = 0.04
+        func colorFor(_ id: CGWindowID) -> (UInt8, UInt8, UInt8) {
+            (UInt8(20 + Int(id) * 25), UInt8(220 - Int(id) * 20), 80)
+        }
+        func makeWindow(id: CGWindowID) -> MirrorSpacePreviewEngine.SourceWindow {
+            MirrorSpacePreviewEngine.SourceWindow(id: id, pid: 100, own: false, windowLayer: 0, frame: fullFrame) {
+                await boundedSyntheticShot(timeout: shotTimeout, onTimeout: {
+                    clockBox.withLock { $0 += MirrorSpacePreviews.ShotBudget.timeout }
+                }) { done in
+                    let isSlow = (2...7).contains(id) && slowBox.withLock { $0 }
+                    let delay: TimeInterval = isSlow ? 0.15 : 0.005
+                    DispatchQueue.global().asyncAfter(deadline: .now() + delay) { done(colorFor(id)) }
+                }
+            }
+        }
+        let engine = MirrorSpacePreviewEngine(environment: .init(
+            windows: { (2...8).map { makeWindow(id: CGWindowID($0)) } },
+            minimized: { _ in [] },
+            spaces: { [String($0)] },
+            now: { clockBox.withLock { $0 } }
+        ))
+        let recipient = NSObject()
+        let desk = MirrorSpacePreviewEngine.Desk(displayUUID: UUID().uuidString.lowercased(), bounds: bounds,
+                                                 current: "1", ids: (1...8).map(String.init), streamed: true)
+        var sent: [UInt64: MirrorWorkspacePreview] = [:]
+        for _ in 1...7 {
+            engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                            locked: false, switching: false, now: clockBox.withLock { $0 }, desks: [desk],
+                            live: { true }, admitsApplication: { _ in true },
+                            send: { if let decoded = MirrorWorkspacePreview.decode($0) { sent[decoded.space] = decoded } })
+            let ended = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+            precondition(ended)
+            clockBox.withLock { $0 += 0.1 }
+        }
+        let only8WhileSlow = Set(sent.keys) == [8]
+        // Slow Spaces recover; advance past all 10 s intervals and run one pass.
+        slowBox.withLock { $0 = false }
+        clockBox.withLock { $0 += 11.0 }
+        engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                        locked: false, switching: false, now: clockBox.withLock { $0 }, desks: [desk],
+                        live: { true }, admitsApplication: { _ in true },
+                        send: { if let decoded = MirrorWorkspacePreview.decode($0) { sent[decoded.space] = decoded } })
+        let recovered = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+        let allPixelsMatch = (2...8).allSatisfy { id in
+            let expected = colorFor(CGWindowID(id))
+            guard let card = sent[UInt64(id)], let img = decodeJPEG(card.jpeg) else { return false }
+            return closeColor(sample(img, 104, 66), expected.0, expected.1, expected.2)
+        }
+        check("when slow Spaces become fast again, all cards arrive with their pixels",
+              only8WhileSlow && recovered && Set(sent.keys) == Set((2...8).map(UInt64.init)) && allPixelsMatch)
+    }
+
+    // 13. Neighbour: a Space removed from or added to the catalog between passes.
+    do {
+        let clockBox = LockedBox<TimeInterval>(4_000)
+        let starts = LockedBox<[CGWindowID]>([])
+        let shotTimeout: TimeInterval = 0.04
+        let slowIDs: Set<CGWindowID> = [2, 3, 4, 5, 6, 7]
+        func makeWindow(id: CGWindowID) -> MirrorSpacePreviewEngine.SourceWindow {
+            MirrorSpacePreviewEngine.SourceWindow(id: id, pid: 100, own: false, windowLayer: 0, frame: fullFrame) {
+                await boundedSyntheticShot(timeout: shotTimeout, onTimeout: {
+                    clockBox.withLock { $0 += MirrorSpacePreviews.ShotBudget.timeout }
+                }) { done in
+                    starts.withLock { $0.append(id) }
+                    let delay: TimeInterval = slowIDs.contains(id) ? 0.15 : 0.005
+                    DispatchQueue.global().asyncAfter(deadline: .now() + delay) { done((20, 200, 60)) }
+                }
+            }
+        }
+        var activeIDs: [CGWindowID] = [2, 3, 4, 5, 6, 7, 8]
+        let engine = MirrorSpacePreviewEngine(environment: .init(
+            windows: { activeIDs.map { makeWindow(id: $0) } },
+            minimized: { _ in [] },
+            spaces: { [String($0)] },
+            now: { clockBox.withLock { $0 } }
+        ))
+        let recipient = NSObject()
+        let displayUUID = UUID().uuidString.lowercased()
+        var sent: [UInt64] = []
+        func runPass(spaceIDs: [String]) async {
+            let desk = MirrorSpacePreviewEngine.Desk(displayUUID: displayUUID, bounds: bounds,
+                                                     current: "1", ids: spaceIDs, streamed: true)
+            engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                            locked: false, switching: false, now: clockBox.withLock { $0 }, desks: [desk],
+                            live: { true }, admitsApplication: { _ in true },
+                            send: { if let decoded = MirrorWorkspacePreview.decode($0) { sent.append(decoded.space) } })
+            let ended = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+            precondition(ended)
+        }
+
+        // Pass 1 times out on Space 2; Pass 2 times out on Space 3.
+        await runPass(spaceIDs: ["1", "2", "3", "4", "5", "6", "7", "8"])
+        clockBox.withLock { $0 += 0.1 }
+        await runPass(spaceIDs: ["1", "2", "3", "4", "5", "6", "7", "8"])
+        // Remove Space 3 (the Space just attempted) and jump 11 s so Space 2 is due again.
+        activeIDs = [2, 4, 5, 6, 7, 8]
+        clockBox.withLock { $0 += 11.0 }
+        for _ in 1...5 {
+            await runPass(spaceIDs: ["1", "2", "4", "5", "6", "7", "8"])
+            clockBox.withLock { $0 += 0.1 }
+        }
+        let afterRemoveStarts = starts.withLock { $0 }
+        let removeOK = afterRemoveStarts.prefix(7) == [2, 3, 4, 5, 6, 7, 8] && sent == [8]
+
+        // Now add Space 9 (healthy, never attempted) while slow Spaces 2..7 are all due again.
+        activeIDs = [2, 4, 5, 6, 7, 8, 9]
+        clockBox.withLock { $0 += 11.0 }
+        let beforeAddCount = starts.withLock { $0.count }
+        await runPass(spaceIDs: ["1", "2", "4", "5", "6", "7", "8", "9"])
+        let addedPassStarts = Array(starts.withLock { $0 }[beforeAddCount...])
+        check("removing the last-attempted Space does not reset fairness, and a newly added Space runs ahead of slow Spaces",
+              removeOK && addedPassStarts.first == 9 && sent.contains(9))
+    }
+
+    // 14. Neighbour: the current Space changes — the former current Space at the tail of the catalog
+    //     (first never attempted, then older than slow Spaces) runs ahead of earlier due slow Spaces,
+    //     and the new current Space is skipped.
+    do {
+        let clockBox = LockedBox<TimeInterval>(5_000)
+        let starts = LockedBox<[CGWindowID]>([])
+        let shotTimeout: TimeInterval = 0.04
+        let slowIDs: Set<CGWindowID> = [1, 2, 3, 4, 5, 6]
+        func makeWindow(id: CGWindowID) -> MirrorSpacePreviewEngine.SourceWindow {
+            MirrorSpacePreviewEngine.SourceWindow(id: id, pid: 100, own: false, windowLayer: 0, frame: fullFrame) {
+                await boundedSyntheticShot(timeout: shotTimeout, onTimeout: {
+                    clockBox.withLock { $0 += MirrorSpacePreviews.ShotBudget.timeout }
+                }) { done in
+                    starts.withLock { $0.append(id) }
+                    let delay: TimeInterval = slowIDs.contains(id) ? 0.15 : 0.005
+                    let color: (UInt8, UInt8, UInt8) = id == 8 ? (40, 120, 230) : (20, 200, 60)
+                    DispatchQueue.global().asyncAfter(deadline: .now() + delay) { done(color) }
+                }
+            }
+        }
+        let engine = MirrorSpacePreviewEngine(environment: .init(
+            windows: { (1...8).map { makeWindow(id: CGWindowID($0)) } },
+            minimized: { _ in [] },
+            spaces: { [String($0)] },
+            now: { clockBox.withLock { $0 } }
+        ))
+        let recipient = NSObject()
+        let displayUUID = UUID().uuidString.lowercased()
+        var sent: [UInt64] = []
+        func runPass(current: String) async {
+            let desk = MirrorSpacePreviewEngine.Desk(displayUUID: displayUUID, bounds: bounds,
+                                                     current: current, ids: (1...8).map(String.init), streamed: true)
+            engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                            locked: false, switching: false, now: clockBox.withLock { $0 }, desks: [desk],
+                            live: { true }, admitsApplication: { _ in true },
+                            send: { if let decoded = MirrorWorkspacePreview.decode($0) { sent.append(decoded.space) } })
+            let ended = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+            precondition(ended)
+        }
+
+        // Run 7 passes with Space 8 (tail of catalog) current: Space 7 arrives and 1..6 all have attempt stamps.
+        for _ in 1...7 {
+            await runPass(current: "8")
+            clockBox.withLock { $0 += 0.1 }
+        }
+        // Switch current Space from 8 to 7 while earlier slow Spaces 1..6 are all due again.
+        clockBox.withLock { $0 += 11.0 }
+        let beforeSwitch1 = starts.withLock { $0.count }
+        await runPass(current: "7")
+        let passAfterSwitch1 = Array(starts.withLock { $0 }[beforeSwitch1...])
+        let firstSwitchOK = passAfterSwitch1.first == 8 && !passAfterSwitch1.contains(7) && sent.contains(8)
+
+        // Now Space 8 has an attempt stamp. Switch back to 8 for 5 slow passes so every slow Space 1..6
+        // has a newer attempt stamp than Space 8, then switch current to 7 again: Space 8's older stamp
+        // still runs ahead of all 6 earlier slow Spaces.
+        for _ in 1...5 {
+            clockBox.withLock { $0 += 11.0 }
+            await runPass(current: "8")
+        }
+        clockBox.withLock { $0 += 11.0 }
+        let beforeSwitch2 = starts.withLock { $0.count }
+        await runPass(current: "7")
+        let passAfterSwitch2 = Array(starts.withLock { $0 }[beforeSwitch2...])
+        check("when the current Space changes, the former current Space runs ahead of slow Spaces and the new current is skipped",
+              firstSwitchOK && passAfterSwitch2.first == 8 && !passAfterSwitch2.contains(7))
+    }
+
+    // 15. Neighbour: Mirror stops and starts again — no stale attempt order or cooldown blocks the new grant.
+    do {
+        let clockBox = LockedBox<TimeInterval>(6_000)
+        let starts = LockedBox<[CGWindowID]>([])
+        let slowBox = LockedBox<Bool>(true)
+        let shotTimeout: TimeInterval = 0.04
+        func makeWindow(id: CGWindowID) -> MirrorSpacePreviewEngine.SourceWindow {
+            MirrorSpacePreviewEngine.SourceWindow(id: id, pid: 100, own: false, windowLayer: 0, frame: fullFrame) {
+                await boundedSyntheticShot(timeout: shotTimeout, onTimeout: {
+                    clockBox.withLock { $0 += MirrorSpacePreviews.ShotBudget.timeout }
+                }) { done in
+                    starts.withLock { $0.append(id) }
+                    let isSlow = (2...7).contains(id) && slowBox.withLock { $0 }
+                    let delay: TimeInterval = isSlow ? 0.15 : 0.005
+                    DispatchQueue.global().asyncAfter(deadline: .now() + delay) { done((20, 200, 60)) }
+                }
+            }
+        }
+        let engine = MirrorSpacePreviewEngine(environment: .init(
+            windows: { (2...8).map { makeWindow(id: CGWindowID($0)) } },
+            minimized: { _ in [] },
+            spaces: { [String($0)] },
+            now: { clockBox.withLock { $0 } }
+        ))
+        let recipient = NSObject()
+        let desk = MirrorSpacePreviewEngine.Desk(displayUUID: UUID().uuidString.lowercased(), bounds: bounds,
+                                                 current: "1", ids: (1...8).map(String.init), streamed: true)
+        var sent: [UInt64] = []
+        for _ in 1...3 {
+            engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                            locked: false, switching: false, now: clockBox.withLock { $0 }, desks: [desk],
+                            live: { true }, admitsApplication: { _ in true },
+                            send: { if let decoded = MirrorWorkspacePreview.decode($0) { sent.append(decoded.space) } })
+            let ended = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+            precondition(ended)
+            clockBox.withLock { $0 += 0.1 }
+        }
+        let beforeStop = starts.withLock { $0 }
+        // Mirror stops, slow Spaces are now healthy, and Mirror restarts 0.2 s later (well inside 10 s).
+        engine.reset()
+        slowBox.withLock { $0 = false }
+        clockBox.withLock { $0 += 0.2 }
+        let beforeRestartCount = starts.withLock { $0.count }
+        engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                        locked: false, switching: false, now: clockBox.withLock { $0 }, desks: [desk],
+                        live: { true }, admitsApplication: { _ in true },
+                        send: { if let decoded = MirrorWorkspacePreview.decode($0) { sent.append(decoded.space) } })
+        let restartedDone = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+        let afterRestartStarts = Array(starts.withLock { $0 }[beforeRestartCount...])
+        // Also verify switching directly to a new recipient clears stale attempt order without an explicit reset.
+        slowBox.withLock { $0 = true }
+        let otherRecipient = NSObject()
+        let beforeSwitch = starts.withLock { $0.count }
+        engine.consider(recipient: ObjectIdentifier(otherRecipient), flagged: true, holdsGrant: true,
+                        locked: false, switching: false, now: clockBox.withLock { $0 }, desks: [desk],
+                        live: { true }, admitsApplication: { _ in true },
+                        send: { _ in })
+        let switchedDone = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+        let afterSwitchStarts = Array(starts.withLock { $0 }[beforeSwitch...])
+        check("when Mirror stops and starts again, stale attempt order and cooldowns are cleared for the new grant",
+              beforeStop == [2, 3, 4] && restartedDone
+                && afterRestartStarts == [2, 3, 4, 5, 6, 7, 8]
+                && sent == [2, 3, 4, 5, 6, 7, 8]
+                && switchedDone && afterSwitchStarts == [2])
     }
 }
 
