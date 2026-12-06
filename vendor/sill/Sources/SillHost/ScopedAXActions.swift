@@ -233,8 +233,11 @@ final class ScopedAXActions {
             }
         }
         // Set only when a stored non-cell role kept the routed element. Press preparation
-        // reads that element again; a successful change to a cell that does not take the
-        // press is sent to this held control instead. A timed-out read leaves the role empty.
+        // reads that element again; a change to a cell that does not take the press is sent
+        // to this held control instead. A timed-out read leaves the descriptor role empty.
+        // That empty role uses the last successful role already noted for this same element
+        // on this tap. A button or checkbox note stays the press target. Popup and subrole
+        // are the reads already in the descriptor; this consults no AX attribute.
         var heldForStaleRole: AXUIElement?
         func pressTarget(_ target: AXUIElement, along chain: [AXUIElement], exactHit: Bool = false) {
             let staleHeld = heldForStaleRole
@@ -242,9 +245,10 @@ final class ScopedAXActions {
             guard allowsAction() else { return }
             let onHitPath = path.contains { CFEqual($0, target) }
             var control = access.popupControl(target, along: chain, knownWeb: onHitPath && web.saw)
+            let roleForRedirect = control.role.isEmpty ? (access.roleNotes.role(of: target) ?? "") : control.role
             if let staleHeld, press, !CFEqual(staleHeld, target),
-               control.role == (kAXCellRole as String),
-               !ScopedPopupClick.authorizesPress(role: control.role, subrole: control.subrole,
+               roleForRedirect == (kAXCellRole as String),
+               !ScopedPopupClick.authorizesPress(role: roleForRedirect, subrole: control.subrole,
                                                  popup: control.hasPopup ? .present : .absent) {
                 pressTarget(staleHeld, along: chain, exactHit: exactHit)
                 return
@@ -394,7 +398,8 @@ final class ScopedAXActions {
             // whose role read fails, with no button or checkbox evidence, still yields. A cell that
             // takes its own press, and a readable button, checkbox, or group, keep the routed target.
             // That choice is not a second role lookup. Press preparation reads the role for its own
-            // control, and a successful AXCell from that read is reconciled before dispatch.
+            // control. A successful AXCell from that read, or an empty read whose last noted role
+            // for this element is AXCell, is reconciled before dispatch.
             let considerYield = press && !web.saw && (held.map({ $0 < routed }) ?? false)
                 && routed + 1 < nodes.count
             let yieldRole: String? = considerYield ? access.roleForCellYield(nodes[routed]) : "__nonCell__"
@@ -1481,12 +1486,13 @@ struct ScopedAXAccess {
     /// Chrome exposes the native omnibox and the built-in New Tab search as plain text controls.
     /// Verify the toolbar is outside web content or the nearest web root is Chrome's New Tab page.
     static func chromeSearchControl(_ element: AXUIElement, prepare: (AXUIElement) -> Bool) -> Bool {
-        func read(_ node: AXUIElement, _ attribute: String) -> CFTypeRef? {
+        // Not named `read`: that is ScopedAXAccess.read, which records the role for this tap.
+        func copied(_ node: AXUIElement, _ attribute: String) -> CFTypeRef? {
             guard prepare(node) else { return nil }
             var value: CFTypeRef?
             return AXUIElementCopyAttributeValue(node, attribute as CFString, &value) == .success ? value : nil
         }
-        guard let identifier = read(element, "AXDOMIdentifier") as? String,
+        guard let identifier = copied(element, "AXDOMIdentifier") as? String,
               identifier == "input" || identifier == "view_1012" else { return false }
         var pid: pid_t = 0
         guard AXUIElementGetPid(element, &pid) == .success,
@@ -1494,15 +1500,15 @@ struct ScopedAXAccess {
         var node = element
         var inToolbar = false
         for _ in 0..<24 {
-            guard let raw = read(node, kAXParentAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return false }
+            guard let raw = copied(node, kAXParentAttribute), CFGetTypeID(raw) == AXUIElementGetTypeID() else { return false }
             node = unsafeBitCast(raw, to: AXUIElement.self)
             var owner: pid_t = 0
             guard AXUIElementGetPid(node, &owner) == .success, owner == pid,
-                  let role = read(node, kAXRoleAttribute) as? String else { return false }
+                  let role = copied(node, kAXRoleAttribute) as? String else { return false }
             if role == kAXWindowRole { return identifier == "view_1012" && inToolbar }
             if role == kAXToolbarRole { inToolbar = true }
             if role == "AXWebArea" {
-                return identifier == "input" && (read(node, kAXURLAttribute) as? URL)?.absoluteString == "chrome://new-tab-page/"
+                return identifier == "input" && (copied(node, kAXURLAttribute) as? URL)?.absoluteString == "chrome://new-tab-page/"
             }
         }
         return false
