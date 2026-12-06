@@ -7,7 +7,8 @@ import StreamProtocol
 /// `ScopedAXActions` (every element on the path owned by the window's process, unprotected, up to that exact window),
 /// an enabled `AXSlider` whose `AXValue` is settable, its `AXIdentifier`, its finite `AXValue`, `AXMinValue`,
 /// `AXMaxValue` and `AXAllowedValues`, its `AXTitle` or `AXDescription`, and one `AXValue` write with Accessibility's
-/// own answer. Never a pointer event.
+/// own answer. Each is its own call into the app's process, and none of them locks the control; `ScopedSliderSession`
+/// orders and repeats them. Never a pointer event.
 enum ScopedSliderAccessibility {
     @MainActor
     static func session(window: AXUIElement, pid: pid_t) -> ScopedSliderSession<AXUIElement> {
@@ -41,8 +42,9 @@ enum ScopedSliderAccessibility {
                 return path[index]
             },
             stillAdjustable: { slider in
+                // Window membership last: the app can move the control while its other properties are read.
                 let access = ScopedAXAccess()
-                return access.path(from: slider, through: window, pid: pid) != nil && adjustable(slider, access)
+                return adjustable(slider, access) && access.path(from: slider, through: window, pid: pid) != nil
             },
             identity: { slider in
                 let access = ScopedAXAccess()

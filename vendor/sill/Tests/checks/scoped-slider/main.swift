@@ -19,6 +19,10 @@ final class FakeSlider {
     var snap: ((Double) -> Double)?
     /// Runs during the next value read (the app changes the control meanwhile).
     var onRead: (() -> Void)?
+    /// Runs during each identifier read, with its count since `identityReads` was last reset; and after a write.
+    var identityReads = 0
+    var onIdentity: ((Int) -> Void)?
+    var afterWrite: (() -> Void)?
     /// Accessibility refuses the write (`invalidUIElement`), or the value cannot be read back after it.
     var writeFails = false, unreadableAfterWrite = false
     var writes: [Double] = []
@@ -39,7 +43,12 @@ final class FakeMac {
                     && $0.value.enabled && $0.value.inWindow }?.key
             },
             stillAdjustable: { self.sliders[$0].map { $0.enabled && $0.inWindow } ?? false },
-            identity: { self.sliders[$0].map { $0.identifier.map(ScopedSliderIdentity.named) ?? .unnamed } },
+            identity: { element in
+                guard let slider = self.sliders[element] else { return nil }
+                slider.identityReads += 1
+                slider.onIdentity?(slider.identityReads)
+                return slider.identifier.map(ScopedSliderIdentity.named) ?? .unnamed
+            },
             read: { element in
                 if let hook = self.sliders[element]?.onRead { self.sliders[element]?.onRead = nil; hook() }
                 return self.sliders[element].flatMap { $0.readable ? $0 : nil }.flatMap {
@@ -56,6 +65,7 @@ final class FakeMac {
                 slider.writes.append(value)
                 slider.value = slider.snap?(value) ?? value
                 if slider.unreadableAfterWrite { slider.readable = false }
+                slider.afterWrite?()
                 return true
             })
     }
@@ -170,6 +180,14 @@ func roundTrips(_ message: ScopedSlider) -> Bool { ScopedSlider.decode(message.e
         fresh.onRead = { fresh.inWindow = false }
         let movedDuringRead = ask(current, 72)
         fresh.inWindow = true
+        // The last identifier read before the write: identity before and after the value read (1, 2), then right
+        // before the setter (3), where the window proof must come after it.
+        current = reopen()
+        fresh.identityReads = 0
+        fresh.onIdentity = { if $0 == 3 { fresh.inWindow = false } }
+        let movedDuringLastIdentity = ask(current, 72)
+        fresh.onIdentity = nil
+        fresh.inWindow = true
         current = reopen()
         session.forget()
         let paused = ask(current, 60)
@@ -180,10 +198,12 @@ func roundTrips(_ message: ScopedSlider) -> Bool { ScopedSlider.decode(message.e
               && outside?.status == .refused && lateRefusal?.status == .refused && refused?.status == .refused
               && foreign == nil && rescaled?.status == .refused && disabled?.status == .refused
               && renamed?.status == .refused && movedDuringRead?.status == .refused && paused?.status == .refused
+              && movedDuringLastIdentity?.status == .refused
               && between?.status == .refused && between?.value == 75 && fresh.writes.isEmpty && fresh.attempts == 0
               && ticks.writes == [75],
               "a replaced target, an out-of-range or off-tick value, a changed scale, a disabled slider, a renamed "
-                  + "control, one moved out of the window during the read, a retired target, a refusal before the write "
+                  + "control, one moved out of the window during the value read or the last identifier read, a retired "
+                  + "target, a refusal before the write "
                   + "and another scope write nothing")
         let failedOpen = reopen()
         fresh.writeFails = true
@@ -198,6 +218,12 @@ func roundTrips(_ message: ScopedSlider) -> Bool { ScopedSlider.decode(message.e
         fresh.readable = true
         fresh.unreadableAfterWrite = false
         let notAgain = ask(unreadOpen, 63)
+        let reusedOpen = reopen()
+        fresh.afterWrite = { fresh.afterWrite = nil; fresh.onRead = { fresh.identifier = "mix-b"; fresh.value = 31 } }
+        let reusedEdit = token()
+        let reused = ask(reusedOpen, 72, edit: reusedEdit)
+        let afterReuse = ask(reusedOpen, 73)
+        fresh.identifier = "mix-a"
         current = reopen()
         fresh.snap = { min($0, 65) }
         let once = token()
@@ -209,9 +235,12 @@ func roundTrips(_ message: ScopedSlider) -> Bool { ScopedSlider.decode(message.e
               && afterFailure?.status == .refused
               && unread == .result(scope: scope, target: unreadOpen.target, edit: unreadEdit, status: .set, value: nil)
               && notAgain?.status == .refused && clamped?.value == 65 && between2?.value == 50 && repeated == nil
-              && failedAgain == nil && fresh.writes == [62, 93, 50] && fresh.attempts == 4,
-              "a write Accessibility refuses is refused, one it cannot read back is set without a value; both retire the "
-                  + "target; a repeated edit, even after others, is not answered or written again")
+              && reused == .result(scope: scope, target: reusedOpen.target, edit: reusedEdit, status: .set, value: nil)
+              && afterReuse?.status == .refused
+              && failedAgain == nil && fresh.writes == [62, 72, 93, 50] && fresh.attempts == 5,
+              "a write Accessibility refuses is refused; one it cannot read back, or whose element became another "
+                  + "control during the readback, is set without a value; each retires the target; a repeated edit, even "
+                  + "after others, is not answered or written again")
         let elsewhere = session.open(at: CGPoint(x: 10, y: 40), tap: token(), scope: scope, allowsAction: always)
         fresh.enabled = false
         let onDisabled = session.open(at: CGPoint(x: 850, y: 40), tap: token(), scope: scope, allowsAction: always)

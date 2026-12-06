@@ -83,8 +83,8 @@ struct ScopedSliderIO<Element> {
     /// The slider a tap at this screen point reaches in the exact shared window: an enabled slider with a settable value,
     /// hit directly or through its value indicator. Nil for anything else.
     var slider: (CGPoint) -> Element?
-    /// The element is still that: still on a path through the shared window, still an enabled slider with a settable
-    /// value.
+    /// The element is still that: an enabled slider with a settable value, and then, read last, still on a path through
+    /// the exact shared window.
     var stillAdjustable: (Element) -> Bool
     /// Nil when it cannot be read.
     var identity: (Element) -> ScopedSliderIdentity?
@@ -98,6 +98,13 @@ struct ScopedSliderIO<Element> {
 /// on a slider opens it (`open`), and the device's `set` writes it once (`set`). One target at a time: a new open
 /// replaces it, and the share's adapter (with this session) is replaced with the window. A target that is no longer
 /// the control offered, or whose write failed or could not be read back, is retired: later sets for it are refused.
+///
+/// Accessibility offers no transaction across processes: every property read and the write are separate calls, and the
+/// app can change the control between any two of them. So each set of numbers is used only when the control was still
+/// the one offered (`current`) both before and after reading them (`reading`). The last check before the setter is
+/// that same proof, with exact-window membership read after the identity and the enabled and settable state. Only the
+/// host's own grant check comes after it. A change after that last read is caught by the readback, which then confirms
+/// nothing and retires the target.
 @MainActor
 final class ScopedSliderSession<Element> {
     private struct Target {
@@ -126,8 +133,8 @@ final class ScopedSliderSession<Element> {
     /// value.
     func open(at point: CGPoint, tap: String, scope: String, allowsAction: () -> Bool) -> ScopedSlider? {
         guard allowsAction(), ScopedFieldEdit.isValidToken(tap), ScopedFieldEdit.isValidToken(scope),
-              let element = io.slider(point), let identity = io.identity(element), let reading = io.read(element),
-              allowsAction() else { return nil }
+              let element = io.slider(point), let identity = io.identity(element),
+              let reading = self.reading(element, identity, scale: nil), allowsAction() else { return nil }
         let label = io.label(element).map { SafeText.label($0, limit: ScopedSlider.maxLabelCharacters) }
         let token = UUID().uuidString.lowercased()
         let message = ScopedSlider.open(scope: scope, target: token, tap: tap, value: reading.value,
@@ -138,18 +145,27 @@ final class ScopedSliderSession<Element> {
         return message
     }
 
-    /// Still the control the open named: on a path through the exact shared window, an enabled slider with a settable
-    /// value, with the same Accessibility identity.
-    private func current(_ target: Target) -> Bool {
-        io.stillAdjustable(target.element) && io.identity(target.element) == target.identity
+    /// Still the control offered: the same Accessibility identity, an enabled slider with a settable value, and, read
+    /// last of all, on a path through the exact shared window.
+    private func current(_ element: Element, _ identity: ScopedSliderIdentity) -> Bool {
+        io.identity(element) == identity && io.stillAdjustable(element)
+    }
+
+    /// The slider's numbers, read between two `current` checks so they are the offered control's in the exact window.
+    /// Nil when either check fails, the numbers are unreadable, or (given `scale`) its bounds or allowed values changed.
+    private func reading(_ element: Element, _ identity: ScopedSliderIdentity,
+                         scale: ScopedSliderReading?) -> ScopedSliderReading? {
+        guard current(element, identity), let numbers = io.read(element),
+              scale.map(numbers.sameScale) ?? true, current(element, identity) else { return nil }
+        return numbers
     }
 
     /// The result for a device's `set`, or nil when it is not a `set` for this scope or its edit was seen before.
-    /// Writes at most once, and only to the target the open named, on the same scale, with the action allowed and the
-    /// control still current immediately before the write (after every read). A value the Mac already holds writes
-    /// nothing. The result carries Accessibility's own answer: a failed write is refused, and a write whose value cannot
-    /// be read back on the same scale is `set` without a value, which the device must not show as confirmed. Both
-    /// retire the target. Nothing is retried.
+    /// Writes at most once, and only to the target the open named, on the same scale. Right before the setter, after
+    /// every other read, the control must still be current, and then the action must be allowed. A value the Mac
+    /// already holds writes nothing. The result carries Accessibility's own answer: a failed write is refused. A write
+    /// whose value cannot be read back from the same control, in the same window and on the same scale, is `set` without
+    /// a value, which the device must not show as confirmed. Both retire the target. Nothing is retried.
     func set(_ request: ScopedSlider, scope: String, allowsAction: () -> Bool) -> ScopedSlider? {
         guard request.op == .set, request.scope == scope, let edit = request.edit, let requested = request.value,
               edits.insert(edit).inserted else { return nil }
@@ -161,16 +177,14 @@ final class ScopedSliderSession<Element> {
             return reply(status, nil)
         }
         guard let target, target.token == request.target else { return reply(.refused, nil) }
-        guard allowsAction(), current(target), let live = io.read(target.element), live.sameScale(as: target.opened) else {
+        guard allowsAction(), let live = reading(target.element, target.identity, scale: target.opened) else {
             return retire(.refused)
         }
         guard let value = live.accepted(requested) else { return reply(.refused, live.value) }
         if live.holds(value) { return reply(.unchanged, live.value) }
-        guard allowsAction(), current(target) else { return retire(.refused) }
+        guard current(target.element, target.identity), allowsAction() else { return retire(.refused) }
         guard io.write(target.element, value) else { return retire(.refused) }
-        guard current(target), let after = io.read(target.element), after.sameScale(as: target.opened) else {
-            return retire(.set)
-        }
+        guard let after = reading(target.element, target.identity, scale: target.opened) else { return retire(.set) }
         return reply(.set, after.value)
     }
 }

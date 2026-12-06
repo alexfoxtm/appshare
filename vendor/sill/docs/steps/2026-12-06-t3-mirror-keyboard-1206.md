@@ -86,14 +86,17 @@ intercepted): the arrow opened the stock `NSComboBox` list once, the combo's tex
   - its bounds or allowed values changed;
   - the value is outside them, or not exactly one of the allowed values. Listed values are compared exactly, so `0` and
     `1e-8` stay apart on a 0…100 range; only a continuous slider has a tolerance.
-  A value equal to the Mac's answers `unchanged`. Otherwise, after every read, the host checks the grant and the
-  control (window, enabled, settable, identity) again, writes `AXValue` once, and answers
+  Each set of numbers counts only if the control was still the one offered (same identity, enabled, settable, and,
+  read last, on a path through the exact window) both before and after reading them. A value equal to the Mac's
+  answers `unchanged`. Otherwise the host runs that same check right before the setter, then the grant check, writes
+  `AXValue` once, and answers
   `{"op":"result","scope","target","edit","status":"set|unchanged|refused","value"?}`:
   - Accessibility refused the write: `refused`.
-  - It succeeded: `set` with the Mac's value read back, which can differ when the app coerces it. If that cannot be
-    read on the same scale, `set` comes without a value and the target is retired; the device shows no value as
-    confirmed.
-  Both retire the target.
+  - It succeeded: `set` with the Mac's value read back, which can differ when the app coerces it. If that value
+    cannot be read from the same control in the same window and on the same scale, `set` comes without a value and the
+    target is retired; the device shows no value as confirmed.
+  Both retire the target. Accessibility has no transaction across processes: every read and the write are separate
+  calls into the app. These checks narrow the time in which a change can slip in; they do not lock the control.
 - Galaxy shows a compact panel at the bottom of the picture with a platform SeekBar. It has the slider's label only when
   the Mac sent one, the value, and no buttons. A drag previews locally, and letting go sends one `set`. Each TalkBack or
   keyboard step is a release.
