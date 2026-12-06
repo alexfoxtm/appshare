@@ -211,8 +211,9 @@ struct ScopedSampleSchedule {
     /// The waiting sample is only the retry the last sample asked for (`Outcome.resample`).
     private(set) var retry = false
 
-    /// A tap or a focus notification: an ordinary sample in place of any waiting one. Always true: start the wait.
-    mutating func notify() -> Bool {
+    /// A new tap starts its own wait. A focus change while a Mirror tap is pending keeps the read already due.
+    mutating func notify(keepDueTime: Bool = false) -> Bool {
+        if keepDueTime { return reconcile() }
         waiting = true
         retry = false
         return true

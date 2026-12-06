@@ -746,7 +746,8 @@ final class Observer {
     /// `refresh(afterTapAt:)`, or `refresh()` with no point (a focus notification).
     func refresh(afterTapAt point: CGPoint? = nil) {
         if let point { sampler.tap(at: point, now: mac.clock) }
-        if plan.notify() { due = mac.clock + 0.1 }
+        let pendingMirrorTap = point == nil && sampler.requiresTapForFocus && sampler.tapPoint != nil
+        if plan.notify(keepDueTime: pendingMirrorTap) { due = mac.clock + 0.1 }
     }
 
     /// The observer's `publishCurrent`, at the time its wait ends.
@@ -860,6 +861,19 @@ do {
 }
 
 do {
+    let o = Observer()
+    o.mac.focus = .init()
+    o.post(at: 0) { o.refresh(afterTapAt: inEditor) }
+    o.post(at: 0.690) {
+        o.mac.focus = .init(state: .text, editor: editor)
+        o.refresh()
+    }
+    o.run(until: 1)
+    check(o.viewer?.state == .text && near(o.mac.sent.last?.at, 0.700),
+          "an editor focus notification keeps the read due before the tap expires", o.mac)
+}
+
+do {
     // A focus notification while the tap's retry waits replaces it with an ordinary sample: after the tap expired,
     // a password field that took focus is still sent.
     let o = Observer()
@@ -870,9 +884,9 @@ do {
         o.refresh()
     }
     o.run(until: 2.5)
-    check(o.mac.sent.map(\.hint.state) == [.text, .secure] && near(o.mac.sent.last?.at, 1.82)
+    check(o.mac.sent.map(\.hint.state) == [.text, .secure] && near(o.mac.sent.last?.at, 1.8)
             && o.viewer?.state == .secure,
-          "a focus notification while the tap's retry waits: secure goes out at 1.820, after the tap expired", o.mac)
+          "a focus notification while the tap's retry waits: secure goes out at the waiting sample time, 1.800, after the tap expired", o.mac)
 }
 
 do {

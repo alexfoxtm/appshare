@@ -73,7 +73,8 @@ final class ScopedFocusedKeyboard {
     /// `fieldTap`: the Mirror viewer's accepted token for this release, echoed by the text hint it finds.
     func refresh(afterTapAt point: CGPoint? = nil, fieldTap: String? = nil) {
         if let point { sampler.tap(at: point, now: ProcessInfo.processInfo.systemUptime, fieldTap: fieldTap) }
-        if samplePlan.notify() { wait() }
+        let pendingMirrorTap = point == nil && sampler.requiresTapForFocus && sampler.tapPoint != nil
+        if samplePlan.notify(keepDueTime: pendingMirrorTap) { wait() }
     }
 
     /// Starts the plan's wait, in place of any pending one (`ScopedSampleSchedule`).
