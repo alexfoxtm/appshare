@@ -51,6 +51,10 @@ struct StatusPresentation: Equatable {
     /// Every connected device is away from home, so the away quality is the target: the menu's
     /// Quality subtitle says so (docs/remote-bundle-plan.md §5.7).
     var away = false
+
+    /// Nothing to say beyond the header (idle, starting): the menu shows it as one ordinary
+    /// disabled item instead of the card.
+    var isStatusLine: Bool { subtitle == nil && source == nil && devices.isEmpty }
 }
 
 /// Whether Sill holds its two permissions, as last read.
@@ -224,10 +228,15 @@ enum StatusText {
             let connected = count == 1 ? (s.devices[0].name.map(shortName) ?? "Device") : "\(count) Devices"
             return ("\(connected) Connected", s.offConsoleView ? offConsoleViewSubtitle : "Pick a window on the device to start streaming.")
         }
-        if case .advertising(let name) = s.network {
-            return ("Waiting for a Device", "Open AppShare on your device. This Mac appears as “\(name)”.")
-        }
-        return ("Waiting for a Device", "Registering on the local network…")
+        // Idle: the header alone, which the menu shows as its one status line (MenuBuilder.statusEntry).
+        // The name devices find this Mac by is in the Pair Device window and on that line's help tag.
+        if case .advertising = s.network { return ("No Device Connected", nil) }
+        return ("Starting…", nil)
+    }
+
+    /// The status line's help tag (its tooltip, and VoiceOver's help) while devices can find this Mac.
+    static func statusLineHelp(_ p: StatusPresentation) -> String? {
+        p.advertisedName.map { "Devices find this Mac as “\($0)”." }
     }
 
     /// Under the header while the off-console view applies (HostStatusSnapshot.offConsoleView).

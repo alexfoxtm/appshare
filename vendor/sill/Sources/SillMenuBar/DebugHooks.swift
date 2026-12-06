@@ -593,7 +593,7 @@ enum DebugHooks {
             let p = StatusText.present(snapshot: sample.snapshot, permissions: sample.permissions,
                                        startupError: sample.startupError, hasCoordinator: true, now: previewNow)
             for (name, appearance) in appearances {
-                render(StatusCard(presentation: p).padding(.vertical, 4).background(Color.black),
+                render(StatusCard(presentation: p).padding(.vertical, 4).background(Color(nsColor: .windowBackgroundColor)),
                        appearance: appearance, to: out.appendingPathComponent("card-\(sample.name)-\(name).png"))
             }
             var config = model.settings.config
@@ -608,7 +608,7 @@ enum DebugHooks {
             let p = StatusText.present(snapshot: sample.snapshot, permissions: sample.permissions,
                                        startupError: sample.startupError, hasCoordinator: true)
             for (name, appearance) in appearances {
-                render(StatusCard(presentation: p).padding(.vertical, 4).background(Color.black),
+                render(StatusCard(presentation: p).padding(.vertical, 4).background(Color(nsColor: .windowBackgroundColor)),
                        appearance: appearance, to: out.appendingPathComponent("card-\(sample.name)-\(name).png"))
             }
         }
