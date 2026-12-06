@@ -77,12 +77,16 @@ package final class StreamCoordinator {
         let bounds: CGRect
         let includedApplications: [pid_t: Date]?
 
+        @MainActor func admitsApplication(_ pid: pid_t?) -> Bool {
+            MirrorSpacePreviews.admitsWindow(pid: pid, ownPID: WindowCatalog.ownPID,
+                                             includedApplications: includedApplications) { pid in
+                guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated else { return nil }
+                return app.launchDate
+            }
+        }
+
         @MainActor func admitsInput(to pid: pid_t?) -> Bool {
-            guard pid != WindowCatalog.ownPID else { return false }
-            guard let includedApplications else { return true }
-            guard let pid, let launched = includedApplications[pid],
-                  let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated else { return false }
-            return app.launchDate == launched
+            admitsApplication(pid)
         }
     }
     private struct MirrorRetarget {
@@ -11559,6 +11563,10 @@ extension StreamCoordinator {
                   let grant = self.publication.grant, grant.recipient == recipient, grant.generation == generation,
                   grant.mirrorDisplay == display else { return false }
             return true
+        }, admitsApplication: { [weak self] pid in
+            guard let self, let current = self.mirrorCapture, current.epoch == epoch,
+                  current.recipient == recipient else { return false }
+            return current.admitsApplication(pid)
         }, send: { [weak self] payload in
             guard let self, let connection = self.connections[recipient],
                   self.mirrorWorkspacePreviewHellos[recipient] === connection else { return }

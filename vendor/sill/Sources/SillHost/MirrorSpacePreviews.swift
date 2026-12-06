@@ -228,6 +228,20 @@ enum MirrorSpacePreviews {
         (1...64).contains(activeDisplays)
     }
 
+    /// Whether a Mirror grant admits a window owned by `pid`, evaluated when capture or input happens.
+    /// When Mirror excludes only the host process (`includedApplications == nil`), every other app is admitted.
+    /// When Mirror fell back to a fixed list of peer apps, only a still-running app whose launch date matches
+    /// the snapshot taken at Mirror start is admitted; an app launched later, a recycled pid, or a window
+    /// without an owning process is refused.
+    static func admitsWindow(pid: pid_t?, ownPID: pid_t, includedApplications: [pid_t: Date]?,
+                             runningLaunchDate: (pid_t) -> Date?) -> Bool {
+        guard pid != ownPID else { return false }
+        guard let includedApplications else { return true }
+        guard let pid, let launched = includedApplications[pid],
+              let current = runningLaunchDate(pid) else { return false }
+        return current == launched
+    }
+
     /// One capture pass. Cancel retires the token. The slot stays taken until the pass returns.
     struct Pass {
         private var occupied = false
@@ -261,7 +275,8 @@ enum MirrorSpacePreviews {
     }
 
     /// One screenshot of a pass. The thumbnail path bounds a capture with `captureThumbnail`.
-    /// The first shot that does not return ends the pass, so a hang does not wait once per window.
+    /// The first shot that does not return records that Space's attempt and ends the pass, so a hang
+    /// does not wait once per window or starve other due Spaces.
     /// A result that arrives after the pass ended is discarded and cannot be stored.
     enum ShotBudget {
         static let timeout: TimeInterval = 2

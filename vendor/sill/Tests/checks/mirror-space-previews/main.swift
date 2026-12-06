@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 
 var fails = 0
 var passes = 0
@@ -290,6 +291,586 @@ let restarted = hungPass.start()
 check("the slot is free after the hung pass ends, and a late result is discarded",
       late == .discard && restarted.map { hungPass.current($0) } == true)
 if restarted != nil { hungPass.finish() }
+
+let launchA = Date(timeIntervalSince1970: 1_000)
+let launchOld = Date(timeIntervalSince1970: 1_100)
+let launchNew = Date(timeIntervalSince1970: 1_200)
+let launchLater = Date(timeIntervalSince1970: 1_300)
+let runningApps: [pid_t: Date] = [100: launchA, 150: launchNew, 200: launchLater]
+let fixedAllowed: [pid_t: Date] = [100: launchA, 150: launchOld, 160: launchA, 999: launchA]
+check("normal Mirror admits other apps and ownerless windows, and refuses own pid",
+      MirrorSpacePreviews.admitsWindow(pid: 200, ownPID: 999, includedApplications: nil, runningLaunchDate: { runningApps[$0] })
+        && MirrorSpacePreviews.admitsWindow(pid: nil, ownPID: 999, includedApplications: nil, runningLaunchDate: { runningApps[$0] })
+        && !MirrorSpacePreviews.admitsWindow(pid: 999, ownPID: 999, includedApplications: nil, runningLaunchDate: { runningApps[$0] }))
+check("fixed-list Mirror admits only a still-running app with matching launch date",
+      MirrorSpacePreviews.admitsWindow(pid: 100, ownPID: 999, includedApplications: fixedAllowed, runningLaunchDate: { runningApps[$0] })
+        && !MirrorSpacePreviews.admitsWindow(pid: 200, ownPID: 999, includedApplications: fixedAllowed, runningLaunchDate: { runningApps[$0] })
+        && !MirrorSpacePreviews.admitsWindow(pid: 150, ownPID: 999, includedApplications: fixedAllowed, runningLaunchDate: { runningApps[$0] })
+        && !MirrorSpacePreviews.admitsWindow(pid: 160, ownPID: 999, includedApplications: fixedAllowed, runningLaunchDate: { runningApps[$0] })
+        && !MirrorSpacePreviews.admitsWindow(pid: nil, ownPID: 999, includedApplications: fixedAllowed, runningLaunchDate: { runningApps[$0] })
+        && !MirrorSpacePreviews.admitsWindow(pid: 999, ownPID: 999, includedApplications: fixedAllowed, runningLaunchDate: { runningApps[$0] }))
+
+await runEngineChecks()
+
+final class OnceGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func first() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !done else { return false }
+        done = true
+        return true
+    }
+}
+
+final class LockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+    init(_ value: Value) { self.value = value }
+    func withLock<R>(_ body: (inout Value) -> R) -> R {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(&value)
+    }
+}
+
+func boundedSyntheticShot(timeout: TimeInterval,
+                          invoke: @escaping @Sendable (@escaping @Sendable ((UInt8, UInt8, UInt8)?) -> Void) -> Void) async -> MirrorSpacePreviewEngine.Fetch {
+    let once = OnceGate()
+    let deadline = DispatchTime.now() + timeout
+    let outcome: (timedOut: Bool, color: (UInt8, UInt8, UInt8)?) = await withCheckedContinuation { continuation in
+        DispatchQueue.global().asyncAfter(deadline: deadline) {
+            if once.first() { continuation.resume(returning: (true, nil)) }
+        }
+        DispatchQueue.global(qos: .utility).async {
+            guard DispatchTime.now() < deadline else {
+                if once.first() { continuation.resume(returning: (true, nil)) }
+                return
+            }
+            invoke { color in
+                guard once.first() else { return }
+                continuation.resume(returning: (false, color))
+            }
+        }
+    }
+    if outcome.timedOut { return .hung }
+    guard let color = outcome.color,
+          let image = MirrorSpacePreviews.solid(size: CGSize(width: 20, height: 20),
+                                                red: color.0, green: color.1, blue: color.2) else { return .empty }
+    return .ready(image)
+}
+
+func decodeJPEG(_ data: Data) -> CGImage? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    return CGImageSourceCreateImageAtIndex(source, 0, nil)
+}
+
+func closeColor(_ got: (UInt8, UInt8, UInt8), _ red: UInt8, _ green: UInt8, _ blue: UInt8, tolerance: Int = 18) -> Bool {
+    abs(Int(got.0) - Int(red)) <= tolerance
+        && abs(Int(got.1) - Int(green)) <= tolerance
+        && abs(Int(got.2) - Int(blue)) <= tolerance
+}
+
+@MainActor
+func waitUntil(_ condition: @MainActor () -> Bool, timeout: TimeInterval = 4) async -> Bool {
+    let deadline = ProcessInfo.processInfo.systemUptime + timeout
+    while !condition() && ProcessInfo.processInfo.systemUptime < deadline {
+        try? await Task.sleep(nanoseconds: 10_000_000)
+    }
+    return condition()
+}
+
+@MainActor
+func runEngineChecks() async {
+    let bounds = CGRect(x: 0, y: 0, width: 100, height: 100)
+    let fullFrame = CGRect(x: 10, y: 10, width: 80, height: 80)
+
+    // 1. Reviewer's timing case through the production engine (real 2 s ShotBudget.timeout):
+    // Space 1 is current, Space 2 responds after 2.25 s, Space 3 after 10 ms.
+    do {
+        let starts = LockedBox<[CGWindowID]>([])
+        let returns = LockedBox<[CGWindowID]>([])
+        let slowSpace2 = LockedBox<Bool>(true)
+        var clockOffset: TimeInterval = 0
+        func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime + clockOffset }
+
+        func makeWindow(id: CGWindowID, color: (UInt8, UInt8, UInt8)) -> MirrorSpacePreviewEngine.SourceWindow {
+            MirrorSpacePreviewEngine.SourceWindow(id: id, pid: 100, own: false, windowLayer: 0, frame: fullFrame) {
+                await boundedSyntheticShot(timeout: MirrorSpacePreviews.ShotBudget.timeout) { done in
+                    starts.withLock { $0.append(id) }
+                    let delay: TimeInterval = (id == 2 && slowSpace2.withLock { $0 }) ? 2.25 : 0.01
+                    DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
+                        returns.withLock { $0.append(id) }
+                        done(color)
+                    }
+                }
+            }
+        }
+
+        let engine = MirrorSpacePreviewEngine(environment: .init(
+            windows: { [makeWindow(id: 2, color: (0, 80, 220)), makeWindow(id: 3, color: (0, 200, 60))] },
+            minimized: { _ in [] },
+            spaces: { [String($0)] },
+            now: now
+        ))
+        let recipient = NSObject()
+        let displayID = UUID().uuidString.lowercased()
+        let desk = MirrorSpacePreviewEngine.Desk(displayUUID: displayID, bounds: bounds, current: "1",
+                                                 ids: ["1", "2", "3"], streamed: true)
+        var sent: [MirrorWorkspacePreview] = []
+        func poll() {
+            engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                            locked: false, switching: false, now: now(), desks: [desk],
+                            live: { true }, admitsApplication: { _ in true },
+                            send: { if let decoded = MirrorWorkspacePreview.decode($0) { sent.append(decoded) } })
+        }
+
+        // Pass 1: Space 2 misses the 2 s deadline; its late callback at 2.25 s must not send anything.
+        poll()
+        let pass1Ended = await waitUntil({ !engine.passInFlight }, timeout: 3.0)
+        let timedOutAt = now()
+        let lateArrived = await waitUntil({ returns.withLock { $0.contains(2) } }, timeout: 1.0)
+        try? await Task.sleep(nanoseconds: 30_000_000)
+        check("reviewer timing pass 1: Space 2 times out, late callback is discarded, and pass slot frees",
+              pass1Ended && lateArrived && !engine.passInFlight
+                && starts.withLock { $0 } == [2] && returns.withLock { $0 } == [2] && sent.isEmpty)
+
+        // Pass 2 (one pass after Space 2 times out): Space 3's card is sent.
+        poll()
+        let pass2Ended = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+        let card3Pixel = sent.first.flatMap { decodeJPEG($0.jpeg) }.map { sample($0, 104, 66) }
+        check("reviewer timing pass 2: Space 3's card is sent within one pass after Space 2 times out",
+              pass2Ended && starts.withLock { $0 } == [2, 3] && sent.map(\.space) == [3]
+                && card3Pixel.map { closeColor($0, 0, 200, 60) } == true)
+
+        // Before Space 2's 10 s interval: Space 2 is not retried.
+        clockOffset += max(0, (timedOutAt + 9.4) - now())
+        poll()
+        try? await Task.sleep(nanoseconds: 40_000_000)
+        check("Space 2 is not tried again before its 10 s interval",
+              !engine.passInFlight && starts.withLock { $0 } == [2, 3] && sent.map(\.space) == [3])
+
+        // After Space 2's 10 s interval, and the slow window becomes fast again: Space 2 is tried and sent.
+        slowSpace2.withLock { $0 = false }
+        clockOffset += max(0, (timedOutAt + 10.15) - now())
+        poll()
+        let pass3Ended = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+        let card2Pixel = sent.last.flatMap { decodeJPEG($0.jpeg) }.map { sample($0, 104, 66) }
+        check("Space 2 is tried again after its own interval and sends once the slow window becomes fast again",
+              pass3Ended && starts.withLock { $0 } == [2, 3, 2] && sent.map(\.space) == [3, 2]
+                && card2Pixel.map { closeColor($0, 0, 80, 220) } == true)
+    }
+
+    // 2. A capture that never returns holds the single slot while pending, then frees it and lets Space 3 send.
+    do {
+        let starts = LockedBox<[CGWindowID]>([])
+        var clock: TimeInterval = 100
+        let shotTimeout: TimeInterval = 0.15
+        let engine = MirrorSpacePreviewEngine(environment: .init(
+            windows: {
+                [
+                    MirrorSpacePreviewEngine.SourceWindow(id: 2, pid: 100, own: false, windowLayer: 0, frame: fullFrame) {
+                        await boundedSyntheticShot(timeout: shotTimeout) { _ in
+                            starts.withLock { $0.append(2) }
+                            // Callback never invoked.
+                        }
+                    },
+                    MirrorSpacePreviewEngine.SourceWindow(id: 3, pid: 100, own: false, windowLayer: 0, frame: fullFrame) {
+                        await boundedSyntheticShot(timeout: shotTimeout) { done in
+                            starts.withLock { $0.append(3) }
+                            DispatchQueue.global().asyncAfter(deadline: .now() + 0.01) { done((0, 200, 60)) }
+                        }
+                    },
+                ]
+            },
+            minimized: { _ in [] },
+            spaces: { [String($0)] },
+            now: { clock }
+        ))
+        let recipient = NSObject()
+        let desk = MirrorSpacePreviewEngine.Desk(displayUUID: UUID().uuidString.lowercased(), bounds: bounds,
+                                                 current: "1", ids: ["1", "2", "3"], streamed: true)
+        var sent: [UInt64] = []
+        func poll() {
+            engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                            locked: false, switching: false, now: clock, desks: [desk],
+                            live: { true }, admitsApplication: { _ in true },
+                            send: { if let decoded = MirrorWorkspacePreview.decode($0) { sent.append(decoded.space) } })
+        }
+
+        poll()
+        let started = await waitUntil({ starts.withLock { $0 } == [2] }, timeout: 1.0)
+        let busyWhileHanging = engine.passInFlight
+        // Overlapping poll must not start a second pass.
+        poll()
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        let stillSingle = starts.withLock { $0 } == [2]
+        let freed = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+        clock += 0.2
+        poll()
+        let nextDone = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+        check("a capture that never returns holds one pass, frees the slot, and lets Space 3 send next",
+              started && busyWhileHanging && stillSingle && freed && nextDone
+                && starts.withLock { $0 } == [2, 3] && sent == [3])
+    }
+
+    // 3. Neighbour: every window of a Space is slow — Pass 1 ends on the first timeout and Pass 2 sends Space 3.
+    do {
+        let starts = LockedBox<[CGWindowID]>([])
+        var clock: TimeInterval = 200
+        let shotTimeout: TimeInterval = 0.15
+        func slowWindow(_ id: CGWindowID) -> MirrorSpacePreviewEngine.SourceWindow {
+            MirrorSpacePreviewEngine.SourceWindow(id: id, pid: 100, own: false, windowLayer: 0, frame: fullFrame) {
+                await boundedSyntheticShot(timeout: shotTimeout) { done in
+                    starts.withLock { $0.append(id) }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.45) { done((200, 40, 40)) }
+                }
+            }
+        }
+        let fastWindow = MirrorSpacePreviewEngine.SourceWindow(id: 301, pid: 100, own: false, windowLayer: 0, frame: fullFrame) {
+            await boundedSyntheticShot(timeout: shotTimeout) { done in
+                starts.withLock { $0.append(301) }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.01) { done((0, 200, 60)) }
+            }
+        }
+        let engine = MirrorSpacePreviewEngine(environment: .init(
+            windows: { [slowWindow(201), slowWindow(202), slowWindow(203), fastWindow] },
+            minimized: { _ in [] },
+            spaces: { $0 == 301 ? ["3"] : ["2"] },
+            now: { clock }
+        ))
+        let recipient = NSObject()
+        let desk = MirrorSpacePreviewEngine.Desk(displayUUID: UUID().uuidString.lowercased(), bounds: bounds,
+                                                 current: "1", ids: ["1", "2", "3"], streamed: true)
+        var sent: [UInt64] = []
+        func poll() {
+            engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                            locked: false, switching: false, now: clock, desks: [desk],
+                            live: { true }, admitsApplication: { _ in true },
+                            send: { if let decoded = MirrorWorkspacePreview.decode($0) { sent.append(decoded.space) } })
+        }
+
+        let t0 = ProcessInfo.processInfo.systemUptime
+        poll()
+        let pass1Done = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+        let pass1Duration = ProcessInfo.processInfo.systemUptime - t0
+        let afterPass1 = starts.withLock { $0 }
+        clock += 0.2
+        poll()
+        let pass2Done = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+        check("when every window of a Space is slow, one timeout ends the pass and Space 3 sends next",
+              pass1Done && pass2Done && pass1Duration < 0.35
+                && afterPass1 == [201] && starts.withLock { $0 } == [201, 301] && sent == [3])
+    }
+
+    // 4. Neighbour: the grant moves while a screenshot is pending (with reset, and with live flipping false).
+    do {
+        let starts = LockedBox<[CGWindowID]>([])
+        var clock: TimeInterval = 300
+        let shotTimeout: TimeInterval = 0.15
+        let displayA = UUID().uuidString.lowercased()
+        let displayB = UUID().uuidString.lowercased()
+        let deskA = MirrorSpacePreviewEngine.Desk(displayUUID: displayA, bounds: bounds, current: "1",
+                                                  ids: ["1", "2"], streamed: true)
+        let deskB = MirrorSpacePreviewEngine.Desk(displayUUID: displayB, bounds: bounds, current: "10",
+                                                  ids: ["10", "11"], streamed: true)
+        let engine = MirrorSpacePreviewEngine(environment: .init(
+            windows: {
+                [
+                    MirrorSpacePreviewEngine.SourceWindow(id: 20, pid: 100, own: false, windowLayer: 0, frame: fullFrame) {
+                        await boundedSyntheticShot(timeout: shotTimeout) { done in
+                            starts.withLock { $0.append(20) }
+                            DispatchQueue.global().asyncAfter(deadline: .now() + 0.08) { done((220, 40, 40)) }
+                        }
+                    },
+                    MirrorSpacePreviewEngine.SourceWindow(id: 21, pid: 100, own: false, windowLayer: 0, frame: fullFrame) {
+                        await boundedSyntheticShot(timeout: shotTimeout) { done in
+                            starts.withLock { $0.append(21) }
+                            DispatchQueue.global().asyncAfter(deadline: .now() + 0.01) { done((0, 200, 60)) }
+                        }
+                    },
+                ]
+            },
+            minimized: { _ in [] },
+            spaces: { $0 == 20 ? ["2"] : ["11"] },
+            now: { clock }
+        ))
+        let recipient = NSObject()
+        var liveA = true
+        var sent: [MirrorWorkspacePreview] = []
+        engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                        locked: false, switching: false, now: clock, desks: [deskA],
+                        live: { liveA }, admitsApplication: { _ in true },
+                        send: { if let decoded = MirrorWorkspacePreview.decode($0) { sent.append(decoded) } })
+        let aStarted = await waitUntil({ starts.withLock { $0 } == [20] }, timeout: 1.0)
+        // Grant moves from A to B while A's screenshot is still in flight.
+        liveA = false
+        engine.reset()
+        engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                        locked: false, switching: false, now: clock, desks: [deskB],
+                        live: { true }, admitsApplication: { _ in true },
+                        send: { if let decoded = MirrorWorkspacePreview.decode($0) { sent.append(decoded) } })
+        let blockedDuringMove = engine.passInFlight && starts.withLock { $0 } == [20]
+        let aRetired = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+        let aSentNothing = sent.isEmpty
+        clock += 0.1
+        engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                        locked: false, switching: false, now: clock, desks: [deskB],
+                        live: { true }, admitsApplication: { _ in true },
+                        send: { if let decoded = MirrorWorkspacePreview.decode($0) { sent.append(decoded) } })
+        let bDone = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+        check("when the grant moves while a screenshot is pending, A sends nothing and B sends once free",
+              aStarted && blockedDuringMove && aRetired && aSentNothing && bDone
+                && starts.withLock { $0 } == [20, 21]
+                && sent.count == 1 && sent[0].display == displayB && sent[0].space == 11)
+
+        // Subcase without reset: live flips false while display B's shot is pending on a return to A.
+        var liveB = true
+        sent.removeAll()
+        starts.withLock { $0.removeAll() }
+        clock += 11
+        engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                        locked: false, switching: false, now: clock, desks: [deskA],
+                        live: { liveB }, admitsApplication: { _ in true },
+                        send: { if let decoded = MirrorWorkspacePreview.decode($0) { sent.append(decoded) } })
+        let a2Started = await waitUntil({ starts.withLock { $0 } == [20] }, timeout: 1.0)
+        liveB = false
+        let a2Retired = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+        let a2SentNothing = sent.isEmpty
+        engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                        locked: false, switching: false, now: clock, desks: [deskB],
+                        live: { true }, admitsApplication: { _ in true },
+                        send: { if let decoded = MirrorWorkspacePreview.decode($0) { sent.append(decoded) } })
+        let b2Done = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+        check("when live turns false mid-screenshot without reset, the pending shot discards and the new grant sends",
+              a2Started && a2Retired && a2SentNothing && b2Done
+                && starts.withLock { $0 } == [20, 21]
+                && sent.count == 1 && sent[0].display == displayB && sent[0].space == 11)
+    }
+
+    // 5. Neighbour: Mirror stops during a timeout — slot stays single, timeout discards without stamping,
+    //    and restarting Mirror immediately captures Space 2 without waiting 10 s.
+    do {
+        let starts = LockedBox<[CGWindowID]>([])
+        let hang = LockedBox<Bool>(true)
+        var clock: TimeInterval = 400
+        let shotTimeout: TimeInterval = 0.15
+        let engine = MirrorSpacePreviewEngine(environment: .init(
+            windows: {
+                [
+                    MirrorSpacePreviewEngine.SourceWindow(id: 2, pid: 100, own: false, windowLayer: 0, frame: fullFrame) {
+                        await boundedSyntheticShot(timeout: shotTimeout) { done in
+                            starts.withLock { $0.append(2) }
+                            if !hang.withLock({ $0 }) {
+                                DispatchQueue.global().asyncAfter(deadline: .now() + 0.01) { done((0, 120, 220)) }
+                            }
+                        }
+                    },
+                ]
+            },
+            minimized: { _ in [] },
+            spaces: { _ in ["2"] },
+            now: { clock }
+        ))
+        let recipient = NSObject()
+        let desk = MirrorSpacePreviewEngine.Desk(displayUUID: UUID().uuidString.lowercased(), bounds: bounds,
+                                                 current: "1", ids: ["1", "2"], streamed: true)
+        var live1 = true
+        var sent: [UInt64] = []
+        engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                        locked: false, switching: false, now: clock, desks: [desk],
+                        live: { live1 }, admitsApplication: { _ in true },
+                        send: { if let decoded = MirrorWorkspacePreview.decode($0) { sent.append(decoded.space) } })
+        let started = await waitUntil({ starts.withLock { $0 } == [2] }, timeout: 1.0)
+        // Mirror stops mid-timeout.
+        live1 = false
+        engine.reset()
+        let stillHeld = engine.passInFlight
+        let stoppedDone = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+        // Mirror starts again immediately (0.2 s later, well inside 10 s) with a fast window.
+        hang.withLock { $0 = false }
+        clock += 0.2
+        engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                        locked: false, switching: false, now: clock, desks: [desk],
+                        live: { true }, admitsApplication: { _ in true },
+                        send: { if let decoded = MirrorWorkspacePreview.decode($0) { sent.append(decoded.space) } })
+        let restartedDone = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+        check("when Mirror stops during a timeout, the stopped pass discards and a new Mirror pictures Space 2 immediately",
+              started && stillHeld && stoppedDone && restartedDone
+                && starts.withLock { $0 } == [2, 2] && sent == [2])
+    }
+
+    // 6. Item 2: Under a fixed allowed-application Mirror grant, windows of later-launched, recycled-pid,
+    //    or ownerless applications are neither captured nor pictured, while an allowed application still is.
+    do {
+        let starts = LockedBox<[CGWindowID]>([])
+        let allowedLaunch = Date(timeIntervalSince1970: 5_000)
+        let oldLaunch = Date(timeIntervalSince1970: 5_100)
+        let recycledLaunch = Date(timeIntervalSince1970: 5_200)
+        let laterLaunch = Date(timeIntervalSince1970: 5_300)
+        let included: [pid_t: Date] = [100: allowedLaunch, 150: oldLaunch]
+        let running: [pid_t: Date] = [100: allowedLaunch, 150: recycledLaunch, 200: laterLaunch]
+
+        func window(_ id: CGWindowID, pid: pid_t?, color: (UInt8, UInt8, UInt8)) -> MirrorSpacePreviewEngine.SourceWindow {
+            MirrorSpacePreviewEngine.SourceWindow(id: id, pid: pid, own: pid == 999, windowLayer: 0, frame: fullFrame) {
+                starts.withLock { $0.append(id) }
+                return MirrorSpacePreviews.solid(size: CGSize(width: 20, height: 20),
+                                                 red: color.0, green: color.1, blue: color.2)
+                    .map { .ready($0) } ?? .empty
+            }
+        }
+
+        let engine = MirrorSpacePreviewEngine(environment: .init(
+            windows: {
+                [
+                    // Disallowed later-launched app in front of allowed app on Space 2.
+                    window(10, pid: 200, color: (220, 20, 20)),
+                    window(11, pid: 100, color: (20, 200, 60)),
+                    // Space 3: only disallowed later-launched app.
+                    window(12, pid: 200, color: (220, 20, 20)),
+                    // Space 4: recycled pid whose launch date no longer matches.
+                    window(13, pid: 150, color: (220, 20, 20)),
+                    // Space 5: window with no owning application.
+                    window(14, pid: nil, color: (220, 20, 20)),
+                ]
+            },
+            minimized: { _ in [] },
+            spaces: { id in
+                switch id {
+                case 10, 11: return ["2"]
+                case 12: return ["3"]
+                case 13: return ["4"]
+                case 14: return ["5"]
+                default: return []
+                }
+            },
+            now: { 500 }
+        ))
+        let recipient = NSObject()
+        let desk = MirrorSpacePreviewEngine.Desk(displayUUID: UUID().uuidString.lowercased(), bounds: bounds,
+                                                 current: "1", ids: ["1", "2", "3", "4", "5"], streamed: true)
+        var sent: [UInt64: MirrorWorkspacePreview] = [:]
+        engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                        locked: false, switching: false, now: 500, desks: [desk],
+                        live: { true },
+                        admitsApplication: { pid in
+                            MirrorSpacePreviews.admitsWindow(pid: pid, ownPID: 999, includedApplications: included,
+                                                             runningLaunchDate: { running[$0] })
+                        },
+                        send: { if let decoded = MirrorWorkspacePreview.decode($0) { sent[decoded.space] = decoded } })
+        let done = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+        let s2Pixel = sent[2].flatMap { decodeJPEG($0.jpeg) }.map { sample($0, 104, 66) }
+        let s3Pixel = sent[3].flatMap { decodeJPEG($0.jpeg) }.map { sample($0, 104, 66) }
+        let s4Pixel = sent[4].flatMap { decodeJPEG($0.jpeg) }.map { sample($0, 104, 66) }
+        let s5Pixel = sent[5].flatMap { decodeJPEG($0.jpeg) }.map { sample($0, 104, 66) }
+        check("fixed-list Mirror never captures disallowed, recycled-pid, or ownerless windows and still pictures allowed ones",
+              done && starts.withLock { $0 } == [11]
+                && s2Pixel.map { closeColor($0, 20, 200, 60) } == true
+                && s3Pixel.map { closeColor($0, 44, 44, 46) } == true
+                && s4Pixel.map { closeColor($0, 44, 44, 46) } == true
+                && s5Pixel.map { closeColor($0, 44, 44, 46) } == true)
+    }
+
+    // 7. Item 2: Admission is evaluated live when each capture happens (an app that quits mid-pass
+    //    before its shot is skipped, and one that quits during its shot is discarded).
+    do {
+        let starts = LockedBox<[CGWindowID]>([])
+        let launch = Date(timeIntervalSince1970: 6_000)
+        let included: [pid_t: Date] = [100: launch, 101: launch, 102: launch]
+        var running: [pid_t: Date] = [100: launch, 101: launch, 102: launch]
+        let leftFrame = CGRect(x: 0, y: 0, width: 30, height: 100)
+        let midFrame = CGRect(x: 35, y: 0, width: 30, height: 100)
+        let rightFrame = CGRect(x: 70, y: 0, width: 30, height: 100)
+
+        let engine = MirrorSpacePreviewEngine(environment: .init(
+            windows: {
+                [
+                    MirrorSpacePreviewEngine.SourceWindow(id: 30, pid: 100, own: false, windowLayer: 0, frame: leftFrame) {
+                        starts.withLock { $0.append(30) }
+                        // pid 101 terminates before its capture starts.
+                        running.removeValue(forKey: 101)
+                        return .ready(solid(20, 20, 20, 200, 60))
+                    },
+                    MirrorSpacePreviewEngine.SourceWindow(id: 31, pid: 101, own: false, windowLayer: 0, frame: midFrame) {
+                        starts.withLock { $0.append(31) }
+                        return .ready(solid(20, 20, 220, 20, 20))
+                    },
+                    MirrorSpacePreviewEngine.SourceWindow(id: 32, pid: 102, own: false, windowLayer: 0, frame: rightFrame) {
+                        starts.withLock { $0.append(32) }
+                        // pid 102 terminates while its capture is in flight.
+                        running.removeValue(forKey: 102)
+                        return .ready(solid(20, 20, 20, 60, 220))
+                    },
+                ]
+            },
+            minimized: { _ in [] },
+            spaces: { _ in ["2"] },
+            now: { 600 }
+        ))
+        let recipient = NSObject()
+        let desk = MirrorSpacePreviewEngine.Desk(displayUUID: UUID().uuidString.lowercased(), bounds: bounds,
+                                                 current: "1", ids: ["1", "2"], streamed: true)
+        var card: CGImage?
+        engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                        locked: false, switching: false, now: 600, desks: [desk],
+                        live: { true },
+                        admitsApplication: { pid in
+                            MirrorSpacePreviews.admitsWindow(pid: pid, ownPID: 999, includedApplications: included,
+                                                             runningLaunchDate: { running[$0] })
+                        },
+                        send: { if let decoded = MirrorWorkspacePreview.decode($0) { card = decodeJPEG(decoded.jpeg) } })
+        let done = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+        // Display 100x100 fits centered in 208x132: offset.x = 38, fitted = 132x132.
+        // Left window x in [0,30] -> card x ~ 57; mid x in [35,65] -> card x ~ 104; right x in [70,100] -> card x ~ 150.
+        let leftPixel = card.map { sample($0, 57, 66) }
+        let midPixel = card.map { sample($0, 104, 66) }
+        let rightPixel = card.map { sample($0, 150, 66) }
+        check("admission is re-evaluated when each capture happens: quit apps are neither captured nor drawn",
+              done && starts.withLock { $0 } == [30, 32]
+                && leftPixel.map { closeColor($0, 20, 200, 60) } == true
+                && midPixel.map { closeColor($0, 44, 44, 46) } == true
+                && rightPixel.map { closeColor($0, 44, 44, 46) } == true)
+    }
+
+    // 8. Item 2: Normal Mirror (excluding only own process) still pictures later-launched apps and excludes own pid.
+    do {
+        let starts = LockedBox<[CGWindowID]>([])
+        let engine = MirrorSpacePreviewEngine(environment: .init(
+            windows: {
+                [
+                    MirrorSpacePreviewEngine.SourceWindow(id: 40, pid: 999, own: true, windowLayer: 0, frame: fullFrame) {
+                        starts.withLock { $0.append(40) }
+                        return .ready(solid(20, 20, 220, 20, 20))
+                    },
+                    MirrorSpacePreviewEngine.SourceWindow(id: 41, pid: 200, own: false, windowLayer: 0, frame: fullFrame) {
+                        starts.withLock { $0.append(41) }
+                        return .ready(solid(20, 20, 20, 200, 60))
+                    },
+                ]
+            },
+            minimized: { _ in [] },
+            spaces: { _ in ["2"] },
+            now: { 700 }
+        ))
+        let recipient = NSObject()
+        let desk = MirrorSpacePreviewEngine.Desk(displayUUID: UUID().uuidString.lowercased(), bounds: bounds,
+                                                 current: "1", ids: ["1", "2"], streamed: true)
+        var card: CGImage?
+        engine.consider(recipient: ObjectIdentifier(recipient), flagged: true, holdsGrant: true,
+                        locked: false, switching: false, now: 700, desks: [desk],
+                        live: { true },
+                        admitsApplication: { pid in
+                            MirrorSpacePreviews.admitsWindow(pid: pid, ownPID: 999, includedApplications: nil,
+                                                             runningLaunchDate: { _ in nil })
+                        },
+                        send: { if let decoded = MirrorWorkspacePreview.decode($0) { card = decodeJPEG(decoded.jpeg) } })
+        let done = await waitUntil({ !engine.passInFlight }, timeout: 1.0)
+        let pixel = card.map { sample($0, 104, 66) }
+        check("normal Mirror without a fixed list still pictures later-launched apps and excludes own windows",
+              done && starts.withLock { $0 } == [41] && pixel.map { closeColor($0, 20, 200, 60) } == true)
+    }
+}
 
 func mirrorGate() -> (ScopedPublication, ObjectIdentifier, UUID) {
     let publication = ScopedPublication()
