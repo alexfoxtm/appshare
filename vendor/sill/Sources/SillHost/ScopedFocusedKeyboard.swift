@@ -94,9 +94,12 @@ final class ScopedFocusedKeyboard {
             frame: { $1.frame(of: $0) },
             admits: admits), retry: retry)
         if let next = outcome.publish {
-            // A tap's hint the send point dropped counts as never sent, so a later sample sends what the viewer missed.
+            // A tap's hint the send point dropped counts as never sent. The report lands after the drop, maybe after
+            // a sample that skipped the same state as sent, so sample again to send what the viewer missed.
             publish(next, outcome.deadline) { [weak self] in
-                Task { @MainActor in self?.sampler.withdraw(next.seq) }
+                Task { @MainActor in
+                    if self?.sampler.withdraw(next.seq) == true { self?.refresh() }
+                }
             }
         }
         if outcome.resample { schedule(retry: true) }

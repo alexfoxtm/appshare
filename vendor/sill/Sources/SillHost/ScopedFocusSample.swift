@@ -66,10 +66,15 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
     }
 
     /// The send point dropped the hint with this `seq` because its tap had expired (`ScopedTapDeadline.admits`).
-    /// If it is still the latest hint, it counts as never sent. A later hint has replaced it otherwise, and nothing
-    /// changes.
-    func withdraw(_ seq: Int64) {
-        if hint?.seq == seq { withdrawn = true }
+    /// If it is still the latest hint, it counts as never sent, and this returns true: the observer must sample
+    /// again, as after a focus notification. The report reaches the main actor after the drop, so a sample may
+    /// already have found the same state and skipped it as sent, and a still field sends no notification. A later
+    /// hint has replaced it otherwise, nothing changes, and this returns false.
+    @discardableResult
+    func withdraw(_ seq: Int64) -> Bool {
+        guard hint?.seq == seq else { return false }
+        withdrawn = true
+        return true
     }
 
     /// `retry`: this sample is only the retry an earlier one asked for (`Outcome.resample`), with no tap or
@@ -173,7 +178,7 @@ enum ScopedTapDeadline {
 
     /// The send point's decision (`StreamServer.sendScoped`, on the network queue): whether the hint goes out now.
     /// When its tap has expired, `dropped` runs, so the observer that made the hint counts it as never sent
-    /// (`ScopedFocusSampler.withdraw`) and its next sample sends the state the viewer missed.
+    /// (`ScopedFocusSampler.withdraw`) and samples again to send the state the viewer missed.
     static func admits(_ deadline: TimeInterval?, at now: TimeInterval = ProcessInfo.processInfo.systemUptime,
                        dropped: (() -> Void)?) -> Bool {
         if allows(deadline, at: now) { return true }

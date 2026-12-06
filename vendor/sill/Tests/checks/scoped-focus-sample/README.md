@@ -18,9 +18,12 @@ point uses it) refuses once passed; other hints carry none. A retry that comes a
 sends nothing (a secure field focused meanwhile included), and a focus notification still does. The
 `none` for a tap released over no admitted window carries the same deadline as a tap the sampler handles
 then (`ScopedTapDeadline.forTap`), so the send point drops it once passed. A hint the send point drops
-for its deadline is reported back (`ScopedTapDeadline.admits`) and counts as never sent: after a dropped
-`secure` or `none`, the next focus notification sends the Mac's state, so the viewer leaves `text`. A
-hint delivered in time is not sent again, and a drop reported after a later hint changes nothing.
+for its deadline is reported back (`ScopedTapDeadline.admits`) and counts as never sent, and the report
+asks the observer for a sample of its own. The report reaches the main actor after the drop, so a
+focus notification's sample can run first and skip the same state; the report's sample still sends
+the Mac's `secure` or `none`, untimed, so the viewer leaves `text`, with or without a notification. That
+sample never sends a dropped `text` late, which still needs a live tap. A hint delivered in time is not
+sent again, and a drop reported after a later hint asks for nothing and changes nothing.
 
 **Compiles:** `Sources/SillHost/ScopedFocusSample.swift` and `Sources/SillHost/ScopedPublication.swift`
 with the wire types listed in `module.txt`, as one module, and this folder's `main.swift`. `run.sh

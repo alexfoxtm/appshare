@@ -7,6 +7,8 @@ BUDGET = "            access = io.budget(min(verified + Self.readBudget, expiry)
 EARLY = "            access = io.budget(io.now() + Self.readBudget)\n            window = io.target()\n"
 ADMIT = "        guard io.admits(current.state) else { return nil }\n"
 LATE = "        guard ScopedTapDeadline.allows(expiry, at: io.now()) else { return nil }\n"
+WITHDRAW = "        withdrawn = true\n        return true\n"
+STALE = "guard hint?.seq == seq else { return false }"
 M = [
     ("editor reads budgeted from the sample's start, before the window check (e88e6aab)", F, BUDGET,
      "            access = io.budget(min(now + Self.readBudget, expiry))"),
@@ -24,9 +26,13 @@ M = [
      "            window = io.target()\n            access = io.budget(io.now() + Self.readBudget)\n"),
     ("a tap's deadline not 0.75 s after the tap", F, "        now + window\n", "        now + 1\n"),
     ("the send point drops a hint without reporting it (f30274d2)", F, "        dropped?()\n", ""),
-    ("a dropped hint still counts as sent", F, "if hint?.seq == seq { withdrawn = true }", "_ = seq"),
+    ("a dropped hint still counts as sent", F, WITHDRAW, "        return true\n"),
     ("a dropped hint still suppresses the same state", F, "current == focus, !withdrawn {", "current == focus {"),
-    ("a drop reported after a later hint withdraws that one", F, "if hint?.seq == seq {", "if hint != nil {"),
+    ("a drop reported after a later hint withdraws that one", F, STALE, "guard hint != nil else { return false }"),
     ("a new hint keeps the withdrawal", F, "        withdrawn = false\n", ""),
+    ("a drop report asks the observer for no sample (2569eef4)", F, WITHDRAW,
+     "        withdrawn = true\n        return false\n"),
+    ("a drop reported after a later hint asks for a sample", F, STALE,
+     "guard hint?.seq == seq else { return true }"),
 ]
 sys.exit(0 if module.mutate("scoped-focus-sample", M, sys.argv[1]) else 1)

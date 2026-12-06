@@ -472,7 +472,9 @@ do {
 // 6. Every tap hint carries its tap's deadline to the network queue's send point, and a hint the send point drops
 // counts as never sent. `HintPath` stands for one observer, the send point and a viewer: the send point's decision
 // is ScopedTapDeadline.admits, its drop report is the observer's (ScopedFocusedKeyboard), and the viewer keeps the
-// last hint that follows its previous one (ScopedFieldFocus.follows).
+// last hint that follows its previous one (ScopedFieldFocus.follows). The report runs on the main actor after the
+// drop (`land`), as the observer's Task does: a withdrawal that asks for a sample schedules an ordinary one 100 ms
+// later (`refresh()`), and `runDue` runs it.
 
 do {
     // A tap released over no admitted window gets `none` at once (StreamCoordinator.refreshMirrorFieldFocus), bound
@@ -497,6 +499,8 @@ do {
     check(sent && !late && untimed && drops == 1, "send point: only a hint it drops after its tap expired is reported")
 }
 
+func near(_ time: TimeInterval?, _ expected: TimeInterval) -> Bool { time.map { abs($0 - expected) < 1e-9 } == true }
+
 final class HintPath {
     let mac = FakeMac()
     let sampler = Sampler(scope: scope, requiresTapForFocus: true)
@@ -510,21 +514,44 @@ final class HintPath {
         return outcome
     }
 
-    /// The send point gets to the outcome's hint at `time`.
+    /// Drop reports the send point has posted to the main actor and the main actor has not run yet.
+    var reports: [Int64] = []
+    /// When the sample the observer scheduled after a drop report is due, if one is.
+    var due: TimeInterval?
+
+    /// The send point gets to the outcome's hint at `time`. A drop posts its report; `land` runs it.
     func queue(_ outcome: Sampler.Outcome, at time: TimeInterval) {
         guard let hint = outcome.publish else { return }
-        let sampler = self.sampler
-        if ScopedTapDeadline.admits(outcome.deadline, at: time, dropped: { sampler.withdraw(hint.seq) }),
+        if ScopedTapDeadline.admits(outcome.deadline, at: time, dropped: { self.reports.append(hint.seq) }),
            let received = wire(hint), received.follows(viewer, scope: scope) {
             viewer = received
         }
     }
 
-    /// One sample at `time`, its hint reaching the send point at `queued` (at once by default).
+    /// The main actor runs the posted drop reports at `time`, as the observer's report does: it withdraws the hint,
+    /// and when the sampler asks for a sample, `refresh()` schedules an ordinary one 100 ms later.
+    func land(at time: TimeInterval) {
+        for seq in reports {
+            if sampler.withdraw(seq) { due = time + 0.1 }
+        }
+        reports = []
+    }
+
+    /// The sample a drop report scheduled, if any, its hint reaching the send point at once.
+    @discardableResult
+    func runDue() -> Sampler.Outcome? {
+        guard let time = due else { return nil }
+        due = nil
+        return step(at: time)
+    }
+
+    /// One sample at `time`, its hint reaching the send point at `queued` (at once by default). A report from that
+    /// drop lands on the main actor right away, before any later sample.
     @discardableResult
     func step(at time: TimeInterval, queued: TimeInterval? = nil, retry: Bool = false) -> Sampler.Outcome {
         let outcome = sample(at: time, retry: retry)
         queue(outcome, at: queued ?? time)
+        land(at: queued ?? time)
         return outcome
     }
 
@@ -549,6 +576,7 @@ do {
     let late = path.step(at: 1.74, queued: 1.751)
     check(late.publish?.state == .secure && late.deadline == 1.75 && path.viewer?.state == .text,
           "dropped secure: the tap's secure, queued past its 1.750 deadline, is dropped", path.mac)
+    check(near(path.due, 1.851), "dropped secure: the drop report asks the observer for a sample", path.mac)
     let notified = path.step(at: 1.85)
     check(notified.publish?.state == .secure && notified.deadline == nil && path.viewer?.state == .secure,
           "dropped secure: a focus notification afterwards sends secure, and the viewer ends at secure", path.mac)
@@ -577,8 +605,9 @@ do {
     let path = HintPath.afterText(thenTapAt: inEditor)
     path.mac.focus = .init(state: .secure, editor: 9)
     path.step(at: 1.74, queued: 1.745)
-    check(path.step(at: 1.85).publish == nil && path.viewer?.state == .secure && path.mac.sent.count == 2,
-          "secure delivered in time: a focus notification afterwards sends nothing more", path.mac)
+    check(path.step(at: 1.85).publish == nil && path.viewer?.state == .secure && path.mac.sent.count == 2
+            && path.due == nil,
+          "secure delivered in time: no drop report, and a focus notification afterwards sends nothing more", path.mac)
 }
 
 do {
@@ -590,9 +619,71 @@ do {
     path.mac.focus = .init()
     path.step(at: 1.745)
     path.queue(late, at: 1.751)
-    check(late.publish?.state == .secure && path.viewer?.state == ScopedFieldFocus.State.none
+    path.land(at: 1.752)
+    check(late.publish?.state == .secure && path.viewer?.state == ScopedFieldFocus.State.none && path.due == nil
             && path.step(at: 1.85).publish == nil,
-          "a drop reported after a later hint went out: nothing is sent again", path.mac)
+          "a drop reported after a later hint went out: no sample is asked for, and nothing is sent again", path.mac)
+}
+
+// The report reaches the main actor only after the drop, so the order of a drop and a sample is not fixed. Follow-up
+// for build 294: a focus notification's sample is in its window check at 1.850-1.860 when the queue drops the tap's
+// hint at 1.855. The notification finds the state the sampler last recorded and skips it as sent; the report lands
+// at 1.860, after it. The sample the report asks for then sends the Mac's state, so the viewer's automatic keyboard
+// closes (a password field must not keep a normal keyboard with suggestions open).
+for state: ScopedFieldFocus.State in [.secure, .none] {
+    let path = HintPath.afterText(thenTapAt: state == .secure ? inEditor : onToolbar)
+    path.mac.focus = state == .secure ? .init(state: .secure, editor: 9) : .init()
+    let late = path.sample(at: 1.74)
+    path.mac.targetDelay = 0.01
+    path.mac.duringTarget = { path.queue(late, at: 1.855) }
+    let notified = path.sample(at: 1.85)
+    path.mac.duringTarget = {}
+    path.mac.targetDelay = 0
+    check(late.publish?.state == state && late.deadline == 1.75 && notified.publish == nil
+            && path.reports == [late.publish!.seq] && path.viewer?.state == .text,
+          "drop during a notification's sample (\(state.rawValue)): the notification skips the state, the viewer holds text",
+          path.mac)
+    path.land(at: 1.86)
+    let reconciled = path.runDue()
+    check(reconciled?.publish?.state == state && reconciled?.deadline == nil && path.viewer?.state == state
+            && near(path.mac.sent.last?.at, 1.96),
+          "drop during a notification's sample (\(state.rawValue)): the report's sample at 1.960 sends it untimed, "
+            + "and the viewer ends at \(state.rawValue)", path.mac)
+    check(path.step(at: 2.1).publish == nil && path.due == nil,
+          "drop during a notification's sample (\(state.rawValue)): once sent, nothing more", path.mac)
+}
+
+do {
+    // A still field: no focus notification follows the drop at all. The report alone brings the viewer to secure.
+    let path = HintPath.afterText(thenTapAt: inEditor)
+    path.mac.focus = .init(state: .secure, editor: 9)
+    let late = path.sample(at: 1.74)
+    path.queue(late, at: 1.751)
+    path.land(at: 1.752)
+    let reconciled = path.runDue()
+    check(reconciled?.publish?.state == .secure && reconciled?.deadline == nil && path.viewer?.state == .secure,
+          "dropped secure with no notification after it: the report's sample sends secure", path.mac)
+}
+
+do {
+    // The sample a report asks for never opens a keyboard late: `text` still needs a tap that has not expired. The
+    // viewer holds none; a tap on the editor at 1.000 is answered at 1.740 with text, which the queue drops at 1.751.
+    let path = HintPath()
+    path.sampler.tap(at: inEditor, now: 0)
+    path.step(at: 0.1)
+    path.mac.focus = .init()
+    path.step(at: 0.5)
+    path.mac.focus = .init(state: .text, editor: editor)
+    path.sampler.tap(at: inEditor, now: 1)
+    let late = path.step(at: 1.74, queued: 1.751)
+    let after = path.runDue()
+    check(path.mac.sentLog == "text 1 \(textFrame) at 0.100, none 2 at 0.500, text 3 \(textFrame) at 1.740"
+            && late.deadline == 1.75 && after?.publish == nil
+            && path.viewer?.state == ScopedFieldFocus.State.none,
+          "dropped text: the report's sample sends nothing, and the viewer stays at none", path.mac)
+    path.sampler.tap(at: inEditor, now: 2)
+    check(path.step(at: 2.1).publish?.state == .text && path.viewer?.state == .text,
+          "dropped text: a new tap on the editor sends text", path.mac)
 }
 
 if failures > 0 {
