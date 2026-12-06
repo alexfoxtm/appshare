@@ -204,6 +204,10 @@ struct ContentView: View {
     @State private var mirrorKeyboardWaiting: ScopedFieldFocus?
     @State private var mirrorTrackpad = false
     @State private var mirrorToolbarWidth = CGFloat.infinity
+    /// iOS 27.1 reports a vertical bar edge for the Mirror screen (`toolbarVerticalEdge`, MirrorBarPlacement).
+    @State private var mirrorSystemVerticalBar = false
+    /// The Mirror screen's size and the hinge its fold implies, for MirrorBarPlacement.
+    @State private var mirrorScreen = MirrorScreenShape()
 
     var body: some View {
         root.onAppear { statsReporter.attach(to: client) }
@@ -246,9 +250,12 @@ struct ContentView: View {
             if client.connected {
                 if let mode = client.viewerModePicked {
                     VStack(spacing: 0) {
-                        connectedModeBar(mode)
+                        // In the system's vertical bar the Mirror controls leave the top strip to the picture.
+                        if mode != .mirror || mirrorBarPlacement == .topStrip {
+                            connectedModeBar(mode)
+                        }
                         if mode == .mirror {
-                            mirrorPicture
+                            mirrorScreenStack
                         } else if mode == .terminal, client.lockShade != nil || client.lockWhy != nil {
                             connectedLock
                         } else if mode == .terminal, client.macTerminal == nil {
@@ -272,6 +279,9 @@ struct ContentView: View {
                                 .background(Color.black.ignoresSafeArea())
                         }
                     }
+                    .onGeometryChange(for: MirrorScreenShape.self, of: { proxy in
+                        MirrorScreenShape(size: proxy.size, hinge: DuoPosture.read(proxy, duoEnvironment).hinge)
+                    }) { mirrorScreen = $0 }
                 } else if client.sessionListed, !client.hasNegotiatedViewerModes {
                     StreamScreen(client: client)
                         .background(Color.black.ignoresSafeArea())
@@ -887,6 +897,107 @@ struct ContentView: View {
         }
     }
 
+    /// Where the Mirror controls are now: the top strip, or the system's vertical bar (MirrorBarPlacement). The
+    /// hinge iOS reported wins; before its first report, the one the screen's fold implies.
+    private var mirrorBarPlacement: MirrorBarPlacement {
+        let hinge = duoEnvironment.hinge != .unknown ? duoEnvironment.hinge : mirrorScreen.hinge
+        return .of(systemVerticalBar: mirrorSystemVerticalBar, hinge: hinge, size: mirrorScreen.size)
+    }
+
+    /// The Mirror picture inside a navigation container, always, so a posture change never rebuilds the
+    /// picture, its input view or its keyboard. Its bar is hidden while the controls are in the top strip;
+    /// in the vertical bar the system lays the toolbar items out below the status pill.
+    private var mirrorScreenStack: some View {
+        NavigationStack {
+            mirrorPicture
+                .overlay(alignment: .top) {
+                    if mirrorBarPlacement == .verticalBar, let notice = mirrorNoticeText {
+                        Text(notice).font(.caption).foregroundStyle(Palette.text)
+                            .padding(.horizontal, AppShareDesign.Space.sm)
+                            .padding(.vertical, AppShareDesign.Space.xs)
+                            .background(Palette.bar.opacity(0.9), in: Capsule())
+                            .padding(.top, AppShareDesign.Space.xs)
+                            .allowsHitTesting(false)
+                    }
+                }
+                // With its items on the vertical axis the container still keeps an empty 24 pt top inset (the iOS
+                // 27.1 Duo, open flat sideways). The picture takes it, as it takes the old strip's room; hiding
+                // the bar instead would hide the items too. The container's own frame stays the limit.
+                .ignoresSafeArea(.container, edges: mirrorBarPlacement == .verticalBar ? .top : [])
+                .toolbar { mirrorRailItems }
+                .toolbar(mirrorBarPlacement == .verticalBar ? .visible : .hidden, for: .navigationBar)
+                .navigationBarTitleDisplayMode(.inline)
+                .modifier(SystemVerticalBarReader(available: $mirrorSystemVerticalBar))
+        }
+        #if DEBUG
+        .onChange(of: "\(mirrorBarPlacement) \(Int(mirrorScreen.size.width))×\(Int(mirrorScreen.size.height)) \(mirrorScreen.hinge.rawValue)",
+                  initial: true) { _, line in print("mirror bar: \(line)") }
+        #endif
+    }
+
+    /// The top strip's five controls as toolbar items: navigation (Views) first, then the rest in the strip's
+    /// order. Each has a title and a symbol, which is what the system needs to put it on the vertical axis.
+    @ToolbarContentBuilder private var mirrorRailItems: some ToolbarContent {
+        if mirrorBarPlacement == .verticalBar {
+            ToolbarItem(placement: .topBarLeading) {
+                mirrorRailButton(open: choosingMode, symbol: "rectangle.3.group", label: "Views",
+                                 accessibilityLabel: "Change view") { choosingMode = true }
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                let fill = mirrorFraming == .fill
+                mirrorRailButton(open: false, symbol: mirrorFramingSymbol, label: fill ? "Fit" : "Fill",
+                                 accessibilityLabel: fill ? "Fit the whole Mac display" : "Fill the screen with the Mac display",
+                                 action: toggleMirrorFraming)
+                mirrorRailButton(open: mirrorKeyboard, symbol: "keyboard", label: "Keyboard",
+                                 accessibilityLabel: mirrorKeyboard ? "Hide Keyboard" : "Show Keyboard") {
+                    mirrorKeyboardAutomatic = false
+                    mirrorOverlay.toggleKeyboard()
+                }
+                .disabled(client.mirrorInputScope == nil)
+                let face = mirrorDisplayFace
+                mirrorRailButton(open: mirrorDock.shown, symbol: "desktopcomputer", label: "Display",
+                                 accessibilityLabel: mirrorDisplayAccessibilityLabel, opensDock: true,
+                                 action: toggleMirrorDockFromToolbar)
+                    .disabled(!mirrorDockOffered)
+                    .accessibilityValue(face.accessibilityValue ?? "")
+                    .accessibilityHint(face.accessibilityHint ?? "")
+                if mirrorBarBusy {
+                    mirrorRailButton(open: false, symbol: "xmark.circle", label: "Disconnect",
+                                     accessibilityLabel: "Disconnect", availableWhileBusy: true, action: client.disconnect)
+                } else {
+                    mirrorRailButton(open: showingMirrorControls, symbol: "gearshape", label: "Settings",
+                                     accessibilityLabel: "Mirror controls", action: openMirrorControls)
+                }
+            }
+        }
+    }
+
+    /// A vertical bar item: the same action, Dock rule and busy rule as `mirrorToolbarButton`.
+    private func mirrorRailButton(open: Bool, symbol: String, label: String, accessibilityLabel: String,
+                                  availableWhileBusy: Bool = false, opensDock: Bool = false,
+                                  action: @escaping () -> Void) -> some View {
+        Button {
+            if !opensDock { mirrorTappedOutsideDock() }
+            action()
+        } label: {
+            // The bar draws its own label colour (an accent or tint is not shown, iOS 27.1 Duo), so an open
+            // control shows as its filled symbol instead of the strip's accent.
+            Label(label, systemImage: symbol)
+                .symbolVariant(open ? .fill : .none)
+        }
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityAddTraits(open ? .isSelected : [])
+        .disabled(mirrorBarBusy && !availableWhileBusy)
+    }
+
+    /// The line under the top strip's buttons; over the picture's top edge while the controls are in the
+    /// vertical bar.
+    private var mirrorNoticeText: String? {
+        if let notice = client.viewerModeNotice { return notice }
+        if client.viewerMirror?.inputPaused == true { return "Input paused while Mission Control is open." }
+        return nil
+    }
+
     private var mirrorBarMetrics: BarMetrics {
         UIDevice.current.userInterfaceIdiom == .pad || duoEnvironment.hinge == .fullyOpen
             || duoEnvironment.hinge == .partiallyOpen ? .regular : .compact
@@ -935,13 +1046,8 @@ struct ContentView: View {
                 DuoPosture.read(geometry, duoEnvironment).toolbar(in: CGRect(origin: .zero, size: geometry.size)).room.width
             }) { mirrorToolbarWidth = $0 }
             // The notice lines take no touch of their own: a tap on them reaches the catcher below.
-            if let notice = client.viewerModeNotice {
+            if let notice = mirrorNoticeText {
                 Text(notice).font(.caption).foregroundStyle(Palette.muted)
-                    .padding(.horizontal, metrics.padding)
-                    .padding(.bottom, AppShareDesign.Space.xs)
-                    .allowsHitTesting(false)
-            } else if client.viewerMirror?.inputPaused == true {
-                Text("Input paused while Mission Control is open.").font(.caption).foregroundStyle(Palette.muted)
                     .padding(.horizontal, metrics.padding)
                     .padding(.bottom, AppShareDesign.Space.xs)
                     .allowsHitTesting(false)
@@ -986,24 +1092,32 @@ struct ContentView: View {
         .disabled(mirrorBarBusy && !availableWhileBusy)
     }
 
-    private func mirrorDesktopButton(metrics: BarMetrics) -> some View {
+    /// The Display control's place among the Mac's displays (its dots in the top strip, its value in both).
+    private var mirrorDisplayFace: DesktopDisplays.Button {
         let mirror = client.viewerMirror
         let index = mirror.flatMap { state in state.displays.firstIndex(where: { $0.id == state.display }) }
-        let face = DesktopDisplays.button(displays: mirror?.displays.count, current: index.map { $0 + 1 },
-                                          names: mirror?.displays.map(\.name), desktopStreams: mirror != nil)
-        // It opens and closes the Dock, whose tiles pick displays and desktops; one display with no Spaces
-        // still has a Dock for the toolbar's actions.
-        let offered = mirrorDockOffered
-        return mirrorToolbarButton(open: mirrorDock.shown, symbol: "desktopcomputer", label: "Display",
-                                   accessibilityLabel: mirrorDock.shown ? "Hide Dock"
-                                       : client.macDockAdvertised ? "Show Dock" : "Show desktops and displays",
-                                   metrics: metrics, opensDock: true) {
-            guard offered else { return }
-            mirrorDock.toggle(at: DockClock.now)
-            mirrorDockNow = DockClock.now
-        }
-        .disabled(!offered)
-        .desktopStops(face, inset: metrics.buttonHeight >= 60 ? 5 : 3.5)
+        return DesktopDisplays.button(displays: mirror?.displays.count, current: index.map { $0 + 1 },
+                                      names: mirror?.displays.map(\.name), desktopStreams: mirror != nil)
+    }
+
+    private var mirrorDisplayAccessibilityLabel: String {
+        mirrorDock.shown ? "Hide Dock" : client.macDockAdvertised ? "Show Dock" : "Show desktops and displays"
+    }
+
+    /// The Display control opens and closes the Dock, whose tiles pick displays and desktops; one display with
+    /// no Spaces still has a Dock for the toolbar's actions.
+    private func toggleMirrorDockFromToolbar() {
+        guard mirrorDockOffered else { return }
+        mirrorDock.toggle(at: DockClock.now)
+        mirrorDockNow = DockClock.now
+    }
+
+    private func mirrorDesktopButton(metrics: BarMetrics) -> some View {
+        mirrorToolbarButton(open: mirrorDock.shown, symbol: "desktopcomputer", label: "Display",
+                            accessibilityLabel: mirrorDisplayAccessibilityLabel,
+                            metrics: metrics, opensDock: true, action: toggleMirrorDockFromToolbar)
+        .disabled(!mirrorDockOffered)
+        .desktopStops(mirrorDisplayFace, inset: metrics.buttonHeight >= 60 ? 5 : 3.5)
     }
 
     private func otherConnectedModeBar(_ mode: ViewerMode) -> some View {
@@ -1063,6 +1177,43 @@ struct ContentView: View {
         }
     }
     #endif
+}
+
+/// The connected screen's size and the hinge its fold implies (DuoPosture.read), for MirrorBarPlacement.
+struct MirrorScreenShape: Equatable {
+    var size: CGSize = .zero
+    var hinge: DuoPosture.Hinge = .unknown
+}
+
+/// Whether iOS places a vertical bar in this context (iOS 27.1's `toolbarVerticalEdge` is not nil), whether
+/// or not one shows now. False before iOS 27.1 and wherever the system never uses one.
+struct SystemVerticalBarReader: ViewModifier {
+    @Binding var available: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27.1, *) {
+            content.background(Reader(available: $available))
+        } else {
+            content
+        }
+    }
+
+    @available(iOS 27.1, *)
+    private struct Reader: View {
+        @Environment(\.toolbarVerticalEdge) private var edge
+        @Binding var available: Bool
+
+        var body: some View {
+            Color.clear
+                .accessibilityHidden(true)
+                .onChange(of: edge != nil, initial: true) { _, now in
+                    #if DEBUG
+                    print("mirror bar: system vertical bar edge \(edge.map { "\($0)" } ?? "none")")
+                    #endif
+                    available = now
+                }
+        }
+    }
 }
 
 

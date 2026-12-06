@@ -286,6 +286,27 @@ struct DuoPosture: Equatable {
     }
 }
 
+/// Where Full Screen Mirror's controls (Views, Fit or Fill, Keyboard, Display, Settings or Disconnect) go.
+///
+/// The open Duo held sideways has a system gutter at one side (84 pt on the inner display, with the status
+/// pill at its top). iOS 27.1 fills that gutter with a navigation container's toolbar items, below the pill,
+/// and reports it as `toolbarVerticalEdge`. There the controls become those toolbar items and the picture
+/// takes the old top strip's height. Everywhere else they stay in the top strip as before: the cover (the
+/// owner kept it), the inner display upright (Apple keeps horizontal bars there), every iPhone and iPad
+/// (the system reports no vertical bar), and before iOS 27.1.
+enum MirrorBarPlacement: Equatable {
+    case topStrip
+    case verticalBar
+
+    /// `systemVerticalBar`: iOS 27.1 reports a vertical bar edge in this context (`toolbarVerticalEdge` is
+    /// not nil). `hinge`: the Duo's (`unknown` off the Duo and before iOS 27.1). `size`: the mirror screen.
+    static func of(systemVerticalBar: Bool, hinge: DuoPosture.Hinge, size: CGSize) -> MirrorBarPlacement {
+        guard systemVerticalBar, hinge == .fullyOpen || hinge == .partiallyOpen,
+              size.width > size.height else { return .topStrip }
+        return .verticalBar
+    }
+}
+
 /// The picker measures its rail after navigation chrome, safe areas and the active fold.
 struct ConnectedPickerLayout {
     let width: CGFloat

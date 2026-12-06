@@ -286,6 +286,17 @@ MUTANTS = {
                                                   "let actionWidth = innerWidth"),
     "H4 Close left-aligned instead of centred": ("x: inner.midX - actionWidth / 2, y: inner.maxY - closeHeight",
                                                  "x: inner.minX, y: inner.maxY - closeHeight"),
+    # Full Screen Mirror's controls in the system's vertical bar.
+    "R1 the vertical bar without the system's edge": ("guard systemVerticalBar, hinge == .fullyOpen || hinge == .partiallyOpen,",
+                                                      "guard hinge == .fullyOpen || hinge == .partiallyOpen,"),
+    "R2 the vertical bar on the cover": ("guard systemVerticalBar, hinge == .fullyOpen || hinge == .partiallyOpen,",
+                                         "guard systemVerticalBar, hinge != .unknown,"),
+    "R3 the book pose left out": ("guard systemVerticalBar, hinge == .fullyOpen || hinge == .partiallyOpen,",
+                                  "guard systemVerticalBar, hinge == .fullyOpen,"),
+    "R4 the vertical bar upright": ("size.width > size.height else { return .topStrip }",
+                                    "size.width > 0 else { return .topStrip }"),
+    "R5 a square screen read as sideways": ("size.width > size.height else { return .topStrip }",
+                                            "size.width >= size.height else { return .topStrip }"),
 }
 caught = 0
 for name, (old, new) in MUTANTS.items():

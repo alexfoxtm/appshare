@@ -1028,5 +1028,26 @@ check(bookDefaultAction.frame.maxX <= bookFold.minX && bookDefaultAction.close.w
       bookLargeAction.close.maxY <= bookLargeAction.frame.maxY - 16,
       "Duo book pose keeps Close centred and off the fold for default and large text")
 
+// MARK: - Full Screen Mirror's controls: the system's vertical bar on the open Duo held sideways, else the strip
+// The sizes are the Mirror screen's as the iOS 27.1 simulator measured them: 867×635 open sideways (the 84 pt
+// gutter and the 34 pt home indicator left out), the cover's 594×432 sideways.
+let mirrorBarCases: [(Bool, DuoPosture.Hinge, CGSize, MirrorBarPlacement, String)] = [
+    (true, .fullyOpen, size(867, 635), .verticalBar, "open flat sideways, the system's vertical bar"),
+    (true, .partiallyOpen, size(867, 635), .verticalBar, "the book pose, the system's vertical bar"),
+    (true, .fullyOpen, size(669, 869), .topStrip, "open flat upright keeps the strip"),
+    (true, .partiallyOpen, size(669, 869), .topStrip, "the laptop pose keeps the strip"),
+    (true, .closed, size(594, 432), .topStrip, "the cover sideways keeps the strip"),
+    (true, .closed, size(382, 678), .topStrip, "the cover upright keeps the strip"),
+    (false, .fullyOpen, size(867, 635), .topStrip, "no vertical bar edge (before iOS 27.1) keeps the strip"),
+    (false, .partiallyOpen, size(867, 635), .topStrip, "the book pose with no vertical bar edge keeps the strip"),
+    (true, .unknown, size(1032, 1324), .topStrip, "no hinge (an iPhone, an iPad) keeps the strip"),
+    (false, .unknown, size(1032, 1258), .topStrip, "an iPad keeps the strip"),
+    (true, .fullyOpen, size(700, 700), .topStrip, "a square screen is not sideways"),
+]
+for (bar, hinge, screen, want, what) in mirrorBarCases {
+    let got = MirrorBarPlacement.of(systemVerticalBar: bar, hinge: hinge, size: screen)
+    check(got == want, "mirror controls: \(what): \(got)")
+}
+
 print(failures == 0 ? "ok: \(checks) checks" : "FAILED: \(failures) of \(checks) checks")
 exit(failures == 0 ? 0 : 1)
