@@ -145,6 +145,17 @@ window share it switches the shared app's windows.
   workspace request, so a refusal opens nothing. A running app's grant now also keeps checking the installation
   after every wait. An app unpinned with its bundle still installed, or replaced, during a launch, a
   capture-readiness wait or a window lookup gets nothing more done for it.
+- Order at the act (independent recheck of afd855de): the check reads the Dock first, its one blocking read, and
+  everything after it reads the state after it: the tile as listed now, the app that listed path leads to now
+  (a pinned link redirected to another app refuses), and the installation there (a bundle replaced while the Dock
+  was read refuses). Its callers then read their own state: the workspace helper the grant, the display, the lock
+  and the deadline, immediately before its request; Mirror the grant and the display before its bring-forward.
+  The running-app reopen helpers (`ScopedReveal.reopen`) take the check and read it after their
+  running-application enumeration, right before the request; the Finder, TextEdit, status menu and Activity
+  Monitor helpers read it inside their own checks right before their press; the shared window's focus reads it
+  before its AX activation and again before the fallback activation. Replayed with the reviewer's inert
+  recording fixture (`~/orca/tmp/as-fullscreen-dock-1206/act-order/record`): every raced case made no request,
+  ordinary closed, running, reopen and focus cases one each.
 - Checked by `Tests/checks/mac-dock` (the wire, the gate, membership, and real bundles in a scratch folder
   replaced, rewritten and removed) with its mutants, and by `MacDockTest` on the Galaxy.
 

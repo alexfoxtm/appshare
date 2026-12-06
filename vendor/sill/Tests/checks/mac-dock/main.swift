@@ -286,23 +286,36 @@ try! fm.removeItem(atPath: toolPath)
 check(tool.map { $0.stillAt(toolPath) } == false && MacDockInstallation.read(bundlePath: toolPath) == nil,
       "a removed app has no installation")
 
-// An open's last check, right before each act (open, reopen, activation): the Dock and the installation, read then.
-final class DockNow: @unchecked Sendable { var items: [MacDockLayout.Item] = [] }
-let actPath = makeBundle("Act.app"), dockNowBox = DockNow()
+// An open's last check, right before each act (open, reopen, activation): the Dock read first, then the app the
+// listed tile leads to and the installation there, read after it.
+final class DockNow: @unchecked Sendable { var items: [MacDockLayout.Item] = []; var during: (() -> Void)? }
+let actPath = MacDockActCheck.target(of: URL(fileURLWithPath: makeBundle("Act.app"))), dockNowBox = DockNow()
+let linkPath = scratch.appendingPathComponent("Pinned.app").path
+try! fm.createSymbolicLink(atPath: linkPath, withDestinationPath: actPath)
+func actCheck(listed: String) -> MacDockActCheck {
+    MacDockActCheck(entry: MacDockEntry(bundlePath: actPath, bundleID: "com.example.tool", name: "Act", running: false,
+                                        dockPath: listed, installation: MacDockInstallation.read(bundlePath: actPath)!),
+                    dock: { dockNowBox.during?(); return dockNowBox.items })
+}
 let actTile = MacDockLayout.Item(url: URL(fileURLWithPath: actPath), running: false)
-let act = MacDockActCheck(entry: MacDockEntry(bundlePath: actPath, bundleID: "com.example.tool", name: "Act", running: false,
-                                              dockPath: actPath, installation: MacDockInstallation.read(bundlePath: actPath)!),
-                          dock: { dockNowBox.items })
-dockNowBox.items = [actTile]
-check(act.verdict() == .allowed && act.allows() && act.note(.allowed) == nil,
-      "an open acts while the Dock lists its tile and its installation is the one the catalog showed")
+let linkTile = MacDockLayout.Item(url: URL(fileURLWithPath: linkPath), running: false)
+let act = actCheck(listed: actPath), linkedAct = actCheck(listed: linkPath)
+dockNowBox.items = [actTile, linkTile]
+check(act.verdict() == .allowed && act.allows() && act.note(.allowed) == nil && linkedAct.verdict() == .allowed,
+      "an open acts while the Dock lists its tile, directly or through a link, leading to the installation the catalog showed")
 dockNowBox.items = []
 let unpinnedVerdict = act.verdict()
-dockNowBox.items = [actTile]
-_ = makeBundle("Act.app", body: "#!/bin/sh\nexit 1\n")
-check(unpinnedVerdict == .undocked && act.verdict() == .replaced && !act.allows()
+dockNowBox.items = [actTile, linkTile]
+let otherPath = makeBundle("Other.app")
+try! fm.removeItem(atPath: linkPath)
+try! fm.createSymbolicLink(atPath: linkPath, withDestinationPath: otherPath)
+let redirectedVerdict = linkedAct.verdict()
+dockNowBox.during = { _ = makeBundle("Act.app", body: "#!/bin/sh\nexit 1\n") }
+let replacedDuringRead = act.verdict()
+dockNowBox.during = nil
+check(unpinnedVerdict == .undocked && redirectedVerdict == .replaced && replacedDuringRead == .replaced && !act.allows()
           && act.note(.undocked) == "Act is no longer in the Mac’s Dock.",
-      "unpinned with its bundle still installed, or replaced at the same path, after the tap was verified: it acts on nothing")
+      "unpinned with its bundle still installed, its tile redirected to another app, or replaced while the Dock was read: it acts on nothing")
 try? fm.removeItem(at: scratch)
 
 // MARK: Full Screen Mirror: the control grant, the display and the running copy, checked right before acting

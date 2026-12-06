@@ -7856,7 +7856,8 @@ extension StreamCoordinator {
             if focusPickedWindow, let element = match, !WindowSizer.isFocused(element, pid: pid) {
                 // A Dock open's tile and installation, read now, immediately before the window comes forward.
                 guard beforeFocus?() ?? true else { return abort(.unavailable) }
-                WindowSizer.focusPickedWindow(element, app: share.process, allowsAction: controlCurrent)
+                WindowSizer.focusPickedWindow(element, app: share.process,
+                                              allowsAction: { (beforeFocus?() ?? true) && controlCurrent() })
                 try? await Task.sleep(for: .milliseconds(150))
                 if let failure = controlFailure() { return abort(failure) }
                 if let live = sizer.scopedElement(for: window), CFEqual(live, element) {
@@ -12819,7 +12820,9 @@ extension StreamCoordinator {
             }
         }
         let box = LaunchBox()
-        guard wanted(), lockReading == .unlocked, pickerNow < deadline, beforeOpen?() ?? true else { return nil }
+        // `beforeOpen` (a Dock open's blocking Dock read) first, so the caller's predicate, the lock and the
+        // deadline are read after it, immediately before the request.
+        guard beforeOpen?() ?? true, wanted(), lockReading == .unlocked, pickerNow < deadline else { return nil }
         NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, _ in
             box.finish(app)
         }
@@ -12949,15 +12952,15 @@ extension StreamCoordinator {
                    ScopedReveal.hasAXWindows(pid: pid) == false {
                     nudgedWindowless = true
                     // Once, and only while a Dock open's tile and installation, read now, still hold.
-                    if beforeAct?() ?? true {
+                    if beforeAct?() ?? true, current(), self.pickerNow < launchDeadline {
                         launchedApp.activate()
                         if first == .finder {
                             finderWindowIDs = ScopedReveal.newFinderWindow(launchedApp, launched: launched, allowed: {
-                                current() && captureAllowed() && self.pickerNow < launchDeadline
+                                (beforeAct?() ?? true) && current() && captureAllowed() && self.pickerNow < launchDeadline
                             })
                         } else if first == .textEdit {
                             _ = ScopedReveal.newBlankTextEditDocument(launchedApp, launched: launched, allowed: {
-                                current() && self.pickerNow < launchDeadline
+                                (beforeAct?() ?? true) && current() && self.pickerNow < launchDeadline
                             })
                         }
                     }
@@ -13019,9 +13022,9 @@ extension StreamCoordinator {
             return (owner, launched)
         }
         func current() -> Bool { wanted() && sameInstance() && lockReading == .unlocked }
-        /// Immediately before each activation, unminimize, new window or reopen: still current, and a Dock open's
-        /// tile and installation, read now (`beforeAct`).
-        func mayAct() -> Bool { current() && (beforeAct?() ?? true) }
+        /// Immediately before each activation, unminimize, new window or reopen: a Dock open's tile and
+        /// installation, read now (`beforeAct`, a blocking Dock read), then still current after it.
+        func mayAct() -> Bool { (beforeAct?() ?? true) && current() }
         let staleWindow = AgentAppReveal.Failure("That window is no longer available.", .staleWindow)
         if source.kind == .window {
             let (choice, failure) = await pickedChoice(source, wanted: current)
@@ -13190,10 +13193,11 @@ extension StreamCoordinator {
             let revealed = await inspectWhileAppearing(until: min(pickerNow + activationWait, revealDeadline))
             if let found = revealed.choice { return (found, nil) }
             if let failure = revealed.failure, !revealed.retryLookup { return (nil, failure) }
-            if let exact = revealed.activityWindow, beforeAct?() ?? true {
+            if let exact = revealed.activityWindow {
                 _ = ScopedReveal.showActivityMonitorWindow(app, launched: source.launched,
                                                            windowID: exact.windowID, title: exact.title,
-                                                           allowed: { wanted() && sameInstance() && lockReading == .unlocked
+                                                           allowed: { (beforeAct?() ?? true) && wanted() && sameInstance()
+                                                               && lockReading == .unlocked
                                                                && pickerNow + AgentAppReveal.Budget.pollInterval < revealDeadline })
                 return await waitForExact(exact, seconds: 2.5)
             }
@@ -13202,6 +13206,9 @@ extension StreamCoordinator {
                 return (nil, unavailable)
             }
             func canReveal() -> Bool { current() && pickerNow < revealDeadline }
+            /// Inside each reveal helper, immediately before its native request: a Dock open's tile and installation
+            /// (a blocking Dock read), then the reveal's own checks after it.
+            func mayReveal() -> Bool { (beforeAct?() ?? true) && canReveal() && captureAllowed() }
             let previouslyVisible = first == .reopen ? initial.onScreenIDs.union(revealed.onScreenIDs) : nil
             var finderWindowIDs: Set<CGWindowID>?
             let result = await AgentAppReveal.resolve(first: first, budget: budget, previouslyVisible: previouslyVisible,
@@ -13210,28 +13217,25 @@ extension StreamCoordinator {
                 // Each step acts only while a Dock open's tile and installation, read right before it, still hold.
                 switch step {
                 case .finder:
-                    guard beforeAct?() ?? true else { return false }
-                    finderWindowIDs = ScopedReveal.newFinderWindow(app, launched: source.launched, allowed: {
-                        canReveal() && captureAllowed()
-                    })
+                    finderWindowIDs = ScopedReveal.newFinderWindow(app, launched: source.launched, allowed: mayReveal)
                     return finderWindowIDs != nil
                 case .textEdit:
-                    guard beforeAct?() ?? true else { return false }
-                    return ScopedReveal.newBlankTextEditDocument(app, launched: source.launched, allowed: canReveal)
+                    return ScopedReveal.newBlankTextEditDocument(app, launched: source.launched, allowed: {
+                        (beforeAct?() ?? true) && canReveal()
+                    })
                 case .reopen:
                     guard canReveal(), captureAllowed() else { return false }
                     if source.pid == -1 {
-                        guard let url = app.bundleURL, beforeAct?() ?? true else { return false }
-                        return ScopedReveal.reopen(bundleID: source.bundleID, bundleURL: url)
+                        guard let url = app.bundleURL else { return false }
+                        return ScopedReveal.reopen(bundleID: source.bundleID, bundleURL: url, allowed: mayReveal)
                     }
                     let document = ScopedReveal.hasDocumentWindow(pid: source.pid, until: min(revealDeadline, pickerNow + 0.3))
-                    guard ScopedReveal.canOpenWindow(app, hasDocument: document, agentApp: agentApp),
-                          canReveal(), captureAllowed(), beforeAct?() ?? true else { return false }
-                    return ScopedReveal.reopen(app, launched: source.launched)
+                    guard ScopedReveal.canOpenWindow(app, hasDocument: document, agentApp: agentApp) else { return false }
+                    return ScopedReveal.reopen(app, launched: source.launched, allowed: mayReveal)
                 case .statusMenu:
-                    guard source.pid > 0, beforeAct?() ?? true else { return false }
+                    guard source.pid > 0 else { return false }
                     return ScopedReveal.showStatusItemWindow(app, until: revealDeadline - AgentAppReveal.Budget.pollInterval,
-                                                             agentApp: agentApp, allowed: { canReveal() && captureAllowed() })
+                                                             agentApp: agentApp, allowed: mayReveal)
                 }
             } wait: { _, end, previous in
                 await inspectWhileAppearing(until: end, newWindowAfter: finderWindowIDs ?? previous)
@@ -14999,10 +15003,10 @@ extension StreamCoordinator {
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { if self.macDockMirrorOpen?.id == attempt { self.macDockMirrorOpen = nil } }
-            // Immediately before the Mac acts, with no wait between these checks and the act: the grant and the
-            // display (`current`), then the tile and the installation (`act`), read now.
-            guard current() else { return }
+            // Immediately before the Mac acts, with no wait between these checks and the act: the tile and the
+            // installation (`act`, a blocking Dock read), then the grant and the display (`current`) after it.
             let verdict = act.verdict()
+            guard current() else { return }
             guard verdict == .allowed else {
                 Stats.shared.bump("macDock.mirror.\(verdict)")
                 answer(false, act.note(verdict))

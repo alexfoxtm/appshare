@@ -112,8 +112,9 @@ enum ScopedReveal {
 
     /// The app's reopen (as a click on its Dock icon would send), only while this exact instance is the one
     /// running copy of its bundle. Start the bounded window lookup immediately: LaunchServices completion
-    /// can be late and does not establish that a window opened.
-    static func reopen(_ app: NSRunningApplication, launched: WindowOwnerLaunch) -> Bool {
+    /// can be late and does not establish that a window opened. `allowed` (a Dock open's tile and installation)
+    /// is read after the running-application enumeration, immediately before the request.
+    static func reopen(_ app: NSRunningApplication, launched: WindowOwnerLaunch, allowed: () -> Bool = { true }) -> Bool {
         guard let url = app.bundleURL, let bundleID = app.bundleIdentifier, launched.matches(app),
               NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
                 .filter({ !$0.isTerminated }).map(\.processIdentifier) == [app.processIdentifier] else { return false }
@@ -123,15 +124,16 @@ enum ScopedReveal {
         configuration.allowsRunningApplicationSubstitution = false
         configuration.addsToRecentItems = false
         configuration.promptsUserIfNeeded = false
-        guard launched.matches(app) else { return false }
+        guard allowed(), launched.matches(app) else { return false }
         NSWorkspace.shared.openApplication(at: url, configuration: configuration, completionHandler: nil)
         return true
     }
 
     /// Reopens an app macOS lists with no process id. The running-applications list still has its
     /// bundle and URL. `NSRunningApplication(processIdentifier: -1)` is not used, and Accessibility
-    /// is not asked to create an application element for pid -1.
-    static func reopen(bundleID: String, bundleURL: URL) -> Bool {
+    /// is not asked to create an application element for pid -1. `allowed` is read after the enumeration,
+    /// immediately before the request.
+    static func reopen(bundleID: String, bundleURL: URL, allowed: () -> Bool = { true }) -> Bool {
         let id = bundleID.lowercased()
         guard !id.isEmpty else { return false }
         let running = NSWorkspace.shared.runningApplications.filter {
@@ -145,6 +147,7 @@ enum ScopedReveal {
         configuration.allowsRunningApplicationSubstitution = false
         configuration.addsToRecentItems = false
         configuration.promptsUserIfNeeded = false
+        guard allowed() else { return false }
         NSWorkspace.shared.openApplication(at: url, configuration: configuration, completionHandler: nil)
         return true
     }

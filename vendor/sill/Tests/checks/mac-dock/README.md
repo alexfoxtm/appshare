@@ -20,8 +20,9 @@ named outside `Contents/MacOS` or that is a folder. Icons are keyed by installat
 (`MacDockMirrorGate`) the tap's control grant must be the current one, the display connected, awake, the same
 one and where it was, and in a picture that lists its processes only that same running copy, still that app and
 still admitted, is brought forward; a closed or quit app is refused there, never launched. The last check before
-each act (`MacDockActCheck`) reads the Dock and the installation at that moment: unpinned with the bundle still
-installed, or replaced at the same path, after the tap was verified, it refuses.
+each act (`MacDockActCheck`) reads the Dock first, then the app the listed tile leads to and the installation there,
+after that read: unpinned with the bundle still installed, a pinned link redirected to another app, or replaced at
+the same path (also while the Dock was being read), it refuses; a tile pinned through a link to the same app acts.
 
 **Compiles:** `Sources/SillHost/MacDockOffers.swift`, `Sources/StreamProtocol/MacDock.swift`, and the window
 picker's broker with the wire types it reads, listed in `module.txt`.

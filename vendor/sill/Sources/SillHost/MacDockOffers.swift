@@ -96,9 +96,10 @@ package struct MacDockInstallation: Equatable, Sendable {
 
 /// A Dock open's last check, made on the main thread immediately before each thing the Mac does for it (an open, a
 /// reopen, an activation, a window brought forward or unminimized), after every wait, in both viewer modes: the
-/// tile's app is still the installation the catalog showed, and the Dock, read again now (`dock`), still lists the
-/// tile. An app unpinned (its bundle still installed), quit while not pinned, removed or replaced during a launch,
-/// a capture-readiness wait or a window lookup gets nothing more done for it.
+/// Dock, read again now (`dock`), still lists the tile, the tile still leads to the offered bundle, and that bundle
+/// is still the installation the catalog showed. Callers read their own live state (grant, display, lock) after
+/// it. An app unpinned (its bundle still installed), its tile redirected to another app, or the app removed or
+/// replaced during a launch, a capture-readiness wait, a window lookup or the Dock read itself gets nothing more done.
 package struct MacDockActCheck: Sendable {
     package let entry: MacDockEntry
     private let dock: @Sendable () -> [MacDockLayout.Item]
@@ -115,10 +116,21 @@ package struct MacDockActCheck: Sendable {
         case undocked
     }
 
-    /// The installation first (three file-metadata reads), then the Dock.
+    /// The Dock first (the blocking read), so everything after it reads the state after it: the tile as the Dock
+    /// lists it now, the app that listed path leads to now (symlinks resolved, as the catalog resolved it), which
+    /// must be the offered bundle, and the installation there, which must be the one the catalog showed. A tile
+    /// redirected to another app, or a bundle replaced while the Dock was read, is refused.
     package func verdict() -> Verdict {
-        guard entry.installation.stillAt(entry.bundlePath) else { return .replaced }
-        return entry.stillDocked(in: dock()) ? .allowed : .undocked
+        let items = dock()
+        guard let tile = items.first(where: { $0.url.standardizedFileURL.path == entry.dockPath }) else { return .undocked }
+        guard Self.target(of: tile.url) == entry.bundlePath,
+              entry.installation.stillAt(entry.bundlePath) else { return .replaced }
+        return .allowed
+    }
+
+    /// The bundle a listed Dock path leads to now, canonical as the catalog's verification makes it.
+    package static func target(of listed: URL) -> String {
+        listed.standardizedFileURL.resolvingSymlinksInPath().path
     }
 
     package func allows() -> Bool { verdict() == .allowed }
