@@ -316,9 +316,9 @@ enum StreamFit {
     }
 
     /// A point of the picture at 1× (after StreamZoom.unzoomedPoint) as a fraction of the frame drawn in
-    /// `bounds`: (0, 0) its top left, (1, 1) its bottom right. Outside the frame (the black bars) clamped
-    /// to its edge when `clamped` (a drag goes on past the edge), else nil (a tap there is no click).
-    /// nil with no video.
+    /// `bounds`: (0, 0) its top left, just inside (1, 1) its bottom right (`inside`). Outside the frame (the
+    /// black bars) clamped to its edge when `clamped` (a drag goes on past the edge), else nil (a tap there is
+    /// no click). nil with no video.
     static func fraction(of point: CGPoint, in bounds: CGRect, videoSize: CGSize, clamped: Bool) -> CGPoint? {
         fraction(of: point, inVideoRect: videoRect(in: bounds, videoSize: videoSize), clamped: clamped)
     }
@@ -329,9 +329,20 @@ enum StreamFit {
         let y = (point.y - rect.minY) / rect.height
         if x < 0 || x > 1 || y < 0 || y > 1 {
             guard clamped else { return nil }
-            return CGPoint(x: min(max(x, 0), 1), y: min(max(y, 0), 1))
+            return inside(CGPoint(x: min(max(x, 0), 1), y: min(max(y, 0), 1)))
         }
-        return CGPoint(x: x, y: y)
+        return inside(CGPoint(x: x, y: y))
+    }
+
+    /// The largest fraction a position goes out with. A shared window takes positions in the half-open square
+    /// [0, 1) and drops 1 itself, so the frame's right and bottom edges (a touch on the picture's last point, a
+    /// trackpad cursor parked there) go out just inside them: still on the last pixel of any frame narrower
+    /// than a million pixels. The same value as the Galaxy's ScopedPointer.
+    static let lastInside: CGFloat = 1 - 1e-6
+
+    /// A fraction already within [0, 1] with its right and bottom edges moved to `lastInside`.
+    static func inside(_ fraction: CGPoint) -> CGPoint {
+        CGPoint(x: min(fraction.x, lastInside), y: min(fraction.y, lastInside))
     }
 
     /// `fraction`'s inverse: where a fraction of the frame (the Mac's pointer) shows in `bounds`, clamped

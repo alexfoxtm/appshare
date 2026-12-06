@@ -349,7 +349,9 @@ struct PadCursor: Equatable {
         cursor = Self.clamped(CGPoint(x: Double(cursor.x) + dx, y: Double(cursor.y) + dy))
     }
 
+    /// Within the frame, the right and bottom edges just inside it (StreamFit.inside): a click with the cursor
+    /// parked on that edge still lands on the last pixel, where a shared window would drop a 1.
     static func clamped(_ p: CGPoint) -> CGPoint {
-        CGPoint(x: min(max(p.x, 0), 1), y: min(max(p.y, 0), 1))
+        StreamFit.inside(CGPoint(x: min(max(p.x, 0), 1), y: min(max(p.y, 0), 1)))
     }
 }

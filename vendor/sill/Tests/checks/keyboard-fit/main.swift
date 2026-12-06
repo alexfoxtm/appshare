@@ -260,5 +260,66 @@ do {
           corner.map { near($0, CGPoint(x: l.window.width / 4, y: l.window.height / 4), 0.5) } ?? false)
 }
 
+// MARK: - The frame's right and bottom edges go out just inside them
+
+// A shared window takes [0, 1) and drops a 1, so a touch on the frame's last point (a Fit frame's edge
+// against its bar, a Fill picture panned to its edge, a drag pushed past it) goes out below 1 and still on
+// the last pixel; a tap on the bar beyond it stays no click; the top left stays 0.
+do {
+    let rect = CGRect(x: 0, y: 16, width: 864, height: 600)
+    let host = CGSize(width: 1440, height: 1000)
+    func pixel(_ f: CGPoint?) -> [Int]? { f.map { [Int($0.x * host.width), Int($0.y * host.height)] } }
+    let edges: [(String, CGPoint, [Int])] = [
+        ("right edge", CGPoint(x: rect.maxX, y: rect.midY), [1439, 500]),
+        ("bottom edge", CGPoint(x: rect.midX, y: rect.maxY), [720, 999]),
+        ("bottom right corner", CGPoint(x: rect.maxX, y: rect.maxY), [1439, 999]),
+        ("top right corner", CGPoint(x: rect.maxX, y: rect.minY), [1439, 0]),
+        ("bottom left corner", CGPoint(x: rect.minX, y: rect.maxY), [0, 999]),
+        ("top left corner", CGPoint(x: rect.minX, y: rect.minY), [0, 0]),
+    ]
+    for (name, touch, want) in edges {
+        for clamped in [false, true] {
+            let f = StreamFit.fraction(of: touch, inVideoRect: rect, clamped: clamped)
+            check("a \(clamped ? "drag" : "tap") on the frame's \(name) goes out below 1, on pixel \(want)",
+                  f.map { $0.x < 1 && $0.y < 1 && $0.x >= 0 && $0.y >= 0 } == true && pixel(f) == want)
+        }
+    }
+    for (name, touch) in [("right", CGPoint(x: rect.maxX + 0.34, y: rect.midY)),
+                          ("bottom", CGPoint(x: rect.midX, y: rect.maxY + 0.34)),
+                          ("bottom right", CGPoint(x: rect.maxX + 0.34, y: rect.maxY + 0.34))] {
+        check("a tap a third of a point past the \(name) edge, on the bar, is no click",
+              StreamFit.fraction(of: touch, inVideoRect: rect, clamped: false) == nil)
+        let drag = StreamFit.fraction(of: touch, inVideoRect: rect, clamped: true)
+        check("a drag past the \(name) edge stays on the last pixel, below 1",
+              drag.map { $0.x < 1 && $0.y < 1 } == true && pixel(drag).map { $0[0] == 1439 || $0[1] == 999 } == true)
+    }
+    check("an inner point is not moved",
+          StreamFit.fraction(of: CGPoint(x: 216, y: 466), inVideoRect: rect, clamped: false) == CGPoint(x: 0.25, y: 0.75))
+    check("the largest fraction is below 1 and still the last pixel of a frame up to a million pixels wide",
+          StreamFit.lastInside < 1 && Int(StreamFit.lastInside * 999_999) == 999_998 && Int(StreamFit.lastInside * 7680) == 7679)
+
+    // Fill on the open Duo's pane (867 x 635, a 1440 x 1000 Mac): panned to the right edge, the pane's last
+    // third of a point is the Mac's last column; at 2x the same.
+    let pane = CGSize(width: 867, height: 635)
+    let bounds = CGRect(origin: .zero, size: pane)
+    let video = CGSize(width: 2880, height: 2000)
+    for scale in [CGFloat(1), 2] {
+        var zoom = StreamZoom()
+        zoom.resized(to: pane)
+        zoom.setPicture(video)
+        zoom.setFraming(.fill)
+        zoom.pinch(factor: scale, from: CGPoint(x: 433, y: 317), to: CGPoint(x: 433, y: 317), in: pane)
+        zoom.pinch(factor: 1, from: CGPoint(x: 433, y: 317), to: CGPoint(x: -5000, y: -5000), in: pane)
+        let corner = zoom.unzoomedPoint(CGPoint(x: pane.width - 1.0 / 3, y: pane.height - 1.0 / 3), in: pane)
+        let f = StreamFit.fraction(of: corner, in: bounds, videoSize: video, clamped: false)
+        check("Fill \(Int(scale))x panned to the bottom right: the pane's last point is the Mac's last pixel, below 1 (\(pixel(f) ?? []))",
+              f.map { $0.x < 1 && $0.y < 1 } == true && pixel(f) == [1439, 999])
+        let past = zoom.unzoomedPoint(CGPoint(x: pane.width + 20, y: pane.height + 20), in: pane)
+        let drag = StreamFit.fraction(of: past, in: bounds, videoSize: video, clamped: true)
+        check("Fill \(Int(scale))x: a drag past the pane's corner stays on the last pixel, below 1",
+              drag.map { $0.x < 1 && $0.y < 1 } == true && pixel(drag) == [1439, 999])
+    }
+}
+
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)

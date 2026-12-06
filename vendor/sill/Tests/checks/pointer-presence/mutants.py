@@ -58,6 +58,9 @@ MUTANTS = [
     ("a stroke ignores the anchor", "        if let anchor { cursor = Self.clamped(anchor) }\n", ""),
     ("the pad's cursor unclamped", "cursor = Self.clamped(CGPoint(x: Double(cursor.x) + dx, y: Double(cursor.y) + dy))",
      "cursor = CGPoint(x: Double(cursor.x) + dx, y: Double(cursor.y) + dy)"),
+    ("the pad parks on 1 at the right and bottom edges",
+     "        StreamFit.inside(CGPoint(x: min(max(p.x, 0), 1), y: min(max(p.y, 0), 1)))",
+     "        CGPoint(x: min(max(p.x, 0), 1), y: min(max(p.y, 0), 1))"),
 ]
 caught = 0
 for name, old, new in MUTANTS:
@@ -67,7 +70,8 @@ for name, old, new in MUTANTS:
     with tempfile.TemporaryDirectory() as t:
         mf = os.path.join(t, "PointerPresence.swift"); open(mf, "w").write(src.replace(old, new, 1))
         exe = os.path.join(t, "c")
-        b = subprocess.run(["swiftc", "-O", mf, os.path.join(HERE, "main.swift"), "-o", exe], capture_output=True, text=True)
+        b = subprocess.run(["swiftc", "-O", mf, os.path.join(WT, "iOSClient/StreamFit.swift"), os.path.join(WT, "iOSClient/StreamZoom.swift"), os.path.join(HERE, "main.swift"), "-o", exe],
+                           capture_output=True, text=True)
         if b.returncode != 0 or not os.path.exists(exe):
             print(f"{name}: did not compile\n{b.stderr[:400]}"); continue
         r = subprocess.run([exe], capture_output=True, text=True, timeout=300)

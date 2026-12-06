@@ -139,7 +139,11 @@ private func checkTaps(_ t: Timeline, pane: StreamFit.Pane, rect: CGRect, host: 
             let framePoint = CGPoint(x: rect.minX + f.x * rect.width, y: rect.minY + f.y * rect.height)
             let touch = zoom.zoomedPoint(framePoint, in: size)
             let at = t.tap(touch, zoom: zoom, pane: pane, rect: rect)
-            check(at.map { near($0.x * host.width, f.x * host.width) && near($0.y * host.height, f.y * host.height) } == true,
+            // The frame's right and bottom edges go out just inside them (StreamFit.inside): a shared window
+            // drops a 1.
+            let want = StreamFit.inside(f)
+            check(at.map { $0.x < 1 && $0.y < 1 && near($0.x * host.width, want.x * host.width)
+                           && near($0.y * host.height, want.y * host.height) } == true,
                   "\(t.name) \(scale)× tap at \(f) reaches the matching host point")
         }
         let outside = zoom.zoomedPoint(CGPoint(x: rect.minX - 1, y: rect.midY), in: size)
