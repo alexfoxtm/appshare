@@ -319,6 +319,102 @@ struct ConnectedPickerLayout {
     }
 }
 
+/// The Choose a view subtitle. The Mac already advertises itself as "AppShare on <host>".
+enum ViewerHostLine {
+    static func subtitle(_ mac: String) -> String {
+        let name = mac.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return "" }
+        let prefix = "AppShare on "
+        if name.range(of: prefix, options: [.anchored, .caseInsensitive]) != nil { return name }
+        return prefix + name
+    }
+}
+
+/// The chooser's room after the fold page and any safe-area inset that page still touches.
+enum ViewerSafeRoom {
+    static func rect(bounds: CGSize, page: CGRect, top: CGFloat, leading: CGFloat,
+                     bottom: CGFloat, trailing: CGFloat) -> CGRect {
+        var room = page.standardized.intersection(CGRect(origin: .zero, size: bounds))
+        guard !room.isNull, room.width > 0, room.height > 0 else { return .zero }
+        let touchesLeading = room.minX <= 0.5
+        let touchesTrailing = room.maxX >= bounds.width - 0.5
+        let touchesTop = room.minY <= 0.5
+        let touchesBottom = room.maxY >= bounds.height - 0.5
+        if touchesLeading {
+            let cut = min(max(0, leading), room.width)
+            room.origin.x += cut
+            room.size.width -= cut
+        }
+        if touchesTrailing {
+            room.size.width -= min(max(0, trailing), room.width)
+        }
+        if touchesTop {
+            let cut = min(max(0, top), room.height)
+            room.origin.y += cut
+            room.size.height -= cut
+        }
+        if touchesBottom {
+            room.size.height -= min(max(0, bottom), room.height)
+        }
+        guard room.width > 0, room.height > 0 else { return .zero }
+        return room
+    }
+}
+
+/// Choose a view's tiles. A tall portrait wraps into two columns when it is between a phone and an
+/// iPad, or when the third card would not fit the safe width. A row that fits stays one row
+/// (iPad, unfolded landscape, the cover on its side). Anything left over scrolls inside that width.
+struct ViewerModeTiles: Equatable {
+    var columns: Int
+    var tileWidth: CGFloat
+    var wraps: Bool
+    var contentWidth: CGFloat
+
+    /// `room` is the safe room, already inset. A portrait wraps when three cards do not fit it,
+    /// and also when its width sits between a phone and an iPad.
+    init(room: CGSize, gutter: CGFloat, gap: CGFloat, minimumTile: CGFloat,
+         count: Int, regularWidth: Bool) {
+        let count = max(1, count)
+        let gutter = max(0, gutter)
+        let gap = max(0, gap)
+        let minimumTile = max(1, minimumTile)
+        let roomWidth = max(0, room.width)
+        let roomHeight = max(0, room.height)
+        let capped = min(roomWidth, 720)
+        let inner = max(0, capped - 2 * gutter)
+        let fullInner = max(0, roomWidth - 2 * gutter)
+        let fitted = count > 1 ? (inner - CGFloat(count - 1) * gap) / CGFloat(count) : inner
+        let twoWidth = count > 1 ? (fullInner - gap) / 2 : fullInner
+        let portrait = roomHeight > roomWidth + 0.5
+        let threeFit = fitted + 0.5 >= minimumTile
+        let twoFit = count >= 2 && twoWidth + 0.5 >= minimumTile
+        // 520…768 pt is wider than a phone and narrower than an iPad, so a portrait there wraps even
+        // when three cards would fit in one row. Any other portrait whose third card would not fit
+        // wraps too. The reader's height is what remains under the Disconnect button, so this does
+        // not wait for a full-screen height.
+        let inBetween = roomWidth >= 520 && roomWidth < 768 && (regularWidth || roomWidth >= 560)
+        let reflow = twoFit && portrait && (inBetween || !threeFit)
+        if count >= 2 && reflow && twoWidth + 0.5 >= minimumTile {
+            columns = 2
+            tileWidth = twoWidth
+            wraps = true
+            contentWidth = roomWidth
+            return
+        }
+        if fitted + 0.5 >= minimumTile {
+            columns = count
+            tileWidth = fitted
+            wraps = false
+            contentWidth = capped
+            return
+        }
+        columns = count
+        tileWidth = min(minimumTile, max(fullInner, 1))
+        wraps = false
+        contentWidth = roomWidth
+    }
+}
+
 // MARK: - The laptop pose: the crease across a screen held upright
 
 extension DuoPosture {

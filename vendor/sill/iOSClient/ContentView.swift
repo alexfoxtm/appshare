@@ -38,6 +38,7 @@ private struct ViewerModeChooser: View {
 
     @AppStorage("viewerModeChooserUsesTiles") private var usesTiles = true
     @Environment(\.duoEnvironment) private var duoEnvironment
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ScaledMetric(relativeTo: .body) private var minimumTileWidth: CGFloat = 152
 
     private let modes: [ViewerMode] = [.windows, .mirror, .terminal]
@@ -46,32 +47,39 @@ private struct ViewerModeChooser: View {
 
     var body: some View {
         GeometryReader { geometry in
+            let insets = geometry.safeAreaInsets
             let page = DuoPosture.read(geometry, duoEnvironment).overlayPage(in: geometry.size)
-            let width = min(page.width, usesTiles ? 720 : 560 + 2 * gutter)
+            let room = ViewerSafeRoom.rect(bounds: geometry.size, page: page,
+                                           top: insets.top, leading: insets.leading,
+                                           bottom: insets.bottom, trailing: insets.trailing)
+            let tiles = ViewerModeTiles(room: room.size,
+                                        gutter: gutter, gap: gap, minimumTile: minimumTileWidth,
+                                        count: modes.count, regularWidth: horizontalSizeClass != .compact)
+            let width = usesTiles ? tiles.contentWidth : min(room.width, 560 + 2 * gutter)
             ScrollView {
                 VStack(alignment: .leading, spacing: AppShareDesign.Space.md) {
-                    header.padding(.horizontal, gutter)
+                    header
                     if usesTiles {
-                        tileRail(width: width)
+                        tileBody(tiles)
                     } else {
                         VStack(spacing: gap) {
                             ForEach(modes, id: \.self) { modeButton($0, tile: false) }
                         }
-                        .padding(.horizontal, gutter)
                     }
                     if let notice {
                         Text(notice).font(.subheadline).foregroundStyle(Palette.muted)
-                            .padding(.horizontal, gutter)
                     }
                 }
-                .frame(width: width, alignment: .leading)
+                .padding(.horizontal, gutter)
                 .padding(.vertical, gutter)
+                .frame(width: width, alignment: .leading)
                 .frame(maxWidth: .infinity)
             }
-            .frame(width: page.width, height: page.height)
+            .frame(width: room.width, height: room.height)
             .clipped()
-            .position(x: page.midX, y: page.midY)
+            .position(x: room.midX, y: room.midY)
         }
+        .ignoresSafeArea(edges: .horizontal)
         .foregroundStyle(Palette.text)
         .background(Palette.panel.ignoresSafeArea())
     }
@@ -81,7 +89,8 @@ private struct ViewerModeChooser: View {
             VStack(alignment: .leading, spacing: AppShareDesign.Space.xs) {
                 Text(current == nil ? "Choose a view" : "Change view").font(.largeTitle.bold())
                     .accessibilityAddTraits(.isHeader)
-                if !mac.isEmpty { Text("AppShare on \(mac)").font(.subheadline).foregroundStyle(Palette.muted) }
+                let host = ViewerHostLine.subtitle(mac)
+                if !host.isEmpty { Text(host).font(.subheadline).foregroundStyle(Palette.muted) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Menu {
@@ -100,18 +109,21 @@ private struct ViewerModeChooser: View {
         }
     }
 
-    private func tileRail(width: CGFloat) -> some View {
-        let available = max(1, width - 2 * gutter)
-        let fitted = (available - CGFloat(modes.count - 1) * gap) / CGFloat(modes.count)
-        let tileWidth = min(available, max(minimumTileWidth, fitted))
-        return ScrollView(.horizontal) {
-            HStack(alignment: .top, spacing: gap) {
-                ForEach(modes, id: \.self) { mode in
-                    modeButton(mode, tile: true).frame(width: tileWidth)
+    @ViewBuilder private func tileBody(_ layout: ViewerModeTiles) -> some View {
+        if layout.wraps {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap, alignment: .top), count: layout.columns),
+                      alignment: .leading, spacing: gap) {
+                ForEach(modes, id: \.self) { modeButton($0, tile: true) }
+            }
+        } else {
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: gap) {
+                    ForEach(modes, id: \.self) { mode in
+                        modeButton(mode, tile: true).frame(width: layout.tileWidth)
+                    }
                 }
             }
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, gutter)
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 
@@ -238,7 +250,11 @@ struct ContentView: View {
 
     @ViewBuilder private var root: some View {
         #if DEBUG
-        if let spec = LayoutHarness.Spec.fromLaunchArguments {
+        if UserDefaults.standard.bool(forKey: "SillViewerChooser") {
+            // The real Choose a view landing, without a Mac: `-SillViewerChooser 1`.
+            // `-SillMockMacName` is the host line the cards sit under.
+            viewerChooserPreview
+        } else if let spec = LayoutHarness.Spec.fromLaunchArguments {
             // The harness gets the app's own client so `-SillLive 1` can put a real session inside
             // the fake screen; without that argument it never touches it.
             LayoutHarness(spec: spec, live: client)
@@ -249,6 +265,21 @@ struct ContentView: View {
         app
         #endif
     }
+
+    #if DEBUG
+    private var viewerChooserPreview: some View {
+        VStack(spacing: 0) {
+            ViewerModeChooser(mac: UserDefaults.standard.string(forKey: "SillMockMacName") ?? "AppShare on Mac Studio",
+                              current: nil, offered: Array(ViewerMode.allCases), pending: nil, notice: nil,
+                              select: { _ in })
+            Button("Disconnect", systemImage: "xmark.circle", action: {})
+                .frame(minHeight: AppShareDesign.MinTarget.ios)
+                .padding(.horizontal, AppShareDesign.Space.md)
+        }
+        .foregroundStyle(Palette.text)
+        .background(Palette.panel.ignoresSafeArea())
+    }
+    #endif
 
     private var app: some View {
         let screens = ZStack {
