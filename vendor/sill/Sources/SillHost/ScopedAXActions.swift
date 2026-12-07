@@ -489,8 +489,9 @@ final class ScopedAXActions {
     /// more and classifies only that second element, so a checkbox or cover that appears during those queries is
     /// the element the write is about. The first answer is not classified. A change after the second read still
     /// reaches the setter on its own call and is not read again. The grant is checked
-    /// again immediately before the write. Accepting a row or item that was already the only selection reads that
-    /// selection once more after the fresh hit, and reporting acceptance needs the grant to still hold. Each of
+    /// again immediately before the write. Accepting a row or item reads that selection once after the fresh hit,
+    /// checks the grant, and reads it once more: only a stable exact singleton accepts, so a selection that changed
+    /// to another row between the read-back and acceptance is not reported as accepted. Each of
     /// these is its own Accessibility call: the checks narrow the interval, they are not one transaction with the
     /// app, and a write that already started is not undone. Only an exact read-back accepts
     /// (`ScopedPopupClick.rowSelection`). Nil when the hit is on no such row or item or the container's selection
@@ -524,8 +525,10 @@ final class ScopedAXActions {
                        allowsAction: allowsAction, leaf: itemLeaf, section: itemSection, cell: directCell,
                        unreadablePopup: unreadablePopup)
         }
-        // The selection read after the fresh hit, then the grant. Shared by both selection attributes.
-        // A mismatch or an unreadable selection is not acceptance. The grant check does not undo a write.
+        // The selection read after the fresh hit, the grant, then the same read once more. A single exact
+        // singleton can be stale by the time the grant has been checked, so acceptance needs two reads that
+        // still agree. A mismatch or an unreadable selection is not acceptance. The grant check does not undo a
+        // write.
         func confirmed() -> RowOutcome {
             switch ScopedPopupClick.rowSelection(after: exactlyTheRow(access.read(container, attribute))) {
             case .accepted: break
@@ -533,7 +536,11 @@ final class ScopedAXActions {
             case .unknown: return .unknown
             }
             guard allowsAction() else { return .unknown }
-            return .accepted
+            switch ScopedPopupClick.rowSelection(after: exactlyTheRow(access.read(container, attribute))) {
+            case .accepted: return .accepted
+            case .refused: return .refused(nil, why: "row")
+            case .unknown: return .unknown
+            }
         }
         switch ScopedPopupClick.rowStep(before: exactlyTheRow(access.read(container, attribute))) {
         case .unread:
