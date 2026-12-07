@@ -96,6 +96,7 @@ enum ScopedFieldCheck {
                     if authorizedRecipient, fieldTap, share.actions != nil || share.usesPanelPointer {
                         list.scopedFieldTap = ScopedFieldTap.generation
                         list.fieldTapScope = share.publication.generation.uuidString.lowercased()
+                        if scopedSliderRecipient(share, id: id) { list.scopedSlider = ScopedSlider.generation }
                     }
                     if let actions = share.actions {
         """) && coordinator.components(separatedBy: "list.scopedFieldTap =").count == 2,
