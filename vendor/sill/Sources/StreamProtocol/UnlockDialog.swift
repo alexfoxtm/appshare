@@ -86,7 +86,7 @@ public struct UnlockDialog: Codable, Equatable, Sendable {
     public func encodeInput(_ event: InputEvent) -> Data? {
         guard op == .show, passwordField == true, let target, isValid, Self.accepts(event),
               var object = (try? JSONSerialization.jsonObject(with: Wire.encode(event))) as? [String: Any] else { return nil }
-        object["scope"] = scope
+        object[ScopedWindowSwitch.scopeKey] = scope
         object["unlockDialog"] = target
         return try? JSONSerialization.data(withJSONObject: object)
     }
@@ -102,8 +102,9 @@ public struct UnlockDialog: Codable, Equatable, Sendable {
 
     public static func matches(_ payload: Data, scope: String, target: String) -> Bool {
         guard payload.count <= 18_432, WindowPickerMessage.isLowercaseUUID(target),
+              ScopedWindowSwitch.matches(payload, scope: scope),
               let object = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
-              object["scope"] as? String == scope, object["unlockDialog"] as? String == target else { return false }
+              object["unlockDialog"] as? String == target else { return false }
         return true
     }
 

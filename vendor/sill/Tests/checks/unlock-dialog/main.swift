@@ -147,6 +147,7 @@ check(show.isValid && UnlockDialog.decode(show.encoded) == show, "show round tri
 check(!String(decoding: show.encoded, as: UTF8.self).contains("q"), "the shown card does not carry typed text")
 guard let typed = show.encodeInput(.text("q")),
       Wire.decode(InputEvent.self, from: typed) == .text("q"),
+      ScopedWindowSwitch.matches(typed, scope: scope),
       UnlockDialog.matches(typed, scope: scope, target: target), UnlockDialog.tagged(typed) else {
     print("FAIL keystrokes are stamped for the card's field")
     exit(1)
