@@ -696,9 +696,11 @@ final class ScopedAXActions {
             return
         }
         // A native table or outline row (a sidebar, a message list) or collection item has no press: a click selects it.
+        var firstRowMiss: String?
         if press, !web.saw, let selected = selectNativeRow(on: candidates, lookups: lookups, at: point,
                                                            justFocused: justFocusedWindow, access: access,
-                                                           allowsAction: allowsAction, unreadablePopup: retained) {
+                                                           allowsAction: allowsAction, unreadablePopup: retained,
+                                                           onMiss: { firstRowMiss = $0 }) {
             switch selected {
             case .accepted: onAccepted()
             case .refused(let refusal, let why): report(refusal, why: why)
@@ -778,6 +780,30 @@ final class ScopedAXActions {
             }
             return
         }
+        if ScopedPopupClick.shouldRetryMailRowWithoutEnhancedUI(
+            press: press,
+            cellPressIsBody: cellPressIsBody,
+            routed: routed,
+            web: web.saw,
+            firstRowSelected: false,
+            fallbackPressed: false,
+            hasScroll: scroll != nil,
+            hasTime: access.hasTime,
+            notedPathRoles: nodes.map { access.roleNotes.role(of: $0) },
+            enhancedUI: { access.flag(app, "AXEnhancedUserInterface") }
+        ) {
+            popupLog.notice("row.shape miss=\(firstRowMiss ?? "noRow", privacy: .public)")
+            let outcome = selectMailRowWithEnhancedUISuspended(at: point, justFocused: justFocusedWindow,
+                                                               allowsAction: allowsAction)
+            popupLog.notice("row.plainRetry outcome=\(outcome?.label ?? "none", privacy: .public)")
+            switch outcome {
+            case .accepted: onAccepted()
+            case .refused(let refusal, let why): report(refusal, why: why)
+            case .unknown: break
+            case nil: report(why: "noAction")
+            }
+            return
+        }
         guard let scroll, access.hasTime else { report(why: access.hasTime ? "noAction" : "budget"); return }
         for candidate in candidates {
             guard access.hasTime else { return }
@@ -791,19 +817,53 @@ final class ScopedAXActions {
         }
     }
 
-    enum RowOutcome {
-        case accepted
-        case refused(ScopedPopupClick.Refusal?, why: String)
-        case unknown
+    typealias RowOutcome = ScopedPopupClick.RowOutcome
 
-        /// A fixed label for the log: no element, title or point.
-        var label: String {
-            switch self {
-            case .accepted: return "accepted"
-            case .refused(_, let why): return "refused-\(why)"
-            case .unknown: return "unknown"
+    private func selectMailRowWithEnhancedUISuspended(
+        at point: CGPoint,
+        justFocused: Bool,
+        allowsAction: @escaping () -> Bool
+    ) -> RowOutcome? {
+        var retryAccess: ScopedAXAccess?
+        return ScopedPopupClick.retryMailRowWithoutEnhancedUI(
+            suspend: { body in
+                WindowSizer.withEnhancedUISuspended(pid: pid, restoreAfter: true, body)
+            },
+            allowsAction: allowsAction,
+            hitPath: { () -> (nodes: [AXUIElement], web: Bool)? in
+                let fresh = ScopedAXAccess()
+                retryAccess = fresh
+                let web = ScopedAXAccess.WebSeen()
+                var hit: AXUIElement?
+                guard fresh.prepare(self.app),
+                      AXUIElementCopyElementAtPosition(self.app, Float(point.x), Float(point.y), &hit) == .success,
+                      let hit,
+                      let path = fresh.path(from: hit, through: self.window, pid: self.pid, web: web) else {
+                    return nil
+                }
+                return (nodes: Array(path.dropLast()), web: web.saw)
+            },
+            lookup: { (node: AXUIElement) in
+                guard let fresh = retryAccess else { return .unread }
+                return fresh.actionLookup(kAXPressAction, on: node)
+            },
+            pointerRead: { (node: AXUIElement) in
+                guard let fresh = retryAccess else { return (false, .absent) }
+                return ScopedAXAccess.pointerRead(node, prepare: fresh.prepare)
+            },
+            selectRow: { nodes, lookups, unreadablePopup in
+                guard let fresh = retryAccess else { return nil }
+                return self.selectNativeRow(
+                    on: nodes[...],
+                    lookups: lookups,
+                    at: point,
+                    justFocused: justFocused,
+                    access: fresh,
+                    allowsAction: allowsAction,
+                    unreadablePopup: unreadablePopup
+                )
             }
-        }
+        )
     }
 
     /// The tap for an editor the walk already classified, and whether the complete probe returned
@@ -883,14 +943,17 @@ final class ScopedAXActions {
     private func selectNativeRow(on candidates: ArraySlice<AXUIElement>, lookups: [ScopedPopupClick.ActionLookup],
                                  at point: CGPoint, justFocused: Bool, access: ScopedAXAccess,
                                  allowsAction: () -> Bool, bodyCell: Int? = nil,
-                                 unreadablePopup: AXUIElement? = nil) -> RowOutcome? {
+                                 unreadablePopup: AXUIElement? = nil,
+                                 onMiss: ((String?) -> Void)? = nil) -> RowOutcome? {
         let nodes = Array(candidates)
-        guard let shape = selectionShape(nodes, access: access),
-              let found = ScopedPopupClick.nativeSelection(roles: shape.roles, subroles: shape.subroles,
+        guard let shape = selectionShape(nodes, access: access) else { return nil }
+        guard let found = ScopedPopupClick.nativeSelection(roles: shape.roles, subroles: shape.subroles,
                                                            actions: lookups, web: false,
                                                            cellPressIsBody: cellPressIsBody),
-              bodyCell.map({ found.item == $0 + 1 && found.attribute == kAXSelectedRowsAttribute }) ?? true
-        else { return nil }
+              bodyCell.map({ found.item == $0 + 1 && found.attribute == kAXSelectedRowsAttribute }) ?? true else {
+            onMiss?(ScopedPopupClick.nativeRowMiss(roles: shape.roles, actions: lookups, settable: nil))
+            return nil
+        }
         let row = nodes[found.item], container = nodes[found.container], attribute = found.attribute
         let collectionItem = attribute == kAXSelectedChildrenAttribute
         let itemLeaf: AXUIElement? = collectionItem ? nodes[0] : nil
@@ -903,7 +966,11 @@ final class ScopedAXActions {
         // Mail's outline body was routed through this cell. The fresh hit has to show the same one.
         // An ordinary row, a table cell and a collection item have none.
         let directCell: AXUIElement? = bodyCell.map { nodes[$0] }
-        guard ScopedAXAccess.settable(container, attribute, prepare: access.prepare) == true else { return nil }
+        let canSet = ScopedAXAccess.settable(container, attribute, prepare: access.prepare)
+        guard canSet == true else {
+            onMiss?(ScopedPopupClick.nativeRowMiss(roles: shape.roles, actions: lookups, settable: canSet))
+            return nil
+        }
         func exactlyTheRow(_ value: CFTypeRef?) -> Bool? {
             (value as? [AXUIElement]).map { $0.count == 1 && CFEqual($0[0], row) }
         }

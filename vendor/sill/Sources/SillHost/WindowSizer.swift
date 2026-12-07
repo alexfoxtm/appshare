@@ -89,7 +89,7 @@ final class WindowSizer {
     /// while `AXEnhancedUserInterface` is enabled. Temporarily suspend it around geometry writes
     /// and restore its prior value afterward (matching macOS window managers such as Rectangle).
     @discardableResult
-    private static func withEnhancedUISuspended<T>(pid: pid_t, restoreAfter: Bool = true, _ body: () -> T) -> T {
+    static func withEnhancedUISuspended<T>(pid: pid_t, restoreAfter: Bool = true, _ body: () -> T) -> T {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
         var raw: CFTypeRef?

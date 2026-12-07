@@ -256,6 +256,120 @@ enum ScopedPopupClick {
         bundleID == "com.apple.mail"
     }
 
+    enum RowOutcome: Equatable {
+        case accepted
+        case refused(Refusal?, why: String)
+        case unknown
+
+        /// A fixed label for the log: no element, title or point.
+        var label: String {
+            switch self {
+            case .accepted: return "accepted"
+            case .refused(_, let why): return "refused-\(why)"
+            case .unknown: return "unknown"
+            }
+        }
+    }
+
+    /// Which guard of `nativeRowSelection` (or the container's `AXSelectedRows` settable check)
+    /// missed, as a fixed log label with no content. Nil when every guard holds.
+    static func nativeRowMiss(roles: [String?], actions: [ActionLookup], settable: Bool?) -> String? {
+        guard let row = roles.firstIndex(of: "AXRow"), row + 1 < roles.count,
+              let parent = roles[row + 1], parent == "AXTable" || parent == "AXOutline" else {
+            return "noRow"
+        }
+        if !roles[..<row].allSatisfy({ $0.map(plainRowContent.contains) == true }) {
+            return "role"
+        }
+        for index in 0...row {
+            guard index < actions.count else { return "action-unread" }
+            switch actions[index] {
+            case .lacks:
+                continue
+            case .unread:
+                return "action-unread"
+            case .failed:
+                return "action-failed"
+            case .lists:
+                return "action-lists"
+            }
+        }
+        switch settable {
+        case nil:
+            return "settable-nil"
+        case false:
+            return "settable-false"
+        case true:
+            return nil
+        }
+    }
+
+    /// Whether a refused tap on a Mail message table retries native row selection with
+    /// `AXEnhancedUserInterface` temporarily suspended. True only for the exact `noAction`
+    /// condition on a Mail table, and reads `enhancedUI` only once all prior conditions hold.
+    static func shouldRetryMailRowWithoutEnhancedUI(
+        press: Bool,
+        cellPressIsBody: Bool,
+        routed: Int?,
+        web: Bool,
+        firstRowSelected: Bool,
+        fallbackPressed: Bool,
+        hasScroll: Bool,
+        hasTime: Bool,
+        notedPathRoles: [String?],
+        enhancedUI: () -> Bool?
+    ) -> Bool {
+        guard press,
+              cellPressIsBody,
+              routed == nil,
+              !web,
+              !firstRowSelected,
+              !fallbackPressed,
+              !hasScroll,
+              hasTime,
+              notedPathRoles.contains("AXTable") else {
+            return false
+        }
+        return enhancedUI() == true
+    }
+
+    /// Reruns Mail table-row selection inside `suspend` (which disables `AXEnhancedUserInterface`
+    /// and restores it on every exit). The retry only selects: if `route` now finds an element
+    /// that takes the press, it refuses with `why=rowRetryRouted` and never presses it.
+    static func retryMailRowWithoutEnhancedUI<Node>(
+        suspend: (() -> RowOutcome?) -> RowOutcome?,
+        allowsAction: @escaping () -> Bool,
+        hitPath: @escaping () -> (nodes: [Node], web: Bool)?,
+        lookup: @escaping (Node) -> ActionLookup,
+        pointerRead: @escaping (Node) -> (takesPress: Bool, popup: PopupCapability),
+        selectRow: @escaping (_ nodes: [Node], _ lookups: [ActionLookup], _ unreadablePopup: Node?) -> RowOutcome?
+    ) -> RowOutcome? {
+        suspend {
+            guard allowsAction() else { return .unknown }
+            guard let resolved = hitPath(), !resolved.web else { return nil }
+            let nodes = resolved.nodes
+            var popupReads: [Int: (takesPress: Bool, popup: PopupCapability)] = [:]
+            func readPopup(_ index: Int) -> (takesPress: Bool, popup: PopupCapability) {
+                if let cached = popupReads[index] { return cached }
+                let read = pointerRead(nodes[index])
+                popupReads[index] = read
+                return read
+            }
+            let (routed, lookups, held) = route(
+                count: nodes.count,
+                press: true,
+                lookup: { lookup(nodes[$0]) },
+                pointerRole: { readPopup($0).takesPress },
+                popup: { readPopup($0).popup }
+            )
+            if routed != nil {
+                return .refused(nil, why: "rowRetryRouted")
+            }
+            let retained = held.map { nodes[$0] }
+            return selectRow(nodes, lookups, retained)
+        }
+    }
+
     /// A tap on a native collection view item (AppKit's `NSCollectionView`) that nothing on its verified hit path
     /// takes as a press: a click selects the item. Only that exact shape, leaf first, without the window, with
     /// `subroles` alongside `roles`: plain item content, each with an action list read without a press, then the item

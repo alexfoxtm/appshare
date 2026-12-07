@@ -1962,3 +1962,257 @@ for (readback, revoke, expectPost) in [(fractional, false, true), (fractional, t
     check(posted == expectPost && moves == [panelPoint, home], "placement restores home after a post or a refusal")
 }
 print("Scoped panel fixture passed.")
+
+// Mail message-row plain retry: trigger gate, nativeRowMiss labels, and injected suspend/reader behavior.
+do {
+    let tablePath: [String?] = ["AXStaticText", "AXCell", "AXRow", "AXTable", "AXScrollArea"]
+    var enhancedReads = 0
+    let triggers = ScopedPopupClick.shouldRetryMailRowWithoutEnhancedUI(
+        press: true, cellPressIsBody: true, routed: nil, web: false,
+        firstRowSelected: false, fallbackPressed: false, hasScroll: false,
+        hasTime: true, notedPathRoles: tablePath,
+        enhancedUI: { enhancedReads += 1; return true }
+    )
+    check(triggers && enhancedReads == 1, "Mail table noAction with enhanced UI on triggers retry with one read")
+
+    func checkNoTrigger(
+        _ name: String,
+        press: Bool = true,
+        cellPressIsBody: Bool = true,
+        routed: Int? = nil,
+        web: Bool = false,
+        firstRowSelected: Bool = false,
+        fallbackPressed: Bool = false,
+        hasScroll: Bool = false,
+        hasTime: Bool = true,
+        notedPathRoles: [String?] = tablePath,
+        enhanced: Bool? = true,
+        expectRead: Bool = false
+    ) {
+        var reads = 0
+        let result = ScopedPopupClick.shouldRetryMailRowWithoutEnhancedUI(
+            press: press, cellPressIsBody: cellPressIsBody, routed: routed, web: web,
+            firstRowSelected: firstRowSelected, fallbackPressed: fallbackPressed, hasScroll: hasScroll,
+            hasTime: hasTime, notedPathRoles: notedPathRoles,
+            enhancedUI: { reads += 1; return enhanced }
+        )
+        check(!result, "Mail row retry trigger is false for \(name)")
+        check(reads == (expectRead ? 1 : 0), "Mail row retry trigger enhancedUI read count for \(name)")
+    }
+
+    checkNoTrigger("non-press", press: false)
+    checkNoTrigger("non-Mail", cellPressIsBody: false)
+    checkNoTrigger("routed", routed: 0)
+    checkNoTrigger("web", web: true)
+    checkNoTrigger("first selectNativeRow succeeded", firstRowSelected: true)
+    checkNoTrigger("findActionable pressed", fallbackPressed: true)
+    checkNoTrigger("scroll", hasScroll: true)
+    checkNoTrigger("no time left", hasTime: false)
+    checkNoTrigger("outline path without AXTable", notedPathRoles: ["AXStaticText", "AXCell", "AXRow", "AXOutline"])
+    checkNoTrigger("reading pane without AXTable", notedPathRoles: ["AXStaticText", "AXGroup", nil])
+    checkNoTrigger("enhanced UI already off", enhanced: false, expectRead: true)
+    checkNoTrigger("enhanced UI unreadable", enhanced: nil, expectRead: true)
+
+    let validRoles: [String?] = ["AXStaticText", "AXCell", "AXRow", "AXTable"]
+    let validActions: [ScopedPopupClick.ActionLookup] = [.lacks, .lacks, .lacks]
+
+    check(ScopedPopupClick.nativeRowMiss(roles: validRoles, actions: validActions, settable: true) == nil,
+          "nativeRowMiss is nil when table row guards hold")
+    check(ScopedPopupClick.nativeRowMiss(roles: ["AXRow", "AXOutline"], actions: [.lacks], settable: true) == nil,
+          "nativeRowMiss is nil when bare outline row guards hold")
+    check(ScopedPopupClick.nativeRowMiss(roles: ["AXStaticText", "AXGroup", "AXTable"], actions: validActions, settable: true) == "noRow",
+          "nativeRowMiss reports noRow when AXRow is absent")
+    check(ScopedPopupClick.nativeRowMiss(roles: ["AXStaticText", "AXRow"], actions: [.lacks, .lacks], settable: true) == "noRow",
+          "nativeRowMiss reports noRow when AXRow has no parent")
+    check(ScopedPopupClick.nativeRowMiss(roles: ["AXStaticText", "AXRow", nil], actions: [.lacks, .lacks], settable: true) == "noRow",
+          "nativeRowMiss reports noRow when AXRow parent role is unread")
+    check(ScopedPopupClick.nativeRowMiss(roles: ["AXStaticText", "AXRow", "AXGroup", "AXTable"], actions: validActions, settable: true) == "noRow",
+          "nativeRowMiss reports noRow when AXRow parent is not AXTable or AXOutline")
+    check(ScopedPopupClick.nativeRowMiss(roles: ["AXStaticText", "AXButton", "AXRow", "AXTable"], actions: validActions, settable: true) == "role",
+          "nativeRowMiss reports role for non-plain content inside row")
+    check(ScopedPopupClick.nativeRowMiss(roles: ["AXStaticText", nil, "AXRow", "AXTable"], actions: validActions, settable: true) == "role",
+          "nativeRowMiss reports role for unread role inside row")
+    check(ScopedPopupClick.nativeRowMiss(roles: validRoles, actions: [.lacks, .unread, .lacks], settable: true) == "action-unread",
+          "nativeRowMiss reports action-unread for unread action list")
+    check(ScopedPopupClick.nativeRowMiss(roles: validRoles, actions: [.lacks, .lacks], settable: true) == "action-unread",
+          "nativeRowMiss reports action-unread when actions array ends before row")
+    check(ScopedPopupClick.nativeRowMiss(roles: validRoles, actions: [.lacks, .failed, .lacks], settable: true) == "action-failed",
+          "nativeRowMiss reports action-failed for failed action list")
+    check(ScopedPopupClick.nativeRowMiss(roles: validRoles, actions: [.lacks, .lists, .lacks], settable: true) == "action-lists",
+          "nativeRowMiss reports action-lists for listed press action")
+    check(ScopedPopupClick.nativeRowMiss(roles: validRoles, actions: validActions, settable: nil) == "settable-nil",
+          "nativeRowMiss reports settable-nil when AXSelectedRows settable is unread")
+    check(ScopedPopupClick.nativeRowMiss(roles: validRoles, actions: validActions, settable: false) == "settable-false",
+          "nativeRowMiss reports settable-false when AXSelectedRows is not settable")
+
+    struct FakeNode: Equatable {
+        var id: Int
+        var role: String?
+        var action: ScopedPopupClick.ActionLookup = .lacks
+        var takesPress: Bool = false
+        var popup: ScopedPopupClick.PopupCapability = .absent
+    }
+
+    let plainNodes = [
+        FakeNode(id: 1, role: "AXStaticText"),
+        FakeNode(id: 2, role: "AXCell"),
+        FakeNode(id: 3, role: "AXRow"),
+        FakeNode(id: 4, role: "AXTable"),
+    ]
+
+    func runFakeRetry(
+        allowsAction: Bool = true,
+        hitPath: (nodes: [FakeNode], web: Bool)? = (plainNodes, false),
+        uncovered: Bool = true,
+        coverBeforeSetter: Bool = true,
+        overrideSelect: ((_ nodes: [FakeNode], _ lookups: [ScopedPopupClick.ActionLookup], _ held: FakeNode?) -> ScopedPopupClick.RowOutcome?)? = nil
+    ) -> (outcome: ScopedPopupClick.RowOutcome?, enhancedRestored: Bool, suspendedDuringBody: Bool,
+          selectCalled: Bool, pressDispatched: Bool, wroteSelection: Bool, heldSeen: FakeNode?,
+          pointerReadCounts: [Int: Int]) {
+        var enhancedUI = true
+        var suspendedDuringBody = false
+        var selectCalled = false
+        let pressDispatched = false
+        var wroteSelection = false
+        var heldSeen: FakeNode?
+        var pointerReadCounts: [Int: Int] = [:]
+
+        let outcome = ScopedPopupClick.retryMailRowWithoutEnhancedUI(
+            suspend: { body in
+                check(enhancedUI, "enhanced UI starts enabled before suspend")
+                enhancedUI = false
+                let result = body()
+                enhancedUI = true
+                return result
+            },
+            allowsAction: {
+                if !enhancedUI { suspendedDuringBody = true }
+                return allowsAction
+            },
+            hitPath: { () -> (nodes: [FakeNode], web: Bool)? in
+                check(!enhancedUI, "hitPath runs while enhanced UI is suspended")
+                return hitPath
+            },
+            lookup: { (node: FakeNode) in
+                check(!enhancedUI, "lookup runs while enhanced UI is suspended")
+                return node.action
+            },
+            pointerRead: { (node: FakeNode) in
+                check(!enhancedUI, "pointerRead runs while enhanced UI is suspended")
+                pointerReadCounts[node.id, default: 0] += 1
+                return (node.takesPress, node.popup)
+            },
+            selectRow: { nodes, lookups, unreadablePopup in
+                check(!enhancedUI, "selectRow runs while enhanced UI is suspended")
+                selectCalled = true
+                heldSeen = unreadablePopup
+                if let overrideSelect {
+                    return overrideSelect(nodes, lookups, unreadablePopup)
+                }
+                let roles = nodes.map(\.role)
+                guard let found = ScopedPopupClick.nativeSelection(
+                    roles: roles, subroles: Array(repeating: nil, count: roles.count),
+                    actions: lookups, web: false, cellPressIsBody: true
+                ) else { return nil }
+                let rowHit = ScopedPopupClick.Hit(
+                    ownerMatches: true, unprotected: true, inWindow: true,
+                    coversTarget: ScopedPopupClick.rowStillHit(
+                        path: nodes, roles: roles, actions: lookups, web: false,
+                        cellPressIsBody: true, row: nodes[found.item], container: nodes[found.container],
+                        unreadablePopup: unreadablePopup, same: ==
+                    )
+                )
+                let gate = ScopedPopupClick.rowWriteGate(
+                    allowsAction: allowsAction, trusted: true, secureInput: false,
+                    launchMatches: true, windowFocused: true, justFocused: false,
+                    pointInside: true, uncovered: uncovered, hit: rowHit
+                )
+                if let refusal = ScopedPopupClick.refusal(gate) {
+                    return refusal == .denied ? .unknown : .refused(refusal, why: "rowStale")
+                }
+                let granted = CGRect(x: 0, y: 0, width: 400, height: 600)
+                guard ScopedPopupClick.rowCoverBeforeWrite(
+                    coverInsideHit: uncovered, coverImmediatelyBeforeSetter: coverBeforeSetter,
+                    observedBounds: granted, grantedFrame: granted
+                ) else {
+                    return .refused(nil, why: "rowCover")
+                }
+                wroteSelection = true
+                return .accepted
+            }
+        )
+        return (outcome, enhancedUI, suspendedDuringBody, selectCalled, pressDispatched,
+                wroteSelection, heldSeen, pointerReadCounts)
+    }
+
+    let accepted = runFakeRetry()
+    check(accepted.outcome == .accepted && accepted.outcome?.label == "accepted",
+          "plain retry accepts a valid uncovered Mail table row")
+    check(accepted.suspendedDuringBody && accepted.enhancedRestored && accepted.selectCalled && accepted.wroteSelection && !accepted.pressDispatched,
+          "plain retry suspends, selects, never presses, and restores enhanced UI")
+    check(accepted.pointerReadCounts.values.allSatisfy { $0 <= 1 },
+          "plain retry caches pointerRead per node")
+
+    var listedNodes = plainNodes
+    listedNodes[1].action = .lists
+    let routedByAction = runFakeRetry(hitPath: (listedNodes, false))
+    check(routedByAction.outcome == .refused(nil, why: "rowRetryRouted")
+          && routedByAction.outcome?.label == "refused-rowRetryRouted",
+          "retry refuses with rowRetryRouted when an element now lists AXPress")
+    check(routedByAction.enhancedRestored && !routedByAction.selectCalled && !routedByAction.pressDispatched && !routedByAction.wroteSelection,
+          "routed action on retry never presses, never writes selection, and restores enhanced UI")
+
+    var pointerNodes = plainNodes
+    pointerNodes[0].takesPress = true
+    pointerNodes[0].popup = .present
+    let routedByPointer = runFakeRetry(hitPath: (pointerNodes, false))
+    check(routedByPointer.outcome == .refused(nil, why: "rowRetryRouted"),
+          "retry refuses with rowRetryRouted when an element now has a pointer role")
+    check(routedByPointer.enhancedRestored && !routedByPointer.selectCalled && !routedByPointer.pressDispatched,
+          "routed pointer role on retry never presses and restores enhanced UI")
+
+    let covered = runFakeRetry(uncovered: false)
+    check(covered.outcome == .refused(.occluded, why: "rowStale")
+          && covered.outcome?.label == "refused-rowStale",
+          "retry refuses a covered point via the row write gate")
+    check(covered.enhancedRestored && !covered.wroteSelection && !covered.pressDispatched,
+          "covered point on retry writes nothing and restores enhanced UI")
+
+    let lateCover = runFakeRetry(uncovered: true, coverBeforeSetter: false)
+    check(lateCover.outcome == .refused(nil, why: "rowCover")
+          && lateCover.outcome?.label == "refused-rowCover",
+          "retry refuses a point covered right before the setter")
+    check(lateCover.enhancedRestored && !lateCover.wroteSelection,
+          "late cover on retry writes nothing and restores enhanced UI")
+
+    let revoked = runFakeRetry(allowsAction: false)
+    check(revoked.outcome == .unknown && revoked.outcome?.label == "unknown"
+          && revoked.enhancedRestored && !revoked.selectCalled,
+          "revoked grant on retry returns unknown and restores enhanced UI")
+
+    let missedHit = runFakeRetry(hitPath: nil)
+    check(missedHit.outcome == nil && missedHit.enhancedRestored && !missedHit.selectCalled,
+          "failed hit/path on retry returns nil and restores enhanced UI")
+
+    let webHit = runFakeRetry(hitPath: (plainNodes, true))
+    check(webHit.outcome == nil && webHit.enhancedRestored && !webHit.selectCalled,
+          "web hit on retry returns nil and restores enhanced UI")
+
+    let stillNil = runFakeRetry(overrideSelect: { _, _, _ in nil })
+    check(stillNil.outcome == nil && stillNil.enhancedRestored && stillNil.selectCalled,
+          "nil from selectRow returns nil and restores enhanced UI")
+
+    let rowUnread = runFakeRetry(overrideSelect: { _, _, _ in .refused(nil, why: "rowUnread") })
+    check(rowUnread.outcome == .refused(nil, why: "rowUnread") && rowUnread.enhancedRestored,
+          "rowUnread refusal on retry restores enhanced UI")
+
+    var heldPopupNodes = plainNodes
+    heldPopupNodes[0].popup = .unreadable
+    let heldResult = runFakeRetry(hitPath: (heldPopupNodes, false), overrideSelect: { _, _, held in
+        check(held == heldPopupNodes[0], "unreadable popup element is forwarded to selectRow")
+        return .accepted
+    })
+    check(heldResult.outcome == .accepted && heldResult.heldSeen == heldPopupNodes[0] && heldResult.enhancedRestored,
+          "held unreadable popup is preserved through retry and enhanced UI is restored")
+}
+print("Mail row plain retry checks passed.")
