@@ -1090,11 +1090,15 @@ enum ScopedPopupClick {
             let fields = controls.filter { isField($0.role) }
             // A button whose own frame contains the point, and does not contain the field, is the
             // control that was painted there. A frame that contains the field is only a wrapper.
+            // The wrapper's painted mark is read from the field the shared application reported.
             if buttons.contains(where: { button in !fields.contains { button.frame.contains($0.frame) } }) {
                 return .button
             }
-            if buttons.contains(where: { button in fields.contains { button.frame.contains($0.frame) } }),
-               PaintedControl.contains(chosen.element, window: chosen.frame, point: mapped) {
+            let wrapped = fields.filter { field in
+                buttons.contains { $0.frame.contains(field.frame) }
+            }.map(\.frame)
+            if !wrapped.isEmpty,
+               PaintedControl.contains(chosen.element, window: chosen.frame, point: mapped, fields: wrapped) {
                 return .button
             }
             if !fields.isEmpty { return .field }
@@ -1137,9 +1141,10 @@ enum ScopedPopupClick {
         }
 
         /// The control drawn in the selected window. A wrapping accessibility frame contains the
-        /// field and is not this control. Pixels that differ from the window's dominant color are
-        /// the control that was painted over the field. A capture that lights the whole window is
-        /// read again. This does not construct a rectangle and does not read an action list.
+        /// field and is not this control. The field's own frame, read from that application, is
+        /// the editable surface. A mark inside that surface that does not meet the field's edge
+        /// is the control painted over it. The field's border meets that edge and is not the
+        /// control. This does not construct a rectangle and does not read an action list.
         private enum PaintedControl {
             private typealias GetWindowFn = @convention(c) (CFTypeRef, UnsafeMutablePointer<UInt32>) -> AXError
             private typealias CreateImageFn = @convention(c) (CGRect, CGWindowListOption.RawValue, CGWindowID, CGWindowImageOption.RawValue) -> CGImage?
@@ -1153,20 +1158,13 @@ enum ScopedPopupClick {
                 return unsafeBitCast(symbol, to: T.self)
             }
 
-            static func contains(_ element: CFTypeRef, window: CGRect, point: CGPoint) -> Bool {
-                guard window.width > 0, window.height > 0 else { return false }
-                let local = CGPoint(x: point.x - window.minX, y: point.y - window.minY)
-                guard local.x >= 0, local.y >= 0, local.x <= window.width, local.y <= window.height else { return false }
-                for _ in 0..<3 {
-                    guard let image = capture(element), image.width > 1, image.height > 1,
-                          let bytes = image.dataProvider?.data, let pointer = CFDataGetBytePtr(bytes) else { continue }
-                    switch clusters(pointer, image: image, window: window, at: local) {
-                    case .inside: return true
-                    case .outside: return false
-                    case .smear: continue
-                    }
-                }
-                return false
+            static func contains(_ element: CFTypeRef, window: CGRect, point: CGPoint, fields: [CGRect]) -> Bool {
+                guard window.width > 0, window.height > 0, !fields.isEmpty else { return false }
+                guard point.x >= window.minX, point.y >= window.minY,
+                      point.x <= window.maxX, point.y <= window.maxY else { return false }
+                guard let image = capture(element), image.width > 1, image.height > 1,
+                      let bytes = image.dataProvider?.data, let pointer = CFDataGetBytePtr(bytes) else { return false }
+                return painted(pointer, image: image, window: window, point: point, fields: fields)
             }
 
             private static func capture(_ element: CFTypeRef) -> CGImage? {
@@ -1179,78 +1177,110 @@ enum ScopedPopupClick {
                 return createImage(.null, CGWindowListOption.optionIncludingWindow.rawValue, identifier, options)
             }
 
-            private enum Placement { case inside, outside, smear }
+            /// Image rows start at the top of the window. Accessibility frames start at the bottom.
+            private static func imagePoint(_ point: CGPoint, window: CGRect, width: Int, height: Int) -> CGPoint {
+                let sx = CGFloat(width) / window.width
+                let sy = CGFloat(height) / window.height
+                return CGPoint(x: (point.x - window.minX) * sx,
+                               y: (window.maxY - point.y) * sy)
+            }
 
-            private static func clusters(_ pointer: UnsafePointer<UInt8>, image: CGImage, window: CGRect, at point: CGPoint) -> Placement {
+            private static func imageFrame(_ frame: CGRect, window: CGRect, width: Int, height: Int) -> CGRect {
+                let sx = CGFloat(width) / window.width
+                let sy = CGFloat(height) / window.height
+                return CGRect(x: (frame.minX - window.minX) * sx,
+                              y: (window.maxY - frame.maxY) * sy,
+                              width: frame.width * sx,
+                              height: frame.height * sy)
+            }
+
+            private static func color(_ pointer: UnsafePointer<UInt8>, at index: Int, step: Int) -> UInt32 {
+                let blue = UInt32(pointer[index])
+                let green = step > 1 ? UInt32(pointer[index + 1]) : 0
+                let red = step > 2 ? UInt32(pointer[index + 2]) : 0
+                return blue | (green << 8) | (red << 16)
+            }
+
+            /// Fragments of one painted mark sit against each other. A gap wider than the mark's
+            /// own stroke is a different mark. The field border is excluded before this join.
+            private static func separated(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
+                let dx = max(0, max(lhs.minX, rhs.minX) - min(lhs.maxX, rhs.maxX))
+                let dy = max(0, max(lhs.minY, rhs.minY) - min(lhs.maxY, rhs.maxY))
+                return max(dx, dy) > 8
+            }
+
+            private static func painted(_ pointer: UnsafePointer<UInt8>, image: CGImage, window: CGRect,
+                                        point: CGPoint, fields: [CGRect]) -> Bool {
                 let width = image.width
                 let height = image.height
                 let stride = image.bytesPerRow
                 let step = max(1, image.bitsPerPixel / 8)
-                guard step >= 3, stride >= width * step else { return .outside }
-                var counts: [UInt8: Int] = [:]
-                for y in 0..<height {
-                    for x in 0..<width {
-                        counts[pointer[y * stride + x * step], default: 0] += 1
+                guard step >= 3, stride >= width * step else { return false }
+                let pixel = imagePoint(point, window: window, width: width, height: height)
+                let px = Int(pixel.x.rounded())
+                let py = Int(pixel.y.rounded())
+                guard px >= 0, py >= 0, px < width, py < height else { return false }
+                for field in fields {
+                    guard field.width > 0, field.height > 0, field.contains(point) else { continue }
+                    let area = imageFrame(field, window: window, width: width, height: height)
+                    let x0 = max(0, Int(area.minX.rounded(.down)))
+                    let y0 = max(0, Int(area.minY.rounded(.down)))
+                    let x1 = min(width, Int(area.maxX.rounded(.up)))
+                    let y1 = min(height, Int(area.maxY.rounded(.up)))
+                    guard x1 - x0 > 1, y1 - y0 > 1, px >= x0, px < x1, py >= y0, py < y1 else { continue }
+                    var counts: [UInt32: Int] = [:]
+                    for y in y0..<y1 {
+                        for x in x0..<x1 {
+                            counts[color(pointer, at: y * stride + x * step, step: step), default: 0] += 1
+                        }
                     }
-                }
-                guard let dominant = counts.max(by: { $0.value < $1.value })?.key else { return .outside }
-                var bright = [Bool](repeating: false, count: width * height)
-                for y in 0..<height {
-                    for x in 0..<width where Int(pointer[y * stride + x * step]) >= Int(dominant) + 2 {
-                        bright[y * width + x] = true
+                    guard let surface = counts.max(by: { $0.value < $1.value })?.key else { continue }
+                    let span = (x1 - x0) * (y1 - y0)
+                    var seen = [Bool](repeating: false, count: span)
+                    func offset(_ x: Int, _ y: Int) -> Int { (y - y0) * (x1 - x0) + (x - x0) }
+                    func differs(_ x: Int, _ y: Int) -> Bool {
+                        color(pointer, at: y * stride + x * step, step: step) != surface
                     }
-                }
-                var seen = [Bool](repeating: false, count: width * height)
-                var boxes: [CGRect] = []
-                for y in 0..<height {
-                    for x in 0..<width {
-                        let start = y * width + x
-                        guard bright[start], !seen[start] else { continue }
-                        var stack = [(x, y)]
-                        seen[start] = true
-                        var minX = x, minY = y, maxX = x, maxY = y, count = 0
-                        while let (cx, cy) = stack.popLast() {
-                            count += 1
-                            minX = min(minX, cx); minY = min(minY, cy); maxX = max(maxX, cx); maxY = max(maxY, cy)
-                            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                                let nx = cx + dx, ny = cy + dy
-                                guard nx >= 0, ny >= 0, nx < width, ny < height else { continue }
-                                let index = ny * width + nx
-                                guard bright[index], !seen[index] else { continue }
-                                seen[index] = true
-                                stack.append((nx, ny))
+                    var boxes: [CGRect] = []
+                    for y in y0..<y1 {
+                        for x in x0..<x1 {
+                            let start = offset(x, y)
+                            guard differs(x, y), !seen[start] else { continue }
+                            var stack = [(x, y)]
+                            seen[start] = true
+                            var minX = x, minY = y, maxX = x, maxY = y
+                            var meetsEdge = false
+                            while let (cx, cy) = stack.popLast() {
+                                minX = min(minX, cx); minY = min(minY, cy)
+                                maxX = max(maxX, cx); maxY = max(maxY, cy)
+                                if cx == x0 || cy == y0 || cx == x1 - 1 || cy == y1 - 1 { meetsEdge = true }
+                                for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                                    let nx = cx + dx, ny = cy + dy
+                                    guard nx >= x0, ny >= y0, nx < x1, ny < y1 else { continue }
+                                    let index = offset(nx, ny)
+                                    guard differs(nx, ny), !seen[index] else { continue }
+                                    seen[index] = true
+                                    stack.append((nx, ny))
+                                }
+                            }
+                            // The field's border meets the frame the application reported. A control
+                            // painted on the surface does not.
+                            if !meetsEdge {
+                                boxes.append(CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1))
                             }
                         }
-                        if count >= 8 {
-                            boxes.append(CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1))
+                    }
+                    var marks: [CGRect] = []
+                    for box in boxes {
+                        if let index = marks.firstIndex(where: { !separated($0, box) }) {
+                            marks[index] = marks[index].union(box)
+                        } else {
+                            marks.append(box)
                         }
                     }
+                    if marks.contains(where: { $0.contains(pixel) }) { return true }
                 }
-                var clusters: [CGRect] = []
-                func separated(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
-                    let dx = max(0, max(lhs.minX, rhs.minX) - min(lhs.maxX, rhs.maxX))
-                    let dy = max(0, max(lhs.minY, rhs.minY) - min(lhs.maxY, rhs.maxY))
-                    return max(dx, dy) > 8
-                }
-                for box in boxes {
-                    if let index = clusters.firstIndex(where: { !separated($0, box) }) {
-                        clusters[index] = clusters[index].union(box)
-                    } else {
-                        clusters.append(box)
-                    }
-                }
-                let pixel = CGPoint(x: point.x * CGFloat(width) / window.width,
-                                    y: point.y * CGFloat(height) / window.height)
-                return place(clusters, pixel: pixel, width: width, height: height)
-            }
-
-            private static func place(_ clusters: [CGRect], pixel: CGPoint, width: Int, height: Int) -> Placement {
-                let small = clusters.filter { $0.width <= CGFloat(width) * 0.4 && $0.height <= CGFloat(height) * 0.4 }
-                if small.contains(where: { $0.insetBy(dx: -1, dy: -1).contains(pixel) }) { return .inside }
-                if clusters.contains(where: { $0.width > CGFloat(width) * 0.4 || $0.height > CGFloat(height) * 0.4 }) {
-                    return .smear
-                }
-                return .outside
+                return false
             }
         }
 
