@@ -618,67 +618,71 @@ final class ScopedAXActions {
         }
         let screen = ScopedPopupClick.Hit(ownerMatches: true, unprotected: true, inWindow: true, coversTarget: true)
         if let refusal = ScopedPopupClick.refusal(gate(screen)) { return refusal }
-        // The last cover query runs before the fresh hit is classified, not after it: a checkbox that appears
-        // only in that query is then what the hit returns, and a row write is not decided on a hit read before it.
-        let uncovered = pointUncovered(point)
-        return ScopedPopupClick.refusal(gate(rowHit(at: point, row: row, container: container, access: access,
-                                                    allowsAction: allowsAction, leaf: leaf, section: section,
-                                                    cell: cell, unreadablePopup: unreadablePopup,
-                                                    rowName: rowName), uncovered: uncovered))
+        // This read is before the system hit. It stands in only when that hit returns before its own cover
+        // query. A window can cover the point while the shared window stays focused, so the write uses the
+        // query taken inside the fresh hit, immediately before the element that hit classifies. A checkbox
+        // that appears in that query is then what the hit returns.
+        let earlier = pointUncovered(point)
+        let probe = rowHit(at: point, row: row, container: container, access: access,
+                           allowsAction: allowsAction, leaf: leaf, section: section,
+                           cell: cell, unreadablePopup: unreadablePopup,
+                           rowName: rowName)
+        return ScopedPopupClick.refusal(gate(probe.hit, uncovered: probe.uncovered ?? earlier))
     }
 
     /// The system's element at `point`, and this app's own element there, for a row selection: owned by this app,
     /// unprotected, and on a path into the shared window through that row and its table or outline. Unlike a
-    /// pointer click's hit, no nearby geometry stands in for the row.
+    /// pointer click's hit, no nearby geometry stands in for the row. `uncovered` is the cover query taken
+    /// immediately before the element that is classified. It is nil when this returns before that query.
     private func rowHit(at point: CGPoint, row: AXUIElement, container: AXUIElement,
                         access: ScopedAXAccess, allowsAction: () -> Bool, leaf: AXUIElement? = nil,
                         section: AXUIElement? = nil, cell: AXUIElement? = nil,
                         unreadablePopup: AXUIElement? = nil,
-                        rowName: String? = nil) -> ScopedPopupClick.Hit {
+                        rowName: String? = nil) -> (hit: ScopedPopupClick.Hit, uncovered: Bool?) {
         let miss = ScopedPopupClick.Hit(ownerMatches: false, unprotected: false, inWindow: false, coversTarget: false)
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.05)
         var top: AXUIElement?
         guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &top) == .success,
-              let top else { return miss }
+              let top else { return (miss, nil) }
         var owner: pid_t = 0
-        guard AXUIElementGetPid(top, &owner) == .success, owner == pid else { return miss }
+        guard AXUIElementGetPid(top, &owner) == .success, owner == pid else { return (miss, nil) }
         guard ScopedAXAccess.unprotected(top, prepare: access.prepare) else {
-            return .init(ownerMatches: true, unprotected: false, inWindow: false, coversTarget: false)
+            return (ScopedPopupClick.Hit(ownerMatches: true, unprotected: false, inWindow: false, coversTarget: false), nil)
         }
         // The system hit must be in the shared window itself. A same-process sibling window at the point can go
         // unreported as a cover, and the app's own hit there can still resolve through this row.
         guard access.path(from: top, through: window, pid: pid) != nil else {
-            return .init(ownerMatches: true, unprotected: true, inWindow: false, coversTarget: false)
+            return (ScopedPopupClick.Hit(ownerMatches: true, unprotected: true, inWindow: false, coversTarget: false), nil)
         }
         // Ask once, then read the grant and the window, then ask again. Only the second element is classified.
-        // A distinct checkbox inserted over the old leaf during those queries is what the second read returns.
-        // Swift evaluates a call's arguments before the call, so this cannot be an argument of the gate that
-        // repeats the same queries afterwards. The two element reads are separate calls, not a retry: a change
-        // after the second read still reaches the setter, and it is not read again.
+        // The cover query between those reads is returned for the write gate. A distinct checkbox inserted over
+        // the old leaf during that query is what the second read returns. Reading the cover again after this
+        // returns would see a window the classified element never showed. The two element reads are separate
+        // calls, not a retry: a change after the second read still reaches the setter, and it is not read again.
         guard access.prepare(app) else {
-            return .init(ownerMatches: true, unprotected: true, inWindow: false, coversTarget: false)
+            return (ScopedPopupClick.Hit(ownerMatches: true, unprotected: true, inWindow: false, coversTarget: false), nil)
         }
         var probed: AXUIElement?
         guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &probed) == .success,
               probed != nil else {
-            return .init(ownerMatches: true, unprotected: true, inWindow: false, coversTarget: false)
+            return (ScopedPopupClick.Hit(ownerMatches: true, unprotected: true, inWindow: false, coversTarget: false), nil)
         }
         _ = allowsAction()
-        _ = pointUncovered(point)
+        let uncovered = pointUncovered(point)
         var appHit: AXUIElement?
         let web = ScopedAXAccess.WebSeen()
         guard access.prepare(app),
               AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &appHit) == .success,
               let appHit, let path = access.path(from: appHit, through: window, pid: pid, web: web) else {
-            return .init(ownerMatches: true, unprotected: true, inWindow: false, coversTarget: false)
+            return (ScopedPopupClick.Hit(ownerMatches: true, unprotected: true, inWindow: false, coversTarget: false), uncovered)
         }
         // The fresh path read as the tap's own routing reads it: roles (and list subroles) up to the row's parent or
         // the collection, and what each element's action list says, a pointer role taking the press. A collection's
         // own list is read too, so a press there is not item selection. A row's parent stays unread, as before.
         let nodes = Array(path.dropLast())
         guard let shape = selectionShape(nodes, access: access) else {
-            return .init(ownerMatches: true, unprotected: true, inWindow: true, coversTarget: false)
+            return (ScopedPopupClick.Hit(ownerMatches: true, unprotected: true, inWindow: true, coversTarget: false), uncovered)
         }
         let actionLimit = shape.subroles.last == "AXCollectionList" ? shape.roles.count : max(0, shape.roles.count - 1)
         let actions: [ScopedPopupClick.ActionLookup] = nodes.prefix(max(0, min(nodes.count, actionLimit))).map { node in
@@ -689,15 +693,15 @@ final class ScopedAXActions {
             let lookup = read.takesPress ? ScopedPopupClick.ActionLookup.unread : access.actionLookup(kAXPressAction, on: node)
             return ScopedPopupClick.selectionLookup(authorizesPress: read.takesPress, popup: read.popup, action: lookup)
         }
-        return .init(ownerMatches: true, unprotected: true, inWindow: true,
-                     coversTarget: ScopedPopupClick.rowStillHit(path: nodes, roles: shape.roles, subroles: shape.subroles,
-                                                                actions: actions, web: web.saw,
-                                                                cellPressIsBody: cellPressIsBody, row: row,
-                                                                container: container, leaf: leaf, section: section,
-                                                                cell: cell, unreadablePopup: unreadablePopup,
-                                                                rowName: rowName,
-                                                                name: { access.readString($0, kAXTitleAttribute) },
-                                                                same: { CFEqual($0, $1) }))
+        return (ScopedPopupClick.Hit(ownerMatches: true, unprotected: true, inWindow: true,
+                      coversTarget: ScopedPopupClick.rowStillHit(path: nodes, roles: shape.roles, subroles: shape.subroles,
+                                                                 actions: actions, web: web.saw,
+                                                                 cellPressIsBody: cellPressIsBody, row: row,
+                                                                 container: container, leaf: leaf, section: section,
+                                                                 cell: cell, unreadablePopup: unreadablePopup,
+                                                                 rowName: rowName,
+                                                                 name: { access.readString($0, kAXTitleAttribute) },
+                                                                 same: { CFEqual($0, $1) })), uncovered)
     }
 
     /// A real left click, only while the shared window is the focused front window and `target`
