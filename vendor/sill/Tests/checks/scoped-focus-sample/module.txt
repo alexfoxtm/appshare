@@ -6,4 +6,8 @@ Sources/StreamProtocol/StreamMessage.swift
 Sources/StreamProtocol/Switcher.swift
 Sources/SillHost/ScopedFocusSample.swift
 Sources/SillHost/ScopedPublication.swift
+Sources/SillHost/DarkenFacts.swift
+Sources/SillHost/KeyStrokes.swift
+Sources/SillHost/ScopedKeyboardLayout.swift
+Sources/SillHost/ScopedKeyboardDelivery.swift
 flags: -package-name sill

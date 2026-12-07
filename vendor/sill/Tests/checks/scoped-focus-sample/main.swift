@@ -296,6 +296,43 @@ do {
           "executes ScopedFocusSampler.sample: editor 8 opens the keyboard once it takes focus", mac)
 }
 
+// Sequence 1 was published for editor 8. Focus moves to editor 7. A failed tap names editor 8 and
+// records 7/72 without publishing. The next ordinary sample sees that record and also stays quiet.
+// Sequence 1 stays bound to editor 8, so it is not accepted for editor 7. No key event is posted.
+do {
+    let mac = FakeMac()
+    let sampler = Sampler(scope: scope, requiresTapForFocus: false)
+    mac.focus = .init(state: .text, editor: 8, focused: 81)
+    mac.frames[8] = editorRect
+    mac.frames[7] = editorRect
+    mac.run(sampler)
+    let published = sampler.hint
+    mac.focus = .init(state: .text, editor: 7, focused: 72)
+    sampler.tap(at: inEditor, now: mac.clock, element: 8)
+    mac.clock += 0.1
+    let missed = sampler.sample(mac.io)
+    mac.clock += 0.1
+    let ordinary = sampler.sample(mac.io)
+    let live = Sampler.Focus(state: .text, editor: 7, focused: 72)
+    let payload = published?.encodeInput(.text("a"))
+    let stamped = payload.flatMap { published?.matchesInput($0) } == true
+    let accepted = published.map {
+        ScopedKeyboardDelivery.allowsFocus(hint: $0.state, live: live.state, sameEditor: sampler.bindsInput(live))
+    } == true
+    let stillBound = sampler.bindsInput(.init(state: .text, editor: 8, focused: 81))
+    check(mac.texts.count == 1 && published?.seq == 1 && published?.state == .text
+            && missed.publish == nil && ordinary.publish == nil
+            && sampler.focus.editor == 7 && sampler.focus.focused == 72
+            && sampler.publishedFocus.editor == 8 && sampler.publishedFocus.focused == 81
+            && stamped && stillBound && !sampler.bindsInput(live) && !accepted,
+          "executes ScopedFocusSampler, the input stamp and allowsFocus: sequence 1 published for editor 8 is not accepted for editor 7 after a failed tap records 7/72", mac)
+    mac.focus = .init(state: .text, editor: 8, focused: 81)
+    mac.clock += 0.1
+    let landed = sampler.sample(mac.io)
+    check(landed.publish?.state == .text && landed.publish?.seq == 2 && sampler.focus.editor == 8,
+          "executes ScopedFocusSampler.sample: a later focus on editor 8 may still publish", mac)
+}
+
 do {
     let mac = FakeMac()
     let sampler = Sampler(scope: scope, requiresTapForFocus: false)

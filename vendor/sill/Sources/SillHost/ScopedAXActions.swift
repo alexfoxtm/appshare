@@ -186,8 +186,18 @@ final class ScopedAXActions {
         // control does not name the enclosing editor.
         var verifiedEditor: AXUIElement?
         func deliverVerifiedEditor(target: AXUIElement, succeeded: Bool) {
-            guard let verifiedEditor, ScopedPopupClick.verifiedClickIdentifiesEditor(
-                clickSucceeded: succeeded, sameElement: CFEqual(target, verifiedEditor)) else { return }
+            guard let verifiedEditor else { return }
+            let namesEditor = ScopedPopupClick.verifiedClickIdentifiesEditor(
+                clickSucceeded: succeeded, sameElement: CFEqual(target, verifiedEditor),
+                role: { access.readString(target, kAXRoleAttribute) },
+                press: { access.actionLookup(action, on: target) },
+                pointerRole: { ScopedAXAccess.pointerRole(target, prepare: access.prepare) },
+                enclosedByEditor: {
+                    guard let targetIndex = path.firstIndex(where: { CFEqual($0, target) }),
+                          let editorIndex = path.firstIndex(where: { CFEqual($0, verifiedEditor) }) else { return false }
+                    return targetIndex < editorIndex
+                })
+            guard namesEditor else { return }
             onEditor(verifiedEditor)
         }
         func finishPointerClick(target: AXUIElement, control: ScopedPopupClick.Control, exactLeaf: AXUIElement?) {
@@ -360,6 +370,11 @@ final class ScopedAXActions {
                     switch chosen {
                     case .press(let index):
                         fieldEditor?.clear()
+                        // The index came from an action list this probe kept. That list already named the
+                        // button, so the tap is not withheld. A press index with no returned list would
+                        // only route, and the AXPress would still need time. Neither path selects the field.
+                        guard case .press(let index) = ScopedPopupClick.nativePressProceeds(
+                            pressIndex: index, listReturned: true, budgetRemains: access.hasTime) else { return }
                         pressTarget(candidates[candidates.startIndex + index], along: Array(path))
                         return
                     case .select:
@@ -554,35 +569,23 @@ final class ScopedAXActions {
     }
 
     /// The button a combo box or search field must press. The index is into `candidates`, leaf first.
-    /// Nodes read before the budget ends are kept: a finished Clear button is not discarded because a
-    /// later group, or the check after the last read, ran out of time. `editorRole` and `editorSubrole`
-    /// are the classification already read.
+    /// A read that already returned is kept, including the action list: the clock check after that
+    /// return does not discard a Clear button or a static-text child. An unknown list, including an
+    /// in-budget `.cannotComplete`, does not count as a finished absence. `editorRole` and
+    /// `editorSubrole` are the classification already read.
     private func editorPressProbe(before offset: Int, in candidates: ArraySlice<AXUIElement>,
                                   access: ScopedAXAccess, action: String,
                                   editorRole: String?, editorSubrole: String?) -> ScopedPopupClick.EditorProbe {
-        var roles: [String?] = []
-        var subroles: [String?] = []
-        var enabled: [Bool?] = []
-        var press: [ScopedPopupClick.ActionLookup] = []
-        for index in 0..<offset {
-            guard access.hasTime else { break }
-            let node = candidates[candidates.startIndex + index]
-            let role = access.readString(node, kAXRoleAttribute)
-            guard access.hasTime else { break }
-            let subrole = access.readString(node, kAXSubroleAttribute)
-            guard access.hasTime else { break }
-            let enabledFlag = access.flag(node, kAXEnabledAttribute)
-            guard access.hasTime else { break }
-            let lookup = access.actionLookup(action, on: node)
-            guard access.hasTime else { break }
-            roles.append(role)
-            subroles.append(subrole)
-            enabled.append(enabledFlag)
-            press.append(lookup)
-        }
-        return ScopedPopupClick.editorProbe(
-            complete: roles.count == offset, roles: roles, subroles: subroles, enabled: enabled, press: press,
-            editorRole: editorRole, editorSubrole: editorSubrole)
+        ScopedPopupClick.editorDescendantProbe(
+            count: offset,
+            hasTime: { access.hasTime },
+            node: { candidates[candidates.startIndex + $0] },
+            role: { access.readString($0, kAXRoleAttribute) },
+            subrole: { access.readString($0, kAXSubroleAttribute) },
+            enabled: { access.flag($0, kAXEnabledAttribute) },
+            actions: { access.actionLookup(action, on: $0) },
+            editorRole: editorRole,
+            editorSubrole: editorSubrole)
     }
 
     /// A left tap on a native table or outline row, or on a collection view item, that nothing on the verified hit

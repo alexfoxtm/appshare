@@ -446,16 +446,89 @@ enum ScopedPopupClick {
     /// Descendants read leaf-first, possibly only a prefix. `complete` means every descendant was read.
     /// The index is `editorPressIndex` on those nodes. An incomplete walk keeps a button it has already
     /// identified. A nil index on that walk is not proof that the button is absent.
+    /// An action list that came back `.unread` or `.failed` is unknown. Unknown is not a finished
+    /// "no press", including an in-budget `.cannotComplete`, so the walk does not select the field.
     struct EditorProbe: Equatable {
         var finished: Bool
         var pressIndex: Int?
+    }
+
+    /// A read list that says the action is present or absent. Anything else, including `.unread` from
+    /// `.cannotComplete`, did not establish that the button is missing.
+    static func actionListKnown(_ press: ActionLookup) -> Bool {
+        press == .lists || press == .lacks
     }
 
     static func editorProbe(complete: Bool, roles: [String?], subroles: [String?], enabled: [Bool?],
                             press: [ActionLookup], editorRole: String?, editorSubrole: String?) -> EditorProbe {
         let index = editorPressIndex(roles: roles, subroles: subroles, enabled: enabled, press: press,
                                      editorRole: editorRole, editorSubrole: editorSubrole)
-        return EditorProbe(finished: complete, pressIndex: index)
+        let known = press.allSatisfy(actionListKnown)
+        return EditorProbe(finished: complete && known, pressIndex: index)
+    }
+
+    /// One descendant of a compound editor. Each read starts only while time remains. The action list
+    /// is kept once it has returned: a deadline that falls after that return does not discard it.
+    static func takeEditorDescendant(
+        hasTime: () -> Bool,
+        readRole: () -> String?,
+        readSubrole: () -> String?,
+        readEnabled: () -> Bool?,
+        readActions: () -> ActionLookup
+    ) -> (role: String?, subrole: String?, enabled: Bool?, press: ActionLookup)? {
+        guard hasTime() else { return nil }
+        let role = readRole()
+        guard hasTime() else { return nil }
+        let subrole = readSubrole()
+        guard hasTime() else { return nil }
+        let enabled = readEnabled()
+        guard hasTime() else { return nil }
+        let press = readActions()
+        return (role, subrole, enabled, press)
+    }
+
+    /// The button probe. `actions` is the action-list reader. A list that already returned is recorded
+    /// even when the clock is then past the deadline. An unknown list keeps the probe unfinished.
+    static func editorDescendantProbe<Node>(
+        count: Int,
+        hasTime: () -> Bool,
+        node: (Int) -> Node,
+        role: (Node) -> String?,
+        subrole: (Node) -> String?,
+        enabled: (Node) -> Bool?,
+        actions: (Node) -> ActionLookup,
+        editorRole: String?,
+        editorSubrole: String?
+    ) -> EditorProbe {
+        var roles: [String?] = []
+        var subroles: [String?] = []
+        var enabledFlags: [Bool?] = []
+        var press: [ActionLookup] = []
+        for index in 0..<count {
+            let item = node(index)
+            guard let read = takeEditorDescendant(
+                hasTime: hasTime,
+                readRole: { role(item) },
+                readSubrole: { subrole(item) },
+                readEnabled: { enabled(item) },
+                readActions: { actions(item) }
+            ) else { break }
+            roles.append(read.role)
+            subroles.append(read.subrole)
+            enabledFlags.append(read.enabled)
+            press.append(read.press)
+        }
+        return editorProbe(complete: roles.count == count, roles: roles, subroles: subroles,
+                           enabled: enabledFlags, press: press, editorRole: editorRole, editorSubrole: editorSubrole)
+    }
+
+    /// A press index only chooses the element. It is not the AXPress. A native Clear still needs time
+    /// for that press unless the action list that named the button already returned. Neither result
+    /// selects the search field.
+    static func nativePressProceeds(pressIndex: Int?, listReturned: Bool, budgetRemains: Bool) -> EditorTap {
+        guard let pressIndex else { return .withhold }
+        if listReturned || budgetRemains { return .press(pressIndex) }
+        return .withhold
     }
 
     /// The button probe's result once the editor is already identified. A plain text field skips the
@@ -482,11 +555,24 @@ enum ScopedPopupClick {
         return budgetRemains ? .next : .stop
     }
 
-    /// A verified click names its field only once that click has landed on that same element.
-    /// Scheduling the click, a click that was refused, and a click on a different control do not.
-    /// A deferred success uses the same decision as an immediate one.
-    static func verifiedClickIdentifiesEditor(clickSucceeded: Bool, sameElement: Bool) -> Bool {
-        clickSucceeded && sameElement
+    /// A verified click names its field when the click landed on that element, and when it landed on
+    /// passive text that belongs to the element. An independently actionable button does not name the
+    /// enclosing editor. Immediate and deferred successes share that button rule. A refused click names
+    /// nothing. The readers run only for a successful click on a different element.
+    static func verifiedClickIdentifiesEditor(
+        clickSucceeded: Bool,
+        sameElement: Bool,
+        role: () -> String? = { nil },
+        press: () -> ActionLookup = { .unread },
+        pointerRole: () -> Bool = { false },
+        enclosedByEditor: () -> Bool = { false }
+    ) -> Bool {
+        guard clickSucceeded else { return false }
+        if sameElement { return true }
+        let readRole = role()
+        if readRole == "AXButton" { return false }
+        guard readRole == "AXStaticText", press() == .lacks, !pointerRole(), enclosedByEditor() else { return false }
+        return true
     }
 
     /// A release reopens the focused editor's keyboard only when this tap identified that editor.

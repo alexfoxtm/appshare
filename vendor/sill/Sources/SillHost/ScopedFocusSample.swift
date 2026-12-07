@@ -59,6 +59,9 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
     /// element. A point that also lies in a different editor does not reopen that editor.
     private var tappedElement: Element?
     private(set) var focus = Focus()
+    /// The focus a published sequence is bound to. Duplicate suppression may advance `focus`
+    /// without publishing another sequence. Key input stays on this focus.
+    private(set) var publishedFocus = Focus()
     private(set) var hint: ScopedFieldFocus?
     /// The send point dropped `hint` (`withdraw`), so the viewer still holds the state before it. The next sample
     /// then sends what it finds even when that matches `focus`.
@@ -83,6 +86,14 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
         tappedElement = element
         tapToken = requiresTapForFocus ? fieldTap : nil
         if requiresTapForFocus { tapDeadline = ScopedTapDeadline.forTap(at: now) }
+    }
+
+    /// Whether `live` is the focus the current sequence was published for. The focused child can
+    /// change inside that editor without a new sequence. A different editor is not this sequence's
+    /// target, even when duplicate suppression has already recorded it.
+    func bindsInput(_ live: Focus) -> Bool {
+        live.state == publishedFocus.state && live.editor == publishedFocus.editor
+            && live.window == publishedFocus.window
     }
 
     /// The send point dropped the hint with this `seq` because its tap had expired (`ScopedTapDeadline.admits`).
@@ -191,6 +202,7 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
         guard io.admits(current.state) else { return nil }
         guard ScopedTapDeadline.allows(expiry, at: io.now()) else { return nil }
         focus = current
+        publishedFocus = current
         let next = ScopedFieldFocus(scope: scope, seq: (hint?.seq ?? 0) + 1, state: current.state, frame: frame,
                                     fieldTap: answered)
         hint = next

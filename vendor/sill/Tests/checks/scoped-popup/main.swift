@@ -412,6 +412,103 @@ check(ScopedPopupClick.verifiedClickIdentifiesEditor(clickSucceeded: true, sameE
       && !ScopedPopupClick.verifiedClickIdentifiesEditor(clickSucceeded: false, sameElement: true)
       && !ScopedPopupClick.verifiedClickIdentifiesEditor(clickSucceeded: true, sameElement: false),
       "executes verifiedClickIdentifiesEditor: the field is named only when that same element was clicked, including a deferred success, and a different control is not")
+
+// A passive AXStaticText leaf inside a web AXTextArea has no press and no pointer role. The click
+// lands on the leaf. The enclosing editor is named. An AXButton that is the dispatch target is not.
+struct LeafFacts {
+    var role: String
+    var press: ScopedPopupClick.ActionLookup
+    var pointer: Bool
+    var enclosed: Bool
+}
+func namesEditor(_ facts: LeafFacts, succeeded: Bool, sameElement: Bool) -> Bool {
+    ScopedPopupClick.verifiedClickIdentifiesEditor(
+        clickSucceeded: succeeded, sameElement: sameElement,
+        role: { facts.role }, press: { facts.press }, pointerRole: { facts.pointer },
+        enclosedByEditor: { facts.enclosed })
+}
+let passiveLeaf = LeafFacts(role: "AXStaticText", press: .lacks, pointer: false, enclosed: true)
+let actionableButton = LeafFacts(role: "AXButton", press: .lists, pointer: false, enclosed: true)
+check(namesEditor(passiveLeaf, succeeded: true, sameElement: false)
+      && namesEditor(passiveLeaf, succeeded: true, sameElement: false)
+      && !namesEditor(passiveLeaf, succeeded: false, sameElement: false)
+      && !namesEditor(LeafFacts(role: "AXStaticText", press: .lacks, pointer: false, enclosed: false),
+                      succeeded: true, sameElement: false)
+      && !namesEditor(LeafFacts(role: "AXStaticText", press: .lists, pointer: false, enclosed: true),
+                      succeeded: true, sameElement: false)
+      && !namesEditor(LeafFacts(role: "AXStaticText", press: .lacks, pointer: true, enclosed: true),
+                      succeeded: true, sameElement: false),
+      "executes verifiedClickIdentifiesEditor: passive text inside the editor names that editor, including when the click landed on the leaf")
+check(!namesEditor(actionableButton, succeeded: true, sameElement: false)
+      && !namesEditor(actionableButton, succeeded: true, sameElement: false)
+      && !namesEditor(LeafFacts(role: "AXButton", press: .unread, pointer: true, enclosed: true),
+                      succeeded: true, sameElement: false)
+      && !namesEditor(LeafFacts(role: "AXButton", press: .lacks, pointer: false, enclosed: true),
+                      succeeded: true, sameElement: false),
+      "executes verifiedClickIdentifiesEditor: an independently actionable button does not name the enclosing editor, for an immediate or a deferred success")
+
+struct ProbeNode {
+    var role: String
+    var press: ScopedPopupClick.ActionLookup
+}
+func probeNodes(_ nodes: [ProbeNode], hasTime: () -> Bool, actions: (ProbeNode) -> ScopedPopupClick.ActionLookup) -> ScopedPopupClick.EditorProbe {
+    ScopedPopupClick.editorDescendantProbe(
+        count: nodes.count, hasTime: hasTime, node: { nodes[$0] },
+        role: { $0.role }, subrole: { _ in nil }, enabled: { _ in true }, actions: actions,
+        editorRole: "AXSearchField", editorSubrole: nil)
+}
+func probeTap(_ probe: ScopedPopupClick.EditorProbe, adapter: Bool = true) -> ScopedPopupClick.EditorTap {
+    ScopedPopupClick.editorTapAfterProbe(
+        compound: true, finished: probe.finished, pressIndex: probe.pressIndex, adapterCanSelect: adapter)
+}
+var textOpen = true
+let returnedText = probeNodes([ProbeNode(role: "AXStaticText", press: .lacks)], hasTime: { textOpen }) { node in
+    textOpen = false
+    return node.press
+}
+check(!textOpen && returnedText.finished && returnedText.pressIndex == nil && probeTap(returnedText) == .select,
+      "executes editorDescendantProbe: an action list that already returned with no AXPress is kept after the deadline and selects the search field")
+var clearOpen = true
+let returnedClear = probeNodes([ProbeNode(role: "AXButton", press: .lists)], hasTime: { clearOpen }) { node in
+    clearOpen = false
+    return node.press
+}
+check(!clearOpen && returnedClear.pressIndex == 0 && probeTap(returnedClear) == .press(0),
+      "executes editorDescendantProbe: a Clear button whose action list already returned is kept at the deadline and is not withheld")
+var clearStays = true
+let readyClear = probeNodes([ProbeNode(role: "AXButton", press: .lists)], hasTime: { clearStays }) { node in node.press }
+check(clearStays && probeTap(readyClear) == .press(0),
+      "executes editorDescendantProbe: a readable Clear with time remaining still presses that button")
+var dropped = false
+let interrupted = probeNodes([ProbeNode(role: "AXStaticText", press: .lacks)], hasTime: { false }) { _ in
+    dropped = true
+    return .lacks
+}
+check(!dropped && !interrupted.finished && interrupted.pressIndex == nil && probeTap(interrupted) == .withhold,
+      "executes editorDescendantProbe: a probe interrupted before its action list returns does not select the search field")
+let unknown = ScopedPopupClick.actionLookup(.cannotComplete, names: nil, action: "AXPress")
+var cannotCompleteBudget = true
+let unknownClear = probeNodes([ProbeNode(role: "AXButton", press: unknown)], hasTime: { cannotCompleteBudget }) { _ in
+    cannotCompleteBudget = true
+    return unknown
+}
+check(cannotCompleteBudget && unknown == .unread && !unknownClear.finished && unknownClear.pressIndex == nil
+      && probeTap(unknownClear) == .withhold && probeTap(unknownClear) != .select,
+      "executes editorDescendantProbe: an in-budget .cannotComplete is unknown and does not select the search field")
+var prefixChecks = 0
+let routedPrefix = probeNodes(
+    [ProbeNode(role: "AXButton", press: .lists), ProbeNode(role: "AXGroup", press: .lacks)],
+    hasTime: {
+        prefixChecks += 1
+        return prefixChecks <= 4
+    }) { $0.press }
+let routed = probeTap(routedPrefix)
+check(routedPrefix.pressIndex == 0 && !routedPrefix.finished && routed == .press(0)
+      && ScopedPopupClick.nativePressProceeds(pressIndex: 0, listReturned: false, budgetRemains: true) == .press(0)
+      && ScopedPopupClick.nativePressProceeds(pressIndex: 0, listReturned: false, budgetRemains: false) == .withhold
+      && ScopedPopupClick.nativePressProceeds(pressIndex: 0, listReturned: true, budgetRemains: false) == .press(0)
+      && ScopedPopupClick.nativePressProceeds(pressIndex: nil, listReturned: false, budgetRemains: true) == .withhold,
+      "executes editorDescendantProbe and nativePressProceeds: a prefix press index only routes, the native press still needs time, and neither result selects the search field")
 check(ScopedPopupClick.editorKeyboardRefresh(identifiedEditor: true, refused: false)
       && !ScopedPopupClick.editorKeyboardRefresh(identifiedEditor: false, refused: true)
       && !ScopedPopupClick.editorKeyboardRefresh(identifiedEditor: true, refused: true)
@@ -867,8 +964,7 @@ check(actions.contains("ScopedPopupClick.editorTap")
       && actions.contains("editorNeedsButtonProbe(role: kind.role, subrole: kind.subrole)")
       && actions.contains("editorRole: kind.role, editorSubrole: kind.subrole")
       && actions.contains("editorTapAfterProbe")
-      && actions.contains("complete: roles.count == offset")
-      && actions.contains("ScopedPopupClick.editorProbe(")
+      && actions.contains("ScopedPopupClick.editorDescendantProbe(")
       && actions.contains("fieldWalkStep(")
       && !actions.contains("access.readString(editor, kAXRoleAttribute)"),
       "the tap reuses the role editorKind already read, keeps a partial button probe, and does not probe a plain text area; this file check does not execute the AX reader")
