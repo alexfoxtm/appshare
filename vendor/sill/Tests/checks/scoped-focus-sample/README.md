@@ -5,7 +5,7 @@ with a fake clock, a fake window check and fake Accessibility answers: which kin
 after a tap or a focus change, which reads it makes, and when it samples again. On the fast path a
 Mirror editor tap sends `text` with its frame, a re-tap sends it again, a toolbar tap or a focus event
 alone sends nothing, a tap on no editor sends `none` once, a secure field sends `secure`, and a window
-share sends the focused editor without a tap; these traces also hold on the decision as it was before
+share sends the focused editor without a tap. A later release that did not identify that editor, `ScopedFocusSampler.tap(identifiesEditor: false)`, does not publish another text hint on a window share or on Mirror, even when the point is inside the editor. These traces also hold on the decision as it was before
 the slow-window fix, except that a retry after the tap expired now reads nothing. A window share keeps
 the budget from the sample's start, window check included (a 20 ms check, a 222 ms context read and a
 12 ms focus read send `none`, as before). Every Mirror sample budgets its editor reads after its window

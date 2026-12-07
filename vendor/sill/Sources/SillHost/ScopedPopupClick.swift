@@ -303,25 +303,57 @@ enum ScopedPopupClick {
         ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role)
     }
 
-    /// A text field the tap may edit: an editor role, or a search field that reports `AXSearchField` as its
-    /// subrole (a group around the field). A button is never that field, including a search field's own button.
+    /// A text field the tap may edit: a text field, text area, combo box, search field, or the group
+    /// around a search field. A button is never that field. A row, or any other role, is not one either,
+    /// even when its subrole is `AXSearchField`.
     static func recognizesEditor(role: String, subrole: String?) -> Bool {
-        if role == "AXButton" { return false }
         if editorRole(role) { return true }
-        return subrole == "AXSearchField"
+        return role == "AXGroup" && subrole == "AXSearchField"
     }
 
     /// Whether the element under the tap is edited instead of refused. An enabled text field that can take
     /// focus is edited even when its value is not writable until it is focused, so the tap can become a field
-    /// target. A button, a row, a disabled field, and a secure field that cannot already take text are not.
-    /// This does not read the row, the cover, the row title, or the grant.
+    /// target. That is provisional focus, not proof the control takes text (`acceptsTyping`). A button, a
+    /// row, a disabled field, a secure field that cannot already take text, and a field whose `AXEnabled`
+    /// was omitted and that has no writable text are not. This does not read the row, the cover, the row
+    /// title, or the grant.
     static func editsTextField(role: String, subrole: String?, enabled: Bool,
                                settableText: Bool, settableValue: Bool,
-                               settableRange: Bool, settableFocus: Bool) -> Bool {
+                               settableRange: Bool, settableFocus: Bool,
+                               enabledOmitted: Bool = false) -> Bool {
         guard recognizesEditor(role: role, subrole: subrole), enabled else { return false }
         if settableText || settableValue || (settableRange && settableFocus) { return true }
+        if enabledOmitted { return false }
         if subrole == "AXSecureTextField" { return false }
         return settableFocus
+    }
+
+    /// Whether the focused control can take text. Focusability is not enough: a read-only field, a row
+    /// wearing a search subrole, and a secure field that cannot already take text do not. An omitted
+    /// `AXEnabled` still counts when a writable text attribute is present. A field that becomes writable
+    /// after focus passes here and the keyboard may open; one that stays read-only does not.
+    static func acceptsTyping(role: String, subrole: String?, enabled: Bool,
+                              settableText: Bool, settableValue: Bool,
+                              settableRange: Bool, settableFocus: Bool,
+                              enabledOmitted: Bool = false) -> Bool {
+        guard recognizesEditor(role: role, subrole: subrole) else { return false }
+        let writable = settableText || settableValue || (settableRange && settableFocus)
+        if enabledOmitted { return writable }
+        guard enabled, writable else { return false }
+        if subrole == "AXSecureTextField" { return writable }
+        return true
+    }
+
+    /// What the focused-keyboard sampler may publish. `takesText` is `acceptsTyping`, not provisional
+    /// focus. A protected field that cannot take text is not an editor. A protected container that is
+    /// not itself an editor keeps the secure hint.
+    enum FocusHint: Equatable { case text, secure, none }
+
+    static func focusHint(protected: Bool, recognizedEditor: Bool, takesText: Bool) -> FocusHint {
+        if takesText { return protected ? .secure : .text }
+        if protected && recognizedEditor { return .none }
+        if protected { return .secure }
+        return .none
     }
 
     /// A compound editor's own button (a combo box's arrow, a search field's search or cancel button), directly
@@ -334,6 +366,48 @@ enum ScopedPopupClick {
             && (editorRole == "AXComboBox" || editorRole == "AXSearchField" || editorSubrole == "AXSearchField")
     }
 
+    /// The hit path, leaf first, ending at the editor. An enabled button that lists the press takes it
+    /// when only plain groups sit between that button and a combo box or search field. The search field's
+    /// own group is the editor, not one of those spacers. Nil focuses the editor instead.
+    static func editorPressIndex(roles: [String?], subroles: [String?], enabled: [Bool?],
+                                 press: [ActionLookup], editorRole: String?,
+                                 editorSubrole: String?) -> Int? {
+        guard editorRole == "AXComboBox" || editorRole == "AXSearchField" || editorSubrole == "AXSearchField" else {
+            return nil
+        }
+        var index = roles.count - 1
+        while index >= 0, roles[index] == "AXGroup" {
+            let subrole = index < subroles.count ? subroles[index] : nil
+            if subrole == "AXSearchField" { break }
+            index -= 1
+        }
+        guard index >= 0, editorButtonTakesPress(
+            role: roles[index], enabled: index < enabled.count ? enabled[index] : nil,
+            press: index < press.count ? press[index] : .unread,
+            editorRole: editorRole, editorSubrole: editorSubrole) else { return nil }
+        return index
+    }
+
+    /// What a recognized editor does with the tap. A button on the path is pressed. Otherwise the field
+    /// adapter selects it. When that adapter is nil, the app declined focused-element notifications and
+    /// the tap keeps the verified press or click instead of being consumed.
+    enum EditorTap: Equatable {
+        case press(Int)
+        case select
+        case verifiedClick
+    }
+
+    static func editorTap(pressIndex: Int?, adapterCanSelect: Bool) -> EditorTap {
+        if let pressIndex { return .press(pressIndex) }
+        return adapterCanSelect ? .select : .verifiedClick
+    }
+
+    /// A release reopens the focused editor's keyboard only when this tap identified that editor.
+    /// A refusal, including an unconfirmed tap, does not, even when the point lies in the editor's frame.
+    static func editorKeyboardRefresh(identifiedEditor: Bool, refused: Bool) -> Bool {
+        identifiedEditor && !refused
+    }
+
     enum RowSelection: Equatable { case accepted, refused, unknown }
 
     /// What the container's selection, read before the write, allows: exactly the row already (the click's whole
@@ -343,6 +417,34 @@ enum ScopedPopupClick {
     static func rowStep(before exactlyTheRow: Bool?) -> RowStep {
         guard let exactlyTheRow else { return .unread }
         return exactlyTheRow ? .alreadySelected : .write
+    }
+
+    /// Whether two selection reads are the same list. Nil when either read failed.
+    static func sameSelection<Element>(start: [Element]?, now: [Element]?,
+                                       same: (Element, Element) -> Bool) -> Bool? {
+        guard let start, let now else { return nil }
+        guard start.count == now.count else { return false }
+        return zip(start, now).allSatisfy(same)
+    }
+
+    /// What the setter may do after the fresh hit. The selection read at the start is compared with the
+    /// selection read immediately before the write. A selection that changed, and is not already the tapped
+    /// row, is not written. An unreadable read is not written. The tapped row already selected is not written
+    /// again.
+    enum RowCommit: Equatable { case write, alreadySelected, withhold }
+
+    static func rowCommit(nowReadable: Bool, matchesStart: Bool, exactlyTapped: Bool) -> RowCommit {
+        if !nowReadable { return .withhold }
+        if exactlyTapped { return .alreadySelected }
+        if matchesStart { return .write }
+        return .withhold
+    }
+
+    /// The cover query taken inside the fresh hit still gates the write. The cover is read again
+    /// immediately before the setter. Either cover blocks it. A later clear result does not erase a
+    /// cover already seen, and a panel that appears between the two reads is not written under.
+    static func rowCoverBeforeWrite(coverInsideHit: Bool, coverImmediatelyBeforeSetter: Bool) -> Bool {
+        coverInsideHit && coverImmediatelyBeforeSetter
     }
 
     /// What a row selection's read-back after the write says. Only a read-back is proof: the container holds exactly
@@ -371,20 +473,48 @@ enum ScopedPopupClick {
     /// `unreadablePopup` is the element whose popup read failed on the original tap. The fresh path has to still
     /// contain that same element. Plain text that replaces it, even in the same cell, is not that tap. Nil when no
     /// such read failed, so another plain text leaf in the same cell still selects the row.
-    /// `rowName` is the tapped row's own name, read before the tap resolved, and `name` reads a fresh element's
-    /// name. An Accessibility object can be reused for another item while staying the same object, so the row's
-    /// name has to stay with it too: a fresh row whose name differs, or cannot be read, is not the tapped row.
+    /// What the tapped row's title read established before the fresh hit. A value is compared.
+    /// `absent` is a completed read with no title, and the compare is skipped. `failed` is a timeout
+    /// or any other unread result: that is not an absent title, and the row is not selected.
+    enum TitleRead: Equatable {
+        case text(String)
+        case absent
+        case failed
+    }
+
+    static func titleRead(error: AXError, value: String?) -> TitleRead {
+        switch error {
+        case .success:
+            guard let value else { return .failed }
+            return .text(value)
+        case .attributeUnsupported, .noValue:
+            return .absent
+        default:
+            return .failed
+        }
+    }
+
+    /// `title` is the tapped row's own title, read before the tap resolved, and `name` reads a fresh element's
+    /// title. An Accessibility object can be reused for another item while staying the same object, so a title
+    /// that was read has to stay with it: a fresh row whose title differs, or cannot be read, is not the tapped
+    /// row. A failed initial read is not a missing title and does not select the row. A genuinely absent title
+    /// still skips the compare.
     static func rowStillHit<Node>(path: [Node], roles: [String?], subroles: [String?] = [], actions: [ActionLookup],
                                   web: Bool, cellPressIsBody: Bool = false, row: Node, container: Node,
                                   leaf: Node? = nil, section: Node? = nil, cell: Node? = nil,
-                                  unreadablePopup: Node? = nil, rowName: String? = nil,
+                                  unreadablePopup: Node? = nil, title: TitleRead = .absent,
                                   name: ((Node) -> String?)? = nil,
                                   same: (Node, Node) -> Bool) -> Bool {
         guard let found = nativeSelection(roles: roles, subroles: subroles, actions: actions, web: web,
                                           cellPressIsBody: cellPressIsBody),
               found.item < path.count, found.container < path.count,
               same(path[found.item], row), same(path[found.container], container) else { return false }
-        if let rowName {
+        switch title {
+        case .failed:
+            return false
+        case .absent:
+            break
+        case .text(let rowName):
             guard let name, name(path[found.item]) == rowName else { return false }
         }
         if let leaf {
@@ -655,6 +785,21 @@ enum ScopedPopupClick {
         return nil
     }
 
+    /// How a fallback target relates to text. `writable` already takes text and keeps the two-point slop.
+    /// `focusOnly` can take focus before its value is writable, and the point has to lie in the real frame.
+    enum EditorHit: Equatable { case none, writable, focusOnly }
+
+    /// Whether `findActionable` may choose this frame. Descendants are still searched through the slop.
+    /// A pressable control and a control that already takes text keep that slop. A focus-only field does
+    /// not: a point outside its real frame is not edited through that path.
+    static func fallbackHit(point: CGPoint, frame: CGRect, press: Bool, editor: EditorHit) -> Bool {
+        guard frame.width > 0, frame.height > 0, frame.width.isFinite, frame.height.isFinite,
+              point.x.isFinite, point.y.isFinite else { return false }
+        if editor == .focusOnly && !press { return frame.contains(point) }
+        guard press || editor == .writable else { return false }
+        return frame.insetBy(dx: -hitSlop, dy: -hitSlop).contains(point)
+    }
+
     struct SearchNode {
         var id: Int
         var ownerMatches: Bool
@@ -662,11 +807,12 @@ enum ScopedPopupClick {
         var supportsPress: Bool
         var frame: CGRect?
         var children: [SearchNode]
+        var editor: EditorHit = .none
     }
 
     /// The smallest pressable node under `point`. Same budget and pruning as `findActionable`:
     /// depth, node count, time, a frame that misses the point, a foreign owner, protected content.
-    /// The root itself is never the target.
+    /// The root itself is never the target. A focus-only field uses `fallbackHit`.
     static func findPressable(at point: CGPoint, in root: SearchNode, hasTime: (Int) -> Bool = { _ in true }) -> SearchNode? {
         var best: (node: SearchNode, area: CGFloat)?
         var visited = 0
@@ -681,7 +827,7 @@ enum ScopedPopupClick {
             guard branchAllowed(ownerMatches: node.ownerMatches, unprotected: node.unprotected) else { return }
             if let rect = usable(node.frame) {
                 guard rect.insetBy(dx: -hitSlop, dy: -hitSlop).contains(point) else { return }
-                if depth > 0, node.supportsPress {
+                if depth > 0, fallbackHit(point: point, frame: rect, press: node.supportsPress, editor: node.editor) {
                     let area = rect.width * rect.height
                     if best == nil || area < best!.area { best = (node, area) }
                 }

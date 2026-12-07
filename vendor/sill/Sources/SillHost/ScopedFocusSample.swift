@@ -52,6 +52,9 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
     /// The Mirror viewer's token from the release at `tapPoint` (`ScopedFieldTap`), echoed only by the text hint
     /// that release finds in an editor. Each tap replaces it, and it ends with its tap.
     private(set) var tapToken: String?
+    /// False when this release was refused or did not identify the editor. The point is then not a reason
+    /// to publish another text hint for the editor that already has focus.
+    private var tapIdentifiesEditor = false
     private(set) var focus = Focus()
     private(set) var hint: ScopedFieldFocus?
     /// The send point dropped `hint` (`withdraw`), so the viewer still holds the state before it. The next sample
@@ -63,7 +66,14 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
         self.requiresTapForFocus = requiresTapForFocus
     }
 
-    func tap(at point: CGPoint, now: TimeInterval, fieldTap: String? = nil) {
+    func tap(at point: CGPoint, now: TimeInterval, fieldTap: String? = nil, identifiesEditor: Bool = true) {
+        tapIdentifiesEditor = identifiesEditor
+        guard identifiesEditor else {
+            tapPoint = nil
+            tapToken = nil
+            tapDeadline = nil
+            return
+        }
         tapPoint = point
         tapToken = requiresTapForFocus ? fieldTap : nil
         if requiresTapForFocus { tapDeadline = ScopedTapDeadline.forTap(at: now) }
@@ -120,7 +130,7 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
             window = io.target()
         }
         let current = io.readContext(window?.0, access).map { io.readFocus($0, access) } ?? Focus()
-        let tappedEditor = point.flatMap { point in
+        let tappedEditor = tapIdentifiesEditor && point.flatMap { point in
             current.editor.flatMap { io.frame($0, access)?.contains(point) }
         } == true
         // The release this text hint answers: only the one whose point is in the editor.

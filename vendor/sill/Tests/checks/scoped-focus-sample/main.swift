@@ -94,8 +94,8 @@ final class FakeMac {
 
     /// The observer's `refresh(afterTapAt:)` (a tap) or `refresh()` (a focus notification) and the retries
     /// that follow, until none asks for another.
-    func run(_ sampler: Sampler, tap point: CGPoint? = nil, fieldTap: String? = nil) {
-        if let point { sampler.tap(at: point, now: clock, fieldTap: fieldTap) }
+    func run(_ sampler: Sampler, tap point: CGPoint? = nil, fieldTap: String? = nil, identifiesEditor: Bool = true) {
+        if let point { sampler.tap(at: point, now: clock, fieldTap: fieldTap, identifiesEditor: identifiesEditor) }
         var due = true, retry = false
         while due, samples < 40 {
             samples += 1
@@ -217,6 +217,26 @@ do {
     check(mac.budgets.count == starts.count && zip(mac.budgets, starts).allSatisfy { abs($0 - $1 - 0.25) < 1e-9 },
           "window share: each sample reads the editor within 0.25 s")
     check(mac.samples == 5, "window share: no sample asks for another")
+}
+
+do {
+    let mac = FakeMac()
+    let sampler = Sampler(scope: scope, requiresTapForFocus: false)
+    mac.run(sampler, tap: inEditor)
+    let opened = mac.sent.count
+    mac.run(sampler, tap: inEditor, identifiesEditor: false)
+    check(opened == 1 && mac.sent.count == opened && mac.texts.count == 1,
+          "window share: a refused tap inside the focused editor does not publish another text hint", mac)
+}
+
+do {
+    let mac = FakeMac()
+    let sampler = Sampler(scope: scope, requiresTapForFocus: true)
+    mac.run(sampler, tap: inEditor)
+    let opened = mac.sent.count
+    mac.run(sampler, tap: inEditor, identifiesEditor: false)
+    check(opened == 1 && mac.texts.count == 1,
+          "mirror: a refused tap inside the focused editor does not publish another text hint", mac)
 }
 
 // The window share's window check takes real time too: it asks the window server for the window's live

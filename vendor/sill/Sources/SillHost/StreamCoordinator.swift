@@ -11117,20 +11117,25 @@ extension StreamCoordinator {
                     sendScopedSlider(open, share: share)
                     return
                 }
+                var identifiedEditor = false
+                var tapRefused = false
                 if share.usesPanelPointer {
                     recordSiblingClick?()
                     ScopedAXActions.applyPanelPointer(event, share: share, fieldTap: fieldTap,
                                                       pointerWatch: pointer, onAccepted: boostAdaptive,
-                                                      allowsAction: scopedActionAllowed(share))
+                                                      allowsAction: scopedActionAllowed(share),
+                                                      onEditor: { identifiedEditor = true })
                 } else {
                     let refused: (SessionCheck.Code) -> Void = { [weak self, weak share] code in
+                        tapRefused = true
                         guard let self, let share else { return }
                         self.sendSessionCheck(code, for: share)
                     }
                     if let actions = share.actions {
                         actions.apply(event, fieldTap: fieldTap, beforeClick: recordSiblingClick,
                                       onAccepted: boostAdaptive, onRefused: refused, onOutside: refundClick,
-                                      allowsAction: scopedActionAllowed(share))
+                                      allowsAction: scopedActionAllowed(share),
+                                      onEditor: { identifiedEditor = true })
                     } else if case .pointer(.leftUp, _, _) = event {
                         sessionLog.notice("tap.refused code=tapUnconfirmed why=noAdapter")
                         refused(.tapUnconfirmed)
@@ -11139,8 +11144,11 @@ extension StreamCoordinator {
                 }
                 if case .pointer(.leftUp, let x, let y) = event,
                    (0..<1).contains(x), (0..<1).contains(y) {
+                    let reopen = ScopedPopupClick.editorKeyboardRefresh(identifiedEditor: identifiedEditor,
+                                                                        refused: tapRefused)
                     share.focusedKeyboard?.refresh(afterTapAt: CGPoint(x: bounds.minX + x * bounds.width,
-                                                                      y: bounds.minY + y * bounds.height))
+                                                                      y: bounds.minY + y * bounds.height),
+                                                   identifiesEditor: reopen)
                 }
             }
         case .scopedFieldEdit:

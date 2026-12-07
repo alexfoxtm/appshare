@@ -109,7 +109,8 @@ final class ScopedAXActions {
 
     func apply(_ event: InputEvent, fieldTap: String? = nil, beforeClick: (() -> Void)? = nil,
                onAccepted: () -> Void = {}, onRefused: @escaping (SessionCheck.Code) -> Void = { _ in },
-               onOutside: @escaping () -> Void = {}, allowsAction: @escaping () -> Bool) {
+               onOutside: @escaping () -> Void = {}, allowsAction: @escaping () -> Bool,
+               onEditor: () -> Void = {}) {
         let x: Double, y: Double, action: String
         var scroll: Double?
         var selectsField = false
@@ -322,31 +323,33 @@ final class ScopedAXActions {
             }
         }
         if selectsField {
-            for (offset, field) in candidates.enumerated() {
+            fieldWalk: for (offset, field) in candidates.enumerated() {
                 guard let isEditor = ScopedAXAccess.textEditor(field, prepare: access.prepare), access.hasTime else {
                     fieldEditor?.clear()
                     return
                 }
                 if isEditor {
-                    // A combo box's arrow or a search field's button, directly inside the editor on the path, takes
-                    // the press as a click on it does; the editor's text still edits.
-                    if offset > 0 {
-                        let button = candidates[candidates.startIndex + offset - 1]
-                        if ScopedPopupClick.editorButtonTakesPress(
-                            role: access.readString(button, kAXRoleAttribute),
-                            enabled: access.flag(button, kAXEnabledAttribute),
-                            press: access.actionLookup(action, on: button),
-                            editorRole: access.readString(field, kAXRoleAttribute),
-                            editorSubrole: access.readString(field, kAXSubroleAttribute)) {
-                            fieldEditor?.clear()
-                            pressTarget(button, along: Array(path))
-                            return
-                        }
+                    // A combo box's arrow or a search field's button takes the press, including when plain
+                    // groups sit between that button and the editor. The editor's text still edits.
+                    guard let probe = editorPressProbe(before: offset, in: candidates, access: access, action: action) else {
+                        fieldEditor?.clear()
+                        return
                     }
-                    guard allowsAction() else { return }
-                    onAccepted()
-                    fieldEditor?.select(field, fieldTap: fieldTap, allowsAction: allowsAction)
-                    return
+                    switch ScopedPopupClick.editorTap(pressIndex: probe, adapterCanSelect: fieldEditor != nil) {
+                    case .press(let index):
+                        fieldEditor?.clear()
+                        pressTarget(candidates[candidates.startIndex + index], along: Array(path))
+                        return
+                    case .select:
+                        guard allowsAction() else { return }
+                        onAccepted()
+                        onEditor()
+                        fieldEditor?.select(field, fieldTap: fieldTap, allowsAction: allowsAction)
+                        return
+                    case .verifiedClick:
+                        // The app declined focused-element notifications. Do not consume the tap.
+                        break fieldWalk
+                    }
                 }
             }
             fieldEditor?.clear()
@@ -430,11 +433,19 @@ final class ScopedAXActions {
         if scroll == nil, access.hasTime,
            let fallback = access.findActionable(at: point, action: action, in: window, pid: pid,
                                                 allowEditor: selectsField, allowPointerRole: press) {
-            if selectsField, ScopedAXAccess.textEditor(fallback, prepare: access.prepare) == true {
-                guard allowsAction() else { return }
-                onAccepted()
-                fieldEditor?.select(fallback, fieldTap: fieldTap, allowsAction: allowsAction)
-                return
+            if selectsField, let found = ScopedAXAccess.editorKind(fallback, prepare: access.prepare),
+               found.takesText || found.provisionalFocus {
+                let hit: ScopedPopupClick.EditorHit = found.takesText ? .writable : .focusOnly
+                let allowed = access.frame(of: fallback).map {
+                    ScopedPopupClick.fallbackHit(point: point, frame: $0, press: false, editor: hit)
+                } == true
+                if allowed, case .select = ScopedPopupClick.editorTap(pressIndex: nil, adapterCanSelect: fieldEditor != nil) {
+                    guard allowsAction() else { return }
+                    onAccepted()
+                    onEditor()
+                    fieldEditor?.select(fallback, fieldTap: fieldTap, allowsAction: allowsAction)
+                    return
+                }
             }
             if !exactWebFallback {
                 guard let chain = access.path(from: fallback, through: window, pid: pid) else { return }
@@ -476,6 +487,30 @@ final class ScopedAXActions {
         }
     }
 
+    /// The button a combo box or search field must press, or nil when the editor itself is the target.
+    /// Nil as the optional means the budget ran out. The index is into `candidates`, leaf first.
+    private func editorPressProbe(before offset: Int, in candidates: ArraySlice<AXUIElement>,
+                                  access: ScopedAXAccess, action: String) -> Int?? {
+        var roles: [String?] = []
+        var subroles: [String?] = []
+        var enabled: [Bool?] = []
+        var press: [ScopedPopupClick.ActionLookup] = []
+        for index in 0..<offset {
+            guard access.hasTime else { return nil }
+            let node = candidates[candidates.startIndex + index]
+            roles.append(access.readString(node, kAXRoleAttribute))
+            subroles.append(access.readString(node, kAXSubroleAttribute))
+            enabled.append(access.flag(node, kAXEnabledAttribute))
+            press.append(access.actionLookup(action, on: node))
+        }
+        guard access.hasTime else { return nil }
+        let editor = candidates[candidates.startIndex + offset]
+        return .some(ScopedPopupClick.editorPressIndex(
+            roles: roles, subroles: subroles, enabled: enabled, press: press,
+            editorRole: access.readString(editor, kAXRoleAttribute),
+            editorSubrole: access.readString(editor, kAXSubroleAttribute)))
+    }
+
     /// A left tap on a native table or outline row, or on a collection view item, that nothing on the verified hit
     /// path took as a press (`ScopedPopupClick.nativeSelection`: plain content whose action lists were read). The
     /// row's table or outline (its parent on that path) or the item's collection (through its section) is set to
@@ -487,9 +522,11 @@ final class ScopedAXActions {
     /// are still settable, are read before that fresh hit, so a cover or a control that appears during those reads is
     /// still seen. The fresh hit asks the app for the element, reads the grant and the window, then asks once
     /// more and classifies only that second element, so a checkbox or cover that appears during those queries is
-    /// the element the write is about. The first answer is not classified. A change after the second read still
-    /// reaches the setter on its own call and is not read again. The grant is checked
-    /// again immediately before the write. Accepting a row or item reads that selection once after the fresh hit,
+    /// the element the write is about. The first answer is not classified. Immediately before the setter the
+    /// selection is read again: if it is no longer the selection read at the start, and it is not already the
+    /// tapped row, nothing is written. The cover is read again at that same boundary. A change after those
+    /// last reads still reaches the setter on its own call. The grant is checked
+    /// again immediately before the write and does not undo it. Accepting a row or item reads that selection once after the fresh hit,
     /// checks the grant, and reads it once more. Only a stable exact singleton accepts, and the grant is checked
     /// again after that second read: the shared window can move during it, and a selection that changed to another
     /// row is not reported as accepted. Each of
@@ -514,9 +551,11 @@ final class ScopedAXActions {
         let collectionItem = attribute == kAXSelectedChildrenAttribute
         let itemLeaf: AXUIElement? = collectionItem ? nodes[0] : nil
         let itemSection: AXUIElement? = collectionItem ? nodes[found.item + 1] : nil
-        // A view can be reused for another item while keeping its AX object. Its name is read once here and
+        // A view can be reused for another item while keeping its AX object. Its title is read once here and
         // compared on the fresh hit, so a reused row that now names another mailbox is not selected.
-        let rowName = access.readString(row, kAXTitleAttribute)
+        // A failed read is not an absent title: that row is not selected. A genuinely absent title still
+        // skips the compare.
+        let title = access.titleRead(row)
         // Mail's outline body was routed through this cell. The fresh hit has to show the same one.
         // An ordinary row, a table cell and a collection item have none.
         let directCell: AXUIElement? = bodyCell.map { nodes[$0] }
@@ -527,7 +566,7 @@ final class ScopedAXActions {
         func refusalNow() -> ScopedPopupClick.Refusal? {
             rowRefusal(row: row, container: container, at: point, justFocused: justFocused,
                        allowsAction: allowsAction, leaf: itemLeaf, section: itemSection, cell: directCell,
-                       unreadablePopup: unreadablePopup, rowName: rowName)
+                       unreadablePopup: unreadablePopup, title: title)
         }
         // The selection read after the fresh hit, the grant, then the same read once more, then the grant
         // again. A single exact singleton can be stale by the time the grant has been checked, so acceptance
@@ -549,7 +588,9 @@ final class ScopedAXActions {
             case .unknown: return .unknown
             }
         }
-        switch ScopedPopupClick.rowStep(before: exactlyTheRow(access.read(container, attribute))) {
+        let initialValue = access.read(container, attribute)
+        let initialRows = initialValue as? [AXUIElement]
+        switch ScopedPopupClick.rowStep(before: exactlyTheRow(initialValue)) {
         case .unread:
             return .refused(nil, why: "rowUnread")
         case .alreadySelected:
@@ -578,6 +619,27 @@ final class ScopedAXActions {
             return refusal == .denied ? .unknown : .refused(refusal, why: "rowStale")
         }
         guard allowsAction() else { return .unknown }
+        // The selection read at the start can be stale by the time the fresh hit returns. A selection
+        // that is no longer that one, and is not already the tapped row, is not written.
+        let currentValue = access.read(container, attribute)
+        let currentRows = currentValue as? [AXUIElement]
+        let matchesStart = ScopedPopupClick.sameSelection(start: initialRows, now: currentRows, same: { CFEqual($0, $1) })
+        switch ScopedPopupClick.rowCommit(nowReadable: currentRows != nil, matchesStart: matchesStart == true,
+                                          exactlyTapped: exactlyTheRow(currentValue) == true) {
+        case .withhold:
+            return .refused(nil, why: "rowChanged")
+        case .alreadySelected:
+            return confirmed()
+        case .write:
+            break
+        }
+        guard allowsAction() else { return .unknown }
+        // The cover taken inside the fresh hit already gated this write. Read it again as the last
+        // check before the setter. A panel that appears between those reads selects nothing.
+        let coverNow = pointUncovered(point)
+        guard ScopedPopupClick.rowCoverBeforeWrite(coverInsideHit: true, coverImmediatelyBeforeSetter: coverNow) else {
+            return .refused(nil, why: "rowCover")
+        }
         _ = AXUIElementSetAttributeValue(container, attribute as CFString, [row] as CFArray)
         // The read-back and the grant are separate calls from the write. A grant that no longer holds
         // is not acceptance, and this does not undo the write.
@@ -610,7 +672,7 @@ final class ScopedAXActions {
                             allowsAction: () -> Bool, leaf: AXUIElement? = nil,
                             section: AXUIElement? = nil, cell: AXUIElement? = nil,
                             unreadablePopup: AXUIElement? = nil,
-                            rowName: String? = nil) -> ScopedPopupClick.Refusal? {
+                            title: ScopedPopupClick.TitleRead = .absent) -> ScopedPopupClick.Refusal? {
         let access = ScopedAXAccess()
         func gate(_ hit: ScopedPopupClick.Hit, uncovered: Bool? = nil) -> ScopedPopupClick.Gate {
             ScopedPopupClick.rowWriteGate(
@@ -630,7 +692,7 @@ final class ScopedAXActions {
         let probe = rowHit(at: point, row: row, container: container, access: access,
                            allowsAction: allowsAction, leaf: leaf, section: section,
                            cell: cell, unreadablePopup: unreadablePopup,
-                           rowName: rowName)
+                           title: title)
         return ScopedPopupClick.refusal(gate(probe.hit, uncovered: probe.uncovered ?? earlier))
     }
 
@@ -642,7 +704,7 @@ final class ScopedAXActions {
                         access: ScopedAXAccess, allowsAction: () -> Bool, leaf: AXUIElement? = nil,
                         section: AXUIElement? = nil, cell: AXUIElement? = nil,
                         unreadablePopup: AXUIElement? = nil,
-                        rowName: String? = nil) -> (hit: ScopedPopupClick.Hit, uncovered: Bool?) {
+                        title: ScopedPopupClick.TitleRead = .absent) -> (hit: ScopedPopupClick.Hit, uncovered: Bool?) {
         let miss = ScopedPopupClick.Hit(ownerMatches: false, unprotected: false, inWindow: false, coversTarget: false)
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.05)
@@ -703,7 +765,7 @@ final class ScopedAXActions {
                                                                  cellPressIsBody: cellPressIsBody, row: row,
                                                                  container: container, leaf: leaf, section: section,
                                                                  cell: cell, unreadablePopup: unreadablePopup,
-                                                                 rowName: rowName,
+                                                                 title: title,
                                                                  name: { access.readString($0, kAXTitleAttribute) },
                                                                  same: { CFEqual($0, $1) })), uncovered)
     }
@@ -826,7 +888,8 @@ final class ScopedAXActions {
 
     static func applyPanelPointer(_ event: InputEvent, share: ScopedWindowShare, fieldTap: String? = nil,
                                   continuousScroll: Bool = false, pointerWatch: PointerWatch,
-                                  onAccepted: () -> Void = {}, allowsAction: @escaping () -> Bool) {
+                                  onAccepted: () -> Void = {}, allowsAction: @escaping () -> Bool,
+                                  onEditor: () -> Void = {}) {
         let frame = share.frame
         guard frame.width.isFinite, frame.height.isFinite, frame.width >= 1, frame.height >= 1 else { return }
         let x: Double, y: Double
@@ -940,6 +1003,7 @@ final class ScopedAXActions {
         if posted, let editor {
             if let field {
                 editor.select(field, fieldTap: fieldTap, allowsAction: allowsAction)
+                onEditor()
             } else {
                 editor.clear()
             }
@@ -1485,12 +1549,22 @@ struct ScopedAXAccess {
         return .value(names)
     }
 
-    /// Whether a tap edits `element` (`ScopedPopupClick.editsTextField`): an enabled text field, text area,
-    /// combo box, search-field role, or search-field subrole. A field that can take focus is edited even when
-    /// its value is not writable until it is focused. The same editors for a tap,
-    /// the bounded editor search and the focused keyboard. A button, a row, and a secure field that cannot
-    /// already take text are not editors.
-    static func textEditor(_ element: AXUIElement, prepare: (AXUIElement) -> Bool) -> Bool? {
+    /// What one editor read established. `takesText` is `acceptsTyping`: the control can take text now.
+    /// `provisionalFocus` is `editsTextField`: an enabled field may be focused before its value is writable.
+    /// Nil from `editorKind` means the read could not be finished. `recognized` is false for a row, a
+    /// button, or any role that is not a text field, text area, combo box, search field, or the group
+    /// around a search field.
+    struct EditorClassification: Equatable {
+        var recognized: Bool
+        var takesText: Bool
+        var provisionalFocus: Bool
+    }
+
+    /// Whether a tap edits `element`, and whether that element can take text. An enabled text field,
+    /// text area, combo box, search field, or the group around a search field can be focused before its
+    /// value is writable. The keyboard uses `takesText` only. A button, a row, a secure field that cannot
+    /// already take text, and an omitted `AXEnabled` without a writable text attribute are not editors.
+    static func editorKind(_ element: AXUIElement, prepare: (AXUIElement) -> Bool) -> EditorClassification? {
         var value: CFTypeRef?
         guard prepare(element),
               AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &value) == .success,
@@ -1501,37 +1575,63 @@ struct ScopedAXAccess {
            AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &value) == .success {
             subrole = value as? String
         }
-        guard ScopedPopupClick.recognizesEditor(role: role, subrole: subrole) else { return false }
+        let recognized = ScopedPopupClick.recognizesEditor(role: role, subrole: subrole)
+        guard recognized else {
+            return EditorClassification(recognized: false, takesText: false, provisionalFocus: false)
+        }
         value = nil
         var enabled = false
+        var enabledOmitted = false
         guard prepare(element) else { return nil }
         switch AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &value) {
         case .success:
             guard let value, CFGetTypeID(value) == CFBooleanGetTypeID(), (value as? Bool) == true else { return nil }
             enabled = true
         case .attributeUnsupported, .noValue:
-            // Some text views omit AXEnabled. A writable text attribute is still required.
+            // Some text views omit AXEnabled. That counts only when a writable text attribute is present.
             enabled = true
+            enabledOmitted = true
         default:
             return nil
         }
         guard let selection = settable(element, kAXSelectedTextAttribute, prepare: prepare) else { return nil }
-        if selection { return true }
-        guard let writableValue = settable(element, kAXValueAttribute, prepare: prepare) else { return nil }
-        if writableValue { return true }
+        guard let writableValue = selection ? true : settable(element, kAXValueAttribute, prepare: prepare) else { return nil }
+        let valueSettable = selection ? false : writableValue
         // Rich web/Electron editors (CodeMirror, Monaco, Tiptap, ProseMirror) may expose a settable
         // selection range and focus without making AXValue or AXSelectedText directly settable.
-        guard let rangeSettable = settable(element, kAXSelectedTextRangeAttribute, prepare: prepare) else { return nil }
-        if rangeSettable {
-            guard let focusSettable = settable(element, kAXFocusedAttribute, prepare: prepare) else { return nil }
-            return focusSettable
+        let rangeSettable: Bool
+        let focusSettable: Bool
+        if selection || valueSettable {
+            rangeSettable = false
+            focusSettable = false
+        } else {
+            guard let range = settable(element, kAXSelectedTextRangeAttribute, prepare: prepare) else { return nil }
+            rangeSettable = range
+            if range {
+                guard let focus = settable(element, kAXFocusedAttribute, prepare: prepare) else { return nil }
+                focusSettable = focus
+            } else if let focus = settable(element, kAXFocusedAttribute, prepare: prepare) {
+                focusSettable = focus
+            } else {
+                // An unreadable focus attribute is not a focus-only field, and the walk continues.
+                focusSettable = false
+            }
         }
-        // The value is not writable yet. An enabled text field that can take focus is still the field
-        // under the tap. An unreadable focus attribute is not that field, and the walk continues.
-        guard let focusSettable = settable(element, kAXFocusedAttribute, prepare: prepare) else { return false }
-        return ScopedPopupClick.editsTextField(role: role, subrole: subrole, enabled: enabled,
-                                               settableText: false, settableValue: false,
-                                               settableRange: false, settableFocus: focusSettable)
+        let takesText = ScopedPopupClick.acceptsTyping(
+            role: role, subrole: subrole, enabled: enabled, settableText: selection,
+            settableValue: valueSettable, settableRange: rangeSettable, settableFocus: focusSettable,
+            enabledOmitted: enabledOmitted)
+        let provisional = ScopedPopupClick.editsTextField(
+            role: role, subrole: subrole, enabled: enabled, settableText: selection,
+            settableValue: valueSettable, settableRange: rangeSettable, settableFocus: focusSettable,
+            enabledOmitted: enabledOmitted)
+        return EditorClassification(recognized: true, takesText: takesText, provisionalFocus: provisional)
+    }
+
+    /// Whether a tap edits `element`. True for provisional focus as well as a field that already takes text.
+    static func textEditor(_ element: AXUIElement, prepare: (AXUIElement) -> Bool) -> Bool? {
+        guard let found = editorKind(element, prepare: prepare) else { return nil }
+        return found.takesText || found.provisionalFocus
     }
 
     /// Chrome exposes the native omnibox and the built-in New Tab search as plain text controls.
@@ -1605,10 +1705,15 @@ struct ScopedAXAccess {
             if let rect = frame(of: node) {
                 guard rect.insetBy(dx: -ScopedPopupClick.hitSlop, dy: -ScopedPopupClick.hitSlop).contains(point) else { return }
                 if depth > 0 {
-                    let actionable = supports(action, on: node) ||
-                        (allowEditor && Self.textEditor(node, prepare: prepare) == true) ||
+                    let press = supports(action, on: node) ||
                         (allowPointerRole && Self.pointerRole(node, prepare: prepare))
-                    if actionable {
+                    let editor: ScopedPopupClick.EditorHit
+                    if allowEditor, let found = Self.editorKind(node, prepare: prepare) {
+                        editor = found.takesText ? .writable : (found.provisionalFocus ? .focusOnly : .none)
+                    } else {
+                        editor = .none
+                    }
+                    if ScopedPopupClick.fallbackHit(point: point, frame: rect, press: press, editor: editor) {
                         let area = rect.width * rect.height
                         if best == nil || area < best!.area {
                             best = (node, area)
@@ -1703,6 +1808,15 @@ struct ScopedAXAccess {
 
     func readString(_ node: AXUIElement, _ attribute: String) -> String? {
         read(node, attribute) as? String
+    }
+
+    /// The row title, distinguishing a failed read from a genuinely absent one (`ScopedPopupClick.titleRead`).
+    func titleRead(_ node: AXUIElement) -> ScopedPopupClick.TitleRead {
+        guard prepare(node) else { return .failed }
+        var value: CFTypeRef?
+        let error = AXUIElementCopyAttributeValue(node, kAXTitleAttribute as CFString, &value)
+        let text = error == .success ? value as? String : nil
+        return ScopedPopupClick.titleRead(error: error, value: text)
     }
 
     func flag(_ node: AXUIElement, _ attribute: String) -> Bool? {

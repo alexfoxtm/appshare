@@ -71,8 +71,11 @@ final class ScopedFocusedKeyboard {
     }
 
     /// `fieldTap`: the Mirror viewer's accepted token for this release, echoed by the text hint it finds.
-    func refresh(afterTapAt point: CGPoint? = nil, fieldTap: String? = nil) {
-        if let point { sampler.tap(at: point, now: ProcessInfo.processInfo.systemUptime, fieldTap: fieldTap) }
+    func refresh(afterTapAt point: CGPoint? = nil, fieldTap: String? = nil, identifiesEditor: Bool = true) {
+        if let point {
+            sampler.tap(at: point, now: ProcessInfo.processInfo.systemUptime, fieldTap: fieldTap,
+                        identifiesEditor: identifiesEditor)
+        }
         if let delay = samplePlan.notify(pendingTapDeadline: point == nil ? sampler.tapDeadline : nil) {
             wait(for: delay)
         }
@@ -147,13 +150,25 @@ final class ScopedFocusedKeyboard {
     private func readFocus(_ context: Context, access: ScopedAXAccess) -> Focus {
         for node in context.path {
             guard let protected = ScopedAXAccess.protection(node, prepare: access.prepare) else { return Focus() }
-            if protected { return Focus(state: .secure, editor: node, focused: context.path.first, window: context.window) }
+            if protected {
+                guard let found = ScopedAXAccess.editorKind(node, prepare: access.prepare) else { return Focus() }
+                switch ScopedPopupClick.focusHint(protected: true, recognizedEditor: found.recognized,
+                                                   takesText: found.takesText) {
+                case .secure:
+                    return Focus(state: .secure, editor: node, focused: context.path.first, window: context.window)
+                case .text:
+                    return Focus(state: .text, editor: node, focused: context.path.first, window: context.window)
+                case .none:
+                    return Focus()
+                }
+            }
         }
         for node in context.path.dropLast() {
-            guard let editor = ScopedAXAccess.textEditor(node, prepare: access.prepare) else {
-                return Focus()
+            guard let found = ScopedAXAccess.editorKind(node, prepare: access.prepare) else { return Focus() }
+            if ScopedPopupClick.focusHint(protected: false, recognizedEditor: found.recognized,
+                                           takesText: found.takesText) == .text {
+                return Focus(state: .text, editor: node, focused: context.path.first, window: context.window)
             }
-            if editor { return Focus(state: .text, editor: node, focused: context.path.first, window: context.window) }
         }
         return Focus()
     }
