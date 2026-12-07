@@ -1066,55 +1066,47 @@ check(ViewerHostLine.subtitle("appshare on Studio") == "appshare on Studio",
       "an existing prefix is kept as the Mac sent it")
 check(ViewerHostLine.subtitle("   ") == "", "a blank host has no subtitle")
 
-let unfoldedRoom = ViewerSafeRoom.rect(bounds: size(704, 1024),
-                                       page: CGRect(origin: .zero, size: size(704, 1024)),
-                                       top: 0, leading: 0, bottom: 34, trailing: 127)
-check(unfoldedRoom.maxX <= 577.5 && unfoldedRoom.minX == 0 && unfoldedRoom.height == 990,
-      "the unfolded chooser stops at the trailing safe area: \(unfoldedRoom)")
-let unfoldedTiles = ViewerModeTiles(room: unfoldedRoom.size, gutter: 16, gap: 8,
-                                    minimumTile: 152, count: 3, regularWidth: true)
-check(unfoldedTiles.wraps && unfoldedTiles.columns == 2 &&
-      unfoldedTiles.tileWidth * 2 + 8 + 32 <= unfoldedRoom.width + 0.5,
-      "unfolded portrait reflows into two columns that fit: \(unfoldedTiles)")
-let unfoldedCompact = ViewerModeTiles(room: unfoldedRoom.size, gutter: 16, gap: 8,
-                                      minimumTile: 152, count: 3, regularWidth: false)
-check(unfoldedCompact.wraps && unfoldedCompact.columns == 2,
-      "a room wider than a phone still reflows when the size class stays compact")
-
-let innerRoom = ViewerSafeRoom.rect(bounds: size(669, 951),
-                                    page: CGRect(origin: .zero, size: size(669, 951)),
-                                    top: 82, leading: 0, bottom: 34, trailing: 0)
+// The GeometryReader is already inside the safe area (the plan's window less its insets).
+// The room is that page. It does not subtract the status bar or a side strip again.
+let innerSafe = size(669, 835)          // flat portrait 669×951, top 82, bottom 34
+let innerRoom = ViewerSafeRoom.rect(bounds: innerSafe, page: CGRect(origin: .zero, size: innerSafe))
+check(innerRoom == CGRect(origin: .zero, size: innerSafe),
+      "unfolded portrait keeps the reader's safe frame: \(innerRoom)")
 let innerTiles = ViewerModeTiles(room: innerRoom.size, gutter: 16, gap: 8,
                                  minimumTile: 152, count: 3, regularWidth: true)
-check(innerRoom == rect(0, 82, 669, 835) && innerTiles.wraps && innerTiles.columns == 2,
-      "the inner display upright uses two columns under the status bar")
+check(innerTiles.wraps && innerTiles.columns == 2 &&
+      innerTiles.tileWidth * 2 + 8 + 32 <= innerRoom.width + 0.5,
+      "unfolded portrait reflows into two columns that fit: \(innerTiles)")
+let innerCompact = ViewerModeTiles(room: innerRoom.size, gutter: 16, gap: 8,
+                                   minimumTile: 152, count: 3, regularWidth: false)
+check(innerCompact.wraps && innerCompact.columns == 2,
+      "a room wider than a phone still reflows when the size class stays compact")
 
-let coverRoom = ViewerSafeRoom.rect(bounds: size(466, 678),
-                                    page: CGRect(origin: .zero, size: size(466, 678)),
-                                    top: 0, leading: 0, bottom: 34, trailing: 84)
+let coverSafe = size(382, 644)          // closed cover 466×678, right 84, bottom 34
+let coverRoom = ViewerSafeRoom.rect(bounds: coverSafe, page: CGRect(origin: .zero, size: coverSafe))
 let coverTiles = ViewerModeTiles(room: coverRoom.size, gutter: 16, gap: 8,
                                  minimumTile: 152, count: 3, regularWidth: false)
-check(coverRoom.maxX <= 382.5 && coverTiles.wraps && coverTiles.columns == 2 &&
+check(coverRoom == CGRect(origin: .zero, size: coverSafe) && coverTiles.wraps && coverTiles.columns == 2 &&
       coverTiles.tileWidth * 2 + 8 + 32 <= coverRoom.width + 0.5,
-      "the folded cover wraps beside the right strip instead of clipping: \(coverRoom) \(coverTiles)")
+      "the folded cover wraps inside the safe width beside the camera strip: \(coverRoom) \(coverTiles)")
 let phoneTiles = ViewerModeTiles(room: size(390, 700), gutter: 16, gap: 8,
                                  minimumTile: 152, count: 3, regularWidth: false)
 check(phoneTiles.wraps && phoneTiles.columns == 2 &&
       phoneTiles.tileWidth * 2 + 8 + 32 <= 390 + 0.5,
       "a phone portrait whose third card would not fit wraps instead of clipping")
-let shortCover = ViewerModeTiles(room: size(466, 520), gutter: 16, gap: 8,
+let shortCover = ViewerModeTiles(room: size(382, 520), gutter: 16, gap: 8,
                                  minimumTile: 152, count: 3, regularWidth: false)
 check(shortCover.wraps && shortCover.columns == 2,
       "the cover still wraps when Disconnect has already taken part of the height")
 
-let coverSideRoom = ViewerSafeRoom.rect(bounds: size(678, 466),
-                                        page: CGRect(origin: .zero, size: size(678, 466)),
-                                        top: 0, leading: 84, bottom: 34, trailing: 0)
+let coverSideSafe = size(594, 432)      // cover on its side 678×466, left 84, bottom 34
+let coverSideRoom = ViewerSafeRoom.rect(bounds: coverSideSafe, page: CGRect(origin: .zero, size: coverSideSafe))
 let coverSideTiles = ViewerModeTiles(room: coverSideRoom.size, gutter: 16, gap: 8,
                                      minimumTile: 152, count: 3, regularWidth: false)
-check(coverSideRoom.minX == 84 && !coverSideTiles.wraps && coverSideTiles.columns == 3 &&
+check(coverSideRoom == CGRect(origin: .zero, size: coverSideSafe) &&
+      !coverSideTiles.wraps && coverSideTiles.columns == 3 &&
       coverSideTiles.tileWidth * 3 + 16 + 32 <= coverSideTiles.contentWidth + 0.5,
-      "the folded cover on its side stays one row clear of the leading strip")
+      "the folded cover on its side stays one row inside the safe width")
 
 let padTiles = ViewerModeTiles(room: size(834, 1194), gutter: 16, gap: 8,
                                minimumTile: 152, count: 3, regularWidth: true)
@@ -1124,18 +1116,26 @@ check(!padTiles.wraps && padTiles.columns == 3 && padTiles.contentWidth == 720 &
       !padLandscape.wraps && padLandscape.contentWidth == 720,
       "iPad portrait and landscape keep the capped three-across row")
 
-let flatLandscape = ViewerSafeRoom.rect(bounds: book, page: CGRect(origin: .zero, size: book),
-                                        top: 0, leading: 0, bottom: 34, trailing: 84)
+let flatSafe = size(867, 635)           // flat landscape 951×669, right 84, bottom 34
+let flatLandscape = ViewerSafeRoom.rect(bounds: flatSafe, page: CGRect(origin: .zero, size: flatSafe))
 let flatTiles = ViewerModeTiles(room: flatLandscape.size, gutter: 16, gap: 8,
                                 minimumTile: 152, count: 3, regularWidth: true)
-check(flatLandscape.maxX <= 867.5 && !flatTiles.wraps && flatTiles.contentWidth <= flatLandscape.width &&
+check(flatLandscape == CGRect(origin: .zero, size: flatSafe) && !flatTiles.wraps &&
+      flatTiles.contentWidth <= flatLandscape.width &&
       flatTiles.tileWidth * 3 + 16 + 32 <= flatTiles.contentWidth + 0.5,
       "unfolded landscape fits three cards in the safe width")
 
-let bookPage = rect(0, 0, bookFold.minX, book.height)
-let bookChooser = ViewerSafeRoom.rect(bounds: book, page: bookPage, top: 0, leading: 0, bottom: 34, trailing: 84)
-check(abs(bookChooser.width - bookFold.minX) < 0.6 && bookChooser.minX == 0 && bookChooser.height == book.height - 34,
-      "a book page that stops before the trailing edge is not inset twice")
+let bookReader = size(867, 635)
+let bookPage = rect(0, 0, bookFold.minX, bookReader.height)
+let bookChooser = ViewerSafeRoom.rect(bounds: bookReader, page: bookPage)
+check(abs(bookChooser.width - bookFold.minX) < 0.6 && bookChooser.minX == 0 &&
+      bookChooser.height == bookReader.height,
+      "a book page that stops at the fold stays that page")
+let spilled = ViewerSafeRoom.rect(bounds: innerSafe, page: rect(-10, -82, innerSafe.width + 40, innerSafe.height + 116))
+check(spilled == CGRect(origin: .zero, size: innerSafe),
+      "a page past the reader is clipped to the safe frame: \(spilled)")
+check(ViewerSafeRoom.rect(bounds: innerSafe, page: rect(innerSafe.width + 1, 0, 40, 40)) == .zero,
+      "a page outside the reader is no room")
 
 print(failures == 0 ? "ok: \(checks) checks" : "FAILED: \(failures) of \(checks) checks")
 exit(failures == 0 ? 0 : 1)

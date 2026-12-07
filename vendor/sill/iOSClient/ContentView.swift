@@ -47,11 +47,9 @@ private struct ViewerModeChooser: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let insets = geometry.safeAreaInsets
+            // Already the safe-area frame. Do not ignore an edge or subtract the insets again.
             let page = DuoPosture.read(geometry, duoEnvironment).overlayPage(in: geometry.size)
-            let room = ViewerSafeRoom.rect(bounds: geometry.size, page: page,
-                                           top: insets.top, leading: insets.leading,
-                                           bottom: insets.bottom, trailing: insets.trailing)
+            let room = ViewerSafeRoom.rect(bounds: geometry.size, page: page)
             let tiles = ViewerModeTiles(room: room.size,
                                         gutter: gutter, gap: gap, minimumTile: minimumTileWidth,
                                         count: modes.count, regularWidth: horizontalSizeClass != .compact)
@@ -79,7 +77,6 @@ private struct ViewerModeChooser: View {
             .clipped()
             .position(x: room.midX, y: room.midY)
         }
-        .ignoresSafeArea(edges: .horizontal)
         .foregroundStyle(Palette.text)
         .background(Palette.panel.ignoresSafeArea())
     }

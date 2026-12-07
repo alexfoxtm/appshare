@@ -330,33 +330,14 @@ enum ViewerHostLine {
     }
 }
 
-/// The chooser's room after the fold page and any safe-area inset that page still touches.
+/// The chooser's room: the fold's clear page inside the reader's bounds.
+///
+/// A plain GeometryReader already receives the safe-area frame, so this does not subtract
+/// `safeAreaInsets` again.
 enum ViewerSafeRoom {
-    static func rect(bounds: CGSize, page: CGRect, top: CGFloat, leading: CGFloat,
-                     bottom: CGFloat, trailing: CGFloat) -> CGRect {
-        var room = page.standardized.intersection(CGRect(origin: .zero, size: bounds))
+    static func rect(bounds: CGSize, page: CGRect) -> CGRect {
+        let room = page.standardized.intersection(CGRect(origin: .zero, size: bounds))
         guard !room.isNull, room.width > 0, room.height > 0 else { return .zero }
-        let touchesLeading = room.minX <= 0.5
-        let touchesTrailing = room.maxX >= bounds.width - 0.5
-        let touchesTop = room.minY <= 0.5
-        let touchesBottom = room.maxY >= bounds.height - 0.5
-        if touchesLeading {
-            let cut = min(max(0, leading), room.width)
-            room.origin.x += cut
-            room.size.width -= cut
-        }
-        if touchesTrailing {
-            room.size.width -= min(max(0, trailing), room.width)
-        }
-        if touchesTop {
-            let cut = min(max(0, top), room.height)
-            room.origin.y += cut
-            room.size.height -= cut
-        }
-        if touchesBottom {
-            room.size.height -= min(max(0, bottom), room.height)
-        }
-        guard room.width > 0, room.height > 0 else { return .zero }
         return room
     }
 }
