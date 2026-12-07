@@ -11118,13 +11118,34 @@ extension StreamCoordinator {
                     return
                 }
                 var identifiedEditor = false
+                var tappedElement: AXUIElement?
                 var tapRefused = false
+                var reported = false
+                let keyboardPoint: CGPoint? = {
+                    guard case .pointer(.leftUp, let x, let y) = event,
+                          (0..<1).contains(x), (0..<1).contains(y) else { return nil }
+                    return CGPoint(x: bounds.minX + x * bounds.width, y: bounds.minY + y * bounds.height)
+                }()
+                let refreshKeyboard: () -> Void = { [weak share] in
+                    guard let share, let keyboardPoint else { return }
+                    let reopen = ScopedPopupClick.editorKeyboardRefresh(identifiedEditor: identifiedEditor,
+                                                                        refused: tapRefused)
+                    share.focusedKeyboard?.refresh(afterTapAt: keyboardPoint, identifiesEditor: reopen,
+                                                   editor: tappedElement)
+                }
+                // A verified click can succeed after apply returns. The element is delivered then, and the
+                // keyboard is sampled again for that field. The synchronous path samples once, below.
+                let noteEditor: (AXUIElement) -> Void = { element in
+                    identifiedEditor = true
+                    tappedElement = element
+                    if reported { refreshKeyboard() }
+                }
                 if share.usesPanelPointer {
                     recordSiblingClick?()
                     ScopedAXActions.applyPanelPointer(event, share: share, fieldTap: fieldTap,
                                                       pointerWatch: pointer, onAccepted: boostAdaptive,
                                                       allowsAction: scopedActionAllowed(share),
-                                                      onEditor: { identifiedEditor = true })
+                                                      onEditor: noteEditor)
                 } else {
                     let refused: (SessionCheck.Code) -> Void = { [weak self, weak share] code in
                         tapRefused = true
@@ -11135,21 +11156,15 @@ extension StreamCoordinator {
                         actions.apply(event, fieldTap: fieldTap, beforeClick: recordSiblingClick,
                                       onAccepted: boostAdaptive, onRefused: refused, onOutside: refundClick,
                                       allowsAction: scopedActionAllowed(share),
-                                      onEditor: { identifiedEditor = true })
+                                      onEditor: noteEditor)
                     } else if case .pointer(.leftUp, _, _) = event {
                         sessionLog.notice("tap.refused code=tapUnconfirmed why=noAdapter")
                         refused(.tapUnconfirmed)
                         recoverScopedAdapter(share, for: id)
                     }
                 }
-                if case .pointer(.leftUp, let x, let y) = event,
-                   (0..<1).contains(x), (0..<1).contains(y) {
-                    let reopen = ScopedPopupClick.editorKeyboardRefresh(identifiedEditor: identifiedEditor,
-                                                                        refused: tapRefused)
-                    share.focusedKeyboard?.refresh(afterTapAt: CGPoint(x: bounds.minX + x * bounds.width,
-                                                                      y: bounds.minY + y * bounds.height),
-                                                   identifiesEditor: reopen)
-                }
+                reported = true
+                refreshKeyboard()
             }
         case .scopedFieldEdit:
             guard let editor = share.actions?.fieldEditor else { return }

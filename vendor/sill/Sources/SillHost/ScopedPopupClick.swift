@@ -332,12 +332,20 @@ enum ScopedPopupClick {
     /// wearing a search subrole, and a secure field that cannot already take text do not. An omitted
     /// `AXEnabled` still counts when a writable text attribute is present. A field that becomes writable
     /// after focus passes here and the keyboard may open; one that stays read-only does not.
+    ///
+    /// A settable selection range proves the selection can move. It proves typing only together with
+    /// settable focus, and only when the element is not an AppKit text view. An offscreen `NSTextView`
+    /// with `isEditable == false` and `isSelectable == true` reports `AXTextArea`, a read-only value,
+    /// read-only selected text, and settable range and focus, and it also lists `AXSelectedTextRanges`
+    /// and `AXSharedTextUIElements`. Rich web editors keep the range-and-focus allowance because they
+    /// do not list those AppKit attributes (`appKitTextView` is that presence, read by the host).
     static func acceptsTyping(role: String, subrole: String?, enabled: Bool,
                               settableText: Bool, settableValue: Bool,
                               settableRange: Bool, settableFocus: Bool,
-                              enabledOmitted: Bool = false) -> Bool {
+                              enabledOmitted: Bool = false, appKitTextView: Bool = false) -> Bool {
         guard recognizesEditor(role: role, subrole: subrole) else { return false }
-        let writable = settableText || settableValue || (settableRange && settableFocus)
+        let rangeMeansTyping = settableRange && settableFocus && !appKitTextView
+        let writable = settableText || settableValue || rangeMeansTyping
         if enabledOmitted { return writable }
         guard enabled, writable else { return false }
         if subrole == "AXSecureTextField" { return writable }
@@ -372,9 +380,7 @@ enum ScopedPopupClick {
     static func editorPressIndex(roles: [String?], subroles: [String?], enabled: [Bool?],
                                  press: [ActionLookup], editorRole: String?,
                                  editorSubrole: String?) -> Int? {
-        guard editorRole == "AXComboBox" || editorRole == "AXSearchField" || editorSubrole == "AXSearchField" else {
-            return nil
-        }
+        guard editorNeedsButtonProbe(role: editorRole, subrole: editorSubrole) else { return nil }
         var index = roles.count - 1
         while index >= 0, roles[index] == "AXGroup" {
             let subrole = index < subroles.count ? subroles[index] : nil
@@ -386,6 +392,12 @@ enum ScopedPopupClick {
             press: index < press.count ? press[index] : .unread,
             editorRole: editorRole, editorSubrole: editorSubrole) else { return nil }
         return index
+    }
+
+    /// A combo box or a search field can have its own button between the leaf and the editor.
+    /// A plain text field or text area does not, so the walk must not read those descendants.
+    static func editorNeedsButtonProbe(role: String?, subrole: String?) -> Bool {
+        role == "AXComboBox" || role == "AXSearchField" || subrole == "AXSearchField"
     }
 
     /// What a recognized editor does with the tap. A button on the path is pressed. Otherwise the field
@@ -400,6 +412,21 @@ enum ScopedPopupClick {
     static func editorTap(pressIndex: Int?, adapterCanSelect: Bool) -> EditorTap {
         if let pressIndex { return .press(pressIndex) }
         return adapterCanSelect ? .select : .verifiedClick
+    }
+
+    /// The button probe's result once the editor is already identified. Descendant reads run only for a
+    /// compound editor. When they finish with no button, or the budget ends before a button is found,
+    /// the tap focuses the editor. It does not stop with no focus and no refusal.
+    static func editorTapAfterProbe(compound: Bool, finished: Bool, pressIndex: Int?,
+                                    adapterCanSelect: Bool) -> EditorTap {
+        let index = compound && finished ? pressIndex : nil
+        return editorTap(pressIndex: index, adapterCanSelect: adapterCanSelect)
+    }
+
+    /// A verified click names its field only once that click has landed. Scheduling the click, and a
+    /// click that was refused, do not. A deferred success uses the same decision as an immediate one.
+    static func verifiedClickIdentifiesEditor(clickSucceeded: Bool) -> Bool {
+        clickSucceeded
     }
 
     /// A release reopens the focused editor's keyboard only when this tap identified that editor.
@@ -443,8 +470,12 @@ enum ScopedPopupClick {
     /// The cover query taken inside the fresh hit still gates the write. The cover is read again
     /// immediately before the setter. Either cover blocks it. A later clear result does not erase a
     /// cover already seen, and a panel that appears between the two reads is not written under.
-    static func rowCoverBeforeWrite(coverInsideHit: Bool, coverImmediatelyBeforeSetter: Bool) -> Bool {
-        coverInsideHit && coverImmediatelyBeforeSetter
+    /// The bounds observed by that final query have to be the granted frame. A window that moved
+    /// after the grant check is not written, even when the old point is still inside the new bounds.
+    static func rowCoverBeforeWrite(coverInsideHit: Bool, coverImmediatelyBeforeSetter: Bool,
+                                    observedBounds: CGRect?, grantedFrame: CGRect) -> Bool {
+        guard let observedBounds, observedBounds == grantedFrame else { return false }
+        return coverInsideHit && coverImmediatelyBeforeSetter
     }
 
     /// What a row selection's read-back after the write says. Only a read-back is proof: the container holds exactly
@@ -788,6 +819,13 @@ enum ScopedPopupClick {
     /// How a fallback target relates to text. `writable` already takes text and keeps the two-point slop.
     /// `focusOnly` can take focus before its value is writable, and the point has to lie in the real frame.
     enum EditorHit: Equatable { case none, writable, focusOnly }
+
+    /// Whether a fallback element may take a native press. A focus-only field one point outside its frame
+    /// can still be the search hit because of the two-point slop, and that candidate is not pressed.
+    /// A writable control, and anything that is not an editor, keeps the slop the search already applied.
+    static func pressDiscoveredEditor(editor: EditorHit, pointInsideFrame: Bool) -> Bool {
+        editor != .focusOnly || pointInsideFrame
+    }
 
     /// Whether `findActionable` may choose this frame. Descendants are still searched through the slop.
     /// A pressable control and a control that already takes text keep that slop. A focus-only field does

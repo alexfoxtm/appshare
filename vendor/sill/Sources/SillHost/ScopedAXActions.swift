@@ -110,7 +110,7 @@ final class ScopedAXActions {
     func apply(_ event: InputEvent, fieldTap: String? = nil, beforeClick: (() -> Void)? = nil,
                onAccepted: () -> Void = {}, onRefused: @escaping (SessionCheck.Code) -> Void = { _ in },
                onOutside: @escaping () -> Void = {}, allowsAction: @escaping () -> Bool,
-               onEditor: () -> Void = {}) {
+               onEditor: @escaping (AXUIElement) -> Void = { _ in }) {
         let x: Double, y: Double, action: String
         var scroll: Double?
         var selectsField = false
@@ -181,11 +181,19 @@ final class ScopedAXActions {
             openPopup = verdict.keepArmed ? (trigger: current.trigger, state: current.state) : nil
             return verdict.active
         }
+        // The field a verified click identified. Delivered only when that click succeeds, including a
+        // success that lands after this call has returned.
+        var verifiedEditor: AXUIElement?
+        func deliverVerifiedEditor(succeeded: Bool) {
+            guard let verifiedEditor, ScopedPopupClick.verifiedClickIdentifiesEditor(clickSucceeded: succeeded) else { return }
+            onEditor(verifiedEditor)
+        }
         func finishPointerClick(target: AXUIElement, control: ScopedPopupClick.Control, exactLeaf: AXUIElement?) {
             notePopupClickOutcome(target: target, control: control)
             if exactLeaf != nil {
                 fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
             }
+            deliverVerifiedEditor(succeeded: true)
         }
         func schedulePointerRetry(for target: AXUIElement, control: ScopedPopupClick.Control,
                                   exactLeaf: AXUIElement? = nil) {
@@ -300,6 +308,9 @@ final class ScopedAXActions {
             if selectsField, status == .success {
                 fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
             }
+            if let verifiedEditor, CFEqual(target, verifiedEditor) {
+                deliverVerifiedEditor(succeeded: status == .success)
+            }
             guard press else { return }
             var after = control
             after.expandedAfter = access.flag(target, "AXExpanded")
@@ -312,6 +323,7 @@ final class ScopedAXActions {
             if refusal == nil {
                 if status != .success { onAccepted() }
                 notePopupClickOutcome(target: target, control: control)
+                deliverVerifiedEditor(succeeded: true)
                 return
             }
             if let refusal, ScopedPopupClick.isTransientActivationRefusal(refusal) {
@@ -324,18 +336,16 @@ final class ScopedAXActions {
         }
         if selectsField {
             fieldWalk: for (offset, field) in candidates.enumerated() {
-                guard let isEditor = ScopedAXAccess.textEditor(field, prepare: access.prepare), access.hasTime else {
+                guard let kind = ScopedAXAccess.editorKind(field, prepare: access.prepare), access.hasTime else {
                     fieldEditor?.clear()
                     return
                 }
-                if isEditor {
+                if kind.takesText || kind.provisionalFocus {
                     // A combo box's arrow or a search field's button takes the press, including when plain
                     // groups sit between that button and the editor. The editor's text still edits.
-                    guard let probe = editorPressProbe(before: offset, in: candidates, access: access, action: action) else {
-                        fieldEditor?.clear()
-                        return
-                    }
-                    switch ScopedPopupClick.editorTap(pressIndex: probe, adapterCanSelect: fieldEditor != nil) {
+                    // The role and subrole are the ones this walk already read. Descendant reads run only
+                    // for a compound editor. A budget that ends with no button still focuses the editor.
+                    switch editorTap(for: kind, before: offset, in: candidates, access: access, action: action) {
                     case .press(let index):
                         fieldEditor?.clear()
                         pressTarget(candidates[candidates.startIndex + index], along: Array(path))
@@ -343,11 +353,13 @@ final class ScopedAXActions {
                     case .select:
                         guard allowsAction() else { return }
                         onAccepted()
-                        onEditor()
+                        onEditor(field)
                         fieldEditor?.select(field, fieldTap: fieldTap, allowsAction: allowsAction)
                         return
                     case .verifiedClick:
                         // The app declined focused-element notifications. Do not consume the tap.
+                        // The field is named when the verified click succeeds, including a deferred success.
+                        verifiedEditor = field
                         break fieldWalk
                     }
                 }
@@ -433,21 +445,31 @@ final class ScopedAXActions {
         if scroll == nil, access.hasTime,
            let fallback = access.findActionable(at: point, action: action, in: window, pid: pid,
                                                 allowEditor: selectsField, allowPointerRole: press) {
+            var editorHit: ScopedPopupClick.EditorHit = .none
+            var insideFrame = true
             if selectsField, let found = ScopedAXAccess.editorKind(fallback, prepare: access.prepare),
                found.takesText || found.provisionalFocus {
-                let hit: ScopedPopupClick.EditorHit = found.takesText ? .writable : .focusOnly
-                let allowed = access.frame(of: fallback).map {
-                    ScopedPopupClick.fallbackHit(point: point, frame: $0, press: false, editor: hit)
-                } == true
-                if allowed, case .select = ScopedPopupClick.editorTap(pressIndex: nil, adapterCanSelect: fieldEditor != nil) {
-                    guard allowsAction() else { return }
-                    onAccepted()
-                    onEditor()
-                    fieldEditor?.select(fallback, fieldTap: fieldTap, allowsAction: allowsAction)
-                    return
+                editorHit = found.takesText ? .writable : .focusOnly
+                // A missing frame is not proof that a focus-only field contains the point.
+                insideFrame = editorHit != .focusOnly
+                if let rect = access.frame(of: fallback) {
+                    insideFrame = rect.contains(point)
+                    let allowed = ScopedPopupClick.fallbackHit(point: point, frame: rect, press: false, editor: editorHit)
+                    if allowed, case .select = ScopedPopupClick.editorTap(pressIndex: nil, adapterCanSelect: fieldEditor != nil) {
+                        guard allowsAction() else { return }
+                        onAccepted()
+                        onEditor(fallback)
+                        fieldEditor?.select(fallback, fieldTap: fieldTap, allowsAction: allowsAction)
+                        return
+                    }
+                } else if editorHit == .focusOnly {
+                    insideFrame = false
                 }
             }
-            if !exactWebFallback {
+            // findActionable can return a focus-only field one point outside its frame, because a field
+            // that lists AXPress is searched with the two-point slop. That candidate is not pressed.
+            // A writable control keeps the slop.
+            if ScopedPopupClick.pressDiscoveredEditor(editor: editorHit, pointInsideFrame: insideFrame), !exactWebFallback {
                 guard let chain = access.path(from: fallback, through: window, pid: pid) else { return }
                 pressTarget(fallback, along: chain)
                 return
@@ -487,10 +509,39 @@ final class ScopedAXActions {
         }
     }
 
+    /// The tap for an editor the walk already classified. A plain text field or text area does not read
+    /// its descendants. A combo box or search field does, and it reuses the role this walk already read.
+    /// When that probe runs out of budget after the editor is identified, the editor is still focused.
+    private func editorTap(for kind: ScopedAXAccess.EditorClassification, before offset: Int,
+                           in candidates: ArraySlice<AXUIElement>, access: ScopedAXAccess,
+                           action: String) -> ScopedPopupClick.EditorTap {
+        let compound = ScopedPopupClick.editorNeedsButtonProbe(role: kind.role, subrole: kind.subrole)
+        let pressIndex: Int?
+        let finished: Bool
+        if compound {
+            if let probe = editorPressProbe(before: offset, in: candidates, access: access, action: action,
+                                           editorRole: kind.role, editorSubrole: kind.subrole) {
+                pressIndex = probe
+                finished = true
+            } else {
+                pressIndex = nil
+                finished = false
+            }
+        } else {
+            pressIndex = nil
+            finished = true
+        }
+        return ScopedPopupClick.editorTapAfterProbe(
+            compound: compound, finished: finished, pressIndex: pressIndex,
+            adapterCanSelect: fieldEditor != nil)
+    }
+
     /// The button a combo box or search field must press, or nil when the editor itself is the target.
-    /// Nil as the optional means the budget ran out. The index is into `candidates`, leaf first.
+    /// Nil as the optional means the budget ran out before a button was found. The index is into
+    /// `candidates`, leaf first. `editorRole` and `editorSubrole` are the classification already read.
     private func editorPressProbe(before offset: Int, in candidates: ArraySlice<AXUIElement>,
-                                  access: ScopedAXAccess, action: String) -> Int?? {
+                                  access: ScopedAXAccess, action: String,
+                                  editorRole: String?, editorSubrole: String?) -> Int?? {
         var roles: [String?] = []
         var subroles: [String?] = []
         var enabled: [Bool?] = []
@@ -504,11 +555,9 @@ final class ScopedAXActions {
             press.append(access.actionLookup(action, on: node))
         }
         guard access.hasTime else { return nil }
-        let editor = candidates[candidates.startIndex + offset]
         return .some(ScopedPopupClick.editorPressIndex(
             roles: roles, subroles: subroles, enabled: enabled, press: press,
-            editorRole: access.readString(editor, kAXRoleAttribute),
-            editorSubrole: access.readString(editor, kAXSubroleAttribute)))
+            editorRole: editorRole, editorSubrole: editorSubrole))
     }
 
     /// A left tap on a native table or outline row, or on a collection view item, that nothing on the verified hit
@@ -635,9 +684,13 @@ final class ScopedAXActions {
         }
         guard allowsAction() else { return .unknown }
         // The cover taken inside the fresh hit already gated this write. Read it again as the last
-        // check before the setter. A panel that appears between those reads selects nothing.
-        let coverNow = pointUncovered(point)
-        guard ScopedPopupClick.rowCoverBeforeWrite(coverInsideHit: true, coverImmediatelyBeforeSetter: coverNow) else {
+        // check before the setter, and compare the bounds that query observed with the granted frame.
+        // A window that moved by a row can still contain the old point, over a different row.
+        let reading = coverReading(point)
+        guard ScopedPopupClick.rowCoverBeforeWrite(coverInsideHit: true,
+                                                   coverImmediatelyBeforeSetter: reading.uncovered,
+                                                   observedBounds: reading.bounds,
+                                                   grantedFrame: frame) else {
             return .refused(nil, why: "rowCover")
         }
         _ = AXUIElementSetAttributeValue(container, attribute as CFString, [row] as CFArray)
@@ -889,7 +942,7 @@ final class ScopedAXActions {
     static func applyPanelPointer(_ event: InputEvent, share: ScopedWindowShare, fieldTap: String? = nil,
                                   continuousScroll: Bool = false, pointerWatch: PointerWatch,
                                   onAccepted: () -> Void = {}, allowsAction: @escaping () -> Bool,
-                                  onEditor: () -> Void = {}) {
+                                  onEditor: @escaping (AXUIElement) -> Void = { _ in }) {
         let frame = share.frame
         guard frame.width.isFinite, frame.height.isFinite, frame.width >= 1, frame.height >= 1 else { return }
         let x: Double, y: Double
@@ -1003,38 +1056,60 @@ final class ScopedAXActions {
         if posted, let editor {
             if let field {
                 editor.select(field, fieldTap: fieldTap, allowsAction: allowsAction)
-                onEditor()
+                onEditor(field)
             } else {
                 editor.clear()
             }
         }
     }
 
+    /// The shared window's live bounds, and whether `point` is strictly inside them with nothing above it.
+    /// `bounds` is nil when the window list did not yield them. Callers that pass `expectedBounds` still
+    /// fold a mismatch into `uncovered`. The row write compares the returned bounds itself.
+    private struct CoverReading {
+        var uncovered: Bool
+        var bounds: CGRect?
+    }
+
     /// `point` is strictly inside the shared window's live bounds and no window above it covers it.
     private func pointUncovered(_ point: CGPoint) -> Bool {
-        Self.pointUncovered(point, windowID: windowID, pid: pid, checkNotificationCenterOverlay: true)
+        coverReading(point).uncovered
+    }
+
+    /// The cover query and the bounds it observed.
+    private func coverReading(_ point: CGPoint) -> CoverReading {
+        Self.coverReading(point, windowID: windowID, pid: pid, checkNotificationCenterOverlay: true)
     }
 
     private static func pointUncovered(_ point: CGPoint, windowID: CGWindowID, pid: pid_t,
                                        expectedBounds: CGRect? = nil, checkNotificationCenterOverlay: Bool = false) -> Bool {
+        coverReading(point, windowID: windowID, pid: pid, expectedBounds: expectedBounds,
+                     checkNotificationCenterOverlay: checkNotificationCenterOverlay).uncovered
+    }
+
+    private static func coverReading(_ point: CGPoint, windowID: CGWindowID, pid: pid_t,
+                                     expectedBounds: CGRect? = nil, checkNotificationCenterOverlay: Bool = false) -> CoverReading {
         guard let own = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[String: Any]],
               let mine = own.first(where: { Self.windowNumber($0) == windowID }),
               Self.pid(mine) == pid,
               (mine[kCGWindowIsOnscreen as String] as? Bool) == true,
-              let bounds = Self.bounds(mine), expectedBounds.map({ $0 == bounds }) ?? true,
-              ScopedPopupClick.strictlyInside(point, bounds),
+              let bounds = Self.bounds(mine) else {
+            return CoverReading(uncovered: false, bounds: nil)
+        }
+        let boundsMatch = expectedBounds.map({ $0 == bounds }) ?? true
+        guard boundsMatch, ScopedPopupClick.strictlyInside(point, bounds),
               let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements], windowID) as? [[String: Any]]
-        else { return false }
+        else { return CoverReading(uncovered: false, bounds: bounds) }
         var covers: [ScopedPopupClick.Cover] = []
         for info in above {
-            guard let rect = Self.bounds(info) else { return false }
+            guard let rect = Self.bounds(info) else { return CoverReading(uncovered: false, bounds: bounds) }
             covers.append(.init(rect: rect, alpha: Self.alpha(info), owner: info[kCGWindowOwnerName as String] as? String,
                                 windowID: Self.windowNumber(info) ?? 0, pid: Self.pid(info),
                                 layer: info[kCGWindowLayer as String] as? Int,
                                 sharingState: info[kCGWindowSharingState as String] as? UInt32))
         }
-        return !ScopedPopupClick.occluded(point, by: covers, unreadable: false, visibleFrames: Self.visibleFrames(),
-                                          curtains: RaisedCurtainRegistry.current()) { cover in
+        let clear = !ScopedPopupClick.occluded(point, by: covers, unreadable: false, visibleFrames: Self.visibleFrames(),
+                                              curtains: RaisedCurtainRegistry.current()) { cover in
             guard checkNotificationCenterOverlay else { return false }
             return cover.isNonblockingNotificationCenter(sharedWindowID: windowID, displayFrames: WindowSizer.displayFrames(),
                                                          runningBundle: { pid in
@@ -1047,6 +1122,7 @@ final class ScopedAXActions {
                 return NSWindow.windowNumber(at: appKitPoint, belowWindowWithWindowNumber: 0)
             })
         }
+        return CoverReading(uncovered: clear, bounds: bounds)
     }
 
     /// Display visible frames in CG top-left points (menu bar and Dock excluded).
@@ -1558,6 +1634,9 @@ struct ScopedAXAccess {
         var recognized: Bool
         var takesText: Bool
         var provisionalFocus: Bool
+        /// The role and subrole this read already took. A later button probe reuses them.
+        var role: String
+        var subrole: String?
     }
 
     /// Whether a tap edits `element`, and whether that element can take text. An enabled text field,
@@ -1577,7 +1656,8 @@ struct ScopedAXAccess {
         }
         let recognized = ScopedPopupClick.recognizesEditor(role: role, subrole: subrole)
         guard recognized else {
-            return EditorClassification(recognized: false, takesText: false, provisionalFocus: false)
+            return EditorClassification(recognized: false, takesText: false, provisionalFocus: false,
+                                       role: role, subrole: subrole)
         }
         value = nil
         var enabled = false
@@ -1617,15 +1697,25 @@ struct ScopedAXAccess {
                 focusSettable = false
             }
         }
+        // An offscreen NSTextView with isEditable false and isSelectable true reports this same
+        // range-and-focus pair, and it also lists AXSelectedTextRanges and AXSharedTextUIElements.
+        // Rich web editors do not. An unreadable presence is not that list, so those editors stay.
+        var appKitTextView = false
+        if rangeSettable && focusSettable {
+            let ranges = attributePresent(element, "AXSelectedTextRanges", prepare: prepare)
+            let shared = attributePresent(element, "AXSharedTextUIElements", prepare: prepare)
+            appKitTextView = ranges == true || shared == true
+        }
         let takesText = ScopedPopupClick.acceptsTyping(
             role: role, subrole: subrole, enabled: enabled, settableText: selection,
             settableValue: valueSettable, settableRange: rangeSettable, settableFocus: focusSettable,
-            enabledOmitted: enabledOmitted)
+            enabledOmitted: enabledOmitted, appKitTextView: appKitTextView)
         let provisional = ScopedPopupClick.editsTextField(
             role: role, subrole: subrole, enabled: enabled, settableText: selection,
             settableValue: valueSettable, settableRange: rangeSettable, settableFocus: focusSettable,
             enabledOmitted: enabledOmitted)
-        return EditorClassification(recognized: true, takesText: takesText, provisionalFocus: provisional)
+        return EditorClassification(recognized: true, takesText: takesText, provisionalFocus: provisional,
+                                   role: role, subrole: subrole)
     }
 
     /// Whether a tap edits `element`. True for provisional focus as well as a field that already takes text.
@@ -1792,6 +1882,18 @@ struct ScopedAXAccess {
         var settable = DarwinBoolean(false)
         switch AXUIElementIsAttributeSettable(node, attribute as CFString, &settable) {
         case .success: return settable.boolValue
+        case .attributeUnsupported, .noValue: return false
+        default: return nil
+        }
+    }
+
+    /// Whether `attribute` exists. `.success` means it is present, settable or not.
+    /// An unsupported attribute is absent. Any other error is unreadable, and nil is not presence.
+    static func attributePresent(_ node: AXUIElement, _ attribute: String, prepare: (AXUIElement) -> Bool) -> Bool? {
+        guard prepare(node) else { return nil }
+        var settable = DarwinBoolean(false)
+        switch AXUIElementIsAttributeSettable(node, attribute as CFString, &settable) {
+        case .success: return true
         case .attributeUnsupported, .noValue: return false
         default: return nil
         }

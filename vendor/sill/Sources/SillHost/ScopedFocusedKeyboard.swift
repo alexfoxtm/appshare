@@ -71,10 +71,11 @@ final class ScopedFocusedKeyboard {
     }
 
     /// `fieldTap`: the Mirror viewer's accepted token for this release, echoed by the text hint it finds.
-    func refresh(afterTapAt point: CGPoint? = nil, fieldTap: String? = nil, identifiesEditor: Bool = true) {
+    func refresh(afterTapAt point: CGPoint? = nil, fieldTap: String? = nil, identifiesEditor: Bool = true,
+                 editor: AXUIElement? = nil) {
         if let point {
             sampler.tap(at: point, now: ProcessInfo.processInfo.systemUptime, fieldTap: fieldTap,
-                        identifiesEditor: identifiesEditor)
+                        identifiesEditor: identifiesEditor, element: editor)
         }
         if let delay = samplePlan.notify(pendingTapDeadline: point == nil ? sampler.tapDeadline : nil) {
             wait(for: delay)

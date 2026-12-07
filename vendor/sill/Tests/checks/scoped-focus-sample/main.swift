@@ -94,8 +94,11 @@ final class FakeMac {
 
     /// The observer's `refresh(afterTapAt:)` (a tap) or `refresh()` (a focus notification) and the retries
     /// that follow, until none asks for another.
-    func run(_ sampler: Sampler, tap point: CGPoint? = nil, fieldTap: String? = nil, identifiesEditor: Bool = true) {
-        if let point { sampler.tap(at: point, now: clock, fieldTap: fieldTap, identifiesEditor: identifiesEditor) }
+    func run(_ sampler: Sampler, tap point: CGPoint? = nil, fieldTap: String? = nil, identifiesEditor: Bool = true,
+             element: Int? = nil) {
+        if let point {
+            sampler.tap(at: point, now: clock, fieldTap: fieldTap, identifiesEditor: identifiesEditor, element: element)
+        }
         var due = true, retry = false
         while due, samples < 40 {
             samples += 1
@@ -237,6 +240,39 @@ do {
     mac.run(sampler, tap: inEditor, identifiesEditor: false)
     check(opened == 1 && mac.texts.count == 1,
           "mirror: a refused tap inside the focused editor does not publish another text hint", mac)
+}
+
+// Overlapping editors. A is focused. The tap names B. Until B actually takes focus, A is not republished.
+do {
+    let mac = FakeMac()
+    let sampler = Sampler(scope: scope, requiresTapForFocus: true)
+    mac.run(sampler, tap: inEditor, element: editor)
+    check(mac.texts.count == 1, "mirror: a tap naming the focused editor reopens its keyboard", mac)
+    mac.frames[8] = editorRect
+    sampler.tap(at: inEditor, now: mac.clock, element: 8)
+    mac.clock += 0.1
+    let missed = sampler.sample(mac.io)
+    check(missed.publish == nil,
+          "executes ScopedFocusSampler.tap and sample: a failed select of another editor does not republish the focused one", mac)
+    mac.focus = .init(state: .text, editor: 8)
+    mac.clock += 0.1
+    let landed = sampler.sample(mac.io)
+    check(landed.publish?.state == .text,
+          "executes ScopedFocusSampler.sample: the named editor opens the keyboard once it takes focus", mac)
+}
+
+do {
+    let mac = FakeMac()
+    let sampler = Sampler(scope: scope, requiresTapForFocus: false)
+    mac.run(sampler, tap: inEditor, element: editor)
+    sampler.tap(at: inEditor, now: mac.clock, element: editor)
+    mac.clock += 0.1
+    let again = sampler.sample(mac.io)
+    sampler.tap(at: inEditor, now: mac.clock, element: 8)
+    mac.clock += 0.1
+    let missed = sampler.sample(mac.io)
+    check(mac.texts.count == 1 && again.publish?.state == .text && missed.publish == nil,
+          "executes ScopedFocusSampler.tap and sample: a window share republishes the named editor and not a different editor the point also covers", mac)
 }
 
 // The window share's window check takes real time too: it asks the window server for the window's live

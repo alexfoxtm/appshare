@@ -55,6 +55,9 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
     /// False when this release was refused or did not identify the editor. The point is then not a reason
     /// to publish another text hint for the editor that already has focus.
     private var tapIdentifiesEditor = false
+    /// The editor this tap named. An unchanged focus is republished only when the sampled editor is this
+    /// element. A point that also lies in a different editor does not reopen that editor.
+    private var tappedElement: Element?
     private(set) var focus = Focus()
     private(set) var hint: ScopedFieldFocus?
     /// The send point dropped `hint` (`withdraw`), so the viewer still holds the state before it. The next sample
@@ -66,15 +69,18 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
         self.requiresTapForFocus = requiresTapForFocus
     }
 
-    func tap(at point: CGPoint, now: TimeInterval, fieldTap: String? = nil, identifiesEditor: Bool = true) {
+    func tap(at point: CGPoint, now: TimeInterval, fieldTap: String? = nil, identifiesEditor: Bool = true,
+             element: Element? = nil) {
         tapIdentifiesEditor = identifiesEditor
         guard identifiesEditor else {
             tapPoint = nil
             tapToken = nil
             tapDeadline = nil
+            tappedElement = nil
             return
         }
         tapPoint = point
+        tappedElement = element
         tapToken = requiresTapForFocus ? fieldTap : nil
         if requiresTapForFocus { tapDeadline = ScopedTapDeadline.forTap(at: now) }
     }
@@ -103,12 +109,14 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
         let now = io.now()
         let awaitingTap = requiresTapForFocus && tapDeadline.map { now < $0 } == true
         let point = !requiresTapForFocus || awaitingTap ? tapPoint : nil
+        let named = tappedElement
         // A Mirror tap's deadline bounds its whole lookup: nothing this sample finds goes out after it.
         let expiry = awaitingTap ? tapDeadline : nil
         if !awaitingTap {
             tapPoint = nil
             tapDeadline = nil
             tapToken = nil
+            tappedElement = nil
         }
         // A retry only serves its tap. Once the tap has expired it reads nothing and sends nothing; a focus
         // notification in the meantime replaces the retry with a sample of its own.
@@ -130,9 +138,12 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
             window = io.target()
         }
         let current = io.readContext(window?.0, access).map { io.readFocus($0, access) } ?? Focus()
-        let tappedEditor = tapIdentifiesEditor && point.flatMap { point in
+        let pointInEditor = point.flatMap { point in
             current.editor.flatMap { io.frame($0, access)?.contains(point) }
         } == true
+        // No named element keeps the point check. A named element has to be the editor this sample read.
+        let sameElement = named.map { current.editor == $0 } ?? true
+        let tappedEditor = tapIdentifiesEditor && pointInEditor && sameElement
         // The release this text hint answers: only the one whose point is in the editor.
         var answered: String?
         if requiresTapForFocus {
@@ -155,6 +166,7 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
         }
         if hint != nil, current == focus, !withdrawn {
             // A re-tap can reopen the keyboard without an AX focus-change notification.
+            // The sampled editor has to be the element the tap named. Overlap with another field is not enough.
             guard tappedEditor else { return nil }
         }
         var frame: ScopedFieldFocus.Frame?
