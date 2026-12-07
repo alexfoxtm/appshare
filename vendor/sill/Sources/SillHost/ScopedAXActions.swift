@@ -270,13 +270,16 @@ final class ScopedAXActions {
             // The button may have moved since the target was chosen. Read the view that
             // contains the point now, in this window, and name nothing when it is the button.
             let savedWindow = ScopedPopupClick.ApplicationHit.window
+            let savedOwner = ScopedPopupClick.ApplicationHit.owner
             ScopedPopupClick.ApplicationHit.window = frame
+            ScopedPopupClick.ApplicationHit.owner = pid
             let received = ScopedPopupClick.ApplicationHit.surface(at: point)
             evidence.buttonOwnsTap = ScopedPopupClick.buttonOwnershipAfterFrameRead(
                 kept: evidence.buttonOwnsTap, listsPress: namingListsPress, point: point,
                 editorFrame: readEditor ?? namingEditorFrame, buttonFrame: readButton,
                 received: received)
             ScopedPopupClick.ApplicationHit.window = savedWindow
+            ScopedPopupClick.ApplicationHit.owner = savedOwner
             verifiedEvidence = evidence
         }
         func deliverVerifiedEditor(succeeded: Bool) {
@@ -602,8 +605,13 @@ final class ScopedAXActions {
             // The accessibility frames do not say which control was painted under the point.
             // Ask the application, in this window, before choosing the target.
             let savedWindow = ScopedPopupClick.ApplicationHit.window
+            let savedOwner = ScopedPopupClick.ApplicationHit.owner
             ScopedPopupClick.ApplicationHit.window = frame
-            defer { ScopedPopupClick.ApplicationHit.window = savedWindow }
+            ScopedPopupClick.ApplicationHit.owner = pid
+            defer {
+                ScopedPopupClick.ApplicationHit.window = savedWindow
+                ScopedPopupClick.ApplicationHit.owner = savedOwner
+            }
             let received = ScopedPopupClick.ApplicationHit.surface(at: point)
             let index = ScopedPopupClick.verifiedWebClickTarget(
                 roles: roles, routed: routedIndex, hitIndex: hitIndex, editorIndex: editorIndex,

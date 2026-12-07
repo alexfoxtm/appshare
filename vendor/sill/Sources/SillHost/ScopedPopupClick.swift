@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import Darwin
 import Foundation
 import ObjectiveC
 
@@ -1039,6 +1040,9 @@ enum ScopedPopupClick {
         /// A root view of exactly that frame is the application. Nil matches any root that
         /// contains the point and holds both a field and a button.
         static var window: CGRect?
+        /// The selected application. Zero reads views in this process. Any other pid is that
+        /// application's own window. A window of this process is not evidence for it.
+        static var owner: pid_t = 0
 
         static func install() {
             ApplicationViewTracker.shared.install()
@@ -1046,8 +1050,117 @@ enum ScopedPopupClick {
 
         static func surface(at point: CGPoint?) -> ApplicationSurface? {
             guard let point, point.x.isFinite, point.y.isFinite else { return nil }
+            if owner > 0, owner != getpid() {
+                return SelectedWindowSurface.surface(pid: owner, point: point, window: window)
+            }
             install()
             return ApplicationViewTracker.shared.surface(at: point, window: window)
+        }
+    }
+
+    /// The field and button of the selected application. They are not views of this process.
+    /// `AXUIElementCopyAttributeValue` is loaded by name so a stand-in for that symbol in a
+    /// test still reaches the application that owns `pid`.
+    private enum SelectedWindowSurface {
+        private typealias CreateFn = @convention(c) (pid_t) -> UnsafeMutableRawPointer?
+        private typealias CopyFn = @convention(c) (CFTypeRef, CFString, UnsafeMutablePointer<CFTypeRef?>) -> AXError
+        private typealias TimeoutFn = @convention(c) (CFTypeRef, Float) -> AXError
+
+        private static let api: (create: CreateFn, copy: CopyFn, timeout: TimeoutFn)? = {
+            let handle = dlopen("/System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/HIServices.framework/Versions/A/HIServices", RTLD_LAZY)
+            func load<T>(_ name: String) -> T? {
+                guard let symbol = dlsym(handle, name) ?? dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) else { return nil }
+                return unsafeBitCast(symbol, to: T.self)
+            }
+            guard let create: CreateFn = load("AXUIElementCreateApplication"),
+                  let copy: CopyFn = load("AXUIElementCopyAttributeValue"),
+                  let timeout: TimeoutFn = load("AXUIElementSetMessagingTimeout") else { return nil }
+            return (create, copy, timeout)
+        }()
+
+        static func surface(pid: pid_t, point: CGPoint, window: CGRect?) -> ApplicationSurface? {
+            guard let api, let app = owned(api.create(pid)) else { return nil }
+            _ = api.timeout(app, 0.2)
+            let list = elements(app, kAXWindowsAttribute)
+            guard let chosen = choose(list, window: window, copy: api.copy) else { return nil }
+            let mapped = CGPoint(x: point.x + chosen.frame.minX - (window?.minX ?? chosen.frame.minX),
+                                 y: point.y + chosen.frame.minY - (window?.minY ?? chosen.frame.minY))
+            var sawButton = false
+            var sawField = false
+            var visits = 0
+            func walk(_ element: CFTypeRef, _ depth: Int) {
+                guard depth < 8, visits < 80, !sawButton else { return }
+                visits += 1
+                if let rect = frame(of: element, copy: api.copy), rect.width > 0, rect.height > 0, !rect.contains(mapped) {
+                    return
+                }
+                switch role(of: element, copy: api.copy) {
+                case "AXButton", "AXPopUpButton", "AXMenuButton": sawButton = true
+                case "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox": sawField = true
+                default: break
+                }
+                for child in elements(element, kAXChildrenAttribute, copy: api.copy).prefix(24) {
+                    walk(child, depth + 1)
+                }
+            }
+            walk(chosen.element, 0)
+            if sawButton { return .button }
+            if sawField { return .field }
+            return nil
+        }
+
+        private static func owned(_ raw: UnsafeMutableRawPointer?) -> CFTypeRef? {
+            guard let raw else { return nil }
+            return Unmanaged<CFTypeRef>.fromOpaque(raw).takeRetainedValue()
+        }
+
+        private static func attribute(_ element: CFTypeRef, _ name: CFString, copy: CopyFn) -> CFTypeRef? {
+            var value: CFTypeRef?
+            guard copy(element, name, &value) == .success else { return nil }
+            return value
+        }
+
+        private static func role(of element: CFTypeRef, copy: CopyFn) -> String? {
+            attribute(element, kAXRoleAttribute as CFString, copy: copy) as? String
+        }
+
+        private static func frame(of element: CFTypeRef, copy: CopyFn) -> CGRect? {
+            guard let position = attribute(element, kAXPositionAttribute as CFString, copy: copy),
+                  CFGetTypeID(position) == AXValueGetTypeID(),
+                  let sizeValue = attribute(element, kAXSizeAttribute as CFString, copy: copy),
+                  CFGetTypeID(sizeValue) == AXValueGetTypeID() else { return nil }
+            var origin = CGPoint.zero
+            var size = CGSize.zero
+            guard AXValueGetValue(unsafeBitCast(position, to: AXValue.self), .cgPoint, &origin),
+                  AXValueGetValue(unsafeBitCast(sizeValue, to: AXValue.self), .cgSize, &size),
+                  size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
+            return CGRect(origin: origin, size: size)
+        }
+
+        private static func elements(_ element: CFTypeRef, _ name: String, copy: CopyFn? = nil) -> [CFTypeRef] {
+            let read = copy ?? api?.copy
+            guard let read, let value = attribute(element, name as CFString, copy: read),
+                  CFGetTypeID(value) == CFArrayGetTypeID() else { return [] }
+            return value as? [CFTypeRef] ?? []
+        }
+
+        private static func choose(_ list: [CFTypeRef], window: CGRect?, copy: CopyFn) -> (element: CFTypeRef, frame: CGRect)? {
+            let framed = list.compactMap { element -> (element: CFTypeRef, frame: CGRect)? in
+                guard let rect = frame(of: element, copy: copy) else { return nil }
+                return (element, rect)
+            }
+            guard let window else { return framed.first }
+            let close: (CGFloat, CGFloat) -> Bool = { abs($0 - $1) <= 4 }
+            if let exact = framed.first(where: {
+                close($0.frame.minX, window.minX) && close($0.frame.minY, window.minY)
+                    && close($0.frame.width, window.width) && close($0.frame.height, window.height)
+            }) { return exact }
+            return framed
+                .filter { close($0.frame.width, window.width) && close($0.frame.height, window.height) }
+                .min { lhs, rhs in
+                    hypot(lhs.frame.minX - window.minX, lhs.frame.minY - window.minY)
+                        < hypot(rhs.frame.minX - window.minX, rhs.frame.minY - window.minY)
+                }
         }
     }
 
