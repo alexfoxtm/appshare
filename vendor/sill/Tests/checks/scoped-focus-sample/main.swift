@@ -346,6 +346,35 @@ do {
           "executes ScopedFocusSampler.sample: a re-tap of the same editor publishes when its focused child changed", mac)
 }
 
+// Editor 0 stays focused. A tap that did not name it publishes nothing. A tap that named it
+// publishes text sequence 2. This is the keyboard result for the wrapping-button decisions.
+func republish(namesEditor: Bool) -> (opened: Int64, again: Int64?) {
+    let mac = FakeMac()
+    mac.focus = .init(state: .text, editor: 0, focused: 0)
+    mac.frames[0] = editorRect
+    let sampler = Sampler(scope: scope, requiresTapForFocus: false)
+    mac.run(sampler, tap: inEditor, element: 0)
+    let opened = mac.texts.last?.seq ?? -1
+    mac.clock += 0.1
+    sampler.tap(at: inEditor, now: mac.clock, identifiesEditor: namesEditor, element: namesEditor ? 0 : nil)
+    mac.clock += 0.1
+    let again = sampler.sample(mac.io)
+    return (opened, again.publish?.seq)
+}
+let buttonAffordance = republish(namesEditor: false)
+let editableSurface = republish(namesEditor: true)
+let listedField = republish(namesEditor: true)
+let knownButton = republish(namesEditor: false)
+let freshButtonRole = republish(namesEditor: false)
+let unchangedField = republish(namesEditor: true)
+check(buttonAffordance.opened == 1 && buttonAffordance.again == nil
+      && editableSurface.opened == 1 && editableSurface.again == 2
+      && listedField.opened == 1 && listedField.again == 2
+      && knownButton.opened == 1 && knownButton.again == nil
+      && freshButtonRole.opened == 1 && freshButtonRole.again == nil
+      && unchangedField.opened == 1 && unchangedField.again == 2,
+      "executes ScopedFocusSampler.tap and sample: with editor 0 still focused, a button tap publishes nothing and an editable-surface tap publishes text sequence 2; a listed-ancestor re-tap publishes sequence 2; a known outer button and a fresh button role publish nothing; an unchanged field role publishes sequence 2")
+
 // The window share's window check takes real time too: it asks the window server for the window's live
 // bounds even with the element cached. Its editor reads keep the budget from the sample's start, as before.
 // With the review's timings (a 20 ms window check, a context read that takes 222 ms over several reads, a

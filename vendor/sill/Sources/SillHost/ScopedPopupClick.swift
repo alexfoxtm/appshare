@@ -652,13 +652,20 @@ enum ScopedPopupClick {
         /// is that case. The leaf itself being a button is `role`, not this flag.
         var interveningButton: Bool
         /// The role of the element action dispatch clicks. A button here suppresses naming even
-        /// when the verified leaf is a different element. Nil when the caller did not carry one.
+        /// when the verified leaf is a different element, once that button owns the tap. Nil when
+        /// the caller did not carry one.
         var routedRole: String?
+        /// The dispatch target is a wrapping button and the point is its affordance, not the
+        /// editable surface. A listed button does not own a hit that stayed on the field unless
+        /// the point says so. A button that does not list the press does, unless the point is
+        /// inside the editor frame.
+        var buttonOwnsTap: Bool = false
     }
 
     /// The leaf-to-editor facts from roles already read on the verified path. `targetIndex` and
     /// `editorIndex` are indexes into `pathRoles`, leaf first. A button between them blocks naming.
-    /// `routedRole` is the dispatch target. An `AXButton` there blocks naming too.
+    /// `routedRole` is the dispatch target. An `AXButton` there blocks naming when `buttonOwnsTap`
+    /// is set, and it blocks a different leaf either way.
     static func verifiedEditorEvidence(
         sameElement: Bool,
         role: String?,
@@ -667,7 +674,8 @@ enum ScopedPopupClick {
         pathRoles: [String?],
         targetIndex: Int?,
         editorIndex: Int?,
-        routedRole: String? = nil
+        routedRole: String? = nil,
+        buttonOwnsTap: Bool = false
     ) -> VerifiedEditorEvidence {
         let enclosed: Bool
         let intervening: Bool
@@ -683,7 +691,8 @@ enum ScopedPopupClick {
         }
         return VerifiedEditorEvidence(
             sameElement: sameElement, role: role, press: press, pointerRole: pointerRole,
-            enclosedByEditor: enclosed, interveningButton: intervening, routedRole: routedRole)
+            enclosedByEditor: enclosed, interveningButton: intervening, routedRole: routedRole,
+            buttonOwnsTap: buttonOwnsTap)
     }
 
     /// An exact pointer click names from the verified hit when that hit is on the path used for
@@ -706,11 +715,18 @@ enum ScopedPopupClick {
         routedIndex: Int,
         verifiedHitIndex: Int,
         verifiedHitOnPath: Bool,
-        editorIndex: Int
+        editorIndex: Int,
+        point: CGPoint? = nil,
+        editorFrame: CGRect? = nil,
+        buttonFrame: CGRect? = nil
     ) -> ExactPointerNaming {
         let subject = namesFromVerifiedHit(exactPointerClick: true, verifiedHitOnPath: verifiedHitOnPath)
             ? verifiedHitIndex : routedIndex
         let routedRole = (0..<roles.count).contains(routedIndex) ? roles[routedIndex] : nil
+        let listsPress = routedRole == "AXButton" && press.indices.contains(routedIndex)
+            && press[routedIndex] == .lists
+        let ownsTap = routedRole == "AXButton" && wrappingButtonOwnsTap(
+            listsPress: listsPress, point: point, editorFrame: editorFrame, buttonFrame: buttonFrame)
         let evidence = verifiedEditorEvidence(
             sameElement: subject == editorIndex,
             role: subject < roles.count ? roles[subject] : nil,
@@ -719,7 +735,8 @@ enum ScopedPopupClick {
             pathRoles: roles,
             targetIndex: subject,
             editorIndex: editorIndex,
-            routedRole: routedRole)
+            routedRole: routedRole,
+            buttonOwnsTap: ownsTap)
         return ExactPointerNaming(dispatchIndex: routedIndex, evidence: evidence)
     }
 
@@ -736,15 +753,17 @@ enum ScopedPopupClick {
             pointerRole: { evidence.pointerRole },
             enclosedByEditor: { evidence.enclosedByEditor },
             interveningButton: { evidence.interveningButton },
-            routedRole: { evidence.routedRole })
+            routedRole: { evidence.routedRole },
+            buttonOwnsTap: { evidence.buttonOwnsTap })
     }
 
     /// The final hit compared with the evidence captured before the click. `freshRoles` is the
     /// path already read at that hit, leaf first. No action list is read. Naming is suppressed
     /// when the editor no longer encloses the leaf the same way, when an intervening button
     /// appeared or disappeared, or when the final role at the verified leaf or at the dispatch
-    /// target is `AXButton`. Those two roles are indexes into `freshRoles`. A click on the field
-    /// itself is unchanged. An unchanged path keeps the captured relationship.
+    /// target is `AXButton`. Those two roles are indexes into `freshRoles` and are tested before
+    /// the same-element shortcut, so a field that is still the hit is not named once either role
+    /// is a button. An unchanged field role keeps the captured relationship. No action list is read.
     static func verifiedEditorRelationshipChanged(
         captured: VerifiedEditorEvidence,
         freshRoles: [String?],
@@ -752,12 +771,12 @@ enum ScopedPopupClick {
         freshEditorIndex: Int?,
         freshRoutedIndex: Int? = nil
     ) -> Bool {
-        if captured.sameElement { return false }
         func isButton(_ index: Int?) -> Bool {
             guard let index, freshRoles.indices.contains(index) else { return false }
             return freshRoles[index] == "AXButton"
         }
         if isButton(freshLeafIndex) || isButton(freshRoutedIndex) { return true }
+        if captured.sameElement { return false }
         let fresh = verifiedEditorEvidence(
             sameElement: false,
             role: captured.role,
@@ -785,10 +804,12 @@ enum ScopedPopupClick {
     /// A verified click names its field when the click landed on that element, and when it landed on
     /// passive text that belongs to the element. An independently actionable button does not name the
     /// enclosing editor. A button between the leaf and the editor does not either, including that
-    /// button's label. A click routed to a button does not name the field, even when the verified
-    /// hit is that field: the routed role is checked before the same-element shortcut. Immediate and
-    /// deferred successes share that rule. A refused click names nothing. The readers use evidence
-    /// already captured. They do not read an action list.
+    /// button's label. A click routed to a button does not name a different leaf. It names the
+    /// field it wraps only when that button does not own the tap: the hits stayed on the field and
+    /// the point is not on the button's affordance. A button that lists `AXPress` needs that
+    /// point evidence before its role suppresses the field. Immediate and deferred successes share
+    /// that rule. A refused click names nothing. The readers use evidence already captured. They
+    /// do not read an action list.
     static func verifiedClickIdentifiesEditor(
         clickSucceeded: Bool,
         sameElement: Bool,
@@ -797,13 +818,15 @@ enum ScopedPopupClick {
         pointerRole: () -> Bool = { false },
         enclosedByEditor: () -> Bool = { false },
         interveningButton: () -> Bool = { false },
-        routedRole: () -> String? = { nil }
+        routedRole: () -> String? = { nil },
+        buttonOwnsTap: () -> Bool = { false }
     ) -> Bool {
         guard clickSucceeded else { return false }
         let readRole = role()
-        // The verified leaf can be the editor while dispatch clicks a button that wraps it.
-        // That button is decided before the same-element shortcut.
-        if readRole == "AXButton" || routedRole() == "AXButton" { return false }
+        if readRole == "AXButton" { return false }
+        // A different leaf under a button is the button's label. The field itself is named unless
+        // the wrapping button owns this point.
+        if routedRole() == "AXButton", !sameElement || buttonOwnsTap() { return false }
         if sameElement { return true }
         guard readRole == "AXStaticText", press() == .lacks, !pointerRole(),
               enclosedByEditor(), !interveningButton() else { return false }
@@ -969,20 +992,73 @@ enum ScopedPopupClick {
         return (nil, lookups, held)
     }
 
+    /// The point is on the editable surface when it lies in the editor's frame. A missing frame is
+    /// not that surface. The button frame may contain the same point; the editor frame wins.
+    static func pointOnEditableSurface(_ point: CGPoint?, _ editorFrame: CGRect?) -> Bool {
+        guard let point, let editorFrame,
+              editorFrame.width > 0, editorFrame.height > 0,
+              editorFrame.width.isFinite, editorFrame.height.isFinite,
+              point.x.isFinite, point.y.isFinite else { return false }
+        return editorFrame.contains(point)
+    }
+
+    /// Whether the wrapping button, not the field, owns this tap. A point inside the editor frame
+    /// is the editable surface. A point inside the button frame and outside the editor is the
+    /// button's affordance. With no frame, a button that lists `AXPress` does not own a hit that
+    /// stayed on the field. A button that does not list the press is the preserved affordance.
+    static func wrappingButtonOwnsTap(listsPress: Bool, point: CGPoint?, editorFrame: CGRect?,
+                                      buttonFrame: CGRect?) -> Bool {
+        if pointOnEditableSurface(point, editorFrame) { return false }
+        if let point, let buttonFrame,
+           buttonFrame.width > 0, buttonFrame.height > 0,
+           buttonFrame.width.isFinite, buttonFrame.height.isFinite,
+           point.x.isFinite, point.y.isFinite, buttonFrame.contains(point) { return true }
+        return !listsPress
+    }
+
+    /// The nearest ordinary `AXButton` strictly after the editor and strictly before `limit`.
+    /// Plain `AXButton` is not a pointer role. A popup read as present is a pointer and is not
+    /// ordinary. Absent and unreadable popups keep the known button role. `pointerRole` and
+    /// `popup` are values already read. This does not read an action list.
+    static func ordinaryEnclosingButton(roles: [String?], editorIndex: Int, limit: Int,
+                                        pointerRole: (Int) -> Bool,
+                                        popup: (Int) -> PopupCapability) -> Int? {
+        let end = min(limit, roles.count)
+        guard editorIndex >= 0, editorIndex + 1 < end else { return nil }
+        for index in (editorIndex + 1)..<end {
+            guard roles[index] == "AXButton", !pointerRole(index), popup(index) != .present else { continue }
+            return index
+        }
+        return nil
+    }
+
     /// Where a verified web click goes. `roles` is the hit path, leaf first, without the window.
-    /// A route that already chose an element keeps that element. When it chose nothing, an ordinary
-    /// `AXButton` that encloses the editor takes the click. Plain `AXButton` is not a pointer role,
-    /// and a list that lacks `AXPress` or came back `.cannotComplete` does not make it one.
-    /// `pointerRole` and `popup` are the attributes already read. A click whose hit is the editor
-    /// stays on that editor. No such button keeps the verified hit.
+    /// Plain `AXButton` is not a pointer role, and a list that lacks `AXPress` or came back
+    /// `.cannotComplete` does not make it one. `pointerRole` and `popup` are the attributes
+    /// already read. An ordinary button that encloses the editor takes the click, including when
+    /// the hit is that editor and when a more distant non-pointer route would have won. A point
+    /// inside the editor frame keeps the route, or the editor when the route found nothing. A
+    /// pointer route is kept. No such button keeps the verified hit.
     static func verifiedWebClickTarget(roles: [String?], routed: Int?, hitIndex: Int, editorIndex: Int?,
                                        pointerRole: (Int) -> Bool,
-                                       popup: (Int) -> PopupCapability) -> Int {
-        if let routed { return routed }
-        guard let editorIndex, hitIndex < editorIndex, editorIndex < roles.count else { return hitIndex }
-        for index in (editorIndex + 1)..<roles.count {
-            guard roles[index] == "AXButton", !pointerRole(index), popup(index) == .absent else { continue }
-            return index
+                                       popup: (Int) -> PopupCapability,
+                                       point: CGPoint? = nil,
+                                       editorFrame: CGRect? = nil) -> Int {
+        if let editorIndex, hitIndex == editorIndex, pointOnEditableSurface(point, editorFrame) {
+            return routed ?? hitIndex
+        }
+        if let routed {
+            if !pointerRole(routed), let editorIndex,
+               let button = ordinaryEnclosingButton(roles: roles, editorIndex: editorIndex, limit: routed,
+                                                    pointerRole: pointerRole, popup: popup) {
+                return button
+            }
+            return routed
+        }
+        if let editorIndex,
+           let button = ordinaryEnclosingButton(roles: roles, editorIndex: editorIndex, limit: roles.count,
+                                                pointerRole: pointerRole, popup: popup) {
+            return button
         }
         return hitIndex
     }

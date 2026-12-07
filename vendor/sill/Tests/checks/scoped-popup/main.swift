@@ -508,7 +508,8 @@ let passiveGroupNaming = ScopedPopupClick.exactPointerClickNaming(
     press: passiveGroupPress, pointerRole: [false, false, false, false],
     routedIndex: passiveGroupRouted ?? -1, verifiedHitIndex: 0, verifiedHitOnPath: true, editorIndex: 1)
 // The verified hit is the editor. The route chooses the button that lists AXPress and wraps it.
-// The same-element shortcut must not name the editor. A click dispatched to the field still does.
+// That list is not evidence the button owns the tap, so the field is named. A click dispatched
+// to the field still is. A button that does not list the press is kept when the hit is the editor.
 let wrappedFieldRoles = ["AXTextArea", "AXButton", "AXWebArea"]
 let wrappedFieldPress: [ScopedPopupClick.ActionLookup] = [.lacks, .lists, .lacks]
 let wrappedFieldPointer: (Int) -> Bool = {
@@ -547,15 +548,17 @@ check(buttonLabelRouted == 2 && buttonLabelNaming.dispatchIndex == 2
       && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: passiveGroupNaming.evidence)
       && wrappedFieldRouted.routed == 1 && wrappedFieldNaming.dispatchIndex == 1
       && wrappedFieldNaming.evidence.sameElement && wrappedFieldNaming.evidence.routedRole == "AXButton"
-      && !ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: wrappedFieldNaming.evidence)
-      && fieldHitLacksRouted.routed == nil && fieldHitLacksTarget == 0
-      && fieldHitLacksNaming.dispatchIndex == 0
-      && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: fieldHitLacksNaming.evidence)
+      && !wrappedFieldNaming.evidence.buttonOwnsTap
+      && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: wrappedFieldNaming.evidence)
+      && fieldHitLacksRouted.routed == nil && fieldHitLacksTarget == 1
+      && fieldHitLacksNaming.dispatchIndex == 1
+      && fieldHitLacksNaming.evidence.buttonOwnsTap
+      && !ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: fieldHitLacksNaming.evidence)
       && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: directFieldNaming.evidence)
       && directFieldNaming.dispatchIndex == 0
       && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: fallbackFieldNaming.evidence)
       && !ScopedPopupClick.verifiedEditorNamed(clickSucceeded: false, evidence: directFieldNaming.evidence),
-      "executes route, verifiedWebClickTarget, exactPointerClickNaming and verifiedEditorNamed: an exact click names from the verified hit, keeps the routed target for dispatch, blocks on an intervening button, names passive text with no button, does not name the editor when the route chose the button around it, and still names a click dispatched to the field")
+      "executes route, verifiedWebClickTarget, exactPointerClickNaming and verifiedEditorNamed: an exact click names from the verified hit, keeps the routed target for dispatch, blocks on an intervening button, names passive text with no button, names the field when a listed wrapping button does not own the tap, keeps a non-listing wrapping button without naming, and still names a click dispatched to the field")
 
 // The leaf and the text area lack AXPress. The outer button is an ordinary AXButton: no pointer
 // subrole and no popup. Production derives pointer capability from the role, the subrole, or a
@@ -618,6 +621,84 @@ check(areaRouted.routed == 1 && areaNaming.dispatchIndex == 1
       && areaNaming.evidence.routedRole == "AXTextArea"
       && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: areaNaming.evidence),
       "executes route, exactPointerClickNaming and verifiedEditorNamed: a routed text area keeps the verified-leaf check and names the editor")
+
+// Synthetic readers and an injected press sink. Pointer capability is the production reader.
+// The sink records the click target. Naming and the keyboard refresh are the production decisions.
+let editorSurface = CGRect(x: 10, y: 10, width: 80, height: 24)
+let buttonAffordance = CGRect(x: 0, y: 0, width: 120, height: 40)
+let onSurface = CGPoint(x: 20, y: 18)
+let onAffordance = CGPoint(x: 2, y: 2)
+struct WebTap {
+    var target: Int
+    var named: Bool
+    var reads: [Int]
+    var routed: Int?
+    var refresh: Bool
+}
+func webTap(_ roles: [String], _ press: [ScopedPopupClick.ActionLookup], editor: Int, hit: Int = 0,
+            popup: ScopedPopupClick.PopupCapability = .absent, popupAt: Int? = nil,
+            point: CGPoint? = nil, editorFrame: CGRect? = nil, buttonFrame: CGRect? = nil,
+            sink: (Int) -> Void) -> WebTap {
+    var reads = [Int](repeating: 0, count: roles.count)
+    let capability: (Int) -> ScopedPopupClick.PopupCapability = { $0 == popupAt ? popup : .absent }
+    let pointer: (Int) -> Bool = {
+        ScopedPopupClick.authorizesPress(role: roles[$0], subrole: nil, popup: capability($0))
+    }
+    let found = ScopedPopupClick.route(count: roles.count, press: true, lookup: {
+        reads[$0] += 1
+        return press[$0]
+    }, pointerRole: pointer, popup: capability)
+    let afterRoute = reads
+    let target = ScopedPopupClick.verifiedWebClickTarget(
+        roles: roles, routed: found.routed, hitIndex: hit, editorIndex: editor,
+        pointerRole: pointer, popup: capability, point: point, editorFrame: editorFrame)
+    precondition(reads == afterRoute, "choosing the click target reads no further action list")
+    sink(target)
+    let naming = ScopedPopupClick.exactPointerClickNaming(
+        roles: roles, press: press, pointerRole: roles.map { _ in false },
+        routedIndex: target, verifiedHitIndex: hit, verifiedHitOnPath: true, editorIndex: editor,
+        point: point, editorFrame: editorFrame, buttonFrame: buttonFrame)
+    let named = ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: naming.evidence)
+    return WebTap(target: target, named: named, reads: reads, routed: found.routed,
+                  refresh: ScopedPopupClick.editorKeyboardRefresh(identifiedEditor: named, refused: false))
+}
+var pressSink: [Int] = []
+let wrapped = ["AXTextArea", "AXButton", "AXWebArea"]
+let lacksTap = webTap(wrapped, [.lacks, .lacks, .lacks], editor: 0, sink: { pressSink.append($0) })
+let unreadTap = webTap(wrapped, [.lacks, cannotComplete, .lacks], editor: 0, sink: { pressSink.append($0) })
+let surfaceTap = webTap(wrapped, [.lacks, .lacks, .lacks], editor: 0, point: onSurface,
+                        editorFrame: editorSurface, buttonFrame: buttonAffordance,
+                        sink: { pressSink.append($0) })
+let listedTap = webTap(wrapped, [.lacks, .lists, .lacks], editor: 0, point: onSurface,
+                       editorFrame: editorSurface, buttonFrame: buttonAffordance,
+                       sink: { pressSink.append($0) })
+let listedChrome = webTap(wrapped, [.lacks, .lists, .lacks], editor: 0, point: onAffordance,
+                          editorFrame: editorSurface, buttonFrame: buttonAffordance,
+                          sink: { pressSink.append($0) })
+let fieldLists = webTap(wrapped, [.lists, .lists, .lacks], editor: 0, sink: { pressSink.append($0) })
+let outerPopupUnknown = webTap(["AXStaticText", "AXTextArea", "AXButton", "AXWebArea"],
+                               [.lacks, .lacks, .lacks, .lacks], editor: 1,
+                               popup: .unreadable, popupAt: 2, sink: { pressSink.append($0) })
+let outerGroup = webTap(["AXStaticText", "AXTextArea", "AXButton", "AXGroup", "AXWebArea"],
+                        [.lacks, .lacks, .lacks, .lists, .lacks], editor: 1,
+                        sink: { pressSink.append($0) })
+check(!ScopedPopupClick.authorizesPress(role: "AXButton", subrole: nil, popup: .absent)
+      && !ScopedPopupClick.authorizesPress(role: "AXButton", subrole: nil, popup: .unreadable)
+      && !ScopedPopupClick.pointerRoles.contains("AXButton")
+      && lacksTap.routed == nil && lacksTap.target == 1 && !lacksTap.named && !lacksTap.refresh
+      && lacksTap.reads == [1, 1, 1]
+      && unreadTap.routed == nil && unreadTap.target == 1 && !unreadTap.named && !unreadTap.refresh
+      && unreadTap.reads == [1, 1, 1]
+      && surfaceTap.target == 0 && surfaceTap.named && surfaceTap.refresh
+      && listedTap.routed == 1 && listedTap.target == 1 && listedTap.named && listedTap.refresh
+      && listedChrome.target == 1 && !listedChrome.named && !listedChrome.refresh
+      && fieldLists.routed == 0 && fieldLists.target == 0 && fieldLists.named && fieldLists.refresh
+      && outerPopupUnknown.routed == nil && outerPopupUnknown.target == 2 && !outerPopupUnknown.named
+      && !outerPopupUnknown.refresh && outerPopupUnknown.reads == [1, 1, 1, 1]
+      && outerGroup.routed == 3 && outerGroup.target == 2 && !outerGroup.named && !outerGroup.refresh
+      && outerGroup.reads == [1, 1, 1, 1, 0]
+      && pressSink == [1, 1, 0, 1, 1, 0, 2, 2],
+      "executes authorizesPress, route, verifiedWebClickTarget, exactPointerClickNaming, verifiedEditorNamed and editorKeyboardRefresh: a non-listing wrapping button is the click and does not name the editor; the editable surface names editor 0; a listed ancestor may take the click and still names the field unless the point is on the button; a field that lists AXPress names itself; an unreadable popup and a later listing group keep button 2 and do not name; the press sink is the click targets; no second action list is read")
 
 // The route's .cannotComplete stays unread until one completion read, while time remains.
 // The callback uses the captured value and does not read again.
@@ -764,6 +845,45 @@ check(retryRouted.routed == 2
       && ScopedPopupClick.finalHitNamesEditor(clickSucceeded: true, evidence: fieldEvidence,
                                              relationshipChanged: fieldEvidenceUnchanged),
       "executes route, verifiedEditorEvidence, verifiedEditorRelationshipChanged and finalHitNamesEditor: a retry whose path gains a button, or whose leaf or dispatch target finally reads as a button, clicks and does not name the editor; an unchanged path still names it; a click on the field itself still names that field; no action list is read")
+
+func countedGroupRoute() -> [Int] {
+    var reads = [Int](repeating: 0, count: 4)
+    let press: [ScopedPopupClick.ActionLookup] = [.lacks, .lacks, .lists, .lacks]
+    let roles = ["AXStaticText", "AXTextArea", "AXGroup", "AXWebArea"]
+    let pointer: (Int) -> Bool = {
+        ScopedPopupClick.authorizesPress(role: roles[$0], subrole: nil, popup: .absent)
+    }
+    let found = ScopedPopupClick.route(count: press.count, press: true, lookup: {
+        reads[$0] += 1
+        return press[$0]
+    }, pointerRole: pointer, popup: { _ in .absent })
+    precondition(found.routed == 2 && !pointer(2), "the group route stays on 2")
+    return reads
+}
+let sameHitField = ScopedPopupClick.verifiedEditorEvidence(
+    sameElement: true, role: "AXTextArea", press: .lacks, pointerRole: false,
+    pathRoles: ["AXTextArea", "AXGroup", "AXGroup", "AXWebArea"],
+    targetIndex: 0, editorIndex: 0, routedRole: "AXGroup")
+let sameHitBecameButton = ScopedPopupClick.verifiedEditorRelationshipChanged(
+    captured: sameHitField,
+    freshRoles: ["AXTextArea", "AXGroup", "AXButton", "AXWebArea"],
+    freshLeafIndex: 0, freshEditorIndex: 0, freshRoutedIndex: 2)
+let sameHitUnchanged = ScopedPopupClick.verifiedEditorRelationshipChanged(
+    captured: sameHitField,
+    freshRoles: ["AXTextArea", "AXGroup", "AXGroup", "AXWebArea"],
+    freshLeafIndex: 0, freshEditorIndex: 0, freshRoutedIndex: 2)
+let sameHitNamesButton = ScopedPopupClick.finalHitNamesEditor(
+    clickSucceeded: true, evidence: sameHitField, relationshipChanged: sameHitBecameButton)
+let sameHitNamesField = ScopedPopupClick.finalHitNamesEditor(
+    clickSucceeded: true, evidence: sameHitField, relationshipChanged: sameHitUnchanged)
+check(countedGroupRoute() == [1, 1, 1, 0] && countedGroupRoute() == [1, 1, 1, 0]
+      && countedGroupRoute() == [1, 1, 1, 0] && countedGroupRoute() == [1, 1, 1, 0]
+      && leafBecameButton && targetBecameButton && retryChanged && !retryUnchanged
+      && sameHitBecameButton && !sameHitNamesButton
+      && !ScopedPopupClick.editorKeyboardRefresh(identifiedEditor: sameHitNamesButton, refused: false)
+      && !sameHitUnchanged && sameHitNamesField
+      && ScopedPopupClick.editorKeyboardRefresh(identifiedEditor: sameHitNamesField, refused: false),
+      "executes route, verifiedEditorRelationshipChanged, finalHitNamesEditor and editorKeyboardRefresh: each distinct-hit role change reads actions once on 0, 1 and 2 and not on the web area; a fresh button role on the same hit is tested before the same-element return and does not name editor 0; an unchanged field role still names it; no further action list is read")
 
 struct ProbeNode {
     var role: String
@@ -1435,6 +1555,9 @@ check(actions.contains("ScopedPopupClick.prefersPointer"), "web popup controls t
 check(actions.contains("let exactWebFallback = press && postPointerEvents && web.saw && !candidates.isEmpty")
       && actions.contains("pressTarget(hit, along: path, exactHit: true,"),
       "live web hits with no AX action use the exact hit route in the shared dispatcher")
+check(actions.contains("func webClick(routedIndex:") && actions.contains("wrappingButtonOwnsTap(")
+      && actions.contains("buttonOwnsTap: ownsTap") && actions.contains("buttonOwnsTap: decision.owns"),
+      "the shared dispatcher reuses the route's reads, carries button ownership into naming, and does not add an action-list lookup")
 check(actions.contains("ScopedPopupClick.pressWasNoOp"), "a collapsed popup falls back after AXPress")
 check(!actions.contains("depth <= 16"), "the depth-16 cap is gone")
 check(!actions.contains("visited < 300"), "the node cap is the shared budget, not a second literal")
