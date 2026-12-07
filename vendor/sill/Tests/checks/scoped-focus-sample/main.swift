@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -365,8 +366,7 @@ func republish(namesEditor: Bool) -> (opened: Int64, again: Int64?) {
 // publishes sequence 2 only when that callback named editor 0.
 func hostNamed(point: CGPoint, press: ScopedPopupClick.ActionLookup,
                fieldPress: ScopedPopupClick.ActionLookup = .lacks,
-               button: CGRect = CGRect(x: 60, y: 40, width: 16, height: 20),
-               received: ScopedPopupClick.ApplicationSurface? = nil) -> Bool {
+               button: CGRect = CGRect(x: 60, y: 40, width: 16, height: 20)) -> Bool {
     let roles = ["AXTextArea", "AXButton", "AXWebArea"]
     let editor = CGRect(x: 20, y: 25, width: 60, height: 50)
     let answers: [ScopedPopupClick.ActionLookup] = [fieldPress, press, .lacks]
@@ -379,12 +379,11 @@ func hostNamed(point: CGPoint, press: ScopedPopupClick.ActionLookup,
         roles: roles, routed: found.routed, hitIndex: 0, editorIndex: 0,
         pointerRole: pointer, popup: { _ in .absent },
         point: point, editorFrame: editor,
-        elementFrame: { $0 == 1 ? button : ($0 == 0 ? editor : nil) },
-        received: received)
+        elementFrame: { $0 == 1 ? button : ($0 == 0 ? editor : nil) })
     let naming = ScopedPopupClick.exactPointerClickNaming(
         roles: roles, press: answers, pointerRole: [false, false, false],
         routedIndex: target, verifiedHitIndex: 0, verifiedHitOnPath: true, editorIndex: 0,
-        point: point, editorFrame: editor, buttonFrame: button, received: received)
+        point: point, editorFrame: editor, buttonFrame: button)
     let changed = ScopedPopupClick.verifiedEditorRelationshipChanged(
         captured: naming.evidence, freshRoles: roles.map { $0 as String? },
         freshLeafIndex: 0, freshEditorIndex: 0, freshRoutedIndex: target)
@@ -404,18 +403,40 @@ let listedRetry = hostNamed(point: fieldPoint, press: .lists)
 let chromeNow = hostNamed(point: buttonPoint, press: .lists)
 let selfNow = hostNamed(point: fieldPoint, press: .lists, fieldPress: .lists)
 let wrappedFrame = CGRect(x: 10, y: 15, width: 80, height: 70)
-let wrappedChrome = hostNamed(point: buttonPoint, press: .lacks, button: wrappedFrame, received: .button)
-    || hostNamed(point: buttonPoint, press: .unread, button: wrappedFrame, received: .button)
-    || hostNamed(point: buttonPoint, press: .lists, button: wrappedFrame, received: .button)
-let wrappedField = hostNamed(point: fieldPoint, press: .lacks, button: wrappedFrame, received: .field)
-    && hostNamed(point: fieldPoint, press: .unread, button: wrappedFrame, received: .field)
-    && hostNamed(point: fieldPoint, press: .lists, button: wrappedFrame, received: .field)
-let leftField = hostNamed(point: buttonPoint, press: .lacks, button: wrappedFrame, received: .field)
-    && hostNamed(point: buttonPoint, press: .unread, button: wrappedFrame, received: .field)
-    && hostNamed(point: buttonPoint, press: .lists, button: wrappedFrame, received: .field)
-let leftButton = hostNamed(point: fieldPoint, press: .lacks, button: wrappedFrame, received: .button)
-    || hostNamed(point: fieldPoint, press: .unread, button: wrappedFrame, received: .button)
-    || hostNamed(point: fieldPoint, press: .lists, button: wrappedFrame, received: .button)
+func paintedApplication<T>(_ control: CGRect, _ body: () -> T) -> T {
+    ScopedPopupClick.ApplicationHit.install()
+    let client = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+    let field = NSTextField(frame: NSRect(x: 20, y: 25, width: 60, height: 50))
+    let button = NSButton(frame: control)
+    client.addSubview(field)
+    client.addSubview(button)
+    let result = body()
+    button.removeFromSuperview()
+    field.removeFromSuperview()
+    return result
+}
+let rightPaint = CGRect(x: 60, y: 40, width: 16, height: 20)
+let leftPaint = CGRect(x: 30, y: 40, width: 16, height: 20)
+let wrappedChrome = paintedApplication(rightPaint) {
+    hostNamed(point: buttonPoint, press: .lacks, button: wrappedFrame)
+        || hostNamed(point: buttonPoint, press: .unread, button: wrappedFrame)
+        || hostNamed(point: buttonPoint, press: .lists, button: wrappedFrame)
+}
+let wrappedField = paintedApplication(rightPaint) {
+    hostNamed(point: fieldPoint, press: .lacks, button: wrappedFrame)
+        && hostNamed(point: fieldPoint, press: .unread, button: wrappedFrame)
+        && hostNamed(point: fieldPoint, press: .lists, button: wrappedFrame)
+}
+let leftField = paintedApplication(leftPaint) {
+    hostNamed(point: buttonPoint, press: .lacks, button: wrappedFrame)
+        && hostNamed(point: buttonPoint, press: .unread, button: wrappedFrame)
+        && hostNamed(point: buttonPoint, press: .lists, button: wrappedFrame)
+}
+let leftButton = paintedApplication(leftPaint) {
+    hostNamed(point: fieldPoint, press: .lacks, button: wrappedFrame)
+        || hostNamed(point: fieldPoint, press: .unread, button: wrappedFrame)
+        || hostNamed(point: fieldPoint, press: .lists, button: wrappedFrame)
+}
 let buttonAffordance = republish(namesEditor: paintedNow)
 let editableSurface = republish(namesEditor: surfaceNow && surfaceRetry)
 let listedField = republish(namesEditor: listedNow && listedRetry)

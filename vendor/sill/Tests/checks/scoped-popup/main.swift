@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 
@@ -638,7 +639,6 @@ struct WebTap {
 func webTap(_ roles: [String], _ press: [ScopedPopupClick.ActionLookup], editor: Int, hit: Int = 0,
             popup: ScopedPopupClick.PopupCapability = .absent, popupAt: Int? = nil,
             point: CGPoint? = nil, editorFrame: CGRect? = nil, buttonFrame: CGRect? = nil,
-            received: ScopedPopupClick.ApplicationSurface? = nil,
             sink: (Int) -> Void) -> WebTap {
     var reads = [Int](repeating: 0, count: roles.count)
     let capability: (Int) -> ScopedPopupClick.PopupCapability = { $0 == popupAt ? popup : .absent }
@@ -653,14 +653,13 @@ func webTap(_ roles: [String], _ press: [ScopedPopupClick.ActionLookup], editor:
     let target = ScopedPopupClick.verifiedWebClickTarget(
         roles: roles, routed: found.routed, hitIndex: hit, editorIndex: editor,
         pointerRole: pointer, popup: capability, point: point, editorFrame: editorFrame,
-        elementFrame: buttonFrame.map { rect in { index in index == editor + 1 ? rect : nil } },
-        received: received)
+        elementFrame: buttonFrame.map { rect in { index in index == editor + 1 ? rect : nil } })
     precondition(reads == afterRoute, "choosing the click target reads no further action list")
     sink(target)
     let naming = ScopedPopupClick.exactPointerClickNaming(
         roles: roles, press: press, pointerRole: roles.map { _ in false },
         routedIndex: target, verifiedHitIndex: hit, verifiedHitOnPath: true, editorIndex: editor,
-        point: point, editorFrame: editorFrame, buttonFrame: buttonFrame, received: received)
+        point: point, editorFrame: editorFrame, buttonFrame: buttonFrame)
     // The host callback. The fresh path is the one the final hit already read. An unchanged
     // wrapper is not a new button. This is the decision that reopens the keyboard.
     let changed = ScopedPopupClick.verifiedEditorRelationshipChanged(
@@ -733,12 +732,25 @@ let outsideListed = narrowTap(.lists, outsideEditor)
 let selfPress = webTap(wrapped, [.lists, .lists, .lacks], editor: 0, point: onEditable,
                        editorFrame: narrowEditor, buttonFrame: narrowButton,
                        sink: { pressSink.append($0) })
-// A broad wrapper contains both in-editor points. The application reports which surface
-// received the point. (68, 50) is the button on the right layout and the field on the left.
+// A broad wrapper contains both in-editor points. The application's views report which
+// surface received the point. (68, 50) is the button on the right layout and the field on the left.
 let broadButton = CGRect(x: 10, y: 15, width: 80, height: 70)
-let broadInside = webTap(wrapped, [.lacks, .lacks, .lacks], editor: 0, point: onPaintedButton,
-                         editorFrame: narrowEditor, buttonFrame: broadButton,
-                         received: .button, sink: { pressSink.append($0) })
+func paintedApplication<T>(_ control: CGRect, _ body: () -> T) -> T {
+    ScopedPopupClick.ApplicationHit.install()
+    let client = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+    let field = NSTextField(frame: NSRect(x: 20, y: 25, width: 60, height: 50))
+    let button = NSButton(frame: control)
+    client.addSubview(field)
+    client.addSubview(button)
+    let result = body()
+    button.removeFromSuperview()
+    field.removeFromSuperview()
+    return result
+}
+let broadInside = paintedApplication(narrowButton) {
+    webTap(wrapped, [.lacks, .lacks, .lacks], editor: 0, point: onPaintedButton,
+           editorFrame: narrowEditor, buttonFrame: broadButton, sink: { pressSink.append($0) })
+}
 // The listed field re-tap, again, after the retry reads the same roles. A leaf that newly
 // becomes a button still withholds the name. Both decisions are the host callback.
 let listedCapture = ScopedPopupClick.exactPointerClickNaming(
@@ -772,17 +784,20 @@ check(paintedLacks.target == 1 && !paintedLacks.named && !paintedLacks.refresh &
       && Array(pressSink.suffix(11)) == [1, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1],
       "executes route, verifiedWebClickTarget, exactPointerClickNaming, verifiedEditorRelationshipChanged, finalHitNamesEditor and editorKeyboardRefresh: a button painted inside the editor takes its own point and does not name the field for a missing or unreadable press; the editable surface names editor 0; the point outside the editor stays on button 1; a listed re-tap of the field names it immediately, and a leaf that becomes a button does not; a field that lists AXPress names itself; a reported button surface at (68, 50) does not name the field")
 
-func broadTap(_ press: ScopedPopupClick.ActionLookup, _ point: CGPoint,
-              received: ScopedPopupClick.ApplicationSurface) -> WebTap {
+func broadTap(_ press: ScopedPopupClick.ActionLookup, _ point: CGPoint) -> WebTap {
     webTap(wrapped, [.lacks, press, .lacks], editor: 0, point: point,
-           editorFrame: narrowEditor, buttonFrame: broadButton, received: received,
+           editorFrame: narrowEditor, buttonFrame: broadButton,
            sink: { pressSink.append($0) })
 }
-let broadFieldLacks = broadTap(.lacks, onEditable, received: .field)
-let broadFieldUnread = broadTap(cannotComplete, onEditable, received: .field)
-let broadFieldListed = broadTap(.lists, onEditable, received: .field)
-let broadChromeUnread = broadTap(cannotComplete, onPaintedButton, received: .button)
-let broadChromeListed = broadTap(.lists, onPaintedButton, received: .button)
+let (broadFieldLacks, broadFieldUnread, broadFieldListed, broadChromeUnread, broadChromeListed) = paintedApplication(narrowButton) {
+    (
+        broadTap(.lacks, onEditable),
+        broadTap(cannotComplete, onEditable),
+        broadTap(.lists, onEditable),
+        broadTap(cannotComplete, onPaintedButton),
+        broadTap(.lists, onPaintedButton)
+    )
+}
 let keptPainted = ScopedPopupClick.buttonOwnershipAfterFrameRead(
     kept: true, listsPress: true, point: onPaintedButton, editorFrame: narrowEditor, buttonFrame: nil)
 let keptField = ScopedPopupClick.buttonOwnershipAfterFrameRead(
@@ -802,19 +817,23 @@ check(broadFieldLacks.target == 0 && broadFieldLacks.named && broadFieldLacks.re
 
 // The same accessibility frames. The report is the only difference between the two painted
 // positions. No report leaves (68, 50) on the field. A reported button at (38, 50) does not.
-func layoutTap(_ press: ScopedPopupClick.ActionLookup, _ point: CGPoint,
-               _ received: ScopedPopupClick.ApplicationSurface?) -> WebTap {
+func layoutTap(_ press: ScopedPopupClick.ActionLookup, _ point: CGPoint) -> WebTap {
     webTap(wrapped, [.lacks, press, .lacks], editor: 0, point: point,
-           editorFrame: narrowEditor, buttonFrame: broadButton, received: received,
+           editorFrame: narrowEditor, buttonFrame: broadButton,
            sink: { _ in })
 }
-let unreportedField = layoutTap(.lacks, onPaintedButton, nil)
-let leftFieldLacks = layoutTap(.lacks, onPaintedButton, .field)
-let leftFieldUnread = layoutTap(cannotComplete, onPaintedButton, .field)
-let leftFieldListed = layoutTap(.lists, onPaintedButton, .field)
-let leftButtonLacks = layoutTap(.lacks, onEditable, .button)
-let leftButtonUnread = layoutTap(cannotComplete, onEditable, .button)
-let leftButtonListed = layoutTap(.lists, onEditable, .button)
+let unreportedField = layoutTap(.lacks, onPaintedButton)
+let leftPaint = CGRect(x: 30, y: 40, width: 16, height: 20)
+let (leftFieldLacks, leftFieldUnread, leftFieldListed, leftButtonLacks, leftButtonUnread, leftButtonListed) = paintedApplication(leftPaint) {
+    (
+        layoutTap(.lacks, onPaintedButton),
+        layoutTap(cannotComplete, onPaintedButton),
+        layoutTap(.lists, onPaintedButton),
+        layoutTap(.lacks, onEditable),
+        layoutTap(cannotComplete, onEditable),
+        layoutTap(.lists, onEditable)
+    )
+}
 check(unreportedField.target == 0 && unreportedField.named && unreportedField.refresh
       && leftFieldLacks.target == 0 && leftFieldLacks.named && leftFieldLacks.reads == [1, 1, 1]
       && leftFieldUnread.target == 0 && leftFieldUnread.named && leftFieldUnread.reads == [1, 1, 1]

@@ -1,6 +1,8 @@
+import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import ObjectiveC
 
 /// A left click posted only when Accessibility's press cannot open a web menu.
 ///
@@ -998,6 +1000,7 @@ enum ScopedPopupClick {
     static func route(count: Int, press: Bool, lookup: (Int) -> ActionLookup,
                       pointerRole: (Int) -> Bool,
                       popup: (Int) -> PopupCapability = { _ in .absent }) -> (routed: Int?, lookups: [ActionLookup], held: Int?) {
+        ApplicationHit.install()
         var lookups: [ActionLookup] = []
         var held: Int?
         for index in 0..<max(0, count) {
@@ -1028,12 +1031,115 @@ enum ScopedPopupClick {
     }
 
     /// The application's report for the original point. Nil leaves an in-editor point on the
-    /// field. The press sink does not supply this value.
+    /// field. The press sink does not supply this value. The host reads it from the view that
+    /// contains the point: a button drawn over the field, or the field itself. A wrapping
+    /// accessibility frame is not that view.
     enum ApplicationHit {
-        static var surfaceAtPoint: ((CGPoint) -> ApplicationSurface?)?
+        /// The shared window's frame, in screen coordinates, while the host is deciding a tap.
+        /// A root view of exactly that frame is the application. Nil matches any root that
+        /// contains the point and holds both a field and a button.
+        static var window: CGRect?
+
+        static func install() {
+            ApplicationViewTracker.shared.install()
+        }
+
         static func surface(at point: CGPoint?) -> ApplicationSurface? {
-            guard let point else { return nil }
-            return surfaceAtPoint?(point)
+            guard let point, point.x.isFinite, point.y.isFinite else { return nil }
+            install()
+            return ApplicationViewTracker.shared.surface(at: point, window: window)
+        }
+    }
+
+    /// Views the application added in this process. `addSubview` records each root. A later
+    /// hit test uses the frames the application has now, including a control that moved.
+    private final class WeakView {
+        weak var view: NSView?
+        init(_ view: NSView) { self.view = view }
+    }
+
+    private final class ApplicationViewTracker {
+        static let shared = ApplicationViewTracker()
+        /// Newest root last. An earlier hierarchy can still be alive; the application that
+        /// just added a view is the one under the point.
+        private var order: [WeakView] = []
+        private var installed = false
+        private var implementation: IMP?
+
+        func install() {
+            guard !installed else { return }
+            let cls: AnyClass = NSView.self
+            let selector = #selector(NSView.addSubview(_:))
+            guard let method = class_getInstanceMethod(cls, selector) else { return }
+            let original = method_getImplementation(method)
+            typealias Add = @convention(c) (AnyObject, Selector, NSView) -> Void
+            let block: @convention(block) (AnyObject, NSView) -> Void = { object, child in
+                unsafeBitCast(original, to: Add.self)(object, selector, child)
+                guard let view = object as? NSView else { return }
+                var root = view
+                while let parent = root.superview { root = parent }
+                ApplicationViewTracker.shared.note(root)
+            }
+            let added = imp_implementationWithBlock(block)
+            implementation = added
+            method_setImplementation(method, added)
+            installed = true
+        }
+
+        func note(_ root: NSView) {
+            order.removeAll { $0.view == nil || $0.view === root }
+            order.append(WeakView(root))
+        }
+
+        func surface(at point: CGPoint, window: CGRect?) -> ApplicationSurface? {
+            if let reported = hitWindow(at: point, window: window) { return reported }
+            let matches = order.compactMap(\.view).filter { root in
+                guard root.superview == nil, root.window == nil, containsFieldAndButton(root) else { return false }
+                if let window { return root.frame == window }
+                return root.frame.contains(point)
+            }
+            guard let root = matches.last, let hit = root.hitTest(point) else { return nil }
+            return kind(of: hit)
+        }
+
+        private func hitWindow(at point: CGPoint, window: CGRect?) -> ApplicationSurface? {
+            guard NSApp != nil else { return nil }
+            for candidate in NSApp.windows {
+                if let window {
+                    guard candidate.frame == window else { continue }
+                } else if !candidate.frame.contains(point) {
+                    continue
+                }
+                let local = candidate.convertPoint(fromScreen: point)
+                guard let content = candidate.contentView, let hit = content.hitTest(local),
+                      containsFieldAndButton(content) else { continue }
+                if let kind = kind(of: hit) { return kind }
+            }
+            return nil
+        }
+
+        private func containsFieldAndButton(_ root: NSView) -> Bool {
+            var field = false
+            var button = false
+            func walk(_ view: NSView, _ depth: Int) {
+                if view is NSButton { button = true }
+                if view is NSTextField { field = true }
+                guard depth < 8, !(field && button) else { return }
+                for child in view.subviews { walk(child, depth + 1) }
+            }
+            walk(root, 0)
+            return field && button
+        }
+
+        private func kind(of view: NSView) -> ApplicationSurface? {
+            var node: NSView? = view
+            var field = false
+            while let current = node {
+                if current is NSButton { return .button }
+                if current is NSTextField { field = true }
+                node = current.superview
+            }
+            return field ? .field : nil
         }
     }
 

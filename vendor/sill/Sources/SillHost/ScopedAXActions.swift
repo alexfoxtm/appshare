@@ -147,6 +147,9 @@ final class ScopedAXActions {
             justFocusedWindow = true
         }
         guard allowsAction() else { return }
+        // The application's views are recorded from here on. A control created before this tap
+        // is still hit-tested when its root was already recorded.
+        ScopedPopupClick.ApplicationHit.install()
         // Take the click baseline after our own raise, before the target can change the order.
         beforeClick?()
         let point = CGPoint(x: frame.minX + x * frame.width, y: frame.minY + y * frame.height)
@@ -264,9 +267,16 @@ final class ScopedAXActions {
             }
             guard let button, let readButton = reader.frame(of: button) else { return }
             let readEditor = reader.frame(of: editor)
+            // The button may have moved since the target was chosen. Read the view that
+            // contains the point now, in this window, and name nothing when it is the button.
+            let savedWindow = ScopedPopupClick.ApplicationHit.window
+            ScopedPopupClick.ApplicationHit.window = frame
+            let received = ScopedPopupClick.ApplicationHit.surface(at: point)
             evidence.buttonOwnsTap = ScopedPopupClick.buttonOwnershipAfterFrameRead(
                 kept: evidence.buttonOwnsTap, listsPress: namingListsPress, point: point,
-                editorFrame: readEditor ?? namingEditorFrame, buttonFrame: readButton)
+                editorFrame: readEditor ?? namingEditorFrame, buttonFrame: readButton,
+                received: received)
+            ScopedPopupClick.ApplicationHit.window = savedWindow
             verifiedEvidence = evidence
         }
         func deliverVerifiedEditor(succeeded: Bool) {
@@ -589,19 +599,27 @@ final class ScopedAXActions {
                 popup: { ensuredPointer($0).popup }) {
                 namingEnclosingButton = nodes[button]
             }
+            // The accessibility frames do not say which control was painted under the point.
+            // Ask the application, in this window, before choosing the target.
+            let savedWindow = ScopedPopupClick.ApplicationHit.window
+            ScopedPopupClick.ApplicationHit.window = frame
+            defer { ScopedPopupClick.ApplicationHit.window = savedWindow }
+            let received = ScopedPopupClick.ApplicationHit.surface(at: point)
             let index = ScopedPopupClick.verifiedWebClickTarget(
                 roles: roles, routed: routedIndex, hitIndex: hitIndex, editorIndex: editorIndex,
                 pointerRole: { ensuredPointer($0).takesPress },
                 popup: { ensuredPointer($0).popup },
                 point: point, editorFrame: editorFrame,
-                elementFrame: { readFrame($0) })
+                elementFrame: { readFrame($0) },
+                received: received)
             guard let editorIndex, hitIndex == editorIndex,
                   roles.indices.contains(index), roles[index] == "AXButton" else { return (index, false) }
             let lists = index < lookups.count && lookups[index] == .lists
             namingListsPress = lists
             let owns = ScopedPopupClick.wrappingButtonOwnsTap(
                 listsPress: lists, point: point, editorFrame: editorFrame,
-                buttonFrame: readFrame(index))
+                buttonFrame: readFrame(index),
+                received: received)
             return (index, owns)
         }
         if let routed {
