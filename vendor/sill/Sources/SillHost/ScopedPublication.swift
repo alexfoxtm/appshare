@@ -23,7 +23,8 @@ final class ScopedPublication: @unchecked Sendable {
                 return kind == .keyframeRequest || (appAudio && kind == .scopedAudioListen)
             }
             switch kind {
-            case .input, .fetchMenu, .pressMenuItem, .scopedFieldEdit, .inlineFieldEdit, .scopedDividerDrag, .scopedSlider:
+            case .input, .fetchMenu, .pressMenuItem, .scopedFieldEdit, .inlineFieldEdit, .scopedDividerDrag, .scopedSlider,
+                 .unlockDialog:
                 return control
             case .clipboard: return clipboard
             case .microphone: return microphone
@@ -163,7 +164,7 @@ final class ScopedPublication: @unchecked Sendable {
                 return grant.generation == generation
             case .clipboard:
                 return grant.clipboard && grant.generation == generation
-            case .scopedFieldFocus, .scopedSlider:
+            case .scopedFieldFocus, .scopedSlider, .unlockDialog:
                 return grant.control && grant.generation == generation
             case .microphone:
                 return grant.microphone && grant.generation == generation

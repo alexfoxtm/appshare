@@ -1492,8 +1492,9 @@ final class StreamClient: ObservableObject {
 
     @Published var hostScopedWindow = false {
         didSet {
-            if hostScopedWindow { endBackgroundGrace() }
-            if hostScopedWindow != oldValue { PictureInPictureHub.shared.update() }
+        if hostScopedWindow { endBackgroundGrace() }
+        if !hostScopedWindow { unlockDialog = nil }
+        if hostScopedWindow != oldValue { PictureInPictureHub.shared.update() }
         }
     }
     @Published private(set) var scopedWindowSwitch: String? {
@@ -1501,6 +1502,7 @@ final class StreamClient: ObservableObject {
             if scopedWindowSwitch != oldValue {
                 invalidateQuitSharedApp()
                 sessionInputNotice = nil
+                unlockDialog = nil
                 scopedThumbnails.removeAll()
                 soundCheckRequest = nil
                 soundCheckAppAudio = nil
@@ -1683,6 +1685,57 @@ final class StreamClient: ObservableObject {
         }
         publishScopedSlider()
         return sent != nil
+    }
+
+    /// The Mac unlock card for this App Windows share (kind 221). Nil hides it. Main thread.
+    @Published private(set) var unlockDialog: UnlockDialog?
+
+    func receiveUnlockDialog(_ message: UnlockDialog) {
+        guard hostScopedWindow, lockWhy == nil, message.scope == scopedWindowSwitch else {
+            unlockDialog = nil
+            return
+        }
+        switch message.op {
+        case .hide:
+            unlockDialog = nil
+        case .show:
+            unlockDialog = message
+        case .press:
+            break
+        }
+    }
+
+    func pressUnlockDialog(_ button: UnlockDialog.Button) {
+        guard sceneInFront, !appInBackground, lockWhy == nil, let dialog = unlockDialog, dialog.op == .show,
+              let target = dialog.target, let owner = connection else { return }
+        let request = UnlockDialog.press(scope: dialog.scope, target: target, button: button)
+        guard request.isValid else { return }
+        let message = StreamMessage(kind: .unlockDialog, timestamp: Date().timeIntervalSince1970,
+                                    isKeyframe: false, payload: request.encoded)
+        queue.async { [weak self] in
+            guard let self, self.connection === owner else { return }
+            _ = self.link.sendOnCurrent(message.serialized(), connection: owner)
+        }
+    }
+
+    /// Keystrokes for the password field the Mac card already has. The text is not kept here.
+    func sendUnlockDialogInput(_ event: InputEvent) {
+        guard sceneInFront, !appInBackground, lockWhy == nil, let dialog = unlockDialog, dialog.passwordField == true,
+              let target = dialog.target, let grant = liveInputGrantToken, let owner = connection,
+              let payload = dialog.encodeInput(event) else { return }
+        let scope = dialog.scope
+        queue.async { [weak self] in
+            guard let self, self.connection === owner else { return }
+            self.flushPendingMove()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.connection === owner, self.liveInputGrantToken == grant,
+                      self.unlockDialog?.target == target, self.unlockDialog?.scope == scope,
+                      self.unlockDialog?.passwordField == true else { return }
+                let message = StreamMessage(kind: .input, timestamp: Date().timeIntervalSince1970,
+                                            isKeyframe: false, payload: payload)
+                _ = self.link.sendOnCurrent(message.serialized(), connection: owner)
+            }
+        }
     }
 
     /// The person closed the slider: nothing more is sent, and a late result changes nothing.
@@ -4653,6 +4706,7 @@ final class StreamClient: ObservableObject {
             hello.scopedFieldFocus = ScopedFieldFocus.generation
             hello.scopedFieldTap = ScopedFieldTap.generation
             hello.scopedSlider = ScopedSlider.generation
+            hello.unlockDialog = UnlockDialog.generation
             hello.mirrorFieldFocus = 1
             hello.mirrorFieldTap = ScopedFieldTap.mirrorGeneration
             hello.mirrorWorkspaces = ViewerMirrorState.Workspaces.version
@@ -8951,6 +9005,12 @@ final class StreamClient: ObservableObject {
             DispatchQueue.main.async {
                 guard self.connection === receivedOn else { return }
                 self.receiveScopedSlider(message)
+            }
+        case .unlockDialog:
+            guard pairedConnection, let message = UnlockDialog.decode(data) else { return }
+            DispatchQueue.main.async {
+                guard self.connection === receivedOn else { return }
+                self.receiveUnlockDialog(message)
             }
         case .scopedFieldFocus:
             guard pairedConnection, let hint = ScopedFieldFocus.decode(data) else { return }

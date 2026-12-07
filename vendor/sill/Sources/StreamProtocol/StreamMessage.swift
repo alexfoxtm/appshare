@@ -149,6 +149,8 @@ public enum StreamMessageKind: UInt8 {
     case scopedSlider = 219 // both ways: JSON ScopedSlider, a native adjustment of one App Windows slider, only while
                             // the list carries `scopedSlider` for a device whose hello said it (218 is the Dock's)
     case approval = 220 // both ways: one sudo approval frame. The phone signs it. The Mac password is not typed.
+    case unlockDialog = 221 // both ways: JSON UnlockDialog, the shared app's existing Mac unlock card, only for a
+                            // device whose hello said `unlockDialog` 2. Older readers map it to `unknown` and skip it
     case unknown = 255       // never sent: what parseHeader yields for a kind this build does not know
 }
 

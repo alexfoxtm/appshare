@@ -452,7 +452,8 @@ struct StreamScreen: View {
                 }
             }
             .overlay(alignment: .top) {
-                if scopedFieldKeyboard, canFocusScopedField, let hint = client.scopedFieldFocus {
+                if scopedFieldKeyboard, canFocusScopedField, client.unlockDialog?.passwordField != true,
+                   let hint = client.scopedFieldFocus {
                     ScopedFieldKeyboardInput(secure: hint.state != .text,
                                              grantToken: "\(hint.scope):\(hint.seq)",
                                              canSend: {
@@ -508,6 +509,7 @@ struct StreamScreen: View {
             }
             .overlay { incomingFileNotice }
             .overlay { scopedSliderOverlay }
+            .overlay { unlockDialogOverlay }
             .sheet(item: $composerTarget) { target in
                 composer(for: target)
             }
@@ -1503,6 +1505,33 @@ struct StreamScreen: View {
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: client.scopedSlider?.target)
+    }
+
+    /// The Mac unlock card that already belongs to the shared app. The picture underneath stays the shared window.
+    private var unlockDialogOverlay: some View {
+        Group {
+            if let dialog = client.unlockDialog, dialog.op == .show, scenePhase == .active, client.hostScopedWindow,
+               client.lockWhy == nil {
+                GeometryReader { geometry in
+                    let bounds = CGRect(origin: .zero, size: geometry.size)
+                    let fold = DuoPosture.read(geometry, duoEnvironment).info(in: bounds.size)
+                    let page = fold.preferredPage(in: bounds, minimumLeadingExtent: 200)
+                    UnlockDialogCard(dialog: dialog, press: client.pressUnlockDialog,
+                                     send: client.sendUnlockDialogInput,
+                                     canSend: {
+                                         client.unlockDialog?.target == dialog.target
+                                             && client.unlockDialog?.passwordField == true
+                                             && client.liveInputGrantToken != nil
+                                     },
+                                     inputGrantToken: { client.liveInputGrantToken })
+                        .id((dialog.target ?? "") + (dialog.passwordField == true ? ":field" : ""))
+                        .frame(width: page.width, height: page.height, alignment: .bottom)
+                        .position(x: page.midX, y: page.midY)
+                }
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: client.unlockDialog?.target)
     }
 
     @ViewBuilder private var incomingFileNotice: some View {

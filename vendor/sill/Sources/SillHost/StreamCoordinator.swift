@@ -302,6 +302,9 @@ package final class StreamCoordinator {
     private var scopedFieldTapHellos: [ObjectIdentifier: NWConnection] = [:]
     /// Connections whose hello said `scopedSlider` 1 (kind 219, `ScopedSlider`).
     private var scopedSliderHellos: [ObjectIdentifier: NWConnection] = [:]
+    /// Connections whose hello said `unlockDialog` 2 (kind 221). The card is the Mac's existing unlock dialog.
+    private var unlockDialogHellos: [ObjectIdentifier: NWConnection] = [:]
+    private var unlockDialogSession: UnlockDialogSession?
     private var scopedFieldContinuationHellos: [ObjectIdentifier: NWConnection] = [:]
     /// AppShare: connections whose hello said `screenSignIn` 1 (ScreenSignIn), the sign-in offers and the one attempt.
     /// `includesDisplay`: the hello also said `screenSignInAccount` 1 and `screenSignInDisplay` 1 (the interactive view).
@@ -1276,6 +1279,8 @@ package final class StreamCoordinator {
                 self.scopedFieldTapHellos[id] = nil
                 self.scopedSliderHellos[id] = nil
                 self.scopedFieldContinuationHellos[id] = nil
+                self.unlockDialogHellos[id] = nil
+                if self.scopedShare?.publication.recipient == id { self.unlockDialogSession = nil }
                 self.screenSignInGone(id)
                 let coordinatorDisconnect = self.explicitDisconnects.remove(id) != nil
                 let transportDisconnect = self.server.takeExplicitDisconnect(id)
@@ -1645,6 +1650,12 @@ package final class StreamCoordinator {
                     guard let self, self.scopedWindowMode, self.connections[id] === connection else { return }
                     self.scopedSliderHellos[id] = connection
                     if self.scopedShare?.connection === connection { self.sendScopedCatalog() }
+                }
+            }
+            if hello.unlockDialog == UnlockDialog.generation {
+                Task { @MainActor in
+                    guard let self, self.scopedWindowMode, self.connections[id] === connection else { return }
+                    self.unlockDialogHellos[id] = connection
                 }
             }
             if hello.scopedFieldContinuation == ScopedFieldEditReply.continuationGeneration {
@@ -8186,6 +8197,7 @@ extension StreamCoordinator {
                     self.sendScopedCatalog()
                 }
                 if let menu = share.taskUI?.refresh() { self.sendScopedMenu(menu, share: share) }
+                self.refreshUnlockDialog(share)
                 if self.pickerNow >= nextWindowLook {
                     await self.refreshScopedWindows(share)
                     nextWindowLook = self.pickerNow + 0.7
@@ -8759,6 +8771,7 @@ extension StreamCoordinator {
             return
         }
         share.previewTask?.cancel()
+        dismissUnlockDialog(share)
         // Revoke before any restore, so a create still waiting on the display cannot publish.
         publication.revoke(share.publication.generation)
         if virtualDesktopGrant == nil, virtualDesktopAttempt == nil { capture.revokeStarts() }
@@ -9453,6 +9466,35 @@ extension StreamCoordinator {
         guard share.actions?.fieldEditor?.awaitingReceipt != true else { return }
         sendScopedList(to: share.connection, share: share, switchFailed: share.switchFailurePending)
         share.switchFailurePending = false
+    }
+
+    private func refreshUnlockDialog(_ share: ScopedWindowShare) {
+        guard share.publication.control, !share.backgroundPaused,
+              unlockDialogHellos[share.publication.recipient] === share.connection,
+              let scope = scopedSwitchMode(share).scope(share.publication.generation) else {
+            dismissUnlockDialog(share)
+            return
+        }
+        let session = unlockDialogSession ?? UnlockDialogSession()
+        unlockDialogSession = session
+        guard let message = session.refresh(appName: share.process.localizedName ?? "",
+                                            sharedPID: share.process.processIdentifier,
+                                            sharedWindowID: share.window.windowID, scope: scope) else { return }
+        sendUnlockDialog(message, share: share)
+    }
+
+    private func dismissUnlockDialog(_ share: ScopedWindowShare) {
+        guard let session = unlockDialogSession else { return }
+        if let hide = session.stop(), share.connection.state == .ready {
+            sendUnlockDialog(hide, share: share)
+        }
+        unlockDialogSession = nil
+    }
+
+    private func sendUnlockDialog(_ message: UnlockDialog, share: ScopedWindowShare) {
+        server.sendScoped(StreamMessage(kind: .unlockDialog, timestamp: Date().timeIntervalSince1970,
+                                        isKeyframe: false, payload: message.encoded), to: share.connection,
+                          generation: share.publication.generation)
     }
 
     private func sendScopedMenu(_ menu: MacMenu, share: ScopedWindowShare) {
@@ -10989,6 +11031,14 @@ extension StreamCoordinator {
             handleScopedDividerDrag(message, share: share)
             return
         }
+        if message.kind == .unlockDialog {
+            guard !share.backgroundPaused, let request = UnlockDialog.decode(message.payload),
+                  unlockDialogSession?.press(request, appName: share.process.localizedName ?? "",
+                                             sharedPID: share.process.processIdentifier,
+                                             sharedWindowID: share.window.windowID) == true else { return }
+            capture.boostAdaptive(scope: share.publication.generation)
+            return
+        }
         if message.kind == .scopedSlider {
             // Picture input's gates first: while the share refits or is paused in the background, or without capture
             // permission or its exact bounds, the target is retired, so the set is refused and writes nothing.
@@ -11064,7 +11114,20 @@ extension StreamCoordinator {
             let boostAdaptive = { self.capture.boostAdaptive(scope: share.publication.generation) }
             switch event {
             case .key, .text, .terminalShortcut:
-                if let terminal = share.terminal {
+                if UnlockDialog.tagged(message.payload) {
+                    let typed = unlockDialogSession?.apply(event, payload: message.payload,
+                                                          appName: share.process.localizedName ?? "",
+                                                          sharedPID: share.process.processIdentifier,
+                                                          sharedWindowID: share.window.windowID) == true
+                    if typed {
+                        boostAdaptive()
+                    } else {
+                        switch event {
+                        case .key(_, true, _), .text: sendSessionCheck(.keyUnconfirmed, for: share)
+                        default: break
+                        }
+                    }
+                } else if let terminal = share.terminal {
                     if terminal.apply(event, keyExtras: keyExtras) { boostAdaptive() }
                 } else if scopedFocusRecipient(share, id: id), share.focusedKeyboard?.apply(event, payload: message.payload) == true {
                     boostAdaptive()

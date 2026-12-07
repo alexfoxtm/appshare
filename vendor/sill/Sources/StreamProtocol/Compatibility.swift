@@ -169,6 +169,9 @@ public struct Hello: Codable, Sendable, Equatable {
     /// 1 (`ScopedSlider.generation`), only with `scopedFieldTap` 1: once the list carries `WindowList.scopedSlider`, a
     /// tagged App Windows release on a Mac slider may be answered by kind 219 `open` instead of a click.
     public var scopedSlider: Int?
+    /// 2 (`UnlockDialog.generation`): the phone can see the shared app's existing Mac unlock card and type into
+    /// the password field that card already has. Nil: the host does not send kind 221.
+    public var unlockDialog: Int?
     /// 1 opts in to a verified same-field successor token in an inserted kind 201 receipt.
     public var scopedFieldContinuation: Int?
     /// 1 opts in to `WindowList.terminalInput` 0 when requested terminal input could not start.

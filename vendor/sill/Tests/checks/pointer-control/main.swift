@@ -370,6 +370,8 @@ let known: [(StreamMessageKind, UInt8)] = [
     (.sessionThumbnail, 213), (.sessionThumbnailPreference, 214), (.pickerPreview, 215), (.viewerMode, 216),
     (.macDock, 218),
     (.scopedSlider, 219),
+    (.approval, 220),
+    (.unlockDialog, 221),
     (.unknown, 255),
 ]
 for (kind, raw) in known {
