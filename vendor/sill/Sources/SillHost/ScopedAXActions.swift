@@ -197,6 +197,7 @@ final class ScopedAXActions {
         var namingDispatch: AXUIElement?
         var namingEditorFrame: CGRect?
         var namingListsPress = false
+        var namingEnclosingButton: AXUIElement?
         var freshRelationshipChanged = false
         func captureVerifiedEditorEvidence(target: AXUIElement, path: [AXUIElement],
                                            dispatch: AXUIElement,
@@ -251,10 +252,17 @@ final class ScopedAXActions {
                 freshRoutedIndex: routedIndex)
             // The button may have moved under the original point since the target was chosen.
             // A failed frame read keeps that choice. This does not read an action list.
-            guard !freshRelationshipChanged, let dispatch = namingDispatch, let routedIndex,
-                  roles.indices.contains(routedIndex), roles[routedIndex] == "AXButton" else { return }
+            // An editor dispatch still rereads the enclosing button seen during routing.
+            guard !freshRelationshipChanged else { return }
             let reader = ScopedAXAccess()
-            guard let readButton = reader.frame(of: dispatch) else { return }
+            let button: AXUIElement?
+            if let dispatch = namingDispatch, let routedIndex,
+               roles.indices.contains(routedIndex), roles[routedIndex] == "AXButton" {
+                button = dispatch
+            } else {
+                button = namingEnclosingButton
+            }
+            guard let button, let readButton = reader.frame(of: button) else { return }
             let readEditor = reader.frame(of: editor)
             evidence.buttonOwnsTap = ScopedPopupClick.buttonOwnershipAfterFrameRead(
                 kept: evidence.buttonOwnsTap, listsPress: namingListsPress, point: point,
@@ -573,6 +581,14 @@ final class ScopedAXActions {
                 }
                 return readFrames[index]
             }
+            namingEnclosingButton = nil
+            if let editorIndex, hitIndex == editorIndex,
+               let button = ScopedPopupClick.ordinaryEnclosingButton(
+                roles: roles, editorIndex: editorIndex, limit: roles.count,
+                pointerRole: { ensuredPointer($0).takesPress },
+                popup: { ensuredPointer($0).popup }) {
+                namingEnclosingButton = nodes[button]
+            }
             let index = ScopedPopupClick.verifiedWebClickTarget(
                 roles: roles, routed: routedIndex, hitIndex: hitIndex, editorIndex: editorIndex,
                 pointerRole: { ensuredPointer($0).takesPress },
@@ -716,7 +732,8 @@ final class ScopedAXActions {
         // popup read did not finish and a button wrapped around the hit editor. Plain AXButton is
         // not a pointer role, and a list that lacks AXPress or could not be read does not make it
         // one. The attributes are the ones route already read. A point inside the editor frame
-        // stays on that editor unless a button painted inside the editor contains it.
+        // stays on that editor unless a painted button contains it, or the application reports
+        // that the button received the point.
         if exactWebFallback {
             let hitIndex = nodes.firstIndex(where: { CFEqual($0, hit) }) ?? 0
             let decision = webClick(routedIndex: nil, hitIndex: hitIndex)

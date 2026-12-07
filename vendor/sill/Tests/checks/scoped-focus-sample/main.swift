@@ -365,7 +365,8 @@ func republish(namesEditor: Bool) -> (opened: Int64, again: Int64?) {
 // publishes sequence 2 only when that callback named editor 0.
 func hostNamed(point: CGPoint, press: ScopedPopupClick.ActionLookup,
                fieldPress: ScopedPopupClick.ActionLookup = .lacks,
-               button: CGRect = CGRect(x: 60, y: 40, width: 16, height: 20)) -> Bool {
+               button: CGRect = CGRect(x: 60, y: 40, width: 16, height: 20),
+               received: ScopedPopupClick.ApplicationSurface? = nil) -> Bool {
     let roles = ["AXTextArea", "AXButton", "AXWebArea"]
     let editor = CGRect(x: 20, y: 25, width: 60, height: 50)
     let answers: [ScopedPopupClick.ActionLookup] = [fieldPress, press, .lacks]
@@ -378,11 +379,12 @@ func hostNamed(point: CGPoint, press: ScopedPopupClick.ActionLookup,
         roles: roles, routed: found.routed, hitIndex: 0, editorIndex: 0,
         pointerRole: pointer, popup: { _ in .absent },
         point: point, editorFrame: editor,
-        elementFrame: { $0 == 1 ? button : ($0 == 0 ? editor : nil) })
+        elementFrame: { $0 == 1 ? button : ($0 == 0 ? editor : nil) },
+        received: received)
     let naming = ScopedPopupClick.exactPointerClickNaming(
         roles: roles, press: answers, pointerRole: [false, false, false],
         routedIndex: target, verifiedHitIndex: 0, verifiedHitOnPath: true, editorIndex: 0,
-        point: point, editorFrame: editor, buttonFrame: button)
+        point: point, editorFrame: editor, buttonFrame: button, received: received)
     let changed = ScopedPopupClick.verifiedEditorRelationshipChanged(
         captured: naming.evidence, freshRoles: roles.map { $0 as String? },
         freshLeafIndex: 0, freshEditorIndex: 0, freshRoutedIndex: target)
@@ -402,12 +404,18 @@ let listedRetry = hostNamed(point: fieldPoint, press: .lists)
 let chromeNow = hostNamed(point: buttonPoint, press: .lists)
 let selfNow = hostNamed(point: fieldPoint, press: .lists, fieldPress: .lists)
 let wrappedFrame = CGRect(x: 10, y: 15, width: 80, height: 70)
-let wrappedChrome = hostNamed(point: buttonPoint, press: .lacks, button: wrappedFrame)
-    || hostNamed(point: buttonPoint, press: .unread, button: wrappedFrame)
-    || hostNamed(point: buttonPoint, press: .lists, button: wrappedFrame)
-let wrappedField = hostNamed(point: fieldPoint, press: .lacks, button: wrappedFrame)
-    && hostNamed(point: fieldPoint, press: .unread, button: wrappedFrame)
-    && hostNamed(point: fieldPoint, press: .lists, button: wrappedFrame)
+let wrappedChrome = hostNamed(point: buttonPoint, press: .lacks, button: wrappedFrame, received: .button)
+    || hostNamed(point: buttonPoint, press: .unread, button: wrappedFrame, received: .button)
+    || hostNamed(point: buttonPoint, press: .lists, button: wrappedFrame, received: .button)
+let wrappedField = hostNamed(point: fieldPoint, press: .lacks, button: wrappedFrame, received: .field)
+    && hostNamed(point: fieldPoint, press: .unread, button: wrappedFrame, received: .field)
+    && hostNamed(point: fieldPoint, press: .lists, button: wrappedFrame, received: .field)
+let leftField = hostNamed(point: buttonPoint, press: .lacks, button: wrappedFrame, received: .field)
+    && hostNamed(point: buttonPoint, press: .unread, button: wrappedFrame, received: .field)
+    && hostNamed(point: buttonPoint, press: .lists, button: wrappedFrame, received: .field)
+let leftButton = hostNamed(point: fieldPoint, press: .lacks, button: wrappedFrame, received: .button)
+    || hostNamed(point: fieldPoint, press: .unread, button: wrappedFrame, received: .button)
+    || hostNamed(point: fieldPoint, press: .lists, button: wrappedFrame, received: .button)
 let buttonAffordance = republish(namesEditor: paintedNow)
 let editableSurface = republish(namesEditor: surfaceNow && surfaceRetry)
 let listedField = republish(namesEditor: listedNow && listedRetry)
@@ -416,6 +424,8 @@ let freshButtonRole = republish(namesEditor: chromeNow)
 let unchangedField = republish(namesEditor: selfNow)
 let wrappedChromePublication = republish(namesEditor: wrappedChrome)
 let wrappedFieldPublication = republish(namesEditor: wrappedField)
+let leftFieldPublication = republish(namesEditor: leftField)
+let leftButtonPublication = republish(namesEditor: leftButton)
 check(buttonAffordance.opened == 1 && buttonAffordance.again == nil
       && editableSurface.opened == 1 && editableSurface.again == 2
       && listedField.opened == 1 && listedField.again == 2
@@ -423,8 +433,10 @@ check(buttonAffordance.opened == 1 && buttonAffordance.again == nil
       && freshButtonRole.opened == 1 && freshButtonRole.again == nil
       && unchangedField.opened == 1 && unchangedField.again == 2
       && wrappedChromePublication.opened == 1 && wrappedChromePublication.again == nil
-      && wrappedFieldPublication.opened == 1 && wrappedFieldPublication.again == 2,
-      "executes finalHitNamesEditor, ScopedFocusSampler.tap and sample: with editor 0 still focused, a painted button point publishes nothing for a missing or unreadable press, the editable surface publishes text sequence 2, a listed field re-tap publishes sequence 2, the outside point and listed button chrome publish nothing, a field that lists AXPress publishes sequence 2, and a wrapping frame publishes nothing at (68, 50) and sequence 2 at (38, 50)")
+      && wrappedFieldPublication.opened == 1 && wrappedFieldPublication.again == 2
+      && leftFieldPublication.opened == 1 && leftFieldPublication.again == 2
+      && leftButtonPublication.opened == 1 && leftButtonPublication.again == nil,
+      "executes finalHitNamesEditor, ScopedFocusSampler.tap and sample: with editor 0 still focused, a painted button point publishes nothing for a missing or unreadable press, the editable surface publishes text sequence 2, a listed field re-tap publishes sequence 2, the outside point and listed button chrome publish nothing, a field that lists AXPress publishes sequence 2, a reported button publishes nothing, and a reported field publishes sequence 2")
 
 // Static text 0, text area 1, ordinary button 2, popup group 3, web area 4. The group lists
 // AXPress or lacks it. A replaced label is the same route: the label is not an input once the

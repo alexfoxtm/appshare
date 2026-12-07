@@ -638,6 +638,7 @@ struct WebTap {
 func webTap(_ roles: [String], _ press: [ScopedPopupClick.ActionLookup], editor: Int, hit: Int = 0,
             popup: ScopedPopupClick.PopupCapability = .absent, popupAt: Int? = nil,
             point: CGPoint? = nil, editorFrame: CGRect? = nil, buttonFrame: CGRect? = nil,
+            received: ScopedPopupClick.ApplicationSurface? = nil,
             sink: (Int) -> Void) -> WebTap {
     var reads = [Int](repeating: 0, count: roles.count)
     let capability: (Int) -> ScopedPopupClick.PopupCapability = { $0 == popupAt ? popup : .absent }
@@ -652,13 +653,14 @@ func webTap(_ roles: [String], _ press: [ScopedPopupClick.ActionLookup], editor:
     let target = ScopedPopupClick.verifiedWebClickTarget(
         roles: roles, routed: found.routed, hitIndex: hit, editorIndex: editor,
         pointerRole: pointer, popup: capability, point: point, editorFrame: editorFrame,
-        elementFrame: buttonFrame.map { rect in { index in index == editor + 1 ? rect : nil } })
+        elementFrame: buttonFrame.map { rect in { index in index == editor + 1 ? rect : nil } },
+        received: received)
     precondition(reads == afterRoute, "choosing the click target reads no further action list")
     sink(target)
     let naming = ScopedPopupClick.exactPointerClickNaming(
         roles: roles, press: press, pointerRole: roles.map { _ in false },
         routedIndex: target, verifiedHitIndex: hit, verifiedHitOnPath: true, editorIndex: editor,
-        point: point, editorFrame: editorFrame, buttonFrame: buttonFrame)
+        point: point, editorFrame: editorFrame, buttonFrame: buttonFrame, received: received)
     // The host callback. The fresh path is the one the final hit already read. An unchanged
     // wrapper is not a new button. This is the decision that reopens the keyboard.
     let changed = ScopedPopupClick.verifiedEditorRelationshipChanged(
@@ -731,12 +733,12 @@ let outsideListed = narrowTap(.lists, outsideEditor)
 let selfPress = webTap(wrapped, [.lists, .lists, .lacks], editor: 0, point: onEditable,
                        editorFrame: narrowEditor, buttonFrame: narrowButton,
                        sink: { pressSink.append($0) })
-// A broad wrapper contains both in-editor points. Its accessibility frame hides the trailing
-// control, so (68, 50) belongs to that control and (38, 50) stays on the field.
+// A broad wrapper contains both in-editor points. The application reports which surface
+// received the point. (68, 50) is the button on the right layout and the field on the left.
 let broadButton = CGRect(x: 10, y: 15, width: 80, height: 70)
 let broadInside = webTap(wrapped, [.lacks, .lacks, .lacks], editor: 0, point: onPaintedButton,
                          editorFrame: narrowEditor, buttonFrame: broadButton,
-                         sink: { pressSink.append($0) })
+                         received: .button, sink: { pressSink.append($0) })
 // The listed field re-tap, again, after the retry reads the same roles. A leaf that newly
 // becomes a button still withholds the name. Both decisions are the host callback.
 let listedCapture = ScopedPopupClick.exactPointerClickNaming(
@@ -768,17 +770,19 @@ check(paintedLacks.target == 1 && !paintedLacks.named && !paintedLacks.refresh &
       && !ScopedPopupClick.finalHitNamesEditor(clickSucceeded: true, evidence: listedCapture,
                                               relationshipChanged: listedRetryChanged)
       && Array(pressSink.suffix(11)) == [1, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1],
-      "executes route, verifiedWebClickTarget, exactPointerClickNaming, verifiedEditorRelationshipChanged, finalHitNamesEditor and editorKeyboardRefresh: a button painted inside the editor takes its own point and does not name the field for a missing or unreadable press; the editable surface names editor 0; the point outside the editor stays on button 1; a listed re-tap of the field names it immediately, and a leaf that becomes a button does not; a field that lists AXPress names itself; a broad wrapper's trailing control owns (68, 50) and does not name the field")
+      "executes route, verifiedWebClickTarget, exactPointerClickNaming, verifiedEditorRelationshipChanged, finalHitNamesEditor and editorKeyboardRefresh: a button painted inside the editor takes its own point and does not name the field for a missing or unreadable press; the editable surface names editor 0; the point outside the editor stays on button 1; a listed re-tap of the field names it immediately, and a leaf that becomes a button does not; a field that lists AXPress names itself; a reported button surface at (68, 50) does not name the field")
 
-func broadTap(_ press: ScopedPopupClick.ActionLookup, _ point: CGPoint) -> WebTap {
+func broadTap(_ press: ScopedPopupClick.ActionLookup, _ point: CGPoint,
+              received: ScopedPopupClick.ApplicationSurface) -> WebTap {
     webTap(wrapped, [.lacks, press, .lacks], editor: 0, point: point,
-           editorFrame: narrowEditor, buttonFrame: broadButton, sink: { pressSink.append($0) })
+           editorFrame: narrowEditor, buttonFrame: broadButton, received: received,
+           sink: { pressSink.append($0) })
 }
-let broadFieldLacks = broadTap(.lacks, onEditable)
-let broadFieldUnread = broadTap(cannotComplete, onEditable)
-let broadFieldListed = broadTap(.lists, onEditable)
-let broadChromeUnread = broadTap(cannotComplete, onPaintedButton)
-let broadChromeListed = broadTap(.lists, onPaintedButton)
+let broadFieldLacks = broadTap(.lacks, onEditable, received: .field)
+let broadFieldUnread = broadTap(cannotComplete, onEditable, received: .field)
+let broadFieldListed = broadTap(.lists, onEditable, received: .field)
+let broadChromeUnread = broadTap(cannotComplete, onPaintedButton, received: .button)
+let broadChromeListed = broadTap(.lists, onPaintedButton, received: .button)
 let keptPainted = ScopedPopupClick.buttonOwnershipAfterFrameRead(
     kept: true, listsPress: true, point: onPaintedButton, editorFrame: narrowEditor, buttonFrame: nil)
 let keptField = ScopedPopupClick.buttonOwnershipAfterFrameRead(
@@ -794,7 +798,32 @@ check(broadFieldLacks.target == 0 && broadFieldLacks.named && broadFieldLacks.re
       && broadChromeUnread.target == 1 && !broadChromeUnread.named && !broadChromeUnread.refresh && broadChromeUnread.reads == [1, 1, 1]
       && broadChromeListed.target == 1 && !broadChromeListed.named && !broadChromeListed.refresh && broadChromeListed.reads == [1, 1, 0]
       && keptPainted && !keptField && movedOntoTap && !heldClear,
-      "executes verifiedWebClickTarget, wrappingButtonOwnsTap, buttonOwnershipAfterFrameRead and finalHitNamesEditor: a wrapper names editor 0 at (38, 50) for a missing, unreadable, or listed press and names nothing at (68, 50); a failed frame read keeps the earlier ownership; a button that moves onto the point owns it and one that stays clear does not")
+      "executes verifiedWebClickTarget, wrappingButtonOwnsTap, buttonOwnershipAfterFrameRead and finalHitNamesEditor: a wrapper names editor 0 at (38, 50) when the application reports the field and names nothing at (68, 50) when it reports the button; a failed frame read keeps the earlier ownership; a button that moves onto the point owns it and one that stays clear does not")
+
+// The same accessibility frames. The report is the only difference between the two painted
+// positions. No report leaves (68, 50) on the field. A reported button at (38, 50) does not.
+func layoutTap(_ press: ScopedPopupClick.ActionLookup, _ point: CGPoint,
+               _ received: ScopedPopupClick.ApplicationSurface?) -> WebTap {
+    webTap(wrapped, [.lacks, press, .lacks], editor: 0, point: point,
+           editorFrame: narrowEditor, buttonFrame: broadButton, received: received,
+           sink: { _ in })
+}
+let unreportedField = layoutTap(.lacks, onPaintedButton, nil)
+let leftFieldLacks = layoutTap(.lacks, onPaintedButton, .field)
+let leftFieldUnread = layoutTap(cannotComplete, onPaintedButton, .field)
+let leftFieldListed = layoutTap(.lists, onPaintedButton, .field)
+let leftButtonLacks = layoutTap(.lacks, onEditable, .button)
+let leftButtonUnread = layoutTap(cannotComplete, onEditable, .button)
+let leftButtonListed = layoutTap(.lists, onEditable, .button)
+check(unreportedField.target == 0 && unreportedField.named && unreportedField.refresh
+      && leftFieldLacks.target == 0 && leftFieldLacks.named && leftFieldLacks.reads == [1, 1, 1]
+      && leftFieldUnread.target == 0 && leftFieldUnread.named && leftFieldUnread.reads == [1, 1, 1]
+      && leftFieldListed.target == 1 && leftFieldListed.named && leftFieldListed.reads == [1, 1, 0]
+      && leftButtonLacks.target == 1 && !leftButtonLacks.named && !leftButtonLacks.refresh
+      && leftButtonLacks.reads == [1, 1, 1]
+      && leftButtonUnread.target == 1 && !leftButtonUnread.named && leftButtonUnread.reads == [1, 1, 1]
+      && leftButtonListed.target == 1 && !leftButtonListed.named && leftButtonListed.reads == [1, 1, 0],
+      "executes verifiedWebClickTarget, wrappingButtonOwnsTap and finalHitNamesEditor: without a report (68, 50) names editor 0; a field report there names editor 0 for every list; a button report at (38, 50) names nothing")
 
 // Group 3 lists AXPress and has a popup. Route returns before the pointer reader runs for 3.
 // The empty cache is not a false result. The reader runs once, the click stays on 3, and the
