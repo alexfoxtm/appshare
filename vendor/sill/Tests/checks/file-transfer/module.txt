@@ -1,3 +1,4 @@
+flags: -package-name sill
 Sources/SillHost/FileTransferCreditPolicy.swift
 Sources/SillHost/FramePacing.swift
 Sources/StreamProtocol/FileTransfer.swift

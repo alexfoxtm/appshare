@@ -1,2 +1,3 @@
+flags: -package-name sill
 Sources/StreamProtocol/*.swift
 iOSClient/ScopedSliderModel.swift

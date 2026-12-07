@@ -1,4 +1,4 @@
-flags: -parse-as-library
+flags: -parse-as-library -package-name sill
 Sources/SillHost/InlineFieldEditor.swift
 Sources/StreamProtocol/InlineFieldEdit.swift
 Sources/StreamProtocol/ScopedFieldEdit.swift

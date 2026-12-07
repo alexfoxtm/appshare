@@ -1,3 +1,4 @@
+flags: -package-name sill
 Sources/SillHost/ScopedPublication.swift
 Sources/StreamProtocol/StreamMessage.swift
 Sources/StreamProtocol/Audio.swift

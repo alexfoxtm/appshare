@@ -8,4 +8,4 @@ sed '/^import StreamProtocol$/d' "${4:-$WT/Sources/SillHost/PairingWindow.swift}
 cp "$WT/Sources/SillHost/OriginPolicy.swift" "$T/"
 sed '/^import StreamProtocol$/d' "$WT/Sources/SillHost/DoorPolicy.swift" > "$T/DoorPolicy.swift"   # AskLimits' quiet by an IPv6 /64
 cp "$SELF/main.swift" "$T/main.swift"
-swiftc -O "$T/"*.swift -o "$OUT" 2>&1 | grep -E "error" ; rm -rf "$T"
+swiftc -O -package-name sill "$T/"*.swift -o "$OUT" 2>&1 | grep -E "error" ; rm -rf "$T"

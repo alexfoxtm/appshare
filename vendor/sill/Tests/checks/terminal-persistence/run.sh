@@ -1,7 +1,7 @@
 #!/bin/bash
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-swiftc -emit-module -emit-library -module-name StreamProtocol Sources/StreamProtocol/*.swift \
+swiftc -package-name sill -emit-module -emit-library -module-name StreamProtocol Sources/StreamProtocol/*.swift \
     -emit-module-path "$out/StreamProtocol.swiftmodule" -o "$out/libStreamProtocol.dylib"
 bridge="$root/Sources/MacTerminalBridge"
 printf 'module MacTerminalBridge { header "%s/include/MacTerminalBridge.h" export * }\n' "$bridge" > "$out/module.modulemap"

@@ -1,4 +1,4 @@
-flags: -parse-as-library
+flags: -parse-as-library -package-name sill
 Sources/StreamProtocol/ScopedSlider.swift
 Sources/StreamProtocol/ScopedFieldEdit.swift
 Sources/StreamProtocol/SafeText.swift

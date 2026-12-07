@@ -1,4 +1,4 @@
-flags: -parse-as-library
+flags: -parse-as-library -package-name sill
 Sources/SillHost/ScopedAXPath.swift
 Sources/SillHost/ScopedFieldEditor.swift
 Sources/StreamProtocol/ScopedFieldEdit.swift

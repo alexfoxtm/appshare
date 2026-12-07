@@ -60,7 +60,7 @@ for name, file, old, new in MUTANTS:
         open(path, "w").write(text.replace(old, new, 1))
         files = [os.path.join(src, f) for f in sorted(os.listdir(src)) if f.endswith(".swift")]
         exe = os.path.join(t, "check")
-        c = subprocess.run(["swiftc", "-O", *files, os.path.join(HERE, "main.swift"), "-o", exe], capture_output=True, text=True)
+        c = subprocess.run(["swiftc", "-O", "-package-name", "sill", *files, os.path.join(HERE, "main.swift"), "-o", exe], capture_output=True, text=True)
         if c.returncode != 0:
             print(f"{name}: did not compile\n{c.stderr[:400]}"); continue
         r = subprocess.run([exe], capture_output=True, text=True, timeout=300)

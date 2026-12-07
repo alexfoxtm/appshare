@@ -11,5 +11,5 @@ sed '/^import StreamProtocol$/d' "$WT/Sources/SillHost/AddressList.swift" > "$T/
 cp "$WT/Sources/SillHost/OriginPolicy.swift" "$T/"
 sed '/^import StreamProtocol$/d' "${3:-$WT/Sources/SillMenuBar/PairingWindowAddress.swift}" > "$T/PairingWindowAddress.swift"
 cp "$SELF/main.swift" "$T/main.swift"
-swiftc -O "$T/"*.swift -o "$OUT" 2>&1 | grep -E "error|warning: .*(PairingWindowAddress|main)\.swift" || true
+swiftc -O -package-name sill "$T/"*.swift -o "$OUT" 2>&1 | grep -E "error|warning: .*(PairingWindowAddress|main)\.swift" || true
 rm -rf "$T"
