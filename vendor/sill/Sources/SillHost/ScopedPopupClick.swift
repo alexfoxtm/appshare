@@ -1090,21 +1090,44 @@ enum ScopedPopupClick {
             let fields = controls.filter { isField($0.role) }
             // A button whose own frame contains the point, and does not contain the field, is the
             // control that was painted there. A frame that contains the field is only a wrapper.
-            // The wrapper's painted mark is read from the field the shared application reported.
-            if buttons.contains(where: { button in !fields.contains { button.frame.contains($0.frame) } }) {
-                return .button
-            }
+            // When the point is inside that field, the paint decides: an expanded frame of a
+            // second button must not cover the open pixel between the two.
             let wrapped = fields.filter { field in
                 buttons.contains { $0.frame.contains(field.frame) }
             }
-            if !wrapped.isEmpty,
-               PaintedControl.contains(chosen.element, window: chosen.frame, point: mapped,
-                                       fields: wrapped.map(\.frame), editors: wrapped.map(\.element)) {
-                return .button
+            if !wrapped.isEmpty {
+                let paint = PaintedControl.contains(chosen.element, window: chosen.frame, point: mapped,
+                                                    fields: wrapped.map(\.frame), editors: wrapped.map(\.element),
+                                                    oneButton: soleButton(under: chosen.element, copy: api.copy))
+                return paint ? .button : .field
             }
-            if !fields.isEmpty { return .field }
             if !buttons.isEmpty { return .button }
+            if !fields.isEmpty { return .field }
             return nil
+        }
+
+        /// True when the window contains exactly one button. A second button keeps its own paint,
+        /// so the walk stops once two have been seen. A text element has no button inside it, and
+        /// a button's own children are not a second button, so a control that follows many siblings
+        /// is still counted.
+        private static func soleButton(under root: CFTypeRef, copy: CopyFn) -> Bool {
+            var count = 0
+            func walk(_ element: CFTypeRef, _ depth: Int) {
+                guard count < 2, depth < 8 else { return }
+                if let kind = role(of: element, copy: copy) {
+                    if isButton(kind) {
+                        count += 1
+                        return
+                    }
+                    if isField(kind) { return }
+                }
+                for child in elements(element, kAXChildrenAttribute, copy: copy) {
+                    walk(child, depth + 1)
+                    if count > 1 { return }
+                }
+            }
+            walk(root, 0)
+            return count == 1
         }
 
         /// Buttons and fields whose frames contain `point`. Children that miss the point do not
@@ -1143,14 +1166,14 @@ enum ScopedPopupClick {
 
         /// The control drawn in the selected window. A wrapping accessibility frame contains the
         /// field and is not this control. The field's own frame, read from that application, is
-        /// the editable surface. A mark with no pixel inside it is the control unless the field
-        /// reported an ink color and every pixel of the mark lies closer to the field than to that
-        /// ink. A mark with a pixel inside it is the control when a color that surrounds one of
-        /// its own pixels meets the field on two sides that do not share an edge, or when that
-        /// color is enclosed by one other color. Marks that meet at one field pixel are one
-        /// control. Field color belongs to that control only when the nearest mark on the left and
-        /// the nearest mark on the right are that same control. This does not invent the control's
-        /// frame and does not read an action list.
+        /// the editable surface. A mark with no pixel inside it is the control unless the field's
+        /// characters draw it. A character draws the mark on its line that meets the bounds it
+        /// reports, including the mark beside those bounds. A mark with a pixel inside it is the
+        /// control when a color that surrounds one of its own pixels meets the field on two sides
+        /// that do not share an edge, or when that color is enclosed by one other color. Field
+        /// color between paint belongs to the control when the window has one button, or when the
+        /// paint on both sides is the same mark. This does not invent the control's frame and does
+        /// not read an action list.
         private enum PaintedControl {
             private typealias GetWindowFn = @convention(c) (CFTypeRef, UnsafeMutablePointer<UInt32>) -> AXError
             private typealias CreateImageFn = @convention(c) (CGRect, CGWindowListOption.RawValue, CGWindowID, CGWindowImageOption.RawValue) -> CGImage?
@@ -1171,13 +1194,14 @@ enum ScopedPopupClick {
                 return unsafeBitCast(symbol, to: T.self)
             }
 
-            static func contains(_ element: CFTypeRef, window: CGRect, point: CGPoint, fields: [CGRect], editors: [CFTypeRef]) -> Bool {
+            static func contains(_ element: CFTypeRef, window: CGRect, point: CGPoint, fields: [CGRect], editors: [CFTypeRef], oneButton: Bool) -> Bool {
                 guard window.width > 0, window.height > 0, !fields.isEmpty else { return false }
                 guard point.x >= window.minX, point.y >= window.minY,
                       point.x <= window.maxX, point.y <= window.maxY else { return false }
                 guard let image = capture(element), image.width > 1, image.height > 1,
                       let bytes = image.dataProvider?.data, let pointer = CFDataGetBytePtr(bytes) else { return false }
-                return painted(pointer, image: image, window: window, point: point, fields: fields, ink: textColor(of: editors))
+                return painted(pointer, image: image, window: window, point: point, fields: fields,
+                               writing: textBounds(of: editors), oneButton: oneButton)
             }
 
             private static func capture(_ element: CFTypeRef) -> CGImage? {
@@ -1214,9 +1238,12 @@ enum ScopedPopupClick {
                 return blue | (green << 8) | (red << 16)
             }
 
-            /// The field's reported ink, packed the same way as a captured pixel. An empty field has none.
-            private static func textColor(of editors: [CFTypeRef]) -> UInt32? {
-                guard let copy = api?.copy else { return nil }
+            /// The bounds of each character the field reports. An empty field draws nothing. A
+            /// zero-width character still occupies its line. The bounds use the same screen space
+            /// as the field frame.
+            private static func textBounds(of editors: [CFTypeRef]) -> [CGRect] {
+                guard let copy = api?.copy, let copyParameterized else { return [] }
+                var bounds: [CGRect] = []
                 for editor in editors {
                     guard let raw = attribute(editor, kAXNumberOfCharactersAttribute as CFString, copy: copy) else { continue }
                     let count: Int
@@ -1227,46 +1254,25 @@ enum ScopedPopupClick {
                     } else {
                         continue
                     }
-                    guard count > 0, let copyParameterized else { continue }
-                    var range = CFRange(location: 0, length: 1)
-                    guard let parameter = AXValueCreate(.cfRange, &range) else { continue }
-                    var styled: CFTypeRef?
-                    guard copyParameterized(editor, kAXAttributedStringForRangeParameterizedAttribute as CFString, parameter, &styled) == .success,
-                          let attributed = styled as? NSAttributedString, attributed.length > 0 else { continue }
-                    let key = NSAttributedString.Key(kAXForegroundColorTextAttribute.takeUnretainedValue() as String)
-                    if let packed = packed(attributed.attribute(key, at: 0, effectiveRange: nil)) { return packed }
+                    guard count > 0 else { continue }
+                    for index in 0..<count {
+                        var range = CFRange(location: index, length: 1)
+                        guard let parameter = AXValueCreate(.cfRange, &range) else { continue }
+                        var value: CFTypeRef?
+                        guard copyParameterized(editor, kAXBoundsForRangeParameterizedAttribute as CFString, parameter, &value) == .success,
+                              let value, CFGetTypeID(value) == AXValueGetTypeID() else { continue }
+                        var rect = CGRect.zero
+                        guard AXValueGetValue(unsafeBitCast(value, to: AXValue.self), .cgRect, &rect),
+                              rect.origin.x.isFinite, rect.origin.y.isFinite,
+                              rect.width.isFinite, rect.height.isFinite, rect.height > 0 else { continue }
+                        bounds.append(rect)
+                    }
                 }
-                return nil
-            }
-
-            private static func packed(_ value: Any?) -> UInt32? {
-                guard let value else { return nil }
-                let object = value as CFTypeRef
-                let color: NSColor?
-                if CFGetTypeID(object) == CGColor.typeID {
-                    color = NSColor(cgColor: unsafeBitCast(object, to: CGColor.self))
-                } else {
-                    color = value as? NSColor
-                }
-                guard let rgb = color?.usingColorSpace(.deviceRGB) else { return nil }
-                func byte(_ channel: CGFloat) -> UInt32 {
-                    let scaled = (channel * 255).rounded()
-                    if !scaled.isFinite || scaled <= 0 { return 0 }
-                    if scaled >= 255 { return 255 }
-                    return UInt32(scaled)
-                }
-                return byte(rgb.blueComponent) | (byte(rgb.greenComponent) << 8) | (byte(rgb.redComponent) << 16)
-            }
-
-            private static func channelDistance(_ left: UInt32, _ right: UInt32) -> Int {
-                func channel(_ value: UInt32, _ shift: UInt32) -> Int { Int((value >> shift) & 0xff) }
-                return abs(channel(left, 0) - channel(right, 0))
-                    + abs(channel(left, 8) - channel(right, 8))
-                    + abs(channel(left, 16) - channel(right, 16))
+                return bounds
             }
 
             private static func painted(_ pointer: UnsafePointer<UInt8>, image: CGImage, window: CGRect,
-                                        point: CGPoint, fields: [CGRect], ink: UInt32?) -> Bool {
+                                        point: CGPoint, fields: [CGRect], writing: [CGRect], oneButton: Bool) -> Bool {
                 let width = image.width
                 let height = image.height
                 let stride = image.bytesPerRow
@@ -1277,6 +1283,7 @@ enum ScopedPopupClick {
                 let py = Int(pixel.y.rounded())
                 guard px >= 0, py >= 0, px < width, py < height else { return false }
                 let directions = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                let lines = writing.map { imageFrame($0, window: window, width: width, height: height) }
                 for field in fields {
                     guard field.width > 0, field.height > 0, field.contains(point) else { continue }
                     let area = imageFrame(field, window: window, width: width, height: height)
@@ -1303,6 +1310,50 @@ enum ScopedPopupClick {
                     }
                     func inside(_ x: Int, _ y: Int) -> Bool {
                         x >= x0 && y >= y0 && x < x1 && y < y1 && member[offset(x, y)]
+                    }
+                    /// The character draws this mark when the mark is the nearest paint on a row
+                    /// of the bounds the character reports. The bounds can sit just beside the
+                    /// pixels the field actually drew.
+                    func characterDraws(_ indexes: [Int]) -> Bool {
+                        guard !lines.isEmpty else { return false }
+                        let members = Set(indexes)
+                        for line in lines {
+                            let top = max(y0, Int(line.minY.rounded(.down)))
+                            let bottom = min(y1, Int(line.maxY.rounded(.up)))
+                            guard top < bottom else { continue }
+                            let left = Int(line.minX.rounded(.down))
+                            let right = Int(line.maxX.rounded(.up))
+                            for y in top..<bottom {
+                                var best = Int.max
+                                var drawn = false
+                                func note(_ x: Int, _ distance: Int) {
+                                    guard x >= x0, x < x1, distance < best, sample(x, y) != surface else { return }
+                                    best = distance
+                                    drawn = members.contains(offset(x, y))
+                                }
+                                let innerL = max(x0, min(left, x1))
+                                let innerR = min(x1, max(innerL, right))
+                                if innerL < innerR {
+                                    for x in innerL..<innerR { note(x, 0) }
+                                }
+                                var x = innerL - 1
+                                var steps = 1
+                                while x >= x0 {
+                                    if sample(x, y) != surface { note(x, steps); break }
+                                    x -= 1
+                                    steps += 1
+                                }
+                                x = innerR
+                                steps = 1
+                                while x < x1 {
+                                    if sample(x, y) != surface { note(x, steps); break }
+                                    x += 1
+                                    steps += 1
+                                }
+                                if drawn { return true }
+                            }
+                        }
+                        return false
                     }
                     var nextControl = 0
                     for y in y0..<y1 {
@@ -1333,16 +1384,7 @@ enum ScopedPopupClick {
                             }
                             var owns = false
                             if !interior {
-                                var fieldInk = ink != nil
-                                if let ink {
-                                    for index in indexes where fieldInk {
-                                        let pixel = sample(x0 + index % spanWidth, y0 + index / spanWidth)
-                                        if channelDistance(pixel, surface) >= channelDistance(pixel, ink) {
-                                            fieldInk = false
-                                        }
-                                    }
-                                }
-                                owns = !fieldInk
+                                owns = !characterDraws(indexes)
                             } else {
                                 var buckets: [UInt32: [Int]] = [:]
                                 for index in indexes {
@@ -1388,33 +1430,6 @@ enum ScopedPopupClick {
                         }
                     }
                     if sample(px, py) == surface {
-                        var parent = Array(0...nextControl)
-                        func root(_ id: Int) -> Int {
-                            var current = id
-                            while parent[current] != current {
-                                parent[current] = parent[parent[current]]
-                                current = parent[current]
-                            }
-                            return current
-                        }
-                        if nextControl > 1 {
-                            for y in y0..<y1 {
-                                for x in x0..<x1 where control[offset(x, y)] == 0 {
-                                    var joined = 0
-                                    for (dx, dy) in directions {
-                                        let nx = x + dx, ny = y + dy
-                                        guard nx >= x0, ny >= y0, nx < x1, ny < y1 else { continue }
-                                        let id = control[offset(nx, ny)]
-                                        guard id != 0 else { continue }
-                                        if joined == 0 {
-                                            joined = id
-                                        } else if root(id) != root(joined) {
-                                            parent[root(id)] = root(joined)
-                                        }
-                                    }
-                                }
-                            }
-                        }
                         var west = 0
                         var east = 0
                         var column = px - 1
@@ -1429,7 +1444,7 @@ enum ScopedPopupClick {
                             if id != 0 { east = id; break }
                             column += 1
                         }
-                        if west != 0, root(west) == root(east) { return true }
+                        if west != 0, east != 0, oneButton || west == east { return true }
                     }
                 }
                 return false
