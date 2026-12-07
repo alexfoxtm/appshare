@@ -1096,9 +1096,10 @@ enum ScopedPopupClick {
             }
             let wrapped = fields.filter { field in
                 buttons.contains { $0.frame.contains(field.frame) }
-            }.map(\.frame)
+            }
             if !wrapped.isEmpty,
-               PaintedControl.contains(chosen.element, window: chosen.frame, point: mapped, fields: wrapped) {
+               PaintedControl.contains(chosen.element, window: chosen.frame, point: mapped,
+                                       fields: wrapped.map(\.frame), editors: wrapped.map(\.element)) {
                 return .button
             }
             if !fields.isEmpty { return .field }
@@ -1109,8 +1110,8 @@ enum ScopedPopupClick {
         /// Buttons and fields whose frames contain `point`. Children that miss the point do not
         /// spend the 24-child budget, so a control that follows them is still visited. At most 24
         /// children that contain the point are descended into.
-        private static func controlsContaining(_ point: CGPoint, under root: CFTypeRef, copy: CopyFn) -> [(role: String, frame: CGRect)] {
-            var found: [(role: String, frame: CGRect)] = []
+        private static func controlsContaining(_ point: CGPoint, under root: CFTypeRef, copy: CopyFn) -> [(role: String, frame: CGRect, element: CFTypeRef)] {
+            var found: [(role: String, frame: CGRect, element: CFTypeRef)] = []
             var visits = 0
             func walk(_ element: CFTypeRef, _ depth: Int) {
                 guard depth < 8, visits < 80 else { return }
@@ -1118,7 +1119,7 @@ enum ScopedPopupClick {
                 let rect = frame(of: element, copy: copy)
                 if let rect, !rect.contains(point) { return }
                 if let rect, let role = role(of: element, copy: copy), isButton(role) || isField(role) {
-                    found.append((role, rect))
+                    found.append((role, rect, element))
                 }
                 var accepted = 0
                 for child in elements(element, kAXChildrenAttribute, copy: copy) {
@@ -1142,18 +1143,27 @@ enum ScopedPopupClick {
 
         /// The control drawn in the selected window. A wrapping accessibility frame contains the
         /// field and is not this control. The field's own frame, read from that application, is
-        /// the editable surface. The control is paint whose own color meets that surface on a
-        /// boundary that turns a corner, including where the paint meets the field's edge. A glyph
-        /// meets the surface only along the straight edge where its line box clips it, so the ink
-        /// stays the field. A mark drawn on the control, and field color enclosed by the control,
-        /// belong to the control. This does not invent the control's frame and does not read an
-        /// action list.
+        /// the editable surface. A mark with no pixel inside it is the control unless the field
+        /// reported an ink color and every pixel of the mark lies closer to the field than to that
+        /// ink. A mark with a pixel inside it is the control when a color that surrounds one of
+        /// its own pixels meets the field on two sides that do not share an edge, or when that
+        /// color is enclosed by one other color. Marks that meet at one field pixel are one
+        /// control. Field color belongs to that control only when the nearest mark on the left and
+        /// the nearest mark on the right are that same control. This does not invent the control's
+        /// frame and does not read an action list.
         private enum PaintedControl {
             private typealias GetWindowFn = @convention(c) (CFTypeRef, UnsafeMutablePointer<UInt32>) -> AXError
             private typealias CreateImageFn = @convention(c) (CGRect, CGWindowListOption.RawValue, CGWindowID, CGWindowImageOption.RawValue) -> CGImage?
+            private typealias ParameterFn = @convention(c) (CFTypeRef, CFString, CFTypeRef, UnsafeMutablePointer<CFTypeRef?>) -> AXError
 
             private static let getWindow: GetWindowFn? = load("AXUIElementGetWindow") ?? load("_AXUIElementGetWindow")
             private static let createImage: CreateImageFn? = load("CGWindowListCreateImage")
+            private static let copyParameterized: ParameterFn? = {
+                let handle = dlopen("/System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/HIServices.framework/Versions/A/HIServices", RTLD_LAZY)
+                guard let symbol = dlsym(handle, "AXUIElementCopyParameterizedAttributeValue")
+                    ?? dlsym(UnsafeMutableRawPointer(bitPattern: -2), "AXUIElementCopyParameterizedAttributeValue") else { return nil }
+                return unsafeBitCast(symbol, to: ParameterFn.self)
+            }()
 
             private static func load<T>(_ name: String) -> T? {
                 let handle = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY)
@@ -1161,13 +1171,13 @@ enum ScopedPopupClick {
                 return unsafeBitCast(symbol, to: T.self)
             }
 
-            static func contains(_ element: CFTypeRef, window: CGRect, point: CGPoint, fields: [CGRect]) -> Bool {
+            static func contains(_ element: CFTypeRef, window: CGRect, point: CGPoint, fields: [CGRect], editors: [CFTypeRef]) -> Bool {
                 guard window.width > 0, window.height > 0, !fields.isEmpty else { return false }
                 guard point.x >= window.minX, point.y >= window.minY,
                       point.x <= window.maxX, point.y <= window.maxY else { return false }
                 guard let image = capture(element), image.width > 1, image.height > 1,
                       let bytes = image.dataProvider?.data, let pointer = CFDataGetBytePtr(bytes) else { return false }
-                return painted(pointer, image: image, window: window, point: point, fields: fields)
+                return painted(pointer, image: image, window: window, point: point, fields: fields, ink: textColor(of: editors))
             }
 
             private static func capture(_ element: CFTypeRef) -> CGImage? {
@@ -1204,8 +1214,59 @@ enum ScopedPopupClick {
                 return blue | (green << 8) | (red << 16)
             }
 
+            /// The field's reported ink, packed the same way as a captured pixel. An empty field has none.
+            private static func textColor(of editors: [CFTypeRef]) -> UInt32? {
+                guard let copy = api?.copy else { return nil }
+                for editor in editors {
+                    guard let raw = attribute(editor, kAXNumberOfCharactersAttribute as CFString, copy: copy) else { continue }
+                    let count: Int
+                    if let value = raw as? Int {
+                        count = value
+                    } else if let number = raw as? NSNumber {
+                        count = number.intValue
+                    } else {
+                        continue
+                    }
+                    guard count > 0, let copyParameterized else { continue }
+                    var range = CFRange(location: 0, length: 1)
+                    guard let parameter = AXValueCreate(.cfRange, &range) else { continue }
+                    var styled: CFTypeRef?
+                    guard copyParameterized(editor, kAXAttributedStringForRangeParameterizedAttribute as CFString, parameter, &styled) == .success,
+                          let attributed = styled as? NSAttributedString, attributed.length > 0 else { continue }
+                    let key = NSAttributedString.Key(kAXForegroundColorTextAttribute.takeUnretainedValue() as String)
+                    if let packed = packed(attributed.attribute(key, at: 0, effectiveRange: nil)) { return packed }
+                }
+                return nil
+            }
+
+            private static func packed(_ value: Any?) -> UInt32? {
+                guard let value else { return nil }
+                let object = value as CFTypeRef
+                let color: NSColor?
+                if CFGetTypeID(object) == CGColor.typeID {
+                    color = NSColor(cgColor: unsafeBitCast(object, to: CGColor.self))
+                } else {
+                    color = value as? NSColor
+                }
+                guard let rgb = color?.usingColorSpace(.deviceRGB) else { return nil }
+                func byte(_ channel: CGFloat) -> UInt32 {
+                    let scaled = (channel * 255).rounded()
+                    if !scaled.isFinite || scaled <= 0 { return 0 }
+                    if scaled >= 255 { return 255 }
+                    return UInt32(scaled)
+                }
+                return byte(rgb.blueComponent) | (byte(rgb.greenComponent) << 8) | (byte(rgb.redComponent) << 16)
+            }
+
+            private static func channelDistance(_ left: UInt32, _ right: UInt32) -> Int {
+                func channel(_ value: UInt32, _ shift: UInt32) -> Int { Int((value >> shift) & 0xff) }
+                return abs(channel(left, 0) - channel(right, 0))
+                    + abs(channel(left, 8) - channel(right, 8))
+                    + abs(channel(left, 16) - channel(right, 16))
+            }
+
             private static func painted(_ pointer: UnsafePointer<UInt8>, image: CGImage, window: CGRect,
-                                        point: CGPoint, fields: [CGRect]) -> Bool {
+                                        point: CGPoint, fields: [CGRect], ink: UInt32?) -> Bool {
                 let width = image.width
                 let height = image.height
                 let stride = image.bytesPerRow
@@ -1215,6 +1276,7 @@ enum ScopedPopupClick {
                 let px = Int(pixel.x.rounded())
                 let py = Int(pixel.y.rounded())
                 guard px >= 0, py >= 0, px < width, py < height else { return false }
+                let directions = [(-1, 0), (1, 0), (0, -1), (0, 1)]
                 for field in fields {
                     guard field.width > 0, field.height > 0, field.contains(point) else { continue }
                     let area = imageFrame(field, window: window, width: width, height: height)
@@ -1234,16 +1296,19 @@ enum ScopedPopupClick {
                     let spanWidth = x1 - x0
                     var seen = [Bool](repeating: false, count: span)
                     var member = [Bool](repeating: false, count: span)
-                    var control = [Bool](repeating: false, count: span)
+                    var control = [Int](repeating: 0, count: span)
                     func offset(_ x: Int, _ y: Int) -> Int { (y - y0) * spanWidth + (x - x0) }
                     func sample(_ x: Int, _ y: Int) -> UInt32 {
                         color(pointer, at: y * stride + x * step, step: step)
                     }
-                    func differs(_ x: Int, _ y: Int) -> Bool { sample(x, y) != surface }
+                    func inside(_ x: Int, _ y: Int) -> Bool {
+                        x >= x0 && y >= y0 && x < x1 && y < y1 && member[offset(x, y)]
+                    }
+                    var nextControl = 0
                     for y in y0..<y1 {
                         for x in x0..<x1 {
                             let start = offset(x, y)
-                            guard differs(x, y), !seen[start] else { continue }
+                            guard sample(x, y) != surface, !seen[start] else { continue }
                             var stack = [(x, y)]
                             seen[start] = true
                             var indexes: [Int] = []
@@ -1251,74 +1316,120 @@ enum ScopedPopupClick {
                                 let index = offset(cx, cy)
                                 member[index] = true
                                 indexes.append(index)
-                                for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                                for (dx, dy) in directions {
                                     let nx = cx + dx, ny = cy + dy
                                     guard nx >= x0, ny >= y0, nx < x1, ny < y1 else { continue }
                                     let next = offset(nx, ny)
-                                    guard differs(nx, ny), !seen[next] else { continue }
+                                    guard sample(nx, ny) != surface, !seen[next] else { continue }
                                     seen[next] = true
                                     stack.append((nx, ny))
                                 }
                             }
-                            // One color meets the field on opposite sides, so that outline turns
-                            // a corner. A glyph meets the field only where its line box clips the
-                            // ink, and that clip faces one way. The whole mark stays the control.
-                            var turns = false
-                            var visited = [Bool](repeating: false, count: span)
-                            for index in indexes where !turns {
-                                guard !visited[index] else { continue }
-                                let paint = sample(x0 + index % spanWidth, y0 + index / spanWidth)
-                                var blob = [index]
-                                visited[index] = true
-                                var west = false, east = false, north = false, south = false
-                                var head = 0
-                                while head < blob.count {
-                                    let current = blob[head]
-                                    head += 1
-                                    let lx = x0 + current % spanWidth
-                                    let ly = y0 + current / spanWidth
-                                    for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                                        let nx = lx + dx, ny = ly + dy
-                                        let inside = nx >= x0 && ny >= y0 && nx < x1 && ny < y1
-                                            && member[offset(nx, ny)]
-                                        if !inside {
+                            var interior = false
+                            for index in indexes where !interior {
+                                let lx = x0 + index % spanWidth
+                                let ly = y0 + index / spanWidth
+                                interior = directions.allSatisfy { inside(lx + $0.0, ly + $0.1) }
+                            }
+                            var owns = false
+                            if !interior {
+                                var fieldInk = ink != nil
+                                if let ink {
+                                    for index in indexes where fieldInk {
+                                        let pixel = sample(x0 + index % spanWidth, y0 + index / spanWidth)
+                                        if channelDistance(pixel, surface) >= channelDistance(pixel, ink) {
+                                            fieldInk = false
+                                        }
+                                    }
+                                }
+                                owns = !fieldInk
+                            } else {
+                                var buckets: [UInt32: [Int]] = [:]
+                                for index in indexes {
+                                    buckets[sample(x0 + index % spanWidth, y0 + index / spanWidth), default: []].append(index)
+                                }
+                                for (paint, cells) in buckets where !owns {
+                                    var west = false, east = false, north = false, south = false
+                                    var exit: UInt32?
+                                    var oneExit = true
+                                    var thick = false
+                                    for index in cells {
+                                        let lx = x0 + index % spanWidth
+                                        let ly = y0 + index / spanWidth
+                                        var surrounded = true
+                                        for (dx, dy) in directions {
+                                            let nx = lx + dx, ny = ly + dy
+                                            let same = inside(nx, ny) && sample(nx, ny) == paint
+                                            if !same { surrounded = false }
+                                            if same { continue }
+                                            if inside(nx, ny) {
+                                                let other = sample(nx, ny)
+                                                if let exit, exit != other { oneExit = false } else { exit = other }
+                                                continue
+                                            }
                                             if dx < 0 { west = true }
                                             if dx > 0 { east = true }
                                             if dy < 0 { north = true }
                                             if dy > 0 { south = true }
-                                            continue
                                         }
-                                        let next = offset(nx, ny)
-                                        guard !visited[next], sample(nx, ny) == paint else { continue }
-                                        visited[next] = true
-                                        blob.append(next)
+                                        if surrounded { thick = true }
                                     }
+                                    let enclosed = thick && !west && !east && !north && !south && exit != nil && oneExit
+                                    owns = (thick && ((west && east) || (north && south))) || enclosed
                                 }
-                                turns = (west && east) || (north && south)
                             }
-                            if turns {
-                                for index in indexes { control[index] = true }
-                                if control[offset(px, py)] { return true }
+                            if owns {
+                                nextControl += 1
+                                let id = nextControl
+                                for index in indexes { control[index] = id }
+                                if member[offset(px, py)] { return true }
                             }
                             for index in indexes { member[index] = false }
                         }
                     }
-                    // Field color between the paint is enclosed by the control, including where
-                    // the mark is split and the point sits in the opening.
                     if sample(px, py) == surface {
-                        var west = false
-                        var east = false
-                        var column = x0
-                        while column < px {
-                            if control[offset(column, py)] { west = true; break }
-                            column += 1
+                        var parent = Array(0...nextControl)
+                        func root(_ id: Int) -> Int {
+                            var current = id
+                            while parent[current] != current {
+                                parent[current] = parent[parent[current]]
+                                current = parent[current]
+                            }
+                            return current
+                        }
+                        if nextControl > 1 {
+                            for y in y0..<y1 {
+                                for x in x0..<x1 where control[offset(x, y)] == 0 {
+                                    var joined = 0
+                                    for (dx, dy) in directions {
+                                        let nx = x + dx, ny = y + dy
+                                        guard nx >= x0, ny >= y0, nx < x1, ny < y1 else { continue }
+                                        let id = control[offset(nx, ny)]
+                                        guard id != 0 else { continue }
+                                        if joined == 0 {
+                                            joined = id
+                                        } else if root(id) != root(joined) {
+                                            parent[root(id)] = root(joined)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        var west = 0
+                        var east = 0
+                        var column = px - 1
+                        while column >= x0 {
+                            let id = control[offset(column, py)]
+                            if id != 0 { west = id; break }
+                            column -= 1
                         }
                         column = px + 1
                         while column < x1 {
-                            if control[offset(column, py)] { east = true; break }
+                            let id = control[offset(column, py)]
+                            if id != 0 { east = id; break }
                             column += 1
                         }
-                        if west && east { return true }
+                        if west != 0, root(west) == root(east) { return true }
                     }
                 }
                 return false
