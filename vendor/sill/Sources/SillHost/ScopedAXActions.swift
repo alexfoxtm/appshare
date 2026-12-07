@@ -513,6 +513,9 @@ final class ScopedAXActions {
         let collectionItem = attribute == kAXSelectedChildrenAttribute
         let itemLeaf: AXUIElement? = collectionItem ? nodes[0] : nil
         let itemSection: AXUIElement? = collectionItem ? nodes[found.item + 1] : nil
+        // A view can be reused for another item while keeping its AX object. Its name is read once here and
+        // compared on the fresh hit, so a reused row that now names another mailbox is not selected.
+        let rowName = access.readString(row, kAXTitleAttribute)
         // Mail's outline body was routed through this cell. The fresh hit has to show the same one.
         // An ordinary row, a table cell and a collection item have none.
         let directCell: AXUIElement? = bodyCell.map { nodes[$0] }
@@ -523,7 +526,7 @@ final class ScopedAXActions {
         func refusalNow() -> ScopedPopupClick.Refusal? {
             rowRefusal(row: row, container: container, at: point, justFocused: justFocused,
                        allowsAction: allowsAction, leaf: itemLeaf, section: itemSection, cell: directCell,
-                       unreadablePopup: unreadablePopup)
+                       unreadablePopup: unreadablePopup, rowName: rowName)
         }
         // The selection read after the fresh hit, the grant, then the same read once more. A single exact
         // singleton can be stale by the time the grant has been checked, so acceptance needs two reads that
@@ -602,7 +605,8 @@ final class ScopedAXActions {
     private func rowRefusal(row: AXUIElement, container: AXUIElement, at point: CGPoint, justFocused: Bool,
                             allowsAction: () -> Bool, leaf: AXUIElement? = nil,
                             section: AXUIElement? = nil, cell: AXUIElement? = nil,
-                            unreadablePopup: AXUIElement? = nil) -> ScopedPopupClick.Refusal? {
+                            unreadablePopup: AXUIElement? = nil,
+                            rowName: String? = nil) -> ScopedPopupClick.Refusal? {
         let access = ScopedAXAccess()
         func gate(_ hit: ScopedPopupClick.Hit, uncovered: Bool? = nil) -> ScopedPopupClick.Gate {
             ScopedPopupClick.rowWriteGate(
@@ -619,7 +623,8 @@ final class ScopedAXActions {
         let uncovered = pointUncovered(point)
         return ScopedPopupClick.refusal(gate(rowHit(at: point, row: row, container: container, access: access,
                                                     allowsAction: allowsAction, leaf: leaf, section: section,
-                                                    cell: cell, unreadablePopup: unreadablePopup), uncovered: uncovered))
+                                                    cell: cell, unreadablePopup: unreadablePopup,
+                                                    rowName: rowName), uncovered: uncovered))
     }
 
     /// The system's element at `point`, and this app's own element there, for a row selection: owned by this app,
@@ -628,7 +633,8 @@ final class ScopedAXActions {
     private func rowHit(at point: CGPoint, row: AXUIElement, container: AXUIElement,
                         access: ScopedAXAccess, allowsAction: () -> Bool, leaf: AXUIElement? = nil,
                         section: AXUIElement? = nil, cell: AXUIElement? = nil,
-                        unreadablePopup: AXUIElement? = nil) -> ScopedPopupClick.Hit {
+                        unreadablePopup: AXUIElement? = nil,
+                        rowName: String? = nil) -> ScopedPopupClick.Hit {
         let miss = ScopedPopupClick.Hit(ownerMatches: false, unprotected: false, inWindow: false, coversTarget: false)
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.05)
@@ -684,6 +690,8 @@ final class ScopedAXActions {
                                                                 cellPressIsBody: cellPressIsBody, row: row,
                                                                 container: container, leaf: leaf, section: section,
                                                                 cell: cell, unreadablePopup: unreadablePopup,
+                                                                rowName: rowName,
+                                                                name: { access.readString($0, kAXTitleAttribute) },
                                                                 same: { CFEqual($0, $1) }))
     }
 

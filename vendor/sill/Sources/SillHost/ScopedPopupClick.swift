@@ -350,15 +350,22 @@ enum ScopedPopupClick {
     /// `unreadablePopup` is the element whose popup read failed on the original tap. The fresh path has to still
     /// contain that same element. Plain text that replaces it, even in the same cell, is not that tap. Nil when no
     /// such read failed, so another plain text leaf in the same cell still selects the row.
+    /// `rowName` is the tapped row's own name, read before the tap resolved, and `name` reads a fresh element's
+    /// name. An Accessibility object can be reused for another item while staying the same object, so the row's
+    /// name has to stay with it too: a fresh row whose name differs, or cannot be read, is not the tapped row.
     static func rowStillHit<Node>(path: [Node], roles: [String?], subroles: [String?] = [], actions: [ActionLookup],
                                   web: Bool, cellPressIsBody: Bool = false, row: Node, container: Node,
                                   leaf: Node? = nil, section: Node? = nil, cell: Node? = nil,
-                                  unreadablePopup: Node? = nil,
+                                  unreadablePopup: Node? = nil, rowName: String? = nil,
+                                  name: ((Node) -> String?)? = nil,
                                   same: (Node, Node) -> Bool) -> Bool {
         guard let found = nativeSelection(roles: roles, subroles: subroles, actions: actions, web: web,
                                           cellPressIsBody: cellPressIsBody),
               found.item < path.count, found.container < path.count,
               same(path[found.item], row), same(path[found.container], container) else { return false }
+        if let rowName {
+            guard let name, name(path[found.item]) == rowName else { return false }
+        }
         if let leaf {
             guard same(path[0], leaf) else { return false }
         }
