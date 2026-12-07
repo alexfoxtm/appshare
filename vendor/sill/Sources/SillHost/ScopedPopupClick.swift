@@ -1234,30 +1234,23 @@ enum ScopedPopupClick {
                     let spanWidth = x1 - x0
                     var seen = [Bool](repeating: false, count: span)
                     var member = [Bool](repeating: false, count: span)
+                    var control = [Bool](repeating: false, count: span)
                     func offset(_ x: Int, _ y: Int) -> Int { (y - y0) * spanWidth + (x - x0) }
                     func sample(_ x: Int, _ y: Int) -> UInt32 {
                         color(pointer, at: y * stride + x * step, step: step)
                     }
                     func differs(_ x: Int, _ y: Int) -> Bool { sample(x, y) != surface }
-                    func outside(_ x: Int, _ y: Int) -> Bool {
-                        x < x0 || y < y0 || x >= x1 || y >= y1 || !member[offset(x, y)]
-                    }
                     for y in y0..<y1 {
                         for x in x0..<x1 {
                             let start = offset(x, y)
                             guard differs(x, y), !seen[start] else { continue }
                             var stack = [(x, y)]
                             seen[start] = true
-                            var minX = x, minY = y, maxX = x, maxY = y
-                            var paintedCounts: [UInt32: Int] = [:]
                             var indexes: [Int] = []
                             while let (cx, cy) = stack.popLast() {
-                                minX = min(minX, cx); minY = min(minY, cy)
-                                maxX = max(maxX, cx); maxY = max(maxY, cy)
                                 let index = offset(cx, cy)
                                 member[index] = true
                                 indexes.append(index)
-                                paintedCounts[sample(cx, cy), default: 0] += 1
                                 for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
                                     let nx = cx + dx, ny = cy + dy
                                     guard nx >= x0, ny >= y0, nx < x1, ny < y1 else { continue }
@@ -1267,58 +1260,65 @@ enum ScopedPopupClick {
                                     stack.append((nx, ny))
                                 }
                             }
-                            guard let body = paintedCounts.max(by: { $0.value < $1.value })?.key else {
-                                for index in indexes { member[index] = false }
-                                continue
-                            }
-                            // The body's own color meets the field. One straight run is where a
-                            // glyph's line box clips the ink. A boundary that changes column and
-                            // row turns a corner, so that paint is the control.
-                            var columns = Set<Int>()
-                            var rows = Set<Int>()
-                            for index in indexes {
-                                let lx = x0 + index % spanWidth
-                                let ly = y0 + index / spanWidth
-                                guard sample(lx, ly) == body else { continue }
-                                let meets = outside(lx - 1, ly) || outside(lx + 1, ly)
-                                    || outside(lx, ly - 1) || outside(lx, ly + 1)
-                                guard meets else { continue }
-                                columns.insert(lx)
-                                rows.insert(ly)
-                            }
-                            let control = columns.count > 1 && rows.count > 1
-                            if control, member[offset(px, py)] { return true }
-                            if control, px >= minX, py >= minY, px <= maxX, py <= maxY, !member[offset(px, py)] {
-                                var open = [Bool](repeating: false, count: span)
-                                var queue: [(Int, Int)] = []
-                                func reach(_ x: Int, _ y: Int) {
-                                    guard x >= minX, y >= minY, x <= maxX, y <= maxY else { return }
-                                    let index = offset(x, y)
-                                    guard !member[index], !open[index] else { return }
-                                    open[index] = true
-                                    queue.append((x, y))
-                                }
-                                for column in minX...maxX {
-                                    reach(column, minY)
-                                    reach(column, maxY)
-                                }
-                                for row in minY...maxY {
-                                    reach(minX, row)
-                                    reach(maxX, row)
-                                }
+                            // One color meets the field on opposite sides, so that outline turns
+                            // a corner. A glyph meets the field only where its line box clips the
+                            // ink, and that clip faces one way. The whole mark stays the control.
+                            var turns = false
+                            var visited = [Bool](repeating: false, count: span)
+                            for index in indexes where !turns {
+                                guard !visited[index] else { continue }
+                                let paint = sample(x0 + index % spanWidth, y0 + index / spanWidth)
+                                var blob = [index]
+                                visited[index] = true
+                                var west = false, east = false, north = false, south = false
                                 var head = 0
-                                while head < queue.count {
-                                    let (cx, cy) = queue[head]
+                                while head < blob.count {
+                                    let current = blob[head]
                                     head += 1
-                                    reach(cx - 1, cy)
-                                    reach(cx + 1, cy)
-                                    reach(cx, cy - 1)
-                                    reach(cx, cy + 1)
+                                    let lx = x0 + current % spanWidth
+                                    let ly = y0 + current / spanWidth
+                                    for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                                        let nx = lx + dx, ny = ly + dy
+                                        let inside = nx >= x0 && ny >= y0 && nx < x1 && ny < y1
+                                            && member[offset(nx, ny)]
+                                        if !inside {
+                                            if dx < 0 { west = true }
+                                            if dx > 0 { east = true }
+                                            if dy < 0 { north = true }
+                                            if dy > 0 { south = true }
+                                            continue
+                                        }
+                                        let next = offset(nx, ny)
+                                        guard !visited[next], sample(nx, ny) == paint else { continue }
+                                        visited[next] = true
+                                        blob.append(next)
+                                    }
                                 }
-                                if !open[offset(px, py)] { return true }
+                                turns = (west && east) || (north && south)
+                            }
+                            if turns {
+                                for index in indexes { control[index] = true }
+                                if control[offset(px, py)] { return true }
                             }
                             for index in indexes { member[index] = false }
                         }
+                    }
+                    // Field color between the paint is enclosed by the control, including where
+                    // the mark is split and the point sits in the opening.
+                    if sample(px, py) == surface {
+                        var west = false
+                        var east = false
+                        var column = x0
+                        while column < px {
+                            if control[offset(column, py)] { west = true; break }
+                            column += 1
+                        }
+                        column = px + 1
+                        while column < x1 {
+                            if control[offset(column, py)] { east = true; break }
+                            column += 1
+                        }
+                        if west && east { return true }
                     }
                 }
                 return false
