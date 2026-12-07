@@ -355,7 +355,7 @@ object Payloads {
               compactQuality: Boolean = false, fileReceive: Boolean = false, macTerminal: Boolean = false,
               virtualDesktop: Boolean = false, sessionCheck: Boolean = false,
               sessionThumbnails: Boolean = false, viewerModes: Boolean = false,
-              mirrorAutomaticControl: Boolean = false): Map<String, Any?> =
+              mirrorAutomaticControl: Boolean = false, approval: Boolean = false): Map<String, Any?> =
         linkedMapOf<String, Any?>("appVersion" to appVersion, "build" to build, "protocol" to 1, "device" to device.take(64)).apply {
             if (scopedScroll) put("scopedScroll", 1)
             if (sessionCheck) put("sessionCheck", 1)
@@ -402,6 +402,7 @@ object Payloads {
                 put("scopedAudio", AudioPlaybackWire.SCOPED_GENERATION)
                 put("audio", listOf(AudioPlaybackWire.AAC_ELD))
             }
+            if (approval) put("approval", 1)
         }
 
     /**

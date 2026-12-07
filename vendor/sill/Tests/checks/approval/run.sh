@@ -1,0 +1,22 @@
+#!/bin/bash
+# Approval codec, shared by Swift, C, and the PAM module. No mutants: the vectors are the oracle.
+here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=../common.sh
+source "$here/../common.sh"
+sdk="$(xcrun --sdk macosx --show-sdk-path)"
+xcrun swiftc -O -o "$out/approval-swift" \
+    Sources/ApprovalCore/Approval.swift \
+    Sources/ApprovalCore/ApprovalAttestation.swift \
+    Tests/checks/approval/main.swift
+"$out/approval-swift" "$here/vectors.txt"
+clang -fblocks -O2 -Wall -Werror -isysroot "$sdk" -mmacosx-version-min=14.0 \
+    -I Sources/pam_appshare \
+    Tests/checks/approval/test_approval.c \
+    Sources/pam_appshare/approval_codec.c \
+    Sources/pam_appshare/approval_verify.c \
+    Sources/pam_appshare/pam_appshare.c \
+    -framework Security -framework SystemConfiguration -framework CoreFoundation \
+    -lpam \
+    -o "$out/approval-c"
+"$out/approval-c" "$here/vectors.txt"
+echo "approval: ok"

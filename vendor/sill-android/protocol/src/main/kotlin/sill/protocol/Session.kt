@@ -74,6 +74,8 @@ interface SessionListener {
     /** Kind 209: explicit Mac → Galaxy file transfer message. The payload is only valid for this call. */
     fun onFileTransfer(payload: ByteArray) {}
     fun onMacTerminal(event: MacTerminal.Event) {}
+    /** Kind 220. The payload is only valid for this call. A decline is an empty result, never a password. */
+    fun onApproval(frame: ByteArray) {}
     /** Once, at the end. [goodbye] when the Mac said why; [error] for anything else. */
     fun onEnded(goodbye: Goodbye?, error: Throwable?) {}
 }
@@ -200,7 +202,8 @@ class Session(
             scopedMicSetup = paired, inlineLiteralInput = paired, scopedFieldTap = paired, scopedSlider = paired, inlineSubmit = paired,
             scopedSiblingFollow = paired, scopedWindowSwitch = paired, scopedFieldFocus = paired, compactQuality = paired,
             fileReceive = paired, macTerminal = supportsMacTerminal, virtualDesktop = paired, sessionCheck = paired,
-            sessionThumbnails = paired, viewerModes = supportsViewerModes, mirrorAutomaticControl = supportsViewerModes)
+            sessionThumbnails = paired, viewerModes = supportsViewerModes, mirrorAutomaticControl = supportsViewerModes,
+            approval = paired)
 
     /** Starts the reader and the timers; call after [connect], with the first viewport. */
     fun start(viewport: Map<String, Any?>) {
@@ -1418,6 +1421,11 @@ class Session(
             Kind.MAC_TERMINAL -> receiveMacTerminal(m.payload)
             Kind.FILE_TRANSFER -> {
                 if (paired && goodbye == null) listener.onFileTransfer(m.payload)
+            }
+            Kind.APPROVAL -> {
+                if (ApprovalPhone.mayPresent(paired, goodbye != null, windowList != null, windowList?.locked)) {
+                    listener.onApproval(m.payload)
+                }
             }
             else -> listener.onOther(m.kind, m.payload)
         }

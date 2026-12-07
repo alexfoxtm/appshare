@@ -202,6 +202,8 @@ public struct Hello: Codable, Sendable, Equatable {
     /// Negotiates detaching and replaying a paired viewer's running Mac terminal.
     public var macTerminalResume: Int?
     public var macTerminalPersistence: Int?
+    /// 1 from a paired phone that can approve sudo. Nil leaves sudo on the Mac password prompt.
+    public var approval: Int?
 
     public init(appVersion: String? = nil, build: String? = nil, protocol: Int? = nil, device: String? = nil,
                 audio: [String]? = nil, offConsoleView: Int? = nil) {

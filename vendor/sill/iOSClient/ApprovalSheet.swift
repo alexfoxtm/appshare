@@ -1,0 +1,33 @@
+import ApprovalCore
+import SwiftUI
+
+/// The phone's sheet. "Use Mac Password" declines. AppShare does not type the Mac password.
+/// ContentView, StreamScreen, and StreamClient do not present this view.
+struct ApprovalSheet: View {
+    let comparison: String
+    let onApprove: () -> Void
+    let onDecline: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AppShareDesign.Space.lg) {
+            Text("Approve sudo")
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(Color(hex: AppShareDesign.Neutral.text))
+            Text(comparison)
+                .font(.system(size: 32, weight: .regular, design: .monospaced))
+                .foregroundStyle(Color(hex: AppShareDesign.Neutral.text))
+                .frame(maxWidth: .infinity)
+            Text("Match this code on the Mac. AppShare does not type the Mac password.")
+                .font(.body)
+                .foregroundStyle(Color(hex: AppShareDesign.Neutral.supporting))
+            Button("Approve with Face ID", action: onApprove)
+                .buttonStyle(.borderedProminent)
+                .frame(maxWidth: .infinity, minHeight: AppShareDesign.MinTarget.ios)
+            Button("Use Mac Password", action: onDecline)
+                .buttonStyle(.bordered)
+                .frame(maxWidth: .infinity, minHeight: AppShareDesign.MinTarget.ios)
+        }
+        .padding(AppShareDesign.Space.xl)
+        .background(Color(hex: AppShareDesign.Neutral.canvas))
+    }
+}

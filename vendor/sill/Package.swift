@@ -6,6 +6,8 @@ let package = Package(
     platforms: [.macOS(.v14), .iOS(.v17)],
     products: [
         .library(name: "StreamProtocol", targets: ["StreamProtocol"]),
+        .library(name: "ApprovalCore", targets: ["ApprovalCore"]),
+        .executable(name: "ApprovalDaemon", targets: ["ApprovalDaemon"]),
         // The sound's code both apps share: AAC-ELD's encoder and decoder, the packetizer and the
         // playout. The iOS project links it beside StreamProtocol; SillHostCore depends on it.
         .library(name: "SillAudio", targets: ["SillAudio"]),
@@ -25,6 +27,23 @@ let package = Package(
     ],
     targets: [
         .target(name: "StreamProtocol"),
+        .target(name: "ApprovalCore"),
+        .target(
+            name: "ApprovalXPC",
+            dependencies: [],
+            path: "Sources",
+            sources: [
+                "ApprovalXPC/approval_xpc.c",
+                "pam_appshare/approval_verify.c",
+                "pam_appshare/approval_codec.c",
+            ],
+            publicHeadersPath: "ApprovalXPC/include",
+            linkerSettings: [
+                .linkedFramework("Security"),
+                .linkedFramework("CoreFoundation"),
+            ]
+        ),
+        .executableTarget(name: "ApprovalDaemon", dependencies: ["ApprovalCore", "ApprovalXPC"]),
         // AudioToolbox and Foundation only, and nothing of the wire, so the checks and the sound's
         // harness compile its files as they are (Tests/checks/audio-*, Scripts/audio).
         .target(name: "SillAudio"),
@@ -47,7 +66,7 @@ let package = Package(
         .executableTarget(name: "SignInVerifierHelper", dependencies: ["SignInVerifierCore"]),
         .target(name: "ScopedKeyboardBridge", linkerSettings: [.linkedFramework("ApplicationServices", .when(platforms: [.macOS]))]),
         .target(name: "MacTerminalBridge"),
-        .target(name: "SillHostCore", dependencies: ["StreamProtocol", "SillAudio", "SignInVerifierCore", "ScopedKeyboardBridge", "MacTerminalBridge"], path: "Sources/SillHost"),
+        .target(name: "SillHostCore", dependencies: ["StreamProtocol", "SillAudio", "SignInVerifierCore", "ScopedKeyboardBridge", "MacTerminalBridge", "ApprovalCore", "ApprovalXPC"], path: "Sources/SillHost"),
         .testTarget(name: "FileUploadTransportTests", dependencies: ["SillHostCore", "StreamProtocol"],
                     path: "Tests/checks/file-upload/transport"),
         // The command-line host: flags, the run loop, the Terminal permission hint.
@@ -58,7 +77,7 @@ let package = Package(
         .target(name: "IPadRefresh"),
         .executableTarget(name: "IPadRefreshCLI", dependencies: ["IPadRefresh"]),
         // The menu bar app: status item, Settings and Log windows (AppKit lifecycle, SwiftUI panes).
-        .executableTarget(name: "SillMenuBar", dependencies: ["SillHostCore", "StreamProtocol", "AppShareNetwork", "IPadRefresh"]),
+        .executableTarget(name: "SillMenuBar", dependencies: ["SillHostCore", "StreamProtocol", "AppShareNetwork", "IPadRefresh", "ApprovalCore"]),
         .testTarget(name: "MacPermissionsTests", dependencies: ["SillMenuBar", "SillHostCore"],
                     path: "Tests/checks/mac-permissions"),
         // Milestone 3 spike: virtual display + window move + capture. Its VirtualDisplay.swift

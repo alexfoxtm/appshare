@@ -221,6 +221,12 @@ private struct GeneralPane: View {
                                                                confirm: { model.updater.confirm() },
                                                                cancel: { model.updater.cancelUpdate() }))
             }
+            Section("Sudo") {
+                Text("A paired phone can approve sudo. AppShare does not type the Mac password.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Button("Approve sudo from this phone") { ApprovalEnroll.begin() }
+            }
             Section("Diagnostics") {
                 LabeledContent("Application") {
                     Text(Bundle.main.bundlePath)

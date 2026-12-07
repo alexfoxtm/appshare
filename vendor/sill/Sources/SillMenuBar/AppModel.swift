@@ -321,6 +321,7 @@ final class AppModel {
         settings.onAddressNameChange = { [settings, weak remote] in remote?.setAddressName(settings.remoteAddressName) }
         await c.prepareMacTerminals(enabled: settings.allowMacTerminal)
         await c.start(preselect: nil, promptForPermissions: false)
+        ApprovalRelay.shared.start()
         return c
     }
 

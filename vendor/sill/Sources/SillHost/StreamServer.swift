@@ -317,6 +317,8 @@ final class StreamServer {
         var viewerModes: HostViewerModeSession?
         var macTerminalResume = false
         var macTerminalPersistence = false
+        /// 1 when this paired phone's hello offered sudo approval.
+        var approval = 0
         let viewerForeground = OSAllocatedUnfairLock(initialState: Optional(UUID()))
         var viewerDisconnected = false
 
@@ -800,6 +802,9 @@ final class StreamServer {
         listener.service = makeService()
         wire(listener)
         door?.server = self
+        ApprovalRelay.shared.attach { [weak self] payload, pin in
+            self?.deliverApproval(payload, pin: pin)
+        }
     }
 
     /// TEST ONLY: SILL_TEST_SERVICE_TYPE (see the type's doc comment). Read once. Only a
@@ -1767,6 +1772,7 @@ final class StreamServer {
         client.macTerminalResume = client.macTerminal && hello.macTerminalResume == MacTerminal.resumeGeneration
         client.macTerminalPersistence = client.macTerminalResume
             && hello.macTerminalPersistence == MacTerminal.persistenceGeneration
+        client.approval = (client.route.fingerprint != nil && client.route.encrypted && hello.approval == 1) ? 1 : 0
         client.viewsOffConsole = (hello.offConsoleView ?? 0) >= LockedMac.viewGeneration
         updateAudioListeners()
         onClientHello?(c, hello, client.viewerModes)
@@ -2445,6 +2451,7 @@ final class StreamServer {
                 : header.kind == .screenSignIn ? ScreenSignIn.maxDevicePayloadBytes
                 : header.kind == .fileTransfer ? max(FileTransfer.maxDevicePayloadBytes, FileTransfer.chunkHeaderBytes + (uploadWindow?.bytes ?? 0))
                 : header.kind == .viewerMode ? 256
+                : header.kind == .approval ? 12288
                 : header.kind == .macDock ? MacDock.maxRequestBytes
                 : header.kind == .terminalSession ? MacTerminal.maxPayloadBytes : StreamMessage.maxClientPayload
             if header.payloadLength > limit {
@@ -2474,6 +2481,13 @@ final class StreamServer {
                         self.onMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp, isKeyframe: header.isKeyframe, payload: payload), c, lockAtArrival)
                     } else if header.kind == .input || header.kind == .gesture {
                         Stats.shared.bump("in.revoked")
+                    }
+                    self.receiveLoop(client)
+                    return
+                }
+                if header.kind == .approval {
+                    if client.approval == 1, client.route.encrypted, client.route.fingerprint != nil, !arrived.locked {
+                        ApprovalRelay.shared.acceptPhone(payload)
                     }
                     self.receiveLoop(client)
                     return
@@ -3573,6 +3587,19 @@ final class StreamServer {
             else { send(data, to: client) }
         }
         drainBulk(for: client)
+    }
+
+    /// A request from the daemon, sent only to the enrolled phone while this Mac is unlocked.
+    func deliverApproval(_ payload: Data, pin: Data) {
+        queue.async { [self] in
+            guard !lockGate.snapshot.reading.locked else { return }
+            let message = StreamMessage(kind: .approval, timestamp: Date().timeIntervalSince1970, isKeyframe: false, payload: payload)
+            let data = message.serialized()
+            for client in clients.values {
+                guard client.approval == 1, client.route.encrypted, client.route.fingerprint == pin, !client.revoked else { continue }
+                send(data, to: client)
+            }
+        }
     }
 
     private func send(_ data: Data, to client: Client, isKeyframe: Bool = false, frameAt: TimeInterval? = nil,
