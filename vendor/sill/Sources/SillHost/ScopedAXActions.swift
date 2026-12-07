@@ -181,23 +181,45 @@ final class ScopedAXActions {
             openPopup = verdict.keepArmed ? (trigger: current.trigger, state: current.state) : nil
             return verdict.active
         }
-        // The field a verified click identified. Delivered only when that click succeeds on this same
-        // element, including a success that lands after this call has returned. A click on a different
-        // control does not name the enclosing editor.
+        // The field a verified click identified, and the leaf-to-editor evidence captured before
+        // that click. The success callback reads the evidence, including a success that lands after
+        // this call has returned. It does not read the leaf again. A button on the path, including
+        // the button's label, does not name the enclosing editor. A refused click names nothing.
         var verifiedEditor: AXUIElement?
-        func deliverVerifiedEditor(target: AXUIElement, succeeded: Bool) {
+        var verifiedEvidence: ScopedPopupClick.VerifiedEditorEvidence?
+        func captureVerifiedEditorEvidence(target: AXUIElement, path: [AXUIElement],
+                                           knownPress: ScopedPopupClick.ActionLookup?,
+                                           knownPointer: Bool?) {
+            guard let verifiedEditor else {
+                verifiedEvidence = nil
+                return
+            }
+            let same = CFEqual(target, verifiedEditor)
+            let press: ScopedPopupClick.ActionLookup
+            let pointer: Bool
+            if same {
+                press = .unread
+                pointer = false
+            } else if let knownPress {
+                press = knownPress
+                pointer = knownPointer ?? false
+            } else {
+                // No carried read. Do not treat the target as passive text.
+                press = .unread
+                pointer = true
+            }
+            verifiedEvidence = ScopedPopupClick.verifiedEditorEvidence(
+                sameElement: same,
+                role: access.roleNotes.role(of: target),
+                press: press,
+                pointerRole: pointer,
+                pathRoles: path.map { access.roleNotes.role(of: $0) },
+                targetIndex: path.firstIndex(where: { CFEqual($0, target) }),
+                editorIndex: path.firstIndex(where: { CFEqual($0, verifiedEditor) }))
+        }
+        func deliverVerifiedEditor(succeeded: Bool) {
             guard let verifiedEditor else { return }
-            let namesEditor = ScopedPopupClick.verifiedClickIdentifiesEditor(
-                clickSucceeded: succeeded, sameElement: CFEqual(target, verifiedEditor),
-                role: { access.readString(target, kAXRoleAttribute) },
-                press: { access.actionLookup(action, on: target) },
-                pointerRole: { ScopedAXAccess.pointerRole(target, prepare: access.prepare) },
-                enclosedByEditor: {
-                    guard let targetIndex = path.firstIndex(where: { CFEqual($0, target) }),
-                          let editorIndex = path.firstIndex(where: { CFEqual($0, verifiedEditor) }) else { return false }
-                    return targetIndex < editorIndex
-                })
-            guard namesEditor else { return }
+            guard ScopedPopupClick.verifiedEditorNamed(clickSucceeded: succeeded, evidence: verifiedEvidence) else { return }
             onEditor(verifiedEditor)
         }
         func finishPointerClick(target: AXUIElement, control: ScopedPopupClick.Control, exactLeaf: AXUIElement?) {
@@ -205,7 +227,7 @@ final class ScopedAXActions {
             if exactLeaf != nil {
                 fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
             }
-            deliverVerifiedEditor(target: target, succeeded: true)
+            deliverVerifiedEditor(succeeded: true)
         }
         func schedulePointerRetry(for target: AXUIElement, control: ScopedPopupClick.Control,
                                   exactLeaf: AXUIElement? = nil) {
@@ -260,7 +282,10 @@ final class ScopedAXActions {
         // on this tap. A button or checkbox note stays the press target. Popup and subrole
         // are the reads already in the descriptor; this consults no AX attribute.
         var heldForStaleRole: AXUIElement?
-        func pressTarget(_ target: AXUIElement, along chain: [AXUIElement], exactHit: Bool = false) {
+        func pressTarget(_ target: AXUIElement, along chain: [AXUIElement], exactHit: Bool = false,
+                         listReturned: Bool = false,
+                         knownPress: ScopedPopupClick.ActionLookup? = nil,
+                         knownPointer: Bool? = nil) {
             let staleHeld = heldForStaleRole
             heldForStaleRole = nil
             guard allowsAction() else { return }
@@ -279,6 +304,10 @@ final class ScopedAXActions {
             } else if press, control.inWebTree, ScopedPopupClick.isPopupTrigger(control), openPopup != nil {
                 _ = evaluateOpenPopup(using: access)
             }
+            // Before the click, including one that waits out the original budget. The callback
+            // below uses this evidence and does not read the leaf again.
+            captureVerifiedEditorEvidence(target: target, path: chain,
+                                         knownPress: knownPress, knownPointer: knownPointer)
             let exactWebClick = press && postPointerEvents
                 && (exactHit || ScopedPopupClick.prefersExactWebClick(control, onHitPath: onHitPath))
             let exactLeaf = exactWebClick ? hit : nil
@@ -310,8 +339,19 @@ final class ScopedAXActions {
                     return
                 }
             }
-            guard allowsAction(), access.prepare(target) else { return }
-            let status = AXUIElementPerformAction(target, action as CFString)
+            var status: AXError = .failure
+            let performed = ScopedPopupClick.dispatchNativePress(
+                listReturned: listReturned,
+                budgetRemains: access.hasTime,
+                granted: allowsAction,
+                prepareWithinOriginalBudget: { access.prepare(target) },
+                prepareFreshBound: {
+                    ScopedAXAccess(deadline: ProcessInfo.processInfo.systemUptime + 0.025).prepare(target)
+                },
+                perform: {
+                    status = AXUIElementPerformAction(target, action as CFString)
+                })
+            guard performed == 1 else { return }
             if press {
                 let trail = access.ancestorSummary(target, along: chain, limit: 6)
                 popupLog.notice("ax.press status=\(status.rawValue) role=\(control.role, privacy: .public) sub=\(control.subrole ?? "-", privacy: .public) web=\(control.inWebTree) menu=\(control.inWebMenu) popup=\(control.hasPopup) open=\(control.inOpenPopup) pt=(\(Int(point.x)),\(Int(point.y))) ancestors=\(trail, privacy: .public)")
@@ -320,7 +360,7 @@ final class ScopedAXActions {
             if selectsField, status == .success {
                 fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
             }
-            deliverVerifiedEditor(target: target, succeeded: status == .success)
+            deliverVerifiedEditor(succeeded: status == .success)
             guard press else { return }
             var after = control
             after.expandedAfter = access.flag(target, "AXExpanded")
@@ -333,7 +373,7 @@ final class ScopedAXActions {
             if refusal == nil {
                 if status != .success { onAccepted() }
                 notePopupClickOutcome(target: target, control: control)
-                deliverVerifiedEditor(target: target, succeeded: true)
+                deliverVerifiedEditor(succeeded: true)
                 return
             }
             if let refusal, ScopedPopupClick.isTransientActivationRefusal(refusal) {
@@ -349,9 +389,12 @@ final class ScopedAXActions {
                 let kind = ScopedAXAccess.editorKind(field, prepare: access.prepare)
                 // Marker reads can expire the budget after the field is identified. The tap is still
                 // selected or refused. It is not dropped on the way out of the classification.
+                var editorPressListReturned = false
                 let tap: ScopedPopupClick.EditorTap?
                 if let kind, kind.takesText || kind.provisionalFocus {
-                    tap = editorTap(for: kind, before: offset, in: candidates, access: access, action: action)
+                    let choice = editorTap(for: kind, before: offset, in: candidates, access: access, action: action)
+                    tap = choice.tap
+                    editorPressListReturned = choice.listReturned
                 } else {
                     tap = nil
                 }
@@ -370,12 +413,14 @@ final class ScopedAXActions {
                     switch chosen {
                     case .press(let index):
                         fieldEditor?.clear()
-                        // The index came from an action list this probe kept. That list already named the
-                        // button, so the tap is not withheld. A press index with no returned list would
-                        // only route, and the AXPress would still need time. Neither path selects the field.
+                        // `editorPressListReturned` is the complete probe, not a prefix that only
+                        // identified the button. A completed list still presses after the original
+                        // budget. An expired prefix does not. Neither path selects the field.
                         guard case .press(let index) = ScopedPopupClick.nativePressProceeds(
-                            pressIndex: index, listReturned: true, budgetRemains: access.hasTime) else { return }
-                        pressTarget(candidates[candidates.startIndex + index], along: Array(path))
+                            pressIndex: index, listReturned: editorPressListReturned,
+                            budgetRemains: access.hasTime) else { return }
+                        pressTarget(candidates[candidates.startIndex + index], along: Array(path),
+                                    listReturned: editorPressListReturned)
                         return
                     case .select:
                         guard allowsAction() else { return }
@@ -457,7 +502,9 @@ final class ScopedAXActions {
                                                        routedCellTakesPress: yieldTakesPress)
             heldForStaleRole = considerYield && pressed == routed
                 && yieldRole != nil && yieldRole != (kAXCellRole as String) ? retained : nil
-            pressTarget(nodes[pressed], along: Array(path))
+            pressTarget(nodes[pressed], along: Array(path),
+                        knownPress: pressed < lookups.count ? lookups[pressed] : nil,
+                        knownPointer: popupReads[pressed]?.takesPress)
             return
         }
         // A native table or outline row (a sidebar, a message list) or collection item has no press: a click selects it.
@@ -520,7 +567,8 @@ final class ScopedAXActions {
         // A web app can handle a pointer event on the actual hit without advertising AXPress.
         // Keep the bounded editor lookup first because the AX hit can be a coarse document node.
         if exactWebFallback {
-            pressTarget(hit, along: path, exactHit: true)
+            pressTarget(hit, along: path, exactHit: true,
+                        knownPress: lookups.first, knownPointer: popupReads[0]?.takesPress)
             return
         }
         guard let scroll, access.hasTime else { report(why: access.hasTime ? "noAction" : "budget"); return }
@@ -551,21 +599,29 @@ final class ScopedAXActions {
         }
     }
 
-    /// The tap for an editor the walk already classified. A plain text field or text area does not read
-    /// its descendants. A combo box or search field does, and it reuses the role this walk already read.
-    /// A button already read is pressed even when a later descendant runs out of time. An unfinished
-    /// probe that has not found that button does not focus the search field.
+    /// The tap for an editor the walk already classified, and whether the complete probe returned
+    /// the action list. A plain text field or text area does not read its descendants. A combo box
+    /// or search field does, and it reuses the role this walk already read. A button already read
+    /// is pressed even when a later descendant runs out of time. An unfinished probe that has not
+    /// found that button does not focus the search field. `listReturned` is that complete probe.
+    private struct EditorChoice {
+        var tap: ScopedPopupClick.EditorTap
+        var listReturned: Bool
+    }
+
     private func editorTap(for kind: ScopedAXAccess.EditorClassification, before offset: Int,
                            in candidates: ArraySlice<AXUIElement>, access: ScopedAXAccess,
-                           action: String) -> ScopedPopupClick.EditorTap {
+                           action: String) -> EditorChoice {
         let compound = ScopedPopupClick.editorNeedsButtonProbe(role: kind.role, subrole: kind.subrole)
         let probe = compound
             ? editorPressProbe(before: offset, in: candidates, access: access, action: action,
                                editorRole: kind.role, editorSubrole: kind.subrole)
             : ScopedPopupClick.EditorProbe(finished: true, pressIndex: nil)
-        return ScopedPopupClick.editorTapAfterProbe(
-            compound: compound, finished: probe.finished, pressIndex: probe.pressIndex,
-            adapterCanSelect: fieldEditor != nil)
+        return EditorChoice(
+            tap: ScopedPopupClick.editorTapAfterProbe(
+                compound: compound, finished: probe.finished, pressIndex: probe.pressIndex,
+                adapterCanSelect: fieldEditor != nil),
+            listReturned: probe.finished)
     }
 
     /// The button a combo box or search field must press. The index is into `candidates`, leaf first.
@@ -580,7 +636,11 @@ final class ScopedAXActions {
             count: offset,
             hasTime: { access.hasTime },
             node: { candidates[candidates.startIndex + $0] },
-            role: { access.readString($0, kAXRoleAttribute) },
+            role: {
+                ScopedPopupClick.roleForEditorProbe(
+                    reread: access.readString($0, kAXRoleAttribute),
+                    known: access.roleNotes.role(of: $0))
+            },
             subrole: { access.readString($0, kAXSubroleAttribute) },
             enabled: { access.flag($0, kAXEnabledAttribute) },
             actions: { access.actionLookup(action, on: $0) },

@@ -448,6 +448,9 @@ enum ScopedPopupClick {
     /// identified. A nil index on that walk is not proof that the button is absent.
     /// An action list that came back `.unread` or `.failed` is unknown. Unknown is not a finished
     /// "no press", including an in-budget `.cannotComplete`, so the walk does not select the field.
+    /// A listed press whose role is missing is the same: the probe cannot classify it, so it stays
+    /// unfinished and does not select the field. `roleForEditorProbe` can supply the role already
+    /// read for that element before this reread.
     struct EditorProbe: Equatable {
         var finished: Bool
         var pressIndex: Int?
@@ -464,7 +467,18 @@ enum ScopedPopupClick {
         let index = editorPressIndex(roles: roles, subroles: subroles, enabled: enabled, press: press,
                                      editorRole: editorRole, editorSubrole: editorSubrole)
         let known = press.allSatisfy(actionListKnown)
-        return EditorProbe(finished: complete && known, pressIndex: index)
+        // A listed press with no role cannot be told from a button. That probe is not finished,
+        // so the search field is not selected.
+        let classifiable = press.indices.allSatisfy { offset in
+            press[offset] != .lists || (offset < roles.count && roles[offset] != nil)
+        }
+        return EditorProbe(finished: complete && known && classifiable, pressIndex: index)
+    }
+
+    /// The role a compound probe classifies. A reread that returned a role wins. A failed reread
+    /// reuses the role already read for this same element. Nil only when neither read has a role.
+    static func roleForEditorProbe(reread: String?, known: String?) -> String? {
+        reread ?? known
     }
 
     /// One descendant of a compound editor. Each read starts only while time remains. The action list
@@ -524,11 +538,32 @@ enum ScopedPopupClick {
 
     /// A press index only chooses the element. It is not the AXPress. A native Clear still needs time
     /// for that press unless the action list that named the button already returned. Neither result
-    /// selects the search field.
+    /// selects the search field. `dispatchNativePress` is the boundary that performs the press.
     static func nativePressProceeds(pressIndex: Int?, listReturned: Bool, budgetRemains: Bool) -> EditorTap {
         guard let pressIndex else { return .withhold }
         if listReturned || budgetRemains { return .press(pressIndex) }
         return .withhold
+    }
+
+    /// The native press at the dispatch boundary. `listReturned` means the complete probe returned
+    /// the action list that named the button. A prefix only identified it. A completed list gets one
+    /// grant-checked press: the original budget when it still holds, otherwise one fresh bound.
+    /// An expired prefix calls neither prepare nor `perform`. The result is how many presses ran.
+    /// Neither outcome selects the search field.
+    static func dispatchNativePress(
+        listReturned: Bool,
+        budgetRemains: Bool,
+        granted: () -> Bool,
+        prepareWithinOriginalBudget: () -> Bool,
+        prepareFreshBound: () -> Bool,
+        perform: () -> Void
+    ) -> Int {
+        guard listReturned || budgetRemains else { return 0 }
+        guard granted() else { return 0 }
+        let prepared = budgetRemains ? prepareWithinOriginalBudget() : prepareFreshBound()
+        guard prepared else { return 0 }
+        perform()
+        return 1
     }
 
     /// The button probe's result once the editor is already identified. A plain text field skips the
@@ -555,9 +590,67 @@ enum ScopedPopupClick {
         return budgetRemains ? .next : .stop
     }
 
+    /// Evidence taken from the verified hit, before the click. The success callback uses this and
+    /// does not read the leaf again, so a click whose verification outlasts the original budget
+    /// still names an unchanged editor.
+    struct VerifiedEditorEvidence: Equatable {
+        var sameElement: Bool
+        var role: String?
+        var press: ActionLookup
+        var pointerRole: Bool
+        var enclosedByEditor: Bool
+        /// An `AXButton` strictly between the clicked leaf and the editor. The button's own label
+        /// is that case. The leaf itself being a button is `role`, not this flag.
+        var interveningButton: Bool
+    }
+
+    /// The leaf-to-editor facts from roles already read on the verified path. `targetIndex` and
+    /// `editorIndex` are indexes into `pathRoles`, leaf first. A button between them blocks naming.
+    static func verifiedEditorEvidence(
+        sameElement: Bool,
+        role: String?,
+        press: ActionLookup,
+        pointerRole: Bool,
+        pathRoles: [String?],
+        targetIndex: Int?,
+        editorIndex: Int?
+    ) -> VerifiedEditorEvidence {
+        let enclosed: Bool
+        let intervening: Bool
+        if let targetIndex, let editorIndex,
+           (0..<pathRoles.count).contains(targetIndex),
+           (0..<pathRoles.count).contains(editorIndex),
+           targetIndex < editorIndex {
+            enclosed = true
+            intervening = pathRoles[(targetIndex + 1)..<editorIndex].contains { $0 == "AXButton" }
+        } else {
+            enclosed = false
+            intervening = false
+        }
+        return VerifiedEditorEvidence(
+            sameElement: sameElement, role: role, press: press, pointerRole: pointerRole,
+            enclosedByEditor: enclosed, interveningButton: intervening)
+    }
+
+    /// The success callback. It names the editor only from evidence captured with the verified hit.
+    /// A timely click and a delayed success on an unchanged editor share it. A refused click, or a
+    /// callback with no captured evidence, names nothing.
+    static func verifiedEditorNamed(clickSucceeded: Bool, evidence: VerifiedEditorEvidence?) -> Bool {
+        guard let evidence else { return false }
+        return verifiedClickIdentifiesEditor(
+            clickSucceeded: clickSucceeded,
+            sameElement: evidence.sameElement,
+            role: { evidence.role },
+            press: { evidence.press },
+            pointerRole: { evidence.pointerRole },
+            enclosedByEditor: { evidence.enclosedByEditor },
+            interveningButton: { evidence.interveningButton })
+    }
+
     /// A verified click names its field when the click landed on that element, and when it landed on
     /// passive text that belongs to the element. An independently actionable button does not name the
-    /// enclosing editor. Immediate and deferred successes share that button rule. A refused click names
+    /// enclosing editor. A button between the leaf and the editor does not either, including that
+    /// button's label. Immediate and deferred successes share that rule. A refused click names
     /// nothing. The readers run only for a successful click on a different element.
     static func verifiedClickIdentifiesEditor(
         clickSucceeded: Bool,
@@ -565,13 +658,15 @@ enum ScopedPopupClick {
         role: () -> String? = { nil },
         press: () -> ActionLookup = { .unread },
         pointerRole: () -> Bool = { false },
-        enclosedByEditor: () -> Bool = { false }
+        enclosedByEditor: () -> Bool = { false },
+        interveningButton: () -> Bool = { false }
     ) -> Bool {
         guard clickSucceeded else { return false }
         if sameElement { return true }
         let readRole = role()
         if readRole == "AXButton" { return false }
-        guard readRole == "AXStaticText", press() == .lacks, !pointerRole(), enclosedByEditor() else { return false }
+        guard readRole == "AXStaticText", press() == .lacks, !pointerRole(),
+              enclosedByEditor(), !interveningButton() else { return false }
         return true
     }
 
