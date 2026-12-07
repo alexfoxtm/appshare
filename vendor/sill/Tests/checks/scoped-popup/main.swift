@@ -519,11 +519,43 @@ check(buttonLabelRouted == 2 && buttonLabelNaming.dispatchIndex == 2
       && !ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: buttonLabelNaming.evidence)
       && passiveGroupRouted == 2 && passiveGroupNaming.dispatchIndex == 2
       && !passiveGroupNaming.evidence.interveningButton
+      && passiveGroupNaming.evidence.routedRole == "AXGroup"
       && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: passiveGroupNaming.evidence)
       && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: directFieldNaming.evidence)
       && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: fallbackFieldNaming.evidence)
       && !ScopedPopupClick.verifiedEditorNamed(clickSucceeded: false, evidence: directFieldNaming.evidence),
       "executes route, exactPointerClickNaming and verifiedEditorNamed: an exact click names from the verified hit, keeps the routed target for dispatch, blocks on an intervening button, names passive text with no button, and still names a click on the field")
+
+// The leaf and the text area lack AXPress. The outer button lists it, or is itself a pointer
+// control whose list is absent or unread. Dispatch clicks that button. The verified leaf is a
+// different element and looks passive, so the leaf-to-editor span never sees the button.
+// A routed group or text area still uses the verified leaf.
+let outerRoles = ["AXStaticText", "AXTextArea", "AXButton", "AXWebArea"]
+let outerPresses: [ScopedPopupClick.ActionLookup] = [.lists, .lacks, .unread]
+check(outerPresses.allSatisfy { buttonPress in
+    let press: [ScopedPopupClick.ActionLookup] = [.lacks, .lacks, buttonPress, .lacks]
+    let pointer: Set<Int> = buttonPress == .lists ? [] : [2]
+    let found = ScopedPopupClick.route(count: press.count, press: true, lookup: { press[$0] },
+                                       pointerRole: { pointer.contains($0) }, popup: { _ in .absent })
+    let naming = ScopedPopupClick.exactPointerClickNaming(
+        roles: outerRoles, press: press, pointerRole: outerRoles.map { _ in false },
+        routedIndex: found.routed ?? -1, verifiedHitIndex: 0, verifiedHitOnPath: true, editorIndex: 1)
+    return found.routed == 2 && naming.dispatchIndex == 2
+        && naming.evidence.role == "AXStaticText" && naming.evidence.routedRole == "AXButton"
+        && !naming.evidence.interveningButton && naming.evidence.press == .lacks
+        && !ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: naming.evidence)
+}, "executes route, exactPointerClickNaming and verifiedEditorNamed: a passive leaf and a different routed button do not name the inner editor, for a listed, absent, or unread button")
+let areaPress: [ScopedPopupClick.ActionLookup] = [.lacks, .lists, .lacks]
+let areaRouted = ScopedPopupClick.route(count: areaPress.count, press: true, lookup: { areaPress[$0] },
+                                        pointerRole: { _ in false }, popup: { _ in .absent })
+let areaNaming = ScopedPopupClick.exactPointerClickNaming(
+    roles: ["AXStaticText", "AXTextArea", "AXWebArea"], press: areaPress,
+    pointerRole: [false, false, false], routedIndex: areaRouted.routed ?? -1,
+    verifiedHitIndex: 0, verifiedHitOnPath: true, editorIndex: 1)
+check(areaRouted.routed == 1 && areaNaming.dispatchIndex == 1
+      && areaNaming.evidence.routedRole == "AXTextArea"
+      && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: areaNaming.evidence),
+      "executes route, exactPointerClickNaming and verifiedEditorNamed: a routed text area keeps the verified-leaf check and names the editor")
 
 // The route's .cannotComplete stays unread until one completion read, while time remains.
 // The callback uses the captured value and does not read again.
@@ -568,6 +600,92 @@ check(recoveredReads == 1 && recoveredPress == .lacks
       && carriedPress == .lacks && carriedReads == 0
       && keptPress == .lacks && keptReads == 0,
       "executes leafPressForNaming and verifiedEditorNamed: an unread passive leaf is completed once while time remains and the captured .lacks names the editor immediately and after the delay; an unknown list, a late list, and a refused click name nothing")
+
+// The compound probe reads the leaf, then the route reads it again. A known probe result that
+// predates the route's unknown result is not the completion read. The next read is that one
+// completion. .lacks then .unread then .lists clicks the group and names nothing. The reverse,
+// .lists then .unread then .lacks, clicks the group and names the search field.
+func compoundLeaf(_ script: [ScopedPopupClick.ActionLookup]) -> (press: ScopedPopupClick.ActionLookup, reads: Int, names: Bool, routed: Int?) {
+    var taken: [ScopedPopupClick.ActionLookup] = []
+    func take() -> ScopedPopupClick.ActionLookup {
+        let value = script[taken.count]
+        taken.append(value)
+        return value
+    }
+    let probe = ScopedPopupClick.editorDescendantProbe(
+        count: 1, hasTime: { true }, node: { _ in 0 },
+        role: { _ in "AXStaticText" }, subrole: { _ in nil }, enabled: { _ in true },
+        actions: { _ in take() }, editorRole: "AXSearchField", editorSubrole: nil)
+    precondition(probe.finished && probe.pressIndex == nil, "the static-text probe is not a button")
+    let ancestors: [ScopedPopupClick.ActionLookup] = [.lacks, .lacks, .lists, .lacks]
+    let found = ScopedPopupClick.route(count: ancestors.count, press: true, lookup: { index in
+        index == 0 ? take() : ancestors[index]
+    }, pointerRole: { _ in false }, popup: { _ in .absent })
+    let reusable = ScopedPopupClick.reusableLeafPress(taken)
+    var completion = 0
+    let press = ScopedPopupClick.leafPressForNaming(
+        carried: found.lookups.first, intervening: reusable, hasTime: { true },
+        reread: { completion += 1; return take() })
+    let evidence = ScopedPopupClick.verifiedEditorEvidence(
+        sameElement: false, role: "AXStaticText", press: press, pointerRole: false,
+        pathRoles: ["AXStaticText", "AXSearchField", "AXGroup", "AXWebArea"],
+        targetIndex: 0, editorIndex: 1, routedRole: "AXGroup")
+    let names = ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: evidence)
+    precondition(found.routed == 2 && reusable == nil && completion == 1 && taken.count == 3
+                 && press != script[0], "the pre-route read is not the completion read")
+    return (press, completion, names, found.routed)
+}
+let actionableLeaf = compoundLeaf([.lacks, .unread, .lists])
+let passiveAfterUnknown = compoundLeaf([.lists, .unread, .lacks])
+check(actionableLeaf.routed == 2 && actionableLeaf.reads == 1 && actionableLeaf.press == .lists
+      && !actionableLeaf.names
+      && passiveAfterUnknown.routed == 2 && passiveAfterUnknown.reads == 1
+      && passiveAfterUnknown.press == .lacks && passiveAfterUnknown.names,
+      "executes editorDescendantProbe, route, reusableLeafPress, leafPressForNaming and verifiedEditorNamed: .lacks then .unread then .lists clicks the group and names nothing; .lists then .unread then .lacks clicks the group and names the search field")
+var afterUnknownReads = 0
+let afterUnknown = ScopedPopupClick.reusableLeafPress([.lacks, .unread, .lacks])
+let afterUnknownPress = ScopedPopupClick.leafPressForNaming(
+    carried: .unread, intervening: afterUnknown, hasTime: { true },
+    reread: { afterUnknownReads += 1; return .lists })
+check(ScopedPopupClick.reusableLeafPress([.lacks, .unread]) == nil
+      && ScopedPopupClick.reusableLeafPress([.lists, .unread]) == nil
+      && ScopedPopupClick.reusableLeafPress([.lacks]) == .lacks
+      && ScopedPopupClick.reusableLeafPress([.lists, .lacks]) == .lacks
+      && afterUnknown == .lacks && afterUnknownReads == 0 && afterUnknownPress == .lacks,
+      "executes reusableLeafPress and leafPressForNaming: a success before the unknown route read is dropped, including a failed prepare's .unread; a success after that unknown read is reused and is not read again")
+
+// Group 2 lists the press. After the refusal and before the retry, a button appears between the
+// leaf and the text area. The leaf, editor, group and point stay. The final hit compares roles
+// already read. A changed button relationship does not name. An unchanged path still does.
+// Neither comparison reads an action list.
+let retryRoles = ["AXStaticText", "AXTextArea", "AXGroup", "AXWebArea"]
+let retryPress: [ScopedPopupClick.ActionLookup] = [.lacks, .lacks, .lists, .lacks]
+let retryRouted = ScopedPopupClick.route(count: retryPress.count, press: true, lookup: { retryPress[$0] },
+                                        pointerRole: { _ in false }, popup: { _ in .absent })
+let retryEvidence = ScopedPopupClick.verifiedEditorEvidence(
+    sameElement: false, role: "AXStaticText", press: .lacks, pointerRole: false,
+    pathRoles: retryRoles, targetIndex: 0, editorIndex: 1, routedRole: "AXGroup")
+let retryUnchanged = ScopedPopupClick.verifiedEditorRelationshipChanged(
+    captured: retryEvidence, freshRoles: retryRoles, freshLeafIndex: 0, freshEditorIndex: 1)
+let retryChangedRoles = ["AXStaticText", "AXButton", "AXTextArea", "AXGroup", "AXWebArea"]
+let retryChanged = ScopedPopupClick.verifiedEditorRelationshipChanged(
+    captured: retryEvidence, freshRoles: retryChangedRoles, freshLeafIndex: 0, freshEditorIndex: 2)
+let fieldEvidenceUnchanged = ScopedPopupClick.verifiedEditorRelationshipChanged(
+    captured: fieldEvidence, freshRoles: ["AXButton", "AXTextArea"], freshLeafIndex: 1, freshEditorIndex: 1)
+check(retryRouted.routed == 2
+      && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: retryEvidence)
+      && !retryUnchanged
+      && ScopedPopupClick.finalHitNamesEditor(clickSucceeded: true, evidence: retryEvidence,
+                                             relationshipChanged: retryUnchanged)
+      && retryChanged
+      && !ScopedPopupClick.finalHitNamesEditor(clickSucceeded: true, evidence: retryEvidence,
+                                              relationshipChanged: retryChanged)
+      && !ScopedPopupClick.finalHitNamesEditor(clickSucceeded: false, evidence: retryEvidence,
+                                              relationshipChanged: false)
+      && !fieldEvidenceUnchanged
+      && ScopedPopupClick.finalHitNamesEditor(clickSucceeded: true, evidence: fieldEvidence,
+                                             relationshipChanged: fieldEvidenceUnchanged),
+      "executes route, verifiedEditorEvidence, verifiedEditorRelationshipChanged and finalHitNamesEditor: a retry whose path gains a button before the final hit clicks and does not name the editor; an unchanged path still names it; a click on the field itself still names that field; no action list is read")
 
 struct ProbeNode {
     var role: String
@@ -1203,11 +1321,15 @@ check(actions.contains("ScopedPopupClick.editorTap")
       && actions.contains("fieldWalkStep(")
       && !actions.contains("access.readString(editor, kAXRoleAttribute)"),
       "the tap reuses the role editorKind already read, keeps a partial button probe, and does not probe a plain text area; this file check does not execute the AX reader")
-check(actions.contains("verifiedEditorNamed") && actions.contains("verifiedEditorEvidence")
+check(actions.contains("finalHitNamesEditor(") && actions.contains("verifiedEditorEvidence")
+      && actions.contains("verifiedEditorRelationshipChanged(")
       && actions.contains("deliverVerifiedEditor") && actions.contains("finishPointerClick")
       && actions.contains("captureVerifiedEditorEvidence")
       && actions.contains("namesFromVerifiedHit(")
       && actions.contains("leafPressForNaming(")
+      && actions.contains("reusableLeafPress(")
+      && actions.contains("actionNotes.note(node, .unread)")
+      && actions.contains("routedRole:")
       && actions.contains("recordedButtonBeforeEditorSelect(")
       && actions.contains("dispatchNativePress") && actions.contains("prepareFreshBound")
       && actions.contains("budgetRemains: { access.hasTime }")

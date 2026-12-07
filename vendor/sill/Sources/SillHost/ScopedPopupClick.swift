@@ -462,6 +462,18 @@ enum ScopedPopupClick {
         press == .lists || press == .lacks
     }
 
+    /// The known action list naming may reuse from reads of one element, oldest first.
+    /// A known result that predates the latest unknown result is not reused. That unknown
+    /// result includes the route's `.cannotComplete` and a failed prepare, both `.unread`.
+    /// A known result after that unknown result is reused. Nil means naming still needs its
+    /// one completion read. A sequence with no unknown result keeps its latest known result.
+    static func reusableLeafPress(_ reads: [ActionLookup]) -> ActionLookup? {
+        guard let unknown = reads.lastIndex(where: { !actionListKnown($0) }) else {
+            return reads.last(where: actionListKnown)
+        }
+        return reads[reads.index(after: unknown)...].last(where: actionListKnown)
+    }
+
     static func editorProbe(complete: Bool, roles: [String?], subroles: [String?], enabled: [Bool?],
                             press: [ActionLookup], editorRole: String?, editorSubrole: String?) -> EditorProbe {
         let index = editorPressIndex(roles: roles, subroles: subroles, enabled: enabled, press: press,
@@ -575,11 +587,13 @@ enum ScopedPopupClick {
         return 1
     }
 
-    /// The passive leaf's action list for naming. A read that already lists or lacks the action is
-    /// kept. A successful intervening read for that same leaf is kept and is not repeated. An
-    /// unknown list, including the route's `.cannotComplete`, is read once more while time remains.
-    /// The value returned here is what the success callback captures. That callback does not read
-    /// again. An unknown list, including a reread that stays unknown, does not name the editor.
+    /// The passive leaf's action list for naming. A carried result that already lists or lacks the
+    /// action is kept. `intervening` is a known result that landed after an unknown route read
+    /// (`reusableLeafPress`); a success from before that unknown read is not passed here and is
+    /// not treated as the completion read. That later success is kept and is not repeated. An
+    /// unknown list is read once more while time remains. The value returned here is what the
+    /// success callback captures. That callback does not read again. An unknown list, including
+    /// a reread that stays unknown, does not name the editor.
     static func leafPressForNaming(
         carried: ActionLookup?,
         intervening: ActionLookup?,
@@ -637,10 +651,14 @@ enum ScopedPopupClick {
         /// An `AXButton` strictly between the clicked leaf and the editor. The button's own label
         /// is that case. The leaf itself being a button is `role`, not this flag.
         var interveningButton: Bool
+        /// The role of the element action dispatch clicks. A button here suppresses naming even
+        /// when the verified leaf is a different element. Nil when the caller did not carry one.
+        var routedRole: String?
     }
 
     /// The leaf-to-editor facts from roles already read on the verified path. `targetIndex` and
     /// `editorIndex` are indexes into `pathRoles`, leaf first. A button between them blocks naming.
+    /// `routedRole` is the dispatch target. An `AXButton` there blocks naming too.
     static func verifiedEditorEvidence(
         sameElement: Bool,
         role: String?,
@@ -648,7 +666,8 @@ enum ScopedPopupClick {
         pointerRole: Bool,
         pathRoles: [String?],
         targetIndex: Int?,
-        editorIndex: Int?
+        editorIndex: Int?,
+        routedRole: String? = nil
     ) -> VerifiedEditorEvidence {
         let enclosed: Bool
         let intervening: Bool
@@ -664,7 +683,7 @@ enum ScopedPopupClick {
         }
         return VerifiedEditorEvidence(
             sameElement: sameElement, role: role, press: press, pointerRole: pointerRole,
-            enclosedByEditor: enclosed, interveningButton: intervening)
+            enclosedByEditor: enclosed, interveningButton: intervening, routedRole: routedRole)
     }
 
     /// An exact pointer click names from the verified hit when that hit is on the path used for
@@ -691,6 +710,7 @@ enum ScopedPopupClick {
     ) -> ExactPointerNaming {
         let subject = namesFromVerifiedHit(exactPointerClick: true, verifiedHitOnPath: verifiedHitOnPath)
             ? verifiedHitIndex : routedIndex
+        let routedRole = (0..<roles.count).contains(routedIndex) ? roles[routedIndex] : nil
         let evidence = verifiedEditorEvidence(
             sameElement: subject == editorIndex,
             role: subject < roles.count ? roles[subject] : nil,
@@ -698,7 +718,8 @@ enum ScopedPopupClick {
             pointerRole: subject < pointerRole.count && pointerRole[subject],
             pathRoles: roles,
             targetIndex: subject,
-            editorIndex: editorIndex)
+            editorIndex: editorIndex,
+            routedRole: routedRole)
         return ExactPointerNaming(dispatchIndex: routedIndex, evidence: evidence)
     }
 
@@ -714,7 +735,44 @@ enum ScopedPopupClick {
             press: { evidence.press },
             pointerRole: { evidence.pointerRole },
             enclosedByEditor: { evidence.enclosedByEditor },
-            interveningButton: { evidence.interveningButton })
+            interveningButton: { evidence.interveningButton },
+            routedRole: { evidence.routedRole })
+    }
+
+    /// The final hit compared with the evidence captured before the click. `freshRoles` is the
+    /// path already read at that hit, leaf first. No action list is read. Naming is suppressed
+    /// when the editor no longer encloses the leaf the same way, or an intervening button
+    /// appeared or disappeared. A click on the field itself is unchanged. An unchanged path
+    /// keeps the captured relationship.
+    static func verifiedEditorRelationshipChanged(
+        captured: VerifiedEditorEvidence,
+        freshRoles: [String?],
+        freshLeafIndex: Int?,
+        freshEditorIndex: Int?
+    ) -> Bool {
+        if captured.sameElement { return false }
+        let fresh = verifiedEditorEvidence(
+            sameElement: false,
+            role: captured.role,
+            press: captured.press,
+            pointerRole: captured.pointerRole,
+            pathRoles: freshRoles,
+            targetIndex: freshLeafIndex,
+            editorIndex: freshEditorIndex,
+            routedRole: captured.routedRole)
+        return fresh.enclosedByEditor != captured.enclosedByEditor
+            || fresh.interveningButton != captured.interveningButton
+    }
+
+    /// The success callback. A relationship that changed at the final hit names nothing.
+    /// Otherwise the captured evidence decides. This does not read an action list.
+    static func finalHitNamesEditor(
+        clickSucceeded: Bool,
+        evidence: VerifiedEditorEvidence?,
+        relationshipChanged: Bool
+    ) -> Bool {
+        guard !relationshipChanged else { return false }
+        return verifiedEditorNamed(clickSucceeded: clickSucceeded, evidence: evidence)
     }
 
     /// A verified click names its field when the click landed on that element, and when it landed on
@@ -729,12 +787,14 @@ enum ScopedPopupClick {
         press: () -> ActionLookup = { .unread },
         pointerRole: () -> Bool = { false },
         enclosedByEditor: () -> Bool = { false },
-        interveningButton: () -> Bool = { false }
+        interveningButton: () -> Bool = { false },
+        routedRole: () -> String? = { nil }
     ) -> Bool {
         guard clickSucceeded else { return false }
         if sameElement { return true }
         let readRole = role()
-        if readRole == "AXButton" { return false }
+        // The verified leaf can be passive text while dispatch clicks a different button.
+        if readRole == "AXButton" || routedRole() == "AXButton" { return false }
         guard readRole == "AXStaticText", press() == .lacks, !pointerRole(),
               enclosedByEditor(), !interveningButton() else { return false }
         return true

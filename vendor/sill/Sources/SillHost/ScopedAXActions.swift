@@ -184,16 +184,25 @@ final class ScopedAXActions {
         // The field a verified click identified, and the leaf-to-editor evidence captured before
         // that click. The success callback reads the evidence, including a success that lands after
         // this call has returned. It does not read the leaf again. A button on the path, including
-        // the button's label, does not name the enclosing editor. A refused click names nothing.
+        // the button's label, does not name the enclosing editor. Dispatch onto a button does not
+        // either, even when the verified leaf is a different element. A refused click names nothing.
+        // The final hit can see a button that was not on the path when the evidence was captured.
+        // That comparison uses roles already read and does not read an action list.
         var verifiedEditor: AXUIElement?
         var verifiedEvidence: ScopedPopupClick.VerifiedEditorEvidence?
+        var namingLeaf: AXUIElement?
+        var freshRelationshipChanged = false
         func captureVerifiedEditorEvidence(target: AXUIElement, path: [AXUIElement],
                                            knownPress: ScopedPopupClick.ActionLookup?,
-                                           knownPointer: Bool?) {
+                                           knownPointer: Bool?,
+                                           routedRole: String?) {
+            freshRelationshipChanged = false
             guard let verifiedEditor else {
                 verifiedEvidence = nil
+                namingLeaf = nil
                 return
             }
+            namingLeaf = target
             let same = CFEqual(target, verifiedEditor)
             let press: ScopedPopupClick.ActionLookup
             let pointer: Bool
@@ -215,11 +224,22 @@ final class ScopedAXActions {
                 pointerRole: pointer,
                 pathRoles: path.map { access.roleNotes.role(of: $0) },
                 targetIndex: path.firstIndex(where: { CFEqual($0, target) }),
-                editorIndex: path.firstIndex(where: { CFEqual($0, verifiedEditor) }))
+                editorIndex: path.firstIndex(where: { CFEqual($0, verifiedEditor) }),
+                routedRole: routedRole)
+        }
+        func noteFreshNamingPath(roles: [String?], path: [AXUIElement]) {
+            guard let evidence = verifiedEvidence, let editor = verifiedEditor, let namingLeaf else { return }
+            let leafIndex = path.firstIndex(where: { CFEqual($0, namingLeaf) })
+            let editorIndex = path.firstIndex(where: { CFEqual($0, editor) })
+            freshRelationshipChanged = ScopedPopupClick.verifiedEditorRelationshipChanged(
+                captured: evidence, freshRoles: roles,
+                freshLeafIndex: leafIndex, freshEditorIndex: editorIndex)
         }
         func deliverVerifiedEditor(succeeded: Bool) {
             guard let verifiedEditor else { return }
-            guard ScopedPopupClick.verifiedEditorNamed(clickSucceeded: succeeded, evidence: verifiedEvidence) else { return }
+            guard ScopedPopupClick.finalHitNamesEditor(
+                clickSucceeded: succeeded, evidence: verifiedEvidence,
+                relationshipChanged: freshRelationshipChanged) else { return }
             onEditor(verifiedEditor)
         }
         func finishPointerClick(target: AXUIElement, control: ScopedPopupClick.Control, exactLeaf: AXUIElement?) {
@@ -253,7 +273,8 @@ final class ScopedAXActions {
                         guard !Task.isCancelled, allowsAction() else { return }
                     }
                     let refusal = self.pointerClick(target, at: point, inOpenPopup: control.inOpenPopup,
-                                                    exactLeaf: exactLeaf, allowsAction: allowsAction)
+                                                    exactLeaf: exactLeaf, allowsAction: allowsAction,
+                                                    noteFreshPath: noteFreshNamingPath)
                     if refusal == nil {
                         finishPointerClick(target: target, control: control, exactLeaf: exactLeaf)
                         return
@@ -307,8 +328,11 @@ final class ScopedAXActions {
                 _ = evaluateOpenPopup(using: access)
             }
             // An exact pointer click names from the verified hit on this path. Action dispatch
-            // stays on `target`. A missing action list is completed once here, while time remains,
-            // and the callback below uses that captured result. It does not read the leaf again.
+            // stays on `target`. The route's own known list is kept. A known list from before an
+            // unknown route read, including a failed prepare, is not. A known list read after that
+            // unknown result is kept. Otherwise one completion read runs while time remains. The
+            // callback below uses that captured result. It does not read the leaf again. The
+            // dispatch target's role is carried so a button click does not name the editor.
             let exactWebClick = press && postPointerEvents
                 && (exactHit || ScopedPopupClick.prefersExactWebClick(control, onHitPath: onHitPath))
             let evidenceElement = ScopedPopupClick.namesFromVerifiedHit(
@@ -326,7 +350,8 @@ final class ScopedAXActions {
                     reread: { access.actionLookup(action, on: evidenceElement) })
             }()
             captureVerifiedEditorEvidence(target: evidenceElement, path: chain,
-                                         knownPress: resolvedPress, knownPointer: carriedPointer)
+                                         knownPress: resolvedPress, knownPointer: carriedPointer,
+                                         routedRole: roleForRedirect.isEmpty ? nil : roleForRedirect)
             let exactLeaf = exactWebClick ? hit : nil
             if press, exactWebClick || ScopedPopupClick.prefersPointer(control) {
                 if justFocusedWindow {
@@ -336,7 +361,8 @@ final class ScopedAXActions {
                     return
                 }
                 let refusal = pointerClick(target, at: point, inOpenPopup: control.inOpenPopup,
-                                           exactLeaf: exactLeaf, allowsAction: allowsAction)
+                                           exactLeaf: exactLeaf, allowsAction: allowsAction,
+                                           noteFreshPath: noteFreshNamingPath)
                 if refusal == nil {
                     onAccepted()
                     finishPointerClick(target: target, control: control, exactLeaf: exactLeaf)
@@ -386,7 +412,8 @@ final class ScopedAXActions {
                 return
             }
             guard ScopedPopupClick.pressWasNoOp(after) else { return }
-            let refusal = pointerClick(target, at: point, inOpenPopup: control.inOpenPopup, allowsAction: allowsAction)
+            let refusal = pointerClick(target, at: point, inOpenPopup: control.inOpenPopup,
+                                       allowsAction: allowsAction, noteFreshPath: noteFreshNamingPath)
             if refusal == nil {
                 if status != .success { onAccepted() }
                 notePopupClickOutcome(target: target, control: control)
@@ -947,10 +974,14 @@ final class ScopedAXActions {
     /// is the unprotected element under `point`. An in-window menu portal stays inside this
     /// window, so the same check accepts its items. A separate popup window does not.
     /// Returns `nil` when posted, or the gate refusal reason.
+    private typealias FreshNamingPath = (_ roles: [String?], _ path: [AXUIElement]) -> Void
+
     private func pointerClick(_ target: AXUIElement, at point: CGPoint, inOpenPopup: Bool = false,
-                              exactLeaf: AXUIElement? = nil, allowsAction: () -> Bool) -> ScopedPopupClick.Refusal? {
+                              exactLeaf: AXUIElement? = nil, allowsAction: () -> Bool,
+                              noteFreshPath: FreshNamingPath? = nil) -> ScopedPopupClick.Refusal? {
         let access = ScopedAXAccess()
-        if let refusal = pointerRefusal(target, at: point, access: access, exactLeaf: exactLeaf, allowsAction: allowsAction) {
+        if let refusal = pointerRefusal(target, at: point, access: access, exactLeaf: exactLeaf,
+                                        allowsAction: allowsAction, noteFreshPath: noteFreshPath) {
             return refusal
         }
         // Leave a parked wheel where it is. Recheck the target after pointer movement can change it.
@@ -959,14 +990,14 @@ final class ScopedAXActions {
         let subrole = access.readString(target, kAXSubroleAttribute) ?? "-"
         let posted = ScopedPopupClickPoster.click(pid: pid, windowID: windowID, at: point, within: frame) {
             pointerRefusal(target, at: point, access: ScopedAXAccess(), exactLeaf: exactLeaf,
-                           allowsAction: allowsAction) == nil
+                           allowsAction: allowsAction, noteFreshPath: noteFreshPath) == nil
         }
         popupLog.notice("popup.click posted=\(posted) role=\(role, privacy: .public) sub=\(subrole, privacy: .public) open=\(inOpenPopup) pt=(\(Int(point.x)),\(Int(point.y)))")
         return posted ? nil : .denied
     }
 
     private func pointerRefusal(_ target: AXUIElement, at point: CGPoint, access: ScopedAXAccess, exactLeaf: AXUIElement?,
-                                allowsAction: () -> Bool) -> ScopedPopupClick.Refusal? {
+                                allowsAction: () -> Bool, noteFreshPath: FreshNamingPath? = nil) -> ScopedPopupClick.Refusal? {
         guard allowsAction(), !ScopedWheelHit.buttonsDown() else { return .denied }
         var gate = ScopedPopupClick.Gate(
             allowsAction: true,
@@ -995,7 +1026,8 @@ final class ScopedAXActions {
             popupLog.notice("popup.refuse stage=screen reason=\(refusal.rawValue, privacy: .public)")
             return refusal
         }
-        let hit = verifiedHit(at: point, target: target, access: access, exactLeaf: exactLeaf)
+        let hit = verifiedHit(at: point, target: target, access: access, exactLeaf: exactLeaf,
+                              noteFreshPath: noteFreshPath)
         gate.ownerMatches = hit.ownerMatches
         gate.unprotected = hit.unprotected
         gate.targetInWindow = hit.inWindow
@@ -1016,7 +1048,8 @@ final class ScopedAXActions {
     /// The system-wide element at `point` belongs to this process and is unprotected, and the
     /// app's own element there descends from the shared window through `target`.
     private func verifiedHit(at point: CGPoint, target: AXUIElement, access: ScopedAXAccess,
-                             exactLeaf: AXUIElement?) -> ScopedPopupClick.Hit {
+                             exactLeaf: AXUIElement?,
+                             noteFreshPath: FreshNamingPath? = nil) -> ScopedPopupClick.Hit {
         let miss = ScopedPopupClick.Hit(ownerMatches: false, unprotected: false, inWindow: false, coversTarget: false)
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.05)
@@ -1034,6 +1067,9 @@ final class ScopedAXActions {
               let appHit, let path = access.path(from: appHit, through: window, pid: pid) else {
             return .init(ownerMatches: true, unprotected: true, inWindow: false, coversTarget: false)
         }
+        // Roles already recorded while this path was read. Naming compares the editor and any
+        // intervening button. This does not read an action list.
+        noteFreshPath?(path.map { access.roleNotes.role(of: $0) }, path)
         let targetOnPath = path.contains { CFEqual($0, target) }
         let covers: Bool
         if let exactLeaf {
@@ -1663,23 +1699,24 @@ struct ScopedAXAccess {
 
     let roleNotes = RoleNotes()
 
-    /// Action lists that were read and came back known during this tap. An unread list is not
-    /// stored, so a later successful read of the same element can still be carried into naming.
+    /// Every action-list result for this tap, oldest first, including an unknown result and a
+    /// failed prepare. Naming reuses only a known result that follows the latest unknown result
+    /// (`reusableLeafPress`). A known result from before that unknown result is not reused.
     /// Later reads still ask Accessibility; this does not answer them from the note.
     final class ActionNotes {
-        private var found: [(element: AXUIElement, press: ScopedPopupClick.ActionLookup)] = []
+        private var found: [(element: AXUIElement, reads: [ScopedPopupClick.ActionLookup])] = []
 
         func note(_ element: AXUIElement, _ press: ScopedPopupClick.ActionLookup) {
-            guard ScopedPopupClick.actionListKnown(press) else { return }
             if let index = found.firstIndex(where: { CFEqual($0.element, element) }) {
-                found[index].press = press
+                found[index].reads.append(press)
             } else {
-                found.append((element, press))
+                found.append((element, [press]))
             }
         }
 
         func known(of element: AXUIElement) -> ScopedPopupClick.ActionLookup? {
-            found.first(where: { CFEqual($0.element, element) })?.press
+            guard let reads = found.first(where: { CFEqual($0.element, element) })?.reads else { return nil }
+            return ScopedPopupClick.reusableLeafPress(reads)
         }
     }
 
@@ -1906,7 +1943,11 @@ struct ScopedAXAccess {
 
     /// Whether `node`'s action list holds `action`, lacks it, or could not be read (`ScopedPopupClick.actionLookup`).
     func actionLookup(_ action: String, on node: AXUIElement) -> ScopedPopupClick.ActionLookup {
-        guard prepare(node) else { return .unread }
+        guard prepare(node) else {
+            // A failed prepare is an unknown read. It drops a success that predates it.
+            actionNotes.note(node, .unread)
+            return .unread
+        }
         var names: CFArray?
         let error = AXUIElementCopyActionNames(node, &names)
         let result = ScopedPopupClick.actionLookup(error, names: names as? [String], action: action)
