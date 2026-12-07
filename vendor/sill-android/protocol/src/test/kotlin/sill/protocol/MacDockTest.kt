@@ -89,4 +89,49 @@ class MacDockTest {
         assertEquals(MacDock.Message.ResultMessage(MacDock.Result(offer, appA, false, "Start Control first.")), message)
         assertNull(MacDock.parse("""{"result":{"version":1,"offer":"$offer","id":"$appA"}}""".toByteArray()), "no outcome")
     }
+
+    private val copyOffer = "7a8b9c0d-1e2f-4a3b-8c4d-5e6f708192a3"
+    private val copyA = "8b9c0d1e-2f30-4b4c-9d5e-6f708192a3b4"
+    private val copyB = "9c0d1e2f-3041-4c5d-ae6f-708192a3b4c5"
+
+    @Test fun anOpenThatCanChooseAndAnOpenCopyStayWithin256Bytes() {
+        val control = "5b0b7c1e-2f43-4f7a-9d55-3a1f0f2c9e10"
+        val choosing = MacDock.openBody(offer, appA, choose = true)!!
+        assertEquals(mapOf("action" to "open", "offer" to offer, "id" to appA, "choose" to true), Json.parse(choosing))
+        assertTrue(choosing.size <= MacDock.MAX_REQUEST_BYTES)
+        assertTrue(MacDock.openBody(offer, appA, control, choose = true)!!.size <= MacDock.MAX_REQUEST_BYTES)
+        assertEquals(mapOf("action" to "open", "offer" to offer, "id" to appA), Json.parse(MacDock.openBody(offer, appA)!!),
+            "an older open omits choose")
+        val picked = MacDock.openCopyBody(copyOffer, copyA)!!
+        assertEquals(mapOf("action" to "openCopy", "offer" to copyOffer, "id" to copyA), Json.parse(picked))
+        assertFalse(String(picked).contains("choose"))
+        assertTrue(picked.size <= MacDock.MAX_REQUEST_BYTES)
+        val mirrorPick = MacDock.openCopyBody(copyOffer, copyA, control)!!
+        assertEquals(mapOf("action" to "openCopy", "offer" to copyOffer, "id" to copyA, "control" to control), Json.parse(mirrorPick))
+        assertTrue(mirrorPick.size <= MacDock.MAX_REQUEST_BYTES)
+        assertNull(MacDock.openCopyBody(copyOffer.uppercase(), copyA), "an uppercase copy offer")
+        assertNull(MacDock.openCopyBody(copyOffer, copyA, "on"), "a control scope that is no UUID")
+    }
+
+    @Test fun aCopyListRoundTripsAndABadOneDropsTheResult() {
+        val copies = MacDock.Copies(copyOffer, listOf(
+            MacDock.Copy(copyA, "Claude", "Chat", 1_700_000_000),
+            MacDock.Copy(copyB, "Claude (2)", "Hidden", 1_700_000_100),
+        ))
+        val two = """{"id":"$copyA","label":"Claude","detail":"Chat","launched":1700000000},{"id":"$copyB","label":"Claude (2)","detail":"Hidden","launched":1700000100}"""
+        fun choose(opened: Boolean = false, note: String? = null, body: String = two) =
+            """{"result":{"version":1,"offer":"$offer","id":"$appA","opened":$opened${note?.let { ""","note":"$it"""" } ?: ""},"choose":{"offer":"$copyOffer","copies":[$body]}}}""".toByteArray()
+        assertEquals(MacDock.Message.ResultMessage(MacDock.Result(offer, appA, false, null, copies)), MacDock.parse(choose()))
+        assertNull(MacDock.parse(choose(opened = true)), "a copy list that says it opened")
+        assertNull(MacDock.parse(choose(note = "Choose it on the Mac.")), "a copy list with a note")
+        assertNull(MacDock.parse(choose(body = """{"id":"$copyA","label":"Claude","launched":1700000000}""")), "one copy")
+        val nine = (0..8).joinToString(",") { """{"id":"${"00000000-0000-4000-8000-%012d".format(it)}","label":"Claude (${it + 1})","launched":1700000000}""" }
+        assertNull(MacDock.parse(choose(body = nine)), "nine copies")
+        assertNull(MacDock.parse(choose(body = """{"id":"$copyA","label":"Claude","launched":1},{"id":"$copyA","label":"Claude (2)","launched":2}""")),
+            "a duplicate copy id")
+        assertNull(MacDock.parse(choose(body = """{"id":"${copyA.uppercase()}","label":"Claude","launched":1},{"id":"$copyB","label":"Claude (2)","launched":2}""")),
+            "an uppercase copy id")
+        assertNull(MacDock.parse(choose(body = """{"id":"$copyA","label":"   ","launched":1},{"id":"$copyB","label":"Claude (2)","launched":2}""")),
+            "a blank copy label")
+    }
 }

@@ -416,6 +416,15 @@ struct StreamScreen: View {
 
     var body: some View {
         streamBody
+            .confirmationDialog("Which \(client.macDockCopies?.name ?? "app")?",
+                                isPresented: windowCopyChooserPresented, titleVisibility: .visible) {
+                if let pending = client.macDockCopies, pending.choosesWindow {
+                    ForEach(pending.copies, id: \.id) { copy in
+                        Button(client.macDockCopyChoiceTitle(copy)) { client.openMacDockCopy(copy.id) }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
             .onChange(of: outsideDockTaps) { _, _ in windowTappedOutsideDock() }
             .fileImporter(isPresented: $fileSender.picking, allowedContentTypes: [.item]) { [generation = fileSender.generation] result in
                 fileSender.picked(result, generation: generation)
@@ -2713,6 +2722,15 @@ struct StreamScreen: View {
             windowDock.flipPage(at: now)
             windowDockNow = now
         }]
+    }
+
+    /// App Windows' copy list. Cancel, and the dialog closing, clear it on the next turn so a row picked in this
+    /// turn still reads the list. Cancel sends nothing. The current share stays.
+    private var windowCopyChooserPresented: Binding<Bool> {
+        Binding(get: { client.macDockCopies?.choosesWindow == true }, set: { shown in
+            guard !shown else { return }
+            DispatchQueue.main.async { client.cancelMacDockCopies() }
+        })
     }
 
     /// A window tile does what its header tab does; an app tile shares that Mac app's window; the picker tile opens

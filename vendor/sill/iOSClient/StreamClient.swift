@@ -125,6 +125,15 @@ enum RemoteRoute: Equatable {
     }
 }
 
+/// A copy list the Mac offered for one Dock app. The phone shows "Which <name>?" and sends nothing until a row is picked.
+struct MacDockCopyOffer: Equatable {
+    let offer: String
+    let name: String
+    let copies: [MacDockCopy]
+    /// True in App Windows, where the pick chooses a window. False in Full Screen Mirror.
+    let choosesWindow: Bool
+}
+
 /// Finds Macs over Bonjour, connects, and splits the byte stream into messages.
 /// Frame callbacks fire on the network queue; published state hops to main.
 final class StreamClient: ObservableObject {
@@ -2091,6 +2100,8 @@ final class StreamClient: ObservableObject {
     private var macDockMode: ViewerMode?
     /// The open under way and whether it chose a window (App Windows) rather than bringing an app up in Mirror.
     private var macDockOpening: (offer: String, id: String, choosesWindow: Bool)?
+    /// A copy list the Mac offered and this device has not picked or cancelled. Nil sends nothing.
+    @Published var macDockCopies: MacDockCopyOffer?
     /// Decoded Dock icons by their encoded image, for this session (at most 128).
     private var macDockIconCache: [String: UIImage] = [:]
 
@@ -2123,7 +2134,7 @@ final class StreamClient: ObservableObject {
         } else {
             guard !switchingWindow, pickerSearchRequest == nil else { return false }
         }
-        let request = MacDockRequest.open(offer: catalog.offer, id: id, control: control)
+        let request = MacDockRequest.open(offer: catalog.offer, id: id, control: control, choose: true)
         guard sendMacDock(request, on: connection) else { return false }
         macDockOpening = (catalog.offer, id, windows)
         if windows {
@@ -2140,6 +2151,61 @@ final class StreamClient: ObservableObject {
             viewerModeNotice = "Opening \(app.name)…"
         }
         return true
+    }
+
+    /// The clock time plus the front window, "No open window", or "Hidden", for one row of "Which <name>?".
+    func macDockCopyChoiceTitle(_ copy: MacDockCopy) -> String {
+        let formatter = DateFormatter()
+        formatter.timeStyle = .short
+        formatter.dateStyle = .none
+        let time = formatter.string(from: Date(timeIntervalSince1970: TimeInterval(copy.launched)))
+        let trimmed = copy.detail?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let part = trimmed.flatMap { $0.isEmpty ? nil : $0 } ?? "No open window"
+        return "\(copy.label), Opened \(time) · \(part)"
+    }
+
+    /// One row of the copy list. The preamble matches `openMacDockApp`: Mirror names the live control scope, and
+    /// App Windows sets a window selection and closes the picker. Cancel does not call this.
+    @discardableResult
+    func openMacDockCopy(_ id: String) -> Bool {
+        guard let pending = macDockCopies, let copy = pending.copies.first(where: { $0.id == id }),
+              let connection, lockWhy == nil else { return false }
+        let mirror = viewerModePicked == .mirror && viewerModeState?.active == .mirror
+        let windows = viewerModePicked == .windows && viewerModeState?.active == .windows
+        guard viewerModePending == nil, mirror || windows, windows == pending.choosesWindow else { return false }
+        var control: String?
+        if mirror {
+            guard let scope = mirrorInputScope else {
+                viewerModeNotice = viewerMirror?.controlScope != nil ? "Control is still connecting." : "Start Control to open apps from the Dock."
+                return false
+            }
+            control = scope
+        } else {
+            guard !switchingWindow, pickerSearchRequest == nil else { return false }
+        }
+        let request = MacDockRequest.openCopy(offer: pending.offer, id: id, control: control)
+        guard sendMacDock(request, on: connection) else { return false }
+        macDockCopies = nil
+        macDockOpening = (pending.offer, id, windows)
+        if windows {
+            let macID = session?.macID
+            let pin = macID.flatMap { savedMac($0)?.fingerprintData }
+            cancelScopedDivider()
+            let selection = WindowSelection(source: active, launchID: sessionHost, macID: macID, pin: pin)
+            windowSelection = selection
+            closeWindowPicker()
+            expireWindowSelection(selection)
+        } else {
+            onCaretMayMove?()
+            retireVisibleMirrorFieldFocus()
+            viewerModeNotice = "Opening \(pending.name)…"
+        }
+        return true
+    }
+
+    /// Cancel, a mode change, or the dialog closing without a pick. Sends nothing.
+    func cancelMacDockCopies() {
+        if macDockCopies != nil { macDockCopies = nil }
     }
 
     private func sendMacDock(_ request: MacDockRequest, on connection: NWConnection) -> Bool {
@@ -2163,6 +2229,7 @@ final class StreamClient: ObservableObject {
             // The Mac's ids belong to the mode they were given under: drop them and ask again.
             macDockMode = mode
             macDockOpening = nil
+            if macDockCopies != nil { macDockCopies = nil }
             if macDock != nil { macDock = nil }
             if mode == .mirror || mode == .windows { requestMacDock(force: true) }
         }
@@ -2174,6 +2241,7 @@ final class StreamClient: ObservableObject {
         macDockRequestedAt = nil
         macDockMode = nil
         macDockOpening = nil
+        if macDockCopies != nil { macDockCopies = nil }
         macDockIconCache = [:]
         if macDockAdvertised { macDockAdvertised = false }
     }
@@ -2199,6 +2267,18 @@ final class StreamClient: ObservableObject {
         case .result(let result):
             guard let opening = macDockOpening, opening.offer == result.offer, opening.id == result.id else { return }
             macDockOpening = nil
+            if let choose = result.choose {
+                if opening.choosesWindow {
+                    windowSelection = nil
+                } else if viewerModeState?.note == nil {
+                    viewerModeNotice = nil
+                }
+                let name = macDock?.apps.first(where: { $0.id == result.id })?.name ?? "app"
+                macDockCopies = MacDockCopyOffer(offer: choose.offer, name: name, copies: choose.copies,
+                                                 choosesWindow: opening.choosesWindow)
+                requestMacDock(force: true)
+                return
+            }
             if opening.choosesWindow {
                 if !result.opened {
                     if windowSelection != nil { failWindowSelection(note: result.note) }

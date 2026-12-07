@@ -39,6 +39,29 @@ check(MacDockRequest.parse(data(#"{"action":"request","control":"\#(control)"}"#
 let padded = #"{"action":"request","pad":""# + String(repeating: " ", count: 260) + #""}"#
 check(MacDockRequest.parse(data(padded)) == nil, "more than 256 bytes is refused")
 check(MacDockRequest.parse(data("not json")) == nil, "garbage is refused")
+let copyOffer = "7a8b9c0d-1e2f-4a3b-8c4d-5e6f708192a3"
+let copyA = "8b9c0d1e-2f30-4b4c-9d5e-6f708192a3b4"
+let copyB = "9c0d1e2f-3041-4c5d-ae6f-708192a3b4c5"
+check(MacDockRequest.parse(data(#"{"action":"open","offer":"\#(offer)","id":"\#(appA)","choose":true}"#))
+          == .open(offer: offer, id: appA, choose: true), "choose is accepted on an open")
+check(MacDockRequest.parse(data(#"{"action":"request","choose":true}"#)) == nil, "choose on a request is refused")
+check(MacDockRequest.parse(data(#"{"action":"openCopy","offer":"\#(copyOffer)","id":"\#(copyA)","choose":true}"#)) == nil,
+      "choose on an openCopy is refused")
+check(MacDockRequest.parse(Wire.encode(MacDockRequest.openCopy(offer: copyOffer, id: copyA)))
+          == .openCopy(offer: copyOffer, id: copyA), "an openCopy names two lowercase ids and round-trips")
+check(MacDockRequest.parse(Wire.encode(MacDockRequest.openCopy(offer: copyOffer, id: copyA, control: control)))
+          == .openCopy(offer: copyOffer, id: copyA, control: control), "an openCopy may name the control grant")
+check(MacDockRequest.parse(data(#"{"action":"openCopy","offer":"\#(copyOffer)","id":"\#(copyA)","path":"/Applications/Claude.app","pid":501}"#))
+          == .openCopy(offer: copyOffer, id: copyA), "extra keys on an openCopy (a path, a pid) are dropped")
+check(MacDockRequest.parse(data(#"{"action":"openCopy","offer":"\#(copyOffer.uppercased())","id":"\#(copyA)"}"#)) == nil,
+      "an uppercase copy offer is refused")
+check(MacDockRequest.parse(data(#"{"action":"openCopy","offer":"\#(copyOffer)","id":"\#(copyA)","control":"on"}"#)) == nil,
+      "an openCopy control scope that is no UUID is refused")
+check(MacDockRequest.parse(data(#"{"action":"openCopy","offer":"\#(copyOffer)"}"#)) == nil, "an openCopy without its copy is refused")
+check(Wire.encode(MacDockRequest.open(offer: offer, id: appA, choose: true)).count <= MacDock.maxRequestBytes
+          && Wire.encode(MacDockRequest.open(offer: offer, id: appA, control: control, choose: true)).count <= MacDock.maxRequestBytes
+          && Wire.encode(MacDockRequest.openCopy(offer: copyOffer, id: copyA, control: control)).count <= MacDock.maxRequestBytes,
+      "an open that can choose, and an openCopy, stay within 256 bytes")
 
 // MARK: Host → device
 
@@ -74,6 +97,32 @@ if case .catalog(let cleaned)? = MacDockMessage.parse(catalogJSON(apps: app(appA
 }
 let result = MacDockResult(offer: offer, id: appA, opened: false, note: "Start Control first.")
 check(MacDockMessage.parse(MacDockMessage.result(result).payload) == .result(result), "a result round-trips")
+let listedCopies = MacDockCopies(offer: copyOffer, copies: [
+    MacDockCopy(id: copyA, label: "Claude", detail: "Chat", launched: 1_700_000_000),
+    MacDockCopy(id: copyB, label: "Claude (2)", detail: "Hidden", launched: 1_700_000_100),
+])
+let chooseResult = MacDockResult(offer: offer, id: appA, opened: false, choose: listedCopies)
+check(MacDockMessage.parse(MacDockMessage.result(chooseResult).payload) == .result(chooseResult), "a copy list round-trips")
+func chooseJSON(opened: Bool = false, note: String? = nil, copies: String) -> Data {
+    let noteJSON = note.map { #","note":"\#($0)""# } ?? ""
+    return data(#"{"result":{"version":1,"offer":"\#(offer)","id":"\#(appA)","opened":\#(opened)\#(noteJSON),"choose":{"offer":"\#(copyOffer)","copies":[\#(copies)]}}}"#)
+}
+func copyJSON(_ id: String, _ label: String, detail: String? = "Chat", launched: Int = 1_700_000_000) -> String {
+    let detailJSON = detail.map { #","detail":"\#($0)""# } ?? ""
+    return #"{"id":"\#(id)","label":"\#(label)"\#(detailJSON),"launched":\#(launched)}"#
+}
+let twoCopies = copyJSON(copyA, "Claude") + "," + copyJSON(copyB, "Claude (2)", detail: "Hidden", launched: 1_700_000_100)
+check(MacDockMessage.parse(chooseJSON(opened: true, copies: twoCopies)) == nil, "a copy list that says it opened is refused")
+check(MacDockMessage.parse(chooseJSON(note: "Choose it on the Mac.", copies: twoCopies)) == nil, "a copy list with a note is refused")
+check(MacDockMessage.parse(chooseJSON(copies: copyJSON(copyA, "Claude"))) == nil, "one copy is refused")
+let nine = (0..<9).map { copyJSON(String(format: "00000000-0000-4000-8000-%012d", $0), "Claude (\($0 + 1))") }.joined(separator: ",")
+check(MacDockMessage.parse(chooseJSON(copies: nine)) == nil, "nine copies are refused")
+check(MacDockMessage.parse(chooseJSON(copies: copyJSON(copyA, "Claude") + "," + copyJSON(copyA, "Claude (2)"))) == nil,
+      "a duplicate copy id is refused")
+check(MacDockMessage.parse(chooseJSON(copies: copyJSON(copyA.uppercased(), "Claude") + "," + copyJSON(copyB, "Claude (2)"))) == nil,
+      "an uppercase copy id is refused")
+check(MacDockMessage.parse(chooseJSON(copies: copyJSON(copyA, "   ") + "," + copyJSON(copyB, "Claude (2)"))) == nil,
+      "a blank copy label is refused")
 check(MacDockMessage.parse(data(#"{"catalog":{"version":1,"offer":"\#(offer)","apps":[],"order":"live"},"result":{"version":1,"offer":"\#(offer)","id":"\#(appA)","opened":true}}"#)) == nil,
       "a catalog and a result at once are refused")
 check(MacDockMessage.parse(data("{}")) == nil, "neither is refused")
@@ -134,6 +183,86 @@ let big = offers.issue((0..<70).map { entry("/Applications/A\($0).app", "a.\($0)
 check(big.ids.count == MacDock.maxApps, "a catalog holds at most 64 apps")
 offers.clear()
 check(offers.isEmpty, "lock and Stop clear every catalog")
+
+// MARK: Copy offers
+
+let early = WindowOwnerLaunch.launchServices(Date(timeIntervalSince1970: 1_700_000_000))
+let later = WindowOwnerLaunch.launchServices(Date(timeIntervalSince1970: 1_700_000_100))
+let claude = entry("/Applications/Claude.app", "com.anthropic.claude", "Claude", running: true)
+var copyOffers = MacDockOffers()
+let issuedCopies = copyOffers.issueCopies([(pid: 11, launched: early), (pid: 22, launched: later)], entry: claude,
+                                          verifiedPath: "/Applications/Claude.app", for: s1, key: k1, scope: windowsMode, now: 10_000)
+let heldOffer = issuedCopies.offer.uuidString.lowercased()
+let heldIDs = issuedCopies.ids.map { $0.uuidString.lowercased() }
+check(!copyOffers.isEmpty, "a copy offer is held on its own")
+check(copyOffers.resolveCopy(offer: heldOffer, id: heldIDs[0], for: s2, key: k1, scope: windowsMode, now: 10_000) == .stale,
+      "another session's copy offer resolves nothing")
+check(copyOffers.resolveCopy(offer: heldOffer, id: heldIDs[0], for: s1, key: k2, scope: windowsMode, now: 10_000) == .stale,
+      "another key's copy offer resolves nothing")
+check(copyOffers.resolveCopy(offer: heldOffer, id: heldIDs[0], for: s1, key: k1, scope: mirrorMode, now: 10_000) == .stale,
+      "another selection's copy offer resolves nothing")
+_ = copyOffers.issue([notes], for: s1, key: k1, scope: windowsMode, now: 10_000)
+check(copyOffers.resolveCopy(offer: heldOffer, id: heldIDs[0], for: s1, key: k1, scope: windowsMode, now: 10_000)
+          == .choice(claude, "/Applications/Claude.app", 11, early),
+      "a fresh catalog leaves the copy offer, and the first resolve returns that copy")
+check(copyOffers.resolveCopy(offer: heldOffer, id: heldIDs[1], for: s1, key: k1, scope: windowsMode, now: 10_001) == .stale,
+      "the second resolve of a copy offer is stale")
+let spaced = copyOffers.issueCopies([(pid: 11, launched: early), (pid: 22, launched: later)], entry: claude,
+                                    verifiedPath: "/Applications/Claude.app", for: s1, key: k1, scope: windowsMode, now: 10_000)
+let spacedOffer = spaced.offer.uuidString.lowercased(), spacedID = spaced.ids[0].uuidString.lowercased()
+check(copyOffers.resolveCopy(offer: spacedOffer, id: spacedID, for: s1, key: k1, scope: windowsMode, now: 10_000.2) == .tooSoon,
+      "a copy pick sooner than 0.5 s after this key's last open is ignored")
+check(copyOffers.resolveCopy(offer: spacedOffer, id: spacedID, for: s1, key: k1, scope: windowsMode, now: 10_000.6)
+          == .choice(claude, "/Applications/Claude.app", 11, early),
+      "and that ignored pick did not use the offer up")
+let expiring = copyOffers.issueCopies([(pid: 11, launched: early), (pid: 22, launched: later)], entry: claude,
+                                      verifiedPath: "/Applications/Claude.app", for: s1, key: k2, scope: windowsMode, now: 20_000)
+check(copyOffers.resolveCopy(offer: expiring.offer.uuidString.lowercased(), id: expiring.ids[0].uuidString.lowercased(),
+                             for: s1, key: k2, scope: windowsMode, now: 20_060) == .stale,
+      "after 60 s the copy offer is stale")
+let forgotten = copyOffers.issueCopies([(pid: 11, launched: early), (pid: 22, launched: later)], entry: claude,
+                                       verifiedPath: "/Applications/Claude.app", for: s2, key: k2, scope: mirrorMode, now: 21_000)
+copyOffers.forget(s2)
+check(copyOffers.resolveCopy(offer: forgotten.offer.uuidString.lowercased(), id: forgotten.ids[0].uuidString.lowercased(),
+                             for: s2, key: k2, scope: mirrorMode, now: 21_001) == .stale,
+      "a closed session's copy offer goes with it")
+let revoked = copyOffers.issueCopies([(pid: 11, launched: early), (pid: 22, launched: later)], entry: claude,
+                                     verifiedPath: "/Applications/Claude.app", for: s1, key: k2, scope: windowsMode, now: 22_000)
+copyOffers.revoke(key: k2)
+check(copyOffers.resolveCopy(offer: revoked.offer.uuidString.lowercased(), id: revoked.ids[0].uuidString.lowercased(),
+                             for: s1, key: k2, scope: windowsMode, now: 22_001) == .stale,
+      "revoking the key drops its copy offers")
+let cleared = copyOffers.issueCopies([(pid: 11, launched: early), (pid: 22, launched: later)], entry: claude,
+                                     verifiedPath: "/Applications/Claude.app", for: s1, key: k1, scope: windowsMode, now: 30_000)
+copyOffers.clear()
+check(copyOffers.isEmpty && copyOffers.resolveCopy(offer: cleared.offer.uuidString.lowercased(),
+                                                   id: cleared.ids[0].uuidString.lowercased(),
+                                                   for: s1, key: k1, scope: windowsMode, now: 30_001) == .stale,
+      "lock and Stop clear every copy offer")
+
+// MARK: Copy labels
+
+let claudeRows = MacDockCopyLabels.make(name: "Claude", copies: [
+    (pid: 22, launched: 1_700_000_100, frontTitle: "Later chat", hidden: false),
+    (pid: 0, launched: 1_700_000_050, frontTitle: "No pid", hidden: false),
+    (pid: 11, launched: 1_700_000_000, frontTitle: "Chat", hidden: false),
+    (pid: 33, launched: nil, frontTitle: "No launch", hidden: false),
+])
+check(claudeRows?.map(\.label) == ["Claude", "Claude (2)"] && claudeRows?.map(\.pid) == [11, 22]
+          && claudeRows?.map(\.detail) == ["Chat", "Later chat"] && claudeRows?.map(\.launched) == [1_700_000_000, 1_700_000_100],
+      "two copies of Claude are Claude and Claude (2), in launch order, with the front window")
+check(MacDockCopyLabels.make(name: "Claude", copies: [
+    (pid: 11, launched: 1_700_000_000, frontTitle: "Chat", hidden: true),
+    (pid: 22, launched: 1_700_000_100, frontTitle: "   ", hidden: false),
+])?.map(\.detail) == ["Hidden", "No open window"], "a hidden copy says Hidden, and one with no title says No open window")
+check(MacDockCopyLabels.make(name: "Claude", copies: [
+    (pid: 11, launched: 1_700_000_000, frontTitle: "Only", hidden: false),
+    (pid: -1, launched: 1_700_000_100, frontTitle: "Skipped", hidden: false),
+]) == nil, "fewer than two copies that can be chosen is the refusal")
+check(MacDockCopyLabels.make(name: "   ", copies: [
+    (pid: 11, launched: 1, frontTitle: nil, hidden: false),
+    (pid: 22, launched: 2, frontTitle: nil, hidden: false),
+]) == nil, "a blank name is no list")
 
 // MARK: The Dock's own order
 
@@ -362,6 +491,18 @@ check(effect(501, instance(path: "/Users/u/Tool.app")) == .refuse, "a copy from 
 check(effect(501, instance(), admitted: false) == .refuse, "a process the picture no longer admits is refused")
 check(effect(nil, nil, restricted: false) == .open && effect(501, nil, restricted: false) == .open,
       "where the picture is the whole display, the app opens as a click on its Dock tile does")
+func chosenEffect(_ lookedUp: Int32?, _ now: MacDockMirrorGate.Instance?, restricted: Bool = false,
+                  admitted: Bool = true) -> MacDockMirrorGate.Effect {
+    MacDockMirrorGate.effect(for: toolEntry, lookedUp: lookedUp, now: now, restricted: restricted, admitted: admitted,
+                             chosen: true)
+}
+check(chosenEffect(501, instance()) == .bringForward(501),
+      "a chosen copy is brought forward by pid, and Launch Services is not asked to open the app by name")
+check(chosenEffect(501, instance(pid: 502)) == .refuse, "a chosen copy that is now another pid is refused")
+check(chosenEffect(501, instance(terminated: true)) == .refuse, "a chosen copy that has quit is refused")
+check(chosenEffect(501, instance(bundleID: "com.example.other")) == .refuse, "a chosen copy that is now another app is refused")
+check(MacDockMirrorGate.effect(for: toolEntry, lookedUp: nil, now: nil, restricted: false, admitted: true, chosen: false) == .open,
+      "a single copy, not chosen, still opens where the picture is the whole display")
 
 print("mac-dock: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

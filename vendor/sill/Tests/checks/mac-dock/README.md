@@ -2,8 +2,13 @@
 
 **Checks:** AppShare's Mac Dock (kind 218, `WindowList.macDock`): the Mac's own Dock apps in both viewer
 modes, one tap opening or bringing up that exact app. A device's request names nothing and an open names two
-lowercase UUIDs, and in Full Screen Mirror a third, the control grant it was tapped under, at most 256 bytes;
-any extra key (a path, a URL, a command) never reaches the Mac. A
+lowercase UUIDs, and in Full Screen Mirror a third, the control grant it was tapped under, at most 256 bytes.
+`choose` is accepted only on an open. `openCopy` names the copy offer and the copy, and an optional control grant.
+A result may carry a copy list of 2 to 8 copies only when it opened nothing and has no note. A copy offer
+(`MacDockOffers`) is one per session, held 60 s, used once, and survives a fresh catalog; it is bound and spaced
+like a catalog and cleared with it. Labels (`MacDockCopyLabels`) number copies by launch, "Name" then "Name (2)".
+A chosen copy is brought forward by pid (`chosen`); a single copy still opens by name where the picture is the
+whole display. Any extra key (a path, a URL, a command) never reaches the Mac. A
 catalog is version 1 with unique lowercase ids, at most 64 apps, a known order, cleaned names, and only valid
 icons (a bad icon drops only itself). The host's catalogs (`MacDockOffers`) are one per session, bound to its
 paired key and its viewer-mode selection, valid 120 s, replaced by the next, cleared by revocation; an open

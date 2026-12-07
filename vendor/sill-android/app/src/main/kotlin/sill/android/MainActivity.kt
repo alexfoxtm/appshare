@@ -31,6 +31,7 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
@@ -227,6 +228,8 @@ class MainActivity : Activity() {
     private var macDockWait: Runnable? = null
     /** What App Windows showed when its Dock open was sent: a newly shared window settles that open too. */
     private var macDockOpenedFrom: Source? = null
+    /** The copy chooser. Dismissed on disconnect, a viewer-mode change and a lock. Cancel sends nothing. */
+    private var macDockCopyDialog: AlertDialog? = null
     @Volatile private var apps: List<AppInfo> = emptyList()
     private var busy = false
 
@@ -3103,7 +3106,10 @@ class MainActivity : Activity() {
         activeViewerMode = mode
         automaticMirrorControlBlocked = false
         viewerModeNote = null
-        if (changed) closeChooser()
+        if (changed) {
+            closeChooser()
+            dismissMacDockCopies()
+        }
         if (mode == ViewerMode.TERMINAL) {
             startModeTerminal = macTerminalPane == null
             main.post { restoreMacTerminal() }
@@ -3848,6 +3854,7 @@ class MainActivity : Activity() {
         replaceTileStream()
         windowList = null
         cancelMacDockWait()
+        dismissMacDockCopies()
         macDock.clear()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.insetsController?.show(WindowInsets.Type.systemBars())
@@ -4497,9 +4504,11 @@ class MainActivity : Activity() {
         streamView?.setInlinePicker(inlinePickerWanted())
         val arrival = windowChoice.noteStream(list, macId, now)
         if (macDock.observe(list)) {
+            dismissMacDockCopies()
             cancelMacDockWait()
             requestMacDock(force = true)
         }
+        if (!MacDock.advertised(list) || list.locked == true) dismissMacDockCopies()
         macDock.opening?.takeIf { it.windows && list.active is Source.Window && list.active != macDockOpenedFrom }?.let {
             macDock.abandon(it)
             cancelMacDockWait()
@@ -5384,9 +5393,47 @@ class MainActivity : Activity() {
                 return false
             }
         }
-        val body = MacDock.openBody(offer, id, control) ?: return false
+        val body = MacDock.openBody(offer, id, control, choose = true) ?: return false
         val now = SystemClock.uptimeMillis()
         val opening = macDock.open(offer, id, windows, now) ?: return false
+        if (!bound.sendMacDock(body)) {
+            macDock.abandon(opening)
+            return false
+        }
+        if (windows) {
+            macDockOpenedFrom = windowList?.active
+            closeChooser()
+            streamView?.showSwitching(true)
+        }
+        cancelMacDockWait()
+        val wait = Runnable {
+            macDockWait = null
+            if (macDock.opening != opening) return@Runnable
+            macDock.abandon(opening)
+            if (opening.windows) streamView?.showSwitching(false)
+            if (inForeground) tell("The Mac didn’t answer in time. Try ${opening.name} again.")
+        }
+        macDockWait = wait
+        main.postDelayed(wait, MacDockState.OPEN_WAIT_MS)
+        return true
+    }
+
+    /** The pick from "Which <name>?". [control] is read fresh, as [openMacDockApp] reads it. Cancel never calls this. */
+    private fun openMacDockCopy(offer: String, id: String, name: String, windows: Boolean): Boolean {
+        val bound = session ?: return false
+        if (!inForeground || windowList?.locked == true || pendingViewerMode != null) return false
+        if (windows != (activeViewerMode == ViewerMode.WINDOWS)) return false
+        if (!windows && activeViewerMode != ViewerMode.MIRROR) return false
+        val control = if (windows) null else {
+            val grant = currentMirrorInputGrant()?.takeIf(::presentsMirrorGrant)
+            grant?.capture?.controlScope ?: run {
+                tell("Start Control to open apps from the Dock.")
+                return false
+            }
+        }
+        val body = MacDock.openCopyBody(offer, id, control) ?: return false
+        val now = SystemClock.uptimeMillis()
+        val opening = macDock.openCopy(offer, id, name, windows, now) ?: return false
         if (!bound.sendMacDock(body)) {
             macDock.abandon(opening)
             return false
@@ -5419,12 +5466,54 @@ class MainActivity : Activity() {
                 val opening = macDock.result(message.result) ?: return
                 cancelMacDockWait()
                 if (opening.windows) streamView?.showSwitching(false)
+                val choose = message.result.choose
+                if (choose != null) {
+                    if (inForeground) showMacDockCopies(opening, choose)
+                    requestMacDock(force = true)
+                    return
+                }
                 if (!message.result.opened && inForeground) {
                     tell(message.result.note ?: "Couldn’t open ${opening.name}.")
                 }
                 requestMacDock(force = true)
             }
         }
+    }
+
+    /** "Which <name>?", one row per copy. Cancel sends nothing. The current share was already restored. */
+    private fun showMacDockCopies(opening: MacDockState.Opening, choose: MacDock.Copies) {
+        dismissMacDockCopies()
+        val rows = choose.copies
+        val adapter = object : ArrayAdapter<MacDock.Copy>(this, android.R.layout.simple_list_item_2, android.R.id.text1, rows) {
+            override fun getView(position: Int, convertView: android.view.View?, parent: android.view.ViewGroup): android.view.View {
+                val view = super.getView(position, convertView, parent)
+                val copy = rows[position]
+                view.findViewById<TextView>(android.R.id.text1).text = copy.label
+                view.findViewById<TextView>(android.R.id.text2).text = macDockCopyDetail(copy)
+                return view
+            }
+        }
+        macDockCopyDialog = AlertDialog.Builder(this)
+            .setTitle("Which ${opening.name}?")
+            .setAdapter(adapter) { _, index ->
+                val copy = rows.getOrNull(index) ?: return@setAdapter
+                openMacDockCopy(choose.offer, copy.id, opening.name, opening.windows)
+            }
+            .setNegativeButton("Cancel", null)
+            .setOnDismissListener { dialog -> if (macDockCopyDialog === dialog) macDockCopyDialog = null }
+            .showSheet()
+    }
+
+    private fun macDockCopyDetail(copy: MacDock.Copy): String {
+        val time = android.text.format.DateFormat.getTimeFormat(this).format(java.util.Date(copy.launched * 1000L))
+        val part = copy.detail?.takeIf { it.isNotBlank() } ?: "No open window"
+        return "Opened $time · $part"
+    }
+
+    private fun dismissMacDockCopies() {
+        val dialog = macDockCopyDialog ?: return
+        macDockCopyDialog = null
+        dialog.dismiss()
     }
 
     private fun cancelMacDockWait() {

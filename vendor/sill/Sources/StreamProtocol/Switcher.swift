@@ -992,7 +992,7 @@ extension String {
     /// bidirectional embeddings, overrides and isolates (U+202A–U+202E, U+2066–U+2069) that could reorder
     /// what the device shows. Other text, right-to-left scripts, marks and emoji included, is kept; a cut
     /// falls between whole characters and ends in "…".
-    func pickerBounded(_ limit: Int) -> String {
+    package func pickerBounded(_ limit: Int) -> String {
         let clean = String(String.UnicodeScalarView(unicodeScalars.filter {
             $0.properties.generalCategory != .control && !(0x2028...0x202E).contains($0.value)
                 && !(0x2066...0x2069).contains($0.value)

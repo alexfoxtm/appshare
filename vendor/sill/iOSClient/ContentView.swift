@@ -684,6 +684,24 @@ struct ContentView: View {
             client.onCaretMayMove = { [weak mirrorOverlay] in mirrorOverlay?.caretMayHaveMoved() }
             mirrorOverlay.onPersonPutAway = putAwayMirrorKeyboard
         }
+        .confirmationDialog("Which \(client.macDockCopies?.name ?? "app")?",
+                            isPresented: mirrorCopyChooserPresented, titleVisibility: .visible) {
+            if let pending = client.macDockCopies, !pending.choosesWindow {
+                ForEach(pending.copies, id: \.id) { copy in
+                    Button(client.macDockCopyChoiceTitle(copy)) { client.openMacDockCopy(copy.id) }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    /// Full Screen Mirror's copy list. Cancel, and the dialog closing, clear it on the next turn so a row
+    /// picked in this turn still reads the list. Cancel sends nothing.
+    private var mirrorCopyChooserPresented: Binding<Bool> {
+        Binding(get: { client.macDockCopies?.choosesWindow == false }, set: { shown in
+            guard !shown else { return }
+            DispatchQueue.main.async { client.cancelMacDockCopies() }
+        })
     }
 
     /// What the picture and its trackpad send the Mac. A press is the person's fresh tap: a field it lands on opens

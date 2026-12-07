@@ -14920,7 +14920,12 @@ extension StreamCoordinator {
         case .open:
             guard let offer = request.offer, let choice = request.id else { return }
             openMacDockApp(offer: offer, choice: choice, control: request.control, connection: connection, key: key,
-                           lock: lock, selection: selection, modes: modes, foreground: foreground)
+                           lock: lock, selection: selection, modes: modes, foreground: foreground,
+                           choose: request.choose == true)
+        case .openCopy:
+            guard let offer = request.offer, let choice = request.id else { return }
+            openMacDockCopy(offer: offer, choice: choice, control: request.control, connection: connection, key: key,
+                            lock: lock, selection: selection, modes: modes, foreground: foreground)
         }
     }
 
@@ -15031,9 +15036,44 @@ extension StreamCoordinator {
     /// (`MacDockInstallation`), so an app unpinned, removed or replaced since the catalog opens nothing. Back on the
     /// main thread, with the session still the one that tapped, it finds the app's one running copy (two copies of
     /// the same app are refused, not guessed) and hands the open to the active mode.
+    /// Copies a device may choose, in launch order, with the launch each row is bound to. Nil when fewer than two
+    /// can be brought forward by pid. Reads window titles only. It does not activate, launch or focus anything.
+    private static func choosableMacDockCopies(_ name: String, _ copies: [NSRunningApplication])
+        -> (rows: [MacDockCopyLabels.Row], choices: [(pid: Int32, launched: WindowOwnerLaunch)])? {
+        let facts: [(pid: Int32, launched: TimeInterval?, frontTitle: String?, hidden: Bool, launch: WindowOwnerLaunch?)] =
+            copies.map { app in
+                let launch = WindowOwnerLaunch(app: app)
+                let title = app.processIdentifier > 0 ? macDockFrontTitle(pid: app.processIdentifier) : nil
+                return (app.processIdentifier, launch?.dateForSorting.timeIntervalSince1970, title, app.isHidden, launch)
+            }
+        guard let rows = MacDockCopyLabels.make(name: name, copies: facts.map { ($0.pid, $0.launched, $0.frontTitle, $0.hidden) }) else {
+            return nil
+        }
+        let choices: [(pid: Int32, launched: WindowOwnerLaunch)] = rows.compactMap { row in
+            guard let launch = facts.first(where: { $0.pid == row.pid })?.launch else { return nil }
+            return (row.pid, launch)
+        }
+        guard choices.count == rows.count else { return nil }
+        return (rows, choices)
+    }
+
+    /// The front on-screen window title for one pid, or nil when it has none. The same read Mirror uses to follow a
+    /// window. It does not activate the app.
+    private static func macDockFrontTitle(pid: Int32) -> String? {
+        guard let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+              let row = rows.first(where: {
+                  ($0[kCGWindowOwnerPID as String] as? Int32) == pid && ($0[kCGWindowLayer as String] as? Int) == 0
+              }),
+              let title = (row[kCGWindowName as String] as? String)?.pickerBounded(MacDock.maxName)
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+              !title.isEmpty else { return nil }
+        return title
+    }
+
     private func openMacDockApp(offer: String, choice: String, control: String?, connection: NWConnection, key: Data,
                                 lock: LockGate.Snapshot, selection: HostViewerModeSession.Selection,
-                                modes: HostViewerModeSession, foreground: @escaping @Sendable () -> Bool) {
+                                modes: HostViewerModeSession, foreground: @escaping @Sendable () -> Bool,
+                                choose: Bool = false) {
         let id = ObjectIdentifier(connection)
         let answer: @MainActor (Bool, String?) -> Void = { [weak self] opened, note in
             self?.sendMacDock(.result(MacDockResult(offer: offer, id: choice, opened: opened, note: note)),
@@ -15077,7 +15117,21 @@ extension StreamCoordinator {
                     && InstalledApps.matchesBundle(at: $0.bundleURL, verifiedPath: verified.url.path)
             }
             guard copies.count <= 1 else {
-                answer(false, "More than one copy of \(entry.name) is open. Choose it on the Mac.")
+                if choose, let rows = Self.choosableMacDockCopies(entry.name, copies) {
+                    let issued = self.macDockOffers.issueCopies(rows.choices, entry: entry,
+                                                               verifiedPath: verified.url.path, for: id, key: key,
+                                                               scope: selection.id, now: self.pickerNow)
+                    let listed = zip(issued.ids, rows.rows).map { choiceID, row in
+                        MacDockCopy(id: choiceID.uuidString.lowercased(), label: row.label, detail: row.detail,
+                                    launched: row.launched)
+                    }
+                    self.sendMacDock(.result(MacDockResult(offer: offer, id: choice, opened: false,
+                                                          choose: MacDockCopies(offer: issued.offer.uuidString.lowercased(),
+                                                                                copies: listed))),
+                                     to: connection, lock: lock, selection: selection, foreground: foreground)
+                } else {
+                    answer(false, "More than one copy of \(entry.name) is open. Choose it on the Mac.")
+                }
                 return
             }
             let act = MacDockActCheck(entry: entry) { MacDockReader.read(deadline: Self.macDockActReadSeconds).items }
@@ -15090,6 +15144,85 @@ extension StreamCoordinator {
                 self.openMacDockAppInWindows(entry, url: verified.url, running: copies.first, act: act,
                                              connection: connection, key: key, selection: selection, modes: modes,
                                              foreground: foreground, answer: answer)
+            default:
+                answer(false, nil)
+            }
+        }
+        macDockOpenCheck = (attempt, task)
+    }
+
+    /// The device picked one copy from a copy offer. The offer is single-use. The same re-verify and live-state guards
+    /// as `openMacDockApp` run again, then only the process whose pid and launch both still match is opened. Anything
+    /// else is told the copy quit. Mirror brings that pid forward. App Windows shares only that copy's own windows.
+    private func openMacDockCopy(offer: String, choice: String, control: String?, connection: NWConnection, key: Data,
+                                 lock: LockGate.Snapshot, selection: HostViewerModeSession.Selection,
+                                 modes: HostViewerModeSession, foreground: @escaping @Sendable () -> Bool) {
+        let id = ObjectIdentifier(connection)
+        let answer: @MainActor (Bool, String?) -> Void = { [weak self] opened, note in
+            self?.sendMacDock(.result(MacDockResult(offer: offer, id: choice, opened: opened, note: note)),
+                              to: connection, lock: lock, selection: selection, foreground: foreground)
+        }
+        let entry: MacDockEntry
+        let verifiedPath: String
+        let pid: Int32
+        let launched: WindowOwnerLaunch
+        switch macDockOffers.resolveCopy(offer: offer, id: choice, for: id, key: key, scope: selection.id, now: pickerNow) {
+        case .tooSoon: return
+        case .stale:
+            Stats.shared.bump("macDock.stale")
+            answer(false, "The Mac’s Dock changed. Try again.")
+            return
+        case .choice(let resolved, let path, let resolvedPID, let resolvedLaunch):
+            entry = resolved
+            verifiedPath = path
+            pid = resolvedPID
+            launched = resolvedLaunch
+        }
+        macDockOpenCheck?.task.cancel()
+        let attempt = UUID()
+        let task = Task { @MainActor [weak self] in
+            let (docked, verified, installation) = await Task.detached(priority: .userInitiated) {
+                let docked = entry.stillDocked(in: MacDockReader.read().items)
+                let verified = Self.verifiedMacDockApp(at: URL(fileURLWithPath: entry.dockPath))
+                return (docked, verified, verified.flatMap { MacDockInstallation.read(bundlePath: $0.url.path) })
+            }.value
+            guard let self, !Task.isCancelled, self.macDockOpenCheck?.id == attempt else { return }
+            self.macDockOpenCheck = nil
+            guard self.connections[id] === connection, self.offersMacDock(to: id), self.pickerKey(for: id) != nil,
+                  self.lockGate.snapshot == lock, modes.selected == selection, self.viewerModes[id] === modes,
+                  self.routes[id]?.fingerprint == key, foreground() else { return }
+            guard docked else {
+                Stats.shared.bump("macDock.undocked")
+                answer(false, "\(entry.name) is no longer in the Mac’s Dock.")
+                return
+            }
+            guard let verified, verified.url.path == verifiedPath,
+                  entry.isStill(bundlePath: verified.url.path, bundleID: verified.bundleID,
+                                installation: installation) else {
+                Stats.shared.bump("macDock.replaced")
+                answer(false, "\(entry.name) is no longer available on this Mac.")
+                return
+            }
+            let copies = NSWorkspace.shared.runningApplications.filter {
+                !$0.isTerminated && $0.bundleIdentifier == entry.bundleID
+                    && InstalledApps.matchesBundle(at: $0.bundleURL, verifiedPath: verified.url.path)
+            }
+            guard let chosen = copies.first(where: {
+                $0.processIdentifier == pid && WindowOwnerLaunch(app: $0) == launched
+            }) else {
+                answer(false, "That copy of \(entry.name) quit on the Mac.")
+                return
+            }
+            let act = MacDockActCheck(entry: entry) { MacDockReader.read(deadline: Self.macDockActReadSeconds).items }
+            switch modes.activeMode {
+            case .mirror where selection.mode == .mirror:
+                self.openMacDockAppInMirror(entry, url: verified.url, running: chosen, control: control,
+                                            act: act, connection: connection, lock: lock, selection: selection,
+                                            modes: modes, foreground: foreground, answer: answer, chosen: true)
+            case .windows where selection.mode == .windows:
+                self.openMacDockAppInWindows(entry, url: verified.url, running: chosen, act: act,
+                                             connection: connection, key: key, selection: selection, modes: modes,
+                                             foreground: foreground, answer: answer, chosen: true)
             default:
                 answer(false, nil)
             }
@@ -15124,7 +15257,8 @@ extension StreamCoordinator {
                                         lock: LockGate.Snapshot,
                                         selection: HostViewerModeSession.Selection, modes: HostViewerModeSession,
                                         foreground: @escaping @Sendable () -> Bool,
-                                        answer: @escaping @MainActor (Bool, String?) -> Void) {
+                                        answer: @escaping @MainActor (Bool, String?) -> Void,
+                                        chosen: Bool = false) {
         let id = ObjectIdentifier(connection)
         guard let mirror = mirrorCapture, mirror.recipient == id, captureAllowed(), AXIsProcessTrusted(),
               modes.admitsMirror(generation: mirror.generation, at: lock.revision),
@@ -15187,7 +15321,8 @@ extension StreamCoordinator {
                                            bundlePath: $0.bundleURL?.resolvingSymlinksInPath().path)
             }
             let effect = MacDockMirrorGate.effect(for: entry, lookedUp: lookedUp, now: now, restricted: restricted,
-                                                  admitted: lookedUp.map { mirror.admitsInput(to: $0) } ?? false)
+                                                  admitted: lookedUp.map { mirror.admitsInput(to: $0) } ?? false,
+                                                  chosen: chosen)
             let app: NSRunningApplication
             switch effect {
             case .refuse:
@@ -15340,7 +15475,8 @@ extension StreamCoordinator {
                                          act: MacDockActCheck, connection: NWConnection, key: Data,
                                          selection: HostViewerModeSession.Selection, modes: HostViewerModeSession,
                                          foreground: @escaping @Sendable () -> Bool,
-                                         answer: @escaping @MainActor (Bool, String?) -> Void) {
+                                         answer: @escaping @MainActor (Bool, String?) -> Void,
+                                         chosen: Bool = false) {
         let id = ObjectIdentifier(connection)
         guard viewerModeOwner == id, scopedShare?.switchingSibling != true else {
             answer(false, nil)
@@ -15397,6 +15533,9 @@ extension StreamCoordinator {
                     // belongs to this installation. The choice keeps the helper's pid and launch, which the grant
                     // rechecks against the live owner, with this proof, until it shares.
                     if candidate.ownerBundleID != nil {
+                        // A chosen copy shares only its own windows. A helper is matched by installation, so the
+                        // other copy's helper window could otherwise win. A single-copy open keeps helpers as before.
+                        if chosen { return false }
                         return candidate.isExactWindow
                             && Self.macDockHelperInstalled(pid: candidate.pid, launched: candidate.launched,
                                                            bundleID: entry.bundleID, verifiedPath: url.path)

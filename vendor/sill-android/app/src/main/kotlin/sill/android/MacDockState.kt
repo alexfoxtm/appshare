@@ -88,6 +88,16 @@ internal class MacDockState<Icon : Any>(private val decode: (ByteArray) -> Icon?
         return Opening(offer, id, app.name, windows, now).also { opening = it }
     }
 
+    /**
+     * The pick from a copy list. [offer] and [id] are the copy offer's, not a catalog app's, so this does not look
+     * them up. One open at a time, the same wait as [open].
+     */
+    fun openCopy(offer: String, id: String, name: String, windows: Boolean, now: Long): Opening? {
+        if (!served || name.isBlank()) return null
+        opening?.let { if (now - it.at < OPEN_WAIT_MS) return null }
+        return Opening(offer, id, name, windows, now).also { opening = it }
+    }
+
     /** The open was not sent, or its wait ran out: forget it. */
     fun abandon(which: Opening) { if (opening == which) opening = null }
 

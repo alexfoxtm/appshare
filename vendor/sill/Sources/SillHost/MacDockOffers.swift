@@ -192,13 +192,59 @@ package enum MacDockMirrorGate {
     }
 
     /// What the open may do now. `restricted`: the picture lists its processes, so it can show only an app that is
-    /// part of it already: the same running copy, still running, still that bundle, still admitted.
+    /// part of it already: the same running copy, still running, still that bundle, still admitted. `chosen`: the
+    /// device picked this running copy, so it is brought forward by pid. A chosen copy never takes `.open`, where
+    /// Launch Services would pick a copy by name. `chosen` defaults to false, so a single copy still opens by name
+    /// where the picture is the whole display.
     package static func effect(for entry: MacDockEntry, lookedUp: Int32?, now: Instance?, restricted: Bool,
-                               admitted: Bool) -> Effect {
-        guard restricted else { return .open }
+                               admitted: Bool, chosen: Bool = false) -> Effect {
+        guard restricted || chosen else { return .open }
         guard let lookedUp, let now, now.pid == lookedUp, !now.terminated, now.bundleID == entry.bundleID,
               now.bundlePath == entry.bundlePath, admitted else { return .refuse }
         return .bringForward(lookedUp)
+    }
+}
+
+/// Labels for a Dock tap that matches more than one running copy (pure). The order and numbering match the window
+/// list: launch order, the first "Name" and the next "Name (2)". A copy with no positive pid or no launch cannot be
+/// brought forward, so it is left out. Fewer than two that remain is nil, and the Mac keeps today's refusal.
+package enum MacDockCopyLabels {
+    package struct Row: Equatable, Sendable {
+        package let pid: Int32
+        package let launched: Int
+        package let label: String
+        package let detail: String
+    }
+
+    package static func make(name: String,
+                             copies: [(pid: Int32, launched: TimeInterval?, frontTitle: String?, hidden: Bool)]) -> [Row]? {
+        let kept = copies.enumerated().compactMap { index, copy -> (index: Int, pid: Int32, launched: TimeInterval)? in
+            guard copy.pid > 0, let launched = copy.launched else { return nil }
+            return (index, copy.pid, launched)
+        }
+        let ordered = kept.sorted { a, b in
+            if a.launched != b.launched { return a.launched < b.launched }
+            return a.index < b.index
+        }
+        guard ordered.count >= 2 else { return nil }
+        let base = name.pickerBounded(MacDock.maxName).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.isEmpty else { return nil }
+        return ordered.prefix(MacDock.maxCopies).enumerated().map { offset, item in
+            let source = copies[item.index]
+            let numbered = offset == 0 ? base : "\(base) (\(offset + 1))"
+            let label = numbered.pickerBounded(MacDock.maxName).trimmingCharacters(in: .whitespacesAndNewlines)
+            let detail: String
+            if source.hidden {
+                detail = "Hidden"
+            } else if let title = source.frontTitle?.pickerBounded(MacDock.maxName)
+                .trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                detail = title
+            } else {
+                detail = "No open window"
+            }
+            return Row(pid: item.pid, launched: Int(item.launched), label: label.isEmpty ? base : label,
+                       detail: detail.pickerBounded(MacDock.maxNote))
+        }
     }
 }
 
@@ -208,8 +254,13 @@ package enum MacDockMirrorGate {
 /// the session's current, unexpired catalog asked for with the same key under the same viewer-mode selection
 /// (`scope`), and opens are spaced per key, so a device cannot hammer launches. Lock, Stop and revocation clear catalogs (`clear`, `revoke`); a closed session's goes
 /// with it (`forget`).
+///
+/// A copy offer is a second map, one per session, held 60 s and used once. It is not the catalog: a fresh catalog
+/// does not drop it, because both viewers ask for one after every result. It is bound by the same session, key,
+/// selection and spacing, and `clear`, `forget` and `revoke` drop it too.
 package struct MacDockOffers {
     package static let lifetime: TimeInterval = 120
+    package static let copyLifetime: TimeInterval = 60
     package static let openSpacing: TimeInterval = 0.5
     package static let maxKeys = 64
 
@@ -221,6 +272,12 @@ package struct MacDockOffers {
         case tooSoon
     }
 
+    package enum CopyResolution: Equatable {
+        case choice(MacDockEntry, String, Int32, WindowOwnerLaunch)
+        case stale
+        case tooSoon
+    }
+
     private struct Offer {
         let id: UUID
         let key: Data
@@ -229,12 +286,23 @@ package struct MacDockOffers {
         let entries: [(id: UUID, entry: MacDockEntry)]
     }
 
+    private struct CopyOffer {
+        let id: UUID
+        let key: Data
+        let scope: UUID
+        let expires: TimeInterval
+        let entry: MacDockEntry
+        let verifiedPath: String
+        let choices: [(id: UUID, pid: Int32, launched: WindowOwnerLaunch)]
+    }
+
     private var offers: [ObjectIdentifier: Offer] = [:]
+    private var copyOffers: [ObjectIdentifier: CopyOffer] = [:]
     private var lastOpen: [Data: TimeInterval] = [:]
 
     package init() {}
 
-    package var isEmpty: Bool { offers.isEmpty }
+    package var isEmpty: Bool { offers.isEmpty && copyOffers.isEmpty }
 
     /// A fresh catalog for this session, replacing its previous one: the opaque id of the catalog and of each entry,
     /// in the entries' order, capped at `MacDock.maxApps`.
@@ -262,15 +330,53 @@ package struct MacDockOffers {
         return .entry(found.entry)
     }
 
+    /// A fresh copy list for this session, replacing its previous one. Independent of the catalog. The ids are new
+    /// and follow `choices`, which the caller has already put in launch order, capped at `MacDock.maxCopies`.
+    package mutating func issueCopies(_ choices: [(pid: Int32, launched: WindowOwnerLaunch)], entry: MacDockEntry,
+                                     verifiedPath: String, for session: ObjectIdentifier, key: Data, scope: UUID,
+                                     now: TimeInterval) -> (offer: UUID, ids: [UUID]) {
+        let listed = choices.prefix(MacDock.maxCopies).map { (id: UUID(), pid: $0.pid, launched: $0.launched) }
+        let offer = CopyOffer(id: UUID(), key: key, scope: scope, expires: now + Self.copyLifetime, entry: entry,
+                              verifiedPath: verifiedPath, choices: Array(listed))
+        copyOffers[session] = offer
+        return (offer.id, listed.map(\.id))
+    }
 
-    package mutating func forget(_ session: ObjectIdentifier) { offers[session] = nil }
+    /// The copy an `openCopy` names. The same session, key, selection and spacing as a catalog open. Expired, unknown
+    /// or already used is `.stale`. The first successful resolve removes it.
+    package mutating func resolveCopy(offer: String, id: String, for session: ObjectIdentifier, key: Data, scope: UUID,
+                                     now: TimeInterval) -> CopyResolution {
+        guard WindowPickerMessage.isLowercaseUUID(offer), WindowPickerMessage.isLowercaseUUID(id) else { return .stale }
+        guard let live = copyOffers[session] else { return .stale }
+        guard live.key == key else { return .stale }
+        guard live.scope == scope else { return .stale }
+        guard now < live.expires else { return .stale }
+        guard live.id.uuidString.lowercased() == offer else { return .stale }
+        guard let found = live.choices.first(where: { $0.id.uuidString.lowercased() == id }) else { return .stale }
+        if let previous = lastOpen[key], now - previous < MacDockOffers.openSpacing { return .tooSoon }
+        lastOpen[key] = now
+        copyOffers.removeValue(forKey: session)
+        if lastOpen.count > Self.maxKeys, let oldest = lastOpen.min(by: { $0.value < $1.value })?.key {
+            lastOpen.removeValue(forKey: oldest)
+        }
+        return .choice(live.entry, live.verifiedPath, found.pid, found.launched)
+    }
+
+    package mutating func forget(_ session: ObjectIdentifier) {
+        offers[session] = nil
+        copyOffers[session] = nil
+    }
 
     package mutating func revoke(key: Data) {
         offers = offers.filter { $0.value.key != key }
+        copyOffers = copyOffers.filter { $0.value.key != key }
         lastOpen[key] = nil
     }
 
-    package mutating func clear() { offers = [:] }
+    package mutating func clear() {
+        offers = [:]
+        copyOffers = [:]
+    }
 }
 
 /// The Dock's application tiles in its own visual order (pure, MacDockReader reads the live values).

@@ -17,6 +17,8 @@ object MacDock {
     const val MAX_NAME = 64
     const val MAX_NOTE = 160
     const val MAX_REQUEST_BYTES = 256
+    /** Running copies one chooser may list. */
+    const val MAX_COPIES = 8
     /** The Mac read its Dock's own list, running apps included in their places. */
     const val LIVE_ORDER = "live"
     /** The Mac could only read the Dock's saved pinned apps: running apps that are not pinned are missing. */
@@ -29,7 +31,19 @@ object MacDock {
 
     data class Catalog(val offer: String, val apps: List<App>, val order: String, val note: String?)
 
-    data class Result(val offer: String, val id: String, val opened: Boolean, val note: String?)
+    /** One running copy. [detail] is the front window title, "No open window", or "Hidden". [launched] is Unix seconds. */
+    data class Copy(val id: String, val label: String, val detail: String?, val launched: Long)
+
+    /** The copy list on a result that opened nothing. */
+    data class Copies(val offer: String, val copies: List<Copy>)
+
+    data class Result(
+        val offer: String,
+        val id: String,
+        val opened: Boolean,
+        val note: String?,
+        val choose: Copies? = null,
+    )
 
     sealed interface Message {
         data class CatalogMessage(val catalog: Catalog) : Message
@@ -42,13 +56,28 @@ object MacDock {
 
     /**
      * One tap. In Full Screen Mirror [control] is the Mirror control grant's scope the phone showed at the tap, so the
-     * Mac refuses a tap made before Stop Control; in App Windows it is null.
+     * Mac refuses a tap made before Stop Control; in App Windows it is null. [choose] is true when this phone can
+     * show a copy chooser. Omitted when false, so an older host sees the open it already understands.
      */
-    fun openBody(offer: String, id: String, control: String? = null): ByteArray? =
-        if (ScopedField.validToken(offer) && ScopedField.validToken(id) && (control == null || ScopedField.validToken(control))) {
-            Json.bytes(if (control == null) mapOf("action" to "open", "offer" to offer, "id" to id)
-                       else mapOf("action" to "open", "offer" to offer, "id" to id, "control" to control))
-        } else null
+    fun openBody(offer: String, id: String, control: String? = null, choose: Boolean = false): ByteArray? {
+        if (!ScopedField.validToken(offer) || !ScopedField.validToken(id) ||
+            (control != null && !ScopedField.validToken(control))) return null
+        val body = linkedMapOf<String, Any>("action" to "open", "offer" to offer, "id" to id)
+        if (control != null) body["control"] = control
+        if (choose) body["choose"] = true
+        val bytes = Json.bytes(body)
+        return if (bytes.size <= MAX_REQUEST_BYTES) bytes else null
+    }
+
+    /** The pick from a copy list. No `choose` key. [control] is read fresh, as [openBody] reads it. */
+    fun openCopyBody(offer: String, id: String, control: String? = null): ByteArray? {
+        if (!ScopedField.validToken(offer) || !ScopedField.validToken(id) ||
+            (control != null && !ScopedField.validToken(control))) return null
+        val body = linkedMapOf<String, Any>("action" to "openCopy", "offer" to offer, "id" to id)
+        if (control != null) body["control"] = control
+        val bytes = Json.bytes(body)
+        return if (bytes.size <= MAX_REQUEST_BYTES) bytes else null
+    }
 
     /**
      * Exactly a catalog or a result, as the Mac's parser takes them: version 1, lowercase UUIDs, unique app ids, at
@@ -81,7 +110,30 @@ object MacDock {
         val offer = r.str("offer")?.takeIf(ScopedField::validToken) ?: return null
         val id = r.str("id")?.takeIf(ScopedField::validToken) ?: return null
         val opened = r.bool("opened") ?: return null
+        val choose = r.obj("choose")
+        if (choose != null) {
+            if (opened || r["note"] != null) return null
+            val copies = parseCopies(choose) ?: return null
+            return Message.ResultMessage(Result(offer, id, false, null, copies))
+        }
         return Message.ResultMessage(Result(offer, id, opened, r.str("note")?.let { bounded(it, MAX_NOTE) }))
+    }
+
+    /** 2…[MAX_COPIES] copies, unique lowercase ids, cleaned non-empty labels, a bounded detail. Else the result drops. */
+    private fun parseCopies(raw: Map<String, Any?>): Copies? {
+        val offer = raw.str("offer")?.takeIf(ScopedField::validToken) ?: return null
+        val list = raw.list("copies") ?: return null
+        if (list.size !in 2..MAX_COPIES) return null
+        val seen = HashSet<String>()
+        val copies = list.map { element ->
+            @Suppress("UNCHECKED_CAST") val copy = element as? Map<String, Any?> ?: return null
+            val id = copy.str("id")?.takeIf { ScopedField.validToken(it) && seen.add(it) } ?: return null
+            val label = bounded(copy.str("label") ?: return null, MAX_NAME).takeIf { it.isNotEmpty() } ?: return null
+            val launched = copy["launched"] as? Long ?: return null
+            val detail = copy.str("detail")?.let { bounded(it, MAX_NOTE) }
+            Copy(id, label, detail, launched)
+        }
+        return Copies(offer, copies)
     }
 
     /** At most [max] code points, then the picker's cleaning (no controls, no reordering marks, spaces folded). */

@@ -81,4 +81,30 @@ class MacDockStateTest {
         assertNotNull("an open that never got its answer gives way after 12 s",
             state.open(offer, appB, windows = true, now = 200 + MacDockState.OPEN_WAIT_MS))
     }
+
+    @Test fun aChooseResultReturnsTheOpeningWithoutANoteAndAnOpenCopyMatchesTheCopy() {
+        state.observe(list())
+        state.received(catalog())
+        val opening = state.open(offer, appA, windows = true, now = 0)
+        val copyOffer = "7a8b9c0d-1e2f-4a3b-8c4d-5e6f708192a3"
+        val copyA = "8b9c0d1e-2f30-4b4c-9d5e-6f708192a3b4"
+        val copyB = "9c0d1e2f-3041-4c5d-ae6f-708192a3b4c5"
+        val choose = MacDock.Copies(copyOffer, listOf(
+            MacDock.Copy(copyA, "Claude", "Chat", 1_700_000_000),
+            MacDock.Copy(copyB, "Claude (2)", "Hidden", 1_700_000_100),
+        ))
+        val answer = MacDock.Result(offer, appA, false, null, choose)
+        assertNull(answer.note)
+        assertEquals(opening, state.result(answer))
+        assertNull(state.opening)
+        assertNull("a blank name is no open", state.openCopy(copyOffer, copyA, "  ", windows = true, now = 100))
+        val picked = state.openCopy(copyOffer, copyA, "Claude", windows = true, now = 100)
+        assertEquals(copyOffer, picked?.offer)
+        assertEquals(copyA, picked?.id)
+        assertEquals("Claude", picked?.name)
+        assertTrue(picked?.windows == true)
+        assertNull("one open at a time", state.openCopy(copyOffer, copyB, "Claude", windows = true, now = 200))
+        assertEquals(picked, state.result(MacDock.Result(copyOffer, copyA, true, null)))
+        assertNull(state.opening)
+    }
 }
