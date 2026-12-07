@@ -646,6 +646,11 @@ final class ScopedAXActions {
         guard ScopedAXAccess.unprotected(top, prepare: access.prepare) else {
             return .init(ownerMatches: true, unprotected: false, inWindow: false, coversTarget: false)
         }
+        // The system hit must be in the shared window itself. A same-process sibling window at the point can go
+        // unreported as a cover, and the app's own hit there can still resolve through this row.
+        guard access.path(from: top, through: window, pid: pid) != nil else {
+            return .init(ownerMatches: true, unprotected: true, inWindow: false, coversTarget: false)
+        }
         // Ask once, then read the grant and the window, then ask again. Only the second element is classified.
         // A distinct checkbox inserted over the old leaf during those queries is what the second read returns.
         // Swift evaluates a call's arguments before the call, so this cannot be an argument of the gate that
