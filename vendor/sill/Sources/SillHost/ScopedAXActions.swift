@@ -490,8 +490,9 @@ final class ScopedAXActions {
     /// the element the write is about. The first answer is not classified. A change after the second read still
     /// reaches the setter on its own call and is not read again. The grant is checked
     /// again immediately before the write. Accepting a row or item reads that selection once after the fresh hit,
-    /// checks the grant, and reads it once more: only a stable exact singleton accepts, so a selection that changed
-    /// to another row between the read-back and acceptance is not reported as accepted. Each of
+    /// checks the grant, and reads it once more. Only a stable exact singleton accepts, and the grant is checked
+    /// again after that second read: the shared window can move during it, and a selection that changed to another
+    /// row is not reported as accepted. Each of
     /// these is its own Accessibility call: the checks narrow the interval, they are not one transaction with the
     /// app, and a write that already started is not undone. Only an exact read-back accepts
     /// (`ScopedPopupClick.rowSelection`). Nil when the hit is on no such row or item or the container's selection
@@ -528,10 +529,11 @@ final class ScopedAXActions {
                        allowsAction: allowsAction, leaf: itemLeaf, section: itemSection, cell: directCell,
                        unreadablePopup: unreadablePopup, rowName: rowName)
         }
-        // The selection read after the fresh hit, the grant, then the same read once more. A single exact
-        // singleton can be stale by the time the grant has been checked, so acceptance needs two reads that
-        // still agree. A mismatch or an unreadable selection is not acceptance. The grant check does not undo a
-        // write.
+        // The selection read after the fresh hit, the grant, then the same read once more, then the grant
+        // again. A single exact singleton can be stale by the time the grant has been checked, so acceptance
+        // needs two reads that still agree. The shared window can move during the second read, so that read
+        // returning the same row is not acceptance until the grant still holds. A mismatch or an unreadable
+        // selection is not acceptance. The grant check does not undo a write.
         func confirmed() -> RowOutcome {
             switch ScopedPopupClick.rowSelection(after: exactlyTheRow(access.read(container, attribute))) {
             case .accepted: break
@@ -540,7 +542,9 @@ final class ScopedAXActions {
             }
             guard allowsAction() else { return .unknown }
             switch ScopedPopupClick.rowSelection(after: exactlyTheRow(access.read(container, attribute))) {
-            case .accepted: return .accepted
+            case .accepted:
+                guard allowsAction() else { return .unknown }
+                return .accepted
             case .refused: return .refused(nil, why: "row")
             case .unknown: return .unknown
             }
