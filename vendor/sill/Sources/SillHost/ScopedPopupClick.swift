@@ -1096,9 +1096,10 @@ enum ScopedPopupClick {
                 buttons.contains { $0.frame.contains(field.frame) }
             }
             if !wrapped.isEmpty {
+                let frames = wrapped.map(\.frame)
                 let paint = PaintedControl.contains(chosen.element, window: chosen.frame, point: mapped,
-                                                    fields: wrapped.map(\.frame), editors: wrapped.map(\.element),
-                                                    oneButton: soleButton(under: chosen.element, copy: api.copy))
+                                                    fields: frames, editors: wrapped.map(\.element),
+                                                    buttons: buttonFrames(under: chosen.element, copy: api.copy, fields: frames))
                 return paint ? .button : .field
             }
             if !buttons.isEmpty { return .button }
@@ -1106,28 +1107,26 @@ enum ScopedPopupClick {
             return nil
         }
 
-        /// True when the window contains exactly one button. A second button keeps its own paint,
-        /// so the walk stops once two have been seen. A text element has no button inside it, and
-        /// a button's own children are not a second button, so a control that follows many siblings
-        /// is still counted.
-        private static func soleButton(under root: CFTypeRef, copy: CopyFn) -> Bool {
-            var count = 0
+        /// Frames of buttons that do not contain a field. A frame that contains a field only wraps
+        /// it. The walk still enters a button, so a nested button keeps its own frame, and a button
+        /// that misses the point is still recorded.
+        private static func buttonFrames(under root: CFTypeRef, copy: CopyFn, fields: [CGRect]) -> [CGRect] {
+            var frames: [CGRect] = []
             func walk(_ element: CFTypeRef, _ depth: Int) {
-                guard count < 2, depth < 8 else { return }
+                guard depth < 8 else { return }
                 if let kind = role(of: element, copy: copy) {
-                    if isButton(kind) {
-                        count += 1
-                        return
-                    }
                     if isField(kind) { return }
+                    if isButton(kind), let rect = frame(of: element, copy: copy),
+                       !fields.contains(where: { rect.contains($0) }) {
+                        frames.append(rect)
+                    }
                 }
                 for child in elements(element, kAXChildrenAttribute, copy: copy) {
                     walk(child, depth + 1)
-                    if count > 1 { return }
                 }
             }
             walk(root, 0)
-            return count == 1
+            return frames
         }
 
         /// Buttons and fields whose frames contain `point`. Children that miss the point do not
@@ -1166,14 +1165,15 @@ enum ScopedPopupClick {
 
         /// The control drawn in the selected window. A wrapping accessibility frame contains the
         /// field and is not this control. The field's own frame, read from that application, is
-        /// the editable surface. A mark with no pixel inside it is the control unless the field's
-        /// characters draw it. A character draws the mark on its line that meets the bounds it
-        /// reports, including the mark beside those bounds. A mark with a pixel inside it is the
-        /// control when a color that surrounds one of its own pixels meets the field on two sides
-        /// that do not share an edge, or when that color is enclosed by one other color. Field
-        /// color between paint belongs to the control when the window has one button, or when the
-        /// paint on both sides is the same mark. This does not invent the control's frame and does
-        /// not read an action list.
+        /// the editable surface. Paint with nothing inside it is a character when it is as close
+        /// to the field color as any other such paint on a line the characters occupy, and a
+        /// control when other paint on that line is closer or the paint misses those lines. Paint
+        /// with a pixel inside it is the control when a color meets the field on two sides that
+        /// do not share an edge, or when a color stays inside one other color. When every such
+        /// color also has a corner against the field, the control is the extent of those corners.
+        /// Field color between paint is the control when both sides belong to one button frame,
+        /// on either axis. Paint in no such frame is one group. This does not invent the control's
+        /// frame and does not read an action list.
         private enum PaintedControl {
             private typealias GetWindowFn = @convention(c) (CFTypeRef, UnsafeMutablePointer<UInt32>) -> AXError
             private typealias CreateImageFn = @convention(c) (CGRect, CGWindowListOption.RawValue, CGWindowID, CGWindowImageOption.RawValue) -> CGImage?
@@ -1194,14 +1194,14 @@ enum ScopedPopupClick {
                 return unsafeBitCast(symbol, to: T.self)
             }
 
-            static func contains(_ element: CFTypeRef, window: CGRect, point: CGPoint, fields: [CGRect], editors: [CFTypeRef], oneButton: Bool) -> Bool {
+            static func contains(_ element: CFTypeRef, window: CGRect, point: CGPoint, fields: [CGRect], editors: [CFTypeRef], buttons: [CGRect]) -> Bool {
                 guard window.width > 0, window.height > 0, !fields.isEmpty else { return false }
                 guard point.x >= window.minX, point.y >= window.minY,
                       point.x <= window.maxX, point.y <= window.maxY else { return false }
                 guard let image = capture(element), image.width > 1, image.height > 1,
                       let bytes = image.dataProvider?.data, let pointer = CFDataGetBytePtr(bytes) else { return false }
                 return painted(pointer, image: image, window: window, point: point, fields: fields,
-                               writing: textBounds(of: editors), oneButton: oneButton)
+                               writing: textBounds(of: editors), buttons: buttons)
             }
 
             private static func capture(_ element: CFTypeRef) -> CGImage? {
@@ -1272,7 +1272,7 @@ enum ScopedPopupClick {
             }
 
             private static func painted(_ pointer: UnsafePointer<UInt8>, image: CGImage, window: CGRect,
-                                        point: CGPoint, fields: [CGRect], writing: [CGRect], oneButton: Bool) -> Bool {
+                                        point: CGPoint, fields: [CGRect], writing: [CGRect], buttons: [CGRect]) -> Bool {
                 let width = image.width
                 let height = image.height
                 let stride = image.bytesPerRow
@@ -1284,6 +1284,7 @@ enum ScopedPopupClick {
                 guard px >= 0, py >= 0, px < width, py < height else { return false }
                 let directions = [(-1, 0), (1, 0), (0, -1), (0, 1)]
                 let lines = writing.map { imageFrame($0, window: window, width: width, height: height) }
+                let regions = buttons.map { imageFrame($0, window: window, width: width, height: height) }
                 for field in fields {
                     guard field.width > 0, field.height > 0, field.contains(point) else { continue }
                     let area = imageFrame(field, window: window, width: width, height: height)
@@ -1311,51 +1312,30 @@ enum ScopedPopupClick {
                     func inside(_ x: Int, _ y: Int) -> Bool {
                         x >= x0 && y >= y0 && x < x1 && y < y1 && member[offset(x, y)]
                     }
-                    /// The character draws this mark when the mark is the nearest paint on a row
-                    /// of the bounds the character reports. The bounds can sit just beside the
-                    /// pixels the field actually drew.
-                    func characterDraws(_ indexes: [Int]) -> Bool {
-                        guard !lines.isEmpty else { return false }
-                        let members = Set(indexes)
-                        for line in lines {
-                            let top = max(y0, Int(line.minY.rounded(.down)))
-                            let bottom = min(y1, Int(line.maxY.rounded(.up)))
-                            guard top < bottom else { continue }
-                            let left = Int(line.minX.rounded(.down))
-                            let right = Int(line.maxX.rounded(.up))
-                            for y in top..<bottom {
-                                var best = Int.max
-                                var drawn = false
-                                func note(_ x: Int, _ distance: Int) {
-                                    guard x >= x0, x < x1, distance < best, sample(x, y) != surface else { return }
-                                    best = distance
-                                    drawn = members.contains(offset(x, y))
-                                }
-                                let innerL = max(x0, min(left, x1))
-                                let innerR = min(x1, max(innerL, right))
-                                if innerL < innerR {
-                                    for x in innerL..<innerR { note(x, 0) }
-                                }
-                                var x = innerL - 1
-                                var steps = 1
-                                while x >= x0 {
-                                    if sample(x, y) != surface { note(x, steps); break }
-                                    x -= 1
-                                    steps += 1
-                                }
-                                x = innerR
-                                steps = 1
-                                while x < x1 {
-                                    if sample(x, y) != surface { note(x, steps); break }
-                                    x += 1
-                                    steps += 1
-                                }
-                                if drawn { return true }
-                            }
-                        }
-                        return false
+                    func column(_ index: Int) -> Int { x0 + index % spanWidth }
+                    func row(_ index: Int) -> Int { y0 + index / spanWidth }
+                    /// The field, or the outside of the field, meets this side of a pixel.
+                    func exposed(_ x: Int, _ y: Int) -> Bool {
+                        x < x0 || y < y0 || x >= x1 || y >= y1 || sample(x, y) == surface
                     }
-                    var nextControl = 0
+                    func corner(_ x: Int, _ y: Int) -> Bool {
+                        let north = exposed(x, y - 1), south = exposed(x, y + 1)
+                        let west = exposed(x - 1, y), east = exposed(x + 1, y)
+                        return (north && west) || (north && east) || (south && west) || (south && east)
+                    }
+                    func apart(_ paint: UInt32) -> Int {
+                        abs(Int(paint & 0xff) - Int(surface & 0xff))
+                            + abs(Int((paint >> 8) & 0xff) - Int((surface >> 8) & 0xff))
+                            + abs(Int((paint >> 16) & 0xff) - Int((surface >> 16) & 0xff))
+                    }
+                    var bands: [(Int, Int)] = []
+                    for line in lines {
+                        let top = max(y0, Int(line.minY.rounded(.down)))
+                        let bottom = min(y1, Int(line.maxY.rounded(.up)))
+                        if top < bottom { bands.append((top, bottom)) }
+                    }
+                    var parts: [[Int]] = []
+                    var openPart: [Bool] = []
                     for y in y0..<y1 {
                         for x in x0..<x1 {
                             let start = offset(x, y)
@@ -1364,9 +1344,7 @@ enum ScopedPopupClick {
                             seen[start] = true
                             var indexes: [Int] = []
                             while let (cx, cy) = stack.popLast() {
-                                let index = offset(cx, cy)
-                                member[index] = true
-                                indexes.append(index)
+                                indexes.append(offset(cx, cy))
                                 for (dx, dy) in directions {
                                     let nx = cx + dx, ny = cy + dy
                                     guard nx >= x0, ny >= y0, nx < x1, ny < y1 else { continue }
@@ -1376,75 +1354,181 @@ enum ScopedPopupClick {
                                     stack.append((nx, ny))
                                 }
                             }
-                            var interior = false
-                            for index in indexes where !interior {
-                                let lx = x0 + index % spanWidth
-                                let ly = y0 + index / spanWidth
-                                interior = directions.allSatisfy { inside(lx + $0.0, ly + $0.1) }
-                            }
-                            var owns = false
-                            if !interior {
-                                owns = !characterDraws(indexes)
-                            } else {
-                                var buckets: [UInt32: [Int]] = [:]
-                                for index in indexes {
-                                    buckets[sample(x0 + index % spanWidth, y0 + index / spanWidth), default: []].append(index)
+                            let filled = Set(indexes)
+                            let interior = indexes.contains { index in
+                                let lx = column(index), ly = row(index)
+                                return directions.allSatisfy { dx, dy in
+                                    let nx = lx + dx, ny = ly + dy
+                                    return nx >= x0 && ny >= y0 && nx < x1 && ny < y1 && filled.contains(offset(nx, ny))
                                 }
-                                for (paint, cells) in buckets where !owns {
-                                    var west = false, east = false, north = false, south = false
-                                    var exit: UInt32?
-                                    var oneExit = true
-                                    var thick = false
-                                    for index in cells {
-                                        let lx = x0 + index % spanWidth
-                                        let ly = y0 + index / spanWidth
-                                        var surrounded = true
-                                        for (dx, dy) in directions {
-                                            let nx = lx + dx, ny = ly + dy
-                                            let same = inside(nx, ny) && sample(nx, ny) == paint
-                                            if !same { surrounded = false }
-                                            if same { continue }
-                                            if inside(nx, ny) {
-                                                let other = sample(nx, ny)
-                                                if let exit, exit != other { oneExit = false } else { exit = other }
-                                                continue
-                                            }
-                                            if dx < 0 { west = true }
-                                            if dx > 0 { east = true }
-                                            if dy < 0 { north = true }
-                                            if dy > 0 { south = true }
+                            }
+                            parts.append(indexes)
+                            openPart.append(!interior)
+                        }
+                    }
+                    func onLine(_ indexes: [Int], _ band: (Int, Int)) -> Bool {
+                        indexes.contains { row($0) >= band.0 && row($0) < band.1 }
+                    }
+                    func closest(_ indexes: [Int], _ band: (Int, Int)) -> Int {
+                        var best = Int.max
+                        for index in indexes where row(index) >= band.0 && row(index) < band.1 {
+                            best = min(best, apart(sample(column(index), row(index))))
+                        }
+                        return best
+                    }
+                    /// Paint with nothing inside it is a character when no other such paint on its
+                    /// character lines is closer to the field color. A tie stays a character.
+                    func character(_ ordinal: Int) -> Bool {
+                        let indexes = parts[ordinal]
+                        let touched = bands.filter { onLine(indexes, $0) }
+                        guard !touched.isEmpty else { return false }
+                        for band in touched {
+                            let mine = closest(indexes, band)
+                            for other in openPart.indices where openPart[other] && other != ordinal && onLine(parts[other], band) {
+                                if closest(parts[other], band) < mine { return false }
+                            }
+                        }
+                        return true
+                    }
+                    let unframed = regions.count + 1
+                    var partOf = [Int](repeating: -1, count: span)
+                    var ownsPart = [Bool](repeating: false, count: parts.count)
+                    /// A button frame names the control under its center. Paint at that same
+                    /// distance shares the frame. A padded frame therefore does not take a
+                    /// neighboring control, and paint in no frame stays one group.
+                    var claimed: [Set<Int>] = []
+                    func covered(_ x: Int, _ y: Int) -> Set<Int> {
+                        let ordinal = partOf[offset(x, y)]
+                        var hits: Set<Int> = []
+                        for (index, owners) in claimed.enumerated() where owners.contains(ordinal) {
+                            hits.insert(index + 1)
+                        }
+                        if hits.isEmpty { hits.insert(unframed) }
+                        return hits
+                    }
+                    var nextControl = 0
+                    for ordinal in parts.indices {
+                        let indexes = parts[ordinal]
+                        var owns = false
+                        var owning: [UInt32] = []
+                        if openPart[ordinal] {
+                            owns = !character(ordinal)
+                        } else {
+                            for index in indexes { member[index] = true }
+                            var buckets: [UInt32: [Int]] = [:]
+                            for index in indexes {
+                                buckets[sample(column(index), row(index)), default: []].append(index)
+                            }
+                            for (paint, cells) in buckets {
+                                var west = false, east = false, north = false, south = false
+                                var exit: UInt32?
+                                var oneExit = true
+                                var thick = false
+                                for index in cells {
+                                    let lx = column(index), ly = row(index)
+                                    var surrounded = true
+                                    for (dx, dy) in directions {
+                                        let nx = lx + dx, ny = ly + dy
+                                        let same = inside(nx, ny) && sample(nx, ny) == paint
+                                        if !same { surrounded = false }
+                                        if same { continue }
+                                        if inside(nx, ny) {
+                                            let other = sample(nx, ny)
+                                            if let exit, exit != other { oneExit = false } else { exit = other }
+                                            continue
                                         }
-                                        if surrounded { thick = true }
+                                        if dx < 0 { west = true }
+                                        if dx > 0 { east = true }
+                                        if dy < 0 { north = true }
+                                        if dy > 0 { south = true }
                                     }
-                                    let enclosed = thick && !west && !east && !north && !south && exit != nil && oneExit
-                                    owns = (thick && ((west && east) || (north && south))) || enclosed
+                                    if surrounded { thick = true }
                                 }
-                            }
-                            if owns {
-                                nextControl += 1
-                                let id = nextControl
-                                for index in indexes { control[index] = id }
-                                if member[offset(px, py)] { return true }
+                                let enclosed = !west && !east && !north && !south && exit != nil && oneExit
+                                if (thick && ((west && east) || (north && south))) || enclosed {
+                                    owns = true
+                                    owning.append(paint)
+                                }
                             }
                             for index in indexes { member[index] = false }
                         }
+                        guard owns else { continue }
+                        var chosen = indexes
+                        if !openPart[ordinal] {
+                            var box: (Int, Int, Int, Int)?
+                            var restrict = true
+                            for paint in owning {
+                                var minX = Int.max, minY = Int.max, maxX = Int.min, maxY = Int.min
+                                var found = false
+                                for index in indexes {
+                                    let lx = column(index), ly = row(index)
+                                    guard sample(lx, ly) == paint, corner(lx, ly) else { continue }
+                                    found = true
+                                    minX = min(minX, lx)
+                                    minY = min(minY, ly)
+                                    maxX = max(maxX, lx)
+                                    maxY = max(maxY, ly)
+                                }
+                                if !found { restrict = false; break }
+                                if let current = box {
+                                    box = (min(current.0, minX), min(current.1, minY), max(current.2, maxX), max(current.3, maxY))
+                                } else {
+                                    box = (minX, minY, maxX, maxY)
+                                }
+                            }
+                            if restrict, let box {
+                                chosen = indexes.filter {
+                                    let lx = column($0), ly = row($0)
+                                    return lx >= box.0 && ly >= box.1 && lx <= box.2 && ly <= box.3
+                                }
+                            }
+                        }
+                        nextControl += 1
+                        let id = nextControl
+                        ownsPart[ordinal] = true
+                        for index in chosen {
+                            control[index] = id
+                            partOf[index] = ordinal
+                        }
+                        if chosen.contains(offset(px, py)) { return true }
+                    }
+                    claimed = regions.map { region in
+                        guard region.width > 0, region.height > 0 else { return Set<Int>() }
+                        var best = CGFloat.greatestFiniteMagnitude
+                        var which = Set<Int>()
+                        for ordinal in parts.indices where ownsPart[ordinal] {
+                            for index in parts[ordinal] {
+                                let x = CGFloat(column(index)) + 0.5
+                                let y = CGFloat(row(index)) + 0.5
+                                guard region.intersects(CGRect(x: x - 0.5, y: y - 0.5, width: 1, height: 1)) else { continue }
+                                let dist = (x - region.midX) * (x - region.midX) + (y - region.midY) * (y - region.midY)
+                                if dist < best {
+                                    best = dist
+                                    which = [ordinal]
+                                } else if dist == best {
+                                    which.insert(ordinal)
+                                }
+                            }
+                        }
+                        return which
                     }
                     if sample(px, py) == surface {
-                        var west = 0
-                        var east = 0
-                        var column = px - 1
-                        while column >= x0 {
-                            let id = control[offset(column, py)]
-                            if id != 0 { west = id; break }
-                            column -= 1
+                        func side(_ dx: Int, _ dy: Int) -> Set<Int>? {
+                            var x = px + dx, y = py + dy
+                            while x >= x0 && y >= y0 && x < x1 && y < y1 {
+                                if sample(x, y) != surface {
+                                    guard control[offset(x, y)] != 0 else { return nil }
+                                    return covered(x, y)
+                                }
+                                x += dx
+                                y += dy
+                            }
+                            return nil
                         }
-                        column = px + 1
-                        while column < x1 {
-                            let id = control[offset(column, py)]
-                            if id != 0 { east = id; break }
-                            column += 1
-                        }
-                        if west != 0, east != 0, oneButton || west == east { return true }
+                        let west = side(-1, 0), east = side(1, 0)
+                        let north = side(0, -1), south = side(0, 1)
+                        if let west, let east, !west.intersection(east).isEmpty { return true }
+                        if let north, let south, !north.intersection(south).isEmpty { return true }
                     }
                 }
                 return false
