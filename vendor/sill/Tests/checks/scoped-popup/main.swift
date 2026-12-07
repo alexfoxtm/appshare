@@ -507,6 +507,30 @@ let passiveGroupNaming = ScopedPopupClick.exactPointerClickNaming(
     roles: ["AXStaticText", "AXTextArea", "AXGroup", "AXWebArea"],
     press: passiveGroupPress, pointerRole: [false, false, false, false],
     routedIndex: passiveGroupRouted ?? -1, verifiedHitIndex: 0, verifiedHitOnPath: true, editorIndex: 1)
+// The verified hit is the editor. The route chooses the button that lists AXPress and wraps it.
+// The same-element shortcut must not name the editor. A click dispatched to the field still does.
+let wrappedFieldRoles = ["AXTextArea", "AXButton", "AXWebArea"]
+let wrappedFieldPress: [ScopedPopupClick.ActionLookup] = [.lacks, .lists, .lacks]
+let wrappedFieldPointer: (Int) -> Bool = {
+    ScopedPopupClick.authorizesPress(role: wrappedFieldRoles[$0], subrole: nil, popup: .absent)
+}
+let wrappedFieldRouted = ScopedPopupClick.route(
+    count: wrappedFieldPress.count, press: true, lookup: { wrappedFieldPress[$0] },
+    pointerRole: wrappedFieldPointer, popup: { _ in .absent })
+let wrappedFieldNaming = ScopedPopupClick.exactPointerClickNaming(
+    roles: wrappedFieldRoles, press: wrappedFieldPress, pointerRole: [false, false, false],
+    routedIndex: wrappedFieldRouted.routed ?? -1, verifiedHitIndex: 0, verifiedHitOnPath: true,
+    editorIndex: 0)
+let fieldHitLacks: [ScopedPopupClick.ActionLookup] = [.lacks, .lacks, .lacks]
+let fieldHitLacksRouted = ScopedPopupClick.route(
+    count: fieldHitLacks.count, press: true, lookup: { fieldHitLacks[$0] },
+    pointerRole: wrappedFieldPointer, popup: { _ in .absent })
+let fieldHitLacksTarget = ScopedPopupClick.verifiedWebClickTarget(
+    roles: wrappedFieldRoles, routed: fieldHitLacksRouted.routed, hitIndex: 0, editorIndex: 0,
+    pointerRole: wrappedFieldPointer, popup: { _ in .absent })
+let fieldHitLacksNaming = ScopedPopupClick.exactPointerClickNaming(
+    roles: wrappedFieldRoles, press: fieldHitLacks, pointerRole: [false, false, false],
+    routedIndex: fieldHitLacksTarget, verifiedHitIndex: 0, verifiedHitOnPath: true, editorIndex: 0)
 let directFieldNaming = ScopedPopupClick.exactPointerClickNaming(
     roles: ["AXTextArea", "AXWebArea"], press: [.lists, .lacks], pointerRole: [false, false],
     routedIndex: 0, verifiedHitIndex: 0, verifiedHitOnPath: true, editorIndex: 0)
@@ -521,30 +545,68 @@ check(buttonLabelRouted == 2 && buttonLabelNaming.dispatchIndex == 2
       && !passiveGroupNaming.evidence.interveningButton
       && passiveGroupNaming.evidence.routedRole == "AXGroup"
       && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: passiveGroupNaming.evidence)
+      && wrappedFieldRouted.routed == 1 && wrappedFieldNaming.dispatchIndex == 1
+      && wrappedFieldNaming.evidence.sameElement && wrappedFieldNaming.evidence.routedRole == "AXButton"
+      && !ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: wrappedFieldNaming.evidence)
+      && fieldHitLacksRouted.routed == nil && fieldHitLacksTarget == 0
+      && fieldHitLacksNaming.dispatchIndex == 0
+      && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: fieldHitLacksNaming.evidence)
       && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: directFieldNaming.evidence)
+      && directFieldNaming.dispatchIndex == 0
       && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: fallbackFieldNaming.evidence)
       && !ScopedPopupClick.verifiedEditorNamed(clickSucceeded: false, evidence: directFieldNaming.evidence),
-      "executes route, exactPointerClickNaming and verifiedEditorNamed: an exact click names from the verified hit, keeps the routed target for dispatch, blocks on an intervening button, names passive text with no button, and still names a click on the field")
+      "executes route, verifiedWebClickTarget, exactPointerClickNaming and verifiedEditorNamed: an exact click names from the verified hit, keeps the routed target for dispatch, blocks on an intervening button, names passive text with no button, does not name the editor when the route chose the button around it, and still names a click dispatched to the field")
 
-// The leaf and the text area lack AXPress. The outer button lists it, or is itself a pointer
-// control whose list is absent or unread. Dispatch clicks that button. The verified leaf is a
-// different element and looks passive, so the leaf-to-editor span never sees the button.
-// A routed group or text area still uses the verified leaf.
+// The leaf and the text area lack AXPress. The outer button is an ordinary AXButton: no pointer
+// subrole and no popup. Production derives pointer capability from the role, the subrole, or a
+// popup, and plain AXButton does not qualify. A list that lacks AXPress, or .cannotComplete,
+// leaves route with nothing. The verified web click still goes to that button, and the editor
+// is not named. A listed press stays on the same button. A popup on the button is a real
+// pointer capability, so route itself chooses it for every list state.
 let outerRoles = ["AXStaticText", "AXTextArea", "AXButton", "AXWebArea"]
-let outerPresses: [ScopedPopupClick.ActionLookup] = [.lists, .lacks, .unread]
-check(outerPresses.allSatisfy { buttonPress in
-    let press: [ScopedPopupClick.ActionLookup] = [.lacks, .lacks, buttonPress, .lacks]
-    let pointer: Set<Int> = buttonPress == .lists ? [] : [2]
-    let found = ScopedPopupClick.route(count: press.count, press: true, lookup: { press[$0] },
-                                       pointerRole: { pointer.contains($0) }, popup: { _ in .absent })
-    let naming = ScopedPopupClick.exactPointerClickNaming(
-        roles: outerRoles, press: press, pointerRole: outerRoles.map { _ in false },
-        routedIndex: found.routed ?? -1, verifiedHitIndex: 0, verifiedHitOnPath: true, editorIndex: 1)
-    return found.routed == 2 && naming.dispatchIndex == 2
-        && naming.evidence.role == "AXStaticText" && naming.evidence.routedRole == "AXButton"
-        && !naming.evidence.interveningButton && naming.evidence.press == .lacks
-        && !ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: naming.evidence)
-}, "executes route, exactPointerClickNaming and verifiedEditorNamed: a passive leaf and a different routed button do not name the inner editor, for a listed, absent, or unread button")
+let cannotComplete = ScopedPopupClick.actionLookup(.cannotComplete, names: nil, action: "AXPress")
+let outerPresses: [ScopedPopupClick.ActionLookup] = [.lists, .lacks, cannotComplete]
+func outerAttributes(_ popup: ScopedPopupClick.PopupCapability) -> (pointer: (Int) -> Bool, popup: (Int) -> ScopedPopupClick.PopupCapability) {
+    let capability: (Int) -> ScopedPopupClick.PopupCapability = { $0 == 2 ? popup : .absent }
+    let pointer: (Int) -> Bool = {
+        ScopedPopupClick.authorizesPress(role: outerRoles[$0], subrole: nil, popup: capability($0))
+    }
+    return (pointer, capability)
+}
+check(!ScopedPopupClick.pointerRoles.contains("AXButton")
+      && !ScopedPopupClick.authorizesPress(role: "AXButton", subrole: nil, popup: .absent)
+      && cannotComplete == .unread
+      && outerPresses.allSatisfy { buttonPress in
+          let press: [ScopedPopupClick.ActionLookup] = [.lacks, .lacks, buttonPress, .lacks]
+          let attributes = outerAttributes(.absent)
+          let found = ScopedPopupClick.route(count: press.count, press: true, lookup: { press[$0] },
+                                             pointerRole: attributes.pointer, popup: attributes.popup)
+          let target = ScopedPopupClick.verifiedWebClickTarget(
+              roles: outerRoles, routed: found.routed, hitIndex: 0, editorIndex: 1,
+              pointerRole: attributes.pointer, popup: attributes.popup)
+          let naming = ScopedPopupClick.exactPointerClickNaming(
+              roles: outerRoles, press: press, pointerRole: outerRoles.map { _ in false },
+              routedIndex: target, verifiedHitIndex: 0, verifiedHitOnPath: true, editorIndex: 1)
+          let listed = buttonPress == .lists
+          return (listed ? found.routed == 2 : found.routed == nil)
+              && target == 2 && naming.dispatchIndex == 2
+              && naming.evidence.role == "AXStaticText" && naming.evidence.routedRole == "AXButton"
+              && !naming.evidence.interveningButton && naming.evidence.press == .lacks
+              && !ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: naming.evidence)
+      }
+      && outerPresses.allSatisfy { buttonPress in
+          let press: [ScopedPopupClick.ActionLookup] = [.lacks, .lacks, buttonPress, .lacks]
+          let attributes = outerAttributes(.present)
+          let found = ScopedPopupClick.route(count: press.count, press: true, lookup: { press[$0] },
+                                             pointerRole: attributes.pointer, popup: attributes.popup)
+          let naming = ScopedPopupClick.exactPointerClickNaming(
+              roles: outerRoles, press: press, pointerRole: outerRoles.map { _ in false },
+              routedIndex: found.routed ?? -1, verifiedHitIndex: 0, verifiedHitOnPath: true, editorIndex: 1)
+          return found.routed == 2 && naming.dispatchIndex == 2
+              && naming.evidence.routedRole == "AXButton"
+              && !ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: naming.evidence)
+      },
+      "executes route, verifiedWebClickTarget, exactPointerClickNaming and verifiedEditorNamed: an ordinary outer button, with its real role and no popup, is the web-click target and does not name the editor when its list is present, absent, or .cannotComplete; a popup still routes there for each of those lists")
 let areaPress: [ScopedPopupClick.ActionLookup] = [.lacks, .lists, .lacks]
 let areaRouted = ScopedPopupClick.route(count: areaPress.count, press: true, lookup: { areaPress[$0] },
                                         pointerRole: { _ in false }, popup: { _ in .absent })
@@ -666,10 +728,20 @@ let retryEvidence = ScopedPopupClick.verifiedEditorEvidence(
     sameElement: false, role: "AXStaticText", press: .lacks, pointerRole: false,
     pathRoles: retryRoles, targetIndex: 0, editorIndex: 1, routedRole: "AXGroup")
 let retryUnchanged = ScopedPopupClick.verifiedEditorRelationshipChanged(
-    captured: retryEvidence, freshRoles: retryRoles, freshLeafIndex: 0, freshEditorIndex: 1)
+    captured: retryEvidence, freshRoles: retryRoles, freshLeafIndex: 0, freshEditorIndex: 1,
+    freshRoutedIndex: 2)
 let retryChangedRoles = ["AXStaticText", "AXButton", "AXTextArea", "AXGroup", "AXWebArea"]
 let retryChanged = ScopedPopupClick.verifiedEditorRelationshipChanged(
-    captured: retryEvidence, freshRoles: retryChangedRoles, freshLeafIndex: 0, freshEditorIndex: 2)
+    captured: retryEvidence, freshRoles: retryChangedRoles, freshLeafIndex: 0, freshEditorIndex: 2,
+    freshRoutedIndex: 3)
+let leafBecameButton = ScopedPopupClick.verifiedEditorRelationshipChanged(
+    captured: retryEvidence,
+    freshRoles: ["AXButton", "AXTextArea", "AXGroup", "AXWebArea"],
+    freshLeafIndex: 0, freshEditorIndex: 1, freshRoutedIndex: 2)
+let targetBecameButton = ScopedPopupClick.verifiedEditorRelationshipChanged(
+    captured: retryEvidence,
+    freshRoles: ["AXStaticText", "AXTextArea", "AXButton", "AXWebArea"],
+    freshLeafIndex: 0, freshEditorIndex: 1, freshRoutedIndex: 2)
 let fieldEvidenceUnchanged = ScopedPopupClick.verifiedEditorRelationshipChanged(
     captured: fieldEvidence, freshRoles: ["AXButton", "AXTextArea"], freshLeafIndex: 1, freshEditorIndex: 1)
 check(retryRouted.routed == 2
@@ -680,12 +752,18 @@ check(retryRouted.routed == 2
       && retryChanged
       && !ScopedPopupClick.finalHitNamesEditor(clickSucceeded: true, evidence: retryEvidence,
                                               relationshipChanged: retryChanged)
+      && leafBecameButton
+      && !ScopedPopupClick.finalHitNamesEditor(clickSucceeded: true, evidence: retryEvidence,
+                                              relationshipChanged: leafBecameButton)
+      && targetBecameButton
+      && !ScopedPopupClick.finalHitNamesEditor(clickSucceeded: true, evidence: retryEvidence,
+                                              relationshipChanged: targetBecameButton)
       && !ScopedPopupClick.finalHitNamesEditor(clickSucceeded: false, evidence: retryEvidence,
                                               relationshipChanged: false)
       && !fieldEvidenceUnchanged
       && ScopedPopupClick.finalHitNamesEditor(clickSucceeded: true, evidence: fieldEvidence,
                                              relationshipChanged: fieldEvidenceUnchanged),
-      "executes route, verifiedEditorEvidence, verifiedEditorRelationshipChanged and finalHitNamesEditor: a retry whose path gains a button before the final hit clicks and does not name the editor; an unchanged path still names it; a click on the field itself still names that field; no action list is read")
+      "executes route, verifiedEditorEvidence, verifiedEditorRelationshipChanged and finalHitNamesEditor: a retry whose path gains a button, or whose leaf or dispatch target finally reads as a button, clicks and does not name the editor; an unchanged path still names it; a click on the field itself still names that field; no action list is read")
 
 struct ProbeNode {
     var role: String

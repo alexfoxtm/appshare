@@ -741,16 +741,23 @@ enum ScopedPopupClick {
 
     /// The final hit compared with the evidence captured before the click. `freshRoles` is the
     /// path already read at that hit, leaf first. No action list is read. Naming is suppressed
-    /// when the editor no longer encloses the leaf the same way, or an intervening button
-    /// appeared or disappeared. A click on the field itself is unchanged. An unchanged path
-    /// keeps the captured relationship.
+    /// when the editor no longer encloses the leaf the same way, when an intervening button
+    /// appeared or disappeared, or when the final role at the verified leaf or at the dispatch
+    /// target is `AXButton`. Those two roles are indexes into `freshRoles`. A click on the field
+    /// itself is unchanged. An unchanged path keeps the captured relationship.
     static func verifiedEditorRelationshipChanged(
         captured: VerifiedEditorEvidence,
         freshRoles: [String?],
         freshLeafIndex: Int?,
-        freshEditorIndex: Int?
+        freshEditorIndex: Int?,
+        freshRoutedIndex: Int? = nil
     ) -> Bool {
         if captured.sameElement { return false }
+        func isButton(_ index: Int?) -> Bool {
+            guard let index, freshRoles.indices.contains(index) else { return false }
+            return freshRoles[index] == "AXButton"
+        }
+        if isButton(freshLeafIndex) || isButton(freshRoutedIndex) { return true }
         let fresh = verifiedEditorEvidence(
             sameElement: false,
             role: captured.role,
@@ -778,8 +785,10 @@ enum ScopedPopupClick {
     /// A verified click names its field when the click landed on that element, and when it landed on
     /// passive text that belongs to the element. An independently actionable button does not name the
     /// enclosing editor. A button between the leaf and the editor does not either, including that
-    /// button's label. Immediate and deferred successes share that rule. A refused click names
-    /// nothing. The readers run only for a successful click on a different element.
+    /// button's label. A click routed to a button does not name the field, even when the verified
+    /// hit is that field: the routed role is checked before the same-element shortcut. Immediate and
+    /// deferred successes share that rule. A refused click names nothing. The readers use evidence
+    /// already captured. They do not read an action list.
     static func verifiedClickIdentifiesEditor(
         clickSucceeded: Bool,
         sameElement: Bool,
@@ -791,10 +800,11 @@ enum ScopedPopupClick {
         routedRole: () -> String? = { nil }
     ) -> Bool {
         guard clickSucceeded else { return false }
-        if sameElement { return true }
         let readRole = role()
-        // The verified leaf can be passive text while dispatch clicks a different button.
+        // The verified leaf can be the editor while dispatch clicks a button that wraps it.
+        // That button is decided before the same-element shortcut.
         if readRole == "AXButton" || routedRole() == "AXButton" { return false }
+        if sameElement { return true }
         guard readRole == "AXStaticText", press() == .lacks, !pointerRole(),
               enclosedByEditor(), !interveningButton() else { return false }
         return true
@@ -957,6 +967,24 @@ enum ScopedPopupClick {
             if press, held == nil, popup(index) == .unreadable { held = index }
         }
         return (nil, lookups, held)
+    }
+
+    /// Where a verified web click goes. `roles` is the hit path, leaf first, without the window.
+    /// A route that already chose an element keeps that element. When it chose nothing, an ordinary
+    /// `AXButton` that encloses the editor takes the click. Plain `AXButton` is not a pointer role,
+    /// and a list that lacks `AXPress` or came back `.cannotComplete` does not make it one.
+    /// `pointerRole` and `popup` are the attributes already read. A click whose hit is the editor
+    /// stays on that editor. No such button keeps the verified hit.
+    static func verifiedWebClickTarget(roles: [String?], routed: Int?, hitIndex: Int, editorIndex: Int?,
+                                       pointerRole: (Int) -> Bool,
+                                       popup: (Int) -> PopupCapability) -> Int {
+        if let routed { return routed }
+        guard let editorIndex, hitIndex < editorIndex, editorIndex < roles.count else { return hitIndex }
+        for index in (editorIndex + 1)..<roles.count {
+            guard roles[index] == "AXButton", !pointerRole(index), popup(index) == .absent else { continue }
+            return index
+        }
+        return hitIndex
     }
 
     /// The element a press runs on once `route` has stopped. An enclosing cell that does not itself take the press

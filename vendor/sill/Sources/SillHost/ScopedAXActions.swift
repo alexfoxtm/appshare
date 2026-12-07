@@ -185,14 +185,17 @@ final class ScopedAXActions {
         // that click. The success callback reads the evidence, including a success that lands after
         // this call has returned. It does not read the leaf again. A button on the path, including
         // the button's label, does not name the enclosing editor. Dispatch onto a button does not
-        // either, even when the verified leaf is a different element. A refused click names nothing.
-        // The final hit can see a button that was not on the path when the evidence was captured.
-        // That comparison uses roles already read and does not read an action list.
+        // either, even when the verified hit is that editor. A refused click names nothing.
+        // The final hit compares roles already read, including the verified leaf and the dispatch
+        // target. A button at either one suppresses naming. That comparison does not read an
+        // action list.
         var verifiedEditor: AXUIElement?
         var verifiedEvidence: ScopedPopupClick.VerifiedEditorEvidence?
         var namingLeaf: AXUIElement?
+        var namingDispatch: AXUIElement?
         var freshRelationshipChanged = false
         func captureVerifiedEditorEvidence(target: AXUIElement, path: [AXUIElement],
+                                           dispatch: AXUIElement,
                                            knownPress: ScopedPopupClick.ActionLookup?,
                                            knownPointer: Bool?,
                                            routedRole: String?) {
@@ -200,9 +203,11 @@ final class ScopedAXActions {
             guard let verifiedEditor else {
                 verifiedEvidence = nil
                 namingLeaf = nil
+                namingDispatch = nil
                 return
             }
             namingLeaf = target
+            namingDispatch = dispatch
             let same = CFEqual(target, verifiedEditor)
             let press: ScopedPopupClick.ActionLookup
             let pointer: Bool
@@ -231,9 +236,13 @@ final class ScopedAXActions {
             guard let evidence = verifiedEvidence, let editor = verifiedEditor, let namingLeaf else { return }
             let leafIndex = path.firstIndex(where: { CFEqual($0, namingLeaf) })
             let editorIndex = path.firstIndex(where: { CFEqual($0, editor) })
+            let routedIndex = namingDispatch.flatMap { dispatch in
+                path.firstIndex(where: { CFEqual($0, dispatch) })
+            }
             freshRelationshipChanged = ScopedPopupClick.verifiedEditorRelationshipChanged(
                 captured: evidence, freshRoles: roles,
-                freshLeafIndex: leafIndex, freshEditorIndex: editorIndex)
+                freshLeafIndex: leafIndex, freshEditorIndex: editorIndex,
+                freshRoutedIndex: routedIndex)
         }
         func deliverVerifiedEditor(succeeded: Bool) {
             guard let verifiedEditor else { return }
@@ -350,6 +359,7 @@ final class ScopedAXActions {
                     reread: { access.actionLookup(action, on: evidenceElement) })
             }()
             captureVerifiedEditorEvidence(target: evidenceElement, path: chain,
+                                         dispatch: target,
                                          knownPress: resolvedPress, knownPointer: carriedPointer,
                                          routedRole: roleForRedirect.isEmpty ? nil : roleForRedirect)
             let exactLeaf = exactWebClick ? hit : nil
@@ -625,9 +635,29 @@ final class ScopedAXActions {
         }
         // A web app can handle a pointer event on the actual hit without advertising AXPress.
         // Keep the bounded editor lookup first because the AX hit can be a coarse document node.
+        // An ordinary button that encloses the editor takes that click. Plain AXButton is not a
+        // pointer role, and a list that lacks AXPress or could not be read does not make it one.
+        // The attributes are the ones route already read. A click on the editor itself stays there.
         if exactWebFallback {
-            pressTarget(hit, along: path, exactHit: true,
-                        knownPress: lookups.first, knownPointer: popupReads[0]?.takesPress)
+            let hitIndex = nodes.firstIndex(where: { CFEqual($0, hit) }) ?? 0
+            let editorIndex = verifiedEditor.flatMap { editor in
+                nodes.firstIndex(where: { CFEqual($0, editor) })
+            }
+            let webTarget = ScopedPopupClick.verifiedWebClickTarget(
+                roles: nodes.map { access.roleNotes.role(of: $0) },
+                routed: nil, hitIndex: hitIndex, editorIndex: editorIndex,
+                pointerRole: { popupReads[$0]?.takesPress == true },
+                popup: { popupReads[$0]?.popup ?? .absent })
+            if webTarget != hitIndex, nodes.indices.contains(webTarget) {
+                pressTarget(nodes[webTarget], along: path, exactHit: true,
+                            knownPress: webTarget < lookups.count ? lookups[webTarget] : nil,
+                            knownPointer: popupReads[webTarget]?.takesPress,
+                            hitPress: hitIndex < lookups.count ? lookups[hitIndex] : nil,
+                            hitPointer: popupReads[hitIndex]?.takesPress)
+            } else {
+                pressTarget(hit, along: path, exactHit: true,
+                            knownPress: lookups.first, knownPointer: popupReads[0]?.takesPress)
+            }
             return
         }
         guard let scroll, access.hasTime else { report(why: access.hasTime ? "noAction" : "budget"); return }
