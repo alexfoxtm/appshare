@@ -4441,21 +4441,21 @@ struct ScopedWindowPicker: View {
                            favorites: Set<String>, selectsInPlace: Bool = false) -> some View {
         let detail = appDetail(app, showWindowTitle: (names[app.name]?.count ?? 0) > 1)
         let hasWindowsToBrowse = app.windows.count > 1
+        let showsWindows = DuoPosture.appPickerChoice(windowCount: app.windows.count, beside: selectsInPlace) == .showWindows
         let selectedHere = selectsInPlace && path.last == app.id
         return HStack(spacing: AppShareDesign.Space.xs) {
             if mirrorGallery, !hasWindowsToBrowse, let window = app.windows.first {
                 mirrorWindowRow(window, title: app.name, detail: detail, icon: app.iconPNG)
             } else {
                 Button {
-                    if !hasWindowsToBrowse, let window = app.windows.first {
-                        choose(window, offer: offer)
-                    } else if selectsInPlace {
-                        path = [app.id]
-                    } else {
-                        path.append(app.id)
+                    switch DuoPosture.appPickerChoice(windowCount: app.windows.count, beside: selectsInPlace) {
+                    case .share:
+                        if let window = app.windows.first { choose(window, offer: offer) }
+                    case .showWindows:
+                        if selectsInPlace { path = [app.id] } else { path.append(app.id) }
                     }
                 } label: {
-                    pickerRow(app.name, detail: detail, icon: app.iconPNG, accessory: hasWindowsToBrowse)
+                    pickerRow(app.name, detail: detail, icon: app.iconPNG, accessory: showsWindows)
                 }
                 .buttonStyle(.plain)
             }

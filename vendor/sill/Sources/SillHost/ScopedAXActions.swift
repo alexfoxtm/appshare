@@ -1485,22 +1485,33 @@ struct ScopedAXAccess {
         return .value(names)
     }
 
-    /// Whether a tap edits `element` (`ScopedPopupClick.editorRole`, enabled, a writable text, value or selection):
-    /// the same editors for a tap, the bounded editor search and the focused keyboard.
+    /// Whether a tap edits `element` (`ScopedPopupClick.editsTextField`): an enabled text field, text area,
+    /// combo box, search-field role, or search-field subrole. A field that can take focus is edited even when
+    /// its value is not writable until it is focused. The same editors for a tap,
+    /// the bounded editor search and the focused keyboard. A button, a row, and a secure field that cannot
+    /// already take text are not editors.
     static func textEditor(_ element: AXUIElement, prepare: (AXUIElement) -> Bool) -> Bool? {
         var value: CFTypeRef?
         guard prepare(element),
               AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &value) == .success,
               let role = value as? String else { return nil }
-        guard ScopedPopupClick.editorRole(role) else { return false }
         value = nil
+        var subrole: String?
+        if prepare(element),
+           AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &value) == .success {
+            subrole = value as? String
+        }
+        guard ScopedPopupClick.recognizesEditor(role: role, subrole: subrole) else { return false }
+        value = nil
+        var enabled = false
         guard prepare(element) else { return nil }
         switch AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &value) {
         case .success:
             guard let value, CFGetTypeID(value) == CFBooleanGetTypeID(), (value as? Bool) == true else { return nil }
+            enabled = true
         case .attributeUnsupported, .noValue:
             // Some text views omit AXEnabled. A writable text attribute is still required.
-            break
+            enabled = true
         default:
             return nil
         }
@@ -1511,8 +1522,16 @@ struct ScopedAXAccess {
         // Rich web/Electron editors (CodeMirror, Monaco, Tiptap, ProseMirror) may expose a settable
         // selection range and focus without making AXValue or AXSelectedText directly settable.
         guard let rangeSettable = settable(element, kAXSelectedTextRangeAttribute, prepare: prepare) else { return nil }
-        guard rangeSettable else { return false }
-        return settable(element, kAXFocusedAttribute, prepare: prepare)
+        if rangeSettable {
+            guard let focusSettable = settable(element, kAXFocusedAttribute, prepare: prepare) else { return nil }
+            return focusSettable
+        }
+        // The value is not writable yet. An enabled text field that can take focus is still the field
+        // under the tap. An unreadable focus attribute is not that field, and the walk continues.
+        guard let focusSettable = settable(element, kAXFocusedAttribute, prepare: prepare) else { return false }
+        return ScopedPopupClick.editsTextField(role: role, subrole: subrole, enabled: enabled,
+                                               settableText: false, settableValue: false,
+                                               settableRange: false, settableFocus: focusSettable)
     }
 
     /// Chrome exposes the native omnibox and the built-in New Tab search as plain text controls.

@@ -935,6 +935,19 @@ extension DuoPosture {
         return restoredPickerAnchor(anchor, in: items)
     }
 
+    /// What a tap on an app row does. One window in a single column shares it. On the two-page picker
+    /// (the Duo's other page, or a wide page split beside the list) the tap shows that app's windows,
+    /// including when there is only one, so the other page leaves "Choose an app".
+    enum AppPickerChoice: Equatable {
+        case share
+        case showWindows
+    }
+
+    static func appPickerChoice(windowCount: Int, beside: Bool) -> AppPickerChoice {
+        if windowCount == 1 && !beside { return .share }
+        return .showWindows
+    }
+
     /// Interface orientation of an Apple window scene, decoupled from UIKit so pure checks can test it.
     enum InterfaceOrientation: Equatable {
         case unknown

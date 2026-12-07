@@ -251,6 +251,25 @@ check(ScopedPopupClick.editorRole("AXSearchField") && ScopedPopupClick.editorRol
       && ScopedPopupClick.editorButtonTakesPress(role: "AXButton", enabled: true, press: .lists, editorRole: "AXComboBox", editorSubrole: nil)
       && ScopedPopupClick.editorButtonTakesPress(role: "AXButton", enabled: nil, press: .lists, editorRole: "AXSearchField", editorSubrole: "AXSearchField"),
       "a search field reporting its own role edits like a text field, and a combo box's arrow takes the press")
+check(ScopedPopupClick.editsTextField(role: "AXTextField", subrole: nil, enabled: true,
+                                      settableText: false, settableValue: false, settableRange: false, settableFocus: true)
+      && ScopedPopupClick.editsTextField(role: "AXGroup", subrole: "AXSearchField", enabled: true,
+                                         settableText: false, settableValue: false, settableRange: false, settableFocus: true)
+      && ScopedPopupClick.recognizesEditor(role: "AXTextField", subrole: nil)
+      && ScopedPopupClick.recognizesEditor(role: "AXGroup", subrole: "AXSearchField"),
+      "an enabled text field that can take focus, including a search field that only reports that subrole, is edited")
+check(!ScopedPopupClick.editsTextField(role: "AXTextField", subrole: nil, enabled: true,
+                                       settableText: false, settableValue: false, settableRange: false, settableFocus: false)
+      && !ScopedPopupClick.editsTextField(role: "AXButton", subrole: nil, enabled: true,
+                                          settableText: false, settableValue: false, settableRange: false, settableFocus: true)
+      && !ScopedPopupClick.editsTextField(role: "AXRow", subrole: nil, enabled: true,
+                                          settableText: false, settableValue: false, settableRange: false, settableFocus: true)
+      && !ScopedPopupClick.editsTextField(role: "AXTextField", subrole: "AXSecureTextField", enabled: true,
+                                          settableText: false, settableValue: false, settableRange: false, settableFocus: true)
+      && !ScopedPopupClick.editsTextField(role: "AXTextField", subrole: nil, enabled: false,
+                                          settableText: true, settableValue: false, settableRange: false, settableFocus: true)
+      && !ScopedPopupClick.recognizesEditor(role: "AXButton", subrole: "AXSearchField"),
+      "a text field that cannot take focus, a button, a row, a secure field, or a disabled field is not edited")
 check(!ScopedPopupClick.editorRole("AXButton") && !ScopedPopupClick.editorRole("AXStaticText")
       && !ScopedPopupClick.editorButtonTakesPress(role: "AXButton", enabled: false, press: .lists, editorRole: "AXComboBox", editorSubrole: nil)
       && !ScopedPopupClick.editorButtonTakesPress(role: "AXButton", enabled: true, press: .unread, editorRole: "AXComboBox", editorSubrole: nil)

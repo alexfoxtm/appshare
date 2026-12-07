@@ -303,6 +303,27 @@ enum ScopedPopupClick {
         ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role)
     }
 
+    /// A text field the tap may edit: an editor role, or a search field that reports `AXSearchField` as its
+    /// subrole (a group around the field). A button is never that field, including a search field's own button.
+    static func recognizesEditor(role: String, subrole: String?) -> Bool {
+        if role == "AXButton" { return false }
+        if editorRole(role) { return true }
+        return subrole == "AXSearchField"
+    }
+
+    /// Whether the element under the tap is edited instead of refused. An enabled text field that can take
+    /// focus is edited even when its value is not writable until it is focused, so the tap can become a field
+    /// target. A button, a row, a disabled field, and a secure field that cannot already take text are not.
+    /// This does not read the row, the cover, the row title, or the grant.
+    static func editsTextField(role: String, subrole: String?, enabled: Bool,
+                               settableText: Bool, settableValue: Bool,
+                               settableRange: Bool, settableFocus: Bool) -> Bool {
+        guard recognizesEditor(role: role, subrole: subrole), enabled else { return false }
+        if settableText || settableValue || (settableRange && settableFocus) { return true }
+        if subrole == "AXSecureTextField" { return false }
+        return settableFocus
+    }
+
     /// A compound editor's own button (a combo box's arrow, a search field's search or cancel button), directly
     /// inside the editor on the hit path: a press on it acts as a click on it does (the list opens) instead of
     /// focusing the editor, while a tap on the editor's text still edits. Only an enabled `AXButton` whose action

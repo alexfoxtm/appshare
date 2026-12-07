@@ -911,6 +911,13 @@ check(DuoPosture.restoredPickerAnchor("win-2", in: ["win-1", "win-2"]) == "win-2
 check(DuoPosture.restoredPickerAnchor("gone", in: ["app-01"]) == nil,
       "a row that left the list is not restored")
 check(DuoPosture.restoredPickerAnchor(nil, in: ["app-01"]) == nil, "no anchor stays at the top")
+check(DuoPosture.appPickerChoice(windowCount: 1, beside: true) == .showWindows
+      && DuoPosture.appPickerChoice(windowCount: 4, beside: true) == .showWindows,
+      "the two-page picker shows Wake's one window, and a running app's windows, instead of leaving Choose an app")
+check(DuoPosture.appPickerChoice(windowCount: 1, beside: false) == .share
+      && DuoPosture.appPickerChoice(windowCount: 3, beside: false) == .showWindows
+      && DuoPosture.appPickerChoice(windowCount: 0, beside: false) == .showWindows,
+      "one column still shares a single window, and still opens a list when there is not exactly one")
 
 func shareBox(_ bounds: CGRect, top: CGFloat = 0, left: CGFloat = 0, bottom: CGFloat = 0, right: CGFloat = 0,
               division: CGRect? = nil, message: CGFloat, close: CGFloat = 44,
