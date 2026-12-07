@@ -189,11 +189,14 @@ final class ScopedAXActions {
         // point is the button's affordance. A refused click names nothing.
         // The final hit compares roles already read, including the verified leaf and the dispatch
         // target. A role that newly becomes a button suppresses naming. An existing wrapper does
-        // not. That comparison does not read an action list.
+        // not. Ownership is read again from the button frame at that hit. A failed size read keeps
+        // the decision captured with the target. Neither comparison reads an action list.
         var verifiedEditor: AXUIElement?
         var verifiedEvidence: ScopedPopupClick.VerifiedEditorEvidence?
         var namingLeaf: AXUIElement?
         var namingDispatch: AXUIElement?
+        var namingEditorFrame: CGRect?
+        var namingListsPress = false
         var freshRelationshipChanged = false
         func captureVerifiedEditorEvidence(target: AXUIElement, path: [AXUIElement],
                                            dispatch: AXUIElement,
@@ -236,7 +239,7 @@ final class ScopedAXActions {
                 buttonOwnsTap: buttonOwnsTap)
         }
         func noteFreshNamingPath(roles: [String?], path: [AXUIElement]) {
-            guard let evidence = verifiedEvidence, let editor = verifiedEditor, let namingLeaf else { return }
+            guard var evidence = verifiedEvidence, let editor = verifiedEditor, let namingLeaf else { return }
             let leafIndex = path.firstIndex(where: { CFEqual($0, namingLeaf) })
             let editorIndex = path.firstIndex(where: { CFEqual($0, editor) })
             let routedIndex = namingDispatch.flatMap { dispatch in
@@ -246,6 +249,17 @@ final class ScopedAXActions {
                 captured: evidence, freshRoles: roles,
                 freshLeafIndex: leafIndex, freshEditorIndex: editorIndex,
                 freshRoutedIndex: routedIndex)
+            // The button may have moved under the original point since the target was chosen.
+            // A failed frame read keeps that choice. This does not read an action list.
+            guard !freshRelationshipChanged, let dispatch = namingDispatch, let routedIndex,
+                  roles.indices.contains(routedIndex), roles[routedIndex] == "AXButton" else { return }
+            let reader = ScopedAXAccess()
+            guard let readButton = reader.frame(of: dispatch) else { return }
+            let readEditor = reader.frame(of: editor)
+            evidence.buttonOwnsTap = ScopedPopupClick.buttonOwnershipAfterFrameRead(
+                kept: evidence.buttonOwnsTap, listsPress: namingListsPress, point: point,
+                editorFrame: readEditor ?? namingEditorFrame, buttonFrame: readButton)
+            verifiedEvidence = evidence
         }
         func deliverVerifiedEditor(succeeded: Bool) {
             guard let verifiedEditor else { return }
@@ -538,6 +552,7 @@ final class ScopedAXActions {
                 nodes.firstIndex(where: { CFEqual($0, editor) })
             }
             let editorFrame = editorIndex.flatMap { access.frame(of: nodes[$0]) }
+            namingEditorFrame = editorFrame
             // A listed action returns before the pointer reader runs. An empty cache entry is not
             // a false result. Read that control before an ordinary button replaces the route.
             // The action list is already known. This read is the pointer capability.
@@ -548,18 +563,29 @@ final class ScopedAXActions {
                 }
                 return (takes, popupReads[index]?.popup ?? .absent)
             }
+            // The first successful frame stays with the target. A later `.cannotComplete` size
+            // read returns that frame instead of dropping the ownership it established.
+            var readFrames: [Int: CGRect] = [:]
+            func readFrame(_ index: Int) -> CGRect? {
+                if let rect = access.frame(of: nodes[index]) {
+                    readFrames[index] = rect
+                    return rect
+                }
+                return readFrames[index]
+            }
             let index = ScopedPopupClick.verifiedWebClickTarget(
                 roles: roles, routed: routedIndex, hitIndex: hitIndex, editorIndex: editorIndex,
                 pointerRole: { ensuredPointer($0).takesPress },
                 popup: { ensuredPointer($0).popup },
                 point: point, editorFrame: editorFrame,
-                elementFrame: { access.frame(of: nodes[$0]) })
+                elementFrame: { readFrame($0) })
             guard let editorIndex, hitIndex == editorIndex,
                   roles.indices.contains(index), roles[index] == "AXButton" else { return (index, false) }
             let lists = index < lookups.count && lookups[index] == .lists
+            namingListsPress = lists
             let owns = ScopedPopupClick.wrappingButtonOwnsTap(
                 listsPress: lists, point: point, editorFrame: editorFrame,
-                buttonFrame: access.frame(of: nodes[index]))
+                buttonFrame: readFrame(index))
             return (index, owns)
         }
         if let routed {

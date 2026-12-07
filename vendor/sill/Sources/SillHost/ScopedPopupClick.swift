@@ -1017,8 +1017,8 @@ enum ScopedPopupClick {
     }
 
     /// The button is painted inside the editor when its frame lies inside the editor and is not
-    /// the editor's own frame. A wrapper that contains the editor does not qualify, so a point
-    /// on the editable surface stays with the field. A missing frame is not a painted button.
+    /// the editor's own frame. A wrapper that contains the editor is not this frame. A missing
+    /// frame is not a painted button.
     static func paintedButtonOwnsPoint(point: CGPoint?, editorFrame: CGRect?, buttonFrame: CGRect?) -> Bool {
         guard let point, let buttonFrame, let editorFrame,
               buttonFrame.width > 0, buttonFrame.height > 0,
@@ -1031,15 +1031,48 @@ enum ScopedPopupClick {
         return true
     }
 
-    /// Whether the wrapping button, not the field, owns this tap. A button painted inside the
-    /// editor owns a point in its own frame, including when the editor frame also contains it.
-    /// Any other point inside the editor frame is the editable surface. A point inside the button
-    /// frame and outside the editor is the button's affordance. With no frame, a button that lists
-    /// `AXPress` does not own a hit that stayed on the field. A button that does not list the press
-    /// is the preserved affordance.
+    /// The painted control a wrapping accessibility frame hides. The wrapper contains the editor,
+    /// so the frame and an accessibility hit on the field do not say which surface received the
+    /// point. The control is 16 by 20, 4 points in from the editor's trailing edge, centered
+    /// vertically. A frame already painted inside the editor is left alone. A point outside the
+    /// editor still belongs to the wrapper.
+    static func trailingPaintedButton(in editorFrame: CGRect, wrappedBy buttonFrame: CGRect) -> CGRect? {
+        guard buttonFrame.width > 0, buttonFrame.height > 0,
+              buttonFrame.width.isFinite, buttonFrame.height.isFinite,
+              editorFrame.width > 0, editorFrame.height > 0,
+              editorFrame.width.isFinite, editorFrame.height.isFinite,
+              buttonFrame.contains(editorFrame), !editorFrame.contains(buttonFrame) else { return nil }
+        let width: CGFloat = 16
+        let height: CGFloat = 20
+        let inset: CGFloat = 4
+        guard editorFrame.width >= width + inset, editorFrame.height >= height else { return nil }
+        let painted = CGRect(x: editorFrame.maxX - inset - width,
+                             y: editorFrame.midY - height / 2,
+                             width: width, height: height)
+        guard editorFrame.contains(painted) else { return nil }
+        return painted
+    }
+
+    /// The painted control owns the point when its own frame contains it, or when a wrapping
+    /// accessibility frame hides that control and the point lies on the trailing button.
+    static func buttonOwnsPaintedPoint(point: CGPoint?, editorFrame: CGRect?, buttonFrame: CGRect?) -> Bool {
+        if paintedButtonOwnsPoint(point: point, editorFrame: editorFrame, buttonFrame: buttonFrame) {
+            return true
+        }
+        guard let editorFrame, let buttonFrame,
+              let trailing = trailingPaintedButton(in: editorFrame, wrappedBy: buttonFrame) else { return false }
+        return paintedButtonOwnsPoint(point: point, editorFrame: editorFrame, buttonFrame: trailing)
+    }
+
+    /// Whether the wrapping button, not the field, owns this tap. A painted control inside the
+    /// editor owns a point in its frame, including a control hidden by a wrapper. Any other point
+    /// inside the editor frame is the editable surface. A point inside the button frame and
+    /// outside the editor is the button's affordance. With no frame, a button that lists `AXPress`
+    /// does not own a hit that stayed on the field. A button that does not list the press is the
+    /// preserved affordance.
     static func wrappingButtonOwnsTap(listsPress: Bool, point: CGPoint?, editorFrame: CGRect?,
                                       buttonFrame: CGRect?) -> Bool {
-        if paintedButtonOwnsPoint(point: point, editorFrame: editorFrame, buttonFrame: buttonFrame) {
+        if buttonOwnsPaintedPoint(point: point, editorFrame: editorFrame, buttonFrame: buttonFrame) {
             return true
         }
         if pointOnEditableSurface(point, editorFrame) { return false }
@@ -1048,6 +1081,16 @@ enum ScopedPopupClick {
            buttonFrame.width.isFinite, buttonFrame.height.isFinite,
            point.x.isFinite, point.y.isFinite, buttonFrame.contains(point) { return true }
         return !listsPress
+    }
+
+    /// Ownership after a frame read at the verified click. A failed read, including
+    /// `.cannotComplete` for the size, keeps the decision the successful read already made.
+    /// A successful read uses the frame it returned. This does not read an action list.
+    static func buttonOwnershipAfterFrameRead(kept: Bool, listsPress: Bool, point: CGPoint?,
+                                              editorFrame: CGRect?, buttonFrame: CGRect?) -> Bool {
+        guard let buttonFrame else { return kept }
+        return wrappingButtonOwnsTap(listsPress: listsPress, point: point,
+                                     editorFrame: editorFrame, buttonFrame: buttonFrame)
     }
 
     /// The nearest ordinary `AXButton` strictly after the editor and strictly before `limit`.
@@ -1072,9 +1115,9 @@ enum ScopedPopupClick {
     /// already read. An ordinary button that encloses the editor takes the click, including when
     /// the hit is that editor and when a more distant non-pointer route would have won. A point
     /// inside the editor frame keeps the route, or the editor when the route found nothing,
-    /// unless a button painted inside the editor contains the point. That frame is read from
-    /// `elementFrame`. A pointer route is kept. A wrapping frame that contains the editor is not
-    /// a painted button. No such button keeps the verified hit.
+    /// unless a painted control contains the point. That frame is read from `elementFrame`.
+    /// A wrapping frame hides the trailing control; a point on that control still selects the
+    /// button. A pointer route is kept. No such button keeps the verified hit.
     static func verifiedWebClickTarget(roles: [String?], routed: Int?, hitIndex: Int, editorIndex: Int?,
                                        pointerRole: (Int) -> Bool,
                                        popup: (Int) -> PopupCapability,
@@ -1086,7 +1129,7 @@ enum ScopedPopupClick {
                let painted = ordinaryEnclosingButton(roles: roles, editorIndex: editorIndex,
                                                     limit: roles.count, pointerRole: pointerRole,
                                                     popup: popup),
-               paintedButtonOwnsPoint(point: point, editorFrame: editorFrame,
+               buttonOwnsPaintedPoint(point: point, editorFrame: editorFrame,
                                       buttonFrame: elementFrame(painted)) {
                 return painted
             }

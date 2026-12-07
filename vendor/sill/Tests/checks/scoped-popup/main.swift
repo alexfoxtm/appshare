@@ -731,7 +731,8 @@ let outsideListed = narrowTap(.lists, outsideEditor)
 let selfPress = webTap(wrapped, [.lists, .lists, .lacks], editor: 0, point: onEditable,
                        editorFrame: narrowEditor, buttonFrame: narrowButton,
                        sink: { pressSink.append($0) })
-// A broad wrapper contains both in-editor points. It is not a painted button, so the editor frame wins.
+// A broad wrapper contains both in-editor points. Its accessibility frame hides the trailing
+// control, so (68, 50) belongs to that control and (38, 50) stays on the field.
 let broadButton = CGRect(x: 10, y: 15, width: 80, height: 70)
 let broadInside = webTap(wrapped, [.lacks, .lacks, .lacks], editor: 0, point: onPaintedButton,
                          editorFrame: narrowEditor, buttonFrame: broadButton,
@@ -762,12 +763,38 @@ check(paintedLacks.target == 1 && !paintedLacks.named && !paintedLacks.refresh &
                                              relationshipChanged: listedRetrySame)
       && outsideListed.target == 1
       && selfPress.target == 0 && selfPress.named && selfPress.refresh && selfPress.reads == [1, 0, 0]
-      && broadInside.target == 0 && broadInside.named && broadInside.refresh
+      && broadInside.target == 1 && !broadInside.named && !broadInside.refresh
       && listedRetryChanged
       && !ScopedPopupClick.finalHitNamesEditor(clickSucceeded: true, evidence: listedCapture,
                                               relationshipChanged: listedRetryChanged)
-      && Array(pressSink.suffix(11)) == [1, 0, 1, 1, 0, 1, 1, 1, 1, 0, 0],
-      "executes route, verifiedWebClickTarget, exactPointerClickNaming, verifiedEditorRelationshipChanged, finalHitNamesEditor and editorKeyboardRefresh: a button painted inside the editor takes its own point and does not name the field for a missing or unreadable press; the editable surface names editor 0; the point outside the editor stays on button 1; a listed re-tap of the field names it immediately, and a leaf that becomes a button does not; a field that lists AXPress names itself; a broad wrapper does not own the in-editor point")
+      && Array(pressSink.suffix(11)) == [1, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1],
+      "executes route, verifiedWebClickTarget, exactPointerClickNaming, verifiedEditorRelationshipChanged, finalHitNamesEditor and editorKeyboardRefresh: a button painted inside the editor takes its own point and does not name the field for a missing or unreadable press; the editable surface names editor 0; the point outside the editor stays on button 1; a listed re-tap of the field names it immediately, and a leaf that becomes a button does not; a field that lists AXPress names itself; a broad wrapper's trailing control owns (68, 50) and does not name the field")
+
+func broadTap(_ press: ScopedPopupClick.ActionLookup, _ point: CGPoint) -> WebTap {
+    webTap(wrapped, [.lacks, press, .lacks], editor: 0, point: point,
+           editorFrame: narrowEditor, buttonFrame: broadButton, sink: { pressSink.append($0) })
+}
+let broadFieldLacks = broadTap(.lacks, onEditable)
+let broadFieldUnread = broadTap(cannotComplete, onEditable)
+let broadFieldListed = broadTap(.lists, onEditable)
+let broadChromeUnread = broadTap(cannotComplete, onPaintedButton)
+let broadChromeListed = broadTap(.lists, onPaintedButton)
+let keptPainted = ScopedPopupClick.buttonOwnershipAfterFrameRead(
+    kept: true, listsPress: true, point: onPaintedButton, editorFrame: narrowEditor, buttonFrame: nil)
+let keptField = ScopedPopupClick.buttonOwnershipAfterFrameRead(
+    kept: false, listsPress: false, point: onEditable, editorFrame: narrowEditor, buttonFrame: nil)
+let movedOntoTap = ScopedPopupClick.buttonOwnershipAfterFrameRead(
+    kept: false, listsPress: true, point: onPaintedButton, editorFrame: narrowEditor, buttonFrame: narrowButton)
+let heldClear = ScopedPopupClick.buttonOwnershipAfterFrameRead(
+    kept: false, listsPress: true, point: onPaintedButton, editorFrame: narrowEditor,
+    buttonFrame: CGRect(x: 25, y: 40, width: 16, height: 20))
+check(broadFieldLacks.target == 0 && broadFieldLacks.named && broadFieldLacks.refresh && broadFieldLacks.reads == [1, 1, 1]
+      && broadFieldUnread.target == 0 && broadFieldUnread.named && broadFieldUnread.refresh && broadFieldUnread.reads == [1, 1, 1]
+      && broadFieldListed.target == 1 && broadFieldListed.named && broadFieldListed.refresh && broadFieldListed.reads == [1, 1, 0]
+      && broadChromeUnread.target == 1 && !broadChromeUnread.named && !broadChromeUnread.refresh && broadChromeUnread.reads == [1, 1, 1]
+      && broadChromeListed.target == 1 && !broadChromeListed.named && !broadChromeListed.refresh && broadChromeListed.reads == [1, 1, 0]
+      && keptPainted && !keptField && movedOntoTap && !heldClear,
+      "executes verifiedWebClickTarget, wrappingButtonOwnsTap, buttonOwnershipAfterFrameRead and finalHitNamesEditor: a wrapper names editor 0 at (38, 50) for a missing, unreadable, or listed press and names nothing at (68, 50); a failed frame read keeps the earlier ownership; a button that moves onto the point owns it and one that stays clear does not")
 
 // Group 3 lists AXPress and has a popup. Route returns before the pointer reader runs for 3.
 // The empty cache is not a false result. The reader runs once, the click stays on 3, and the
@@ -1697,7 +1724,8 @@ check(actions.contains("let exactWebFallback = press && postPointerEvents && web
 check(actions.contains("func webClick(routedIndex:") && actions.contains("wrappingButtonOwnsTap(")
       && actions.contains("buttonOwnsTap: ownsTap") && actions.contains("buttonOwnsTap: decision.owns")
       && actions.contains("takesPressBeforeReplacement(")
-      && actions.contains("elementFrame: { access.frame(of: nodes[$0]) }"),
+      && actions.contains("elementFrame: { readFrame($0) }")
+      && actions.contains("access.frame(of: nodes[index])"),
       "the shared dispatcher reuses the route's reads, reads a missing pointer capability before replacing a route, carries the button frame and button ownership into naming, and does not add an action-list lookup")
 check(actions.contains("ScopedPopupClick.pressWasNoOp"), "a collapsed popup falls back after AXPress")
 check(!actions.contains("depth <= 16"), "the depth-16 cap is gone")

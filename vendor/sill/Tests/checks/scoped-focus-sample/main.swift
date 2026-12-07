@@ -364,10 +364,10 @@ func republish(namesEditor: Bool) -> (opened: Int64, again: Int64?) {
 // The boolean is the host callback, not a value supplied by this fixture. The sampler then
 // publishes sequence 2 only when that callback named editor 0.
 func hostNamed(point: CGPoint, press: ScopedPopupClick.ActionLookup,
-               fieldPress: ScopedPopupClick.ActionLookup = .lacks) -> Bool {
+               fieldPress: ScopedPopupClick.ActionLookup = .lacks,
+               button: CGRect = CGRect(x: 60, y: 40, width: 16, height: 20)) -> Bool {
     let roles = ["AXTextArea", "AXButton", "AXWebArea"]
     let editor = CGRect(x: 20, y: 25, width: 60, height: 50)
-    let button = CGRect(x: 60, y: 40, width: 16, height: 20)
     let answers: [ScopedPopupClick.ActionLookup] = [fieldPress, press, .lacks]
     let pointer: (Int) -> Bool = {
         ScopedPopupClick.authorizesPress(role: roles[$0], subrole: nil, popup: .absent)
@@ -401,19 +401,30 @@ let listedNow = hostNamed(point: fieldPoint, press: .lists)
 let listedRetry = hostNamed(point: fieldPoint, press: .lists)
 let chromeNow = hostNamed(point: buttonPoint, press: .lists)
 let selfNow = hostNamed(point: fieldPoint, press: .lists, fieldPress: .lists)
+let wrappedFrame = CGRect(x: 10, y: 15, width: 80, height: 70)
+let wrappedChrome = hostNamed(point: buttonPoint, press: .lacks, button: wrappedFrame)
+    || hostNamed(point: buttonPoint, press: .unread, button: wrappedFrame)
+    || hostNamed(point: buttonPoint, press: .lists, button: wrappedFrame)
+let wrappedField = hostNamed(point: fieldPoint, press: .lacks, button: wrappedFrame)
+    && hostNamed(point: fieldPoint, press: .unread, button: wrappedFrame)
+    && hostNamed(point: fieldPoint, press: .lists, button: wrappedFrame)
 let buttonAffordance = republish(namesEditor: paintedNow)
 let editableSurface = republish(namesEditor: surfaceNow && surfaceRetry)
 let listedField = republish(namesEditor: listedNow && listedRetry)
 let knownButton = republish(namesEditor: outsideNow || paintedRetry)
 let freshButtonRole = republish(namesEditor: chromeNow)
 let unchangedField = republish(namesEditor: selfNow)
+let wrappedChromePublication = republish(namesEditor: wrappedChrome)
+let wrappedFieldPublication = republish(namesEditor: wrappedField)
 check(buttonAffordance.opened == 1 && buttonAffordance.again == nil
       && editableSurface.opened == 1 && editableSurface.again == 2
       && listedField.opened == 1 && listedField.again == 2
       && knownButton.opened == 1 && knownButton.again == nil
       && freshButtonRole.opened == 1 && freshButtonRole.again == nil
-      && unchangedField.opened == 1 && unchangedField.again == 2,
-      "executes finalHitNamesEditor, ScopedFocusSampler.tap and sample: with editor 0 still focused, a painted button point publishes nothing for a missing or unreadable press, the editable surface publishes text sequence 2, a listed field re-tap publishes sequence 2, the outside point and listed button chrome publish nothing, and a field that lists AXPress publishes sequence 2")
+      && unchangedField.opened == 1 && unchangedField.again == 2
+      && wrappedChromePublication.opened == 1 && wrappedChromePublication.again == nil
+      && wrappedFieldPublication.opened == 1 && wrappedFieldPublication.again == 2,
+      "executes finalHitNamesEditor, ScopedFocusSampler.tap and sample: with editor 0 still focused, a painted button point publishes nothing for a missing or unreadable press, the editable surface publishes text sequence 2, a listed field re-tap publishes sequence 2, the outside point and listed button chrome publish nothing, a field that lists AXPress publishes sequence 2, and a wrapping frame publishes nothing at (68, 50) and sequence 2 at (38, 50)")
 
 // Static text 0, text area 1, ordinary button 2, popup group 3, web area 4. The group lists
 // AXPress or lacks it. A replaced label is the same route: the label is not an input once the
