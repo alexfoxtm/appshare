@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import os
 
@@ -166,6 +167,46 @@ public enum ApprovalPath {
             }
         }
         return true
+    }
+
+    /// `lstat` of one path. A symlink is reported as a symlink and is not followed.
+    public static func fact(at path: String) -> ApprovalPathFact {
+        var info = stat()
+        let rc = path.withCString { lstat($0, &info) }
+        if rc != 0 {
+            return ApprovalPathFact(uid: 0, mode: 0, kind: .missing)
+        }
+        let mode = UInt16(info.st_mode & 0o777)
+        let uid = UInt32(info.st_uid)
+        let kind: ApprovalPathFact.Kind
+        switch info.st_mode & S_IFMT {
+        case S_IFLNK: kind = .symlink
+        case S_IFDIR: kind = .directory
+        case S_IFREG: kind = .file
+        default: kind = .missing
+        }
+        return ApprovalPathFact(uid: uid, mode: mode, kind: kind)
+    }
+
+    /// `root` stands in for `/`. The remaining names are `usr/local/libexec/appshare/pam_appshare.so`.
+    public static func componentPaths(root: String) -> [String] {
+        var paths: [String] = []
+        var current = root
+        for (index, part) in ApprovalPolicy.installComponents.enumerated() {
+            if index == 0 {
+                paths.append(current)
+            } else {
+                if current == "/" { current = "/" + part }
+                else { current = current + "/" + part }
+                paths.append(current)
+            }
+        }
+        return paths
+    }
+
+    /// Live facts for a caller-supplied root. Tests pass a temp directory. This task does not pass `/`.
+    public static func inspect(root: String) -> [ApprovalPathFact] {
+        componentPaths(root: root).map { fact(at: $0) }
     }
 }
 
@@ -593,6 +634,16 @@ public enum ApprovalCodec {
     }
 }
 
+/// Builds the sudo_local block only after the module path passes the live walk. Callers pass temp paths.
+public enum ApprovalEnable {
+    public static func prepare(moduleRoot: String, sudoLocal: String, enable: Bool) -> Bool {
+        if ApprovalSudoLocal.forbidden(moduleRoot) || ApprovalSudoLocal.forbidden(sudoLocal) { return false }
+        let facts = ApprovalPath.inspect(root: moduleRoot)
+        if !ApprovalPath.allows(facts) { return false }
+        return ApprovalSudoLocal.apply(to: sudoLocal, enable: enable)
+    }
+}
+
 public enum ApprovalCompare {
     public static func code(challenge: Data, spki: Data) -> String {
         var material = challenge
@@ -637,6 +688,9 @@ public struct ApprovalRateLimit {
 }
 
 public struct ApprovalRecord: Equatable {
+    /// The directory the PAM module reads. Writers refuse it. Tests use a temp directory.
+    public static let liveApproverDirectory = "/Library/Application Support/AppShare/Approvers"
+
     public var uid: UInt32
     public var macFingerprint: Data
     public var devicePin: Data
@@ -708,6 +762,27 @@ public struct ApprovalRecord: Equatable {
         return record
     }
 
+    /// Writes `<uid>.plist` under `directory` and reads it back. A forbidden path, including the live approver directory, is refused.
+    public func write(toDirectory directory: String) -> Bool {
+        if directory == Self.liveApproverDirectory || directory.hasPrefix(Self.liveApproverDirectory + "/") { return false }
+        if ApprovalSudoLocal.forbidden(directory) { return false }
+        let file = URL(fileURLWithPath: directory, isDirectory: true).appendingPathComponent("\(uid).plist")
+        if ApprovalSudoLocal.forbidden(file.path) { return false }
+        guard let body = xml() else { return false }
+        do {
+            try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+            try body.write(to: file, atomically: true, encoding: .utf8)
+            let read = try String(contentsOf: file, encoding: .utf8)
+            guard ApprovalRecord.parse(read) == self else {
+                try? FileManager.default.removeItem(at: file)
+                return false
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
     private static func xmlText(_ name: String) -> String? {
         let bytes = Data(name.utf8)
         if name.isEmpty || bytes.count > 64 || bytes.contains(where: { $0 < 0x20 || $0 == 0x7f }) { return nil }
@@ -738,6 +813,17 @@ public struct ApprovalRecord: Equatable {
         let rest = xml[start.upperBound...]
         guard let end = rest.range(of: "</\(tag)>") else { return nil }
         return String(rest[..<end.lowerBound])
+    }
+}
+
+/// Persists one approver record. The live `/Library` directory is refused. Callers pass a temp directory.
+public enum ApprovalEnrollment {
+    public static func persist(_ record: ApprovalRecord, directory: String) -> Bool {
+        if directory == ApprovalRecord.liveApproverDirectory || directory.hasPrefix(ApprovalRecord.liveApproverDirectory + "/") {
+            return false
+        }
+        if ApprovalSudoLocal.forbidden(directory) { return false }
+        return record.write(toDirectory: directory)
     }
 }
 

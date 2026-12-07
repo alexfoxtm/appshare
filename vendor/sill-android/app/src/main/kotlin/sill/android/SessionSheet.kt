@@ -1,5 +1,6 @@
 package sill.android
 
+import android.app.Activity
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Typeface
@@ -13,6 +14,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import java.util.concurrent.Executor
 import sill.protocol.DesignTokens.Layout
 import sill.protocol.DesignTokens.MinTarget
 import sill.protocol.DesignTokens.Neutral
@@ -158,6 +160,19 @@ internal class SessionSheet(context: Context) : LinearLayout(context) {
     }
 
     companion object {
+        /** Presents the sudo sheet. The reply is a signature or a decline. The Mac password is not typed. */
+        fun presentApproval(
+            activity: Activity,
+            comparison: String,
+            challenge: ByteArray,
+            macID: String,
+            executor: Executor,
+            onApprove: (ByteArray) -> Unit,
+            onDecline: () -> Unit,
+        ) {
+            ApprovalSheet(activity).show(comparison, challenge, macID, executor, onApprove, onDecline)
+        }
+
         fun styleSwitch(view: Switch) {
             val states = arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf(android.R.attr.state_checked), intArrayOf())
             view.thumbTintList = ColorStateList(states, intArrayOf(Neutral.SUPPORTING, Neutral.ACTION, Neutral.SUPPORTING))

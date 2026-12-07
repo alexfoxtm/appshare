@@ -1,3 +1,4 @@
+import ApprovalCore
 import Foundation
 import AppKit
 import Network
@@ -21,6 +22,8 @@ package final class StreamCoordinator {
     /// pipeline never mixes two. The knob properties below read it, so every existing read keeps
     /// its text.
     package private(set) var config: HostConfig
+    /// The sudo request id last handed to a paired phone. The phone signs it.
+    package private(set) var phoneApprovalID: Data?
     /// Settings from the app or a device that wait for the next `select` (a restart, or a switch in
     /// flight). This, else `config`, is the `target`: what the Mac's menu and the devices show.
     private var pendingConfig: HostConfig?
@@ -999,6 +1002,12 @@ package final class StreamCoordinator {
             Task { @MainActor in
                 guard let self else { return }
                 if let id { self.appsAndIconsSent.remove(id) } else { self.appsAndIconsSent.removeAll() }
+            }
+        }
+        server.onPhoneApproval = { [weak self] frame in
+            Task { @MainActor in
+                guard let self, let parsed = ApprovalCodec.parseFrame(frame) else { return }
+                self.phoneApprovalID = parsed.requestID
             }
         }
         catalog.isLocked = { !gate.allowed.windows }    // the off-console view lists windows and takes thumbnails

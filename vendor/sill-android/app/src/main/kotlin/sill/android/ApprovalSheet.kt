@@ -16,8 +16,8 @@ import java.util.concurrent.Executor
 
 /**
  * The phone's own sheet. "Use Mac Password" declines and does not type anything.
- * The fingerprint prompt is the system one, with its own cancel button.
- * MainActivity does not present this sheet.
+ * The fingerprint prompt is the system one. Its negative button declines.
+ * MainActivity presents this sheet through SessionSheet when a sudo challenge arrives.
  */
 class ApprovalSheet(private val activity: Activity) {
     fun show(
@@ -95,11 +95,18 @@ class ApprovalSheet(private val activity: Activity) {
             onDecline()
             return
         }
-        signature.update(challenge)
+        var settled = false
+        fun settle(approved: ByteArray?) {
+            if (settled) return
+            settled = true
+            dialog.dismiss()
+            if (approved == null) onDecline() else onApprove(approved)
+        }
         val prompt = BiometricPrompt.Builder(activity)
             .setTitle("Approve sudo")
             .setSubtitle("Fingerprint")
             .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+            .setNegativeButton("Use Mac Password", executor) { _, _ -> settle(null) }
             .build()
         prompt.authenticate(
             BiometricPrompt.CryptoObject(signature),
@@ -108,12 +115,23 @@ class ApprovalSheet(private val activity: Activity) {
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     val crypto = result.cryptoObject?.signature
-                    dialog.dismiss()
-                    if (crypto == null) onDecline() else onApprove(crypto.sign())
+                    if (crypto == null) {
+                        settle(null)
+                        return
+                    }
+                    try {
+                        crypto.update(challenge)
+                        settle(crypto.sign())
+                    } catch (_: java.security.SignatureException) {
+                        settle(null)
+                    } catch (_: java.security.KeyStoreException) {
+                        settle(null)
+                    } catch (_: android.security.KeyStoreException) {
+                        settle(null)
+                    }
                 }
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    dialog.dismiss()
-                    onDecline()
+                    settle(null)
                 }
             },
         )

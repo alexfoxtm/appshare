@@ -1,8 +1,11 @@
 package sill.protocol
 
+import java.io.ByteArrayInputStream
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.Signature
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 
@@ -376,6 +379,13 @@ object ApprovalCodec {
         return if (bytes.size == ApprovalPolicy.enrollLength) bytes else null
     }
 
+    fun encodeFrame(op: ApprovalOp, requestID: ByteArray, body: ByteArray): ByteArray? {
+        if (requestID.size != 8 || 9 + body.size > ApprovalPolicy.maxFrame) return null
+        if (op == ApprovalOp.APPROVE && (body.isEmpty() || body.size > ApprovalPolicy.signatureMax)) return null
+        if ((op == ApprovalOp.DECLINE || op == ApprovalOp.CANCEL) && body.isNotEmpty()) return null
+        return byteArrayOf(op.wire.toByte()) + requestID + body
+    }
+
     fun parseEnroll(data: ByteArray): EnrollChallenge? {
         if (data.size != ApprovalPolicy.enrollLength) return null
         if (!data.copyOfRange(0, ApprovalPolicy.enrollDomain.size).contentEquals(ApprovalPolicy.enrollDomain)) return null
@@ -614,24 +624,58 @@ data class ApprovalAuthorization(
     val digest: ByteArray?,
 )
 
+enum class ChainTrust { trusted, rootAbsent, malformed, untrusted }
+
 object ApprovalAttestation {
     const val packageName = "dev.appshare.android"
+    const val debugPackageName = "dev.appshare.android.debug"
     val productionDigest: ByteArray? = null
+    private var pinnedHardwareRoot: ByteArray? = null
+    val googleHardwareRoot: ByteArray? get() = pinnedHardwareRoot
+
+    fun acceptsPackage(name: String?) = name == packageName || name == debugPackageName
+
+    /** Galaxy advertises approval only when a digest and a Google root are both pinned. */
+    fun canAdvertise() = productionDigest != null && googleHardwareRoot != null
 
     fun androidMayEnroll(auth: ApprovalAuthorization, expectedDigest: ByteArray?): Boolean {
         if (expectedDigest == null || expectedDigest.size != 32 || auth.digest == null || !auth.digest.contentEquals(expectedDigest)) return false
         return auth.securityLevel == 2 && auth.fingerprintOnly && auth.perUse && auth.unlockedDeviceRequired &&
-            !auth.noAuthRequired && auth.packageName == packageName
+            !auth.noAuthRequired && acceptsPackage(auth.packageName)
     }
 
-    fun chainTrusted(certificates: List<ByteArray>): Boolean {
-        if (certificates.isEmpty() || certificates.size > 8) return false
+    fun chainTrusted(certificates: List<ByteArray>) = chainResult(certificates) == ChainTrust.trusted
+
+    fun chainResult(certificates: List<ByteArray>): ChainTrust {
+        if (certificates.isEmpty() || certificates.size > 8) return ChainTrust.malformed
         for (certificate in certificates) {
-            if (certificate.isEmpty() || certificate.size > 8192 || certificate[0] != 0x30.toByte()) return false
+            if (certificate.isEmpty() || certificate.size > 8192 || certificate[0] != 0x30.toByte()) return ChainTrust.malformed
             val cursor = DerCursor(certificate)
-            if (cursor.take(0x30) == null || !cursor.finished) return false
+            if (cursor.take(0x30) == null || !cursor.finished) return ChainTrust.malformed
         }
-        return false
+        val root = pinnedRoot() ?: return ChainTrust.rootAbsent
+        return if (verifyChain(certificates, root)) ChainTrust.trusted else ChainTrust.untrusted
+    }
+
+    private fun pinnedRoot(): ByteArray? = googleHardwareRoot
+
+    /** Verifies each certificate against the next, and the last against the pinned root. */
+    private fun verifyChain(certificates: List<ByteArray>, root: ByteArray): Boolean {
+        return try {
+            val factory = CertificateFactory.getInstance("X.509")
+            val certs = certificates.map { factory.generateCertificate(ByteArrayInputStream(it)) as X509Certificate }
+            val anchor = factory.generateCertificate(ByteArrayInputStream(root)) as X509Certificate
+            if (certs.isEmpty()) return false
+            var previous = certs.first()
+            for (index in 1 until certs.size) {
+                previous.verify(certs[index].publicKey)
+                previous = certs[index]
+            }
+            previous.verify(anchor.publicKey)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun parseKeyDescription(der: ByteArray): ApprovalAuthorization? {

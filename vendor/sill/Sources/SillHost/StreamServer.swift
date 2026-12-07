@@ -472,6 +472,8 @@ final class StreamServer {
     /// Mac read locked. The connection it was for, nil for a broadcast's (every device): the unlock sends
     /// that device every icon and the apps again. Called on the network queue.
     var onCatalogWithheld: ((ObjectIdentifier?) -> Void)?
+    /// A sudo challenge this host is handing to a paired phone. Called on the network queue.
+    var onPhoneApproval: ((Data) -> Void)?
     /// A viewer needs a recovery keyframe. Called on the network queue.
     var onKeyframeNeeded: (() -> Void)?
     /// Number of connected clients changed. Called on the network queue. Zero means the host can idle.
@@ -3593,6 +3595,7 @@ final class StreamServer {
     func deliverApproval(_ payload: Data, pin: Data) {
         queue.async { [self] in
             guard !lockGate.snapshot.reading.locked else { return }
+            onPhoneApproval?(payload)
             let message = StreamMessage(kind: .approval, timestamp: Date().timeIntervalSince1970, isKeyframe: false, payload: payload)
             let data = message.serialized()
             for client in clients.values {

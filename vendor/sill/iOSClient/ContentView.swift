@@ -223,9 +223,21 @@ struct ContentView: View {
     /// The Mirror screen's size and the hinge its fold implies, for MirrorBarPlacement.
     @State private var mirrorScreen = MirrorScreenShape()
 
+    /// Shown while StreamScreen is not the presenter: mirror, terminal, landing, and the connect screen.
+    private var phoneApprovalSheet: Binding<PhoneApprovalRequest?> {
+        Binding(
+            get: { client.approvalPresenterCount == 0 ? client.phoneApproval : nil },
+            set: { if $0 == nil { client.approvalBindingDismissed() } }
+        )
+    }
+
     var body: some View {
         root.onAppear { statsReporter.attach(to: client) }
             .modifier(AppleFileExportSheet(receiver: client.fileReceiver))
+            .sheet(item: phoneApprovalSheet) { request in
+                ApprovalSheet(comparison: request.comparison, onApprove: { client.approvePhone(request) },
+                              onDecline: { client.declinePhone(request) })
+            }
             .fullScreenCover(item: Binding(get: { client.macSignIn }, set: { value in
                 if value == nil { client.closeMacSignIn() }
             })) { signIn in

@@ -14,27 +14,67 @@ public struct ApprovalAuthorization: Equatable {
     public var digest: Data?
 }
 
+public enum ChainTrust: String {
+    case trusted
+    case rootAbsent
+    case malformed
+    case untrusted
+}
+
 public enum ApprovalAttestation {
     public static let packageName = "dev.appshare.android"
+    /// Debug application id from `applicationIdSuffix = ".debug"`.
+    public static let debugPackageName = "dev.appshare.android.debug"
     /// Nil until AppShare's release signing-cert digest is pinned. Do not invent one.
     public static let productionDigest: Data? = nil
+    /// Nil until a Google hardware attestation root is pinned. A nil root is `rootAbsent`, not trusted.
+    private static var pinnedHardwareRoot: Data?
+    public static var googleHardwareRoot: Data? { pinnedHardwareRoot }
+
+    public static func acceptsPackage(_ name: String?) -> Bool {
+        name == packageName || name == debugPackageName
+    }
+
+    /// Galaxy may advertise approval only when a digest and a Google root are both pinned.
+    public static func canAdvertise() -> Bool {
+        productionDigest != nil && googleHardwareRoot != nil
+    }
 
     public static func androidMayEnroll(_ auth: ApprovalAuthorization, expectedDigest: Data?) -> Bool {
         guard let expectedDigest, expectedDigest.count == 32, auth.digest == expectedDigest else { return false }
         return auth.securityLevel == 2 && auth.fingerprintOnly && auth.perUse && auth.unlockedDeviceRequired
-            && !auth.noAuthRequired && auth.packageName == packageName
+            && !auth.noAuthRequired && acceptsPackage(auth.packageName)
     }
 
-    /// Empty, garbage, and every chain are rejected. No Google root is pinned here, and a chain
-    /// without that pin must not enroll a key.
+    /// True only for a chain that verifies to the pinned Google root. An absent root is not trusted.
     public static func chainTrusted(_ certificates: [Data]) -> Bool {
-        if certificates.isEmpty || certificates.count > 8 { return false }
+        chainResult(certificates) == .trusted
+    }
+
+    public static func chainResult(_ certificates: [Data]) -> ChainTrust {
+        if certificates.isEmpty || certificates.count > 8 { return .malformed }
         for certificate in certificates {
-            if certificate.isEmpty || certificate.count > 8192 || certificate.first != 0x30 { return false }
+            if certificate.isEmpty || certificate.count > 8192 || certificate.first != 0x30 { return .malformed }
             var cursor = DerCursor(certificate)
-            guard cursor.take(tag: 0x30) != nil, cursor.finished else { return false }
+            guard cursor.take(tag: 0x30) != nil, cursor.finished else { return .malformed }
         }
-        return false
+        guard let root = pinnedRoot() else { return .rootAbsent }
+        return verifyChain(certificates, root: root) ? .trusted : .untrusted
+    }
+
+    private static func pinnedRoot() -> Data? { googleHardwareRoot }
+
+    /// Verifies the leaf-to-root path with SecTrust. The caller passes a non-nil root.
+    private static func verifyChain(_ certificates: [Data], root: Data) -> Bool {
+        let certs = certificates.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
+        guard certs.count == certificates.count, let anchor = SecCertificateCreateWithData(nil, root as CFData) else { return false }
+        var trust: SecTrust?
+        let policy = SecPolicyCreateBasicX509()
+        guard SecTrustCreateWithCertificates(certs as CFArray, policy, &trust) == errSecSuccess, let trust else { return false }
+        SecTrustSetAnchorCertificates(trust, [anchor] as CFArray)
+        SecTrustSetAnchorCertificatesOnly(trust, true)
+        var error: CFError?
+        return SecTrustEvaluateWithError(trust, &error)
     }
 
     public static func parseKeyDescription(_ der: Data) -> ApprovalAuthorization? {

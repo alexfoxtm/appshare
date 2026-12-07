@@ -19,4 +19,9 @@ enum ApprovalEnroll {
             }
         }
     }
+
+    /// Writes one approver plist. The live `/Library` directory is refused. The menu button does not call this.
+    static func writeApprover(_ record: ApprovalRecord, directory: String) -> Bool {
+        ApprovalEnrollment.persist(record, directory: directory)
+    }
 }

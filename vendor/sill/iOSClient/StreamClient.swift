@@ -1,3 +1,4 @@
+import ApprovalCore
 import Foundation
 import ImageIO
 import Network
@@ -5,6 +6,13 @@ import QuartzCore
 import Security
 import UIKit
 import StreamProtocol
+
+/// One sudo challenge waiting for Face ID or a decline. The id is the 8-byte request id.
+struct PhoneApprovalRequest: Identifiable, Equatable {
+    let id: Data
+    let challenge: Data
+    let comparison: String
+}
 
 /// A Mac on the connect screen: one the network browser lists, one seen only over peer-to-peer
 /// Wi-Fi (Direct: its Direct Wireless Connection is on and no network is shared), or a saved Mac
@@ -297,6 +305,12 @@ final class StreamClient: ObservableObject {
 
     // Switcher catalog, as the host sends it. Published on main.
     @Published var macName = ""
+    /// The sudo challenge on screen. One at a time. A decline sends an empty frame and types nothing.
+    @Published var phoneApproval: PhoneApprovalRequest?
+    /// StreamScreen counts itself while it is on screen, so ContentView does not stack a second sheet.
+    @Published private(set) var approvalPresenterCount = 0
+    private var approvalHandled = Data()
+    private var approvalNonce = ApprovalNonceMemory()
     @Published var windows: [WindowInfo] = []          // front to back, in the host's order
     /// The device's own arrangement of the bar (press, hold and drag), persisted per Mac. Windows
     /// the user has not arranged follow in the host's order.
@@ -4653,6 +4667,7 @@ final class StreamClient: ObservableObject {
             hello.uploadGrantBinding = UploadWire.grantBindingGeneration
             hello.fileReceive = FileTransfer.generation
             hello.virtualDesktop = 1
+            hello.approval = 1
             hello.inlineBackspace = InlineFieldEdit.backspaceGeneration
             hello.inlineLiteralInput = InlineFieldGrant.literalInputGeneration
             hello.inlineSubmit = InlineFieldEdit.submitGeneration
@@ -7493,6 +7508,61 @@ final class StreamClient: ObservableObject {
     /// once a newer one exists, and queuing them would add latency to everything behind them.
     /// Nothing else is ever dropped, and a down/up/scroll/text/key first flushes any move still
     /// waiting, so the cursor is always where it should be before the button goes down.
+    /// A kind 220 request. The sheet signs with the Secure Enclave key, or the reply is a decline.
+    func receiveApproval(_ data: Data) {
+        guard let parsed = ApprovalCodec.parseFrame(data), parsed.op == .request,
+              ApprovalCodec.parseApprove(parsed.body) != nil else { return }
+        let macID = session?.macID ?? ""
+        let comparison = ApprovalKey.spki(macID: macID).map { ApprovalCompare.code(challenge: parsed.body, spki: $0) } ?? "------"
+        approvalHandled = Data()
+        phoneApproval = PhoneApprovalRequest(id: parsed.requestID, challenge: parsed.body, comparison: comparison)
+    }
+
+    func approvePhone(_ request: PhoneApprovalRequest) {
+        guard phoneApproval?.id == request.id, approvalHandled != request.id else { return }
+        approvalHandled = request.id
+        let now = UInt64(Date().timeIntervalSince1970 * 1000)
+        let signature: Data?
+        if let macID = session?.macID, let key = ApprovalKey.load(macID: macID) {
+            signature = ApprovalClient.sign(challenge: request.challenge, key: key, now: now, memory: &approvalNonce)
+        } else {
+            signature = nil
+        }
+        if let signature {
+            sendApproval(.approve, id: request.id, body: signature)
+        } else {
+            sendApproval(.decline, id: request.id, body: Data())
+        }
+        phoneApproval = nil
+    }
+
+    func declinePhone(_ request: PhoneApprovalRequest) {
+        guard phoneApproval?.id == request.id, approvalHandled != request.id else { return }
+        approvalHandled = request.id
+        sendApproval(.decline, id: request.id, body: Data())
+        phoneApproval = nil
+    }
+
+    /// Called from StreamScreen.onAppear. ContentView hides its sheet while this count is above zero.
+    func approvalPresenterAppeared() {
+        approvalPresenterCount += 1
+    }
+
+    func approvalPresenterDisappeared() {
+        approvalPresenterCount = max(0, approvalPresenterCount - 1)
+    }
+
+    /// A swipe on ContentView's sheet. Ignored while StreamScreen is the presenter, so a move does not decline.
+    func approvalBindingDismissed() {
+        guard let current = phoneApproval, approvalHandled != current.id, approvalPresenterCount == 0 else { return }
+        declinePhone(current)
+    }
+
+    private func sendApproval(_ op: ApprovalOp, id: Data, body: Data) {
+        guard let frame = ApprovalCodec.encodeFrame(op: op, requestID: id, body: body) else { return }
+        send(.approval, payload: frame)
+    }
+
     /// Any client → host message. Extensions (viewport, client stats) use this; frames never go this way.
     func send(_ kind: StreamMessageKind, payload: Data) {
         let message = StreamMessage(kind: kind, timestamp: Date().timeIntervalSince1970, isKeyframe: false, payload: payload)
@@ -8322,6 +8392,12 @@ final class StreamClient: ObservableObject {
             DispatchQueue.main.async {
                 defer { self.macSignInDeliverySlots.signal() }
                 self.receiveMacSignIn(frame, from: receivedOn)
+            }
+        case .approval:
+            guard pairedConnection else { return }
+            let frame = data
+            DispatchQueue.main.async { [weak self] in
+                self?.receiveApproval(frame)
             }
         case .parameterSets:
             guard scopedFrameAdmission != false else { return }

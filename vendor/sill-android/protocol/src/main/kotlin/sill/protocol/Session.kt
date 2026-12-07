@@ -203,7 +203,7 @@ class Session(
             scopedSiblingFollow = paired, scopedWindowSwitch = paired, scopedFieldFocus = paired, compactQuality = paired,
             fileReceive = paired, macTerminal = supportsMacTerminal, virtualDesktop = paired, sessionCheck = paired,
             sessionThumbnails = paired, viewerModes = supportsViewerModes, mirrorAutomaticControl = supportsViewerModes,
-            approval = paired)
+            approval = paired && ApprovalAttestation.canAdvertise())
 
     /** Starts the reader and the timers; call after [connect], with the first viewport. */
     fun start(viewport: Map<String, Any?>) {

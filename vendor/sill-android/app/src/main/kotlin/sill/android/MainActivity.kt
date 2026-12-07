@@ -64,6 +64,11 @@ import sill.protocol.NetPeer
 import sill.protocol.OfficialLogin
 import sill.protocol.Plan
 import sill.protocol.QuitSharedApp
+import sill.protocol.ApprovalCodec
+import sill.protocol.ApprovalCompare
+import sill.protocol.ApprovalNonceMemory
+import sill.protocol.ApprovalOp
+import sill.protocol.ApprovalPhone
 import sill.protocol.Kind
 import sill.protocol.MacMenuModel
 import sill.protocol.MacMenus
@@ -139,6 +144,8 @@ class MainActivity : Activity() {
 
     // The session and what it has said.
     @Volatile private var session: Session? = null
+    private val approvalNonces = ApprovalNonceMemory()
+    private var approvalSheetOpen = false
     @Volatile private var macTerminalPane: MacTerminalPane? = null
     private val macTerminalKeys = mutableSetOf<Pair<Int, Int>>()
     private val keysDownInCurrentTerminal = mutableSetOf<Pair<Int, Int>>()
@@ -2540,6 +2547,45 @@ class MainActivity : Activity() {
         bound.viewport(payload)
     }
 
+    /** Shows the sudo sheet and sends kind 220 back. A failure is a decline. The Mac password is not typed. */
+    private fun presentApproval(bound: Session, frame: ByteArray) {
+        val parsed = ApprovalCodec.parseFrame(frame) ?: return
+        if (parsed.op != ApprovalOp.REQUEST) return
+        val challenge = ApprovalCodec.parseApprove(parsed.body)
+        if (challenge == null) {
+            sendApproval(bound, ApprovalOp.DECLINE, parsed.requestID, ByteArray(0))
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (approvalSheetOpen || !ApprovalPhone.maySign(challenge.issuedAt, challenge.expiresAt, now, challenge.nonce, approvalNonces)) {
+            sendApproval(bound, ApprovalOp.DECLINE, parsed.requestID, ByteArray(0))
+            return
+        }
+        val macID = current?.mac?.macID
+        if (macID.isNullOrEmpty()) {
+            sendApproval(bound, ApprovalOp.DECLINE, parsed.requestID, ByteArray(0))
+            return
+        }
+        val spki = ApprovalKey.spki(macID)
+        val comparison = if (spki != null) ApprovalCompare.code(parsed.body, spki) else "------"
+        approvalSheetOpen = true
+        SessionSheet.presentApproval(this, comparison, parsed.body, macID, work, onApprove = { signature ->
+            approvalSheetOpen = false
+            if (session !== bound) return@presentApproval
+            if (signature.isEmpty()) sendApproval(bound, ApprovalOp.DECLINE, parsed.requestID, ByteArray(0))
+            else sendApproval(bound, ApprovalOp.APPROVE, parsed.requestID, signature)
+        }, onDecline = {
+            approvalSheetOpen = false
+            if (session !== bound) return@presentApproval
+            sendApproval(bound, ApprovalOp.DECLINE, parsed.requestID, ByteArray(0))
+        })
+    }
+
+    private fun sendApproval(bound: Session, op: ApprovalOp, id: ByteArray, body: ByteArray) {
+        val frame = ApprovalCodec.encodeFrame(op, id, body) ?: return
+        bound.send(Kind.APPROVAL, frame)
+    }
+
     /** A session's events; its end counts only while it is still the current session. */
     private fun listenerFor(connectingTicket: Long, self: () -> Session) = object : SessionListener {
         private val signInSlots = Semaphore(4)
@@ -2758,6 +2804,14 @@ class MainActivity : Activity() {
             main.post {
                 if (session !== bound) return@post
                 if (!galaxyUpdate.onWire(bound, copy)) fileTransfer.onWire(bound, copy)
+            }
+        }
+        override fun onApproval(frame: ByteArray) {
+            val bound = self()
+            val copy = frame.copyOf()
+            main.post {
+                if (session !== bound) return@post
+                presentApproval(bound, copy)
             }
         }
         override fun onPong(payload: ByteArray) {

@@ -425,6 +425,18 @@ struct StreamScreen: View {
                 }
                 Button("Cancel", role: .cancel) {}
             }
+            .onAppear { client.approvalPresenterAppeared() }
+            .onDisappear { client.approvalPresenterDisappeared() }
+            .overlay {
+                if client.approvalPresenterCount > 0, let request = client.phoneApproval {
+                    ZStack {
+                        Color.black.opacity(0.45).ignoresSafeArea()
+                        ApprovalSheet(comparison: request.comparison, onApprove: { client.approvePhone(request) },
+                                      onDecline: { client.declinePhone(request) })
+                            .padding(AppShareDesign.Space.lg)
+                    }
+                }
+            }
             .onChange(of: outsideDockTaps) { _, _ in windowTappedOutsideDock() }
             .fileImporter(isPresented: $fileSender.picking, allowedContentTypes: [.item]) { [generation = fileSender.generation] result in
                 fileSender.picked(result, generation: generation)

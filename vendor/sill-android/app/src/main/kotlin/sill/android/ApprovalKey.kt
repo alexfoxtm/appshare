@@ -45,4 +45,12 @@ object ApprovalKey {
             .getKey(aliasPrefix + macID, null) ?: return null
         return Signature.getInstance("SHA256withECDSA").apply { initSign(key as java.security.PrivateKey) }
     }
+
+    /** The certificate's X.509 SPKI, or null when this Mac has no approval key. */
+    fun spki(macID: String): ByteArray? = try {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        store.getCertificate(aliasPrefix + macID)?.publicKey?.encoded
+    } catch (_: Exception) {
+        null
+    }
 }

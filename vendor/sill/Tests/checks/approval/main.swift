@@ -252,6 +252,54 @@ func check(_ bag: Bag) {
     if !ApprovalAttestation.androidMayEnroll(auth, expectedDigest: bag.data("digest")) { fail("android policy") }
     if ApprovalAttestation.androidMayEnroll(auth, expectedDigest: nil) || ApprovalAttestation.androidMayEnroll(auth, expectedDigest: Data(repeating: 1, count: 32)) { fail("unpinned digest") }
     if ApprovalAttestation.chainTrusted([]) || ApprovalAttestation.chainTrusted([Data([0x01, 0x02])]) { fail("chain") }
+    if ApprovalAttestation.chainResult([Data([0x30, 0x00])]) != .rootAbsent { fail("root absent") }
+    if ApprovalAttestation.chainResult([]) != .malformed { fail("malformed chain") }
+    if ApprovalAttestation.chainTrusted([Data([0x30, 0x00])]) { fail("root absent is not trusted") }
+    if ApprovalAttestation.canAdvertise() { fail("unpinned android must not advertise") }
+    var debugAuth = auth
+    debugAuth.packageName = ApprovalAttestation.debugPackageName
+    if !ApprovalAttestation.androidMayEnroll(debugAuth, expectedDigest: bag.data("digest")) { fail("debug package") }
+    debugAuth.packageName = "other.app"
+    if ApprovalAttestation.androidMayEnroll(debugAuth, expectedDigest: bag.data("digest")) { fail("foreign package") }
+    let moduleRoot = NSTemporaryDirectory() + "appshare-module-root-\(getpid())"
+    try? FileManager.default.removeItem(atPath: moduleRoot)
+    let moduleDir = moduleRoot + "/usr/local/libexec/appshare"
+    try? FileManager.default.createDirectory(atPath: moduleDir, withIntermediateDirectories: true)
+    let moduleFile = moduleDir + "/pam_appshare.so"
+    FileManager.default.createFile(atPath: moduleFile, contents: Data([0x00]))
+    try? FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: moduleFile)
+    let live = ApprovalPath.inspect(root: moduleRoot)
+    if live.count != ApprovalPolicy.installComponents.count { fail("inspect count") }
+    if live.last?.kind != .file { fail("inspect file") }
+    if ((live.last?.mode ?? 0) & UInt16(0o022)) == 0 { fail("inspect mode") }
+    if ApprovalPath.allows(live) { fail("user tree must be refused") }
+    let sudoDir = NSTemporaryDirectory() + "appshare-sudo-enable-\(getpid())"
+    try? FileManager.default.createDirectory(atPath: sudoDir, withIntermediateDirectories: true)
+    let sudoFile = sudoDir + "/sudo_local"
+    let beforeText = String(data: bag.data("sudo_before"), encoding: .utf8) ?? ""
+    try? beforeText.write(toFile: sudoFile, atomically: true, encoding: .utf8)
+    if ApprovalEnable.prepare(moduleRoot: moduleRoot, sudoLocal: sudoFile, enable: true) { fail("prepare must refuse") }
+    if (try? String(contentsOfFile: sudoFile, encoding: .utf8)) != beforeText { fail("prepare wrote sudo_local") }
+    let linkRoot = NSTemporaryDirectory() + "appshare-module-link-\(getpid())"
+    try? FileManager.default.removeItem(atPath: linkRoot)
+    try? FileManager.default.createDirectory(atPath: linkRoot + "/usr/local/libexec", withIntermediateDirectories: true)
+    try? FileManager.default.createSymbolicLink(atPath: linkRoot + "/usr/local/libexec/appshare", withDestinationPath: moduleDir)
+    let linked = ApprovalPath.inspect(root: linkRoot)
+    if !linked.contains(where: { $0.kind == .symlink }) { fail("symlink fact") }
+    if ApprovalPath.allows(linked) { fail("symlink allows") }
+    let absent = ApprovalPath.inspect(root: NSTemporaryDirectory() + "appshare-module-missing-\(getpid())")
+    if !absent.contains(where: { $0.kind == .missing }) { fail("missing fact") }
+    if ApprovalPath.allows(absent) { fail("missing allows") }
+    let plistText = String(data: bag.data("plist"), encoding: .utf8) .orDie("plist text")
+    let record = ApprovalRecord.parse(plistText) .orDie("plist record")
+    let approvers = NSTemporaryDirectory() + "appshare-approvers-\(getpid())"
+    if !ApprovalEnrollment.persist(record, directory: approvers) { fail("plist write") }
+    let stored = (try? String(contentsOfFile: approvers + "/\(record.uid).plist", encoding: .utf8)).flatMap(ApprovalRecord.parse)
+    if stored != record { fail("plist read") }
+    try? FileManager.default.removeItem(atPath: moduleRoot)
+    try? FileManager.default.removeItem(atPath: sudoDir)
+    try? FileManager.default.removeItem(atPath: linkRoot)
+    try? FileManager.default.removeItem(atPath: approvers)
     var memory = ApprovalNonceMemory()
     if !ApprovalPhone.maySign(issuedAt: bag.num("issued"), expiresAt: bag.num("expires"), now: bag.num("now"), nonce: parsed.nonce, memory: &memory) { fail("phone sign") }
     if ApprovalPhone.maySign(issuedAt: bag.num("issued"), expiresAt: bag.num("expires"), now: bag.num("now"), nonce: parsed.nonce, memory: &memory) { fail("nonce replay") }

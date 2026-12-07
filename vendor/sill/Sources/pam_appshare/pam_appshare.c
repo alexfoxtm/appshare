@@ -12,6 +12,7 @@
 #include <pwd.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <os/log.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/sysctl.h>
@@ -175,35 +176,96 @@ static int record_spki(uid_t uid, uint8_t spki[91], uint8_t pin[32], uint8_t mac
     return 1;
 }
 
+/* The reply block and the caller share this until both have finished. The buffer is not on the stack. */
+struct approval_xpc_state {
+    pthread_mutex_t lock;
+    dispatch_semaphore_t sem;
+    int caller_done;
+    int reply_done;
+    int got;
+    int st;
+    size_t n;
+    uint8_t buffer[128];
+};
+
+static void approval_xpc_state_free(struct approval_xpc_state *state) {
+    if (state == NULL) return;
+    if (state->sem != NULL) dispatch_release(state->sem);
+    pthread_mutex_destroy(&state->lock);
+    free(state);
+}
+
+static struct approval_xpc_state *approval_xpc_state_new(void) {
+    struct approval_xpc_state *state = calloc(1, sizeof *state);
+    if (state == NULL) return NULL;
+    if (pthread_mutex_init(&state->lock, NULL) != 0) {
+        free(state);
+        return NULL;
+    }
+    state->sem = dispatch_semaphore_create(0);
+    if (state->sem == NULL) {
+        pthread_mutex_destroy(&state->lock);
+        free(state);
+        return NULL;
+    }
+    return state;
+}
+
 static int xpc_call(uint64_t op, const uint8_t *frame, size_t frame_len, int *status, uint8_t *reply, size_t *reply_len,
                     int64_t wait_ns) {
+    struct approval_xpc_state *state = approval_xpc_state_new();
+    if (state == NULL) return 0;
     xpc_connection_t conn = xpc_connection_create_mach_service("dev.appshare.mac.approval", NULL, 0);
-    if (conn == NULL) return 0;
+    if (conn == NULL) {
+        approval_xpc_state_free(state);
+        return 0;
+    }
     xpc_connection_set_event_handler(conn, ^(xpc_object_t event) { (void)event; });
+    if (xpc_connection_set_peer_code_signing_requirement(conn, approval_daemon_requirement()) != 0) {
+        xpc_connection_cancel(conn);
+        xpc_release(conn);
+        approval_xpc_state_free(state);
+        return 0;
+    }
     xpc_connection_resume(conn);
     xpc_object_t msg = xpc_dictionary_create(NULL, NULL, 0);
     xpc_dictionary_set_uint64(msg, "op", op);
     xpc_dictionary_set_data(msg, "frame", frame, frame_len);
-    __block int got = 0;
-    __block int st = 0;
-    uint8_t storage[128];
-    __block uint8_t *buffer = storage;
-    __block size_t n = 0;
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     xpc_connection_send_message_with_reply(conn, msg, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(xpc_object_t event) {
-        if (xpc_get_type(event) == XPC_TYPE_DICTIONARY) {
-            st = (int)xpc_dictionary_get_uint64(event, "status");
+        pthread_mutex_lock(&state->lock);
+        if (!state->caller_done && xpc_get_type(event) == XPC_TYPE_DICTIONARY) {
+            state->st = (int)xpc_dictionary_get_uint64(event, "status");
             size_t len = 0;
             const void *bytes = xpc_dictionary_get_data(event, "frame", &len);
-            if (bytes && len <= 128) {
-                memcpy(buffer, bytes, len);
-                n = len;
+            if (bytes != NULL && len <= sizeof state->buffer) {
+                memcpy(state->buffer, bytes, len);
+                state->n = len;
             }
-            got = 1;
+            state->got = 1;
         }
-        dispatch_semaphore_signal(sem);
+        state->reply_done = 1;
+        dispatch_semaphore_signal(state->sem);
+        int free_now = state->caller_done;
+        pthread_mutex_unlock(&state->lock);
+        if (free_now) approval_xpc_state_free(state);
     });
-    int timed = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, wait_ns)) != 0;
+    int timed = dispatch_semaphore_wait(state->sem, dispatch_time(DISPATCH_TIME_NOW, wait_ns)) != 0;
+    int st = 0;
+    size_t n = 0;
+    uint8_t local[128];
+    int got = 0;
+    pthread_mutex_lock(&state->lock);
+    if (!timed && state->got) {
+        st = state->st;
+        n = state->n;
+        if (n > sizeof local) n = 0;
+        if (n > 0) memcpy(local, state->buffer, n);
+        got = 1;
+    }
+    state->caller_done = 1;
+    int free_now = state->reply_done;
+    pthread_mutex_unlock(&state->lock);
+    if (free_now) approval_xpc_state_free(state);
     audit_token_t token;
     memset(&token, 0, sizeof token);
     xpc_connection_get_audit_token(conn, &token);
@@ -214,7 +276,7 @@ static int xpc_call(uint64_t op, const uint8_t *frame, size_t frame_len, int *st
     if (timed || !got || !peer) return 0;
     *status = st;
     if (reply && reply_len && n > 0 && n <= *reply_len) {
-        memcpy(reply, buffer, n);
+        memcpy(reply, local, n);
         *reply_len = n;
     } else if (reply_len) {
         *reply_len = 0;

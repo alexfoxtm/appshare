@@ -1,8 +1,9 @@
 import ApprovalCore
+import StreamProtocol
 import SwiftUI
 
 /// The phone's sheet. "Use Mac Password" declines. AppShare does not type the Mac password.
-/// ContentView, StreamScreen, and StreamClient do not present this view.
+/// ContentView presents it while the stream screen is not up. StreamScreen presents it over the picture.
 struct ApprovalSheet: View {
     let comparison: String
     let onApprove: () -> Void

@@ -1,3 +1,4 @@
+import ApprovalCore
 import Foundation
 import Security
 
@@ -34,5 +35,12 @@ enum ApprovalKey {
         var item: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
         return item as! SecKey
+    }
+
+    /// X9.63 point wrapped in the P-256 SPKI prefix. Nil when this Mac has no approval key.
+    static func spki(macID: String) -> Data? {
+        guard let key = load(macID: macID), let pub = SecKeyCopyPublicKey(key),
+              let raw = SecKeyCopyExternalRepresentation(pub, nil) as Data?, raw.count == 65 else { return nil }
+        return ApprovalPolicy.p256Prefix + raw
     }
 }

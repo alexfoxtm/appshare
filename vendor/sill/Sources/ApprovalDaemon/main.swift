@@ -40,6 +40,11 @@ let onSudo: approval_sudo_fn = { op, frame, length, hosts, ctx, status, signatur
         }
         return
     }
+    // Enrollment stays refused. This process does not write `/Library` or any other system path.
+    if op == 5 || op == 6 {
+        status.pointee = 0
+        return
+    }
     status.pointee = 0
 }
 
