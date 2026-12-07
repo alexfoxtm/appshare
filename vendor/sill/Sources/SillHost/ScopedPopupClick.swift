@@ -1142,9 +1142,11 @@ enum ScopedPopupClick {
 
         /// The control drawn in the selected window. A wrapping accessibility frame contains the
         /// field and is not this control. The field's own frame, read from that application, is
-        /// the editable surface. A mark inside that surface that does not meet the field's edge
-        /// is the control painted over it. The field's border meets that edge and is not the
-        /// control. This does not construct a rectangle and does not read an action list.
+        /// the editable surface. A plate painted on that surface is the control, including where
+        /// the plate meets the field's edge. Ink darker than the surface that does not paint a
+        /// plate is the field's text. A lighter mark whose center is painted is the control the
+        /// field color would hide. This does not invent the control's frame and does not read an
+        /// action list.
         private enum PaintedControl {
             private typealias GetWindowFn = @convention(c) (CFTypeRef, UnsafeMutablePointer<UInt32>) -> AXError
             private typealias CreateImageFn = @convention(c) (CGRect, CGWindowListOption.RawValue, CGWindowID, CGWindowImageOption.RawValue) -> CGImage?
@@ -1177,19 +1179,19 @@ enum ScopedPopupClick {
                 return createImage(.null, CGWindowListOption.optionIncludingWindow.rawValue, identifier, options)
             }
 
-            /// Image rows start at the top of the window. Accessibility frames start at the bottom.
+            /// Image rows and accessibility frames both start at the top of the window.
             private static func imagePoint(_ point: CGPoint, window: CGRect, width: Int, height: Int) -> CGPoint {
                 let sx = CGFloat(width) / window.width
                 let sy = CGFloat(height) / window.height
                 return CGPoint(x: (point.x - window.minX) * sx,
-                               y: (window.maxY - point.y) * sy)
+                               y: (point.y - window.minY) * sy)
             }
 
             private static func imageFrame(_ frame: CGRect, window: CGRect, width: Int, height: Int) -> CGRect {
                 let sx = CGFloat(width) / window.width
                 let sy = CGFloat(height) / window.height
                 return CGRect(x: (frame.minX - window.minX) * sx,
-                              y: (window.maxY - frame.maxY) * sy,
+                              y: (frame.minY - window.minY) * sy,
                               width: frame.width * sx,
                               height: frame.height * sy)
             }
@@ -1201,8 +1203,12 @@ enum ScopedPopupClick {
                 return blue | (green << 8) | (red << 16)
             }
 
+            private static func channelSum(_ color: UInt32) -> Int {
+                Int(color & 0xff) + Int((color >> 8) & 0xff) + Int((color >> 16) & 0xff)
+            }
+
             /// Fragments of one painted mark sit against each other. A gap wider than the mark's
-            /// own stroke is a different mark. The field border is excluded before this join.
+            /// own stroke is a different mark.
             private static func separated(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
                 let dx = max(0, max(lhs.minX, rhs.minX) - min(lhs.maxX, rhs.maxX))
                 let dy = max(0, max(lhs.minY, rhs.minY) - min(lhs.maxY, rhs.maxY))
@@ -1235,12 +1241,15 @@ enum ScopedPopupClick {
                         }
                     }
                     guard let surface = counts.max(by: { $0.value < $1.value })?.key else { continue }
+                    let ground = channelSum(surface)
                     let span = (x1 - x0) * (y1 - y0)
                     var seen = [Bool](repeating: false, count: span)
+                    var member = [Bool](repeating: false, count: span)
                     func offset(_ x: Int, _ y: Int) -> Int { (y - y0) * (x1 - x0) + (x - x0) }
-                    func differs(_ x: Int, _ y: Int) -> Bool {
-                        color(pointer, at: y * stride + x * step, step: step) != surface
+                    func sample(_ x: Int, _ y: Int) -> UInt32 {
+                        color(pointer, at: y * stride + x * step, step: step)
                     }
+                    func differs(_ x: Int, _ y: Int) -> Bool { sample(x, y) != surface }
                     var boxes: [CGRect] = []
                     for y in y0..<y1 {
                         for x in x0..<x1 {
@@ -1249,25 +1258,47 @@ enum ScopedPopupClick {
                             var stack = [(x, y)]
                             seen[start] = true
                             var minX = x, minY = y, maxX = x, maxY = y
-                            var meetsEdge = false
+                            var painted = 0
+                            var lighterPixels = 0
+                            var indexes: [Int] = []
                             while let (cx, cy) = stack.popLast() {
                                 minX = min(minX, cx); minY = min(minY, cy)
                                 maxX = max(maxX, cx); maxY = max(maxY, cy)
-                                if cx == x0 || cy == y0 || cx == x1 - 1 || cy == y1 - 1 { meetsEdge = true }
+                                let index = offset(cx, cy)
+                                member[index] = true
+                                indexes.append(index)
+                                painted += 1
+                                if channelSum(sample(cx, cy)) > ground { lighterPixels += 1 }
                                 for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
                                     let nx = cx + dx, ny = cy + dy
                                     guard nx >= x0, ny >= y0, nx < x1, ny < y1 else { continue }
-                                    let index = offset(nx, ny)
-                                    guard differs(nx, ny), !seen[index] else { continue }
-                                    seen[index] = true
+                                    let next = offset(nx, ny)
+                                    guard differs(nx, ny), !seen[next] else { continue }
+                                    seen[next] = true
                                     stack.append((nx, ny))
                                 }
                             }
-                            // The field's border meets the frame the application reported. A control
-                            // painted on the surface does not.
-                            if !meetsEdge {
+                            let center = member[offset((minX + maxX) / 2, (minY + maxY) / 2)]
+                            var plate = center
+                            if plate {
+                                for column in minX...maxX where !member[offset(column, minY)] || !member[offset(column, maxY)] {
+                                    plate = false
+                                    break
+                                }
+                            }
+                            if plate {
+                                for row in minY...maxY where !member[offset(minX, row)] || !member[offset(maxX, row)] {
+                                    plate = false
+                                    break
+                                }
+                            }
+                            // A plate stays a control where it meets the field edge. Darker ink that
+                            // does not close that plate is the field's letter. A lighter mark whose
+                            // center is painted is the control, including one the field color hides.
+                            if center && (lighterPixels * 2 > painted || plate) {
                                 boxes.append(CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1))
                             }
+                            for index in indexes { member[index] = false }
                         }
                     }
                     var marks: [CGRect] = []
