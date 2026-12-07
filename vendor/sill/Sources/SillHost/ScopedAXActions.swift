@@ -285,7 +285,9 @@ final class ScopedAXActions {
         func pressTarget(_ target: AXUIElement, along chain: [AXUIElement], exactHit: Bool = false,
                          listReturned: Bool = false,
                          knownPress: ScopedPopupClick.ActionLookup? = nil,
-                         knownPointer: Bool? = nil) {
+                         knownPointer: Bool? = nil,
+                         hitPress: ScopedPopupClick.ActionLookup? = nil,
+                         hitPointer: Bool? = nil) {
             let staleHeld = heldForStaleRole
             heldForStaleRole = nil
             guard allowsAction() else { return }
@@ -304,12 +306,27 @@ final class ScopedAXActions {
             } else if press, control.inWebTree, ScopedPopupClick.isPopupTrigger(control), openPopup != nil {
                 _ = evaluateOpenPopup(using: access)
             }
-            // Before the click, including one that waits out the original budget. The callback
-            // below uses this evidence and does not read the leaf again.
-            captureVerifiedEditorEvidence(target: target, path: chain,
-                                         knownPress: knownPress, knownPointer: knownPointer)
+            // An exact pointer click names from the verified hit on this path. Action dispatch
+            // stays on `target`. A missing action list is completed once here, while time remains,
+            // and the callback below uses that captured result. It does not read the leaf again.
             let exactWebClick = press && postPointerEvents
                 && (exactHit || ScopedPopupClick.prefersExactWebClick(control, onHitPath: onHitPath))
+            let evidenceElement = ScopedPopupClick.namesFromVerifiedHit(
+                exactPointerClick: exactWebClick,
+                verifiedHitOnPath: chain.contains { CFEqual($0, hit) }) ? hit : target
+            let namingDifferentHit = !CFEqual(evidenceElement, target)
+            let carriedPress = namingDifferentHit ? hitPress : knownPress
+            let carriedPointer = namingDifferentHit ? hitPointer : knownPointer
+            let resolvedPress: ScopedPopupClick.ActionLookup? = {
+                guard verifiedEditor != nil, let carriedPress else { return carriedPress }
+                return ScopedPopupClick.leafPressForNaming(
+                    carried: carriedPress,
+                    intervening: access.knownAction(on: evidenceElement),
+                    hasTime: { access.hasTime },
+                    reread: { access.actionLookup(action, on: evidenceElement) })
+            }()
+            captureVerifiedEditorEvidence(target: evidenceElement, path: chain,
+                                         knownPress: resolvedPress, knownPointer: carriedPointer)
             let exactLeaf = exactWebClick ? hit : nil
             if press, exactWebClick || ScopedPopupClick.prefersPointer(control) {
                 if justFocusedWindow {
@@ -342,7 +359,7 @@ final class ScopedAXActions {
             var status: AXError = .failure
             let performed = ScopedPopupClick.dispatchNativePress(
                 listReturned: listReturned,
-                budgetRemains: access.hasTime,
+                budgetRemains: { access.hasTime },
                 granted: allowsAction,
                 prepareWithinOriginalBudget: { access.prepare(target) },
                 prepareFreshBound: {
@@ -423,6 +440,18 @@ final class ScopedAXActions {
                                     listReturned: editorPressListReturned)
                         return
                     case .select:
+                        // A plain text area skips the descendant probe. A button already recorded
+                        // on this path is routed before the adapter selects the field. No new
+                        // descendant read. A path with no such button still selects.
+                        if let kind,
+                           let button = ScopedPopupClick.recordedButtonBeforeEditorSelect(
+                            plainEditor: !ScopedPopupClick.editorNeedsButtonProbe(role: kind.role, subrole: kind.subrole),
+                            roles: candidates.map { access.roleNotes.role(of: $0) },
+                            editorIndex: offset) {
+                            fieldEditor?.clear()
+                            pressTarget(candidates[candidates.startIndex + button], along: Array(path))
+                            return
+                        }
                         guard allowsAction() else { return }
                         onAccepted()
                         onEditor(field)
@@ -502,9 +531,12 @@ final class ScopedAXActions {
                                                        routedCellTakesPress: yieldTakesPress)
             heldForStaleRole = considerYield && pressed == routed
                 && yieldRole != nil && yieldRole != (kAXCellRole as String) ? retained : nil
+            let leafIndex = nodes.firstIndex(where: { CFEqual($0, hit) })
             pressTarget(nodes[pressed], along: Array(path),
                         knownPress: pressed < lookups.count ? lookups[pressed] : nil,
-                        knownPointer: popupReads[pressed]?.takesPress)
+                        knownPointer: popupReads[pressed]?.takesPress,
+                        hitPress: leafIndex.flatMap { $0 < lookups.count ? lookups[$0] : nil },
+                        hitPointer: leafIndex.flatMap { popupReads[$0]?.takesPress })
             return
         }
         // A native table or outline row (a sidebar, a message list) or collection item has no press: a click selects it.
@@ -1631,6 +1663,28 @@ struct ScopedAXAccess {
 
     let roleNotes = RoleNotes()
 
+    /// Action lists that were read and came back known during this tap. An unread list is not
+    /// stored, so a later successful read of the same element can still be carried into naming.
+    /// Later reads still ask Accessibility; this does not answer them from the note.
+    final class ActionNotes {
+        private var found: [(element: AXUIElement, press: ScopedPopupClick.ActionLookup)] = []
+
+        func note(_ element: AXUIElement, _ press: ScopedPopupClick.ActionLookup) {
+            guard ScopedPopupClick.actionListKnown(press) else { return }
+            if let index = found.firstIndex(where: { CFEqual($0.element, element) }) {
+                found[index].press = press
+            } else {
+                found.append((element, press))
+            }
+        }
+
+        func known(of element: AXUIElement) -> ScopedPopupClick.ActionLookup? {
+            found.first(where: { CFEqual($0.element, element) })?.press
+        }
+    }
+
+    let actionNotes = ActionNotes()
+
     func path(from leaf: AXUIElement, through root: AXUIElement, pid: pid_t, web: WebSeen? = nil) -> [AXUIElement]? {
         let notes = roleNotes
         return ScopedAXPath.resolve(from: leaf, through: root, withinBudget: { hasTime }, allowed: { node in
@@ -1855,7 +1909,14 @@ struct ScopedAXAccess {
         guard prepare(node) else { return .unread }
         var names: CFArray?
         let error = AXUIElementCopyActionNames(node, &names)
-        return ScopedPopupClick.actionLookup(error, names: names as? [String], action: action)
+        let result = ScopedPopupClick.actionLookup(error, names: names as? [String], action: action)
+        actionNotes.note(node, result)
+        return result
+    }
+
+    /// A known action list already read for `node` on this tap, if one returned.
+    func knownAction(on node: AXUIElement) -> ScopedPopupClick.ActionLookup? {
+        actionNotes.known(of: node)
     }
 
     func frame(of node: AXUIElement) -> CGRect? {

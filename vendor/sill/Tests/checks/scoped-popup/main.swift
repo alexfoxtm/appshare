@@ -486,6 +486,89 @@ check(labelEvidence.enclosedByEditor && labelEvidence.interveningButton
       },
       "executes verifiedEditorEvidence and verifiedEditorNamed: a button, including its label, does not name the enclosing editor; listed, absent, and unread AXPress on the button itself do not either")
 
+// The router can choose an ancestor that lists AXPress while the pointer verifies the original leaf.
+// Naming uses that verified leaf. Dispatch stays on the routed index.
+let buttonLabelPress: [ScopedPopupClick.ActionLookup] = [.lacks, .lacks, .lists, .lacks]
+let (buttonLabelRouted, _, _) = ScopedPopupClick.route(
+    count: buttonLabelPress.count, press: true, lookup: { buttonLabelPress[$0] },
+    pointerRole: { _ in false }, popup: { _ in .absent })
+let buttonLabelRoles = ["AXStaticText", "AXButton", "AXTextArea", "AXWebArea"]
+let buttonLabelNaming = ScopedPopupClick.exactPointerClickNaming(
+    roles: buttonLabelRoles, press: buttonLabelPress, pointerRole: [false, false, false, false],
+    routedIndex: buttonLabelRouted ?? -1, verifiedHitIndex: 0, verifiedHitOnPath: true, editorIndex: 2)
+let routedAsEditor = ScopedPopupClick.verifiedEditorEvidence(
+    sameElement: true, role: "AXTextArea", press: .lists, pointerRole: false,
+    pathRoles: buttonLabelRoles, targetIndex: 2, editorIndex: 2)
+let passiveGroupPress: [ScopedPopupClick.ActionLookup] = [.lacks, .lacks, .lists, .lacks]
+let (passiveGroupRouted, _, _) = ScopedPopupClick.route(
+    count: passiveGroupPress.count, press: true, lookup: { passiveGroupPress[$0] },
+    pointerRole: { _ in false }, popup: { _ in .absent })
+let passiveGroupNaming = ScopedPopupClick.exactPointerClickNaming(
+    roles: ["AXStaticText", "AXTextArea", "AXGroup", "AXWebArea"],
+    press: passiveGroupPress, pointerRole: [false, false, false, false],
+    routedIndex: passiveGroupRouted ?? -1, verifiedHitIndex: 0, verifiedHitOnPath: true, editorIndex: 1)
+let directFieldNaming = ScopedPopupClick.exactPointerClickNaming(
+    roles: ["AXTextArea", "AXWebArea"], press: [.lists, .lacks], pointerRole: [false, false],
+    routedIndex: 0, verifiedHitIndex: 0, verifiedHitOnPath: true, editorIndex: 0)
+let fallbackFieldNaming = ScopedPopupClick.exactPointerClickNaming(
+    roles: ["AXTextArea", "AXWebArea"], press: [.lists, .lacks], pointerRole: [false, false],
+    routedIndex: 0, verifiedHitIndex: 0, verifiedHitOnPath: false, editorIndex: 0)
+check(buttonLabelRouted == 2 && buttonLabelNaming.dispatchIndex == 2
+      && buttonLabelNaming.evidence.interveningButton
+      && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: routedAsEditor)
+      && !ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: buttonLabelNaming.evidence)
+      && passiveGroupRouted == 2 && passiveGroupNaming.dispatchIndex == 2
+      && !passiveGroupNaming.evidence.interveningButton
+      && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: passiveGroupNaming.evidence)
+      && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: directFieldNaming.evidence)
+      && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: fallbackFieldNaming.evidence)
+      && !ScopedPopupClick.verifiedEditorNamed(clickSucceeded: false, evidence: directFieldNaming.evidence),
+      "executes route, exactPointerClickNaming and verifiedEditorNamed: an exact click names from the verified hit, keeps the routed target for dispatch, blocks on an intervening button, names passive text with no button, and still names a click on the field")
+
+// The route's .cannotComplete stays unread until one completion read, while time remains.
+// The callback uses the captured value and does not read again.
+var recoveredReads = 0
+let recoveredPress = ScopedPopupClick.leafPressForNaming(
+    carried: .unread, intervening: nil, hasTime: { true },
+    reread: { recoveredReads += 1; return .lacks })
+let recoveredEvidence = ScopedPopupClick.verifiedEditorEvidence(
+    sameElement: false, role: "AXStaticText", press: recoveredPress, pointerRole: false,
+    pathRoles: ["AXStaticText", "AXTextArea", "AXWebArea"], targetIndex: 0, editorIndex: 1)
+let unreadEvidence = ScopedPopupClick.verifiedEditorEvidence(
+    sameElement: false, role: "AXStaticText", press: .unread, pointerRole: false,
+    pathRoles: ["AXStaticText", "AXTextArea", "AXWebArea"], targetIndex: 0, editorIndex: 1)
+var unknownReads = 0
+let stillUnknown = ScopedPopupClick.leafPressForNaming(
+    carried: .unread, intervening: nil, hasTime: { true },
+    reread: { unknownReads += 1; return .unread })
+var lateReads = 0
+let tooLate = ScopedPopupClick.leafPressForNaming(
+    carried: .unread, intervening: nil, hasTime: { false },
+    reread: { lateReads += 1; return .lacks })
+var carriedReads = 0
+let carriedPress = ScopedPopupClick.leafPressForNaming(
+    carried: .unread, intervening: .lacks, hasTime: { true },
+    reread: { carriedReads += 1; return .unread })
+var keptReads = 0
+let keptPress = ScopedPopupClick.leafPressForNaming(
+    carried: .lacks, intervening: nil, hasTime: { true },
+    reread: { keptReads += 1; return .unread })
+let knownNow = ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: passiveEvidence)
+let knownAfterDelay = ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: passiveEvidence)
+check(recoveredReads == 1 && recoveredPress == .lacks
+      && ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: recoveredEvidence)
+      && knownNow && knownAfterDelay
+      && !ScopedPopupClick.verifiedEditorNamed(clickSucceeded: false, evidence: recoveredEvidence)
+      && !ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: unreadEvidence)
+      && unknownReads == 1 && stillUnknown == .unread
+      && !ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: ScopedPopupClick.verifiedEditorEvidence(
+          sameElement: false, role: "AXStaticText", press: stillUnknown, pointerRole: false,
+          pathRoles: ["AXStaticText", "AXTextArea", "AXWebArea"], targetIndex: 0, editorIndex: 1))
+      && tooLate == .unread && lateReads == 0
+      && carriedPress == .lacks && carriedReads == 0
+      && keptPress == .lacks && keptReads == 0,
+      "executes leafPressForNaming and verifiedEditorNamed: an unread passive leaf is completed once while time remains and the captured .lacks names the editor immediately and after the delay; an unknown list, a late list, and a refused click name nothing")
+
 struct ProbeNode {
     var role: String
     var press: ScopedPopupClick.ActionLookup
@@ -505,8 +588,19 @@ let returnedText = probeNodes([ProbeNode(role: "AXStaticText", press: .lacks)], 
     textOpen = false
     return node.press
 }
-check(!textOpen && returnedText.finished && returnedText.pressIndex == nil && probeTap(returnedText) == .select,
+check(!textOpen && returnedText.finished && returnedText.pressIndex == nil && probeTap(returnedText) == .select
+      && ScopedPopupClick.recordedButtonBeforeEditorSelect(
+          plainEditor: false, roles: ["AXStaticText", "AXSearchField"], editorIndex: 1) == nil,
       "executes editorDescendantProbe: an action list that already returned with no AXPress is kept after the deadline and selects the search field")
+check(ScopedPopupClick.recordedButtonBeforeEditorSelect(
+        plainEditor: true, roles: ["AXStaticText", "AXButton", "AXTextArea", "AXWebArea"], editorIndex: 2) == 1
+      && !ScopedPopupClick.editorNeedsButtonProbe(role: "AXTextArea", subrole: nil)
+      && ScopedPopupClick.editorTapAfterProbe(compound: false, finished: true, pressIndex: nil, adapterCanSelect: true) == .select
+      && ScopedPopupClick.recordedButtonBeforeEditorSelect(
+          plainEditor: true, roles: ["AXStaticText", "AXTextArea", "AXWebArea"], editorIndex: 1) == nil
+      && ScopedPopupClick.recordedButtonBeforeEditorSelect(
+          plainEditor: false, roles: ["AXStaticText", "AXButton", "AXSearchField"], editorIndex: 2) == nil,
+      "executes recordedButtonBeforeEditorSelect: a plain text area routes a button already recorded on the path before select, and a plain field or search field with no such button may still select")
 var clearOpen = true
 let returnedClear = probeNodes([ProbeNode(role: "AXButton", press: .lists)], hasTime: { clearOpen }) { node in
     clearOpen = false
@@ -516,7 +610,7 @@ var clearPresses = 0
 var clearFresh = 0
 var clearOriginal = 0
 let clearDispatch = ScopedPopupClick.dispatchNativePress(
-    listReturned: returnedClear.finished, budgetRemains: clearOpen, granted: { true },
+    listReturned: returnedClear.finished, budgetRemains: { clearOpen }, granted: { true },
     prepareWithinOriginalBudget: { clearOriginal += 1; return true },
     prepareFreshBound: { clearFresh += 1; return true },
     perform: { clearPresses += 1 })
@@ -556,19 +650,19 @@ var prefixPresses = 0
 var prefixFresh = 0
 var prefixOriginal = 0
 let prefixDispatch = ScopedPopupClick.dispatchNativePress(
-    listReturned: routedPrefix.finished, budgetRemains: false, granted: { true },
+    listReturned: routedPrefix.finished, budgetRemains: { false }, granted: { true },
     prepareWithinOriginalBudget: { prefixOriginal += 1; return true },
     prepareFreshBound: { prefixFresh += 1; return true },
     perform: { prefixPresses += 1 })
 var livePrefixPresses = 0
 let livePrefix = ScopedPopupClick.dispatchNativePress(
-    listReturned: false, budgetRemains: true, granted: { true },
+    listReturned: false, budgetRemains: { true }, granted: { true },
     prepareWithinOriginalBudget: { return true },
     prepareFreshBound: { return false },
     perform: { livePrefixPresses += 1 })
 var deniedPresses = 0
 let deniedPress = ScopedPopupClick.dispatchNativePress(
-    listReturned: true, budgetRemains: false, granted: { false },
+    listReturned: true, budgetRemains: { false }, granted: { false },
     prepareWithinOriginalBudget: { return true },
     prepareFreshBound: { return true },
     perform: { deniedPresses += 1 })
@@ -581,6 +675,39 @@ check(routedPrefix.pressIndex == 0 && !routedPrefix.finished && routed == .press
       && livePrefix == 1 && livePrefixPresses == 1
       && deniedPress == 0 && deniedPresses == 0,
       "executes editorDescendantProbe, nativePressProceeds and dispatchNativePress: an expired prefix yields zero presses, a prefix with time yields one original-budget press, a grant failure yields zero, and none of them selects the search field")
+var grantBudget = true
+var grantOriginal = 0
+var grantFresh = 0
+var grantPresses = 0
+let grantExpiry = ScopedPopupClick.dispatchNativePress(
+    listReturned: true, budgetRemains: { grantBudget },
+    granted: { grantBudget = false; return true },
+    prepareWithinOriginalBudget: { grantOriginal += 1; return false },
+    prepareFreshBound: { grantFresh += 1; return true },
+    perform: { grantPresses += 1 })
+var prefixDuringGrant = true
+var prefixDuringOriginal = 0
+var prefixDuringFresh = 0
+var prefixDuringPresses = 0
+let prefixDuring = ScopedPopupClick.dispatchNativePress(
+    listReturned: false, budgetRemains: { prefixDuringGrant },
+    granted: { prefixDuringGrant = false; return true },
+    prepareWithinOriginalBudget: { prefixDuringOriginal += 1; return false },
+    prepareFreshBound: { prefixDuringFresh += 1; return true },
+    perform: { prefixDuringPresses += 1 })
+var errorOriginal = 0
+var errorFresh = 0
+var errorPresses = 0
+let preparationError = ScopedPopupClick.dispatchNativePress(
+    listReturned: true, budgetRemains: { true }, granted: { true },
+    prepareWithinOriginalBudget: { errorOriginal += 1; return false },
+    prepareFreshBound: { errorFresh += 1; return true },
+    perform: { errorPresses += 1 })
+check(grantExpiry == 1 && grantPresses == 1 && grantFresh == 1 && grantOriginal == 0
+      && probeTap(returnedClear) == .press(0) && probeTap(returnedClear) != .select
+      && prefixDuring == 0 && prefixDuringPresses == 0 && prefixDuringFresh == 0 && prefixDuringOriginal == 1
+      && preparationError == 0 && errorPresses == 0 && errorOriginal == 1 && errorFresh == 0,
+      "executes dispatchNativePress: a completed list whose deadline expires inside the grant gets one fresh press and does not select the search field; a prefix keeps the original deadline; a preparation error does not press")
 
 var missingRoleClock = true
 let missingRole = ScopedPopupClick.editorDescendantProbe(
@@ -604,7 +731,7 @@ let reusedRole = ScopedPopupClick.editorDescendantProbe(
     editorRole: "AXSearchField", editorSubrole: nil)
 var reusedPresses = 0
 let reusedDispatch = ScopedPopupClick.dispatchNativePress(
-    listReturned: reusedRole.finished, budgetRemains: reusedClock, granted: { true },
+    listReturned: reusedRole.finished, budgetRemains: { reusedClock }, granted: { true },
     prepareWithinOriginalBudget: { return false },
     prepareFreshBound: { return true },
     perform: { reusedPresses += 1 })
@@ -1079,7 +1206,11 @@ check(actions.contains("ScopedPopupClick.editorTap")
 check(actions.contains("verifiedEditorNamed") && actions.contains("verifiedEditorEvidence")
       && actions.contains("deliverVerifiedEditor") && actions.contains("finishPointerClick")
       && actions.contains("captureVerifiedEditorEvidence")
+      && actions.contains("namesFromVerifiedHit(")
+      && actions.contains("leafPressForNaming(")
+      && actions.contains("recordedButtonBeforeEditorSelect(")
       && actions.contains("dispatchNativePress") && actions.contains("prepareFreshBound")
+      && actions.contains("budgetRemains: { access.hasTime }")
       && actions.contains("roleForEditorProbe")
       && actions.contains("listReturned: editorPressListReturned")
       && !actions.contains("listReturned: true"),

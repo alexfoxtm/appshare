@@ -546,24 +546,50 @@ enum ScopedPopupClick {
     }
 
     /// The native press at the dispatch boundary. `listReturned` means the complete probe returned
-    /// the action list that named the button. A prefix only identified it. A completed list gets one
-    /// grant-checked press: the original budget when it still holds, otherwise one fresh bound.
-    /// An expired prefix calls neither prepare nor `perform`. The result is how many presses ran.
-    /// Neither outcome selects the search field.
+    /// the action list that named the button. A prefix only identified it. The preparation deadline
+    /// is read after `granted` returns, because that check can use up the original budget. A
+    /// completed list keeps the original budget when the deadline still holds, and gets one fresh
+    /// bound when the deadline ran out before preparation, including when it ran out inside the
+    /// grant. A prefix keeps the original deadline and never takes the fresh bound. A lost grant,
+    /// or a preparation that fails for another reason, does not press. An expired prefix calls
+    /// neither prepare nor `perform`. The result is how many presses ran. Neither outcome selects
+    /// the search field.
     static func dispatchNativePress(
         listReturned: Bool,
-        budgetRemains: Bool,
+        budgetRemains: () -> Bool,
         granted: () -> Bool,
         prepareWithinOriginalBudget: () -> Bool,
         prepareFreshBound: () -> Bool,
         perform: () -> Void
     ) -> Int {
-        guard listReturned || budgetRemains else { return 0 }
+        guard listReturned || budgetRemains() else { return 0 }
         guard granted() else { return 0 }
-        let prepared = budgetRemains ? prepareWithinOriginalBudget() : prepareFreshBound()
+        let prepared: Bool
+        if listReturned && !budgetRemains() {
+            prepared = prepareFreshBound()
+        } else {
+            prepared = prepareWithinOriginalBudget()
+        }
         guard prepared else { return 0 }
         perform()
         return 1
+    }
+
+    /// The passive leaf's action list for naming. A read that already lists or lacks the action is
+    /// kept. A successful intervening read for that same leaf is kept and is not repeated. An
+    /// unknown list, including the route's `.cannotComplete`, is read once more while time remains.
+    /// The value returned here is what the success callback captures. That callback does not read
+    /// again. An unknown list, including a reread that stays unknown, does not name the editor.
+    static func leafPressForNaming(
+        carried: ActionLookup?,
+        intervening: ActionLookup?,
+        hasTime: () -> Bool,
+        reread: () -> ActionLookup
+    ) -> ActionLookup {
+        if let carried, actionListKnown(carried) { return carried }
+        if let intervening, actionListKnown(intervening) { return intervening }
+        guard carried != nil, hasTime() else { return carried ?? .unread }
+        return reread()
     }
 
     /// The button probe's result once the editor is already identified. A plain text field skips the
@@ -575,6 +601,15 @@ enum ScopedPopupClick {
         if compound, let pressIndex { return .press(pressIndex) }
         if compound, !finished { return .withhold }
         return editorTap(pressIndex: nil, adapterCanSelect: adapterCanSelect)
+    }
+
+    /// A plain text field or text area skips the descendant probe. A button already recorded on the
+    /// verified path is routed before that field is selected. This reads no descendant. Nil keeps
+    /// the select: a plain field with no such button, and a compound editor, whose own probe already
+    /// decided. A search field with no recorded button still selects.
+    static func recordedButtonBeforeEditorSelect(plainEditor: Bool, roles: [String?], editorIndex: Int) -> Int? {
+        guard plainEditor, editorIndex > 0, editorIndex <= roles.count else { return nil }
+        return roles[..<editorIndex].firstIndex(of: "AXButton")
     }
 
     /// Marker reads can use up the budget after the field is already classified. An identified editor
@@ -630,6 +665,41 @@ enum ScopedPopupClick {
         return VerifiedEditorEvidence(
             sameElement: sameElement, role: role, press: press, pointerRole: pointerRole,
             enclosedByEditor: enclosed, interveningButton: intervening)
+    }
+
+    /// An exact pointer click names from the verified hit when that hit is on the path used for
+    /// naming. Action dispatch stays on the routed target. A hit that is not on that path keeps the
+    /// routed target, so a click resolved directly onto the field still names that field.
+    static func namesFromVerifiedHit(exactPointerClick: Bool, verifiedHitOnPath: Bool) -> Bool {
+        exactPointerClick && verifiedHitOnPath
+    }
+
+    /// Naming evidence for an exact pointer click, and the index action dispatch keeps.
+    struct ExactPointerNaming: Equatable {
+        var dispatchIndex: Int
+        var evidence: VerifiedEditorEvidence
+    }
+
+    static func exactPointerClickNaming(
+        roles: [String?],
+        press: [ActionLookup],
+        pointerRole: [Bool],
+        routedIndex: Int,
+        verifiedHitIndex: Int,
+        verifiedHitOnPath: Bool,
+        editorIndex: Int
+    ) -> ExactPointerNaming {
+        let subject = namesFromVerifiedHit(exactPointerClick: true, verifiedHitOnPath: verifiedHitOnPath)
+            ? verifiedHitIndex : routedIndex
+        let evidence = verifiedEditorEvidence(
+            sameElement: subject == editorIndex,
+            role: subject < roles.count ? roles[subject] : nil,
+            press: subject < press.count ? press[subject] : .unread,
+            pointerRole: subject < pointerRole.count && pointerRole[subject],
+            pathRoles: roles,
+            targetIndex: subject,
+            editorIndex: editorIndex)
+        return ExactPointerNaming(dispatchIndex: routedIndex, evidence: evidence)
     }
 
     /// The success callback. It names the editor only from evidence captured with the verified hit.
