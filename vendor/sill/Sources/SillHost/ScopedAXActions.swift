@@ -188,8 +188,8 @@ final class ScopedAXActions {
         // either when that button owns the tap. A hit that stays on the field is named unless the
         // point is the button's affordance. A refused click names nothing.
         // The final hit compares roles already read, including the verified leaf and the dispatch
-        // target. A button at either one suppresses naming. That comparison does not read an
-        // action list.
+        // target. A role that newly becomes a button suppresses naming. An existing wrapper does
+        // not. That comparison does not read an action list.
         var verifiedEditor: AXUIElement?
         var verifiedEvidence: ScopedPopupClick.VerifiedEditorEvidence?
         var namingLeaf: AXUIElement?
@@ -538,11 +538,22 @@ final class ScopedAXActions {
                 nodes.firstIndex(where: { CFEqual($0, editor) })
             }
             let editorFrame = editorIndex.flatMap { access.frame(of: nodes[$0]) }
+            // A listed action returns before the pointer reader runs. An empty cache entry is not
+            // a false result. Read that control before an ordinary button replaces the route.
+            // The action list is already known. This read is the pointer capability.
+            func ensuredPointer(_ index: Int) -> (takesPress: Bool, popup: ScopedPopupClick.PopupCapability) {
+                let cached = popupReads[index]
+                let takes = ScopedPopupClick.takesPressBeforeReplacement(cached: cached?.takesPress) {
+                    popupRead(index).takesPress
+                }
+                return (takes, popupReads[index]?.popup ?? .absent)
+            }
             let index = ScopedPopupClick.verifiedWebClickTarget(
                 roles: roles, routed: routedIndex, hitIndex: hitIndex, editorIndex: editorIndex,
-                pointerRole: { popupReads[$0]?.takesPress == true },
-                popup: { popupReads[$0]?.popup ?? .absent },
-                point: point, editorFrame: editorFrame)
+                pointerRole: { ensuredPointer($0).takesPress },
+                popup: { ensuredPointer($0).popup },
+                point: point, editorFrame: editorFrame,
+                elementFrame: { access.frame(of: nodes[$0]) })
             guard let editorIndex, hitIndex == editorIndex,
                   roles.indices.contains(index), roles[index] == "AXButton" else { return (index, false) }
             let lists = index < lookups.count && lookups[index] == .lists
@@ -679,7 +690,7 @@ final class ScopedAXActions {
         // popup read did not finish and a button wrapped around the hit editor. Plain AXButton is
         // not a pointer role, and a list that lacks AXPress or could not be read does not make it
         // one. The attributes are the ones route already read. A point inside the editor frame
-        // stays on that editor.
+        // stays on that editor unless a button painted inside the editor contains it.
         if exactWebFallback {
             let hitIndex = nodes.firstIndex(where: { CFEqual($0, hit) }) ?? 0
             let decision = webClick(routedIndex: nil, hitIndex: hitIndex)

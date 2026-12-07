@@ -651,14 +651,21 @@ func webTap(_ roles: [String], _ press: [ScopedPopupClick.ActionLookup], editor:
     let afterRoute = reads
     let target = ScopedPopupClick.verifiedWebClickTarget(
         roles: roles, routed: found.routed, hitIndex: hit, editorIndex: editor,
-        pointerRole: pointer, popup: capability, point: point, editorFrame: editorFrame)
+        pointerRole: pointer, popup: capability, point: point, editorFrame: editorFrame,
+        elementFrame: buttonFrame.map { rect in { index in index == editor + 1 ? rect : nil } })
     precondition(reads == afterRoute, "choosing the click target reads no further action list")
     sink(target)
     let naming = ScopedPopupClick.exactPointerClickNaming(
         roles: roles, press: press, pointerRole: roles.map { _ in false },
         routedIndex: target, verifiedHitIndex: hit, verifiedHitOnPath: true, editorIndex: editor,
         point: point, editorFrame: editorFrame, buttonFrame: buttonFrame)
-    let named = ScopedPopupClick.verifiedEditorNamed(clickSucceeded: true, evidence: naming.evidence)
+    // The host callback. The fresh path is the one the final hit already read. An unchanged
+    // wrapper is not a new button. This is the decision that reopens the keyboard.
+    let changed = ScopedPopupClick.verifiedEditorRelationshipChanged(
+        captured: naming.evidence, freshRoles: roles.map { $0 as String? },
+        freshLeafIndex: hit, freshEditorIndex: editor, freshRoutedIndex: target)
+    let named = ScopedPopupClick.finalHitNamesEditor(
+        clickSucceeded: true, evidence: naming.evidence, relationshipChanged: changed)
     return WebTap(target: target, named: named, reads: reads, routed: found.routed,
                   refresh: ScopedPopupClick.editorKeyboardRefresh(identifiedEditor: named, refused: false))
 }
@@ -698,7 +705,139 @@ check(!ScopedPopupClick.authorizesPress(role: "AXButton", subrole: nil, popup: .
       && outerGroup.routed == 3 && outerGroup.target == 2 && !outerGroup.named && !outerGroup.refresh
       && outerGroup.reads == [1, 1, 1, 1, 0]
       && pressSink == [1, 1, 0, 1, 1, 0, 2, 2],
-      "executes authorizesPress, route, verifiedWebClickTarget, exactPointerClickNaming, verifiedEditorNamed and editorKeyboardRefresh: a non-listing wrapping button is the click and does not name the editor; the editable surface names editor 0; a listed ancestor may take the click and still names the field unless the point is on the button; a field that lists AXPress names itself; an unreadable popup and a later listing group keep button 2 and do not name; the press sink is the click targets; no second action list is read")
+      "executes authorizesPress, route, verifiedWebClickTarget, exactPointerClickNaming, verifiedEditorRelationshipChanged, finalHitNamesEditor and editorKeyboardRefresh: a non-listing wrapping button is the click and does not name the editor; the editable surface names editor 0; a listed ancestor may take the click and still names the field unless the point is on the button; a field that lists AXPress names itself; an unreadable popup and a later listing group keep button 2 and do not name; the press sink is the click targets; no second action list is read")
+
+// The button is painted inside the editor. Its AX frame contains (68, 50) and not (38, 50).
+// The editor frame contains both. Ownership is that button frame, read before the field is named.
+// Lacks and .cannotComplete share it. The point outside the editor stays on the button.
+let narrowEditor = CGRect(x: 20, y: 25, width: 60, height: 50)
+let narrowButton = CGRect(x: 60, y: 40, width: 16, height: 20)
+let onPaintedButton = CGPoint(x: 68, y: 50)
+let onEditable = CGPoint(x: 38, y: 50)
+let outsideEditor = CGPoint(x: 15, y: 50)
+func narrowTap(_ press: ScopedPopupClick.ActionLookup, _ point: CGPoint) -> WebTap {
+    webTap(wrapped, [.lacks, press, .lacks], editor: 0, point: point,
+           editorFrame: narrowEditor, buttonFrame: narrowButton, sink: { pressSink.append($0) })
+}
+let paintedLacks = narrowTap(.lacks, onPaintedButton)
+let editableLacks = narrowTap(.lacks, onEditable)
+let outsideLacks = narrowTap(.lacks, outsideEditor)
+let paintedUnread = narrowTap(cannotComplete, onPaintedButton)
+let editableUnread = narrowTap(cannotComplete, onEditable)
+let outsideUnread = narrowTap(cannotComplete, outsideEditor)
+let paintedListed = narrowTap(.lists, onPaintedButton)
+let editableListed = narrowTap(.lists, onEditable)
+let outsideListed = narrowTap(.lists, outsideEditor)
+let selfPress = webTap(wrapped, [.lists, .lists, .lacks], editor: 0, point: onEditable,
+                       editorFrame: narrowEditor, buttonFrame: narrowButton,
+                       sink: { pressSink.append($0) })
+// A broad wrapper contains both in-editor points. It is not a painted button, so the editor frame wins.
+let broadButton = CGRect(x: 10, y: 15, width: 80, height: 70)
+let broadInside = webTap(wrapped, [.lacks, .lacks, .lacks], editor: 0, point: onPaintedButton,
+                         editorFrame: narrowEditor, buttonFrame: broadButton,
+                         sink: { pressSink.append($0) })
+// The listed field re-tap, again, after the retry reads the same roles. A leaf that newly
+// becomes a button still withholds the name. Both decisions are the host callback.
+let listedCapture = ScopedPopupClick.exactPointerClickNaming(
+    roles: wrapped, press: [.lacks, .lists, .lacks], pointerRole: [false, false, false],
+    routedIndex: editableListed.target, verifiedHitIndex: 0, verifiedHitOnPath: true, editorIndex: 0,
+    point: onEditable, editorFrame: narrowEditor, buttonFrame: narrowButton).evidence
+let listedRetrySame = ScopedPopupClick.verifiedEditorRelationshipChanged(
+    captured: listedCapture, freshRoles: wrapped.map { $0 as String? },
+    freshLeafIndex: 0, freshEditorIndex: 0, freshRoutedIndex: editableListed.target)
+let listedRetryChanged = ScopedPopupClick.verifiedEditorRelationshipChanged(
+    captured: listedCapture,
+    freshRoles: ["AXButton", "AXButton", "AXWebArea"],
+    freshLeafIndex: 0, freshEditorIndex: 1, freshRoutedIndex: editableListed.target)
+check(paintedLacks.target == 1 && !paintedLacks.named && !paintedLacks.refresh && paintedLacks.reads == [1, 1, 1]
+      && editableLacks.target == 0 && editableLacks.named && editableLacks.refresh && editableLacks.reads == [1, 1, 1]
+      && outsideLacks.target == 1 && !outsideLacks.named && !outsideLacks.refresh
+      && paintedUnread.target == 1 && !paintedUnread.named && !paintedUnread.refresh && paintedUnread.reads == [1, 1, 1]
+      && editableUnread.target == 0 && editableUnread.named && editableUnread.refresh
+      && outsideUnread.target == 1 && !outsideUnread.named && !outsideUnread.refresh
+      && paintedListed.target == 1 && !paintedListed.named && !paintedListed.refresh && paintedListed.reads == [1, 1, 0]
+      && editableListed.target == 1 && editableListed.named && editableListed.refresh && editableListed.reads == [1, 1, 0]
+      && !listedRetrySame
+      && ScopedPopupClick.finalHitNamesEditor(clickSucceeded: true, evidence: listedCapture,
+                                             relationshipChanged: listedRetrySame)
+      && outsideListed.target == 1
+      && selfPress.target == 0 && selfPress.named && selfPress.refresh && selfPress.reads == [1, 0, 0]
+      && broadInside.target == 0 && broadInside.named && broadInside.refresh
+      && listedRetryChanged
+      && !ScopedPopupClick.finalHitNamesEditor(clickSucceeded: true, evidence: listedCapture,
+                                              relationshipChanged: listedRetryChanged)
+      && Array(pressSink.suffix(11)) == [1, 0, 1, 1, 0, 1, 1, 1, 1, 0, 0],
+      "executes route, verifiedWebClickTarget, exactPointerClickNaming, verifiedEditorRelationshipChanged, finalHitNamesEditor and editorKeyboardRefresh: a button painted inside the editor takes its own point and does not name the field for a missing or unreadable press; the editable surface names editor 0; the point outside the editor stays on button 1; a listed re-tap of the field names it immediately, and a leaf that becomes a button does not; a field that lists AXPress names itself; a broad wrapper does not own the in-editor point")
+
+// Group 3 lists AXPress and has a popup. Route returns before the pointer reader runs for 3.
+// The empty cache is not a false result. The reader runs once, the click stays on 3, and the
+// popup path accepts a replaced label because the group prefers a pointer. A group whose list
+// lacks AXPress is already a pointer and still clicks 3. Neither case reads an action list again.
+func popupRoute(_ groupPress: ScopedPopupClick.ActionLookup) -> (target: Int, actions: [Int], pointerOnGroup: Int, trigger: Bool, named: Bool) {
+    let roles = ["AXStaticText", "AXTextArea", "AXButton", "AXGroup", "AXWebArea"]
+    let press: [ScopedPopupClick.ActionLookup] = [.lacks, .lacks, .lacks, groupPress, .lacks]
+    var actions = [Int](repeating: 0, count: 5)
+    var pointerOnGroup = 0
+    var cache: [Int: Bool] = [:]
+    func capability(_ index: Int) -> ScopedPopupClick.PopupCapability {
+        index == 3 ? .present : .absent
+    }
+    func readPointer(_ index: Int) -> Bool {
+        if index == 3 { pointerOnGroup += 1 }
+        let takes = ScopedPopupClick.authorizesPress(role: roles[index], subrole: nil, popup: capability(index))
+        cache[index] = takes
+        return takes
+    }
+    let found = ScopedPopupClick.route(count: roles.count, press: true, lookup: {
+        actions[$0] += 1
+        return press[$0]
+    }, pointerRole: { readPointer($0) }, popup: { capability($0) })
+    let beforeGroup = pointerOnGroup
+    let target = ScopedPopupClick.verifiedWebClickTarget(
+        roles: roles, routed: found.routed, hitIndex: 0, editorIndex: 1,
+        pointerRole: { index in
+            ScopedPopupClick.takesPressBeforeReplacement(cached: cache[index]) { readPointer(index) }
+        },
+        popup: { index in
+            ScopedPopupClick.takesPressBeforeReplacement(cached: cache[index]) { readPointer(index) }
+            return capability(index)
+        })
+    precondition(actions == [1, 1, 1, 1, 0], "the popup route does not read another action list")
+    let control = ScopedPopupClick.Control(role: "AXGroup", subrole: nil, hasPopup: true, inWebTree: true)
+    let trigger = target == 3 && ScopedPopupClick.isPopupTrigger(control)
+        && ScopedPopupClick.prefersPointer(control)
+        && !ScopedPopupClick.prefersExactWebClick(control, onHitPath: true)
+    // The group prefers a pointer, so exact-leaf verification does not run. The name is taken
+    // from the dispatch target. The host callback is the one that would reopen the keyboard.
+    let naming = ScopedPopupClick.exactPointerClickNaming(
+        roles: roles, press: press,
+        pointerRole: roles.indices.map {
+            ScopedPopupClick.authorizesPress(role: roles[$0], subrole: nil, popup: capability($0))
+        },
+        routedIndex: target, verifiedHitIndex: 0, verifiedHitOnPath: false, editorIndex: 1)
+    let changed = ScopedPopupClick.verifiedEditorRelationshipChanged(
+        captured: naming.evidence, freshRoles: roles.map { $0 as String? },
+        freshLeafIndex: target, freshEditorIndex: 1, freshRoutedIndex: target)
+    let named = ScopedPopupClick.finalHitNamesEditor(
+        clickSucceeded: true, evidence: naming.evidence, relationshipChanged: changed)
+    return (target, actions, pointerOnGroup - beforeGroup, trigger, named)
+}
+let popupListed = popupRoute(.lists)
+let popupListedAgain = popupRoute(.lists)
+let popupLacks = popupRoute(.lacks)
+let popupLacksAgain = popupRoute(.lacks)
+pressSink.append(popupListed.target)
+pressSink.append(popupListedAgain.target)
+pressSink.append(popupLacks.target)
+pressSink.append(popupLacksAgain.target)
+check(popupListed.target == 3 && popupListed.trigger && !popupListed.named
+      && popupListed.actions == [1, 1, 1, 1, 0] && popupListed.pointerOnGroup == 1
+      && popupListedAgain.target == 3 && popupListedAgain.trigger && !popupListedAgain.named
+      && popupListedAgain.pointerOnGroup == 1
+      && popupLacks.target == 3 && popupLacks.trigger && !popupLacks.named && popupLacks.pointerOnGroup == 0
+      && popupLacksAgain.target == 3 && popupLacksAgain.trigger && !popupLacksAgain.named
+      && Array(pressSink.suffix(4)) == [3, 3, 3, 3],
+      "executes route, takesPressBeforeReplacement, authorizesPress, verifiedWebClickTarget, prefersPointer, isPopupTrigger, exactPointerClickNaming and finalHitNamesEditor: a listing popup group is read for pointer capability once and each label posts once to trigger 3 without naming the editor; a group whose list lacks AXPress still clicks 3, with no second action-list read")
 
 // The route's .cannotComplete stays unread until one completion read, while time remains.
 // The callback uses the captured value and does not read again.
@@ -1556,8 +1695,10 @@ check(actions.contains("let exactWebFallback = press && postPointerEvents && web
       && actions.contains("pressTarget(hit, along: path, exactHit: true,"),
       "live web hits with no AX action use the exact hit route in the shared dispatcher")
 check(actions.contains("func webClick(routedIndex:") && actions.contains("wrappingButtonOwnsTap(")
-      && actions.contains("buttonOwnsTap: ownsTap") && actions.contains("buttonOwnsTap: decision.owns"),
-      "the shared dispatcher reuses the route's reads, carries button ownership into naming, and does not add an action-list lookup")
+      && actions.contains("buttonOwnsTap: ownsTap") && actions.contains("buttonOwnsTap: decision.owns")
+      && actions.contains("takesPressBeforeReplacement(")
+      && actions.contains("elementFrame: { access.frame(of: nodes[$0]) }"),
+      "the shared dispatcher reuses the route's reads, reads a missing pointer capability before replacing a route, carries the button frame and button ownership into naming, and does not add an action-list lookup")
 check(actions.contains("ScopedPopupClick.pressWasNoOp"), "a collapsed popup falls back after AXPress")
 check(!actions.contains("depth <= 16"), "the depth-16 cap is gone")
 check(!actions.contains("visited < 300"), "the node cap is the shared budget, not a second literal")

@@ -760,10 +760,11 @@ enum ScopedPopupClick {
     /// The final hit compared with the evidence captured before the click. `freshRoles` is the
     /// path already read at that hit, leaf first. No action list is read. Naming is suppressed
     /// when the editor no longer encloses the leaf the same way, when an intervening button
-    /// appeared or disappeared, or when the final role at the verified leaf or at the dispatch
-    /// target is `AXButton`. Those two roles are indexes into `freshRoles` and are tested before
-    /// the same-element shortcut, so a field that is still the hit is not named once either role
-    /// is a button. An unchanged field role keeps the captured relationship. No action list is read.
+    /// appeared or disappeared, or when the verified leaf or the dispatch target newly reads as
+    /// `AXButton`. An existing wrapper was already `AXButton` at capture. That role is not a new
+    /// relationship, so the captured ownership decision still names a field the button does not
+    /// own. A role that was not a button and now is one is tested before the same-element
+    /// shortcut. An unchanged field role keeps the captured relationship. No action list is read.
     static func verifiedEditorRelationshipChanged(
         captured: VerifiedEditorEvidence,
         freshRoles: [String?],
@@ -771,11 +772,15 @@ enum ScopedPopupClick {
         freshEditorIndex: Int?,
         freshRoutedIndex: Int? = nil
     ) -> Bool {
-        func isButton(_ index: Int?) -> Bool {
+        func becameButton(_ index: Int?, capturedRole: String?) -> Bool {
             guard let index, freshRoles.indices.contains(index) else { return false }
-            return freshRoles[index] == "AXButton"
+            return freshRoles[index] == "AXButton" && capturedRole != "AXButton"
         }
-        if isButton(freshLeafIndex) || isButton(freshRoutedIndex) { return true }
+        // The leaf's captured role is `role`. The dispatch target's is `routedRole`.
+        if becameButton(freshLeafIndex, capturedRole: captured.role)
+            || becameButton(freshRoutedIndex, capturedRole: captured.routedRole) {
+            return true
+        }
         if captured.sameElement { return false }
         let fresh = verifiedEditorEvidence(
             sameElement: false,
@@ -969,6 +974,14 @@ enum ScopedPopupClick {
         return true
     }
 
+    /// A listed action stops `route` before the pointer reader runs for that element.
+    /// `cached` is that read when it already ran. Nil means it has not run. A missing read is
+    /// not a false result: the caller reads the routed control before an ordinary button
+    /// replaces the route. This does not read an action list.
+    static func takesPressBeforeReplacement(cached: Bool?, read: () -> Bool) -> Bool {
+        cached ?? read()
+    }
+
     /// Where a tap goes on its verified hit path, leaf first: the nearest element whose action list lists the
     /// action, or, for a press, the nearest pointer role (a popup, menu, radio, checkbox or tab control, or one that
     /// has a popup), whichever is nearer, so an inner control wins over a distant ancestor that offers the action.
@@ -993,7 +1006,8 @@ enum ScopedPopupClick {
     }
 
     /// The point is on the editable surface when it lies in the editor's frame. A missing frame is
-    /// not that surface. The button frame may contain the same point; the editor frame wins.
+    /// not that surface. A wrapping button may contain the same point. A button painted inside
+    /// the editor is a different frame and is decided by `paintedButtonOwnsPoint`.
     static func pointOnEditableSurface(_ point: CGPoint?, _ editorFrame: CGRect?) -> Bool {
         guard let point, let editorFrame,
               editorFrame.width > 0, editorFrame.height > 0,
@@ -1002,12 +1016,32 @@ enum ScopedPopupClick {
         return editorFrame.contains(point)
     }
 
-    /// Whether the wrapping button, not the field, owns this tap. A point inside the editor frame
-    /// is the editable surface. A point inside the button frame and outside the editor is the
-    /// button's affordance. With no frame, a button that lists `AXPress` does not own a hit that
-    /// stayed on the field. A button that does not list the press is the preserved affordance.
+    /// The button is painted inside the editor when its frame lies inside the editor and is not
+    /// the editor's own frame. A wrapper that contains the editor does not qualify, so a point
+    /// on the editable surface stays with the field. A missing frame is not a painted button.
+    static func paintedButtonOwnsPoint(point: CGPoint?, editorFrame: CGRect?, buttonFrame: CGRect?) -> Bool {
+        guard let point, let buttonFrame, let editorFrame,
+              buttonFrame.width > 0, buttonFrame.height > 0,
+              buttonFrame.width.isFinite, buttonFrame.height.isFinite,
+              editorFrame.width > 0, editorFrame.height > 0,
+              editorFrame.width.isFinite, editorFrame.height.isFinite,
+              point.x.isFinite, point.y.isFinite,
+              editorFrame.contains(buttonFrame), !buttonFrame.contains(editorFrame),
+              buttonFrame.contains(point) else { return false }
+        return true
+    }
+
+    /// Whether the wrapping button, not the field, owns this tap. A button painted inside the
+    /// editor owns a point in its own frame, including when the editor frame also contains it.
+    /// Any other point inside the editor frame is the editable surface. A point inside the button
+    /// frame and outside the editor is the button's affordance. With no frame, a button that lists
+    /// `AXPress` does not own a hit that stayed on the field. A button that does not list the press
+    /// is the preserved affordance.
     static func wrappingButtonOwnsTap(listsPress: Bool, point: CGPoint?, editorFrame: CGRect?,
                                       buttonFrame: CGRect?) -> Bool {
+        if paintedButtonOwnsPoint(point: point, editorFrame: editorFrame, buttonFrame: buttonFrame) {
+            return true
+        }
         if pointOnEditableSurface(point, editorFrame) { return false }
         if let point, let buttonFrame,
            buttonFrame.width > 0, buttonFrame.height > 0,
@@ -1037,14 +1071,25 @@ enum ScopedPopupClick {
     /// `.cannotComplete` does not make it one. `pointerRole` and `popup` are the attributes
     /// already read. An ordinary button that encloses the editor takes the click, including when
     /// the hit is that editor and when a more distant non-pointer route would have won. A point
-    /// inside the editor frame keeps the route, or the editor when the route found nothing. A
-    /// pointer route is kept. No such button keeps the verified hit.
+    /// inside the editor frame keeps the route, or the editor when the route found nothing,
+    /// unless a button painted inside the editor contains the point. That frame is read from
+    /// `elementFrame`. A pointer route is kept. A wrapping frame that contains the editor is not
+    /// a painted button. No such button keeps the verified hit.
     static func verifiedWebClickTarget(roles: [String?], routed: Int?, hitIndex: Int, editorIndex: Int?,
                                        pointerRole: (Int) -> Bool,
                                        popup: (Int) -> PopupCapability,
                                        point: CGPoint? = nil,
-                                       editorFrame: CGRect? = nil) -> Int {
+                                       editorFrame: CGRect? = nil,
+                                       elementFrame: ((Int) -> CGRect?)? = nil) -> Int {
         if let editorIndex, hitIndex == editorIndex, pointOnEditableSurface(point, editorFrame) {
+            if routed.map(pointerRole) != true, let elementFrame,
+               let painted = ordinaryEnclosingButton(roles: roles, editorIndex: editorIndex,
+                                                    limit: roles.count, pointerRole: pointerRole,
+                                                    popup: popup),
+               paintedButtonOwnsPoint(point: point, editorFrame: editorFrame,
+                                      buttonFrame: elementFrame(painted)) {
+                return painted
+            }
             return routed ?? hitIndex
         }
         if let routed {

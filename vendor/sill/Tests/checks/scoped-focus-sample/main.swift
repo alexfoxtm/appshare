@@ -361,19 +361,116 @@ func republish(namesEditor: Bool) -> (opened: Int64, again: Int64?) {
     let again = sampler.sample(mac.io)
     return (opened, again.publish?.seq)
 }
-let buttonAffordance = republish(namesEditor: false)
-let editableSurface = republish(namesEditor: true)
-let listedField = republish(namesEditor: true)
-let knownButton = republish(namesEditor: false)
-let freshButtonRole = republish(namesEditor: false)
-let unchangedField = republish(namesEditor: true)
+// The boolean is the host callback, not a value supplied by this fixture. The sampler then
+// publishes sequence 2 only when that callback named editor 0.
+func hostNamed(point: CGPoint, press: ScopedPopupClick.ActionLookup,
+               fieldPress: ScopedPopupClick.ActionLookup = .lacks) -> Bool {
+    let roles = ["AXTextArea", "AXButton", "AXWebArea"]
+    let editor = CGRect(x: 20, y: 25, width: 60, height: 50)
+    let button = CGRect(x: 60, y: 40, width: 16, height: 20)
+    let answers: [ScopedPopupClick.ActionLookup] = [fieldPress, press, .lacks]
+    let pointer: (Int) -> Bool = {
+        ScopedPopupClick.authorizesPress(role: roles[$0], subrole: nil, popup: .absent)
+    }
+    let found = ScopedPopupClick.route(count: roles.count, press: true, lookup: { answers[$0] },
+                                       pointerRole: pointer, popup: { _ in .absent })
+    let target = ScopedPopupClick.verifiedWebClickTarget(
+        roles: roles, routed: found.routed, hitIndex: 0, editorIndex: 0,
+        pointerRole: pointer, popup: { _ in .absent },
+        point: point, editorFrame: editor,
+        elementFrame: { $0 == 1 ? button : ($0 == 0 ? editor : nil) })
+    let naming = ScopedPopupClick.exactPointerClickNaming(
+        roles: roles, press: answers, pointerRole: [false, false, false],
+        routedIndex: target, verifiedHitIndex: 0, verifiedHitOnPath: true, editorIndex: 0,
+        point: point, editorFrame: editor, buttonFrame: button)
+    let changed = ScopedPopupClick.verifiedEditorRelationshipChanged(
+        captured: naming.evidence, freshRoles: roles.map { $0 as String? },
+        freshLeafIndex: 0, freshEditorIndex: 0, freshRoutedIndex: target)
+    return ScopedPopupClick.finalHitNamesEditor(
+        clickSucceeded: true, evidence: naming.evidence, relationshipChanged: changed)
+}
+let buttonPoint = CGPoint(x: 68, y: 50)
+let fieldPoint = CGPoint(x: 38, y: 50)
+let outsidePoint = CGPoint(x: 15, y: 50)
+let paintedNow = hostNamed(point: buttonPoint, press: .lacks)
+let paintedRetry = hostNamed(point: buttonPoint, press: .unread)
+let surfaceNow = hostNamed(point: fieldPoint, press: .lacks)
+let surfaceRetry = hostNamed(point: fieldPoint, press: .unread)
+let outsideNow = hostNamed(point: outsidePoint, press: .lacks)
+let listedNow = hostNamed(point: fieldPoint, press: .lists)
+let listedRetry = hostNamed(point: fieldPoint, press: .lists)
+let chromeNow = hostNamed(point: buttonPoint, press: .lists)
+let selfNow = hostNamed(point: fieldPoint, press: .lists, fieldPress: .lists)
+let buttonAffordance = republish(namesEditor: paintedNow)
+let editableSurface = republish(namesEditor: surfaceNow && surfaceRetry)
+let listedField = republish(namesEditor: listedNow && listedRetry)
+let knownButton = republish(namesEditor: outsideNow || paintedRetry)
+let freshButtonRole = republish(namesEditor: chromeNow)
+let unchangedField = republish(namesEditor: selfNow)
 check(buttonAffordance.opened == 1 && buttonAffordance.again == nil
       && editableSurface.opened == 1 && editableSurface.again == 2
       && listedField.opened == 1 && listedField.again == 2
       && knownButton.opened == 1 && knownButton.again == nil
       && freshButtonRole.opened == 1 && freshButtonRole.again == nil
       && unchangedField.opened == 1 && unchangedField.again == 2,
-      "executes ScopedFocusSampler.tap and sample: with editor 0 still focused, a button tap publishes nothing and an editable-surface tap publishes text sequence 2; a listed-ancestor re-tap publishes sequence 2; a known outer button and a fresh button role publish nothing; an unchanged field role publishes sequence 2")
+      "executes finalHitNamesEditor, ScopedFocusSampler.tap and sample: with editor 0 still focused, a painted button point publishes nothing for a missing or unreadable press, the editable surface publishes text sequence 2, a listed field re-tap publishes sequence 2, the outside point and listed button chrome publish nothing, and a field that lists AXPress publishes sequence 2")
+
+// Static text 0, text area 1, ordinary button 2, popup group 3, web area 4. The group lists
+// AXPress or lacks it. A replaced label is the same route: the label is not an input once the
+// click stays on the popup. The sink records that click. The sampler sees the host callback.
+func popupHost(groupPress: ScopedPopupClick.ActionLookup) -> (target: Int, named: Bool) {
+    let roles = ["AXStaticText", "AXTextArea", "AXButton", "AXGroup", "AXWebArea"]
+    let press: [ScopedPopupClick.ActionLookup] = [.lacks, .lacks, .lacks, groupPress, .lacks]
+    var cache: [Int: Bool] = [:]
+    func capability(_ index: Int) -> ScopedPopupClick.PopupCapability {
+        index == 3 ? .present : .absent
+    }
+    func readPointer(_ index: Int) -> Bool {
+        let takes = ScopedPopupClick.authorizesPress(role: roles[index], subrole: nil, popup: capability(index))
+        cache[index] = takes
+        return takes
+    }
+    let found = ScopedPopupClick.route(count: roles.count, press: true, lookup: { press[$0] },
+                                       pointerRole: { readPointer($0) }, popup: { capability($0) })
+    let target = ScopedPopupClick.verifiedWebClickTarget(
+        roles: roles, routed: found.routed, hitIndex: 0, editorIndex: 1,
+        pointerRole: { index in
+            ScopedPopupClick.takesPressBeforeReplacement(cached: cache[index]) { readPointer(index) }
+        },
+        popup: { index in
+            _ = ScopedPopupClick.takesPressBeforeReplacement(cached: cache[index]) { readPointer(index) }
+            return capability(index)
+        })
+    let naming = ScopedPopupClick.exactPointerClickNaming(
+        roles: roles, press: press,
+        pointerRole: roles.indices.map {
+            ScopedPopupClick.authorizesPress(role: roles[$0], subrole: nil, popup: capability($0))
+        },
+        routedIndex: target, verifiedHitIndex: 0, verifiedHitOnPath: false, editorIndex: 1)
+    let changed = ScopedPopupClick.verifiedEditorRelationshipChanged(
+        captured: naming.evidence, freshRoles: roles.map { $0 as String? },
+        freshLeafIndex: target, freshEditorIndex: 1, freshRoutedIndex: target)
+    return (target, ScopedPopupClick.finalHitNamesEditor(
+        clickSucceeded: true, evidence: naming.evidence, relationshipChanged: changed))
+}
+var popupSink: [Int] = []
+let popupListedHost = popupHost(groupPress: .lists)
+let popupListedHostAgain = popupHost(groupPress: .lists)
+let popupLacksHost = popupHost(groupPress: .lacks)
+let popupLacksHostAgain = popupHost(groupPress: .lacks)
+popupSink.append(popupListedHost.target)
+popupSink.append(popupListedHostAgain.target)
+popupSink.append(popupLacksHost.target)
+popupSink.append(popupLacksHostAgain.target)
+let popupPublication = republish(namesEditor: popupListedHost.named || popupListedHostAgain.named
+                                 || popupLacksHost.named || popupLacksHostAgain.named)
+check(popupListedHost.target == 3 && !popupListedHost.named
+      && popupListedHostAgain.target == 3 && !popupListedHostAgain.named
+      && popupLacksHost.target == 3 && !popupLacksHost.named
+      && popupLacksHostAgain.target == 3 && !popupLacksHostAgain.named
+      && popupSink == [3, 3, 3, 3]
+      && popupPublication.opened == 1 && popupPublication.again == nil,
+      "executes route, takesPressBeforeReplacement, verifiedWebClickTarget, finalHitNamesEditor, ScopedFocusSampler.tap and sample: a replaced label and an unchanged label each post once to popup 3, a group that lacks AXPress does the same, editor 1 is not named, and no new text sequence is published")
 
 // The window share's window check takes real time too: it asks the window server for the window's live
 // bounds even with the element cached. Its editor reads keep the budget from the sample's start, as before.
