@@ -1143,10 +1143,11 @@ enum ScopedPopupClick {
         /// The control drawn in the selected window. A wrapping accessibility frame contains the
         /// field and is not this control. The field's own frame, read from that application, is
         /// the editable surface. A plate painted on that surface is the control, including where
-        /// the plate meets the field's edge. A lighter body with no gap in a row or a column is
-        /// that control with rounded corners. A letter keeps a gap, so lighter ink is not a
-        /// button, and lighter paint does not turn the plate into text. This does not invent the
-        /// control's frame and does not read an action list.
+        /// the plate meets the field's edge. A lighter body is that control when every gap is
+        /// narrower than the body, including a mark cut through it and a narrow opening between
+        /// parts of the same body. A filled bar, longer than twice its width, is a stroke. Field
+        /// color enclosed by one stroke stays the field. This does not invent the control's frame
+        /// and does not read an action list.
         private enum PaintedControl {
             private typealias GetWindowFn = @convention(c) (CFTypeRef, UnsafeMutablePointer<UInt32>) -> AXError
             private typealias CreateImageFn = @convention(c) (CGRect, CGWindowListOption.RawValue, CGWindowID, CGWindowImageOption.RawValue) -> CGImage?
@@ -1250,8 +1251,16 @@ enum ScopedPopupClick {
                         color(pointer, at: y * stride + x * step, step: step)
                     }
                     func differs(_ x: Int, _ y: Int) -> Bool { sample(x, y) != surface }
+                    let spanWidth = x1 - x0
+                    // A filled mark longer than twice its width is a stroke. A control has body
+                    // in both directions.
+                    func isBar(_ rect: CGRect) -> Bool {
+                        let minor = min(rect.width, rect.height)
+                        let major = max(rect.width, rect.height)
+                        return minor * 2 < major
+                    }
                     var boxes: [CGRect] = []
-                    var strokes: [CGRect] = []
+                    var strokes: [(box: CGRect, depth: Int)] = []
                     for y in y0..<y1 {
                         for x in x0..<x1 {
                             let start = offset(x, y)
@@ -1293,18 +1302,60 @@ enum ScopedPopupClick {
                                     break
                                 }
                             }
+                            // Thickness is the distance from the paint to the field. A gap
+                            // narrower than that thickness is a mark on the body.
+                            var distance = [Int](repeating: 0, count: span)
+                            var queue: [Int] = []
+                            queue.reserveCapacity(indexes.count)
+                            for index in indexes {
+                                let lx = x0 + index % spanWidth
+                                let ly = y0 + index / spanWidth
+                                var boundary = false
+                                for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                                    let nx = lx + dx, ny = ly + dy
+                                    if nx < x0 || ny < y0 || nx >= x1 || ny >= y1 || !member[offset(nx, ny)] {
+                                        boundary = true
+                                        break
+                                    }
+                                }
+                                if boundary {
+                                    distance[index] = 1
+                                    queue.append(index)
+                                }
+                            }
+                            var depth = 0
+                            var head = 0
+                            while head < queue.count {
+                                let index = queue[head]
+                                head += 1
+                                let current = distance[index]
+                                if current > depth { depth = current }
+                                let lx = x0 + index % spanWidth
+                                let ly = y0 + index / spanWidth
+                                for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                                    let nx = lx + dx, ny = ly + dy
+                                    guard nx >= x0, ny >= y0, nx < x1, ny < y1 else { continue }
+                                    let next = offset(nx, ny)
+                                    if member[next], distance[next] == 0 {
+                                        distance[next] = current + 1
+                                        queue.append(next)
+                                    }
+                                }
+                            }
+                            let limit = max(depth, 1)
                             let lighter = center && lighterPixels * 2 > painted
                             var solid = lighter
                             if solid {
                                 for row in minY...maxY {
                                     var started = false
-                                    var gap = false
+                                    var gap = 0
                                     for column in minX...maxX {
                                         if member[offset(column, row)] {
-                                            if gap { solid = false; break }
+                                            if started, gap >= limit { solid = false; break }
+                                            gap = 0
                                             started = true
                                         } else if started {
-                                            gap = true
+                                            gap += 1
                                         }
                                     }
                                     if !solid { break }
@@ -1313,13 +1364,14 @@ enum ScopedPopupClick {
                             if solid {
                                 for column in minX...maxX {
                                     var started = false
-                                    var gap = false
+                                    var gap = 0
                                     for row in minY...maxY {
                                         if member[offset(column, row)] {
-                                            if gap { solid = false; break }
+                                            if started, gap >= limit { solid = false; break }
+                                            gap = 0
                                             started = true
                                         } else if started {
-                                            gap = true
+                                            gap += 1
                                         }
                                     }
                                     if !solid { break }
@@ -1327,15 +1379,14 @@ enum ScopedPopupClick {
                             }
                             let box = CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
                             // A plate owns the point, including lighter paint and a plate that meets
-                            // the field edge. A lighter body with no gap in a row or a column is the
-                            // same control with rounded corners. A letter keeps a gap, so that ink
-                            // does not own the tap. The letter's box can still cover field color
-                            // between the strokes of a control.
+                            // the field edge. A lighter body owns it when every gap is narrower than
+                            // the body, so a mark cut through the paint is still the control. A
+                            // filled bar is a stroke, not that plate.
                             if plate || solid {
                                 boxes.append(box)
                             }
                             if lighter {
-                                strokes.append(box)
+                                strokes.append((box, depth))
                             }
                             for index in indexes { member[index] = false }
                         }
@@ -1349,12 +1400,30 @@ enum ScopedPopupClick {
                                 marks.append(box)
                             }
                         }
-                        return marks
+                        return marks.filter { !isBar($0) }
                     }
                     if united(boxes).contains(where: { $0.contains(pixel) }) { return true }
-                    // Field color between nearby lighter strokes is the control those strokes
-                    // belong to. The ink of a letter is not that color, so the letter stays text.
-                    if sample(px, py) == surface, united(strokes).contains(where: { $0.contains(pixel) }) {
+                    // Parts of one lighter body sit a gap apart. The opening counts as the body
+                    // when it is narrower than the thinner part. One stroke does not claim the
+                    // field color it encloses, and a joined bar stays a stroke.
+                    func opening(_ lhs: CGRect, _ rhs: CGRect) -> CGFloat {
+                        let dx = max(0, max(lhs.minX, rhs.minX) - min(lhs.maxX, rhs.maxX))
+                        let dy = max(0, max(lhs.minY, rhs.minY) - min(lhs.maxY, rhs.maxY))
+                        return max(dx, dy)
+                    }
+                    var groups: [(box: CGRect, depth: Int, count: Int)] = []
+                    for stroke in strokes {
+                        if let index = groups.firstIndex(where: { group in
+                            opening(group.box, stroke.box) < CGFloat(min(group.depth, max(stroke.depth, 1)))
+                        }) {
+                            groups[index].box = groups[index].box.union(stroke.box)
+                            groups[index].depth = min(groups[index].depth, max(stroke.depth, 1))
+                            groups[index].count += 1
+                        } else {
+                            groups.append((stroke.box, max(stroke.depth, 1), 1))
+                        }
+                    }
+                    if groups.contains(where: { $0.count > 1 && !isBar($0.box) && $0.box.contains(pixel) }) {
                         return true
                     }
                 }
