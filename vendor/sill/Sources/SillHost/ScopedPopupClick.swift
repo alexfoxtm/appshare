@@ -1143,10 +1143,10 @@ enum ScopedPopupClick {
         /// The control drawn in the selected window. A wrapping accessibility frame contains the
         /// field and is not this control. The field's own frame, read from that application, is
         /// the editable surface. A plate painted on that surface is the control, including where
-        /// the plate meets the field's edge. Ink darker than the surface that does not paint a
-        /// plate is the field's text. A lighter mark whose center is painted is the control the
-        /// field color would hide. This does not invent the control's frame and does not read an
-        /// action list.
+        /// the plate meets the field's edge. A lighter body with no gap in a row or a column is
+        /// that control with rounded corners. A letter keeps a gap, so lighter ink is not a
+        /// button, and lighter paint does not turn the plate into text. This does not invent the
+        /// control's frame and does not read an action list.
         private enum PaintedControl {
             private typealias GetWindowFn = @convention(c) (CFTypeRef, UnsafeMutablePointer<UInt32>) -> AXError
             private typealias CreateImageFn = @convention(c) (CGRect, CGWindowListOption.RawValue, CGWindowID, CGWindowImageOption.RawValue) -> CGImage?
@@ -1251,6 +1251,7 @@ enum ScopedPopupClick {
                     }
                     func differs(_ x: Int, _ y: Int) -> Bool { sample(x, y) != surface }
                     var boxes: [CGRect] = []
+                    var strokes: [CGRect] = []
                     for y in y0..<y1 {
                         for x in x0..<x1 {
                             let start = offset(x, y)
@@ -1292,24 +1293,70 @@ enum ScopedPopupClick {
                                     break
                                 }
                             }
-                            // A plate stays a control where it meets the field edge. Darker ink that
-                            // does not close that plate is the field's letter. A lighter mark whose
-                            // center is painted is the control, including one the field color hides.
-                            if center && (lighterPixels * 2 > painted || plate) {
-                                boxes.append(CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1))
+                            let lighter = center && lighterPixels * 2 > painted
+                            var solid = lighter
+                            if solid {
+                                for row in minY...maxY {
+                                    var started = false
+                                    var gap = false
+                                    for column in minX...maxX {
+                                        if member[offset(column, row)] {
+                                            if gap { solid = false; break }
+                                            started = true
+                                        } else if started {
+                                            gap = true
+                                        }
+                                    }
+                                    if !solid { break }
+                                }
+                            }
+                            if solid {
+                                for column in minX...maxX {
+                                    var started = false
+                                    var gap = false
+                                    for row in minY...maxY {
+                                        if member[offset(column, row)] {
+                                            if gap { solid = false; break }
+                                            started = true
+                                        } else if started {
+                                            gap = true
+                                        }
+                                    }
+                                    if !solid { break }
+                                }
+                            }
+                            let box = CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+                            // A plate owns the point, including lighter paint and a plate that meets
+                            // the field edge. A lighter body with no gap in a row or a column is the
+                            // same control with rounded corners. A letter keeps a gap, so that ink
+                            // does not own the tap. The letter's box can still cover field color
+                            // between the strokes of a control.
+                            if plate || solid {
+                                boxes.append(box)
+                            }
+                            if lighter {
+                                strokes.append(box)
                             }
                             for index in indexes { member[index] = false }
                         }
                     }
-                    var marks: [CGRect] = []
-                    for box in boxes {
-                        if let index = marks.firstIndex(where: { !separated($0, box) }) {
-                            marks[index] = marks[index].union(box)
-                        } else {
-                            marks.append(box)
+                    func united(_ incoming: [CGRect]) -> [CGRect] {
+                        var marks: [CGRect] = []
+                        for box in incoming {
+                            if let index = marks.firstIndex(where: { !separated($0, box) }) {
+                                marks[index] = marks[index].union(box)
+                            } else {
+                                marks.append(box)
+                            }
                         }
+                        return marks
                     }
-                    if marks.contains(where: { $0.contains(pixel) }) { return true }
+                    if united(boxes).contains(where: { $0.contains(pixel) }) { return true }
+                    // Field color between nearby lighter strokes is the control those strokes
+                    // belong to. The ink of a letter is not that color, so the letter stays text.
+                    if sample(px, py) == surface, united(strokes).contains(where: { $0.contains(pixel) }) {
+                        return true
+                    }
                 }
                 return false
             }
