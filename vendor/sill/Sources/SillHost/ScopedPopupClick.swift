@@ -352,6 +352,25 @@ enum ScopedPopupClick {
         return true
     }
 
+    /// Whether one AppKit marker attribute is present. `.success` is present, whether or not it is
+    /// settable. `attributeUnsupported` and `noValue` are absence. Any other error, including
+    /// `.cannotComplete`, is unknown. Unknown is not absence.
+    static func attributePresence(error: AXError) -> Bool? {
+        switch error {
+        case .success: return true
+        case .attributeUnsupported, .noValue: return false
+        default: return nil
+        }
+    }
+
+    /// Whether the read-only range-and-focus pair must not count as typing. A readable present
+    /// marker blocks. Unknown is not absence and blocks this sample. Only both markers genuinely
+    /// absent leaves the path open, so a later sample that does read both as absent can still
+    /// allow a web editor.
+    static func appKitMarkersBlockTyping(selectedTextRanges: Bool?, sharedTextUIElements: Bool?) -> Bool {
+        selectedTextRanges != false || sharedTextUIElements != false
+    }
+
     /// What the focused-keyboard sampler may publish. `takesText` is `acceptsTyping`, not provisional
     /// focus. A protected field that cannot take text is not an editor. A protected container that is
     /// not itself an editor keeps the secure hint.
@@ -407,6 +426,16 @@ enum ScopedPopupClick {
         case press(Int)
         case select
         case verifiedClick
+        /// The probe stopped before it could confirm that no button is there.
+        case withhold
+    }
+
+    /// What the field walk does with one candidate. An identified editor is used even when the
+    /// budget expired while its markers were read: the tap still selects that field or refuses it.
+    enum FieldWalk: Equatable {
+        case use(EditorTap)
+        case next
+        case stop
     }
 
     static func editorTap(pressIndex: Int?, adapterCanSelect: Bool) -> EditorTap {
@@ -414,19 +443,50 @@ enum ScopedPopupClick {
         return adapterCanSelect ? .select : .verifiedClick
     }
 
-    /// The button probe's result once the editor is already identified. Descendant reads run only for a
-    /// compound editor. When they finish with no button, or the budget ends before a button is found,
-    /// the tap focuses the editor. It does not stop with no focus and no refusal.
-    static func editorTapAfterProbe(compound: Bool, finished: Bool, pressIndex: Int?,
-                                    adapterCanSelect: Bool) -> EditorTap {
-        let index = compound && finished ? pressIndex : nil
-        return editorTap(pressIndex: index, adapterCanSelect: adapterCanSelect)
+    /// Descendants read leaf-first, possibly only a prefix. `complete` means every descendant was read.
+    /// The index is `editorPressIndex` on those nodes. An incomplete walk keeps a button it has already
+    /// identified. A nil index on that walk is not proof that the button is absent.
+    struct EditorProbe: Equatable {
+        var finished: Bool
+        var pressIndex: Int?
     }
 
-    /// A verified click names its field only once that click has landed. Scheduling the click, and a
-    /// click that was refused, do not. A deferred success uses the same decision as an immediate one.
-    static func verifiedClickIdentifiesEditor(clickSucceeded: Bool) -> Bool {
-        clickSucceeded
+    static func editorProbe(complete: Bool, roles: [String?], subroles: [String?], enabled: [Bool?],
+                            press: [ActionLookup], editorRole: String?, editorSubrole: String?) -> EditorProbe {
+        let index = editorPressIndex(roles: roles, subroles: subroles, enabled: enabled, press: press,
+                                     editorRole: editorRole, editorSubrole: editorSubrole)
+        return EditorProbe(finished: complete, pressIndex: index)
+    }
+
+    /// The button probe's result once the editor is already identified. A plain text field skips the
+    /// probe and focuses. A button already identified is pressed, including when the budget ends
+    /// before the rest of the walk. An unfinished probe that has not confirmed the button absent
+    /// does not focus the search field.
+    static func editorTapAfterProbe(compound: Bool, finished: Bool, pressIndex: Int?,
+                                    adapterCanSelect: Bool) -> EditorTap {
+        if compound, let pressIndex { return .press(pressIndex) }
+        if compound, !finished { return .withhold }
+        return editorTap(pressIndex: nil, adapterCanSelect: adapterCanSelect)
+    }
+
+    /// Marker reads can use up the budget after the field is already classified. An identified editor
+    /// is still selected or refused. A walk that classified nothing stops. A non-editor keeps walking
+    /// only while the budget remains.
+    static func fieldWalkStep(classified: Bool, isEditor: Bool, budgetRemains: Bool,
+                              tap: EditorTap? = nil) -> FieldWalk {
+        guard classified else { return .stop }
+        if isEditor {
+            guard let tap else { return .stop }
+            return .use(tap)
+        }
+        return budgetRemains ? .next : .stop
+    }
+
+    /// A verified click names its field only once that click has landed on that same element.
+    /// Scheduling the click, a click that was refused, and a click on a different control do not.
+    /// A deferred success uses the same decision as an immediate one.
+    static func verifiedClickIdentifiesEditor(clickSucceeded: Bool, sameElement: Bool) -> Bool {
+        clickSucceeded && sameElement
     }
 
     /// A release reopens the focused editor's keyboard only when this tap identified that editor.
@@ -825,6 +885,23 @@ enum ScopedPopupClick {
     /// A writable control, and anything that is not an editor, keeps the slop the search already applied.
     static func pressDiscoveredEditor(editor: EditorHit, pointInsideFrame: Bool) -> Bool {
         editor != .focusOnly || pointInsideFrame
+    }
+
+    /// The second classification is `classified`. Nil means that read did not finish: the search
+    /// hit's own editor and frame stand, so a failed read is not an ordinary control. A focus-only
+    /// field outside its frame is not pressed. A writable control keeps the two-point slop.
+    static func pressClassifiedFallback(searched: EditorHit, searchedInside: Bool,
+                                        classified: EditorHit?, classifiedInside: Bool?) -> Bool {
+        if let classified, let classifiedInside {
+            return pressDiscoveredEditor(editor: classified, pointInsideFrame: classifiedInside)
+        }
+        return pressDiscoveredEditor(editor: searched, pointInsideFrame: searchedInside)
+    }
+
+    /// The geometric fallback names the field it is about to press. A control that is not an editor
+    /// does not become one because the search passed through a field.
+    static func fallbackEditorIdentified(editor: EditorHit) -> Bool {
+        editor == .writable || editor == .focusOnly
     }
 
     /// Whether `findActionable` may choose this frame. Descendants are still searched through the slop.

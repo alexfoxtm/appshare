@@ -164,6 +164,15 @@ final class ScopedFocusSampler<Element: Equatable, Window, Context, Budget> {
                 tapToken = nil
             }
         }
+        if let named, current.state == .text, current.editor != named {
+            // The tap named a different editor from the one this sample read. A's focused child can
+            // change without the records matching, and that mismatch is not a reason to publish A.
+            // The new child is recorded so the next sample of the same child does not publish it either.
+            // Once the named editor is the one this sample reads, it may still open the keyboard.
+            focus = current
+            withdrawn = false
+            return nil
+        }
         if hint != nil, current == focus, !withdrawn {
             // A re-tap can reopen the keyboard without an AX focus-change notification.
             // The sampled editor has to be the element the tap named. Overlap with another field is not enough.

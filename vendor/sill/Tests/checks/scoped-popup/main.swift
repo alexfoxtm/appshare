@@ -353,14 +353,65 @@ check(!ScopedPopupClick.editorNeedsButtonProbe(role: "AXTextArea", subrole: nil)
       && ScopedPopupClick.editorNeedsButtonProbe(role: "AXGroup", subrole: "AXSearchField")
       && ScopedPopupClick.editorNeedsButtonProbe(role: "AXTextField", subrole: "AXSearchField")
       && ScopedPopupClick.editorTapAfterProbe(compound: false, finished: true, pressIndex: nil, adapterCanSelect: true) == .select
-      && ScopedPopupClick.editorTapAfterProbe(compound: true, finished: false, pressIndex: nil, adapterCanSelect: true) == .select
-      && ScopedPopupClick.editorTapAfterProbe(compound: true, finished: false, pressIndex: 0, adapterCanSelect: false) == .verifiedClick
+      && ScopedPopupClick.editorTapAfterProbe(compound: true, finished: false, pressIndex: nil, adapterCanSelect: true) == .withhold
+      && ScopedPopupClick.editorTapAfterProbe(compound: true, finished: false, pressIndex: 0, adapterCanSelect: true) == .press(0)
       && ScopedPopupClick.editorTapAfterProbe(compound: true, finished: true, pressIndex: nil, adapterCanSelect: false) == .verifiedClick
       && ScopedPopupClick.editorTapAfterProbe(compound: true, finished: true, pressIndex: 0, adapterCanSelect: true) == .press(0),
-      "executes editorNeedsButtonProbe and editorTapAfterProbe: a plain text area skips the button probe, and a budget that ends after the editor is identified still focuses it")
-check(ScopedPopupClick.verifiedClickIdentifiesEditor(clickSucceeded: true)
-      && !ScopedPopupClick.verifiedClickIdentifiesEditor(clickSucceeded: false),
-      "executes verifiedClickIdentifiesEditor: the field is named only once the verified click has landed")
+      "executes editorNeedsButtonProbe and editorTapAfterProbe: a plain text area skips the button probe, an unfinished probe does not select the search field, and a button already identified is pressed")
+let clearPrefix = ScopedPopupClick.editorProbe(
+    complete: false, roles: ["AXButton", "AXGroup"], subroles: [nil, nil], enabled: [true, true],
+    press: [.lists, .lacks], editorRole: "AXSearchField", editorSubrole: nil)
+let clearDone = ScopedPopupClick.editorProbe(
+    complete: true, roles: ["AXButton", "AXGroup", "AXGroup"], subroles: [nil, nil, nil],
+    enabled: [true, true, true], press: [.lists, .lacks, .lacks],
+    editorRole: "AXGroup", editorSubrole: "AXSearchField")
+let unfinishedGroup = ScopedPopupClick.editorProbe(
+    complete: false, roles: ["AXGroup"], subroles: [nil], enabled: [true], press: [.lacks],
+    editorRole: "AXSearchField", editorSubrole: nil)
+check(clearPrefix == .init(finished: false, pressIndex: 0)
+      && ScopedPopupClick.editorTapAfterProbe(compound: true, finished: clearPrefix.finished,
+                                              pressIndex: clearPrefix.pressIndex, adapterCanSelect: true) == .press(0)
+      && clearDone == .init(finished: true, pressIndex: 0)
+      && unfinishedGroup == .init(finished: false, pressIndex: nil)
+      && ScopedPopupClick.editorTapAfterProbe(compound: true, finished: unfinishedGroup.finished,
+                                              pressIndex: unfinishedGroup.pressIndex, adapterCanSelect: true) == .withhold,
+      "executes editorProbe: a Clear button already read is pressed when the probe stops, and a prefix that has not found a button does not focus the search field")
+check(ScopedPopupClick.fieldWalkStep(classified: true, isEditor: true, budgetRemains: false, tap: .select) == .use(.select)
+      && ScopedPopupClick.fieldWalkStep(classified: true, isEditor: true, budgetRemains: false, tap: .verifiedClick) == .use(.verifiedClick)
+      && ScopedPopupClick.fieldWalkStep(classified: true, isEditor: true, budgetRemains: false, tap: .withhold) == .use(.withhold)
+      && ScopedPopupClick.fieldWalkStep(classified: false, isEditor: false, budgetRemains: true) == .stop
+      && ScopedPopupClick.fieldWalkStep(classified: true, isEditor: false, budgetRemains: true) == .next
+      && ScopedPopupClick.fieldWalkStep(classified: true, isEditor: false, budgetRemains: false) == .stop,
+      "executes fieldWalkStep: marker reads that expire after a web text area is identified still select it or refuse it, and do not return with neither")
+check(ScopedPopupClick.attributePresence(error: .success) == true
+      && ScopedPopupClick.attributePresence(error: .attributeUnsupported) == false
+      && ScopedPopupClick.attributePresence(error: .noValue) == false
+      && ScopedPopupClick.attributePresence(error: .cannotComplete) == nil
+      && ScopedPopupClick.appKitMarkersBlockTyping(selectedTextRanges: true, sharedTextUIElements: false)
+      && ScopedPopupClick.appKitMarkersBlockTyping(selectedTextRanges: false, sharedTextUIElements: true)
+      && !ScopedPopupClick.appKitMarkersBlockTyping(selectedTextRanges: false, sharedTextUIElements: false)
+      && ScopedPopupClick.appKitMarkersBlockTyping(selectedTextRanges: nil, sharedTextUIElements: nil)
+      && ScopedPopupClick.appKitMarkersBlockTyping(selectedTextRanges: nil, sharedTextUIElements: false)
+      && !ScopedPopupClick.acceptsTyping(role: "AXTextArea", subrole: nil, enabled: true,
+                                         settableText: false, settableValue: false,
+                                         settableRange: true, settableFocus: true, enabledOmitted: true,
+                                         appKitTextView: ScopedPopupClick.appKitMarkersBlockTyping(
+                                            selectedTextRanges: nil, sharedTextUIElements: nil))
+      && ScopedPopupClick.acceptsTyping(role: "AXTextArea", subrole: nil, enabled: true,
+                                        settableText: false, settableValue: false,
+                                        settableRange: true, settableFocus: true, enabledOmitted: true,
+                                        appKitTextView: ScopedPopupClick.appKitMarkersBlockTyping(
+                                            selectedTextRanges: false, sharedTextUIElements: false))
+      && !ScopedPopupClick.acceptsTyping(role: "AXTextArea", subrole: nil, enabled: true,
+                                         settableText: false, settableValue: false,
+                                         settableRange: true, settableFocus: true, enabledOmitted: true,
+                                         appKitTextView: ScopedPopupClick.appKitMarkersBlockTyping(
+                                            selectedTextRanges: true, sharedTextUIElements: false)),
+      "executes attributePresence, appKitMarkersBlockTyping and acceptsTyping: unknown markers are not absence and do not take text; both absent still allow a web editor; a present marker blocks")
+check(ScopedPopupClick.verifiedClickIdentifiesEditor(clickSucceeded: true, sameElement: true)
+      && !ScopedPopupClick.verifiedClickIdentifiesEditor(clickSucceeded: false, sameElement: true)
+      && !ScopedPopupClick.verifiedClickIdentifiesEditor(clickSucceeded: true, sameElement: false),
+      "executes verifiedClickIdentifiesEditor: the field is named only when that same element was clicked, including a deferred success, and a different control is not")
 check(ScopedPopupClick.editorKeyboardRefresh(identifiedEditor: true, refused: false)
       && !ScopedPopupClick.editorKeyboardRefresh(identifiedEditor: false, refused: true)
       && !ScopedPopupClick.editorKeyboardRefresh(identifiedEditor: true, refused: true)
@@ -752,8 +803,21 @@ check(ScopedPopupClick.findPressable(at: oneOutside, in: pressableRoot)?.id == 1
       && !ScopedPopupClick.pressDiscoveredEditor(editor: .focusOnly, pointInsideFrame: false)
       && ScopedPopupClick.pressDiscoveredEditor(editor: .focusOnly, pointInsideFrame: true)
       && ScopedPopupClick.pressDiscoveredEditor(editor: .writable, pointInsideFrame: false)
-      && ScopedPopupClick.pressDiscoveredEditor(editor: .none, pointInsideFrame: false),
-      "executes pressDiscoveredEditor: a focus-only field found one point outside its frame is not pressed; a writable control keeps the slop")
+      && ScopedPopupClick.pressDiscoveredEditor(editor: .none, pointInsideFrame: false)
+      && !ScopedPopupClick.pressClassifiedFallback(searched: .focusOnly, searchedInside: false,
+                                                   classified: nil, classifiedInside: nil)
+      && ScopedPopupClick.pressClassifiedFallback(searched: .writable, searchedInside: false,
+                                                  classified: nil, classifiedInside: nil)
+      && ScopedPopupClick.pressClassifiedFallback(searched: .none, searchedInside: false,
+                                                  classified: nil, classifiedInside: nil)
+      && !ScopedPopupClick.pressClassifiedFallback(searched: .focusOnly, searchedInside: false,
+                                                   classified: .focusOnly, classifiedInside: false)
+      && ScopedPopupClick.pressClassifiedFallback(searched: .focusOnly, searchedInside: false,
+                                                  classified: .writable, classifiedInside: false)
+      && ScopedPopupClick.fallbackEditorIdentified(editor: .writable)
+      && ScopedPopupClick.fallbackEditorIdentified(editor: .focusOnly)
+      && !ScopedPopupClick.fallbackEditorIdentified(editor: .none),
+      "executes pressDiscoveredEditor, pressClassifiedFallback and fallbackEditorIdentified: a failed second classification of a focus-only field outside its frame is not pressed; a writable control keeps the slop; the pressed fallback field is named")
 
 let webGroup = control("AXGroup", web: true)
 let leftDisplay = CGRect(x: -100, y: 0, width: 100, height: 100)
@@ -794,20 +858,29 @@ check(actions.contains("cell: directCell") && actions.contains("popupCapability"
 check(actions.contains("ScopedPopupClick.admit"), "findActionable uses the shared depth budget")
 check(actions.contains("ScopedPopupClick.fallbackHit"),
       "findActionable calls fallbackHit, so a focus-only field needs its real frame; this file check does not execute the AX reader")
-check(actions.contains("pressDiscoveredEditor(editor: editorHit, pointInsideFrame: insideFrame)"),
-      "the fallback press calls pressDiscoveredEditor before pressTarget; this file check does not execute the AX reader")
-check(actions.contains("ScopedPopupClick.editorTap") && actions.contains("editorPressIndex")
+check(actions.contains("pressClassifiedFallback(")
+      && actions.contains("searched: fallback.editor")
+      && actions.contains("fallbackEditorIdentified(")
+      && actions.contains("verifiedEditor = element"),
+      "the fallback press calls pressClassifiedFallback and records that field before pressTarget; this file check does not execute the AX reader")
+check(actions.contains("ScopedPopupClick.editorTap")
       && actions.contains("editorNeedsButtonProbe(role: kind.role, subrole: kind.subrole)")
       && actions.contains("editorRole: kind.role, editorSubrole: kind.subrole")
       && actions.contains("editorTapAfterProbe")
+      && actions.contains("complete: roles.count == offset")
+      && actions.contains("ScopedPopupClick.editorProbe(")
+      && actions.contains("fieldWalkStep(")
       && !actions.contains("access.readString(editor, kAXRoleAttribute)"),
-      "the tap reuses the role editorKind already read and does not probe a plain text area; this file check does not execute the AX reader")
+      "the tap reuses the role editorKind already read, keeps a partial button probe, and does not probe a plain text area; this file check does not execute the AX reader")
 check(actions.contains("verifiedClickIdentifiesEditor") && actions.contains("deliverVerifiedEditor")
-      && actions.contains("finishPointerClick"),
-      "a verified click, including one deferred through finishPointerClick, names its field only after it lands; this file check does not execute the AX reader")
+      && actions.contains("finishPointerClick")
+      && actions.contains("sameElement: CFEqual(target, verifiedEditor)"),
+      "a verified click, including one deferred through finishPointerClick, names its field only when that same element was clicked; this file check does not execute the AX reader")
 check(actions.contains("AXSelectedTextRanges") && actions.contains("AXSharedTextUIElements")
-      && actions.contains("appKitTextView: appKitTextView"),
-      "editorKind passes the AppKit text-view presence into acceptsTyping; this file check does not execute the AX reader. The executed decision is acceptsTyping")
+      && actions.contains("appKitTextView: appKitTextView")
+      && actions.contains("appKitMarkersBlockTyping(")
+      && actions.contains("attributePresence(error: error)"),
+      "editorKind passes marker presence through appKitMarkersBlockTyping into acceptsTyping; this file check does not execute the AX reader. The executed decision is attributePresence, appKitMarkersBlockTyping and acceptsTyping")
 check(actions.contains("ScopedPopupClick.rowCommit") && actions.contains("rowCoverBeforeWrite")
       && actions.contains("observedBounds: reading.bounds") && actions.contains("grantedFrame: frame")
       && actions.contains("titleRead"),

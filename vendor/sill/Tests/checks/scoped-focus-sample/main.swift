@@ -275,6 +275,40 @@ do {
           "executes ScopedFocusSampler.tap and sample: a window share republishes the named editor and not a different editor the point also covers", mac)
 }
 
+// Editor 7 replaces its focused child after the keyboard was dismissed. A failed tap names editor 8.
+// The child change must not publish editor 7. Once editor 8 is the focused editor, it may.
+do {
+    let mac = FakeMac()
+    let sampler = Sampler(scope: scope, requiresTapForFocus: false)
+    mac.focus = .init(state: .text, editor: 7, focused: 71)
+    mac.frames[8] = editorRect
+    mac.run(sampler)
+    mac.focus = .init(state: .text, editor: 7, focused: 72)
+    sampler.tap(at: inEditor, now: mac.clock, element: 8)
+    mac.clock += 0.1
+    let missed = sampler.sample(mac.io)
+    check(mac.texts.count == 1 && missed.publish == nil && sampler.focus.editor == 7 && sampler.focus.focused == 72,
+          "executes ScopedFocusSampler.tap and sample: a failed tap naming editor 8 does not publish editor 7 when its focused child changed from 71 to 72", mac)
+    mac.focus = .init(state: .text, editor: 8, focused: 81)
+    mac.clock += 0.1
+    let landed = sampler.sample(mac.io)
+    check(landed.publish?.state == .text && sampler.focus.editor == 8,
+          "executes ScopedFocusSampler.sample: editor 8 opens the keyboard once it takes focus", mac)
+}
+
+do {
+    let mac = FakeMac()
+    let sampler = Sampler(scope: scope, requiresTapForFocus: false)
+    mac.focus = .init(state: .text, editor: editor, focused: 71)
+    mac.run(sampler)
+    mac.focus = .init(state: .text, editor: editor, focused: 72)
+    sampler.tap(at: inEditor, now: mac.clock, element: editor)
+    mac.clock += 0.1
+    let again = sampler.sample(mac.io)
+    check(again.publish?.state == .text && sampler.focus.editor == editor && sampler.focus.focused == 72,
+          "executes ScopedFocusSampler.sample: a re-tap of the same editor publishes when its focused child changed", mac)
+}
+
 // The window share's window check takes real time too: it asks the window server for the window's live
 // bounds even with the element cached. Its editor reads keep the budget from the sample's start, as before.
 // With the review's timings (a 20 ms window check, a context read that takes 222 ms over several reads, a
