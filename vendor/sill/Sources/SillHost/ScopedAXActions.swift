@@ -597,18 +597,22 @@ final class ScopedAXActions {
                             section: AXUIElement? = nil, cell: AXUIElement? = nil,
                             unreadablePopup: AXUIElement? = nil) -> ScopedPopupClick.Refusal? {
         let access = ScopedAXAccess()
-        func gate(_ hit: ScopedPopupClick.Hit) -> ScopedPopupClick.Gate {
+        func gate(_ hit: ScopedPopupClick.Hit, uncovered: Bool? = nil) -> ScopedPopupClick.Gate {
             ScopedPopupClick.rowWriteGate(
                 allowsAction: allowsAction(), trusted: AXIsProcessTrusted(), secureInput: IsSecureEventInputEnabled(),
                 launchMatches: NSRunningApplication(processIdentifier: pid).map { launched.matches($0) } == true,
                 windowFocused: WindowSizer.isFocused(window, pid: pid), justFocused: justFocused,
-                pointInside: ScopedPopupClick.strictlyInside(point, frame), uncovered: pointUncovered(point), hit: hit)
+                pointInside: ScopedPopupClick.strictlyInside(point, frame), uncovered: uncovered ?? pointUncovered(point),
+                hit: hit)
         }
         let screen = ScopedPopupClick.Hit(ownerMatches: true, unprotected: true, inWindow: true, coversTarget: true)
         if let refusal = ScopedPopupClick.refusal(gate(screen)) { return refusal }
+        // The last cover query runs before the fresh hit is classified, not after it: a checkbox that appears
+        // only in that query is then what the hit returns, and a row write is not decided on a hit read before it.
+        let uncovered = pointUncovered(point)
         return ScopedPopupClick.refusal(gate(rowHit(at: point, row: row, container: container, access: access,
                                                     allowsAction: allowsAction, leaf: leaf, section: section,
-                                                    cell: cell, unreadablePopup: unreadablePopup)))
+                                                    cell: cell, unreadablePopup: unreadablePopup), uncovered: uncovered))
     }
 
     /// The system's element at `point`, and this app's own element there, for a row selection: owned by this app,
