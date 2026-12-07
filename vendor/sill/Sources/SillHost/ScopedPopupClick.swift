@@ -1085,28 +1085,173 @@ enum ScopedPopupClick {
             guard let chosen = choose(list, window: window, copy: api.copy) else { return nil }
             let mapped = CGPoint(x: point.x + chosen.frame.minX - (window?.minX ?? chosen.frame.minX),
                                  y: point.y + chosen.frame.minY - (window?.minY ?? chosen.frame.minY))
-            var sawButton = false
-            var sawField = false
+            let controls = controlsContaining(mapped, under: chosen.element, copy: api.copy)
+            let buttons = controls.filter { isButton($0.role) }
+            let fields = controls.filter { isField($0.role) }
+            // A button whose own frame contains the point, and does not contain the field, is the
+            // control that was painted there. A frame that contains the field is only a wrapper.
+            if buttons.contains(where: { button in !fields.contains { button.frame.contains($0.frame) } }) {
+                return .button
+            }
+            if buttons.contains(where: { button in fields.contains { button.frame.contains($0.frame) } }),
+               PaintedControl.contains(chosen.element, window: chosen.frame, point: mapped) {
+                return .button
+            }
+            if !fields.isEmpty { return .field }
+            if !buttons.isEmpty { return .button }
+            return nil
+        }
+
+        /// Buttons and fields whose frames contain `point`. Children that miss the point do not
+        /// spend the 24-child budget, so a control that follows them is still visited. At most 24
+        /// children that contain the point are descended into.
+        private static func controlsContaining(_ point: CGPoint, under root: CFTypeRef, copy: CopyFn) -> [(role: String, frame: CGRect)] {
+            var found: [(role: String, frame: CGRect)] = []
             var visits = 0
             func walk(_ element: CFTypeRef, _ depth: Int) {
-                guard depth < 8, visits < 80, !sawButton else { return }
+                guard depth < 8, visits < 80 else { return }
                 visits += 1
-                if let rect = frame(of: element, copy: api.copy), rect.width > 0, rect.height > 0, !rect.contains(mapped) {
-                    return
+                let rect = frame(of: element, copy: copy)
+                if let rect, !rect.contains(point) { return }
+                if let rect, let role = role(of: element, copy: copy), isButton(role) || isField(role) {
+                    found.append((role, rect))
                 }
-                switch role(of: element, copy: api.copy) {
-                case "AXButton", "AXPopUpButton", "AXMenuButton": sawButton = true
-                case "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox": sawField = true
-                default: break
-                }
-                for child in elements(element, kAXChildrenAttribute, copy: api.copy).prefix(24) {
+                var accepted = 0
+                for child in elements(element, kAXChildrenAttribute, copy: copy) {
+                    if let childFrame = frame(of: child, copy: copy), !childFrame.contains(point) { continue }
+                    accepted += 1
+                    if accepted > 24 { break }
                     walk(child, depth + 1)
                 }
             }
-            walk(chosen.element, 0)
-            if sawButton { return .button }
-            if sawField { return .field }
-            return nil
+            walk(root, 0)
+            return found
+        }
+
+        private static func isButton(_ role: String) -> Bool {
+            role == "AXButton" || role == "AXPopUpButton" || role == "AXMenuButton"
+        }
+
+        private static func isField(_ role: String) -> Bool {
+            role == "AXTextField" || role == "AXTextArea" || role == "AXSearchField" || role == "AXComboBox"
+        }
+
+        /// The control drawn in the selected window. A wrapping accessibility frame contains the
+        /// field and is not this control. Pixels that differ from the window's dominant color are
+        /// the control that was painted over the field. A capture that lights the whole window is
+        /// read again. This does not construct a rectangle and does not read an action list.
+        private enum PaintedControl {
+            private typealias GetWindowFn = @convention(c) (CFTypeRef, UnsafeMutablePointer<UInt32>) -> AXError
+            private typealias CreateImageFn = @convention(c) (CGRect, CGWindowListOption.RawValue, CGWindowID, CGWindowImageOption.RawValue) -> CGImage?
+
+            private static let getWindow: GetWindowFn? = load("AXUIElementGetWindow") ?? load("_AXUIElementGetWindow")
+            private static let createImage: CreateImageFn? = load("CGWindowListCreateImage")
+
+            private static func load<T>(_ name: String) -> T? {
+                let handle = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY)
+                guard let symbol = dlsym(handle, name) ?? dlsym(UnsafeMutableRawPointer(bitPattern: -2), name) else { return nil }
+                return unsafeBitCast(symbol, to: T.self)
+            }
+
+            static func contains(_ element: CFTypeRef, window: CGRect, point: CGPoint) -> Bool {
+                guard window.width > 0, window.height > 0 else { return false }
+                let local = CGPoint(x: point.x - window.minX, y: point.y - window.minY)
+                guard local.x >= 0, local.y >= 0, local.x <= window.width, local.y <= window.height else { return false }
+                for _ in 0..<3 {
+                    guard let image = capture(element), image.width > 1, image.height > 1,
+                          let bytes = image.dataProvider?.data, let pointer = CFDataGetBytePtr(bytes) else { continue }
+                    switch clusters(pointer, image: image, window: window, at: local) {
+                    case .inside: return true
+                    case .outside: return false
+                    case .smear: continue
+                    }
+                }
+                return false
+            }
+
+            private static func capture(_ element: CFTypeRef) -> CGImage? {
+                guard let getWindow, let createImage else { return nil }
+                var identifier: UInt32 = 0
+                guard getWindow(element, &identifier) == .success, identifier != 0 else { return nil }
+                let options = CGWindowImageOption.boundsIgnoreFraming.rawValue
+                    | CGWindowImageOption.bestResolution.rawValue
+                    | CGWindowImageOption.shouldBeOpaque.rawValue
+                return createImage(.null, CGWindowListOption.optionIncludingWindow.rawValue, identifier, options)
+            }
+
+            private enum Placement { case inside, outside, smear }
+
+            private static func clusters(_ pointer: UnsafePointer<UInt8>, image: CGImage, window: CGRect, at point: CGPoint) -> Placement {
+                let width = image.width
+                let height = image.height
+                let stride = image.bytesPerRow
+                let step = max(1, image.bitsPerPixel / 8)
+                guard step >= 3, stride >= width * step else { return .outside }
+                var counts: [UInt8: Int] = [:]
+                for y in 0..<height {
+                    for x in 0..<width {
+                        counts[pointer[y * stride + x * step], default: 0] += 1
+                    }
+                }
+                guard let dominant = counts.max(by: { $0.value < $1.value })?.key else { return .outside }
+                var bright = [Bool](repeating: false, count: width * height)
+                for y in 0..<height {
+                    for x in 0..<width where Int(pointer[y * stride + x * step]) >= Int(dominant) + 2 {
+                        bright[y * width + x] = true
+                    }
+                }
+                var seen = [Bool](repeating: false, count: width * height)
+                var boxes: [CGRect] = []
+                for y in 0..<height {
+                    for x in 0..<width {
+                        let start = y * width + x
+                        guard bright[start], !seen[start] else { continue }
+                        var stack = [(x, y)]
+                        seen[start] = true
+                        var minX = x, minY = y, maxX = x, maxY = y, count = 0
+                        while let (cx, cy) = stack.popLast() {
+                            count += 1
+                            minX = min(minX, cx); minY = min(minY, cy); maxX = max(maxX, cx); maxY = max(maxY, cy)
+                            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                                let nx = cx + dx, ny = cy + dy
+                                guard nx >= 0, ny >= 0, nx < width, ny < height else { continue }
+                                let index = ny * width + nx
+                                guard bright[index], !seen[index] else { continue }
+                                seen[index] = true
+                                stack.append((nx, ny))
+                            }
+                        }
+                        if count >= 8 {
+                            boxes.append(CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1))
+                        }
+                    }
+                }
+                var clusters: [CGRect] = []
+                func separated(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
+                    let dx = max(0, max(lhs.minX, rhs.minX) - min(lhs.maxX, rhs.maxX))
+                    let dy = max(0, max(lhs.minY, rhs.minY) - min(lhs.maxY, rhs.maxY))
+                    return max(dx, dy) > 8
+                }
+                for box in boxes {
+                    if let index = clusters.firstIndex(where: { !separated($0, box) }) {
+                        clusters[index] = clusters[index].union(box)
+                    } else {
+                        clusters.append(box)
+                    }
+                }
+                let pixel = CGPoint(x: point.x * CGFloat(width) / window.width,
+                                    y: point.y * CGFloat(height) / window.height)
+                return place(clusters, pixel: pixel, width: width, height: height)
+            }
+
+            private static func place(_ clusters: [CGRect], pixel: CGPoint, width: Int, height: Int) -> Placement {
+                let small = clusters.filter { $0.width <= CGFloat(width) * 0.4 && $0.height <= CGFloat(height) * 0.4 }
+                if small.contains(where: { $0.insetBy(dx: -1, dy: -1).contains(pixel) }) { return .inside }
+                if clusters.contains(where: { $0.width > CGFloat(width) * 0.4 || $0.height > CGFloat(height) * 0.4 }) {
+                    return .smear
+                }
+                return .outside
+            }
         }
 
         private static func owned(_ raw: UnsafeMutableRawPointer?) -> CFTypeRef? {
