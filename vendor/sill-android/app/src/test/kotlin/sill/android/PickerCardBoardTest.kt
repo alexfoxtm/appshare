@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import sill.protocol.DesignTokens
 import sill.protocol.WindowPicker
 
 class PickerCardBoardTest {
@@ -20,6 +21,14 @@ class PickerCardBoardTest {
         failure: String? = null,
         note: String? = null,
     ) = PickerCardBoard.Input(phase, choices, query, installed, searching, failure, "offer", note)
+
+    @Test fun galaxyAppsRowsMatchTheIphoneCardSize() {
+        val gutters = DesignTokens.Layout.GUTTER_DP * 2
+        assertEquals(44, PickerCardBoard.Chrome.COMPACT_ROW_DP)
+        assertEquals(2, PickerCardBoard.compactRowColumns(752 - gutters))
+        assertEquals(1, PickerCardBoard.compactRowColumns(360 - gutters))
+        assertEquals(12, PickerCardBoard.Chrome.GRID_GAP_DP)
+    }
 
     @Test fun columnsFollowTheIphoneBreaksAndRefreshAfterFourSeconds() {
         assertEquals(1, PickerCardBoard.columnCount(339))

@@ -484,7 +484,11 @@ private class CardWrap(context: Context) : ViewGroup(context) {
 
     private fun columnsFor(widthPx: Int): Int {
         val dp = widthDp(widthPx)
-        val count = if (usesCards()) PickerCardBoard.columnCount(dp) else PickerCardBoard.rowColumns(dp)
+        val count = when {
+            usesCards() -> PickerCardBoard.columnCount(dp)
+            compactRows -> PickerCardBoard.compactRowColumns(dp)
+            else -> PickerCardBoard.rowColumns(dp)
+        }
         return count.coerceAtLeast(1)
     }
 
@@ -603,7 +607,7 @@ private class ThumbCard(context: Context) : View(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(dp(1))
         if (!hasThumbnail) {
-            setMeasuredDimension(width, dp(52))
+            setMeasuredDimension(width, dp(PickerCardBoard.Chrome.COMPACT_ROW_DP))
             return
         }
         val pad = dp(PickerCardBoard.Chrome.CARD_PADDING_DP)
