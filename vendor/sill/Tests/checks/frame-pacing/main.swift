@@ -437,7 +437,10 @@ check(early.repeatsEarly && homeFrame(true, .init(), at: 110.1, &early) == .send
 // The keyframe asked for after a pause can go out and still be lost behind the path. One more
 // request then uses the 0.25 s delay. An unanswered request keeps its 2 s. Sill #450 fa22ee7b.
 var quick = runningHome(at: 100)
-check(quick.quickLeft == 0 && !quick.quickArmed, "a running home viewer has no quick repeat")
+check(quick.quickLeft == 1 && quick.quickArmed,
+      "the recovery inside a running home viewer keeps one quick repeat")
+quick.clearEarlyRecovery()
+check(quick.quickLeft == 0 && !quick.quickArmed, "clearing that recovery leaves no quick repeat")
 check(homeFrame(false, .init(messages: 3), at: 110, &quick) == .drop(askNow: true)
       && quick.oneOffLoss && quick.quickLeft == FramePacing.quickRepeats && !quick.quickArmed,
       "a loss after keeping up is a one-off with one quick repeat")
@@ -459,9 +462,14 @@ check(quick.canRepeatEarly(legacyHome: true, backlog: .init())
       "that follower's request is due 0.25 s after the first, not 2 s")
 quick.requestedRecovery(uptime: 500.25)
 check(quick.quickLeft == 0 && !quick.quickArmed, "the quick repeat is spent")
+check(homeFrame(true, .init(), at: 110.3, &quick) == .send(parameterSets: true)
+      && quick.quickLeft == 0 && !quick.quickArmed,
+      "the keyframe after the quick request does not refill it")
 check(homeFrame(false, .init(messages: 3), at: 110.4, &quick) == .drop(askNow: false)
       && quick.quickLeft == 0 && !quick.canRepeatEarly(legacyHome: true, backlog: .init()),
       "a further loss before it keeps up brings no new quick repeat")
+check(homeFrame(true, .init(), at: 110.5, &quick) == .send(parameterSets: true) && quick.quickLeft == 0,
+      "the picture is back, still without a quick repeat")
 check(homeFrame(false, .init(messages: 3), at: 112.5, &quick) == .drop(askNow: true)
       && quick.oneOffLoss && quick.quickLeft == 1 && !quick.quickArmed,
       "kept up for 2 s: the next loss is a one-off with a quick repeat again")
