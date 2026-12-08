@@ -403,6 +403,42 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         forgetTyped()
         sendPointer(.leftDown, at: point, clamped: false)
         sendPointer(.leftUp, at: point, clamped: false)
+        showTapRipple(at: point)
+    }
+
+    /// A small ring where a finger tap landed on the picture. There is no cursor, so this is the
+    /// cue. It is drawn after the click is sent, takes no touches, and a letterbox tap never reaches it.
+    private func showTapRipple(at point: CGPoint) {
+        let diameter: CGFloat = 28
+        let ripple = UIView(frame: CGRect(
+            x: point.x - diameter / 2,
+            y: point.y - diameter / 2,
+            width: diameter,
+            height: diameter
+        ))
+        ripple.isUserInteractionEnabled = false
+        ripple.isOpaque = false
+        ripple.backgroundColor = UIColor.white.withAlphaComponent(0.32)
+        ripple.layer.cornerRadius = diameter / 2
+        ripple.layer.borderWidth = 1
+        ripple.layer.borderColor = UIColor.black.withAlphaComponent(0.4).cgColor
+        let reduceMotion = UIAccessibility.isReduceMotionEnabled
+        if !reduceMotion {
+            ripple.transform = CGAffineTransform(scaleX: 0.75, y: 0.75)
+        }
+        addSubview(ripple)
+        UIView.animate(
+            withDuration: reduceMotion ? 0.12 : 0.18,
+            delay: 0,
+            options: [.curveEaseOut, .allowUserInteraction]
+        ) {
+            if !reduceMotion {
+                ripple.transform = CGAffineTransform(scaleX: 1.45, y: 1.45)
+            }
+            ripple.alpha = 0
+        } completion: { _ in
+            ripple.removeFromSuperview()
+        }
     }
 
     /// Whole-host direct touch can drag. A scoped grant only accepts completed clicks.
