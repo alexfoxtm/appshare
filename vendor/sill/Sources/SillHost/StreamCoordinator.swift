@@ -6734,6 +6734,31 @@ extension StreamCoordinator {
         }
     }
 
+    /// Kind 222 from the live grant's recipient: one finished text stroke, replayed and released before return.
+    fileprivate func handleScopedSelectDrag(_ message: StreamMessage, share: ScopedWindowShare) {
+        guard message.payload.count <= ScopedSelectDrag.maxPayloadBytes,
+              !share.backgroundPaused, !share.switchingSibling, !share.refitting,
+              captureAllowed(), allowsScopedAX(share),
+              ownsScopedControl(share, for: share.publication.recipient),
+              let window = share.fitElement else { return }
+        let drag = LiveScopedSelectDrag(
+            window: window,
+            pid: share.process.processIdentifier,
+            windowID: share.window.windowID,
+            frame: share.frame,
+            launched: share.launched,
+            sessionTap: share.usesPanelPointer,
+            allowsAction: scopedActionAllowed(share),
+            pointUncovered: { point, windowID, pid, expected in
+                ScopedAXActions.pointUncovered(point, windowID: windowID, pid: pid,
+                                               expectedBounds: expected, checkNotificationCenterOverlay: true)
+            })
+        if ScopedSelectDragDriver.replay(message.payload, grant: share.publication.generation,
+                                         frame: share.frame, environment: drag, mouse: drag) {
+            capture.boostAdaptive(scope: share.publication.generation)
+        }
+    }
+
     /// Kind 204 from the live grant's recipient: listen or stop, for this grant's token only.
     fileprivate func handleScopedAudioListen(_ message: StreamMessage, share: ScopedWindowShare) {
         guard message.payload.count <= ScopedAudioListen.maxPayloadBytes,
@@ -11029,6 +11054,10 @@ extension StreamCoordinator {
         }
         if message.kind == .scopedDividerDrag {
             handleScopedDividerDrag(message, share: share)
+            return
+        }
+        if message.kind == .scopedSelectDrag {
+            handleScopedSelectDrag(message, share: share)
             return
         }
         if message.kind == .unlockDialog {

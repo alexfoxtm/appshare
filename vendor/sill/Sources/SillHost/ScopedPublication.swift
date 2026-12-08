@@ -24,7 +24,7 @@ final class ScopedPublication: @unchecked Sendable {
             }
             switch kind {
             case .input, .fetchMenu, .pressMenuItem, .scopedFieldEdit, .inlineFieldEdit, .scopedDividerDrag, .scopedSlider,
-                 .unlockDialog:
+                 .unlockDialog, .scopedSelectDrag:
                 return control
             case .clipboard: return clipboard
             case .microphone: return microphone

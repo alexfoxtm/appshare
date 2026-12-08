@@ -151,6 +151,7 @@ public enum StreamMessageKind: UInt8 {
     case approval = 220 // both ways: one sudo approval frame. The phone signs it. The Mac password is not typed.
     case unlockDialog = 221 // both ways: JSON UnlockDialog, the shared app's existing Mac unlock card, only for a
                             // device whose hello said `unlockDialog` 2. Older readers map it to `unknown` and skip it
+    case scopedSelectDrag = 222 // device → host: JSON ScopedSelectDrag, one finished text-selection stroke after lift
     case unknown = 255       // never sent: what parseHeader yields for a kind this build does not know
 }
 

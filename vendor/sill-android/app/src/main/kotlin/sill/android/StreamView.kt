@@ -84,6 +84,7 @@ import sill.protocol.ScopedFrameRate
 import sill.protocol.ScreenSignIn
 import sill.protocol.SessionThumbnails
 import sill.protocol.ScopedPointer
+import sill.protocol.ScopedSelectDrag
 import sill.protocol.ScopedSlider
 import sill.protocol.ScopedSliderAdjuster
 import sill.protocol.Shortcuts
@@ -5245,6 +5246,9 @@ class StreamView(
         private val velocity = VelocityTracker()
         private val momentum = Momentum()
         private val stroke = PictureStroke()
+        private var selectStroke: ScopedSelectDrag.Recorder? = null
+        private var selectMoved = false
+        private var selectClosed = false
         private val divider = ScopedDividerDrag()
         /** The rest of this finger follows a divider cancel, so it cannot also tap or scroll. */
         private var swallowDivider = false
@@ -5578,6 +5582,59 @@ class StreamView(
             twoDownTime = SystemClock.uptimeMillis()
         }
 
+        /** A scoped hold that has passed the slop. Samples stay in the picture. Letterbox points are skipped. */
+        private fun noteSelect(x: Float, y: Float) {
+            if (selectClosed) return
+            if (selectStroke == null && hypot(x - downX, y - downY) <= slop) return
+            selectMoved = true
+            val point = scopedPicturePoint(x, y) ?: return
+            val recorder = selectStroke ?: run {
+                val grant = ScopedSelectDrag.grant(hostList) ?: run { selectClosed = true; return }
+                val anchor = scopedPicturePoint(downX, downY) ?: run { selectClosed = true; return }
+                val rect = videoRect()
+                val created = ScopedSelectDrag.Recorder(
+                    grant,
+                    rect.width().toDouble().coerceAtLeast(1.0),
+                    rect.height().toDouble().coerceAtLeast(1.0),
+                    downTime,
+                )
+                if (!created.sample(anchor.first, anchor.second)) {
+                    selectClosed = true
+                    return
+                }
+                selectStroke = created
+                stroke.silence()
+                created
+            }
+            if (recorder.grant != ScopedSelectDrag.grant(hostList)) {
+                dropSelect()
+                selectMoved = true
+                selectClosed = true
+                return
+            }
+            recorder.sample(point.first, point.second)
+        }
+
+        /** One finished stroke after lift. Nothing is sent when the path never made two picture points. */
+        private fun finishSelect(x: Float, y: Float) {
+            noteSelect(x, y)
+            val body = selectStroke?.body(SystemClock.uptimeMillis())
+            dropSelect()
+            body?.let { send(it) }
+            if (scrollOpen) endPictureScroll(coast = false)
+            stroke.reset()
+            mode = Mode.NONE
+            scrollRejected = false
+            pinchTook = false
+            secondFinger = false
+        }
+
+        private fun dropSelect() {
+            selectStroke = null
+            selectMoved = false
+            selectClosed = false
+        }
+
         /** Picture gestures for one window. Continuous when the host asks, otherwise one vertical page. */
         private fun scopedDirect(e: MotionEvent): Boolean {
             if (PictureScroll.offered(hostList)) return continuousDirect(e)
@@ -5603,6 +5660,13 @@ class StreamView(
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> {
                     if (dividerExtra()) return true
+                    if (selectMoved) {
+                        main.removeCallbacks(holdRunnable)
+                        dropSelect()
+                        stroke.silence()
+                        mode = Mode.NONE
+                        return true
+                    }
                     main.removeCallbacks(holdRunnable)
                     secondFinger = true
                     val index = e.actionIndex
@@ -5628,7 +5692,14 @@ class StreamView(
                     }
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (followDivider(e.x, e.y)) return true
+                    if (followDivider(e.x, e.y)) {
+                        dropSelect()
+                        return true
+                    }
+                    if (mode == Mode.HELD && (selectMoved || hypot(e.x - downX, e.y - downY) > slop)) {
+                        noteSelect(e.x, e.y)
+                        return true
+                    }
                     if (stroke.owner == PictureStroke.Owner.SILENT) return true
                     trackPictureFingers(e)
                     when (stroke.classify(slop.toDouble())) {
@@ -5658,6 +5729,12 @@ class StreamView(
                     }
                 }
                 MotionEvent.ACTION_POINTER_UP -> {
+                    if (selectMoved) {
+                        dropSelect()
+                        stroke.silence()
+                        mode = Mode.NONE
+                        return true
+                    }
                     val before = stroke.tracked()
                     val lift = stroke.up(e.getPointerId(e.actionIndex))
                     if (!lift.last && lift.owner == PictureStroke.Owner.SCROLL) {
@@ -5672,8 +5749,15 @@ class StreamView(
                     }
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (finishDivider(e.x, e.y)) return true
+                    if (finishDivider(e.x, e.y)) {
+                        dropSelect()
+                        return true
+                    }
                     main.removeCallbacks(holdRunnable)
+                    if (selectMoved) {
+                        finishSelect(e.x, e.y)
+                        return true
+                    }
                     val index = e.actionIndex
                     if (stroke.owner == PictureStroke.Owner.SCROLL) {
                         stroke.move(e.getPointerId(index), e.getX(index).toDouble(), e.getY(index).toDouble())
@@ -5811,9 +5895,11 @@ class StreamView(
 
         /** The divider grant changed. Do not write the old stroke onto the new window. */
         fun dropDivider() {
+            val selecting = selectMoved || selectStroke != null
+            dropSelect()
             val dragging = divider.suppressClick
             divider.drop()
-            if (!dragging) return
+            if (!dragging && !selecting) return
             swallowDivider = true
             stroke.silence()
             mode = Mode.NONE
@@ -5825,7 +5911,15 @@ class StreamView(
                 cancelGesture()
                 return
             }
-            val body = divider.cancel() ?: return
+            val selecting = selectMoved || selectStroke != null
+            if (selecting) dropSelect()
+            val body = divider.cancel() ?: run {
+                if (selecting) {
+                    stroke.silence()
+                    mode = Mode.NONE
+                }
+                return
+            }
             send(body)
             swallowDivider = true
             stroke.silence()
@@ -5844,6 +5938,11 @@ class StreamView(
         }
 
         fun scrollGrantChanged(previous: WindowList?, latest: WindowList) {
+            if ((selectMoved || selectStroke != null) &&
+                ScopedSelectDrag.grant(previous) != ScopedSelectDrag.grant(latest)) {
+                cancelGesture(notify = false)
+                return
+            }
             val pendingTap = mode == Mode.PENDING || mode == Mode.HELD || rel == Rel.PENDING || rel == Rel.HELD
             if (PictureScroll.cancelsTouch(PictureScroll.grant(previous), latest, pendingTap)) {
                 cancelGesture(notify = false)
@@ -5859,6 +5958,7 @@ class StreamView(
         private fun stopInFlight(notify: Boolean) {
             main.removeCallbacks(holdRunnable)
             main.removeCallbacks(relHold)
+            dropSelect()
             if (notify) divider.cancel()?.let { send(it) } else divider.drop()
             swallowDivider = false
             if (scrollOpen) {
@@ -5894,6 +5994,7 @@ class StreamView(
         private fun legacyScopedDirect(e: MotionEvent): Boolean {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    dropSelect()
                     momentum.stop()
                     mode = Mode.PENDING
                     downX = e.x; downY = e.y; lastX = e.x; lastY = e.y
@@ -5903,13 +6004,22 @@ class StreamView(
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> {
                     if (dividerExtra()) return true
+                    if (selectMoved) {
+                        main.removeCallbacks(holdRunnable)
+                        dropSelect()
+                        mode = Mode.NONE
+                        return true
+                    }
                     main.removeCallbacks(holdRunnable)
                     if (e.pointerCount == 2) {
                         mode = Mode.TWO
                         startTwo(e)
                     } else mode = Mode.NONE
                 }
-                MotionEvent.ACTION_MOVE -> if (followDivider(e.x, e.y)) return true else when (mode) {
+                MotionEvent.ACTION_MOVE -> if (followDivider(e.x, e.y)) {
+                    dropSelect()
+                    return true
+                } else when (mode) {
                     Mode.PENDING -> if (hypot(e.x - downX, e.y - downY) > slop) {
                         main.removeCallbacks(holdRunnable)
                         mode = Mode.SCROLL
@@ -5917,33 +6027,38 @@ class StreamView(
                         addScoped(e)
                     }
                     Mode.SCROLL, Mode.DRAG -> addScoped(e)
-                    Mode.HELD -> if (hypot(e.x - downX, e.y - downY) > slop) {
-                        mode = Mode.DRAG
-                        lastX = downX; lastY = downY
-                        addScoped(e)
-                    }
+                    Mode.HELD -> if (selectMoved || hypot(e.x - downX, e.y - downY) > slop) noteSelect(e.x, e.y)
                     Mode.TWO -> pinchLocal(e)
                     else -> {}
                 }
                 MotionEvent.ACTION_POINTER_UP -> {
+                    if (selectMoved) {
+                        dropSelect()
+                        mode = Mode.NONE
+                        return true
+                    }
                     if (mode == Mode.TWO && !twoMoved && SystemClock.uptimeMillis() - twoDownTime < 300) {
                         scopedRightAt(twoLastCx, twoLastCy)
                     }
                     mode = Mode.NONE
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (finishDivider(e.x, e.y)) return true
+                    if (finishDivider(e.x, e.y)) {
+                        dropSelect()
+                        return true
+                    }
                     main.removeCallbacks(holdRunnable)
                     when (mode) {
                         Mode.PENDING -> scopedLeftAt(e.x, e.y)
-                        Mode.HELD -> scopedRightAt(e.x, e.y)
+                        Mode.HELD -> if (selectMoved) finishSelect(e.x, e.y) else scopedRightAt(e.x, e.y)
                         Mode.SCROLL, Mode.DRAG -> scopedPicturePoint(downX, downY)?.let { exactPage(it, scopedDx, scopedDy) }
                         else -> {}
                     }
-                    mode = Mode.NONE
+                    if (mode != Mode.NONE) mode = Mode.NONE
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     main.removeCallbacks(holdRunnable)
+                    dropSelect()
                     divider.cancel()?.let { send(it) }
                     swallowDivider = false
                     mode = Mode.NONE

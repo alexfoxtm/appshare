@@ -98,6 +98,8 @@ object Kind {
     const val SCOPED_SLIDER = 219
     /** Both ways: one sudo approval frame. The phone signs; this process never types the Mac password. */
     const val APPROVAL = 220
+    /** Device to host. One finished text-selection stroke. See [ScopedSelectDrag]. */
+    const val SCOPED_SELECT_DRAG = 222
 }
 
 class Message(val kind: Int, val timestamp: Double, val isKeyframe: Boolean, val payload: ByteArray)

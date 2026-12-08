@@ -1480,7 +1480,7 @@ final class ScopedAXActions {
         Self.coverReading(point, windowID: windowID, pid: pid, checkNotificationCenterOverlay: true)
     }
 
-    private static func pointUncovered(_ point: CGPoint, windowID: CGWindowID, pid: pid_t,
+    static func pointUncovered(_ point: CGPoint, windowID: CGWindowID, pid: pid_t,
                                        expectedBounds: CGRect? = nil, checkNotificationCenterOverlay: Bool = false) -> Bool {
         coverReading(point, windowID: windowID, pid: pid, expectedBounds: expectedBounds,
                      checkNotificationCenterOverlay: checkNotificationCenterOverlay).uncovered

@@ -372,6 +372,7 @@ let known: [(StreamMessageKind, UInt8)] = [
     (.scopedSlider, 219),
     (.approval, 220),
     (.unlockDialog, 221),
+    (.scopedSelectDrag, 222),
     (.unknown, 255),
 ]
 for (kind, raw) in known {

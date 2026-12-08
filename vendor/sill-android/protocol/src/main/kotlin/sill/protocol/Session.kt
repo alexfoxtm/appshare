@@ -510,6 +510,10 @@ class Session(
     }
 
     fun input(event: Map<String, Any?>, expectedScope: String? = windowList?.scopedWindowSwitch) {
+        if (event["scopedSelectDrag"] == true) {
+            dispatchSelectDrag(event)
+            return
+        }
         if (ScopedDivider.isDrag(event)) {
             dispatchDivider(event)
             return
@@ -636,6 +640,45 @@ class Session(
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) {
             // Ended.
+        }
+    }
+
+    /**
+     * Kind 222 for the publication this session's latest list still names. The write is dropped
+     * when that grant changed, so a queued stroke cannot land on the next window.
+     */
+    private fun dispatchSelectDrag(event: Map<String, Any?>) {
+        val grant = event["grant"] as? String ?: return
+        val stroke = event["stroke"] as? String ?: return
+        if (!ScopedField.validToken(grant) || !ScopedField.validToken(stroke)) return
+        val held = when (val raw = event["heldMs"]) {
+            is Int -> raw
+            is Long -> if (raw in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) raw.toInt() else return
+            else -> return
+        }
+        if (held !in 0..ScopedSelectDrag.MAX_HELD_MS) return
+        val rawPoints = event["points"] as? List<*> ?: return
+        if (rawPoints.size !in 2..ScopedSelectDrag.MAX_POINTS) return
+        val points = ArrayList<List<Double>>(rawPoints.size)
+        for (item in rawPoints) {
+            val pair = item as? List<*> ?: return
+            if (pair.size != 2) return
+            val x = (pair[0] as? Number)?.toDouble() ?: return
+            val y = (pair[1] as? Number)?.toDouble() ?: return
+            if (!x.isFinite() || !y.isFinite() || x !in 0.0..<1.0 || y !in 0.0..<1.0) return
+            points.add(listOf(x, y))
+        }
+        if (ScopedSelectDrag.grant(windowList) != grant || ended.get()) return
+        val body = linkedMapOf<String, Any?>(
+            "grant" to grant,
+            "stroke" to stroke,
+            "points" to points,
+            "heldMs" to held,
+        )
+        val bytes = Json.bytes(body)
+        if (bytes.size > ScopedSelectDrag.MAX_BYTES) return
+        enqueueSend(Kind.SCOPED_SELECT_DRAG, bytes) {
+            !ended.get() && ScopedSelectDrag.grant(windowList) == grant
         }
     }
 
