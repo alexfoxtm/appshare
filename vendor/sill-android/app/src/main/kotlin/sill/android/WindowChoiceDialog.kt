@@ -554,6 +554,7 @@ internal class WindowChoiceDialog(
         val field = EditText(activity).apply {
             hint = "Search apps and windows"
             contentDescription = "Search apps and windows"
+            tag = FocusKey("search")
             setText(draftQuery)
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -1174,10 +1175,12 @@ internal class WindowChoiceDialog(
         }
 
         override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+            val restoreApp = drill == null && pendingAppRestore && appAnchor != null
             val outerIdentity = !levelsBeside && (
-                revealWindowTop || (drill != null && pendingWindowRestore) || (drill == null && pendingAppRestore)
+                revealWindowTop || (drill != null && pendingWindowRestore) || restoreApp
             )
-            if (outerIdentity) {
+            // A wide pane has no beside column. The card anchor still has to land after the grid rebuilds.
+            if (outerIdentity || (levelsBeside && restoreApp)) {
                 super.onLayout(changed, left, top, right, bottom)
                 restoreOuterIdentity()
                 return
@@ -1644,7 +1647,11 @@ internal class WindowChoiceDialog(
         val appScroll = (root.findTagged(APP_SCROLL) as? ScrollView) ?: if (drill == null) root else null
         val winScroll = (root.findTagged(WINDOW_SCROLL) as? ScrollView) ?: if (drill != null) root else null
         if (appScroll != null && !pendingAppRestore && appScroll.height > 0) {
-            appAnchor = if (appScroll.scrollY <= 0) ScrollAnchor.Top else visibleAnchor(appScroll, "app:")
+            appAnchor = when {
+                appScroll.scrollY <= 0 -> ScrollAnchor.Top
+                else -> visibleAnchor(appScroll, "app:")
+                    ?: visibleAnchor(appScroll, "card:")?.takeIf { !containsTagPrefix(appScroll, "app:") }
+            }
         }
         if (winScroll != null && !pendingWindowRestore && !revealWindowTop && winScroll.height > 0) {
             windowAnchor = if (winScroll.scrollY <= 0) ScrollAnchor.Top else visibleAnchor(winScroll, "win:")
@@ -1692,6 +1699,17 @@ internal class WindowChoiceDialog(
         }
     }
 
+    private fun containsTagPrefix(root: View, prefix: String): Boolean {
+        val tag = root.tag as? String
+        if (tag != null && tag.startsWith(prefix)) return true
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                if (containsTagPrefix(root.getChildAt(index), prefix)) return true
+            }
+        }
+        return false
+    }
+
     private fun View.findTagged(tag: String): View? {
         if (this.tag == tag) return this
         if (this is ViewGroup) {
@@ -1724,7 +1742,9 @@ internal class WindowChoiceDialog(
     private fun focusKeyOf(view: View): FocusKey? {
         (view.tag as? FocusKey)?.let { return it }
         val tag = view.tag as? String ?: return null
-        if (tag.startsWith("app:") || tag.startsWith("win:")) return FocusKey(tag)
+        if (tag.startsWith("app:") || tag.startsWith("win:") || tag.startsWith("card:") || tag.startsWith("segment:")) {
+            return FocusKey(tag)
+        }
         return null
     }
 
@@ -1787,7 +1807,7 @@ internal class WindowChoiceDialog(
             root.findViewWithTag<View>(key)?.takeIf { it.isFocusable }?.let { return it }
             return root.findViewWithTag<View>(id)?.takeIf { it.isFocusable }
         }
-        if (id.startsWith("win:")) {
+        if (id.startsWith("win:") || id.startsWith("card:") || id.startsWith("segment:")) {
             return root.findViewWithTag<View>(id)?.takeIf { it.isFocusable }
         }
         return root.findViewWithTag<View>(key)?.takeIf { it.isFocusable }

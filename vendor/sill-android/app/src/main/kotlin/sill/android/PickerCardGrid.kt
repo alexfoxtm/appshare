@@ -272,6 +272,7 @@ internal class PickerCardGrid(context: Context) : LinearLayout(context) {
     private fun segmentButton(label: String) = Button(context).apply {
         text = label
         contentDescription = label
+        tag = "segment:$label"
         isAllCaps = false
         setOnClickListener {
             val apps = label == PickerCardBoard.APPS
@@ -570,7 +571,10 @@ private class ThumbCard(context: Context) : View(context) {
         this.compactRows = compactRows
         contentDescription = item.spoken
         isClickable = offer != null
-        isFocusable = false
+        // Same contract as a list row: focus can survive a fold, and a touch-mode tap still activates.
+        isFocusable = offer != null
+        isFocusableInTouchMode = false
+        tag = "card:${item.id}"
         minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
         setOnClickListener(if (offer == null) null else OnClickListener { onChoose(item.id) })
         if (compactRows) {
