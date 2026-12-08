@@ -9,12 +9,23 @@ extension InlineFieldEditor where Element == AXUIElement {
     /// exact-element AXValue write edits it (measured on 6.28899.6, Electron 45).
     static var wholeValueBundles: Set<String> { ["com.anthropic.claudefordesktop"] }
 
+    /// Safari's smart search field. Measured on the installed build: AXValue is settable, and the
+    /// caret attributes are not. Confirm by writing AXValue and reading it back.
+    static var safariAddressBundles: Set<String> { ["com.apple.Safari", "com.apple.SafariTechnologyPreview"] }
+    static var safariAddressIdentifier: String { "WEB_BROWSER_ADDRESS_AND_SEARCH_FIELD" }
+
     static func accessibility(process: NSRunningApplication, fieldEditor: ScopedFieldEditor<AXUIElement>) -> InlineFieldEditor {
         let bundle = process.bundleIdentifier
         let claude = bundle.map { wholeValueBundles.contains($0) } == true
         let chrome = bundle == "com.google.Chrome"
+        let safari = bundle.map { safariAddressBundles.contains($0) } == true
         func appIsCurrent() -> Bool {
             !process.isTerminated && process.bundleIdentifier == bundle
+        }
+        func isSafariAddressField(_ field: AXUIElement) -> Bool {
+            guard safari, appIsCurrent(),
+                  (read(field, kAXIdentifierAttribute) as? String) == safariAddressIdentifier else { return false }
+            return ScopedAXAccess.settable(field, kAXValueAttribute, prepare: prepare) == true
         }
         func isWebEditor(_ field: AXUIElement) -> Bool {
             appIsCurrent() && read(field, "AXSelectedTextMarkerRange") != nil
@@ -78,12 +89,14 @@ extension InlineFieldEditor where Element == AXUIElement {
                     return .textControl
                 }
                 return nil
-            }
+            },
+            confirmsAddressValue: isSafariAddressField
         )
         let foreground = ScopedForegroundKeyboard(process: process)
         let keyboard = Keyboard(
             qualifies: { field in
-                appIsCurrent() && foreground.available &&
+                guard !isSafariAddressField(field) else { return false }
+                return appIsCurrent() && foreground.available &&
                     (isWebEditor(field) || !isSelectionSettable(field)) &&
                     ScopedAXAccess.settable(field, kAXSelectedTextRangeAttribute, prepare: prepare) == true
             },

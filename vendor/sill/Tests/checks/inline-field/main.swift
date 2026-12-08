@@ -11,6 +11,10 @@ enum InlineFieldCheck {
         var selection: (Int, Int)
         var textArea = true
         var chromeSearch = false
+        /// Safari address field: AXValue is the edit, and the caret read may stay nil.
+        var addressValue = false
+        /// When false, AXSelectedTextRange cannot be read.
+        var selectionReadable = true
         var composerKeys = false
         var composerUnicode = false
         var richBackspace = false
@@ -43,7 +47,7 @@ enum InlineFieldCheck {
         var string: String { String(decoding: value, as: UTF16.self) }
 
         func makeEditor(ownsFocus: ((Int, UInt64) -> Bool)? = nil) -> InlineFieldEditor<Int> {
-            let keyboard: InlineFieldEditor<Int>.Keyboard? = kind == .rich || composerKeys ? .init(
+            let keyboard: InlineFieldEditor<Int>.Keyboard? = kind == .rich || composerKeys || addressValue ? .init(
                 qualifies: { _ in true },
                 selectedText: { _ in
                     self.selectedTextReadable ? Array(self.value[self.selection.0..<(self.selection.0 + self.selection.1)]) : nil
@@ -92,7 +96,10 @@ enum InlineFieldCheck {
             ) : nil)
             return InlineFieldEditor<Int>(text: .init(
                 value: { _ in self.value },
-                selection: { _ in self.onSelectionRead?(); return self.selection },
+                selection: { _ in
+                    self.onSelectionRead?()
+                    return self.selectionReadable ? self.selection : nil
+                },
                 setSelection: { _, location, length in
                     guard self.settersSucceed, location + length <= self.value.count else { return false }
                     self.selections.append((location, length))
@@ -142,7 +149,8 @@ enum InlineFieldCheck {
                     }
                     if expected.isEmpty || expected == [0x0a] { return .empty }
                     return .uniform(fontSize: self.fontSize, foreground: [1, 1, 1, 1])
-                }
+                },
+                confirmsAddressValue: { _ in self.addressValue }
             ), keyboard: keyboard, ownsFocus: ownsFocus ?? { field, epoch in field == 7 && self.focused && epoch == self.epoch })
         }
     }
@@ -202,7 +210,50 @@ enum InlineFieldCheck {
         await backspace()
         await backspaceFailures()
         await rotation()
+        await safariAddress()
         print("Inline field segment, Claude whole-value and plain drafts, revisions, duplicates, stale, rotation, negotiated Backspace and fail-closed verification passed.")
+    }
+
+    /// Safari's address field confirms by AXValue. A missing caret must not become `.unknown`, and a
+    /// field without that proof must not be written.
+    @MainActor
+    static func safariAddress() async {
+        let hidden = Field(.native, "Hello world", caret: 11)
+        hidden.addressValue = true
+        hidden.selectionReadable = false
+        hidden.textArea = false
+        let hiddenEditor = hidden.makeEditor()
+        hiddenEditor.bind(7, epoch: 1)
+        guard let hiddenGrant = hiddenEditor.grant else {
+            fatalError("Safari address with an unreadable range was not granted")
+        }
+        let appended = await send(hiddenEditor, 0, "!")
+        check(appended?.outcome == .applied && hidden.string == "Hello world!" &&
+              hidden.writes == ["value:Hello world!"] && hidden.selections.isEmpty &&
+              hiddenEditor.grant?.token == hiddenGrant.token,
+              "unreadable Safari address range confirms by AXValue")
+
+        let field = Field(.native, "Hello world", caret: 5)
+        field.addressValue = true
+        field.textArea = false
+        field.afterWrite = { field.selectionReadable = false }
+        field.afterKey = { field.selectionReadable = false }
+        let editor = field.makeEditor()
+        editor.bind(7, epoch: 1)
+        guard let grant = editor.grant else { fatalError("Safari address field was not granted") }
+        let edit = await send(editor, 0, " big")
+        check(edit?.outcome == .applied && field.string == "Hello big world" &&
+              field.writes == ["value:Hello big world"] && field.selections.isEmpty &&
+              editor.grant?.token == grant.token,
+              "matching Safari address value is applied when the caret cannot be read")
+
+        let page = Field(.native, "page", caret: 4)
+        page.selectionReadable = false
+        page.textArea = false
+        let pageEditor = page.makeEditor()
+        pageEditor.bind(7, epoch: 1)
+        check(pageEditor.grant == nil && page.writes.isEmpty,
+              "a value without the Safari address proof is not written")
     }
 
     @MainActor

@@ -35,6 +35,8 @@ final class InlineFieldEditor<Element: Equatable> {
         case selection
         /// Set AXValue to prefix + segment + suffix in a verified plain text control or Claude composer.
         case wholeValue(baseline: [UInt16])
+        /// Safari's address field: write AXValue and accept that readback. Do not type or require a caret.
+        case addressValue
         /// Deliver changed text to the foreground app after proving its exact AX selection.
         case foregroundKeys
     }
@@ -65,6 +67,8 @@ final class InlineFieldEditor<Element: Equatable> {
         let qualifiesWholeValue: (Element) -> Bool
         /// Check the exact field's structure and attributes. Only an existing binding can pass its prior proof.
         let plainTextStyle: (Element, [UInt16], PlainTextStyle?) -> PlainTextStyle?
+        /// The host proved this is the Safari address field. Confirm by AXValue, never by foreground keys.
+        let confirmsAddressValue: (Element) -> Bool
     }
 
     struct Keyboard {
@@ -197,14 +201,30 @@ final class InlineFieldEditor<Element: Equatable> {
     }
 
     private func makeBinding(_ field: Element, epoch: UInt64, fieldTap: String?) -> Binding? {
-        guard ownsFocus(field, epoch), let value = text.value(field), let (caret, length) = text.selection(field) else { return nil }
+        guard ownsFocus(field, epoch), let value = text.value(field) else { return nil }
+        let address = text.confirmsAddressValue(field) && text.valueSettable(field)
+        let caret: Int
+        let length: Int
+        if let selection = text.selection(field) {
+            caret = selection.0
+            length = selection.1
+        } else if address {
+            // The range cannot be read. The editable point is the end of the value that can be read.
+            caret = value.count
+            length = 0
+        } else {
+            return nil
+        }
         let fullSelection = caret == 0 && length == value.count && length > 0
         guard (length == 0 && (0...value.count).contains(caret)) || fullSelection else { return nil }
-        let multiline = text.multiline(field)
+        let multiline = text.multiline(field) && !address
         let wholeValue = text.qualifiesWholeValue(field)
         let backend: Backend
         let style: PlainTextStyle?
-        if wholeValue, text.valueSettable(field),
+        if address {
+            backend = .addressValue
+            style = nil
+        } else if wholeValue, text.valueSettable(field),
            let plainStyle = text.plainTextStyle(field, value, nil),
            (plainStyle == .chromeSearch && fullSelection) ||
                (length == 0 && (plainStyle.isTextControl || (multiline && (Self.pristine(value) || Self.plainDraft(value))))) {
@@ -219,9 +239,12 @@ final class InlineFieldEditor<Element: Equatable> {
         } else {
             return nil
         }
-        guard text.value(field) == value, let (confirmedCaret, confirmedLength) = text.selection(field),
-              confirmedCaret == caret, confirmedLength == length,
-              ownsFocus(field, epoch) else { return nil }
+        guard text.value(field) == value, ownsFocus(field, epoch) else { return nil }
+        if let (confirmedCaret, confirmedLength) = text.selection(field) {
+            guard confirmedCaret == caret, confirmedLength == length else { return nil }
+        } else if !address {
+            return nil
+        }
         let prefix = fullSelection ? [] : Array(value[..<caret])
         let suffix = fullSelection ? [] : Array(value[caret...])
         return Binding(token: UUID().uuidString.lowercased(), field: field, epoch: epoch, fieldTap: fieldTap, backend: backend,
@@ -265,7 +288,11 @@ final class InlineFieldEditor<Element: Equatable> {
     /// The selection must still be collapsed where the remote segment ends, or cover only a verified
     /// trailing inline autocomplete suggestion (or initial select-all URL in Chrome's omnibox).
     private func selectionIntact(_ binding: Binding) -> Bool {
-        guard let (location, length) = text.selection(binding.field) else { return false }
+        guard let (location, length) = text.selection(binding.field) else {
+            // The address field's range stays unreadable. The value check is the proof that it did not move.
+            if case .addressValue = binding.backend { return true }
+            return false
+        }
         return location == binding.autocompletePrefix + binding.prefix.count + binding.owned.count
             && length == binding.autocompleteSpan
     }
@@ -352,6 +379,22 @@ final class InlineFieldEditor<Element: Equatable> {
         let generation = self.generation
         var keyEdit: (Keyboard, KeyboardDelta, Keyboard.Delivery)?
         switch current.backend {
+        case .addressValue:
+            let replacement = String(decoding: target, as: UTF16.self)
+            guard replacement.utf16.elementsEqual(target),
+                  text.confirmsAddressValue(field), text.valueSettable(field) else {
+                revoke()
+                return reply(.refused)
+            }
+            guard text.value(field) == current.confirmed, ownsFocus(field, current.epoch) else {
+                revoke()
+                return reply(.refused)
+            }
+            // The caret is not part of this proof. A missing range must not refuse the write.
+            if !allowsAction() || !text.setValue(field, replacement) {
+                revoke()
+                return reply(.unknown)
+            }
         case .selection:
             let span = current.prefix.count - start + current.owned.count + current.autocompleteSpan
             let writeStart: Int
@@ -449,10 +492,19 @@ final class InlineFieldEditor<Element: Equatable> {
             let end = prefix.count + wanted.count
             let exactMatch = accepts(observed, target: target, prefix: prefix, wanted: wanted, in: current)
             let autocompleteMatch = exactMatch ? nil : acceptsAutocomplete(observed, target: target, in: current)
-            guard exactMatch || autocompleteMatch != nil else { continue }
+            // A matching address value is applied here. The caret blocks below do not run for it.
+            let confirmByValue: Bool
+            if case .addressValue = current.backend {
+                confirmByValue = true
+                guard exactMatch else { continue }
+                guard text.value(field) == observed, ownsFocus(field, current.epoch) else { break }
+            } else {
+                confirmByValue = false
+                guard exactMatch || autocompleteMatch != nil else { continue }
+            }
             var observedAutocompletePrefix = 0
             var observedAutocompleteSpan = 0
-            if case .selection = current.backend {
+            if !confirmByValue, case .selection = current.backend {
                 guard let (caret, span) = text.selection(field) else { continue }
                 if let autoPrefix = autocompleteMatch {
                     guard caret == autoPrefix + end, span > 0, caret + span == observed.count else { continue }
@@ -462,7 +514,7 @@ final class InlineFieldEditor<Element: Equatable> {
                     guard caret == end, span == 0 else { continue }
                 }
             }
-            if let keyCaret, current.backend == .foregroundKeys {
+            if let keyCaret, !confirmByValue, current.backend == .foregroundKeys {
                 guard let (caret, length) = text.selection(field), length == 0 else { continue }
                 if caret != end {
                     guard caret == keyCaret else { break }
@@ -488,7 +540,7 @@ final class InlineFieldEditor<Element: Equatable> {
                     }
                 }
             }
-            if case .wholeValue = current.backend {
+            if !confirmByValue, case .wholeValue = current.backend {
                 let textControl = current.wholeValueStyle?.isTextControl == true
                 // In an early sample, an unchanged value or caret may still be from before the write.
                 if early && (observed == current.confirmed || end == current.prefix.count + current.owned.count) { continue }
@@ -547,6 +599,7 @@ final class InlineFieldEditor<Element: Equatable> {
         switch current.backend {
         case .selection: backendName = "selection"
         case .wholeValue: backendName = "wholeValue"
+        case .addressValue: backendName = "addressValue"
         case .foregroundKeys: backendName = "foregroundKeys"
         }
         let lastObsLen = text.value(field)?.count ?? -1
@@ -673,6 +726,7 @@ final class InlineFieldEditor<Element: Equatable> {
         switch binding.backend {
         case .selection: eligible = true
         case .wholeValue: eligible = binding.wholeValueStyle?.isTextControl == true
+        case .addressValue: eligible = false
         case .foregroundKeys: eligible = false
         }
         guard eligible, observed.count > target.count else { return nil }
