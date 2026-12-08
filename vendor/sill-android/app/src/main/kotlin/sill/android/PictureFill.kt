@@ -44,6 +44,9 @@ internal data class PictureBox(val left: Float, val top: Float, val right: Float
 internal object PictureFill {
     const val MAX_ZOOM = 5f
 
+    /** A window share covers its slot. Full Screen Mirror keeps the viewer's own Fill or Fit. */
+    val windowShareScale = PictureScale.FILL
+
     /** The video fitted inside [room], centred. Empty when either size is unknown. */
     fun fitted(room: PictureBox, videoW: Int, videoH: Int): PictureBox {
         if (room.width <= 0f || room.height <= 0f || videoW <= 0 || videoH <= 0) {

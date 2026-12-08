@@ -321,5 +321,67 @@ do {
     }
 }
 
+// A wide picture aspect-fits the pane. The bars are the aspect remainder and nothing more.
+// Applying a keyboard inset refits that same picture to the band above the keyboard, and
+// removing the inset restores the open rect. A narrow window covers both areas.
+do {
+    let pane = CGSize(width: 1366, height: 1024)
+    let wide = CGSize(width: 1920, height: 1080)
+    let openBounds = CGRect(origin: .zero, size: pane)
+    let open = StreamFit.videoRect(in: openBounds, videoSize: wide)
+    let fittedHeight = pane.width * wide.height / wide.width
+    let bar = (pane.height - fittedHeight) / 2
+    check("wide picture aspect-fits the open pane and touches the left and right",
+          near(open.minX, 0) && near(open.maxX, pane.width) && near(open.height, fittedHeight)
+            && near(open.minY, bar) && near(pane.height - open.maxY, bar) && bar > 1)
+    check("the open bars are only the aspect remainder",
+          near(open.minY, bar) && open.minY <= bar + 0.001)
+
+    let inset: CGFloat = 340
+    let band = StreamFit.visible(pane: pane, inset: inset)
+    let docked = StreamFit.videoRect(in: CGRect(origin: .zero, size: band), videoSize: wide)
+    let fittedWidth = band.height * wide.width / wide.height
+    let side = (band.width - fittedWidth) / 2
+    check("wide picture refits when the keyboard inset is applied",
+          near(band.height, pane.height - inset) && near(docked.minY, 0) && near(docked.maxY, band.height)
+            && near(docked.width, fittedWidth) && near(docked.minX, side) && near(band.width - docked.maxX, side)
+            && side > 1)
+    check("the keyboard bars are only the aspect remainder",
+          near(docked.minX, side) && docked.minX <= side + 0.001)
+    let restored = StreamFit.videoRect(in: openBounds, videoSize: wide)
+    check("removing the keyboard inset restores the open wide picture", restored == open)
+
+    let onPicture = StreamFit.fraction(of: CGPoint(x: open.midX, y: open.midY), inVideoRect: open, clamped: false)
+    let inBar = StreamFit.fraction(of: CGPoint(x: open.midX, y: bar / 2), inVideoRect: open, clamped: false)
+    check("a point on the fitted picture maps into the window", onPicture != nil)
+    check("a point in the aspect bar sends nothing", inBar == nil)
+
+    let narrow = CGSize(width: 800, height: 1400)
+    let openPane = StreamFit.Pane(size: pane, inset: 0)
+    let keyPane = StreamFit.Pane(size: pane, inset: inset)
+    var live = StreamFit.Transition()
+    _ = live.update(pane: openPane, frame: narrow, now: 0)
+    let before = live.rect(frame: narrow)
+    _ = live.update(pane: keyPane, frame: narrow, now: 0.1)
+    let during = live.rect(frame: narrow)
+    _ = live.update(pane: openPane, frame: narrow, now: 0.2)
+    let after = live.rect(frame: narrow)
+    func covers(_ rect: CGRect, _ bounds: CGRect) -> Bool {
+        rect.minX <= bounds.minX + 0.001 && rect.minY <= bounds.minY + 0.001
+            && rect.maxX >= bounds.maxX - 0.001 && rect.maxY >= bounds.maxY - 0.001
+    }
+    let aspect = narrow.width / narrow.height
+    check("a narrow window covers the open pane and the keyboard band, then restores",
+          covers(before, openPane.visibleBounds) && covers(during, keyPane.visibleBounds) && after == before
+            && near(before.width / before.height, aspect) && near(during.width / during.height, aspect))
+    let beside = StreamFit.fraction(of: CGPoint(x: -4, y: pane.height / 2), inVideoRect: before, clamped: false)
+    let onCover = StreamFit.fraction(of: CGPoint(x: pane.width / 2, y: pane.height / 2), inVideoRect: before, clamped: false)
+    check("a point on the covered picture maps and a point beside it sends nothing",
+          onCover != nil && beside == nil)
+    let matched = CGSize(width: pane.width, height: pane.height)
+    check("a frame that matches the pane has the same cover and contain",
+          StreamFit.coverRect(in: openBounds, videoSize: matched) == StreamFit.videoRect(in: openBounds, videoSize: matched))
+}
+
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)

@@ -1,6 +1,8 @@
 package sill.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import sill.protocol.PixelRect
@@ -144,5 +146,53 @@ class PictureFillTest {
         val frame = PictureFill.frame(box(room), 0, 0, PictureScale.FILL, 1f, 0f, 0f)
         assertEquals(0, frame.width)
         assertEquals(1f, PictureFill.coverZoom(box(PixelRect(0, 0, 0, 0)), 3024, 1964), 0f)
+    }
+
+    @Test
+    fun widePictureAspectFitsThePaneAndRefitsWhenTheKeyboardInsetChanges() {
+        assertEquals(PictureScale.FILL, PictureFill.windowShareScale)
+        val pane = PixelRect(0, 0, 1366, 1024)
+        val wideW = 1920
+        val wideH = 1080
+        val open = PictureFill.frame(box(pane), wideW, wideH, PictureScale.FIT, 1f, 0f, 0f)
+        val fittedHeight = 1366.0 * wideH / wideW
+        val bar = (1024.0 - fittedHeight) / 2.0
+        assertTrue("open picture stays inside the pane", inside(open, pane))
+        assertTrue("open picture touches the left and right", flushAcross(open, pane))
+        assertEquals("open bars are only the aspect remainder", bar, open.top.toDouble(), 1.0)
+        assertEquals(bar, (pane.bottom - open.bottom).toDouble(), 1.0)
+        assertTrue(bar > 1.0)
+
+        val band = PixelRect(0, 0, 1366, 684)
+        val docked = PictureFill.frame(box(band), wideW, wideH, PictureScale.FIT, 1f, 0f, 0f)
+        val fittedWidth = 684.0 * wideW / wideH
+        val side = (1366.0 - fittedWidth) / 2.0
+        assertTrue("keyboard picture stays inside the band", inside(docked, band))
+        assertTrue("keyboard picture touches the top and bottom", flushDown(docked, band))
+        assertEquals("keyboard bars are only the aspect remainder", side, docked.left.toDouble(), 1.0)
+        assertEquals(side, (band.right - docked.right).toDouble(), 1.0)
+        assertTrue(side > 1.0)
+        assertEquals(open, PictureFill.frame(box(pane), wideW, wideH, PictureScale.FIT, 1f, 0f, 0f))
+
+        val fitted = StreamPicture.place(open, pane, false, null, 0)
+        assertNotNull(fitted.point(open.left + open.width / 2f, open.top + open.height / 2f, false))
+        assertNull(fitted.point(pane.left + pane.width / 2f, open.top - 2f, false))
+
+        val narrowW = 800
+        val narrowH = 1400
+        val openCover = PictureFill.frame(box(pane), narrowW, narrowH, PictureFill.windowShareScale, 1f, 0f, 0f)
+        val bandCover = PictureFill.frame(box(band), narrowW, narrowH, PictureFill.windowShareScale, 1f, 0f, 0f)
+        assertTrue("narrow window covers the open pane", covers(openCover, pane))
+        assertTrue("narrow window covers the keyboard band", covers(bandCover, band))
+        assertEquals(openCover, PictureFill.frame(box(pane), narrowW, narrowH, PictureFill.windowShareScale, 1f, 0f, 0f))
+        assertEquals(narrowW.toDouble() / narrowH, aspect(openCover), 0.01)
+        assertEquals(narrowW.toDouble() / narrowH, aspect(bandCover), 0.01)
+        val covered = StreamPicture.place(openCover, pane, false, null, 0)
+        assertNotNull(covered.point(pane.left + pane.width / 2f, pane.top + pane.height / 2f, false))
+        assertNull(covered.point(-4f, pane.top + pane.height / 2f, false))
+
+        val matched = PictureFill.frame(box(pane), 1366, 1024, PictureScale.FILL, 1f, 0f, 0f)
+        val matchedFit = PictureFill.frame(box(pane), 1366, 1024, PictureScale.FIT, 1f, 0f, 0f)
+        assertEquals(matched, matchedFit)
     }
 }

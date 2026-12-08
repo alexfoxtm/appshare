@@ -64,16 +64,15 @@ private struct Timeline {
         let start = StreamFit.animationStart(from: previous ?? .zero, to: target, animate: animation)
         check(transition.acceptsNewPointer == !awaiting, "\(self.name) \(name) click gate")
         check(!same(start, target) == animated, "\(self.name) \(name) rect animation")
-        if awaiting {
-            let full = StreamFit.videoRect(in: CGRect(origin: .zero, size: pane.size), videoSize: frame)
-            check(near(target.minX, full.minX) && near(target.width, full.width) && near(target.height, full.height),
-                  "\(self.name) \(name) full-pane scale fit while awaiting")
-        } else {
-            check(same(target, baseline), "\(self.name) \(name) settled TB-21 rule")
-            if !target.isEmpty {
-                check(target.minY >= -0.000_01 && target.maxY <= pane.visibleBounds.maxY + 0.000_01,
-                      "\(self.name) \(name) whole frame in the visible pane")
-            }
+        let fitted = StreamFit.coverRect(in: pane.visibleBounds, videoSize: frame)
+        check(same(target, fitted), "\(self.name) \(name) picture covers the area that remains")
+        if !target.isEmpty, frame.width > 0, frame.height > 0 {
+            let bounds = pane.visibleBounds
+            check(target.minX <= bounds.minX + 0.000_01 && target.minY <= bounds.minY + 0.000_01
+                    && target.maxX >= bounds.maxX - 0.000_01 && target.maxY >= bounds.maxY - 0.000_01,
+                  "\(self.name) \(name) picture meets every edge of the visible pane")
+            check(near(target.width / target.height, frame.width / frame.height),
+                  "\(self.name) \(name) picture keeps the frame's aspect")
         }
         if animated, let previous {
             check(same(start, previous), "\(self.name) \(name) starts with all four presented edges")
@@ -159,23 +158,23 @@ private func showAndHide(_ size: CGSize, height: CGFloat, label: String) {
 
     var show = Timeline("\(Int(size.width))×\(Int(size.height)) \(label) show")
     show.event("Full window", full, fullFrame, at: 0, awaiting: false, animated: false)
-    let oldRect = show.event("Keyboard starts", shown, fullFrame, at: 0.1, awaiting: true, animated: false)
+    let oldRect = show.event("Keyboard starts", shown, fullFrame, at: 0.1, awaiting: true, animated: true)
     let nearKeyboard = CGPoint(x: size.width / 2, y: shown.visibleBounds.height - 10)
     check(show.tap(nearKeyboard, zoom: StreamZoom(), pane: shown, rect: oldRect) == nil, "\(show.name) input suppressed")
     show.event("Same-size frame after debounce", shown, fullFrame, at: 0.36, awaiting: true, animated: false)
     let newRect = show.event("Short frame", shown, shortFrame, at: 0.49, awaiting: false, animated: true)
     checkTaps(show, pane: shown, rect: newRect, host: shown.requestedFit)
-    check(near(show.new.width, 0) && near(show.new.top, 0), "\(show.name) zero width and top steps")
+    check(show.new.narrower == 0, "\(show.name) the picture does not shrink sideways while it refits")
     show.metrics()
 
     var hide = Timeline("\(Int(size.width))×\(Int(size.height)) \(label) hide")
     hide.event("Short window", shown, shortFrame, at: 0, awaiting: false, animated: false)
-    let hideRect = hide.event("Keyboard leaves", full, shortFrame, at: 0.1, awaiting: true, animated: false)
+    let hideRect = hide.event("Keyboard leaves", full, shortFrame, at: 0.1, awaiting: true, animated: true)
     check(hide.tap(nearKeyboard, zoom: StreamZoom(), pane: full, rect: hideRect) == nil, "\(hide.name) input suppressed")
     hide.event("Same-size frame after debounce", full, shortFrame, at: 0.36, awaiting: true, animated: false)
     let fullRect = hide.event("Full frame", full, fullFrame, at: 0.49, awaiting: false, animated: true)
     checkTaps(hide, pane: full, rect: fullRect, host: full.requestedFit)
-    check(near(hide.new.width, 0) && near(hide.new.top, 0), "\(hide.name) zero width and top steps")
+    check(hide.new.narrower == 0, "\(hide.name) the picture does not shrink sideways while it refits")
     hide.metrics()
 }
 
@@ -219,22 +218,22 @@ for scale: CGFloat in [2, 5] {
 
 private var reverseShow = Timeline("Show → hide before refit")
 reverseShow.event("Full", open, full, at: 0, awaiting: false, animated: false)
-reverseShow.event("Show", docked, full, at: 0.1, awaiting: true, animated: false)
-reverseShow.event("Hide", open, full, at: 0.2, awaiting: false, animated: false)
+reverseShow.event("Show", docked, full, at: 0.1, awaiting: true, animated: true)
+reverseShow.event("Hide", open, full, at: 0.2, awaiting: false, animated: true)
 reverseShow.event("Previous deadline passes", open, full, at: 1.2, awaiting: false, animated: false)
 reverseShow.metrics()
 
 private var reverseHide = Timeline("Hide → show before refit")
 reverseHide.event("Short", docked, short, at: 0, awaiting: false, animated: false)
-reverseHide.event("Hide", open, short, at: 0.1, awaiting: true, animated: false)
-reverseHide.event("Show", docked, short, at: 0.2, awaiting: false, animated: false)
+reverseHide.event("Hide", open, short, at: 0.1, awaiting: true, animated: true)
+reverseHide.event("Show", docked, short, at: 0.2, awaiting: false, animated: true)
 reverseHide.metrics()
 
 private var toggles = Timeline("Show → hide → show")
 toggles.event("Full", open, full, at: 0, awaiting: false, animated: false)
-toggles.event("Show", docked, full, at: 0.1, awaiting: true, animated: false)
-toggles.event("Hide", open, full, at: 0.4, awaiting: false, animated: false)
-toggles.event("Show again", docked, full, at: 0.8, awaiting: true, animated: false)
+toggles.event("Show", docked, full, at: 0.1, awaiting: true, animated: true)
+toggles.event("Hide", open, full, at: 0.4, awaiting: false, animated: true)
+toggles.event("Show again", docked, full, at: 0.8, awaiting: true, animated: true)
 toggles.event("First deadline passes", docked, full, at: 1.1, awaiting: true, animated: false)
 toggles.event("Short frame", docked, short, at: 1.3, awaiting: false, animated: true)
 toggles.metrics()
@@ -259,24 +258,24 @@ nonDocked.metrics()
 
 private var delayed = Timeline("Delayed show")
 delayed.event("Full", open, full, at: 0, awaiting: false, animated: false)
-delayed.event("Show", docked, full, at: 0.1, awaiting: true, animated: false)
+delayed.event("Show", docked, full, at: 0.1, awaiting: true, animated: true)
 delayed.event("Old frame at 1.2 s (no narrow-then-widen)", docked, full, at: 1.3, awaiting: true, animated: false)
 delayed.event("Old frame just before deadline", docked, full, at: 2.09, awaiting: true, animated: false)
-delayed.event("Deadline, same frame", docked, full, at: 2.1, awaiting: false, animated: true)
+delayed.event("Deadline, same frame", docked, full, at: 2.1, awaiting: false, animated: false)
 delayed.event("Late short frame", docked, short, at: 2.4, awaiting: false, animated: true)
 delayed.metrics()
 
 private var delayedHide = Timeline("Delayed hide")
 delayedHide.event("Short", docked, short, at: 0, awaiting: false, animated: false)
-delayedHide.event("Hide", open, short, at: 0.1, awaiting: true, animated: false)
+delayedHide.event("Hide", open, short, at: 0.1, awaiting: true, animated: true)
 delayedHide.event("Old frame at 1.2 s", open, short, at: 1.3, awaiting: true, animated: false)
-delayedHide.event("Deadline, same frame", open, short, at: 2.1, awaiting: false, animated: true)
+delayedHide.event("Deadline, same frame", open, short, at: 2.1, awaiting: false, animated: false)
 delayedHide.event("Late full frame", open, full, at: 2.4, awaiting: false, animated: true)
 delayedHide.metrics()
 
 private var slowResponder = Timeline("1.2 s responder settles without narrow-then-widen")
 slowResponder.event("Full", open, full, at: 0, awaiting: false, animated: false)
-slowResponder.event("Show", docked, full, at: 0.1, awaiting: true, animated: false)
+slowResponder.event("Show", docked, full, at: 0.1, awaiting: true, animated: true)
 slowResponder.event("Still waiting at 1.2 s", docked, full, at: 1.2, awaiting: true, animated: false)
 slowResponder.event("Short frame at 1.3 s", docked, short, at: 1.3, awaiting: false, animated: true)
 check(slowResponder.new.narrower == 0, "1.2 s responder never narrows before widening")
@@ -285,19 +284,19 @@ slowResponder.metrics()
 private var minimum = Timeline("Mac minimum height")
 let refused = pixelSize(dims(1376, 650))
 minimum.event("Full", open, full, at: 0, awaiting: false, animated: false)
-minimum.event("Show", docked, full, at: 0.1, awaiting: true, animated: false, settledFrame: refused)
+minimum.event("Show", docked, full, at: 0.1, awaiting: true, animated: true, settledFrame: refused)
 let minimumRect = minimum.event("Taller frame", docked, refused, at: 0.47, awaiting: false, animated: true, settledFrame: refused)
 checkTaps(minimum, pane: docked, rect: minimumRect, host: dims(1376, 650))
 minimum.metrics()
 
 private var fixedWindow = Timeline("Unanswered refit and later toggles")
 fixedWindow.event("Fixed window", open, refused, at: 0, awaiting: false, animated: false, settledFrame: refused)
-fixedWindow.event("First show", docked, refused, at: 0.1, awaiting: true, animated: false, settledFrame: refused)
-fixedWindow.event("Deadline, same frame", docked, refused, at: 2.1, awaiting: false, animated: true, settledFrame: refused)
+fixedWindow.event("First show", docked, refused, at: 0.1, awaiting: true, animated: true, settledFrame: refused)
+fixedWindow.event("Deadline, same frame", docked, refused, at: 2.1, awaiting: false, animated: false, settledFrame: refused)
 fixedWindow.event("Hide without another wait", open, refused, at: 2.4, awaiting: false, animated: true, settledFrame: refused)
 fixedWindow.event("Show without another wait", docked, refused, at: 2.8, awaiting: false, animated: true, settledFrame: refused)
 fixedWindow.event("Changed frame", docked, short, at: 3.1, awaiting: false, animated: false)
-fixedWindow.event("Hide waits again", open, short, at: 3.5, awaiting: true, animated: false)
+fixedWindow.event("Hide waits again", open, short, at: 3.5, awaiting: true, animated: true)
 fixedWindow.event("Full frame", open, full, at: 3.9, awaiting: false, animated: true)
 fixedWindow.metrics()
 
@@ -306,8 +305,9 @@ let tall = dims(500, 900)
 narrow.update(pane: open, frame: tall, now: 0)
 narrow.update(pane: docked, frame: tall, now: 0.1)
 let narrowRect = narrow.rect(frame: tall)
-check(near(narrowRect.midX, landscape.width / 2) && near(narrowRect.height, landscape.height),
-      "a tall capture is fitted at full-pane scale and horizontally centred while awaiting")
+let tallCover = StreamFit.coverRect(in: docked.visibleBounds, videoSize: tall)
+check(same(narrowRect, tallCover),
+      "a tall capture covers the area above the keyboard while the refit is in flight")
 
 var transition = StreamFit.Transition()
 transition.update(pane: open, frame: full, now: 0)
@@ -332,16 +332,18 @@ do {
     let beforeShow = showNoNudge.rect(frame: tallFrame)
     showNoNudge.update(pane: portraitShort, frame: tallFrame, now: 0.1)
     let duringShow = showNoNudge.rect(frame: tallFrame)
-    check(same(beforeShow, duringShow) && beforeShow.minY > 40,
-          "1x show keeps its pre-change top edge during wait with zero Phase-1 nudge")
+    check(same(beforeShow, StreamFit.coverRect(in: portraitOpen.visibleBounds, videoSize: tallFrame))
+            && same(duringShow, StreamFit.coverRect(in: portraitShort.visibleBounds, videoSize: tallFrame)),
+          "1x show refits the picture to the area above the keyboard")
 
     var hideNoNudge = StreamFit.Transition()
     hideNoNudge.update(pane: portraitShort, frame: shortFrame, now: 0)
     let beforeHide = hideNoNudge.rect(frame: shortFrame)
     hideNoNudge.update(pane: portraitOpen, frame: shortFrame, now: 0.1)
     let duringHide = hideNoNudge.rect(frame: shortFrame)
-    check(same(beforeHide, duringHide) && beforeHide.minY > 10,
-          "1x hide keeps its pre-change top edge during wait with zero upward nudge")
+    check(same(beforeHide, StreamFit.coverRect(in: portraitShort.visibleBounds, videoSize: shortFrame))
+            && same(duringHide, StreamFit.coverRect(in: portraitOpen.visibleBounds, videoSize: shortFrame)),
+          "1x hide refits the picture to the full pane")
 }
 
 // Reversing back to an already-settled pane clears the wait immediately, even when the frame is

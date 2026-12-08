@@ -4335,15 +4335,12 @@ class StreamView(
     private fun keyboardCrop(slot: PixelRect, fit: RectF = pictureFitRoom()): Boolean =
         keyboardCropsPicture() && (slot.top > fit.top || slot.bottom < fit.bottom)
 
-    /** Fill only in Full Screen Mirror. A window share fits, as before. */
-    private fun pictureScale() = if (viewerMirrorMode) mirrorScale else PictureScale.FIT
+    /** Full Screen Mirror keeps its Fill/Fit choice. A window share covers the slot ([PictureFill.windowShareScale]). */
+    private fun pictureScale() = if (viewerMirrorMode) mirrorScale else PictureFill.windowShareScale
 
     private fun RectF.toBox() = PictureBox(left, top, right, bottom)
 
-    /**
-     * The live slot under the pill. Aspect-fit uses this same rectangle, so the picture meets
-     * the left and right edges or the top and bottom, and is centred on the other axis.
-     */
+    /** The live slot under the pill, already clear of the keyboard. Layout refits when it changes. */
     private fun pictureFitRoom() = pictureRoom()
 
     private fun projectPicture(slot: PixelRect, applyKeyboardPan: Boolean = true): StreamPicture {

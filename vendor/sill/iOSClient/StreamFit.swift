@@ -3,10 +3,11 @@ import CoreGraphics
 /// Where the streamed Mac window goes on the device and how a touch maps back onto it, as one set of rules
 /// (TB-21, docs/steps/2026-11-26-t3-ipad-keyboard-fit.md): the software keyboard's bite out of the scoped
 /// viewer's pane, the area the Mac window is fitted to (the viewport sent with `fitSharedWindow`), the
-/// rect the picture is drawn in (what AVSampleBufferDisplayLayer's `resizeAspect` does) and a point's
-/// fraction of the frame. HEVCDisplayView draws and places the pointer sprite with `videoRect`, the input
-/// view maps every touch with `fraction`, and StreamScreen measures the pane with `keyboardInset` and
-/// sends `fitSize`, so drawing, mapping and the Mac's fit cannot disagree. Pure: CoreGraphics only, checked
+/// rect the picture is drawn in and a point's fraction of the frame. A scoped picture covers the pane
+/// that remains (`coverRect` via `Transition.rect`); `videoRect` is the aspect-fit rect, bars only where
+/// the aspects differ. HEVCDisplayView sizes the scoped picture to `Transition.rect` and the input view
+/// maps that same rect, so a point on the picture hits the window and a point in a real margin does not.
+/// StreamScreen measures the pane with `keyboardInset` and sends `fitSize`. Pure: CoreGraphics only, checked
 /// by Tests/checks/keyboard-fit and keyboard-transition.
 enum StreamFit {
     /// The bar of terminal keys (ScopedTerminalKeyBar) that sits on the keyboard while iTerm2 takes keys.
@@ -153,20 +154,24 @@ enum StreamFit {
 
         func rect(frame: CGSize, zoom: StreamZoom = StreamZoom()) -> CGRect {
             guard let pane else { return .zero }
-            if deadline != nil {
-                let full = StreamFit.videoRect(in: CGRect(origin: .zero, size: pane.size), videoSize: frame)
-                // Clamp in screen points first. At the coverage threshold both limits meet cleanly,
-                // so pinching across it stays continuous while 1x keeps its pre-change top edge.
-                var current = zoom
-                current.resized(to: pane.zoomSize)
-                let offset = current.zoomedPoint(.zero, in: pane.zoomSize).y
-                let minimum = min(0, pane.zoomSize.height - full.height * current.scale)
-                let restTop = min(waitRestTop, max(0, pane.size.height - full.height))
-                let shownTop = min(restTop, max(minimum, offset + restTop))
-                let top = (shownTop - offset) / current.scale
-                return CGRect(x: full.minX, y: top, width: full.width, height: full.height)
+            // The picture fills the area that remains (the pane above a docked keyboard) at 1×,
+            // including while a host frame is still outstanding. A pinch keeps the older
+            // full-pane tracking so the zoom does not jump mid-gesture.
+            let zoomed = zoom.scale != 1 || zoom.offset != .zero
+            if deadline == nil || !zoomed {
+                return StreamFit.coverRect(in: pane.visibleBounds, videoSize: frame)
             }
-            return StreamFit.videoRect(in: pane.visibleBounds, videoSize: frame)
+            let full = StreamFit.videoRect(in: CGRect(origin: .zero, size: pane.size), videoSize: frame)
+            // Clamp in screen points first. At the coverage threshold both limits meet cleanly,
+            // so pinching across it stays continuous while 1x keeps its pre-change top edge.
+            var current = zoom
+            current.resized(to: pane.zoomSize)
+            let offset = current.zoomedPoint(.zero, in: pane.zoomSize).y
+            let minimum = min(0, pane.zoomSize.height - full.height * current.scale)
+            let restTop = min(waitRestTop, max(0, pane.size.height - full.height))
+            let shownTop = min(restTop, max(minimum, offset + restTop))
+            let top = (shownTop - offset) / current.scale
+            return CGRect(x: full.minX, y: top, width: full.width, height: full.height)
         }
 
         /// The frames are in pixels, the request is in points. The encoder rounds both dimensions
@@ -307,11 +312,23 @@ enum StreamFit {
     /// Where `resizeAspect` draws a `videoSize` frame inside `bounds`: the whole frame, as large as fits,
     /// centred. `.zero` while the video size is unknown, so callers can tell "no video" from "top left".
     static func videoRect(in bounds: CGRect, videoSize: CGSize) -> CGRect {
+        placed(in: bounds, videoSize: videoSize, cover: false)
+    }
+
+    /// The same aspect, grown until it covers `bounds`. The pane clips the overflow. A point outside
+    /// this rect is a real margin and is not a click. `.zero` while the video size is unknown.
+    static func coverRect(in bounds: CGRect, videoSize: CGSize) -> CGRect {
+        placed(in: bounds, videoSize: videoSize, cover: true)
+    }
+
+    private static func placed(in bounds: CGRect, videoSize: CGSize, cover: Bool) -> CGRect {
         guard videoSize.width > 0, videoSize.height > 0, bounds.width > 0, bounds.height > 0 else { return .zero }
-        let scale = min(bounds.width / videoSize.width, bounds.height / videoSize.height)
+        let fit = min(bounds.width / videoSize.width, bounds.height / videoSize.height)
+        let fill = max(bounds.width / videoSize.width, bounds.height / videoSize.height)
+        let scale = cover ? fill : fit
         let size = CGSize(width: videoSize.width * scale, height: videoSize.height * scale)
-        return CGRect(x: bounds.minX + (bounds.width - size.width) / 2,
-                      y: bounds.minY + (bounds.height - size.height) / 2,
+        return CGRect(x: bounds.midX - size.width / 2,
+                      y: bounds.midY - size.height / 2,
                       width: size.width, height: size.height)
     }
 
