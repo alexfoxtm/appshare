@@ -10,6 +10,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.widget.SeekBar
+import android.widget.TextView
 import androidx.core.view.descendants
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -136,6 +137,32 @@ class ScopedSliderPanelTest {
         assertFalse("an edit that cannot be sent closes it", panelShown())
         assertEquals(1, sets.size)
     }
+
+    @Test fun theCardShowsACloseButtonNoteAndRangeCaptions() {
+        tapPicture()
+        present(open(taps.single(), """"value":5,"min":0,"max":100,"label":"Volume""""))
+        val close = labeled("Close")
+        val minimum = labeled("Minimum") as TextView
+        val maximum = labeled("Maximum") as TextView
+        val note = labeled("Slider note") as TextView
+        assertTrue(close.isShown)
+        assertEquals(listOf(44, 44), listOf(close.width, close.height))
+        assertTrue(minimum.isShown && maximum.isShown)
+        assertEquals(listOf("0", "100"), listOf(minimum.text.toString(), maximum.text.toString()))
+        assertTrue(note.isShown)
+        assertEquals(" ", note.text.toString())
+
+        drag(bar(), to = 500)
+        assertEquals("Setting on the Mac…", note.text.toString())
+        val sent = sets.size
+        assertTrue(close.performClick())
+        settle()
+        assertFalse(panelShown())
+        assertEquals("close sends nothing", sent, sets.size)
+    }
+
+    private fun labeled(description: String) =
+        stream.descendants.single { it.isShown && it.contentDescription == description }
 
     private fun list(selector: String) = WindowList.parse("""{
         "windows":[],"active":{"window":{"_0":8}},"scopedWindow":true,"launchID":"launch",
