@@ -1,8 +1,8 @@
-// ScopedWindowFit (Sources/SillHost/ScopedWindowFit.swift): the one Mac-point size a scoped share
-// asks of the shared window. A tablet-class area (600 points wide up to the 1024-point floor) is
-// widened at the same aspect when desktop layout is on, then shrunk whole into the display's visible
-// frame. A phone or cover, a resolved terminal session, and desktop layout off stay 1:1. The host
-// compares the live window, logs "asked" and records the restore against this size.
+// ScopedWindowFit (Sources/SillHost/ScopedWindowFit.swift): the host asks the shared window for
+// no size. `size` returns nil for every viewport, display, terminal session and desktop layout,
+// so the host writes no position and no size. The window the person left stays, including one a
+// previous fit already recorded. `raisesToFloor`, `note` and `scaleText` still describe that
+// recorded fit. They are not asked of a window. A size that returns a rectangle again fails.
 // Compiled as one module (run.sh, module.py) with ScopedWindowFit.swift, CaptureScale.swift,
 // Viewport.swift and StreamMessage.swift.
 import CoreGraphics
@@ -27,8 +27,21 @@ func text(_ s: CGSize?) -> String {
     guard let s else { return "nil" }
     return "\(s.width)×\(s.height)"
 }
-func pixels(_ s: CGSize, knob: CGFloat = 2, display: CGFloat = 2) -> (width: Int, height: Int) {
-    CaptureScale.windowSize(s, knob: knob, displayScale: display)
+
+/// What the host does with one answer, without compiling the coordinator. Nil writes nothing:
+/// the live window stays. A rectangle is the size that would be written.
+func windowAfterFit(asked: CGSize?, live: CGSize) -> (writes: Bool, size: CGSize) {
+    if let asked { return (true, asked) }
+    return (false, live)
+}
+
+let left = [CGSize(width: 1280, height: 800), CGSize(width: 900, height: 700)]
+func expectLeft(_ asked: CGSize?, _ what: String) {
+    let ok = left.allSatisfy { live in
+        let decision = windowAfterFit(asked: asked, live: live)
+        return asked == nil && decision.writes == false && decision.size == live
+    }
+    check(ok, "\(what) (asked \(text(asked)))")
 }
 
 let fold = (w: 752.0, h: 718.0)          // Galaxy Fold inner screen, from the host log
@@ -39,87 +52,67 @@ let roomy = area(2560, 1600)             // a display that holds the widened Fol
 let tall = area(2560, 2400)              // tall enough that a phone is not capped
 let laptop = area(1512, 944)             // a MacBook's visible frame under the menu bar
 
-let foldOnRoomy = fit(fold.w, fold.h, roomy)
-check(foldOnRoomy == CGSize(width: 1024, height: 977),
-      "Fold 752×718 on a display that holds it: 1024×977, the floor at the same aspect (got \(text(foldOnRoomy)))")
-check(ScopedWindowFit.minimumLayoutWidth == 1024, "the layout floor is 1024 points")
+check(ScopedWindowFit.minimumLayoutWidth == 1024, "the layout floor constant is 1024 points")
+check(ScopedWindowFit.tabletMinimumWidth == 600, "the tablet band still starts at 600 points")
 
-let foldPixels = pixels(foldOnRoomy ?? .zero)
-check(foldPixels == (2048, 1954),
-      "that window at 2× is 2048×1954 through CaptureScale (got \(foldPixels.width)×\(foldPixels.height))")
-let ipadPixels = pixels(CGSize(width: ipad.w, height: ipad.h))
-check(foldPixels.width * foldPixels.height < ipadPixels.width * ipadPixels.height,
-      "the widened Fold is fewer pixels than the iPad at the same 2× (\(foldPixels.width * foldPixels.height) vs \(ipadPixels.width * ipadPixels.height)), inside the bitrate knob's existing frame")
-let roomyPixels = pixels(roomy)
-check(foldPixels.width <= roomyPixels.width && foldPixels.height <= roomyPixels.height
-      && foldPixels.width <= 8192 && foldPixels.height <= 8192,
-      "the capture stays inside the visible frame's own capture and the 8192-pixel ceiling")
-
-let ipadOnRoomy = fit(ipad.w, ipad.h, roomy, scale: 1.5)
-check(ipadOnRoomy == CGSize(width: 1376, height: 944),
-      "iPad 1376×944 is unchanged, text scale ignored (got \(text(ipadOnRoomy)))")
-check(fit(1024, 768, roomy) == CGSize(width: 1024, height: 768),
-      "an area already at the floor is unchanged")
-check(fit(1023, 768, roomy) == CGSize(width: 1024, height: 768),
-      "one point under the floor is raised to it (got \(text(fit(1023, 768, roomy))))")
-
-let phoneOnTall = fit(phone.w, phone.h, tall)
-check(phoneOnTall == CGSize(width: 390, height: 844),
-      "portrait 390×844 stays 1:1: widening a phone only shrinks the text (got \(text(phoneOnTall)))")
-let coverOnRoomy = fit(cover.w, cover.h, roomy)
-check(coverOnRoomy == CGSize(width: 360, height: 736),
-      "a folded cover at 360×736 stays 1:1 (got \(text(coverOnRoomy)))")
-check(fit(599, 800, roomy) == CGSize(width: 599, height: 800),
-      "599 points stays 1:1, under the tablet band (got \(text(fit(599, 800, roomy))))")
-check(fit(600, 800, roomy) == CGSize(width: 1024, height: 1365),
-      "600 points takes the floor: 1024×1365 (got \(text(fit(600, 800, roomy))))")
-check(fit(fold.w, fold.h, roomy, desktop: false) == CGSize(width: 752, height: 718)
-      && fit(600, 800, roomy, desktop: false) == CGSize(width: 600, height: 800),
-      "desktop layout off is today's 1:1 fit")
-
-let foldTerminal = fit(fold.w, fold.h, roomy, terminal: true)
-check(foldTerminal == CGSize(width: 752, height: 718),
-      "a terminal session keeps the Fold's own area (got \(text(foldTerminal)))")
-let keyboard = fit(752, 400, roomy, terminal: true)
-check(keyboard == CGSize(width: 752, height: 400),
-      "a terminal's shorter keyboard area stays 1:1 (got \(text(keyboard)))")
-check(fit(752, 400, roomy) == CGSize(width: 1024, height: 544),
-      "the same shorter area without a terminal session takes the floor (got \(text(fit(752, 400, roomy))))")
-
-let foldOnLaptop = fit(fold.w, fold.h, laptop)
-check(foldOnLaptop == CGSize(width: 988, height: 944),
-      "Fold on a 1512×944 visible frame: 988×944, the largest same aspect that fits (got \(text(foldOnLaptop)))")
-let phoneOnLaptop = fit(phone.w, phone.h, laptop)
-check(phoneOnLaptop == CGSize(width: 390, height: 844),
-      "portrait on that frame stays 390×844 (got \(text(phoneOnLaptop)))")
-check(fit(cover.w, cover.h, laptop) == CGSize(width: 360, height: 736),
-      "a cover on that frame stays 360×736 (got \(text(fit(cover.w, cover.h, laptop))))")
-check(fit(1366, 1004, laptop, scale: 1.5) == plain(1366, 1004, laptop)
-      && fit(1366, 1004, laptop) == CGSize(width: 1284, height: 944),
-      "an area already wider than the floor still shrinks to the frame as the 1:1 fit does, 1284×944")
-
-check(fit(882, 344, roomy, terminal: true) == plain(882, 344, roomy),
-      "a terminal session is the 1:1 fit, including one the display holds as it is")
+expectLeft(fit(fold.w, fold.h, roomy),
+           "Fold 752×718 on a display that holds it asks for nothing, not 1024×977")
+expectLeft(fit(ipad.w, ipad.h, roomy, scale: 1.5),
+           "iPad 1376×944 asks for nothing, text scale ignored")
+expectLeft(fit(1024, 768, roomy), "an area already at the floor asks for nothing")
+expectLeft(fit(1023, 768, roomy), "one point under the floor asks for nothing, not 1024×768")
+expectLeft(fit(phone.w, phone.h, tall), "portrait 390×844 asks for nothing")
+expectLeft(fit(cover.w, cover.h, roomy), "a folded cover at 360×736 asks for nothing")
+expectLeft(fit(599, 800, roomy), "599 points asks for nothing")
+expectLeft(fit(600, 800, roomy), "600 points asks for nothing, not 1024×1365")
+expectLeft(fit(fold.w, fold.h, roomy, desktop: false), "desktop layout off asks for nothing")
+expectLeft(fit(600, 800, roomy, desktop: false), "desktop layout off at 600 asks for nothing")
+expectLeft(fit(fold.w, fold.h, roomy, terminal: true), "a terminal session asks for nothing")
+expectLeft(fit(752, 400, roomy, terminal: true), "a terminal's shorter keyboard area asks for nothing")
+expectLeft(fit(752, 400, roomy), "the same shorter area without a terminal session asks for nothing")
+expectLeft(fit(fold.w, fold.h, laptop), "Fold on a 1512×944 visible frame asks for nothing, not 988×944")
+expectLeft(fit(phone.w, phone.h, laptop), "portrait on that frame asks for nothing")
+expectLeft(fit(cover.w, cover.h, laptop), "a cover on that frame asks for nothing")
+expectLeft(fit(1366, 1004, laptop, scale: 1.5), "an area wider than the floor asks for nothing, not 1284×944")
+expectLeft(fit(882, 344, roomy, terminal: true), "a terminal session the display holds asks for nothing")
+expectLeft(fit(1, 16384, laptop), "the most lopsided area a host takes asks for nothing, not a capped 1×944")
 
 func asked(_ w: Double, _ h: Double, _ fitFlag: Bool?) -> CGSize? {
     ScopedWindowFit.size(for: Viewport(width: w, height: h, scale: nil, fitSharedWindow: fitFlag),
                          within: roomy, terminalSession: false)
 }
-check(asked(fold.w, fold.h, nil) == nil && asked(fold.w, fold.h, false) == nil,
-      "no fitSharedWindow, or false: nothing asked")
-check(asked(0, 718, true) == nil && asked(1e300, 718, true) == nil && asked(Double.nan, 718, true) == nil,
-      "a side outside 1…16384: nothing asked")
-check(fit(fold.w, fold.h, .zero) == nil
-      && fit(fold.w, fold.h, CGSize(width: CGFloat.infinity, height: 900)) == nil,
-      "no visible area: nothing asked")
+expectLeft(asked(fold.w, fold.h, nil), "no fitSharedWindow: nothing asked")
+expectLeft(asked(fold.w, fold.h, false), "fitSharedWindow false: nothing asked")
+expectLeft(asked(0, 718, true), "a side of 0: nothing asked")
+expectLeft(asked(1e300, 718, true), "a side past 16384: nothing asked")
+expectLeft(asked(Double.nan, 718, true), "a NaN side: nothing asked")
+expectLeft(fit(fold.w, fold.h, .zero), "no visible area: nothing asked")
+expectLeft(fit(fold.w, fold.h, CGSize(width: CGFloat.infinity, height: 900)),
+           "an infinite visible area: nothing asked")
 
-let skinny = fit(1, 16384, laptop)
-check(skinny == CGSize(width: 1, height: 944),
-      "the most lopsided area a host takes stays 1:1, then the display caps it (got \(text(skinny)))")
+// The band is still the old rule, and size still ignores it. A mutant that applies the band
+// again returns a rectangle and fails the leave-it checks above. A mutant that moves the band
+// fails these.
+check(ScopedWindowFit.raisesToFloor(width: 752, desktopLayout: true, terminalSession: false),
+      "a Fold width is still the old floor band")
+check(!ScopedWindowFit.raisesToFloor(width: 752, desktopLayout: false, terminalSession: false),
+      "desktop layout off is not the floor band")
+check(!ScopedWindowFit.raisesToFloor(width: 752, desktopLayout: true, terminalSession: true),
+      "a terminal session is not the floor band")
+check(!ScopedWindowFit.raisesToFloor(width: 390, desktopLayout: true, terminalSession: false)
+      && !ScopedWindowFit.raisesToFloor(width: 360, desktopLayout: true, terminalSession: false)
+      && !ScopedWindowFit.raisesToFloor(width: 599, desktopLayout: true, terminalSession: false),
+      "a phone, a cover and 599 stay under the tablet band")
+check(ScopedWindowFit.raisesToFloor(width: 600, desktopLayout: true, terminalSession: false)
+      && ScopedWindowFit.raisesToFloor(width: 1023, desktopLayout: true, terminalSession: false),
+      "600 and 1023 are the floor band")
+check(!ScopedWindowFit.raisesToFloor(width: 1024, desktopLayout: true, terminalSession: false),
+      "1024 is already at the floor, so the band does not include it")
+check(ScopedWindowFit.raisesToFloor(width: 752, desktopLayout: true, terminalSession: false)
+      && fit(fold.w, fold.h, roomy) == nil,
+      "the floor band is recorded, and the host still leaves the window alone")
 
-// The host compares the live window with this size through WindowRestore.same, two points on
-// either axis. 1022 and 1023 against a 1024-wide target are inside that tolerance, so the host
-// does not write them. That decision lives in the coordinator, beside every other fit.
+// A fit already written is still described. The host does not ask the window for that size.
 let held = CGSize(width: 1024, height: 977)
 let capped = CGSize(width: 988, height: 944)
 let note = ScopedWindowFit.note(fitted: held, asked: held, viewport: CGSize(width: fold.w, height: fold.h),
@@ -135,11 +128,15 @@ let offNote = ScopedWindowFit.note(fitted: CGSize(width: 752, height: 718), aske
 check(offNote == "Fitted the shared window to 752×718 pt (asked 752×718 for a 752×718 area, desktop layout off)",
       "desktop layout off is named in the line (got \(offNote))")
 check(ScopedWindowFit.scaleText(1024.0 / 752.0) == "1.36", "the scale is two digits and a point, 1024/752 → 1.36")
+check(ScopedWindowFit.scaleText(1.05) == "1.05", "a scale under 10 keeps its leading zero (got \(ScopedWindowFit.scaleText(1.05)))")
+check(ScopedWindowFit.scaleText(1.009) == "1.01", "the scale rounds to the nearest hundredth (got \(ScopedWindowFit.scaleText(1.009)))")
+check(ScopedWindowFit.scaleText(.nan) == "0.00" && ScopedWindowFit.scaleText(-1) == "0.00",
+      "a NaN or a negative scale prints 0.00")
 
 var seed: UInt64 = 0x5eed
 func next() -> UInt64 { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return seed }
 func unit() -> Double { Double(next() % 10_000) / 10_000 }
-var wrongNil = 0, wrongOneToOne = 0, outside = 0, underFloor = 0, captureOver = 0
+var rectangles = 0, oneToOne = 0, moved = 0, oldFit = 0
 let hostile: [Double] = [0, -1, 1, 360, 390, 599, 600, 752, 1023, 1024, 1376, 16384, 16385, 1e300, .nan, .infinity, 0.5, 390.5]
 for _ in 0..<20_000 {
     let terminal = next() % 5 == 0
@@ -151,27 +148,15 @@ for _ in 0..<20_000 {
     let on = area(aw, ah)
     let got = fit(w, h, on, terminal: terminal, desktop: desktop)
     let raw = plain(w, h, on)
-    if (got == nil) != (raw == nil) { wrongNil += 1 }
-    let band = desktop && !terminal && w >= ScopedWindowFit.tabletMinimumWidth && w < ScopedWindowFit.minimumLayoutWidth
-    if !band, got != raw { wrongOneToOne += 1 }
-    guard let got, let raw else { continue }
-    if got.width < 1 || got.height < 1 || got.width > on.width + 0.001 || got.height > on.height + 0.001 { outside += 1 }
-    // A point of room, so the down-rounding of a shrink that is only just under 1 cannot
-    // drop a held floor to 1023 and look like a miss.
-    let holdsFloor = band && on.width >= ScopedWindowFit.minimumLayoutWidth + 1
-        && on.height >= h * ScopedWindowFit.minimumLayoutWidth / w + 1
-    if holdsFloor && abs(got.width - ScopedWindowFit.minimumLayoutWidth) > 0.001 { underFloor += 1 }
-    // CaptureScale turns points into an Int. A hostile area of 1e300 is a finite size the fit
-    // may accept and then shrink nothing (the window is already inside it); asking that area's
-    // own pixel size is the trap the viewport bound exists to avoid. Real displays are far smaller.
-    if on.width <= 8192, on.height <= 8192 {
-        let frame = pixels(on)
-        let asked = pixels(got)
-        if asked.width > frame.width || asked.height > frame.height { captureOver += 1 }
-    }
+    if raw != nil { oldFit += 1 }
+    if got != nil { rectangles += 1 }
+    if let got, let raw, got == raw { oneToOne += 1 }
+    let live = area(1280, 800)
+    let decision = windowAfterFit(asked: got, live: live)
+    if decision.writes || decision.size != live { moved += 1 }
 }
-check(wrongNil == 0 && wrongOneToOne == 0 && outside == 0 && underFloor == 0 && captureOver == 0,
-      "20,000 random areas: nil with the 1:1 fit, a phone, a terminal, a wide area and desktop layout off equal to it, a held floor kept, nothing outside the frame, capture inside the frame's (\(wrongNil), \(wrongOneToOne), \(outside), \(underFloor), \(captureOver))")
+check(rectangles == 0 && oneToOne == 0 && moved == 0 && oldFit > 0,
+      "20,000 random areas: size is nil where the 1:1 fit would still return a window, and the host leaves 1280×800 (\(rectangles) rectangles, \(oneToOne) matched 1:1, \(moved) moved, \(oldFit) old fits)")
 
 print("\(checks) checks, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
