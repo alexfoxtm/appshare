@@ -4,10 +4,13 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.drawable.ColorDrawable
 import android.os.Looper
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.RadioButton
 import androidx.core.view.descendants
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,6 +25,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlertDialog
 import sill.protocol.DesignTokens
+import sill.protocol.PickerPreviews
 import sill.protocol.WindowPicker
 
 /** iPhone picker presentation: inline in the stream, otherwise a full-screen sheet over black. */
@@ -77,5 +81,72 @@ class PickerPresentationTest {
         assertTrue(root.descendants.filterIsInstance<Button>().any { it.text.startsWith("All") })
         assertTrue(root.descendants.filterIsInstance<PickerCardGrid>().any())
         assertFalse(host.descendants.any { it === root })
+    }
+
+    @Test
+    fun compactWidthKeepsTheCardGrid() {
+        val root = measuredPicker(400, 800)
+        assertTrue(root.descendants.filterIsInstance<PickerCardGrid>().any())
+        assertTrue(root.descendants.filterIsInstance<Button>().any { it.text == "Apps" })
+        assertTrue(root.descendants.filterIsInstance<Button>().any { it.text == "Windows" })
+        assertTrue(root.descendants.filterIsInstance<RadioButton>().any { it.text == "Running" })
+        assertTrue(root.descendants.filterIsInstance<RadioButton>().any { it.text == "All Apps" })
+        assertTrue(root.descendants.filterIsInstance<Button>().any { it.text.toString().startsWith("All ") })
+        assertTrue(root.descendants.filterIsInstance<ImageButton>().any { it.contentDescription?.contains("favorites") == true })
+        assertFalse(root.descendants.filterIsInstance<android.widget.TextView>().any { it.text == "Choose an app" })
+    }
+
+    @Test
+    @Config(qualifiers = "w850dp-h800dp-mdpi")
+    fun expandedWidthMountsTheCardGridInsteadOfTheLegacyPanes() {
+        val root = measuredPicker(850, 800)
+        assertTrue(root.descendants.filterIsInstance<PickerCardGrid>().any())
+        assertTrue(root.descendants.filterIsInstance<Button>().any { it.text == "Apps" })
+        assertTrue(root.descendants.filterIsInstance<Button>().any { it.text == "Windows" })
+        assertFalse(root.descendants.filterIsInstance<android.widget.TextView>().any { it.text == "Choose an app" })
+        assertFalse(root.descendants.any { it.tag == "apps" || it.tag == "windows" })
+        assertFalse(root.descendants.filterIsInstance<ImageButton>().any { it.contentDescription?.contains("favorites") == true })
+        assertFalse(root.descendants.filterIsInstance<RadioButton>().any { it.text == "Running" || it.text == "All Apps" })
+        assertFalse(root.descendants.filterIsInstance<Button>().any {
+            val label = it.text?.toString().orEmpty()
+            label.startsWith("All ") || it.contentDescription?.startsWith("Filter by") == true ||
+                it.contentDescription?.startsWith("All apps") == true
+        })
+        assertFalse(root.descendants.filterIsInstance<PickerPreviewRail>().any())
+        assertFalse(root.descendants.filterIsInstance<android.widget.TextView>().any { it.text == "Window Previews" })
+    }
+
+    private fun measuredPicker(widthPx: Int, heightPx: Int): ViewGroup {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val picker = WindowChoiceDialog(activity) { null }
+        val rows = listOf(
+            WindowPicker.Choice(
+                "a", "Example", "Doc A", kind = WindowPicker.WINDOW_KIND, bundleID = "com.example",
+            ),
+            WindowPicker.Choice(
+                "b", "Notes", "Doc B", kind = WindowPicker.WINDOW_KIND, bundleID = "com.notes",
+            ),
+        )
+        picker.setFavorites(setOf("com.example"), true) { _, _ -> }
+        picker.show(
+            WindowPicker.Phase.READY, rows, 0, 1, null, "offer-width", null,
+            { _, _ -> }, {}, { _, _ -> }, {},
+            supportsAllApps = true,
+            supportsSearch = true,
+            previewCards = emptyMap<String, PickerPreviews.Card>(),
+            previewAvailable = true,
+        )
+        shadowOf(Looper.getMainLooper()).idle()
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        val root = dialog.window!!.decorView as ViewGroup
+        repeat(5) {
+            root.measure(
+                View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY),
+            )
+            root.layout(0, 0, widthPx, heightPx)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        return root
     }
 }

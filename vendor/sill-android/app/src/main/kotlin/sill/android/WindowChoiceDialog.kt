@@ -60,8 +60,10 @@ internal const val PICKER_FULL_SCREEN_SHEET = "picker-fullscreen-sheet"
  * One window chooses directly. Several windows show those exact titles. There is no approval step.
  * The Mac's opaque id never appears on screen.
  *
- * A host that advertised `allApps:1` shows Running and All Apps in this same list, either inline
- * under the session header or in a full-screen sheet over black with Cancel. An older host keeps the sheet only.
+ * A host that advertised `allApps:1` shows Running and All Apps on a compact pane, either inline
+ * under the session header or in a full-screen sheet over black with Cancel. A pane at least
+ * 600×480 dp mounts the card grid's Apps | Windows segment instead of that list. An older host
+ * keeps the sheet only.
  */
 internal class WindowChoiceDialog(
     private val activity: Activity,
@@ -123,7 +125,7 @@ internal class WindowChoiceDialog(
     private var listHost: FrameLayout? = null
     private val cards = mutableListOf<PickerCard>()
     private var viewportFitsTwoColumns = false
-    /** Measured pane is wide and tall enough for the app list beside its windows. */
+    /** Measured pane is at least 600×480 dp. That pane mounts the card grid, not the legacy two-pane list. */
     private var levelsBeside = false
     /** Height the pane offers before the dialog shrinks to its content. */
     private var offeredHeightPx = 0
@@ -499,7 +501,8 @@ internal class WindowChoiceDialog(
     private fun refreshTabs() {
         val host = tabsHost ?: return
         host.removeAllViews()
-        if (!supportsAllApps) return
+        // The wide card grid draws Apps | Windows. Running | All Apps stays on the compact list.
+        if (!supportsAllApps || (levelsBeside && !galleryOnly)) return
         val loading = phase == WindowPicker.Phase.PENDING || searching
         host.addView(catalogTabs(loading = loading), FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
@@ -670,14 +673,16 @@ internal class WindowChoiceDialog(
         cards.clear()
         besideSplit = null
         previewBlock = null
-        if (!galleryOnly && !levelsBeside) mountPickerCardGrid(body, phase, capturedOffer, localQuery)
+        if (!galleryOnly) mountPickerCardGrid(body, phase, capturedOffer, localQuery)
         val failure = searchFailure
         if (!searching && phase == WindowPicker.Phase.READY && !installed && !galleryOnly &&
-            (drilled == null || levelsBeside)) {
+            drilled == null && !levelsBeside) {
             addAppFilters(body, matches, filterOffset)
         }
         when {
             searching -> status(body, WindowPicker.SEARCHING, busy = true, again = false)
+            // Wide pane: the card grid is the picker. Skip chips, the two-pane list, and the old rail.
+            levelsBeside && !galleryOnly -> Unit
             levelsBeside && phase == WindowPicker.Phase.READY && shown.isNotEmpty() ->
                 besidePanes(body, shown, drilled, capturedOffer)
             drilled != null -> windowList(body, drilled, shown.getValue(drilled), capturedOffer)
@@ -1798,7 +1803,7 @@ internal class WindowChoiceDialog(
         return false
     }
 
-    /** Phone grid above the existing rows. Beside and gallery keep the preview rail. */
+    /** Card grid for every non-gallery width. Compact keeps the rows under it. A wide pane stops at the grid. */
     private fun mountPickerCardGrid(
         body: LinearLayout,
         phase: WindowPicker.Phase,
