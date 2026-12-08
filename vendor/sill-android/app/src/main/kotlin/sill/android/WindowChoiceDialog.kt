@@ -74,6 +74,8 @@ internal class WindowChoiceDialog(
     private var pageCount = 1
     private var requestedPage: Int? = null
     private var drill: String? = null
+    private var appFilter: String? = null
+    private var filterRail: HorizontalScrollView? = null
     private var offer: String? = null
     private var choose: (String, String) -> Unit = { _, _ -> }
     private var request: () -> Unit = {}
@@ -99,6 +101,7 @@ internal class WindowChoiceDialog(
     private var echoedQuery = ""
     /** The query last written into the field. A layout pass must not replace a draft. */
     private var appliedEcho = ""
+    private var draftQuery = ""
     private var searching = false
     private var searchFailure: String? = null
     private var onCatalog: (Boolean) -> Unit = {}
@@ -282,9 +285,12 @@ internal class WindowChoiceDialog(
         supportsSearch = false
         echoedQuery = ""
         appliedEcho = ""
+        draftQuery = ""
         searching = false
         searchFailure = null
         drill = null
+        appFilter = null
+        filterRail = null
         queryField = null
         clearSearch = null
         searchButton = null
@@ -364,7 +370,11 @@ internal class WindowChoiceDialog(
         val reopen = supportsReopenLast && !installed
         if (this.installed != installed) {
             drill = null
-            queryField?.setText("")
+            draftQuery = ""
+        }
+        if (this.offer != offer || this.installed != installed ||
+            this.page != page || this.galleryOnly != galleryOnly) {
+            appFilter = null
         }
         val same = !favoritesChanged && this.inline == inline && this.galleryOnly == galleryOnly && this.phase == phase && rows == next &&
             this.offer == offer && this.page == page && this.pageCount == pageCount &&
@@ -395,7 +405,11 @@ internal class WindowChoiceDialog(
         this.echoedQuery = query
         this.searching = searching
         this.searchFailure = searchFailure
-        if (drill != null && WindowPicker.groups(rows).none { it.key == drill }) drill = null
+        if (drill != null || appFilter != null) {
+            val groups = WindowPicker.groups(rows)
+            if (groups.none { it.key == drill }) drill = null
+            if (groups.none { it.key == appFilter }) appFilter = null
+        }
         favoritesChanged = false
         if (same) {
             if (offer != null && previewCards != null) updatePreviewCards(offer, previewCards)
@@ -487,7 +501,7 @@ internal class WindowChoiceDialog(
 
     private fun refreshSearch() {
         val host = searchHost ?: return
-        if (!supportsSearch) {
+        if (galleryOnly && !supportsSearch) {
             host.removeAllViews()
             searchRow = null
             queryField = null
@@ -506,22 +520,30 @@ internal class WindowChoiceDialog(
         }
         val busy = searching || phase != WindowPicker.Phase.READY || requestedPage != null
         queryField?.isEnabled = !busy
-        searchButton?.isEnabled = !busy
+        searchButton?.apply {
+            isEnabled = !busy
+            visibility = if (supportsSearch) View.VISIBLE else View.GONE
+        }
         clearSearch?.isEnabled = !busy
         val field = queryField ?: return
-        // A fold posts present() without a new query. Keep what the person typed until the host echoes one.
+        field.imeOptions = if (supportsSearch) EditorInfo.IME_ACTION_SEARCH else EditorInfo.IME_ACTION_DONE
+        field.setPaddingRelative(
+            if (supportsSearch) 0 else dp(DesignTokens.Layout.GUTTER_DP),
+            field.paddingTop, 0, field.paddingBottom,
+        )
+        // A reflow can publish the same offer while a draft is still in the field.
         if (!field.isFocused && !searching && appliedEcho != echoedQuery) {
-            field.setText(echoedQuery)
+            draftQuery = echoedQuery
             appliedEcho = echoedQuery
         }
+        if (field.text.toString() != draftQuery) field.setText(draftQuery)
     }
 
     private fun buildSearchRow(): LinearLayout {
         val field = EditText(activity).apply {
             hint = "Search apps and windows"
             contentDescription = "Search apps and windows"
-            setText(echoedQuery)
-            appliedEcho = echoedQuery
+            setText(draftQuery)
             setSingleLine(true)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions = EditorInfo.IME_ACTION_SEARCH
@@ -544,6 +566,17 @@ internal class WindowChoiceDialog(
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
                 override fun afterTextChanged(s: Editable?) {
                     clearSearch?.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+                    val updated = s?.toString().orEmpty()
+                    if (updated == draftQuery) return
+                    val changed = updated.trim() != draftQuery.trim()
+                    draftQuery = updated
+                    if (!changed || galleryOnly || phase != WindowPicker.Phase.READY) return
+                    if (drill != null) {
+                        drill = null
+                        present()
+                    } else {
+                        publishList(WindowPicker.Phase.READY)
+                    }
                 }
             })
         }
@@ -552,7 +585,7 @@ internal class WindowChoiceDialog(
         searchButton = search
         val clear = searchAction(android.R.drawable.ic_menu_close_clear_cancel, "Clear search") {
             field.setText("")
-            submitQuery()
+            if (echoedQuery.isNotEmpty() || searchFailure != null) submitQuery()
         }.apply {
             visibility = if (field.text.isNullOrEmpty()) View.GONE else View.VISIBLE
         }
@@ -587,10 +620,10 @@ internal class WindowChoiceDialog(
             setOnClickListener { action() }
         }
 
-    /** Sends the field text to the host. The list itself is not filtered on this phone. */
+    /** Explicit Search asks the Mac to look beyond the page already on the phone. */
     private fun submitQuery() {
         val field = queryField ?: return
-        if (!field.isEnabled || searching) return
+        if (!supportsSearch || !field.isEnabled || searching) return
         val text = field.text?.toString().orEmpty()
         field.clearFocus()
         activity.getSystemService(InputMethodManager::class.java)
@@ -608,19 +641,37 @@ internal class WindowChoiceDialog(
             captureScrollAnchors()
         }
         val capturedOffer = offer
-        val drilled = if (searching) null else {
-            drill?.let { key -> WindowPicker.groups(rows).firstOrNull { it.key == key } }
+        val groups = WindowPicker.groups(rows)
+        val localQuery = draftQuery.trim()
+        val matches = groups.associateWith { group ->
+            if (galleryOnly || localQuery.isEmpty() || localQuery == echoedQuery.trim() ||
+                group.name.contains(localQuery, ignoreCase = true)) {
+                group.windows
+            } else {
+                group.windows.filter { it.rowTitle().contains(localQuery, ignoreCase = true) }
+            }
         }
+        val shown = matches.filter { (group, windows) ->
+            windows.isNotEmpty() && (appFilter == null || group.key == appFilter)
+        }
+        val drilled = shown.keys.firstOrNull { it.key == drill }
+        val filterActive = !galleryOnly && (localQuery.isNotEmpty() || appFilter != null)
+        val filterOffset = filterRail?.scrollX ?: 0
+        filterRail = null
         val body = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         cards.clear()
         besideSplit = null
         previewBlock = null
         val failure = searchFailure
+        if (!searching && phase == WindowPicker.Phase.READY && !installed && !galleryOnly &&
+            (drilled == null || levelsBeside)) {
+            addAppFilters(body, matches, filterOffset)
+        }
         when {
             searching -> status(body, WindowPicker.SEARCHING, busy = true, again = false)
-            levelsBeside && phase == WindowPicker.Phase.READY && rows.isNotEmpty() ->
-                besidePanes(body, drilled, capturedOffer)
-            drilled != null -> windowList(body, drilled, capturedOffer)
+            levelsBeside && phase == WindowPicker.Phase.READY && shown.isNotEmpty() ->
+                besidePanes(body, shown, drilled, capturedOffer)
+            drilled != null -> windowList(body, drilled, shown.getValue(drilled), capturedOffer)
             phase == WindowPicker.Phase.READY && rows.isNotEmpty() -> {
                 if (!failure.isNullOrEmpty()) {
                     body.addView(text(failure, DesignTokens.Neutral.SUPPORTING, 16f).apply {
@@ -636,14 +687,14 @@ internal class WindowChoiceDialog(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                     ).apply { bottomMargin = dp(DesignTokens.Space.MD_DP) })
                 }
-                appList(body, capturedOffer, nameRunning = showArea || showAsk)
+                appList(body, shown, capturedOffer, nameRunning = showArea || showAsk)
             }
             phase == WindowPicker.Phase.PENDING ->
                 status(body, note ?: WindowPicker.PENDING_TEXT, busy = true, again = false)
             phase == WindowPicker.Phase.DENIED -> status(body, note ?: WindowPicker.DENIED_TEXT, busy = false, again = true)
             phase == WindowPicker.Phase.READY && !failure.isNullOrEmpty() ->
                 status(body, failure, busy = false, again = false)
-            phase == WindowPicker.Phase.READY && echoedQuery.isNotEmpty() ->
+            phase == WindowPicker.Phase.READY && (echoedQuery.isNotEmpty() || filterActive) ->
                 status(body, WindowPicker.NO_MATCH_TEXT, busy = false, again = false)
             phase == WindowPicker.Phase.READY -> status(
                 body,
@@ -661,8 +712,60 @@ internal class WindowChoiceDialog(
         armScrollRestore()
     }
 
+    private fun addAppFilters(
+        body: LinearLayout,
+        matches: Map<WindowPicker.AppGroup, List<WindowPicker.Choice>>,
+        scrollOffset: Int,
+    ) {
+        val apps = matches.filterKeys { group -> group.windows.any { it.kind == WindowPicker.WINDOW_KIND } }
+        if (apps.isEmpty()) return
+        val counts = apps.mapValues { (_, windows) -> windows.count { it.kind == WindowPicker.WINDOW_KIND } }
+        val chips = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        fun chip(key: String?, name: String, count: Int) {
+            val selected = key == appFilter
+            val button = Button(activity).apply {
+                tag = FocusKey("filter:${key.orEmpty()}")
+                text = "$name $count"
+                val filterLabel = if (key == null) "All apps" else "Filter by $name"
+                contentDescription = "$filterLabel, $count ${if (count == 1) "window" else "windows"}"
+                isSelected = selected
+                isEnabled = requestedPage == null
+                GalaxyChrome.action(this, if (selected) GalaxyChrome.Tone.TONAL else GalaxyChrome.Tone.TEXT)
+                maxWidth = dp(240)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setOnClickListener {
+                    if (appFilter != key) {
+                        appFilter = key
+                        drill = null
+                        present()
+                    }
+                }
+            }
+            chips.addView(button, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = dp(DesignTokens.Space.SM_DP) })
+        }
+        chip(null, "All", counts.values.sum())
+        for ((group, count) in counts) chip(group.key, group.name, count)
+        val rail = HorizontalScrollView(activity).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chips)
+        }
+        filterRail = rail
+        body.addView(rail, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { bottomMargin = dp(DesignTokens.Space.SM_DP) })
+        if (scrollOffset != 0) rail.post { rail.scrollTo(scrollOffset, 0) }
+    }
+
     /** App list and its windows share the measured pane. Tabs and search stay above this row. */
-    private fun besidePanes(body: LinearLayout, drilled: WindowPicker.AppGroup?, capturedOffer: String?) {
+    private fun besidePanes(
+        body: LinearLayout,
+        shown: Map<WindowPicker.AppGroup, List<WindowPicker.Choice>>,
+        drilled: WindowPicker.AppGroup?,
+        capturedOffer: String?,
+    ) {
         val failure = searchFailure
         if (!failure.isNullOrEmpty()) {
             body.addView(text(failure, DesignTokens.Neutral.SUPPORTING, 16f).apply {
@@ -686,9 +789,9 @@ internal class WindowChoiceDialog(
         val detailPane = ColumnScroll(WINDOW_SCROLL)
         val listBody = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val detailBody = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        appList(listBody, capturedOffer, nameRunning = showArea || showAsk)
+        appList(listBody, shown, capturedOffer, nameRunning = showArea || showAsk)
         if (drilled != null) {
-            windowList(detailBody, drilled, capturedOffer)
+            windowList(detailBody, drilled, shown.getValue(drilled), capturedOffer)
         } else {
             detailBody.addView(text("Choose an app", DesignTokens.Neutral.SUPPORTING, 16f).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -860,9 +963,15 @@ internal class WindowChoiceDialog(
         block.getChildAt(1).visibility = if (rail.hasCards) View.GONE else View.VISIBLE
     }
 
-    private fun appList(body: LinearLayout, capturedOffer: String?, nameRunning: Boolean) {
+    private fun appList(
+        body: LinearLayout,
+        shown: Map<WindowPicker.AppGroup, List<WindowPicker.Choice>>,
+        capturedOffer: String?,
+        nameRunning: Boolean,
+    ) {
         if (requestedPage != null) status(body, WindowPicker.PENDING_TEXT, busy = true, again = false)
-        val groups = WindowPicker.groups(rows)
+        if (shown.isEmpty()) status(body, WindowPicker.NO_MATCH_TEXT, busy = false, again = false)
+        val groups = shown.keys.toList()
         val recent = RecentSharedApp.suggested(groups, recentBundleID, page = page,
             supportsReopenLast = supportsReopenLast)
         val (favorites, rest) = groups.filter { it.key != recent?.key }.partition { group ->
@@ -870,18 +979,18 @@ internal class WindowChoiceDialog(
         }
         if (recent != null) {
             body.addView(sectionHeader("Last Shared", topSpace = DesignTokens.Space.XS_DP))
-            body.addView(card(listOf(appRow(recent, capturedOffer))))
+            body.addView(card(listOf(appRow(recent, shown.getValue(recent), capturedOffer))))
         }
         if (favorites.isNotEmpty()) {
             body.addView(sectionHeader("Favorites", topSpace = DesignTokens.Space.SM_DP))
-            body.addView(card(favorites.map { appRow(it, capturedOffer) }))
+            body.addView(card(favorites.map { appRow(it, shown.getValue(it), capturedOffer) }))
         }
         if (rest.isNotEmpty()) {
             if (nameRunning || recent != null || favorites.isNotEmpty()) {
                 body.addView(sectionHeader(if (installed) "All Apps" else WindowPicker.RUNNING_SECTION,
                     topSpace = DesignTokens.Space.SM_DP))
             }
-            body.addView(card(rest.map { appRow(it, capturedOffer) }))
+            body.addView(card(rest.map { appRow(it, shown.getValue(it), capturedOffer) }))
         }
         if (pageCount > 1 && capturedOffer != null) body.addView(pager(capturedOffer))
     }
@@ -1207,11 +1316,17 @@ internal class WindowChoiceDialog(
     private fun favoriteBundle(group: WindowPicker.AppGroup): String? =
         group.windows.firstNotNullOfOrNull(WindowPicker.Choice::bundleID)
 
-    private fun appRow(group: WindowPicker.AppGroup, capturedOffer: String?): View {
+    private fun appRow(
+        group: WindowPicker.AppGroup,
+        matches: List<WindowPicker.Choice>,
+        capturedOffer: String?,
+    ): View {
         val only = group.windows.singleOrNull()?.id
         val key = group.key
         val selectedHere = levelsBeside && drill == key
-        val action = row(group.name, WindowPicker.rowDetail(group), iconView(bitmap(group.iconPNG)),
+        val detail = WindowPicker.rowDetail(group.copy(windows = matches))
+        val hidden = !galleryOnly && matches.singleOrNull()?.isHiddenWindow() == true
+        val action = row(group.name, detail, iconView(bitmap(group.iconPNG)), hidden = hidden,
             accessory = only == null, clickable = only == null || !galleryOnly ||
                 (onMirrorFocus != null && group.windows.singleOrNull()?.mirrorFocusable == true),
             selected = selectedHere) {
@@ -1258,17 +1373,25 @@ internal class WindowChoiceDialog(
             setPadding(0, dp(topSpace), 0, dp(DesignTokens.Space.XS_DP))
         }
 
-    private fun windowList(body: LinearLayout, group: WindowPicker.AppGroup, capturedOffer: String?, back: Boolean = true) {
-        if (back) {
-            body.addView(row("Back", "All apps", accessory = false) {
-                drill = null
-                present()
-            }.also { it.tag = FocusKey("back") })
-        }
+    private fun WindowPicker.Choice.isHiddenWindow(): Boolean =
+        kind == WindowPicker.WINDOW_KIND && detailMatchesWire &&
+            (detail == "Minimized" || detail == "Off-screen")
+
+    private fun windowList(
+        body: LinearLayout,
+        group: WindowPicker.AppGroup,
+        matches: List<WindowPicker.Choice>,
+        capturedOffer: String?,
+    ) {
+        body.addView(row("Back", "All apps", accessory = false) {
+            drill = null
+            present()
+        }.also { it.tag = FocusKey("back") })
         val icon = bitmap(group.iconPNG)
-        val windowRows = group.windows.map { window ->
+        val windowRows = matches.map { window ->
             val id = window.id
             row(window.rowTitle(), window.actionDetail(), iconView(icon), accessory = false,
+                hidden = !galleryOnly && window.isHiddenWindow(),
                 clickable = !galleryOnly || (onMirrorFocus != null && window.mirrorFocusable == true)) {
                 val token = capturedOffer ?: return@row
                 if (galleryOnly) onMirrorFocus?.invoke(id, token) else choose(id, token)
@@ -1340,7 +1463,8 @@ internal class WindowChoiceDialog(
     }
 
     private fun row(title: String, detail: String?, icon: View? = null, accessory: Boolean = true,
-                    clickable: Boolean = true, selected: Boolean = false, action: () -> Unit): View {
+                    clickable: Boolean = true, selected: Boolean = false, hidden: Boolean = false,
+                    action: () -> Unit): View {
         val box = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             minimumHeight = dp(if (detail.isNullOrEmpty()) DesignTokens.MinTarget.ANDROID else DesignTokens.Layout.ROW_MIN_HEIGHT_DP)
@@ -1351,7 +1475,8 @@ internal class WindowChoiceDialog(
             isClickable = clickable
             isFocusable = true
             isSelected = selected
-            contentDescription = if (detail.isNullOrEmpty()) title else "$title, $detail"
+            contentDescription = listOfNotNull(title, detail?.takeIf { it.isNotEmpty() },
+                "Hidden".takeIf { hidden }).joinToString(", ")
             val fill = if (selected) {
                 GalaxyChrome.surface(activity, color = DesignTokens.Neutral.CONTROL,
                     radiusDp = DesignTokens.Layout.CONTROL_RADIUS_DP)
@@ -1374,6 +1499,14 @@ internal class WindowChoiceDialog(
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             addView(text(title, DesignTokens.Neutral.TEXT, 16f))
             if (!detail.isNullOrEmpty()) addView(text(detail, DesignTokens.Neutral.SUPPORTING, 14f))
+            if (hidden) addView(text("Hidden", DesignTokens.Neutral.SUPPORTING, 13f).apply {
+                background = GalaxyChrome.surface(activity, color = DesignTokens.Neutral.CONTROL,
+                    radiusDp = DesignTokens.Layout.CONTROL_RADIUS_DP)
+                val inset = dp(DesignTokens.Space.SM_DP)
+                setPadding(inset, paddingTop, inset, paddingBottom)
+            }, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+            ))
         }
         box.addView(labels, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         val accessorySlot = FrameLayout(activity).apply {
