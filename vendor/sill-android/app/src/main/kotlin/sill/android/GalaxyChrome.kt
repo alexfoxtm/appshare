@@ -42,6 +42,8 @@ internal object SessionPill {
     const val TOP_GAP_DP = 8
     const val HANDLE_WIDTH_DP = 72
     const val HANDLE_HEIGHT_DP = 28
+    /** Idle time before the open pill tucks to the Show Controls handle. A stream touch tucks sooner. */
+    const val TUCK_AFTER_MS = 3_000L
     /** Dark glass, lighter than the canvas so the capsule reads on the picture and on the bars. */
     const val FILL = 0xF03A3A3C.toInt()
     const val STROKE = 0x55FFFFFF
@@ -226,8 +228,11 @@ internal object GalaxyChrome {
         setStroke(dp(context, 1).coerceAtLeast(1), SessionPill.STROKE)
     }
 
-    /** Chevron for the session pill. [up] collapses the pill; down is the handle that brings it back. */
+    /** Chevron for the open session pill. [up] is the control that collapses it. */
     fun chevron(context: Context, up: Boolean): Drawable = PillChevron(up, dp(context, 18))
+
+    /** Window glyph and a short dash, drawn together for the tucked Show Controls handle. */
+    fun showControlsMark(context: Context): Drawable = ShowControlsMark(dp(context, 36), dp(context, 16))
 }
 
 private class PillChevron(private val up: Boolean, private val pixels: Int) : Drawable() {
@@ -254,6 +259,40 @@ private class PillChevron(private val up: Boolean, private val pixels: Int) : Dr
 
     override fun getIntrinsicWidth() = pixels
     override fun getIntrinsicHeight() = pixels
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+    override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) { paint.colorFilter = colorFilter }
+    @Deprecated("Deprecated in Android")
+    override fun getOpacity() = PixelFormat.TRANSLUCENT
+}
+
+/** A small window and a short horizontal mark, centred as one group. */
+private class ShowControlsMark(private val widthPx: Int, private val heightPx: Int) : Drawable() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = DesignTokens.Neutral.TEXT
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    override fun draw(canvas: Canvas) {
+        val h = bounds.height().toFloat()
+        if (h <= 0f || bounds.width() <= 0) return
+        paint.strokeWidth = (h / 8f).coerceAtLeast(2f)
+        val icon = h * 0.72f
+        val gap = h * 0.28f
+        val dash = h * 0.46f
+        val left = bounds.exactCenterX() - (icon + gap + dash) / 2f
+        val top = bounds.exactCenterY() - icon / 2f
+        canvas.drawRoundRect(left, top, left + icon, top + icon, icon * 0.18f, icon * 0.18f, paint)
+        val title = top + icon * 0.30f
+        canvas.drawLine(left, title, left + icon, title, paint)
+        val dashLeft = left + icon + gap
+        val dashY = bounds.exactCenterY()
+        canvas.drawLine(dashLeft, dashY, dashLeft + dash, dashY, paint)
+    }
+
+    override fun getIntrinsicWidth() = widthPx
+    override fun getIntrinsicHeight() = heightPx
     override fun setAlpha(alpha: Int) { paint.alpha = alpha }
     override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) { paint.colorFilter = colorFilter }
     @Deprecated("Deprecated in Android")

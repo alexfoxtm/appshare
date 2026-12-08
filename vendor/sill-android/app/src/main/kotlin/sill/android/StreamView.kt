@@ -307,6 +307,14 @@ class StreamView(
     private val pillHandle = ImageButton(context)
     private val switcherPanel = LinearLayout(context)
     private var pillCollapsed = false
+    /** True while the idle tuck is waiting. Layout does not start a second wait. */
+    private var pillTuckArmed = false
+    /**
+     * The open pill's rect for the rest of a stream touch that tucks, and for that tap's ripple.
+     * The picture slot keeps this rect so the tap is not cancelled by the picture moving.
+     */
+    private var streamTuckHold: PixelRect? = null
+    private var streamTuckActive = false
     private var switcherOpen = false
     /** Opens the system picker for a file the Mac has offered to receive. Null hides the row. */
     var onSendFile: (() -> Unit)? = null
@@ -883,6 +891,8 @@ class StreamView(
             switcherPanel.visibility = GONE
             pillHandle.visibility = GONE
             pillCollapsed = false
+            disarmPillTuck()
+            cancelStreamTuckHold()
             return
         }
         applySessionPillContents()
@@ -1080,10 +1090,15 @@ class StreamView(
         val padH = dp(SessionPill.PAD_H_DP)
         val padV = dp(SessionPill.PAD_V_DP)
         bar.setPadding(padH, padV, padH, padV)
-        pillHandle.setImageDrawable(GalaxyChrome.chevron(context, up = false))
-        pillHandle.contentDescription = "Expand"
+        pillHandle.setImageDrawable(GalaxyChrome.showControlsMark(context))
+        pillHandle.contentDescription = "Show Controls"
+        pillHandle.tooltipText = "Show Controls"
         pillHandle.scaleType = ImageView.ScaleType.CENTER
-        pillHandle.background = GalaxyChrome.sessionCapsule(context)
+        pillHandle.background = RippleDrawable(
+            ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY),
+            GalaxyChrome.sessionCapsule(context),
+            pill(DesignTokens.Neutral.TEXT, dp(SessionPill.HANDLE_HEIGHT_DP).toFloat() / 2),
+        )
         pillHandle.setPadding(padH, 0, padH, 0)
         pillHandle.setOnClickListener { setPillCollapsed(false) }
         pillHandle.visibility = GONE
@@ -1143,10 +1158,98 @@ class StreamView(
     }
 
     private fun setPillCollapsed(collapsed: Boolean) {
-        if (pillCollapsed == collapsed) return
+        if (!collapsed) cancelStreamTuckHold()
+        if (pillCollapsed == collapsed) {
+            if (!collapsed) armPillTuck(reset = true)
+            return
+        }
         pillCollapsed = collapsed
-        if (collapsed) closeSwitcher()
+        if (collapsed) {
+            closeSwitcher()
+            disarmPillTuck()
+        } else {
+            armPillTuck(reset = true)
+        }
         requestLayout()
+    }
+
+    /** Tuck is the resting state. The open pill waits a few seconds, then collapses on its own. */
+    private val tuckPill = Runnable {
+        pillTuckArmed = false
+        if (!canAutoTuck()) return@Runnable
+        if (switcherOpen || streamTuckActive) {
+            armPillTuck()
+            return@Runnable
+        }
+        setPillCollapsed(true)
+    }
+
+    private val releaseStreamTuckHold = Runnable {
+        if (streamTuckActive) return@Runnable
+        streamTuckHold = null
+        requestLayout()
+    }
+
+    private fun canAutoTuck(): Boolean =
+        !viewerMirrorMode && !pillCollapsed && !viewerModeLandingVisible && !signInOpen && macTerminalPane == null
+
+    private fun armPillTuck(reset: Boolean = false) {
+        if (!canAutoTuck()) {
+            disarmPillTuck()
+            return
+        }
+        if (pillTuckArmed && !reset) return
+        pillTuckArmed = true
+        main.removeCallbacks(tuckPill)
+        main.postDelayed(tuckPill, SessionPill.TUCK_AFTER_MS)
+    }
+
+    private fun disarmPillTuck() {
+        pillTuckArmed = false
+        main.removeCallbacks(tuckPill)
+    }
+
+    private fun cancelStreamTuckHold() {
+        streamTuckActive = false
+        streamTuckHold = null
+        main.removeCallbacks(releaseStreamTuckHold)
+    }
+
+    /** A finger on the picture tucks. The picture stays put until that tap's ripple has finished. */
+    private fun noteStreamTouch(x: Int, y: Int) {
+        if (!streamTouchTucks(x, y)) {
+            if (!pillCollapsed && !viewerMirrorMode && (hits(bar, x, y) || hits(switcherPanel, x, y))) {
+                armPillTuck(reset = true)
+            }
+            return
+        }
+        main.removeCallbacks(releaseStreamTuckHold)
+        streamTuckHold = if (bar.width > 0 && bar.height > 0) {
+            PixelRect(bar.left, bar.top, bar.right, bar.bottom)
+        } else {
+            null
+        }
+        streamTuckActive = true
+        setPillCollapsed(true)
+    }
+
+    private fun endStreamTuck() {
+        if (!streamTuckActive && streamTuckHold == null) return
+        streamTuckActive = false
+        if (streamTuckHold == null || !pillCollapsed) {
+            streamTuckHold = null
+            return
+        }
+        main.removeCallbacks(releaseStreamTuckHold)
+        main.postDelayed(releaseStreamTuckHold, TapRipple.DURATION_MS)
+    }
+
+    private fun streamTouchTucks(x: Int, y: Int): Boolean {
+        if (!canAutoTuck()) return false
+        if (hits(bar, x, y) || hits(pillHandle, x, y) || hits(switcherPanel, x, y) || hits(chrome, x, y)) return false
+        if (hits(sliderPanel, x, y) || hits(dockBar, x, y) || hits(dockGrip, x, y)) return false
+        if (displayedPad?.contains(x, y) == true) return false
+        return displayedPicture.contains(x.toFloat(), y.toFloat())
     }
 
     /** What the pill shows. Window chips stay in the switcher, never in a row of their own. */
@@ -1267,6 +1370,8 @@ class StreamView(
             bar.visibility = GONE
             pillHandle.visibility = GONE
             switcherPanel.visibility = GONE
+            disarmPillTuck()
+            cancelStreamTuckHold()
             return null
         }
         val frame = sessionPillFrame(pillArea(closedKeyboard = false))
@@ -1277,8 +1382,14 @@ class StreamView(
             pillHandle.measure(MeasureSpec.makeMeasureSpec(frame.width, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(frame.height, MeasureSpec.EXACTLY))
             pillHandle.layout(frame.left, frame.top, frame.right, frame.bottom)
-            (pillHandle.background as? GradientDrawable)?.cornerRadius = frame.height / 2f
-            return frame
+            val radius = frame.height / 2f
+            (pillHandle.background as? GradientDrawable)?.cornerRadius = radius
+            (pillHandle.background as? RippleDrawable)?.let { ripple ->
+                (0 until ripple.numberOfLayers).forEach { index ->
+                    (ripple.getDrawable(index) as? GradientDrawable)?.cornerRadius = radius
+                }
+            }
+            return streamTuckHold ?: frame
         }
         pillHandle.visibility = GONE
         bar.visibility = VISIBLE
@@ -1298,6 +1409,7 @@ class StreamView(
             switcherPanel.visibility = GONE
             switcherPanel.layout(0, 0, 0, 0)
         }
+        armPillTuck()
         return frame
     }
 
@@ -3123,6 +3235,7 @@ class StreamView(
                 switcherOpen = false
                 switcherPanel.visibility = GONE
             }
+            noteStreamTouch(x, y)
             if (dockOffered && dockPresence.shown) {
                 val onDock = dockBar.visibility == VISIBLE && x >= dockBar.left && x < dockBar.right &&
                     y >= dockBar.top && y < dockBar.bottom
@@ -3142,10 +3255,15 @@ class StreamView(
             if (onPicture && dockPresence.wantsScreenTouch(now)) setDockPresence(dockPresence.touchedScreen(now))
         }
         if (dockSwallowing) {
-            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) dockSwallowing = false
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                dockSwallowing = false
+                endStreamTuck()
+            }
             return true
         }
-        return super.dispatchTouchEvent(ev)
+        val handled = super.dispatchTouchEvent(ev)
+        if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) endStreamTuck()
+        return handled
     }
 
     /** Whether a shown [view] of this layout covers the point, in this view's coordinates. */
@@ -4186,6 +4304,8 @@ class StreamView(
         viewerModeSheet?.dialog?.dismiss()
         viewerModeFade?.cancel()
         stopTapRipple()
+        disarmPillTuck()
+        cancelStreamTuckHold()
         clearInlineField()
         dismissComposer()
         super.onDetachedFromWindow()
@@ -4245,7 +4365,8 @@ class StreamView(
     private fun pictureSlot(): PixelRect {
         val safe = PixelRect(safeLeft, safeTop, width - safeRight, liveBottom())
         val chrome = chromeView()
-        val barRect = PixelRect(chrome.left, chrome.top, chrome.right, chrome.bottom)
+        val held = streamTuckHold
+        val barRect = if (held != null && held.width > 0) held else PixelRect(chrome.left, chrome.top, chrome.right, chrome.bottom)
         return StreamPicture.usableSlot(picturePane(), safe, barRect, controlBand(), terminalKeysBounds)
     }
 
