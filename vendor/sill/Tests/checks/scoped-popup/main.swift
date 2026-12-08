@@ -2214,5 +2214,97 @@ do {
     })
     check(heldResult.outcome == .accepted && heldResult.heldSeen == heldPopupNodes[0] && heldResult.enhancedRestored,
           "held unreadable popup is preserved through retry and enhanced UI is restored")
+
+    // Focused-click order, read from apply's straight-line tail. A message row is not an editor
+    // and is not routed, so only this tail runs. Nested pressTarget posts stay outside it.
+    let earlyGate = "if verifiedEditor == nil, !cellPressIsBody, postNativeClick()"
+    let scrollGate = "guard let scroll, access.hasTime else"
+    let earlyAt = actions.range(of: earlyGate)
+    let scrollAt = actions.range(of: scrollGate)
+    check(earlyAt != nil && scrollAt != nil && earlyAt!.lowerBound < scrollAt!.lowerBound,
+          "apply keeps the focused-click tail from the early private gate through the scroll fallback")
+    let tail = String(actions[earlyAt!.lowerBound..<scrollAt!.lowerBound])
+    enum FocusedSite: String {
+        case earlyNonMail
+        case lateNonMail
+        case retry
+        case mailPostIfUnhandled
+    }
+    var sites: [FocusedSite] = []
+    for raw in tail.split(separator: "\n") {
+        let line = raw.trimmingCharacters(in: .whitespaces)
+        if line.contains("shouldRetryMailRowWithoutEnhancedUI(") {
+            sites.append(.retry)
+        } else if line.contains("postNativeClick()") {
+            if line.contains("verifiedEditor == nil") && line.contains("!cellPressIsBody") {
+                sites.append(.earlyNonMail)
+            } else if line.contains("!cellPressIsBody") {
+                sites.append(.lateNonMail)
+            } else if line.contains("cellPressIsBody") && line.contains("!mailRowHandled") {
+                sites.append(.mailPostIfUnhandled)
+            } else {
+                sites.append(.earlyNonMail)
+                check(false, "unexpected private post on the focused-row tail: \(line)")
+            }
+        }
+    }
+    check(sites == [.earlyNonMail, .lateNonMail, .retry, .mailPostIfUnhandled],
+          "focused tail order is non-Mail early post, non-Mail late post, Mail retry, then one Mail post")
+    if let refusedAt = tail.range(of: "case .refused(let refusal, let why):"),
+       let mailPostAt = tail.range(of: "if cellPressIsBody, !mailRowHandled, postNativeClick()"),
+       let refusedHandled = tail.range(of: "mailRowHandled = true", range: refusedAt.upperBound..<tail.endIndex) {
+        check(refusedHandled.lowerBound < mailPostAt.lowerBound
+              && actions.contains("refusal == .occluded ? .tapBlocked"),
+              "a covered Mail row reports tapBlocked and is handled before the private post")
+    } else {
+        check(false, "a covered Mail row reports tapBlocked and is handled before the private post")
+    }
+    check(tail.contains("row.cellBody") && tail.contains("considerCell"),
+          "the sidebar cell path stays ahead of the Mail retry")
+    check(actions.contains("\"com.apple.mail\""), "Mail stays in enhancedUIBundles")
+    if let retryStart = posterSrc.range(of: "static func retryMailRowWithoutEnhancedUI"),
+       let retryEnd = posterSrc.range(of: "static func nativeItemSelection") {
+        let retryBody = posterSrc[retryStart.lowerBound..<retryEnd.lowerBound]
+        check(!retryBody.contains("CGEvent") && !retryBody.contains("postToPid") && !retryBody.contains("postNativeClick"),
+              "the Mail row retry stays select-only")
+    } else {
+        check(false, "the Mail row retry function is present and select-only")
+    }
+
+    func focusedClickTrace(mailBody: Bool, retryHandles: Bool) -> [String] {
+        var trace: [String] = []
+        var done = false
+        for site in sites {
+            if done { break }
+            switch site {
+            case .earlyNonMail, .lateNonMail:
+                if !mailBody {
+                    trace.append("privatePost")
+                    done = true
+                }
+            case .retry:
+                if mailBody {
+                    trace.append("retry")
+                    if retryHandles { done = true }
+                }
+            case .mailPostIfUnhandled:
+                if mailBody {
+                    trace.append("privatePost")
+                    done = true
+                }
+            }
+        }
+        return trace
+    }
+
+    let mailIsBody = ScopedPopupClick.cellPressIsBody(bundleID: "com.apple.mail")
+    let safariIsBody = ScopedPopupClick.cellPressIsBody(bundleID: "com.apple.Safari")
+    check(mailIsBody && !safariIsBody, "Mail is the cell-body app and Safari is not")
+    check(focusedClickTrace(mailBody: mailIsBody, retryHandles: true) == ["retry"],
+          "focused Mail message-row tap runs the existing retry before any private post")
+    check(focusedClickTrace(mailBody: mailIsBody, retryHandles: false) == ["retry", "privatePost"],
+          "a Mail retry that does not handle the tap posts one private click after the retry")
+    check(focusedClickTrace(mailBody: safariIsBody, retryHandles: true) == ["privatePost"],
+          "a focused Safari click still takes the private post and returns before the Mail retry")
 }
 print("Mail row plain retry checks passed.")

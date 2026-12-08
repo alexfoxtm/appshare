@@ -570,7 +570,9 @@ final class ScopedAXActions {
             }
             fieldEditor?.clear()
         }
-        if verifiedEditor == nil, postNativeClick() {
+        // A focused Mail window used to post here and return. A message row lists no AXPress, so
+        // that private click never sets AXSelectedRows. Mail runs the plain-row retry first.
+        if verifiedEditor == nil, !cellPressIsBody, postNativeClick() {
             fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
             return
         }
@@ -806,10 +808,11 @@ final class ScopedAXActions {
             }
             return
         }
-        if postNativeClick() {
+        if !cellPressIsBody, postNativeClick() {
             fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
             return
         }
+        var mailRowHandled = false
         if ScopedPopupClick.shouldRetryMailRowWithoutEnhancedUI(
             press: press,
             cellPressIsBody: cellPressIsBody,
@@ -827,13 +830,23 @@ final class ScopedAXActions {
                                                                allowsAction: allowsAction)
             popupLog.notice("row.plainRetry outcome=\(outcome?.label ?? "none", privacy: .public)")
             switch outcome {
-            case .accepted: onAccepted()
-            case .refused(let refusal, let why): report(refusal, why: why)
-            case .unknown: break
-            case nil: report(why: "noAction")
+            case .accepted:
+                onAccepted()
+                mailRowHandled = true
+            case .refused(let refusal, let why):
+                report(refusal, why: why)
+                mailRowHandled = true
+            case .unknown:
+                mailRowHandled = true
+            case nil:
+                break
             }
+        }
+        if cellPressIsBody, !mailRowHandled, postNativeClick() {
+            fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
             return
         }
+        if mailRowHandled { return }
         guard let scroll, access.hasTime else { report(why: access.hasTime ? "noAction" : "budget"); return }
         for candidate in candidates {
             guard access.hasTime else { return }
