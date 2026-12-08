@@ -231,6 +231,8 @@ struct StreamScreen: View {
     /// The windows-mode Dock over the picture (MirrorDock.swift): the shared app's windows, then the picker.
     @State private var windowDock = DockPresence()
     @State private var windowDockNow: TimeInterval = 0
+    /// Picture strokes on this screen. The session pill tucks when this changes.
+    @State private var streamTouch = 0
     /// Taps on the connected mode bar above this screen (ContentView): each hides a shown windows-mode Dock,
     /// while the bar's own control acts in the same tap.
     private var outsideDockTaps = 0
@@ -2629,7 +2631,8 @@ struct StreamScreen: View {
                              },
                              acceptsNewPointer: { scopedPane == nil || client.displayView.acceptsNewPointer },
                              inputGrantToken: { client.liveInputGrantToken },
-                             pictureDropSender: pictureDropSender)
+                             pictureDropSender: pictureDropSender,
+                             onPictureTouch: { noteStreamTouch() })
                     .padding(.bottom, scopedPane?.inset ?? 0)
                     .id(client.hostScopedWindow ? client.active : .none)
             }
@@ -2797,6 +2800,13 @@ struct StreamScreen: View {
         }
     }
 
+    /// The first finger, pointer, or Pencil of a stroke on the picture. The session pill tucks.
+    /// The Dock keeps its own clock in `noteWindowTouch`.
+    private func noteStreamTouch() {
+        guard usesScopedViewer, !client.showsInlineAppPicker else { return }
+        streamTouch &+= 1
+    }
+
     /// Any touch on the picture brings the Dock's handle back (at most one update a second).
     private func noteWindowTouch() {
         let now = DockClock.now
@@ -2855,7 +2865,9 @@ struct StreamScreen: View {
             compose: toggleStreamKeyboard,
             terminal: toggleMacTerminal,
             menusOpened: menusOpened, menusClosed: menusClosed,
-            settings: { setSettings(true) }, disconnect: requestDisconnect
+            settings: { setSettings(true) }, disconnect: requestDisconnect,
+            streamTouch: streamTouch,
+            tuckHeld: tourOwnsInput || settingsOpen || overlayShown || client.macTerminal != nil
         )
         .simultaneousGesture(TapGesture().onEnded(windowTappedOutsideDock), including: windowDock.shown ? .all : .subviews)
     }
@@ -3425,11 +3437,20 @@ struct ScopedWindowHeader: View {
     let menusClosed: () -> Void
     let settings: () -> Void
     let disconnect: () -> Void
+    /// Picture strokes. A new value tucks the open pill.
+    let streamTouch: Int
+    /// Tour, settings, pairing, or the terminal is up: leave the pill as it is.
+    let tuckHeld: Bool
 
     @State private var menuOpen = false
+    /// The pill starts open so the session is readable, then rests tucked.
     @State private var collapsed = false
     @State private var switcherOpen = false
     @State private var overflowOpen = false
+    /// The open pill's wait before it tucks on its own.
+    @State private var tuckTask: Task<Void, Never>?
+    /// Same pause as the Dock. A few seconds, then the handle.
+    private static let tuckAfter = MirrorDock.hideAfter
     @Environment(\.openViewerModeChooser) private var openViewerModeChooser
     private static let minimumTabWidth: CGFloat = 124
     /// Porthole's on-state blue, measured from its control capsule. These screens follow that
@@ -3487,12 +3508,73 @@ struct ScopedWindowHeader: View {
         .frame(maxWidth: .infinity)
         .padding(.top, 10)
         .padding(.horizontal, max(12, leadingInset))
-        .animation(.spring(response: 0.38, dampingFraction: 0.86), value: collapsed)
+        .animation(actionReduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.38, dampingFraction: 0.86), value: collapsed)
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: switcherOpen)
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: overflowOpen)
+        .onAppear { armTuck() }
+        .onDisappear {
+            tuckTask?.cancel()
+            tuckTask = nil
+        }
         .onChange(of: client.scopedWindowTabs.tabs.first(where: \.selected)?.id) { _, _ in
             switcherOpen = false
         }
+        .onChange(of: streamTouch) { _, _ in tuckNow(fromStream: true) }
+        .onChange(of: collapsed) { _, tucked in
+            if tucked {
+                tuckTask?.cancel()
+                tuckTask = nil
+            } else {
+                armTuck()
+            }
+        }
+        .onChange(of: tuckBlocked) { _, blocked in
+            if blocked {
+                tuckTask?.cancel()
+                tuckTask = nil
+            } else {
+                armTuck()
+            }
+        }
+        .onChange(of: client.showsInlineAppPicker) { _, picking in
+            guard picking else { return }
+            tuckTask?.cancel()
+            tuckTask = nil
+            collapsed = false
+        }
+    }
+
+    /// The app list, an open pill panel, or a screen that is holding the person: the pill stays put.
+    private var tuckBlocked: Bool {
+        client.showsInlineAppPicker || switcherOpen || overflowOpen || menuOpen || tuckHeld
+    }
+
+    /// Starts the few-second wait. An open panel, the app list, or a held screen does not.
+    private func armTuck() {
+        tuckTask?.cancel()
+        guard !collapsed, !tuckBlocked else {
+            tuckTask = nil
+            return
+        }
+        tuckTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(Self.tuckAfter))
+            guard !Task.isCancelled else { return }
+            tuckNow(fromStream: false)
+        }
+    }
+
+    /// Collapses the pill to the Show Controls handle. A stream touch also closes the pill's panels.
+    /// The timer does not, so an open switcher or menu is not taken away at the end of the wait.
+    private func tuckNow(fromStream: Bool) {
+        guard !collapsed, !client.showsInlineAppPicker, !tuckHeld else { return }
+        if !fromStream && (switcherOpen || overflowOpen || menuOpen) { return }
+        switcherOpen = false
+        overflowOpen = false
+        menuOpen = false
+        collapsed = true
+        #if DEBUG
+        print("pill: tucked " + (fromStream ? "by a touch on the stream" : "after a few seconds"))
+        #endif
     }
 
     private var streamPill: some View {
@@ -3539,7 +3621,7 @@ struct ScopedWindowHeader: View {
             .padding(8)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Show controls")
+        .accessibilityLabel("Show Controls")
     }
 
     private var switcherPanel: some View {
