@@ -376,12 +376,22 @@ class StreamView(
     private val cursorStroke = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tapRingStroke = Paint(Paint.ANTI_ALIAS_FLAG)
     private val cursorPath = Path()
-    private var tapFlashPoint: Pair<Double, Double>? = null
-    private var tapFlashUntil = 0L
-    private val clearTapFlash = Runnable {
-        tapFlashPoint = null
-        tapFlashUntil = 0L
-        invalidate()
+    private var tapRippleX = 0f
+    private var tapRippleY = 0f
+    private var tapRippleStarted = 0L
+    private val drawTapRipple = object : Runnable {
+        override fun run() {
+            val started = tapRippleStarted
+            if (started == 0L) return
+            invalidate()
+            if (tapRippleStarted != started) return
+            val elapsed = SystemClock.uptimeMillis() - started
+            if (elapsed < TapRipple.DURATION_MS) main.postDelayed(this, 16L)
+            else if (tapRippleStarted == started) {
+                tapRippleStarted = 0L
+                invalidate()
+            }
+        }
     }
 
     private var videoW = 16
@@ -1663,9 +1673,7 @@ class StreamView(
     }
 
     fun clearEphemeral() {
-        main.removeCallbacks(clearTapFlash)
-        tapFlashPoint = null
-        tapFlashUntil = 0L
+        stopTapRipple()
         if (viewerMirrorMode) setMirrorControls(null, pending = false, inputEnabled = false)
         dismissTerminalKeyboard()
         focusedKeyboard.observe(null)
@@ -4177,6 +4185,7 @@ class StreamView(
         settingsDialog?.dismiss()
         viewerModeSheet?.dialog?.dismiss()
         viewerModeFade?.cancel()
+        stopTapRipple()
         clearInlineField()
         dismissComposer()
         super.onDetachedFromWindow()
@@ -4750,7 +4759,7 @@ class StreamView(
         if (before != null && panelSizeDp() != before) onViewportChanged()
     }
 
-    /** The trackpad dot, or the dot under a mouse or stylus. A finger tap draws nothing. */
+    /** The trackpad dot, or the dot under a mouse or stylus. A finger tap draws a ripple. */
     private fun showCursor() = !waiting && hasPicture() && (!viewerMirrorMode || canSendMirrorInput()) &&
         (trackpadVisible() || precisePointer)
 
@@ -4827,31 +4836,50 @@ class StreamView(
                 canvas.drawPath(cursorPath, cursorStroke)
                 canvas.restoreToCount(save)
             }
-        } else {
-            val flash = tapFlashPoint?.takeIf { SystemClock.uptimeMillis() < tapFlashUntil }
-            if (flash != null) {
-                val cx = (v.left + flash.first.toFloat() * v.width()).coerceAtMost(v.right - 1f)
-                val cy = (v.top + flash.second.toFloat() * v.height()).coerceAtMost(v.bottom - 1f)
-                if (displayedPicture.contains(cx, cy)) {
-                    val radius = dp(10).toFloat()
-                    val save = canvas.save()
-                    canvas.clipRect(clip.left, clip.top, clip.right, clip.bottom)
-                    canvas.drawCircle(cx, cy, radius + 1.5f * resources.displayMetrics.density, cursorStroke)
-                    canvas.drawCircle(cx, cy, radius, tapRingStroke)
-                    canvas.restoreToCount(save)
-                }
+        } else if (tapRippleStarted != 0L) {
+            val elapsed = SystemClock.uptimeMillis() - tapRippleStarted
+            val alpha = TapRipple.alpha(elapsed)
+            if (alpha > 0 && displayedPicture.contains(tapRippleX, tapRippleY)) {
+                val density = resources.displayMetrics.density
+                val radius = TapRipple.radiusPx(elapsed, density)
+                val save = canvas.save()
+                canvas.clipRect(clip.left, clip.top, clip.right, clip.bottom)
+                val halo = cursorStroke.alpha
+                val ring = tapRingStroke.alpha
+                cursorStroke.alpha = (alpha * 0.9f).toInt().coerceIn(0, 255)
+                tapRingStroke.alpha = alpha
+                canvas.drawCircle(tapRippleX, tapRippleY, radius + 1.5f * density, cursorStroke)
+                canvas.drawCircle(tapRippleX, tapRippleY, radius, tapRingStroke)
+                cursorStroke.alpha = halo
+                tapRingStroke.alpha = ring
+                canvas.restoreToCount(save)
             }
         }
     }
 
+    private fun stopTapRipple() {
+        tapRippleStarted = 0L
+        main.removeCallbacks(drawTapRipple)
+    }
+
+    /** A finger tap on the picture, at the point the click already uses. No cursor, no extra input. */
+    private fun showTapRipple(p: Pair<Double, Double>) {
+        if (showCursor() || waiting || viewerModeLandingVisible || macTerminalPane != null) return
+        val v = videoRect()
+        if (v.width() <= 0f || v.height() <= 0f) return
+        val cx = (v.left + p.first.toFloat() * v.width()).coerceAtMost(v.right - 1f)
+        val cy = (v.top + p.second.toFloat() * v.height()).coerceAtMost(v.bottom - 1f)
+        if (!displayedPicture.contains(cx, cy)) return
+        tapRippleX = cx
+        tapRippleY = cy
+        tapRippleStarted = SystemClock.uptimeMillis()
+        main.removeCallbacks(drawTapRipple)
+        main.post(drawTapRipple)
+    }
+
     private fun flashTap(p: Pair<Double, Double>) {
         cursorModel.place(p.first, p.second)
-        if (showCursor()) return
-        tapFlashPoint = p
-        tapFlashUntil = SystemClock.uptimeMillis() + 260L
-        main.removeCallbacks(clearTapFlash)
-        main.postDelayed(clearTapFlash, 260L)
-        invalidate()
+        showTapRipple(p)
     }
 
     private fun pointer(action: PointerAction, p: Pair<Double, Double>) {
@@ -4902,7 +4930,9 @@ class StreamView(
     private fun exactRight(p: Pair<Double, Double>) {
         cancelFieldOpening()
         dropScopedSlider()
-        ScopedPointer.rightUp(p.first, p.second)?.let { send(it) }
+        val click = ScopedPointer.rightUp(p.first, p.second) ?: return
+        send(click)
+        showTapRipple(p)
     }
 
     /** One vertical page at [p], or nothing when the drag was sideways. */
@@ -6070,11 +6100,13 @@ class StreamView(
         private fun click(p: Pair<Double, Double>) = withLatched {
             if (!viewerMirrorMode) expectInlineField(p, hostList)
             pointer(PointerAction.MOVE, p); pointer(PointerAction.LEFT_DOWN, p); pointer(PointerAction.LEFT_UP, p)
+            showTapRipple(p)
         }
 
         private fun rightClick(p: Pair<Double, Double>) {
             performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
             withLatched { pointer(PointerAction.MOVE, p); pointer(PointerAction.RIGHT_DOWN, p); pointer(PointerAction.RIGHT_UP, p) }
+            showTapRipple(p)
         }
 
         private var dragMods: List<Long> = emptyList()
