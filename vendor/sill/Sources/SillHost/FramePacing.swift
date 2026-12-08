@@ -20,7 +20,11 @@ enum FramePacing {
     /// How long that keyframe may take before the queue behind it reads late.
     static let keyframeLimit: TimeInterval = 2
     /// A one-off loss's request repeats once this soon. Every later repeat keeps its 2 s.
+    /// Sill #450 `fa22ee7b`: after the answering keyframe goes out, one more request may use this
+    /// delay when a follower is lost behind the path. An unanswered request still waits 2 s.
     static let earlyRepeatDelay: TimeInterval = 0.25
+    /// How many of those quick requests a one-off keeps after its first.
+    static let quickRepeats = 1
 
     /// A quick round trip alone says little about downlink capacity. Above LAN RTT,
     /// keep at least the original picker grace even on a short-delay path.
@@ -45,6 +49,12 @@ enum FramePacing {
         /// That keyframe came before the queue had drained, so the request may repeat once
         /// after `earlyRepeatDelay`. A request the encoder never answered keeps its 2 s.
         fileprivate(set) var repeatsEarly = false
+        /// Requests after the one-off's first that may still go at `earlyRepeatDelay`. Kept when
+        /// the answering keyframe is admitted, because the next loss may be a follower stuck
+        /// behind the path. A further loss before the viewer keeps up does not refill it.
+        fileprivate(set) var quickLeft = 0
+        /// The answering keyframe went out, so `quickLeft` may shorten the next request.
+        fileprivate(set) var quickArmed = false
 
         mutating func restart() {
             needsKeyframe = true
@@ -58,16 +68,21 @@ enum FramePacing {
             needsKeyframe = false
             wantsKeyframe = false
             recoveryRequestedAt = nil
+            let kept = quickLeft
             clearEarlyRecovery()
+            quickLeft = kept
+            quickArmed = kept > 0
         }
 
         mutating func clearEarlyRecovery() {
             oneOffLoss = false
             repeatsEarly = false
+            quickLeft = 0
+            quickArmed = false
         }
 
         func canRepeatEarly(legacyHome: Bool, backlog: Backlog) -> Bool {
-            legacyHome && repeatsEarly && backlog.frames == 0
+            legacyHome && backlog.frames == 0 && (repeatsEarly || (quickArmed && quickLeft > 0))
         }
 
         /// The encoder may drop a request without producing a frame. Keep the intent until a
@@ -78,7 +93,13 @@ enum FramePacing {
         }
 
         mutating func requestedRecovery(uptime: TimeInterval) {
-            // Spending either retry uses the one-off loss's early-retry eligibility.
+            // The opening request of a one-off keeps `quickLeft`. The next request spends it,
+            // including the sweep after the keyframe was admitted (`quickArmed`).
+            let opening = recoveryRequestedAt == nil && !quickArmed
+            if !opening, quickLeft > 0 {
+                quickLeft -= 1
+                if quickLeft == 0 { quickArmed = false }
+            }
             if recoveryRequestedAt != nil { oneOffLoss = false }
             recoveryRequestedAt = uptime
             repeatsEarly = false
@@ -163,6 +184,10 @@ enum FramePacing {
         state.needsKeyframe = true
         state.wantsKeyframe = true
         state.oneOffLoss = oneOff && !behindSmall
+        if state.oneOffLoss {
+            state.quickLeft = Self.quickRepeats
+            state.quickArmed = false
+        }
         if !away { state.lastLoss = now }
         return .drop(askNow: oneOff)
     }

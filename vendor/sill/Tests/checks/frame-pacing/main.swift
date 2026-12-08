@@ -434,6 +434,38 @@ _ = homeFrame(true, draining, at: 110.02, &early)
 check(early.repeatsEarly && homeFrame(true, .init(), at: 110.1, &early) == .send(parameterSets: true) && !early.repeatsEarly,
       "an admitted keyframe forgets the early repeat")
 
+// The keyframe asked for after a pause can go out and still be lost behind the path. One more
+// request then uses the 0.25 s delay. An unanswered request keeps its 2 s. Sill #450 fa22ee7b.
+var quick = runningHome(at: 100)
+check(quick.quickLeft == 0 && !quick.quickArmed, "a running home viewer has no quick repeat")
+check(homeFrame(false, .init(messages: 3), at: 110, &quick) == .drop(askNow: true)
+      && quick.oneOffLoss && quick.quickLeft == FramePacing.quickRepeats && !quick.quickArmed,
+      "a loss after keeping up is a one-off with one quick repeat")
+quick.requestedRecovery(uptime: 500)
+check(!quick.canRepeatEarly(legacyHome: true, backlog: .init()) && quick.quickLeft == 1
+      && !legacyRetryDue(quick, uptime: 500.25) && legacyRetryDue(quick, uptime: 502),
+      "the first request keeps the quick repeat, and an unanswered request still waits 2 s")
+check(homeFrame(true, .init(), at: 110.05, &quick) == .send(parameterSets: true)
+      && !quick.oneOffLoss && quick.quickLeft == 1 && quick.quickArmed,
+      "the keyframe that ends the wait keeps the quick repeat")
+check(homeFrame(false, .init(messages: 3), at: 110.1, &quick) == .drop(askNow: false)
+      && !quick.oneOffLoss && quick.quickArmed && quick.quickLeft == 1,
+      "a follower lost before it keeps up is not a new one-off")
+check(quick.canRepeatEarly(legacyHome: true, backlog: .init())
+      && quick.recoveryRequestDue(uptime: 500.25, early: true)
+      && !FramePacing.requestDue(now: 500.249, lastRequest: 500, lastKeyframe: 0, besideHealthyHome: false, early: true)
+      && FramePacing.requestDue(now: 500.25, lastRequest: 500, lastKeyframe: 0, besideHealthyHome: false, early: true)
+      && !FramePacing.requestDue(now: 501.99, lastRequest: 500, lastKeyframe: 0, besideHealthyHome: false),
+      "that follower's request is due 0.25 s after the first, not 2 s")
+quick.requestedRecovery(uptime: 500.25)
+check(quick.quickLeft == 0 && !quick.quickArmed, "the quick repeat is spent")
+check(homeFrame(false, .init(messages: 3), at: 110.4, &quick) == .drop(askNow: false)
+      && quick.quickLeft == 0 && !quick.canRepeatEarly(legacyHome: true, backlog: .init()),
+      "a further loss before it keeps up brings no new quick repeat")
+check(homeFrame(false, .init(messages: 3), at: 112.5, &quick) == .drop(askNow: true)
+      && quick.oneOffLoss && quick.quickLeft == 1 && !quick.quickArmed,
+      "kept up for 2 s: the next loss is a one-off with a quick repeat again")
+
 
 // MARK: A home viewer without credit, in virtual time (the loss that remains of Saffsanity/sill#442)
 //
