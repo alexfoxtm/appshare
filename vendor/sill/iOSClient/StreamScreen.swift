@@ -535,7 +535,7 @@ struct StreamScreen: View {
                 if windowPickerSheetShowing { client.closeWindowPicker() }
                 windowPickerSheetShowing = false
             }) {
-                ScopedWindowPicker(client: client) { windowPickerPresented = false }
+                PickerCardGrid(client: client) { windowPickerPresented = false }
                     .modifier(ScopedPickerPresentation())
                     .presentationBackground(Palette.panel)
                     .onAppear { windowPickerSheetShowing = true }
@@ -2921,7 +2921,7 @@ struct StreamScreen: View {
             if client.showsInlineAppPicker {
                 Group {
                     if !windowPickerPresented && !windowPickerSheetShowing {
-                        ScopedWindowPicker(client: client, inline: true, headerHeight: 0) {}
+                        PickerCardGrid(client: client, inline: true, headerHeight: 0) {}
                     } else {
                         Color.clear
                     }

@@ -12201,7 +12201,8 @@ extension StreamCoordinator {
         if !gallery { state.reopenLast = WindowPickerState.reopenLastVersion }
         if !synthetic {
             if !gallery { state.allApps = WindowPickerState.allAppsVersion }
-            if viewerModes[id] == nil || viewerModes[id]?.activeMode == .mirror {
+            if viewerModes[id] == nil || viewerModes[id]?.activeMode == .mirror
+                || viewerModes[id]?.activeMode == .windows {
                 state.previews = WindowPickerState.previewsVersion
                 state.windowPreviews = WindowPickerState.windowPreviewsVersion
                 state.offscreenPreviews = WindowPickerState.offscreenPreviewsVersion
@@ -12471,7 +12472,8 @@ extension StreamCoordinator {
             case .paged:
                 pickerChanged()
             case .lookup(let lookup):
-                let wantsPreviews = (modes == nil || gallery) && request.previews == true && !includesAllApps && !synthetic && foreground?() == true
+                let windowCards = modes?.activeMode == .windows
+                let wantsPreviews = (modes == nil || gallery || windowCards) && request.previews == true && !includesAllApps && !synthetic && foreground?() == true
                 pickerPreviewInterests.withLock { $0[id] = wantsPreviews ? lookup : nil }
                 pickerChanged()   // `pending` for the moment the catalog takes
                 let epoch = grantEpoch
@@ -12655,7 +12657,8 @@ extension StreamCoordinator {
         }
         func current() -> Bool {
             !Task.isCancelled && interested() &&
-                (viewerModes[id] == nil || viewerModes[id]?.activeMode == .mirror) &&
+                (viewerModes[id] == nil || viewerModes[id]?.activeMode == .mirror
+                    || viewerModes[id]?.activeMode == .windows) &&
                 lockGate.snapshot == lock && pickerSessionCurrent(id, connection, key: key) &&
                 pickerKey(for: id) != nil && pickerBroker.canPreview(offer, for: id, key: key, now: pickerNow)
         }

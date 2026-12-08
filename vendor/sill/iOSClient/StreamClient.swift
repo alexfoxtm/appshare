@@ -2001,8 +2001,11 @@ final class StreamClient: ObservableObject {
         if picker.state == .pending { return mirrorPicture == nil || hasReusableMirrorPreviews }
         let icons = picker.icons == WindowPickerIcon.version ? true : nil
         let reopenLast = !allApps && picker.reopenLast == WindowPickerState.reopenLastVersion ? true : nil
-        let previews = showPreviews && viewerModePicked == .mirror && viewerModeState?.active == .mirror
-            && !allApps && picker.previews == WindowPickerState.previewsVersion
+        let previewMode = viewerModePicked == nil
+            || (viewerModePicked == .mirror && viewerModeState?.active == .mirror)
+            || (viewerModePicked == .windows && viewerModeState?.active == .windows)
+        let previews = showPreviews && previewMode && !allApps
+            && picker.previews == WindowPickerState.previewsVersion
         let perWindow = previews && picker.windowPreviews == WindowPickerState.windowPreviewsVersion
         guard sendWindowPicker(.init(action: .request, icons: icons, reopenLast: reopenLast,
                                      allApps: allApps ? true : nil, previews: previews ? true : nil,
@@ -8900,7 +8903,9 @@ final class StreamClient: ObservableObject {
             DispatchQueue.main.async {
                 guard self.connection === receivedOn, self.pickerOpen, !self.pickerWantsInstalledApps,
                       self.sceneInFront, !self.appInBackground, self.goodbye == nil, self.lockWhy == nil,
-                      self.viewerModePicked == .mirror, self.viewerModeState?.active == .mirror,
+                      self.viewerModePicked == nil
+                          || (self.viewerModePicked == .mirror && self.viewerModeState?.active == .mirror)
+                          || (self.viewerModePicked == .windows && self.viewerModeState?.active == .windows),
                       self.pickerPreviewRequested, self.pickerPreviewOffer == preview.offer,
                       self.pickerPreviewChoices?.contains(preview.choice) != false,
                       self.pickerPreviews[preview.choice] == nil,
