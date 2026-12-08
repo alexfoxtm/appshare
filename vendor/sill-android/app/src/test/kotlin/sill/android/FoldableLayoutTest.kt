@@ -19,7 +19,6 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.window.OnBackInvokedCallback
@@ -106,18 +105,21 @@ class FoldableLayoutTest {
             }
         }
         layout(750)
-        val app = text(host, "App 25")
-        val appScroll = scrollOf(app)
-        appScroll.scrollTo(0, contentTop(appScroll, app))
-        appScroll.descendants.first { it.isClickable && it.contentDescription?.startsWith("App 25") == true }.performClick()
+        val windowCard = "Window card Doc 25.0, App 25"
+        val chosen = host.descendants.first { it.isClickable && it.contentDescription == windowCard }
+        val appScroll = scrollOf(chosen)
+        appScroll.scrollTo(0, contentTop(appScroll, chosen))
+        assertTrue("the chosen window card starts on screen", onScreen(appScroll, chosen))
+        chosen.performClick()
         layout(750)
-        val openDoc = text(host, "Doc 25.0")
-        assertTrue("the chosen app's first window is on screen", onScreen(scrollOf(openDoc), openDoc))
+        val openDoc = host.descendants.first { it.isClickable && it.contentDescription == windowCard }
+        assertTrue("the chosen window card stays on screen", onScreen(scrollOf(openDoc), openDoc))
         layout(390)
-        assertTrue("folding keeps that window on screen", onScreen(scrollOf(text(host, "Doc 25.0")), text(host, "Doc 25.0")))
+        val folded = host.descendants.first { it.isClickable && it.contentDescription == windowCard }
+        assertTrue("folding keeps that window card on screen", onScreen(scrollOf(folded), folded))
         layout(750)
-        assertTrue("unfolding puts the app list back on the same app", onScreen(scrollOf(text(host, "App 25")), text(host, "App 25")))
-        assertTrue(onScreen(scrollOf(text(host, "Doc 25.0")), text(host, "Doc 25.0")))
+        val unfolded = host.descendants.first { it.isClickable && it.contentDescription == windowCard }
+        assertTrue("unfolding keeps that window card on screen", onScreen(scrollOf(unfolded), unfolded))
     }
 
     @Test
@@ -458,10 +460,12 @@ class FoldableLayoutTest {
         assertFalse(second.isShowing)
         assertEquals("final onBackPressed must deliver owner callback once", 2, cancels)
 
-        // Cancel button with an app selected in beside mode still dismisses and notifies owner once.
+        // Activating the Example window card, then Cancel, still dismisses and notifies the owner once.
         val third = showModal()
         val thirdRoot = third.window!!.decorView as ViewGroup
-        thirdRoot.descendants.first { it.isClickable && it.contentDescription?.startsWith("Example") == true }.performClick()
+        thirdRoot.descendants.first {
+            it.isClickable && it.contentDescription == "Window card Doc A, Example"
+        }.performClick()
         repeat(5) { shadowOf(Looper.getMainLooper()).idle() }
         third.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
         shadowOf(Looper.getMainLooper()).idle()
@@ -664,21 +668,26 @@ class FoldableLayoutTest {
             }
         }
 
-        // At the very top in wide beside mode -> fold to narrow 390 dp: stay at top with tabs & Search visible.
+        // At the very top on the wide card grid -> fold to narrow 390 dp: stay at top with Apps | Windows and Search visible.
         show()
         layoutInline(750, 700)
+        fun segment(label: String) = host.descendants.filterIsInstance<Button>().first {
+            it !is RadioButton && it.contentDescription == label
+        }
         val searchBefore = host.descendants.filterIsInstance<EditText>().single()
-        val tabsBefore = host.descendants.filterIsInstance<RadioGroup>().single()
+        val windowsBefore = segment("Windows")
+        val appsBefore = segment("Apps")
         assertTrue(searchBefore.getGlobalVisibleRect(Rect()))
-        assertTrue(tabsBefore.getGlobalVisibleRect(Rect()))
+        assertTrue(windowsBefore.getGlobalVisibleRect(Rect()))
+        assertTrue(appsBefore.getGlobalVisibleRect(Rect()))
 
         layoutInline(390, 700)
         val scroll = host.descendants.filterIsInstance<ScrollView>().first()
         val searchAfterFold = host.descendants.filterIsInstance<EditText>().single()
-        val tabsAfterFold = host.descendants.filterIsInstance<RadioGroup>().single()
         assertEquals("folding from the top must keep scroll at 0", 0, scroll.scrollY)
         assertTrue("Search must remain visible after folding at the top", searchAfterFold.getGlobalVisibleRect(Rect()))
-        assertTrue("catalog tabs must remain visible after folding at the top", tabsAfterFold.getGlobalVisibleRect(Rect()))
+        assertTrue("Windows must remain visible after folding at the top", segment("Windows").getGlobalVisibleRect(Rect()))
+        assertTrue("Apps must remain visible after folding at the top", segment("Apps").getGlobalVisibleRect(Rect()))
 
         // Refreshing a ready catalog at top on an ordinary narrow phone must keep scroll at 0 and Search visible.
         show("refresh-1")
@@ -723,74 +732,107 @@ class FoldableLayoutTest {
                 shadowOf(Looper.getMainLooper()).idle()
             }
         }
-        fun appRow(name: String) =
-            host.descendants.first { it.isClickable && it.contentDescription?.startsWith("$name,") == true }
-        fun windowRow(title: String) =
-            host.descendants.first { it.isClickable && it.contentDescription == title }
-        fun tab(label: String) =
-            host.descendants.filterIsInstance<RadioButton>().first { it.contentDescription == label }
+        fun card(description: String) =
+            host.descendants.first { it.isClickable && it.contentDescription == description }
+        fun segment(label: String) =
+            host.descendants.filterIsInstance<Button>().first { it !is RadioButton && it.contentDescription == label }
+        fun runningHasFocus() =
+            host.descendants.filterIsInstance<RadioButton>().any { it.contentDescription == "Running" && it.hasFocus() }
 
-        // 1. Focus App 03 in wide beside mode, then fold to narrow stacked mode: App 03 keeps focus (not Running).
+        // 1. Focus App 03's window card on the wide grid, then fold. The card keeps focus. Running does not take it.
         layout(750)
-        val app03Wide = appRow("App 03")
-        assertTrue(app03Wide.requestFocusFromTouch())
-        assertEquals("App 03, 2 windows", host.findFocus()?.contentDescription)
+        val doc30Wide = card("Window card Doc 3.0, App 03")
+        assertTrue(doc30Wide.requestFocusFromTouch())
+        assertEquals("Window card Doc 3.0, App 03", host.findFocus()?.contentDescription)
 
         layout(390)
-        val app03Narrow = appRow("App 03")
-        assertTrue("folding must keep focus on App 03, got ${host.findFocus()?.contentDescription}", app03Narrow.hasFocus())
-        assertEquals("App 03, 2 windows", host.findFocus()?.contentDescription)
-        assertFalse("Running tab must not steal focus on fold", tab("Running").hasFocus())
-        assertFalse("row must stay non-focusable in touch mode so single tap opens", app03Narrow.isFocusableInTouchMode)
+        val doc30Narrow = card("Window card Doc 3.0, App 03")
+        assertTrue("folding must keep focus on Doc 3.0, got ${host.findFocus()?.contentDescription}", doc30Narrow.hasFocus())
+        assertEquals("Window card Doc 3.0, App 03", host.findFocus()?.contentDescription)
+        assertFalse("Running tab must not steal focus on fold", runningHasFocus())
+        assertFalse("row must stay non-focusable in touch mode so single tap opens", doc30Narrow.isFocusableInTouchMode)
         val outerScroll = host.descendants.filterIsInstance<ScrollView>().first()
         assertEquals("folding from the top must keep scroll at 0", 0, outerScroll.scrollY)
         assertTrue(host.descendants.filterIsInstance<EditText>().single().getGlobalVisibleRect(Rect()))
 
-        // 2. Unfold back to 750 dp: App 03 keeps focus in beside mode.
+        // 2. Unfold back to 750 dp: the same window card keeps focus.
         layout(750)
-        assertTrue("unfolding must keep focus on App 03, got ${host.findFocus()?.contentDescription}", appRow("App 03").hasFocus())
-        assertFalse(tab("Running").hasFocus())
+        assertTrue(
+            "unfolding must keep focus on Doc 3.0, got ${host.findFocus()?.contentDescription}",
+            card("Window card Doc 3.0, App 03").hasFocus(),
+        )
+        assertFalse(runningHasFocus())
 
-        // 3. Scroll down to App 15, focus it, fold and unfold: both focus and visibility survive.
-        val app15Wide = appRow("App 15")
-        val appScrollWide = scrollOf(app15Wide)
-        appScrollWide.scrollTo(0, contentTop(appScrollWide, app15Wide))
-        assertTrue(app15Wide.requestFocusFromTouch())
+        // 3. Scroll down to App 15's window card, focus it, fold and unfold: both focus and visibility survive.
+        val doc15Wide = card("Window card Doc 15.0, App 15")
+        val appScrollWide = scrollOf(doc15Wide)
+        appScrollWide.scrollTo(0, contentTop(appScrollWide, doc15Wide))
+        assertTrue(doc15Wide.requestFocusFromTouch())
         layout(390)
-        val app15Narrow = appRow("App 15")
-        assertTrue("folding scrolled list must keep focus on App 15, got ${host.findFocus()?.contentDescription}", app15Narrow.hasFocus())
-        assertTrue("App 15 must stay visible after fold", onScreen(scrollOf(app15Narrow), app15Narrow))
+        val doc15Narrow = card("Window card Doc 15.0, App 15")
+        assertTrue(
+            "folding scrolled list must keep focus on Doc 15.0, got ${host.findFocus()?.contentDescription}",
+            doc15Narrow.hasFocus(),
+        )
+        assertTrue("Doc 15.0 must stay visible after fold", onScreen(scrollOf(doc15Narrow), doc15Narrow))
         layout(750)
-        val app15Back = appRow("App 15")
-        assertTrue("unfolding scrolled list must keep focus on App 15, got ${host.findFocus()?.contentDescription}", app15Back.hasFocus())
-        assertTrue("App 15 must stay visible after unfold", onScreen(scrollOf(app15Back), app15Back))
+        val doc15Back = card("Window card Doc 15.0, App 15")
+        assertTrue(
+            "unfolding scrolled list must keep focus on Doc 15.0, got ${host.findFocus()?.contentDescription}",
+            doc15Back.hasFocus(),
+        )
+        assertTrue("Doc 15.0 must stay visible after unfold", onScreen(scrollOf(doc15Back), doc15Back))
 
-        // 4. Selecting (drilling into) App 03 in beside mode keeps focus on App 03, and folding moves into App 03's windows rather than Running.
-        val app03BeforeSelect = appRow("App 03")
-        scrollOf(app03BeforeSelect).scrollTo(0, 0)
-        assertTrue(app03BeforeSelect.requestFocusFromTouch())
-        app03BeforeSelect.performClick()
-        layout(750)
-        assertTrue("selecting App 03 in beside mode must keep focus on App 03, got ${host.findFocus()?.contentDescription}", appRow("App 03").hasFocus())
-        assertFalse(tab("Running").hasFocus())
-
+        // 4. Apps mode keeps focus on the Open now App 03 row across a fold, and Running does not take it.
+        assertTrue(segment("Apps").performClick())
+        shadowOf(Looper.getMainLooper()).idle()
+        val app03 = card("Open now App 03")
+        scrollOf(app03).scrollTo(0, 0)
+        assertTrue(app03.requestFocusFromTouch())
+        assertEquals("Open now App 03", host.findFocus()?.contentDescription)
         layout(390)
-        assertEquals("folding with App 03 selected must focus its first window, not Running", "Doc 3.0", host.findFocus()?.contentDescription)
-        assertFalse(tab("Running").hasFocus())
-
-        val doc31Narrow = windowRow("Doc 3.1")
-        assertTrue(doc31Narrow.requestFocusFromTouch())
+        assertTrue(
+            "folding Apps mode must keep focus on App 03, got ${host.findFocus()?.contentDescription}",
+            card("Open now App 03").hasFocus(),
+        )
+        assertFalse(runningHasFocus())
         layout(750)
-        assertTrue("unfolding must keep focus on Doc 3.1, got ${host.findFocus()?.contentDescription}", windowRow("Doc 3.1").hasFocus())
-        layout(390)
-        assertTrue("folding must keep focus on Doc 3.1, got ${host.findFocus()?.contentDescription}", windowRow("Doc 3.1").hasFocus())
+        assertTrue(
+            "unfolding Apps mode must keep focus on App 03, got ${host.findFocus()?.contentDescription}",
+            card("Open now App 03").hasFocus(),
+        )
+        assertFalse(runningHasFocus())
 
-        // 5. Explicitly focusing All Apps tab survives fold without jumping back to Running.
-        assertTrue(tab("All Apps").requestFocusFromTouch())
-        layout(750)
-        assertTrue("All Apps tab focus must survive unfold, got ${host.findFocus()?.contentDescription}", tab("All Apps").hasFocus())
+        // 5. The other App 03 window card keeps focus across a fold.
+        assertTrue(segment("Windows").performClick())
+        shadowOf(Looper.getMainLooper()).idle()
+        val doc31 = card("Window card Doc 3.1, App 03")
+        assertTrue(doc31.requestFocusFromTouch())
         layout(390)
-        assertTrue("All Apps tab focus must survive fold, got ${host.findFocus()?.contentDescription}", tab("All Apps").hasFocus())
+        assertTrue(
+            "folding must keep focus on Doc 3.1, got ${host.findFocus()?.contentDescription}",
+            card("Window card Doc 3.1, App 03").hasFocus(),
+        )
+        assertFalse(runningHasFocus())
+        layout(750)
+        assertTrue(
+            "unfolding must keep focus on Doc 3.1, got ${host.findFocus()?.contentDescription}",
+            card("Window card Doc 3.1, App 03").hasFocus(),
+        )
+
+        // 6. The Apps segment keeps focus across a fold and does not land on Running.
+        assertTrue(segment("Apps").requestFocusFromTouch())
+        layout(390)
+        assertTrue(
+            "Apps segment focus must survive fold, got ${host.findFocus()?.contentDescription}",
+            segment("Apps").hasFocus(),
+        )
+        assertFalse(runningHasFocus())
+        layout(750)
+        assertTrue(
+            "Apps segment focus must survive unfold, got ${host.findFocus()?.contentDescription}",
+            segment("Apps").hasFocus(),
+        )
     }
 
     @Test
@@ -821,29 +863,50 @@ class FoldableLayoutTest {
         repeat(5) { shadowOf(Looper.getMainLooper()).idle() }
         val dlg = ShadowAlertDialog.getLatestAlertDialog()
         val root = dlg.window!!.decorView as ViewGroup
-        fun appAction(name: String) =
-            root.descendants.first { it.isClickable && it.contentDescription?.startsWith("$name,") == true }
+        fun card(description: String) =
+            root.descendants.first { it.isClickable && it.contentDescription == description }
         fun favStar(name: String) =
             root.descendants.filterIsInstance<ImageButton>().first { it.contentDescription?.contains(name) == true }
-        fun tab(label: String) =
-            root.descendants.filterIsInstance<RadioButton>().first { it.contentDescription == label }
+        fun runningHasFocus() =
+            root.descendants.filterIsInstance<RadioButton>().any { it.contentDescription == "Running" && it.hasFocus() }
 
-        // 1. Modal Choose App with favorites enabled: focusing the wrapped App 03 action row survives fold and unfold.
-        val app03 = appAction("App 03")
-        assertTrue(app03.requestFocusFromTouch())
-        assertEquals("App 03, 2 windows", root.findFocus()?.contentDescription)
+        // 1. Modal card grid: the App 03 window card keeps focus across the fold. Running does not take it.
+        val appWindow = card("Window card Doc 3.0, App 03")
+        assertTrue(appWindow.requestFocusFromTouch())
+        assertEquals("Window card Doc 3.0, App 03", root.findFocus()?.contentDescription)
         settlePane(420)
-        assertTrue("modal fold must keep focus on App 03 row, got ${root.findFocus()?.contentDescription}", appAction("App 03").hasFocus())
-        assertFalse(tab("Running").hasFocus())
+        assertTrue(
+            "modal fold must keep focus on the App 03 window card, got ${root.findFocus()?.contentDescription}",
+            card("Window card Doc 3.0, App 03").hasFocus(),
+        )
+        assertFalse(runningHasFocus())
 
-        // 2. Focusing the favorite star button on App 03 survives unfold.
+        // 2. The compact fold still mounts the favorite star. A refresh keeps that focus, and Running does not take it.
         val star = favStar("App 03")
+        assertEquals("Remove App 03 from favorites", star.contentDescription)
         assertTrue(star.requestFocusFromTouch())
-        settlePane(850)
-        assertTrue("modal unfold must keep focus on App 03 favorite button, got ${root.findFocus()?.contentDescription}", favStar("App 03").hasFocus())
-        assertFalse(tab("Running").hasFocus())
+        picker.show(
+            WindowPicker.Phase.READY, rows, 0, 1, null, "offer", "refresh-fav",
+            { _, _ -> }, {}, { _, _ -> }, {},
+            supportsSearch = true, supportsAllApps = true,
+        )
+        repeat(5) { shadowOf(Looper.getMainLooper()).idle() }
+        assertTrue(
+            "compact refresh must keep focus on the App 03 favorite, got ${root.findFocus()?.contentDescription}",
+            favStar("App 03").hasFocus(),
+        )
+        assertFalse(runningHasFocus())
 
-        // 3. Focusing Search keeps both focus and draft text across modal fold.
+        // 3. Unfolding returns to the window card. The wide grid does not mount the beside favorite star.
+        settlePane(850)
+        assertTrue(card("Window card Doc 3.0, App 03").isClickable)
+        assertFalse(runningHasFocus())
+        assertTrue(
+            "wide card grid does not mount the beside favorite star",
+            root.descendants.filterIsInstance<ImageButton>().none { it.contentDescription?.contains("App 03") == true },
+        )
+
+        // 4. Focusing Search keeps both focus and draft text across modal fold.
         val search = root.descendants.filterIsInstance<EditText>().single()
         assertTrue(search.requestFocus())
         search.setText("finder")
@@ -1024,9 +1087,6 @@ class FoldableLayoutTest {
             shadowOf(Looper.getMainLooper()).idle()
         }
     }
-
-    private fun text(root: View, label: String) =
-        (root as ViewGroup).descendants.filterIsInstance<TextView>().first { it.text == label }
 
     private fun scrollOf(view: View): ScrollView {
         var parent = view.parent
