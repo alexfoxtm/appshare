@@ -374,5 +374,17 @@ check(DockHandle.reveals(dx: 20, dy: -30), "a slanted upward swipe")
 check(!DockHandle.reveals(dx: 40, dy: -20), "a mostly sideways swipe")
 check(!DockHandle.reveals(dx: 0, dy: 40), "a downward swipe")
 
+// The glass dock renders in an app window. Full-screen (Mirror, or chrome hidden) and full-window do not.
+check(!GlassDock.renders(fullScreenMirror: true, chromeHidden: false, appWindow: false),
+      "full-screen mirror: no glass dock")
+check(!GlassDock.renders(fullScreenMirror: true, chromeHidden: false, appWindow: true),
+      "full-screen mirror wins over an app-window flag")
+check(!GlassDock.renders(fullScreenMirror: false, chromeHidden: true, appWindow: true),
+      "full-screen and full-window (chrome hidden): no glass dock, no grip, no inset")
+check(GlassDock.renders(fullScreenMirror: false, chromeHidden: false, appWindow: true),
+      "app-window: the dock stays")
+check(!GlassDock.renders(fullScreenMirror: false, chromeHidden: false, appWindow: false),
+      "no app window: no dock")
+
 print("mirror-dock: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

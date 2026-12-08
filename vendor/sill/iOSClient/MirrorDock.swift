@@ -94,11 +94,23 @@ enum MirrorDockShortcut: Equatable {
     }
 }
 
+/// Whether the client glass dock renders: the bar, the grip, and the outside catcher.
+/// Full Screen Mirror is full-screen. Chrome hidden is full-screen and full-window: the picture is alone,
+/// so this leaves no hit area, no grip, and no reserved inset. An app-window share with chrome shown keeps it.
+/// Callers mount nothing when this is false. The picture keeps the space.
+enum GlassDock {
+    static func renders(fullScreenMirror: Bool, chromeHidden: Bool, appWindow: Bool) -> Bool {
+        if fullScreenMirror || chromeHidden { return false }
+        return appWindow
+    }
+}
+
 /// Where Full Screen Mirror's Dock can show: over a live Mirror picture only. The same test mounts the
 /// Dock and enables the toolbar's Display control, so Display never claims a Dock that is not on screen:
 /// not over "Mirroring has stopped" (the Mac's capture ended while the viewer stays in Mirror), the opening
 /// display, the lock screen, a sheet over the picture, or a scene that is not active. An older Mac's
-/// picture with no display metadata is live too: the test reads none.
+/// picture with no display metadata is live too: the test reads none. `GlassDock.renders` still decides
+/// whether that Dock is drawn.
 enum MirrorDockSurface {
     /// `picture`: Mirror is picked, the Mac's active mode is Mirror and its desktop is shown.
     static func live(picture: Bool, opening: Bool, locked: Bool, sceneActive: Bool, covered: Bool) -> Bool {

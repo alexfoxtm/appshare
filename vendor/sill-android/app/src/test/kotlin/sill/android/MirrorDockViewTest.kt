@@ -10,13 +10,10 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.InputMethodManager
-import android.widget.HorizontalScrollView
 import android.widget.ImageButton
-import android.widget.TextView
 import androidx.core.view.descendants
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -24,18 +21,12 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import sill.protocol.MacDock
 import sill.protocol.WindowList
 import java.util.concurrent.TimeUnit
 
 /**
- * The Full Screen Mirror toolbar and Dock in a real [StreamView]: the toolbar's Fill/Fit button switches Fill to
- * Fit and back, and each choice is saved; the Dock hides 3 s after the toolbar opens it, with no other event, and
- * the idle handle fades; one display with no Spaces still has a Dock with its shortcuts, and the toolbar opens it;
- * a tap on the toolbar while the Dock is shown hides it, and the toolbar's action runs in the same tap. An older
- * Mac's view-only Mirror offer, with no display metadata, still has a Dock; a tap on the trackpad hides the Dock and
- * sends nothing to the Mac; only a finger on the Dock restarts its 3 s, not its own scroll to the current desktop;
- * while a mode change is pending, the Display control opens and closes the Dock, and its tiles keep their guards.
+ * Full Screen Mirror in a real [StreamView]. The glass dock, its grip, and its hit area do not render.
+ * The toolbar's Fill/Fit and Keyboard still act. An older Mac's view-only offer follows the same rule.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE, qualifiers = "w375dp-h720dp-mdpi")
@@ -128,14 +119,6 @@ class MirrorDockViewTest {
         layOut()
     }
 
-    private fun StreamView.openWithGrip() {
-        grip().performClick()
-        relayOut()
-        assertEquals("the handle opens the Dock", View.VISIBLE, dock().visibility)
-    }
-
-    private fun StreamView.dockTags() = dock().descendants.mapNotNull { it.tag as? String }.toList()
-
     private fun StreamView.dock() = descendants.filterIsInstance<DockBar>().single()
     private fun StreamView.grip() = descendants.filterIsInstance<DockGrip>().single()
     private fun StreamView.toolbarButton(label: String) =
@@ -196,183 +179,12 @@ class MirrorDockViewTest {
         assertEquals("each choice is saved", listOf(PictureScale.FIT, PictureScale.FILL), saved)
     }
 
-    @Test fun theDockHidesThreeSecondsAfterTheToolbarOpensItWithNoOtherEvent() {
-        val stream = mirror(desktops = true)
-        assertTrue("the handle shows when the Dock gets its tiles", stream.grip().visibility == View.VISIBLE)
-        idle(2_000)
-        stream.desktopButton().performClick()
-        stream.layOut()
-        assertEquals(View.VISIBLE, stream.dock().visibility)
-        idle(2_900)
-        assertEquals("still up before 3 s", View.VISIBLE, stream.dock().visibility)
-        idle(600)
-        assertEquals("hidden 3.5 s after the toolbar opened it", View.GONE, stream.dock().visibility)
+    private fun StreamView.assertNoGlassDock() {
+        assertEquals(View.GONE, dock().visibility)
+        assertEquals(View.GONE, grip().visibility)
+        assertFalse("the bar is not a hit target", dock().isShown)
+        assertFalse("the grip is not a hit target", grip().isShown)
     }
-
-    @Test fun theIdleHandleFadesAfterItsDeadline() {
-        val stream = mirror(desktops = true)
-        val grip = stream.grip()
-        assertTrue(grip.visibility == View.VISIBLE)
-        idle(3_500)
-        assertTrue("the handle stays before its deadline", grip.visibility == View.VISIBLE && grip.alpha > 0.9f)
-        idle(1_500)
-        assertFalse("the handle has faded 5 s after it showed (alpha ${grip.alpha})",
-            grip.visibility == View.VISIBLE && grip.alpha > 0.1f)
-    }
-
-    @Test fun oneDisplayWithNoSpacesStillHasADockWithItsShortcutsAndTheToolbarOpensIt() {
-        val stream = mirror(desktops = false)
-        assertTrue("the handle shows", stream.grip().visibility == View.VISIBLE)
-        val desktop = stream.desktopButton()
-        assertTrue("the toolbar's desktop control is enabled", desktop.isEnabled)
-        desktop.performClick()
-        stream.layOut()
-        assertEquals("it opens the Dock", View.VISIBLE, stream.dock().visibility)
-        val shortcuts = stream.dock().descendants.mapNotNull { it.tag as? String }.filter { it.startsWith("shortcut:") }.toList()
-        assertEquals(listOf("shortcut:scale", "shortcut:keyboard", "shortcut:settings"), shortcuts)
-        val scale = stream.dock().descendants.single { it.tag == "shortcut:scale" }
-        assertTrue(scale.isEnabled)
-        scale.performClick()
-        assertEquals("its Fill/Fit shortcut works", PictureScale.FIT, stream.mirrorScale)
-    }
-
-    @Test fun aToolbarTapWhileTheDockIsShownHidesItAndTheToolbarActionRuns() {
-        val stream = mirror(desktops = true)
-        stream.tap(stream.desktopButton())
-        assertEquals("the toolbar's desktop control opens the Dock", View.VISIBLE, stream.dock().visibility)
-        stream.tap(stream.scaleButton())
-        assertEquals("a tap on the toolbar hides the Dock", View.GONE, stream.dock().visibility)
-        assertEquals("and the toolbar's action runs in the same tap", PictureScale.FIT, stream.mirrorScale)
-        stream.tap(stream.desktopButton())
-        assertEquals(View.VISIBLE, stream.dock().visibility)
-        stream.tap(stream.desktopButton())
-        assertEquals("the desktop control still closes the Dock it opened", View.GONE, stream.dock().visibility)
-        assertNotNull(stream.toolbarButton("viewer_dock_show"))
-    }
-    @Test fun anOlderMacsViewOnlyMirrorOfferStillHasADockAndControlStillFollowsItsGrants() {
-        // An older Mac's view-only Mirror offer: an active scoped desktop and a mode generation, no nested metadata.
-        val stream = session(offer(metadata = false))
-        assertEquals("the picture is admitted, in Fill", PictureScale.FILL, stream.mirrorScale)
-        assertTrue("the handle shows", stream.grip().visibility == View.VISIBLE)
-        val desktop = stream.desktopButton()
-        assertTrue("the toolbar's Display control is enabled", desktop.isEnabled)
-        stream.tap(desktop)
-        assertEquals("Display opens the Dock", View.VISIBLE, stream.dock().visibility)
-        assertEquals("no tiles, the toolbar's actions", listOf("shortcut:scale", "shortcut:keyboard", "shortcut:settings"),
-            stream.dockTags())
-        val shortcuts = stream.dock().descendants.filter { (it.tag as? String)?.startsWith("shortcut:") == true }
-            .associate { it.tag as String to it.isEnabled }
-        assertEquals("Fill/Fit and Settings act; the keyboard follows the control grant, and there is none",
-            mapOf("shortcut:scale" to true, "shortcut:keyboard" to false, "shortcut:settings" to true), shortcuts)
-        assertFalse("the toolbar's keyboard follows the grant too",
-            stream.toolbarButton("viewer_mirror_show_keyboard").isEnabled)
-        stream.dock().descendants.single { it.tag == "shortcut:scale" }.performClick()
-        assertEquals("the Dock's Fill/Fit works", PictureScale.FIT, stream.mirrorScale)
-        stream.tap(stream.desktopButton())
-        assertEquals("Display closes it again", View.GONE, stream.dock().visibility)
-        stream.tapAt(187f, 400f)
-        assertTrue("with no grant a tap on the picture sends nothing to the Mac", sent.isEmpty())
-    }
-
-    @Test fun aTapOnTheTrackpadHidesTheDockAndSendsNothingToTheMac() {
-        val stream = session(offer(control = true), inputEnabled = true)
-        stream.trackpadMode = true
-        stream.relayOut()
-        val pad = stream.descendants.filterIsInstance<TextView>().single { it.isShown && it.text.startsWith("Trackpad") }
-        val box = stream.boxOf(pad)
-        stream.openWithGrip()
-        assertTrue("the trackpad is outside the Dock", !Rect.intersects(box, stream.boxOf(stream.dock())))
-        stream.tapAt(box.exactCenterX(), box.exactCenterY())
-        assertEquals("a tap on the trackpad hides the Dock", View.GONE, stream.dock().visibility)
-        assertTrue("and sends nothing to the Mac: $sent", sent.isEmpty())
-        stream.openWithGrip()
-        stream.tap(stream.scaleButton())
-        assertEquals("a toolbar button still hides it", View.GONE, stream.dock().visibility)
-        assertEquals("and still acts in the same tap", PictureScale.FIT, stream.mirrorScale)
-        assertTrue(sent.isEmpty())
-        stream.tapAt(box.exactCenterX(), box.exactCenterY())
-        assertTrue("with the Dock hidden the same tap on the trackpad reaches the Mac", sent.isNotEmpty())
-    }
-
-    @Test fun aSpaceChangedOnTheMacScrollsItsTileIntoViewAndTheDockStillHidesThreeSecondsAfterTheLastTouch() {
-        val stream = session(offer(desktops = 16, current = 1, control = true), inputEnabled = true)
-        stream.openWithGrip()
-        idle(1_800)
-        stream.refresh(offer(desktops = 16, current = 16, control = true), inputEnabled = true)
-        idle(50)
-        stream.relayOut()
-        val scroll = stream.dock().descendants.filterIsInstance<HorizontalScrollView>().single()
-        val tile = stream.dock().descendants.single { it.tag == "desktop:$DISPLAY:116" }
-        val left = scroll.getChildAt(0).left + tile.left
-        assertTrue("the tiles do not fit, so the Dock scrolls", scroll.getChildAt(0).width > scroll.width && scroll.width > 0)
-        assertTrue("desktop 16 at $left..${left + tile.width} is scrolled into view at ${scroll.scrollX}..${scroll.scrollX + scroll.width}",
-            left >= scroll.scrollX && left + tile.width <= scroll.scrollX + scroll.width)
-        assertEquals("still up 1.85 s after the last touch", View.VISIBLE, stream.dock().visibility)
-        idle(1_250)
-        assertEquals("the Dock's own scroll is no touch: hidden 3 s after the handle opened it", View.GONE,
-            stream.dock().visibility)
-    }
-
-    @Test fun aFingerScrollOnTheDockStillRestartsItsThreeSeconds() {
-        val stream = session(offer(desktops = 16, current = 1, control = true), inputEnabled = true)
-        stream.openWithGrip()
-        idle(2_000)
-        val box = stream.boxOf(stream.dock())
-        val y = box.exactCenterY()
-        var x = box.exactCenterX()
-        val start = SystemClock.uptimeMillis()
-        fun send(action: Int) {
-            val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action, x, y, 0)
-            stream.dispatchTouchEvent(event)
-            event.recycle()
-        }
-        send(MotionEvent.ACTION_DOWN)
-        repeat(5) {
-            idle(20)
-            x -= 30f
-            send(MotionEvent.ACTION_MOVE)
-        }
-        idle(20)
-        send(MotionEvent.ACTION_UP)
-        stream.relayOut()
-        assertTrue("the finger scrolled the Dock", stream.dock().descendants.filterIsInstance<HorizontalScrollView>().single().scrollX > 0)
-        idle(1_750)
-        assertEquals("a finger scroll on the Dock restarts its 3 s: still up 3.9 s after opening", View.VISIBLE,
-            stream.dock().visibility)
-        idle(1_500)
-        assertEquals("and it hides 3 s after that touch", View.GONE, stream.dock().visibility)
-    }
-
-    @Test fun whileAModeChangeIsPendingTheDisplayControlOpensAndClosesTheDockAndItsTilesKeepTheirGuards() {
-        val list = offer(desktops = 3, current = 2, displays = 2, control = true)
-        val stream = session(list, inputEnabled = true)
-        // Windows picked, the Mac not answered yet: the old picture and the handle are still there.
-        stream.setViewerModePresentation(ViewerModeChoices(ViewerMode.MIRROR, setOf(ViewerMode.MIRROR, ViewerMode.WINDOWS),
-            ViewerMode.WINDOWS), false)
-        stream.setMirrorControls(list.viewerModes!!.mirror, pending = true, inputEnabled = false)
-        stream.relayOut()
-        stream.openWithGrip()
-        val display = stream.desktopButton()
-        assertTrue("Display is shown and enabled", display.isShown && display.isEnabled)
-        stream.tap(display)
-        assertEquals("Display closes the Dock it shows as enabled", View.GONE, stream.dock().visibility)
-        stream.tap(stream.desktopButton())
-        assertEquals("and opens it from the toolbar", View.VISIBLE, stream.dock().visibility)
-        val tiles = stream.dock().descendants.filter { (it.tag as? String)?.let { tag -> tag.startsWith("display:") || tag.startsWith("desktop:") } == true }.toList()
-        assertEquals("two displays and three desktops", 5, tiles.size)
-        assertTrue("no display or desktop tile can act while the change is pending", tiles.none { it.isEnabled })
-        tiles.forEach { it.performClick() }
-        assertTrue("no display pick reached the Mac", displayPicks.isEmpty())
-        assertTrue("no desktop pick reached the Mac", spacePicks.isEmpty())
-        assertEquals("an inert tile leaves the Dock up", View.VISIBLE, stream.dock().visibility)
-        stream.tap(stream.desktopButton())
-        assertEquals("Display closes it again", View.GONE, stream.dock().visibility)
-    }
-
-    // MARK: The Mac's Dock (kind 218) and the first picture tap (owner, 2026-12-06)
-
-    private val dockCatalog = MacDock.Catalog(DOCK_OFFER, listOf(
-        MacDock.App(APP_RUNNING, "Notes", true, null), MacDock.App(APP_CLOSED, "Calendar", false, null)), MacDock.LIVE_ORDER, null)
 
     private fun pointerActions() = sent.mapNotNull { (it["pointer"] as? Map<*, *>)?.get("_0") as? String }
 
@@ -397,114 +209,50 @@ class MirrorDockViewTest {
         relayOut()
     }
 
-    @Test fun aMirrorPictureTapWithTheDockOpenHidesItAndReachesTheMacOnceAsWithTheDockHidden() {
+    @Test fun fullScreenAndFullWindowLeaveNoDockGripOrHitArea() {
+        val withDesktops = mirror(desktops = true)
+        withDesktops.assertNoGlassDock()
+        assertFalse("Display does not claim a dock that is not drawn", withDesktops.desktopButton().isEnabled)
+        val now = SystemClock.uptimeMillis()
+        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 187f, 700f, 0)
+        assertTrue(withDesktops.dispatchTouchEvent(down))
+        down.recycle()
+        withDesktops.layOut()
+        withDesktops.assertNoGlassDock()
+        mirror(desktops = false).assertNoGlassDock()
+    }
+
+    @Test fun anOlderMirrorOfferLeavesNoDockAndTheToolbarKeyboardFollowsTheGrant() {
+        val stream = session(offer(metadata = false))
+        stream.assertNoGlassDock()
+        assertFalse(stream.toolbarButton("viewer_mirror_show_keyboard").isEnabled)
+        stream.gestureAt(187f, 400f)
+        assertTrue("with no grant a tap on the picture sends nothing", sent.isEmpty())
+    }
+
+    @Test fun aFullScreenPictureTapIsNotTakenByADock() {
         val stream = session(offer(control = true), inputEnabled = true)
+        stream.assertNoGlassDock()
         stream.gestureAt(187f, 260f)
-        val hidden = pointerActions()
-        assertEquals("with the Dock hidden a tap on the picture is one click", 1, hidden.count { it == "leftDown" })
-        sent.clear()
-        stream.openWithGrip()
-        assertTrue("the tap point is outside the Dock", !stream.boxOf(stream.dock()).contains(187, 260))
-        stream.gestureAt(187f, 260f)
-        assertEquals("the tap hides the Dock", View.GONE, stream.dock().visibility)
-        assertEquals("and reaches the Mac once, exactly as with the Dock hidden", hidden, pointerActions())
+        stream.assertNoGlassDock()
+        assertEquals("a picture tap still reaches the Mac", 1, pointerActions().count { it == "leftDown" })
     }
 
-    @Test fun aDragOnTheMirrorPictureWithTheDockOpenIsTheSameDragNotAClick() {
+    @Test fun theToolbarKeyboardStillWorksWithoutTheGlassDock() {
         val stream = session(offer(control = true), inputEnabled = true)
-        stream.gestureAt(187f, 200f, steps = 8, dy = 12f)
-        val hidden = pointerActions()
-        sent.clear()
-        stream.openWithGrip()
-        stream.gestureAt(187f, 200f, steps = 8, dy = 12f)
-        assertEquals(View.GONE, stream.dock().visibility)
-        assertEquals("the same gesture as with the Dock hidden, no extra click", hidden, pointerActions())
-    }
-
-    @Test fun withoutAControlGrantAMirrorPictureTapWithTheDockOpenOnlyHidesIt() {
-        val stream = session(offer(control = false))
-        stream.openWithGrip()
-        stream.gestureAt(187f, 260f)
-        assertEquals(View.GONE, stream.dock().visibility)
-        assertTrue("nothing reaches the Mac without its grant: $sent", sent.isEmpty())
-    }
-
-    @Test fun aMacThatServesItsDockOpensOnItsAppsAndATapOpensThatApp() {
-        val opened = mutableListOf<Triple<String, String, Boolean>>()
-        var requests = 0
-        val stream = session(offer(control = true, dock = true), inputEnabled = true)
-        stream.onMacDockRequest = { requests++ }
-        stream.onMacDockOpen = { offer, id, windows -> opened.add(Triple(offer, id, windows)); true }
-        stream.setMacDock(dockCatalog, emptyMap())
-        stream.relayOut()
-        stream.openWithGrip()
-        assertEquals("each opening asks the Mac for its Dock", 1, requests)
-        assertEquals("the Mac's apps in its order, then Display and the toolbar's actions",
-            listOf("app:$APP_RUNNING", "app:$APP_CLOSED", "shortcut:page", "shortcut:scale", "shortcut:keyboard", "shortcut:settings"),
-            stream.dockTags().filter { it.startsWith("app:") || it.startsWith("shortcut:") })
-        stream.dock().descendants.single { it.tag == "app:$APP_CLOSED" }.performClick()
-        assertEquals("a pinned closed app opens by its own catalog id, in Mirror", listOf(Triple(DOCK_OFFER, APP_CLOSED, false)), opened)
-        assertEquals("the pick hides the Dock", View.GONE, stream.dock().visibility)
-        assertTrue("an app tap sends no click to the Mac: $sent", pointerActions().isEmpty())
-    }
-
-    @Test fun displayTurnsToTheDesktopsAndAppsBack() {
-        val stream = session(offer(control = true, dock = true), inputEnabled = true)
-        stream.setMacDock(dockCatalog, emptyMap())
-        stream.relayOut()
-        stream.openWithGrip()
-        stream.dock().descendants.single { it.tag == "shortcut:page" }.performClick()
-        stream.relayOut()
-        assertEquals("Display shows the desktops", listOf("desktop:$DISPLAY:101", "desktop:$DISPLAY:102", "desktop:$DISPLAY:103"),
-            stream.dockTags().filter { it.startsWith("desktop:") })
-        assertTrue("and no apps", stream.dockTags().none { it.startsWith("app:") })
-        stream.dock().descendants.single { it.tag == "shortcut:page" }.performClick()
-        stream.relayOut()
-        assertTrue("Apps comes back", stream.dockTags().contains("app:$APP_RUNNING"))
-        assertEquals(View.VISIBLE, stream.dock().visibility)
-    }
-
-    @Test fun withoutControlTheDockAppsAreInert() {
-        val opened = mutableListOf<String>()
-        val stream = session(offer(control = false, dock = true))
-        stream.onMacDockOpen = { _, id, _ -> opened.add(id); true }
-        stream.setMacDock(dockCatalog, emptyMap())
-        stream.relayOut()
-        stream.openWithGrip()
-        val tile = stream.dock().descendants.single { it.tag == "app:$APP_RUNNING" }
-        assertFalse(tile.isEnabled)
-        tile.performClick()
-        assertTrue(opened.isEmpty())
-    }
-
-    @Test fun theDocksAndTheToolbarsKeyboardOpenTheKeyboardOnTheFirstTapAndTheHidingDockLeavesItUp() {
-        val stream = session(offer(control = true), inputEnabled = true)
-        // The window has focus, as on the device: the keyboard opens only into a focused window.
         controller.windowFocusChanged(true)
-        // Robolectric leaves its window hidden to views until the app visibility the system would dispatch.
         org.robolectric.util.ReflectionHelpers.callInstanceMethod<Any>(stream.rootView.parent, "dispatchAppVisibility",
             org.robolectric.util.ReflectionHelpers.ClassParameter.from(Boolean::class.javaPrimitiveType, true))
         idle(100)
         stream.relayOut()
-        assertTrue(stream.hasWindowFocus())
-        assertEquals(View.VISIBLE, stream.windowVisibility)
-        stream.openWithGrip()
-        stream.tap(stream.dock().descendants.single { it.tag == "shortcut:keyboard" })
-        idle(50)
-        val imm = shadowOf(activity.getSystemService(InputMethodManager::class.java))
-        assertEquals("the pick hides the Dock", View.GONE, stream.dock().visibility)
-        assertNotNull("and the toolbar shows it as up", stream.toolbarButton("viewer_mirror_hide_keyboard"))
-        assertTrue("one tap shows the keyboard", imm.isSoftInputVisible)
-        idle(3_500)
-        stream.relayOut()
-        assertTrue("the Dock gone, the keyboard stays", imm.isSoftInputVisible)
-        stream.tap(stream.toolbarButton("viewer_mirror_hide_keyboard"))
-        assertFalse("the toolbar's keyboard hides it", imm.isSoftInputVisible)
-        stream.openWithGrip()
+        stream.assertNoGlassDock()
         stream.tap(stream.toolbarButton("viewer_mirror_show_keyboard"))
         idle(50)
-        assertEquals("with the Dock open, the toolbar's keyboard hides the Dock", View.GONE, stream.dock().visibility)
-        assertTrue("and shows the keyboard in the same tap", imm.isSoftInputVisible)
+        val imm = shadowOf(activity.getSystemService(InputMethodManager::class.java))
+        assertTrue("the toolbar keyboard still opens", imm.isSoftInputVisible)
+        stream.assertNoGlassDock()
+        stream.tap(stream.toolbarButton("viewer_mirror_hide_keyboard"))
+        assertFalse("the toolbar keyboard still closes", imm.isSoftInputVisible)
     }
 
     private companion object {

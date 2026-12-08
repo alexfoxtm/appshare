@@ -2827,8 +2827,13 @@ struct StreamScreen: View {
         windowDockNow = now
     }
 
+    /// App Windows with chrome shown keeps the glass dock. Full screen and full-window (chrome hidden) do not.
+    private var glassDockRenders: Bool {
+        GlassDock.renders(fullScreenMirror: false, chromeHidden: chromeHidden, appWindow: usesScopedViewer)
+    }
+
     @ViewBuilder private var windowDockLayer: some View {
-        if usesScopedViewer, scenePhase == .active, !windowPickerPresented, !settingsOpen {
+        if glassDockRenders, usesScopedViewer, scenePhase == .active, !windowPickerPresented, !settingsOpen {
             DockLayer(items: windowDockItems, shortcuts: windowDockShortcuts, icon: { client.icons[$0] },
                       appIcon: { client.macDockIcons[$0] }, note: client.macDockAdvertised && !windowDock.secondary ? client.macDock?.note : nil,
                       presence: $windowDock, now: $windowDockNow, pick: pickWindowDock)
@@ -2939,7 +2944,7 @@ struct StreamScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // The blank parts around the picture: a tap there hides a shown Dock too.
-        .background { if windowDock.shown { DockOutsideCatcher(tappedOutside: windowTappedOutsideDock) } }
+        .background { if glassDockRenders && windowDock.shown { DockOutsideCatcher(tappedOutside: windowTappedOutsideDock) } }
         .background(Color.black)
         .overlay(alignment: padOnLeading ? .bottomLeading : .bottomTrailing) {
             if showPad {

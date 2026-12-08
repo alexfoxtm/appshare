@@ -3060,9 +3060,13 @@ class StreamView(
      * Mirror offer has none, and its Dock still carries the toolbar's actions. Its tiles, the keyboard and every
      * remote action keep following the control grants ([DockModel.mirror], [canSendMirrorInput], [pickDock]).
      */
-    private fun dockEligible() = fieldForeground && !signInOpen && !viewerModeLandingVisible && macTerminalPane == null &&
-        !waiting && hostList?.locked != true &&
-        (viewerMirrorMode && hasMirrorPicture() || !viewerMirrorMode && hostList?.scopedWindow == true)
+    /** App Windows keeps the glass dock. Full Screen Mirror (full-screen and full-window here) does not. */
+    private fun glassDockRenders() = GlassDock.renders(
+        fullScreenMirror = viewerMirrorMode,
+        appWindow = !viewerMirrorMode && hostList?.scopedWindow == true)
+
+    private fun dockEligible() = glassDockRenders() && fieldForeground && !signInOpen && !viewerModeLandingVisible &&
+        macTerminalPane == null && !waiting && hostList?.locked != true && hostList?.scopedWindow == true
 
     /**
      * The tiles for what is shown now; none while the picture is not there to switch. With a Mac that serves its

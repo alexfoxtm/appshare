@@ -70,6 +70,14 @@ class WindowDockTest {
         stream.layOut()
     }
 
+    @Test fun appWindowKeepsTheGlassDock() {
+        assertNotEquals("app-window keeps the grip", View.GONE, grip().visibility)
+        reveal()
+        assertEquals("app-window keeps the dock", View.VISIBLE, dock().visibility)
+        assertTrue(dock().isShown)
+        assertTrue("the picture is not inset for the dock: the bar floats inside the view", dock().bottom <= 720)
+    }
+
     @Test fun hiddenAtFirstThenTheWindowsInTabOrderAndThePickerLast() {
         assertEquals(View.GONE, dock().visibility)
         assertNotEquals(View.GONE, grip().visibility)

@@ -27,6 +27,15 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import sill.protocol.DesignTokens
 
+/**
+ * The client glass dock: the bar, the grip, and any catcher.
+ * Full Screen Mirror is full-screen, and on this client that picture fills the window (full-window).
+ * An app-window share keeps the dock. A false result draws nothing and reserves no inset.
+ */
+internal object GlassDock {
+    fun renders(fullScreenMirror: Boolean, appWindow: Boolean): Boolean = !fullScreenMirror && appWindow
+}
+
 /** A Dock action after the tiles (Full Screen Mirror's Fill/Fit, Keyboard and Settings): the toolbar's action. */
 internal data class DockShortcut(
     val key: String, val glyph: ViewerGlyph, val label: String, val description: String,

@@ -547,7 +547,7 @@ struct ContentView: View {
                                      acceptsNewPointer: { client.mirrorInputScope == scope })
                                 .frame(height: min(130, page.height / 3))
                                 // While the Dock is shown a tap on the trackpad only hides it, as on the picture.
-                                .overlay { if mirrorDock.shown { DockOutsideCatcher(tappedOutside: mirrorTappedOutsideDock) } }
+                                .overlay { if mirrorGlassDock && mirrorDock.shown { DockOutsideCatcher(tappedOutside: mirrorTappedOutsideDock) } }
                                 .padding(AppShareDesign.Space.sm)
                                 .id(scope)
                         }
@@ -558,7 +558,7 @@ struct ContentView: View {
                 }
                 // The rest of the screen around the picture's page (the other page of a folded screen, the
                 // trackpad's margin): a tap there hides a shown Dock too.
-                .background { if mirrorDock.shown { DockOutsideCatcher(tappedOutside: mirrorTappedOutsideDock) } }
+                .background { if mirrorGlassDock && mirrorDock.shown { DockOutsideCatcher(tappedOutside: mirrorTappedOutsideDock) } }
             } else {
                 Text("Mirroring has stopped.")
                     .foregroundStyle(Palette.muted)
@@ -665,8 +665,14 @@ struct ContentView: View {
 
     /// The live Mirror picture the Dock shows over (MirrorDockSurface). The same test mounts the DockLayer
     /// in `mirrorSurface` and enables the toolbar's Display control.
+    /// Full Screen Mirror is full-screen: the glass dock, its grip, and its catcher do not render.
+    private var mirrorGlassDock: Bool {
+        GlassDock.renders(fullScreenMirror: true, chromeHidden: false, appWindow: false)
+    }
+
     private var mirrorDockLive: Bool {
-        MirrorDockSurface.live(picture: client.viewerModePicked == .mirror && client.viewerModeState?.active == .mirror
+        mirrorGlassDock &&
+            MirrorDockSurface.live(picture: client.viewerModePicked == .mirror && client.viewerModeState?.active == .mirror
                                    && client.active == .desktop,
                                opening: openingMirrorDisplay, locked: client.lockWhy != nil || client.lockShade != nil,
                                sceneActive: scenePhase == .active, covered: showingMirrorPreviews || choosingMode)
@@ -713,7 +719,7 @@ struct ContentView: View {
             }
             // The Dock floats over the picture's bottom edge and reserves no room: the picture keeps its
             // size under it. Its own touches never reach the Mac; a touch on the picture beside it does.
-            if mirrorDockLive {
+            if mirrorDockLive && mirrorGlassDock {
                 DockLayer(items: mirrorDockItems, shortcuts: mirrorDockShortcuts, icon: { _ in nil },
                           appIcon: { client.macDockIcons[$0] },
                           note: client.macDockAdvertised && !mirrorDock.secondary ? client.macDock?.note : nil,
