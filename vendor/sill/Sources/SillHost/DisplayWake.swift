@@ -20,6 +20,7 @@ import StreamProtocol
 ///   what it watched after a move, with nobody at it; a person's pick is followed by their input.
 ///   Never the viewport (9), a settings change (17), "show your pairing code" (21), a menu fetched
 ///   (27), the clipboard (32), a keyframe request (44), input that does not decode, nor any other kind.
+///   A finished text-selection stroke (kind 222) is the same class as a divider drag, not someone at the device.
 /// - Never a bare pointer move within `recentre` after the host's own stream restart or new frame
 ///   size (`streamChanged`): the device moves its own pointer to the new frame's middle by itself
 ///   (StreamClient.pointerFrameChanged), with nobody at it.

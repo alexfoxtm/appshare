@@ -1456,8 +1456,8 @@ do {
     let client = try String(contentsOfFile: "iOSClient/StreamClient.swift", encoding: .utf8)
     let settings = try String(contentsOfFile: "iOSClient/HostSettingsPanel.swift", encoding: .utf8)
     let host = try String(contentsOfFile: "Sources/SillMenuBar/AppModel.swift", encoding: .utf8)
-    let menu = stream.components(separatedBy: "private func sessionControls(label:").last!
-        .components(separatedBy: "private var identity:").first!
+    let menu = stream.components(separatedBy: "private var overflowButton").last!
+        .components(separatedBy: "private var collapseButton").first!
     let about = settings.components(separatedBy: "private var devicePart:").last!
         .components(separatedBy: "private func settingsHeading").first!
     let pictureGate = client.components(separatedBy: "var scopedTourPicture:").last!
@@ -1465,7 +1465,7 @@ do {
     check(host.contains("usesScopedWindows = !CommandLine.arguments.contains(\"--synthetic\")")
           && host.contains("scopedWindowMode: Self.usesScopedWindows")
           && labels.contains("Settings") && menu.contains(".tourTarget(.sessionControls)")
-          && menu.contains("action: settings") && stream.contains("settings: { setSettings(true) }")
+          && menu.contains("settings: settings") && stream.contains("settings: { setSettings(true) }")
           && stream.contains("takeTour: takeTour, whatsNew: showWhatsNew, tourAvailable: !tourUnavailable")
           && about.contains("settingsHeading(\"About\")\n        tour\n            .disabled(!tourAvailable)")
           && settings.contains("action: takeTour") && settings.contains("action: whatsNew"),
