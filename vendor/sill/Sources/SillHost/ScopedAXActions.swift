@@ -4,16 +4,9 @@ import Carbon
 import os
 import StreamProtocol
 
-/// Only actions exposed by an AX element proved to descend from the selected window are used. A native table or
-/// outline row on that proven path, which has no press, takes its selection instead, as a click does.
-/// Pointer motion is local on the viewer. Drag, global gestures and menu-bar commands do not
-/// enter this adapter. Web popups and exact hits in web content can use one
-/// foreground-verified left click (`ScopedPopupClick`). Chromium drops `postToPid`, so the click is posted to the
-/// session tap only after the shared window is frontmost, focused, and uncovered.
-///
-/// A horizontal scroll with no bar and no page action is the other exception, and only when the
-/// hit is web content: a phase-less pixel wheel (`ScopedWheelScroll`). The vertical axis stays on
-/// the scroll bar, the page action, or `AXScrollToVisible`. Native apps never move the pointer.
+/// Delivers scoped clicks and wheels once the exact foreground window and hit are verified.
+/// Accessibility actions, scroll targets and row selection remain available through the
+/// proven path to the shared window. Chromium uses its existing HID tracking path for web clicks.
 @MainActor
 final class ScopedAXActions {
     private let window: AXUIElement
@@ -30,19 +23,16 @@ final class ScopedAXActions {
     private var pendingPopupRetry: Task<Void, Never>?
     private var openPopup: (trigger: AXUIElement, state: ScopedPopupClick.OpenPopup)?
     private let popupLog = Logger(subsystem: "dev.appshare.mac", category: "popup")
-    /// The synthetic host does not post physical pointer events for exact web taps or wheel fallback.
+    /// The synthetic host exercises the Accessibility routes with pointer posts disabled.
     var postPointerEvents = true
     /// The shared app's outline cells list a press that a click on the row's body does not need (Mail's sidebar,
     /// `ScopedPopupClick.cellPressIsBody(bundleID:)`): a tap on such a cell's plain body selects its row instead.
     var cellPressIsBody = false
     weak var pointerWatch: PointerWatch?
-    private let wheelSource: CGEventSource? = {
-        let source = CGEventSource(stateID: .hidSystemState)
-        source?.localEventsSuppressionInterval = ScopedWheelScroll.warpSuppression
-        return source
-    }()
-    private var wheel = ScopedWheelSession()
-    private var wheelTask: Task<Void, Never>?
+    private var lastClick: (button: CGMouseButton, point: CGPoint, time: TimeInterval, count: Int64)?
+    private let wheelSource = CGEventSource(stateID: .privateState)
+    private var wheel = WheelGesture()
+    private var wheelTimeout: Task<Void, Never>?
 
     init(window: AXUIElement, pid: pid_t, windowID: CGWindowID, launched: WindowOwnerLaunch, frame: CGRect) {
         self.window = window
@@ -153,6 +143,11 @@ final class ScopedAXActions {
         // Take the click baseline after our own raise, before the target can change the order.
         beforeClick?()
         let point = CGPoint(x: frame.minX + x * frame.width, y: frame.minY + y * frame.height)
+        if case .scroll(_, _, let dx, let dy) = event,
+           postWheel(at: point, dx: dx, dy: dy, allowsAction: allowsAction) {
+            onAccepted()
+            return
+        }
         let access = ScopedAXAccess()
         let web = ScopedAXAccess.WebSeen()
         var hit: AXUIElement?
@@ -166,6 +161,21 @@ final class ScopedAXActions {
         let candidates = path.dropLast()
         let previousFocused = selectsField ? access.element(app, kAXFocusedUIElementAttribute) : nil
         let press = action == (kAXPressAction as String)
+        if action == (kAXShowMenuAction as String),
+           pointerClick(window, at: point, button: .right, webTracking: web.saw,
+                        exactLeaf: hit, allowsAction: allowsAction) == nil {
+            onAccepted()
+            return
+        }
+        var attemptedNativeClick = false
+        func postNativeClick() -> Bool {
+            guard press, !web.saw, !attemptedNativeClick else { return false }
+            attemptedNativeClick = true
+            guard pointerClick(window, at: point, webTracking: false, exactLeaf: hit,
+                               allowsAction: allowsAction) == nil else { return false }
+            onAccepted()
+            return true
+        }
         func notePopupClickOutcome(target: AXUIElement, control: ScopedPopupClick.Control) {
             if ScopedPopupClick.isPopupTrigger(control) {
                 if control.expandedBefore == true {
@@ -403,6 +413,11 @@ final class ScopedAXActions {
                                          knownPress: resolvedPress, knownPointer: carriedPointer,
                                          routedRole: roleForRedirect.isEmpty ? nil : roleForRedirect,
                                          buttonOwnsTap: buttonOwnsTap)
+            if postNativeClick() {
+                fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
+                deliverVerifiedEditor(succeeded: true)
+                return
+            }
             let exactLeaf = exactWebClick ? hit : nil
             if press, exactWebClick || ScopedPopupClick.prefersPointer(control) {
                 if justFocusedWindow {
@@ -531,9 +546,16 @@ final class ScopedAXActions {
                             return
                         }
                         guard allowsAction() else { return }
-                        onAccepted()
-                        onEditor(field)
-                        fieldEditor?.select(field, fieldTap: fieldTap, allowsAction: allowsAction)
+                        if postNativeClick() {
+                            fieldEditor?.clear()
+                            let previous = previousFocused.flatMap { CFEqual($0, field) ? nil : $0 }
+                            fieldEditor?.adoptFocusedAfterPress(previous: previous, fieldTap: fieldTap, allowsAction: allowsAction)
+                            onEditor(field)
+                        } else {
+                            onAccepted()
+                            onEditor(field)
+                            fieldEditor?.select(field, fieldTap: fieldTap, allowsAction: allowsAction)
+                        }
                         return
                     case .verifiedClick:
                         // The app declined focused-element notifications. Do not consume the tap.
@@ -547,6 +569,10 @@ final class ScopedAXActions {
                 }
             }
             fieldEditor?.clear()
+        }
+        if verifiedEditor == nil, postNativeClick() {
+            fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
+            return
         }
 
         // What each element's action list said, kept for the row decision: an unread list is not a missing action.
@@ -778,6 +804,10 @@ final class ScopedAXActions {
                             knownPress: lookups.first, knownPointer: popupReads[0]?.takesPress,
                             buttonOwnsTap: decision.owns)
             }
+            return
+        }
+        if postNativeClick() {
+            fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
             return
         }
         if ScopedPopupClick.shouldRetryMailRowWithoutEnhancedUI(
@@ -1191,23 +1221,34 @@ final class ScopedAXActions {
     /// Returns `nil` when posted, or the gate refusal reason.
     private typealias FreshNamingPath = (_ roles: [String?], _ path: [AXUIElement]) -> Void
 
-    private func pointerClick(_ target: AXUIElement, at point: CGPoint, inOpenPopup: Bool = false,
+    private func pointerClick(_ target: AXUIElement, at point: CGPoint, button: CGMouseButton = .left,
+                              webTracking: Bool = true, inOpenPopup: Bool = false,
                               exactLeaf: AXUIElement? = nil, allowsAction: () -> Bool,
                               noteFreshPath: FreshNamingPath? = nil) -> ScopedPopupClick.Refusal? {
-        let access = ScopedAXAccess()
-        if let refusal = pointerRefusal(target, at: point, access: access, exactLeaf: exactLeaf,
-                                        allowsAction: allowsAction, noteFreshPath: noteFreshPath) {
+        guard postPointerEvents else { return .denied }
+        if webTracking, let refusal = pointerRefusal(target, at: point, access: ScopedAXAccess(), exactLeaf: exactLeaf,
+                                                     allowsAction: allowsAction, noteFreshPath: noteFreshPath) {
+            lastClick = nil
             return refusal
         }
-        // Leave a parked wheel where it is. Recheck the target after pointer movement can change it.
-        dropWheel(why: "click")
-        let role = access.readString(target, kAXRoleAttribute) ?? "?"
-        let subrole = access.readString(target, kAXSubroleAttribute) ?? "-"
-        let posted = ScopedPopupClickPoster.click(pid: pid, windowID: windowID, at: point, within: frame) {
+        if webTracking { pointerWatch?.sillMoved() }
+        let now = ProcessInfo.processInfo.systemUptime
+        let count: Int64
+        if let lastClick, lastClick.button == button, now - lastClick.time <= NSEvent.doubleClickInterval,
+           hypot(point.x - lastClick.point.x, point.y - lastClick.point.y) <= 12, lastClick.count < .max {
+            count = lastClick.count + 1
+        } else {
+            count = 1
+        }
+        let posted = ScopedPopupClickPoster.click(pid: pid, windowID: windowID, at: point, within: frame,
+                                                 button: button, count: count, webTracking: webTracking) {
             pointerRefusal(target, at: point, access: ScopedAXAccess(), exactLeaf: exactLeaf,
                            allowsAction: allowsAction, noteFreshPath: noteFreshPath) == nil
         }
-        popupLog.notice("popup.click posted=\(posted) role=\(role, privacy: .public) sub=\(subrole, privacy: .public) open=\(inOpenPopup) pt=(\(Int(point.x)),\(Int(point.y)))")
+        lastClick = posted ? (button, point, now, count) : nil
+        if webTracking {
+            popupLog.notice("popup.click posted=\(posted) open=\(inOpenPopup)")
+        }
         return posted ? nil : .denied
     }
 
@@ -1311,7 +1352,7 @@ final class ScopedAXActions {
     }
 
     static func applyPanelPointer(_ event: InputEvent, share: ScopedWindowShare, fieldTap: String? = nil,
-                                  continuousScroll: Bool = false, pointerWatch: PointerWatch,
+                                  continuousScroll: Bool = false, pointerWatch _: PointerWatch,
                                   onAccepted: () -> Void = {}, allowsAction: @escaping () -> Bool,
                                   onEditor: @escaping (AXUIElement) -> Void = { _ in }) {
         let frame = share.frame
@@ -1387,10 +1428,8 @@ final class ScopedAXActions {
             uncovered: pointUncovered(point, windowID: id, pid: pid, expectedBounds: frame),
             targetAtPoint: verified, targetInWindow: verified, unprotected: verified,
             ownerMatches: verified)
-        // The session tap can route by cursor location even when the event has window fields.
-        // Never send from an unverified cursor position and only restore a pointer we still own.
         guard ScopedPopupClick.panelRefusal(gate, eligible: true) == nil,
-              !ScopedWheelHit.buttonsDown() else { return }
+              !ScopedWheelHit.buttonsDown(), let source = CGEventSource(stateID: .privateState) else { return }
         let editor: ScopedFieldEditor<AXUIElement>?
         if case .click(.left) = input, window != nil {
             editor = share.actions?.fieldEditor
@@ -1400,28 +1439,17 @@ final class ScopedAXActions {
         let field = editor == nil ? nil : path?.dropLast().first {
             ScopedAXAccess.textEditor($0, prepare: access.prepare) == true
         }
-        let source = CGEventSource(stateID: .hidSystemState)
-        source?.localEventsSuppressionInterval = ScopedWheelScroll.warpSuppression
-        func canPost(cursor: CGPoint) -> Bool {
-            guard allowsAction(), AXIsProcessTrusted(), !IsSecureEventInputEnabled(), CGPreflightPostEventAccess() else { return false }
-            return ScopedPanelPointer.canPlacePointer(localIdle: ScopedWheelHit.localIdle(cursor: cursor),
+        // Send to the verified panel's process while keeping the local pointer where it is.
+        let posted = ScopedPanelPointer.post(input, gate: gate, eligible: true, windowID: id, at: point, source: source,
+                                             stillAllowed: {
+            pathAt(point, access: ScopedAXAccess()) != nil
+                && ScopedPanelPointer.canPlacePointer(localIdle: ScopedWheelHit.localIdle(),
                                                        snapshot: ScopedWheelHit.snapshot(windowID: id, pid: pid), frame: frame)
-        }
-        let posted = ScopedPanelPointer.withPointer(at: point, in: frame, pointer: ScopedWheelPoster.pointerLocation,
-                                                    buttonsDown: ScopedWheelHit.buttonsDown, canPost: canPost,
-                                                    warp: { position in
-            pointerWatch.sillMoved(to: position)
-            return ScopedWheelPoster.warp(to: position, source: source)
-        }, post: { position in
-            ScopedPanelPointer.post(input, gate: gate, eligible: true, windowID: id, at: position, source: source,
-                                    stillAllowed: {
-                (position == point || pathAt(position, access: ScopedAXAccess()) != nil)
-                    && pointUncovered(position, windowID: id, pid: pid, expectedBounds: frame)
-                    && !ScopedWheelHit.buttonsDown() && allowsAction() && !IsSecureEventInputEnabled()
-                    && ScopedWheelPoster.pointerLocation().map {
-                        ScopedWheelScroll.near($0, position, slop: ScopedWheelScroll.anchorSlop)
-                    } == true
-            })
+                && pointUncovered(point, windowID: id, pid: pid, expectedBounds: frame)
+                && !ScopedWheelHit.buttonsDown() && CGPreflightPostEventAccess()
+                && !IsSecureEventInputEnabled() && allowsAction()
+        }, send: { event, _ in
+            event.postToPid(pid)
         })
         if posted { onAccepted() }
         if posted, let editor {
@@ -1559,53 +1587,67 @@ final class ScopedAXActions {
     /// Horizontal target search for the current stroke. Unresolved does not mean "no bar".
     private var wheelSearch = ScopedWheelSearch()
 
-    /// A stroke's boundary from the device: `began` makes the next delta hit-test again under its anchor;
-    /// `momentumEnded` ends the stroke. `ended` keeps it for the inertia that may follow.
-    /// `began` also puts a parked wheel back. The restore timer covers a quiet lease, so `ended`
-    /// does not. An idle call builds no wheel IO.
     func scrollBoundary(_ phase: ScrollPhase) {
-        if phase == .began { releaseWheel(why: "began") }
-        if phase == .began || phase == .momentumEnded { endStroke() }
+        switch phase {
+        case .began:
+            endStroke()
+            wheel.phase = .scroll
+        case .ended:
+            finishWheelPhase()
+            wheel.phase = .idle
+        case .momentumBegan:
+            finishWheelPhase()
+            wheel.phase = .momentum
+        case .momentumEnded:
+            endStroke()
+        }
     }
 
     func endStroke() {
         pendingPopupRetry?.cancel()
         pendingPopupRetry = nil
+        releaseWheel()
+        resetScrollTargets()
+    }
+
+    private func resetScrollTargets() {
         stroke = nil
         horizontalTarget = nil
         verticalTarget = nil
-        wheel.endGesture()
         wheelSearch.begin()
     }
 
-    /// Stop, disconnect, refit, or a share replacement. Restores the pointer when it is still parked.
-    /// Idle calls allocate nothing.
+    /// Stop, disconnect, refit or share replacement.
     func releaseWheel(why: String = "stop") {
-        guard wheel.hasLease else { return }
-        wheel.release(why: why, io: makeWheelIO())
-        armWheel()
+        finishWheelPhase()
+        wheel = WheelGesture()
     }
 
-    /// A click, a divider drag, or a full-desktop pointer or scroll post is about to move the pointer.
-    /// Leave it where it is. Idle calls allocate nothing.
+    /// A local pointer or another input route took over.
     func dropWheel(why: String = "foreign") {
-        guard wheel.hasLease else { return }
-        wheel.drop(why: why, io: makeWheelIO())
-        wheelTask?.cancel()
-        wheelTask = nil
+        wheelTimeout?.cancel()
+        wheelTimeout = nil
+        wheelAllows = { false }
+        wheel = WheelGesture()
     }
 
     /// One continuous delta: the content under the stroke's anchor moves `dx`, `dy` of the frame, natural sign, through
-    /// the nearest scroll area on the anchor's path to the shared window, per axis. Nothing outside that window moves,
-    /// and no event is posted.
+    /// a verified pixel wheel, or through the nearest Accessibility scroll targets per axis.
     func scrollContinuously(x: Double, y: Double, dx: Double, dy: Double,
                             onAccepted: () -> Void = {}, allowsAction: @escaping () -> Bool) {
         guard ScopedScroll.accepts(dx: dx, dy: dy), x.isFinite, y.isFinite,
               (0..<1).contains(x), (0..<1).contains(y), frame.width > 0, frame.height > 0, allowsAction() else { return }
+        let point = CGPoint(x: frame.minX + x * frame.width, y: frame.minY + y * frame.height)
+        if postWheel(at: point, dx: dx, dy: dy, allowsAction: allowsAction) {
+            resetScrollTargets()
+            onAccepted()
+            return
+        }
+
         let now = ProcessInfo.processInfo.systemUptime
         let access = ScopedAXAccess()
         if stroke?.continues(x: x, y: y, frame: frame, now: now) != true {
-            endStroke()
+            resetScrollTargets()
             stroke = ScopedScroll.Stroke(x: x, y: y, frame: frame, last: now)
             resolveTargets(x: x, y: y, access: access)
             verifiedAt = now
@@ -1638,22 +1680,10 @@ final class ScopedAXActions {
                  access: access, allowsAction: allowsAction)
         }
         stroke = current
-        if postPointerEvents, let reason = ScopedWheelScroll.searchSkip(dx: dx, dy: dy, search: wheelSearch.result,
-                                                                       native: wheel.blocksWheel) {
-            wheel.noteSkip(reason, now: now) { print($0) }
-        }
-        guard postPointerEvents, ScopedWheelScroll.wheelWanted(dx: dx, dy: dy, search: wheelSearch.result,
-                                                              native: wheel.blocksWheel), allowsAction() else { return }
-        let anchor = CGPoint(x: frame.minX + x * frame.width, y: frame.minY + y * frame.height)
-        wheelAllows = allowsAction
-        let posted = wheel.horizontal(points: dx * frame.width, anchor: anchor, windowID: windowID, io: makeWheelIO())
-        if posted && !hasScrollTarget { onAccepted() }
-        armWheel()
     }
 
-    /// The anchor's hit, its path to the window, and per axis the nearest ancestor that can move content that way.
+    /// The anchor's hit, its path to the window, and the nearest ancestor that can scroll each axis.
     /// A search that runs out of time leaves horizontal unresolved and is retried on the next horizontal delta.
-    /// A completed path with no `AXWebArea` is native for the rest of this stroke, so the wheel does not probe it.
     private func resolveTargets(x: Double, y: Double, access: ScopedAXAccess) {
         horizontalTarget = nil
         verticalTarget = nil
@@ -1669,15 +1699,12 @@ final class ScopedAXActions {
             if !access.hasTime { wheelSearch.timedOut() }
             return
         }
-        let web = ScopedAXAccess.WebSeen()
-        guard let path = access.path(from: hit, through: window, pid: pid, web: web) else {
+        guard let path = access.path(from: hit, through: window, pid: pid) else {
             if !access.hasTime { wheelSearch.timedOut() }
             return
         }
-        // Snapshot before `target` walks other paths. Those reads must not change this answer.
-        let sawWeb = web.saw
         let horizontal = walkHorizontal(path, access: access, vertical: true)
-        finishHorizontal(horizontal, sawWeb: sawWeb, access: access)
+        wheelSearch.finishWalk(horizontal, hasTime: access.hasTime)
         if verticalTarget == nil, access.hasTime,
            let scroller = ScopedRevealScroller(path: path, window: window, pid: pid, anchorX: frame.minX + x * frame.width, anchorY: frame.minY + y * frame.height,
                                                windowFrame: frame, access: access) {
@@ -1700,13 +1727,12 @@ final class ScopedAXActions {
             if !access.hasTime { wheelSearch.timedOut() }
             return
         }
-        let web = ScopedAXAccess.WebSeen()
-        guard let path = access.path(from: hit, through: window, pid: pid, web: web) else {
+        guard let path = access.path(from: hit, through: window, pid: pid) else {
             if !access.hasTime { wheelSearch.timedOut() }
             return
         }
         let horizontal = walkHorizontal(path, access: access, vertical: false)
-        finishHorizontal(horizontal, sawWeb: web.saw, access: access)
+        wheelSearch.finishWalk(horizontal, hasTime: access.hasTime)
     }
 
     /// Vertical is read only on the first search. A failed horizontal read is remembered and the walk
@@ -1723,11 +1749,6 @@ final class ScopedAXActions {
         if vertical { verticalTarget = outcome.vertical }
         horizontalTarget = outcome.horizontal
         return outcome
-    }
-
-    private func finishHorizontal(_ walk: ScopedWheelSearch.WalkOutcome<ScrollTarget>, sawWeb: Bool, access: ScopedAXAccess) {
-        if !sawWeb { wheel.rememberNative() }
-        wheelSearch.finishWalk(walk, hasTime: access.hasTime)
     }
 
     /// The horizontal bar, then the page action, as `readVertical(in:access:)` reads the vertical ones. A failed bar read
@@ -1800,74 +1821,95 @@ final class ScopedAXActions {
         }
     }
 
-    // MARK: Horizontal wheel
+    // MARK: Scoped wheel
 
-    /// The share's grant, re-read inside the gate. Empty until a wheel packet sets it.
+    private struct WheelGesture {
+        enum Phase { case idle, scroll, momentum }
+
+        var phase = Phase.idle
+        private(set) var anchor: CGPoint?
+        private var started = false
+        private var remainder = CGPoint.zero
+
+        mutating func delta(dx: Double, dy: Double, frame: CGRect, at point: CGPoint,
+                            post: (ScopedWheelScroll.PostedWheel) -> Bool) -> Bool {
+            var next = remainder
+            if var wheel = ScopedPanelPointer.scrollWheel(dx: dx, dy: dy, frame: frame, remainder: &next) {
+                switch phase {
+                case .idle: break
+                case .scroll:
+                    wheel.scrollPhase = Int64((started ? CGScrollPhase.changed : .began).rawValue)
+                case .momentum:
+                    wheel.momentumPhase = Int64((started ? CGMomentumScrollPhase.continuous : .begin).rawValue)
+                }
+                guard post(wheel) else { return false }
+                started = phase != .idle
+            }
+            if phase != .idle { anchor = point }
+            remainder = next
+            return true
+        }
+
+        mutating func discardRemainder() {
+            remainder = .zero
+        }
+
+        mutating func finish() -> (point: CGPoint, wheel: ScopedWheelScroll.PostedWheel)? {
+            defer {
+                started = false
+                anchor = nil
+            }
+            guard started, let anchor else { return nil }
+            var wheel = ScopedWheelScroll.PostedWheel.horizontal(0)
+            switch phase {
+            case .idle: return nil
+            case .scroll: wheel.scrollPhase = Int64(CGScrollPhase.ended.rawValue)
+            case .momentum: wheel.momentumPhase = Int64(CGMomentumScrollPhase.end.rawValue)
+            }
+            return (anchor, wheel)
+        }
+    }
+
     private var wheelAllows: () -> Bool = { false }
 
-    private func armWheel() {
-        wheelTask?.cancel()
-        wheelTask = nil
-        switch wheel.arm(now: ProcessInfo.processInfo.systemUptime) {
-        case .none:
-            return
-        case .due:
-            wheel.service(io: makeWheelIO())
-            armWheel()
-        case .sleep(let delay):
-            wheelTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                guard !Task.isCancelled, let self else { return }
-                self.wheel.service(io: self.makeWheelIO())
-                self.armWheel()
+    private func postWheel(at requestedPoint: CGPoint, dx: Double, dy: Double,
+                           allowsAction: @escaping () -> Bool) -> Bool {
+        guard postPointerEvents, let wheelSource, frame.width.isFinite, frame.height.isFinite,
+              frame.width > 0, frame.height > 0 else { return false }
+        let point = wheel.anchor ?? requestedPoint
+        guard pointerRefusal(window, at: point, access: ScopedAXAccess(), exactLeaf: nil,
+                             allowsAction: allowsAction) == nil else {
+            wheel.discardRemainder()
+            return false
+        }
+        guard wheel.delta(dx: dx, dy: dy, frame: frame, at: point, post: {
+            ScopedWheelPoster.post($0, at: point, windowID: windowID, pid: pid, source: wheelSource)
+        }) else {
+            wheel.discardRemainder()
+            return false
+        }
+        if wheel.phase != .idle {
+            wheelAllows = allowsAction
+            wheelTimeout?.cancel()
+            let delay: Duration = wheel.phase == .momentum ? .milliseconds(500) : .seconds(2)
+            wheelTimeout = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled else { return }
+                self?.finishWheelPhase()
             }
         }
+        return true
     }
 
-    private func makeWheelIO() -> ScopedWheelIO {
-        let io = ScopedWheelIO()
-        io.now = { ProcessInfo.processInfo.systemUptime }
-        io.pointer = { ScopedWheelPoster.pointerLocation() }
-        io.buttonsDown = { ScopedWheelHit.buttonsDown() }
-        io.snapshot = { [weak self] in
-            guard let self else { return .init(windows: [], liveFrame: nil) }
-            return ScopedWheelHit.snapshot(windowID: self.windowID, pid: self.pid)
-        }
-        io.displays = { ScopedWheelHit.displayFrames() }
-        io.grantedFrame = { [weak self] in self?.frame ?? .null }
-        io.grant = { [weak self] in
-            guard let self else { return false }
-            return self.wheelAllows() && self.wheelGrant()
-        }
-        io.localIdle = { cursor in ScopedWheelHit.localIdle(cursor: cursor) }
-        io.secureInput = { IsSecureEventInputEnabled() }
-        io.postAccess = { CGPreflightPostEventAccess() }
-        io.probeHit = { [weak self] point in
-            guard let self else { return .indeterminate }
-            return ScopedWheelHit.probe(at: point, pid: self.pid, window: self.window)
-        }
-        io.warp = { [weak self] point in
-            guard let self else { return false }
-            self.pointerWatch?.sillMoved(to: point)
-            return ScopedWheelPoster.warp(to: point, source: self.wheelSource)
-        }
-        io.post = { [weak self] wheel, at in
-            guard let self else { return false }
-            return ScopedWheelPoster.post(wheel, at: at, windowID: self.windowID, source: self.wheelSource)
-        }
-        io.log = { print($0) }
-        io.measure = { body in
-            let started = Date()
-            body()
-            return Date().timeIntervalSince(started) * 1000
-        }
-        return io
-    }
-
-    /// The process we placed is still the one the share was granted. The live frame is the gate's own read.
-    private func wheelGrant() -> Bool {
-        guard let running = NSRunningApplication(processIdentifier: pid), launched.matches(running) else { return false }
-        return AXIsProcessTrusted()
+    private func finishWheelPhase() {
+        wheelTimeout?.cancel()
+        wheelTimeout = nil
+        let allowsAction = wheelAllows
+        wheelAllows = { false }
+        guard let ending = wheel.finish(), postPointerEvents, let wheelSource,
+              pointerRefusal(window, at: ending.point, access: ScopedAXAccess(), exactLeaf: nil,
+                             allowsAction: allowsAction) == nil else { return }
+        _ = ScopedWheelPoster.post(ending.wheel, at: ending.point, windowID: windowID, pid: pid, source: wheelSource)
     }
 }
 

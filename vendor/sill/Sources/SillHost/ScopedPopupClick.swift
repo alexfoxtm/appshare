@@ -5,13 +5,11 @@ import Darwin
 import Foundation
 import ObjectiveC
 
-/// A left click posted only when Accessibility's press cannot open a web menu.
+/// Policy for accessibility actions and verified clicks inside a scoped window.
 ///
 /// Radix, Headless UI and other Electron menus open on `pointerdown`. `AXPress` can return
-/// success and leave `AXExpanded` false. The click is the same down/up pair `LiveDividerSink`
-/// builds for a divider drag: warped onto the point, addressed to the shared window, then posted
-/// to the session tap. Chromium does not deliver that pair from `postToPid`. Nothing is posted
-/// until every gate holds.
+/// success and leave `AXExpanded` false. Chromium requires the existing HID tracking path for
+/// that click.
 ///
 /// Chromium and Electron render a Radix menu as a portal inside the same document, so the items
 /// are descendants of the shared `AXWindow` (`AXMenu`, `AXGroup`, `AXMenuItem`). A later click
@@ -2264,44 +2262,50 @@ enum AppShareOwnHID {
     }
 }
 
-/// Posts a real HID-level left click at `point` after `ScopedAXActions.pointerClick` has proved
-/// all 12 security gates (frontmost app, focused window, strictly inside window, uncovered by any
-/// other window, system-wide AX hit matches `pid`, unprotected target inside `window`).
-///
-/// Chromium/Electron drops `postToPid` clicks on Radix menus and ignores `.cgSessionEventTap`
-/// clicks when HID tracking state has not moved to `point`. Using `.hidSystemState` +
-/// `.mouseEventNumber = 0` + `.cghidEventTap` matches `InputInjector` so WindowServer updates
-/// cursor tracking and delivers authentic `pointerenter` / `pointerdown` / `pointerup` / `click`.
 enum ScopedPopupClickPoster {
     static func click(pid: pid_t, windowID: UInt32, at point: CGPoint, within frame: CGRect,
-                      canPress: () -> Bool) -> Bool {
+                      button: CGMouseButton, count: Int64, webTracking: Bool, canPress: () -> Bool) -> Bool {
         guard pid > 0, windowID > 0 else { return false }
+        guard let source = CGEventSource(stateID: webTracking ? .hidSystemState : .privateState) else { return false }
+        source.localEventsSuppressionInterval = 0
+        func event(_ type: CGEventType, at pos: CGPoint, clickState: Int64? = nil) -> CGEvent? {
+            guard let event = CGEvent(mouseEventSource: source, mouseType: type,
+                                      mouseCursorPosition: pos, mouseButton: button) else { return nil }
+            // Clear modifier flags so Radix (which ignores ctrlKey/metaKey clicks) never rejects it.
+            event.flags = []
+            event.setIntegerValueField(.mouseEventButtonNumber, value: Int64(button.rawValue))
+            if let clickState {
+                event.setIntegerValueField(.mouseEventClickState, value: clickState)
+            }
+            event.setIntegerValueField(.mouseEventNumber, value: 0)
+            if !webTracking {
+                event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(windowID))
+                event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(windowID))
+            }
+            return event
+        }
+        let right = button == .right
+        // Allocate both events before posting so a down always has its matching up.
+        guard let down = event(right ? .rightMouseDown : .leftMouseDown, at: point, clickState: count),
+              let up = event(right ? .rightMouseUp : .leftMouseUp, at: point, clickState: count) else { return false }
+        if !webTracking {
+            guard canPress() else { return false }
+            down.postToPid(pid)
+            up.postToPid(pid)
+            return true
+        }
+
+        // Chromium drops PID-targeted clicks on Radix menus. A HID mouse move establishes
+        // tracking at the target before the down/up pair.
         let t0 = ProcessInfo.processInfo.systemUptime
         let userMouseAt = AppShareOwnHID.userMouseTime(age: ScopedWheelScroll.mouseAge(age: { type in
             CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: type)
         }, now: t0, cursor: CGEvent(source: nil)?.location), now: t0)
         defer { AppShareOwnHID.record(userMouseAt: userMouseAt, from: t0, to: ProcessInfo.processInfo.systemUptime, at: point) }
-        let source = CGEventSource(stateID: .hidSystemState)
-        source?.localEventsSuppressionInterval = 0
-        func event(_ type: CGEventType, at pos: CGPoint, clickState: Int64? = nil) -> CGEvent? {
-            guard let event = CGEvent(mouseEventSource: source, mouseType: type,
-                                      mouseCursorPosition: pos, mouseButton: .left) else { return nil }
-            // Clear modifier flags so Radix (which ignores ctrlKey/metaKey clicks) never rejects it.
-            event.flags = []
-            event.setIntegerValueField(.mouseEventButtonNumber, value: 0)
-            if let clickState {
-                event.setIntegerValueField(.mouseEventClickState, value: clickState)
-            }
-            event.setIntegerValueField(.mouseEventNumber, value: 0)
-            return event
-        }
         func post(_ event: CGEvent) {
             event.timestamp = CGEventTimestamp(ProcessInfo.processInfo.systemUptime * 1_000_000_000)
             event.post(tap: .cghidEventTap)
         }
-        // Allocate the complete pair before moving the cursor or sending the down.
-        guard let down = event(.leftMouseDown, at: point, clickState: 1),
-              let up = event(.leftMouseUp, at: point, clickState: 1) else { return false }
         // Do NOT call CGWarpMouseCursorPosition here: macOS's warp arms a 250 ms local-event
         // suppression timer that drops subsequent HID clicks and turns mouseMoved into a zero-delta
         // no-op. Posting a 1 pt lead-in mouseMoved to .cghidEventTap moves the cursor naturally and

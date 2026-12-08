@@ -1,22 +1,18 @@
 import CoreGraphics
 import Foundation
 
-/// Moves the pointer with a warp, then posts the phase-less pixel wheel `ScopedWheelScroll` decided to send.
-///
-/// `CGWarpMouseCursorPosition` does not emit `mouseMoved`. It does arm the event source's local-event
-/// suppression interval, which is 0.25 s unless a caller changed it. That interval drops the user's
-/// physical mouse and the wheel posted immediately afterwards. The interval here is
-/// `ScopedWheelScroll.warpSuppression` (0), set on the HID system-state source before and after the
-/// warp. `CGAssociateMouseAndMouseCursorPosition(true)` keeps the cursor tied to the mouse so a warp
-/// cannot leave the pointer frozen. The wheel itself is a session-tap pixel event with scroll phase 0,
-/// momentum phase 0, continuous 1, a zero vertical delta and empty flags.
+/// Builds a pixel wheel with the verified point, window and gesture fields.
 enum ScopedWheelPoster {
-    static func pointerLocation() -> CGPoint? {
-        guard let location = CGEvent(source: nil)?.location else { return nil }
-        guard location.x.isFinite, location.y.isFinite else { return nil }
-        return location
+    /// The window and its live hit have already been verified by the caller.
+    static func post(_ wheel: ScopedWheelScroll.PostedWheel, at point: CGPoint, windowID: CGWindowID,
+                     pid: pid_t, source: CGEventSource) -> Bool {
+        guard pid > 0 else { return false }
+        return post(wheel, at: point, windowID: windowID, source: source, send: { event, _ in
+            event.postToPid(pid)
+        })
     }
 
+    /// Cursor placement for the legacy wheel fixture.
     @discardableResult
     static func warp(to point: CGPoint, source: CGEventSource?) -> Bool {
         guard point.x.isFinite, point.y.isFinite else { return false }
