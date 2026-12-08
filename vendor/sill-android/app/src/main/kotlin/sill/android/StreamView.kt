@@ -41,6 +41,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
@@ -307,6 +308,7 @@ class StreamView(
     private val collapseButton = ImageButton(context)
     private val pillHandle = ImageButton(context)
     private val switcherPanel = LinearLayout(context)
+    private val switcherEmpty = TextView(context)
     private var pillCollapsed = false
     /** True while the idle tuck is waiting. Layout does not start a second wait. */
     private var pillTuckArmed = false
@@ -476,6 +478,8 @@ class StreamView(
     var onMirrorSpace: (ViewerModes.Spaces, String) -> Unit = { _, _ -> }
     var onMirrorWorkspace: (ViewerModes.Workspaces, String, String) -> Unit = { _, _, _ -> }
     var onMirrorGesture: (String) -> Unit = {}
+    /** Kind 28. Three- and four-finger swipes, pinch, and spread, when the host already takes them. */
+    var onMacGesture: (String, Int) -> Unit = { _, _ -> }
     var onCloseMirrorOverview: () -> Unit = {}
     /** Whole-host Desktop or window. The caller still has to pass [HostScope.wholeHost]. */
     var onSelectSource: (Source) -> Unit = {}
@@ -991,7 +995,7 @@ class StreamView(
         for (i in 0 until windowTabsRow.childCount) {
             val tab = windowTabsRow.getChildAt(i) as? WindowTile ?: continue
             tab.minimumHeight = target
-            tab.minimumWidth = minimumWindowTabWidth
+            tab.minimumWidth = dp(SessionPill.TAB_DP)
             tab.caption.maxWidth = dp(88)
             tab.image.layoutParams.width = dp(48)
             tab.image.layoutParams.height = dp(32)
@@ -1064,21 +1068,32 @@ class StreamView(
     }
 
     /**
-     * One floating pill: icon, name, keyboard, switcher, disconnect, and a chevron.
-     * Window chips and the rest of the session (Dock, Terminal, file send, microphone, session
-     * controls) open from the switcher. They are not rows above the picture.
+     * One floating pill: icon, name, keyboard, switcher, session, disconnect, and a chevron.
+     * The switcher is the glass panel of window tabs. Dock, Terminal, file send, and the
+     * microphone stay off that panel.
      */
     private fun installSessionPill() {
         listOf(headerActions, windowTabsScroll, hostFlipButton, chooseHeaderButton).forEach {
             (it.parent as? ViewGroup)?.removeView(it)
         }
         (keyboardButton.parent as? ViewGroup)?.removeView(keyboardButton)
+        (sessionButton.parent as? ViewGroup)?.removeView(sessionButton)
         val button = dp(SessionPill.BUTTON_DP)
         val gap = dp(SessionPill.GAP_DP)
         fun slot(view: View) = LinearLayout.LayoutParams(button, button).apply { marginStart = gap }
+        val symbol = dp(SessionPill.SYMBOL_DP)
+        keyboardButton.setImageDrawable(ViewerIcon(ViewerGlyph.KEYBOARD, symbol, SessionPill.INK))
+        keyboardButton.setPadding(0, 0, 0, 0)
+        bar.addView(pillDivider(), dividerSlot())
         bar.addView(keyboardButton, slot(keyboardButton))
         pillIcon(switcherButton, ViewerGlyph.WINDOW, "Switcher") { toggleSwitcher() }
         bar.addView(switcherButton, slot(switcherButton))
+        sessionButton.setImageDrawable(ViewerIcon(ViewerGlyph.MORE, symbol, SessionPill.INK))
+        sessionButton.setPadding(0, 0, 0, 0)
+        sessionButton.scaleType = ImageView.ScaleType.CENTER
+        sessionButton.background = pillRipple()
+        bar.addView(sessionButton, slot(sessionButton))
+        bar.addView(pillDivider(), dividerSlot())
         pillIcon(disconnectPillButton, ViewerGlyph.DISCONNECT, "Disconnect") { onDisconnect() }
         bar.addView(disconnectPillButton, slot(disconnectPillButton))
         pillIcon(collapseButton, null, "Collapse") { setPillCollapsed(true) }
@@ -1087,46 +1102,81 @@ class StreamView(
         bar.orientation = LinearLayout.HORIZONTAL
         bar.gravity = Gravity.CENTER_VERTICAL
         bar.background = GalaxyChrome.sessionCapsule(context)
+        raiseGlass(bar)
         bar.minimumHeight = dp(SessionPill.HEIGHT_DP)
         val padH = dp(SessionPill.PAD_H_DP)
         val padV = dp(SessionPill.PAD_V_DP)
         bar.setPadding(padH, padV, padH, padV)
-        pillHandle.setImageDrawable(GalaxyChrome.showControlsMark(context))
+        refreshHandleMark()
         pillHandle.contentDescription = "Show Controls"
         pillHandle.tooltipText = "Show Controls"
         pillHandle.scaleType = ImageView.ScaleType.CENTER
         pillHandle.background = RippleDrawable(
             ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY),
-            GalaxyChrome.sessionCapsule(context),
-            pill(DesignTokens.Neutral.TEXT, dp(SessionPill.HANDLE_HEIGHT_DP).toFloat() / 2),
+            GalaxyChrome.showControlsPlate(context), null,
         )
-        pillHandle.setPadding(padH, 0, padH, 0)
+        val outer = dp(SessionPill.HANDLE_OUTER_DP)
+        val vertical = dp(SessionPill.HANDLE_HEIGHT_DP - SessionPill.HANDLE_GLASS_H_DP) / 2
+        pillHandle.setPadding(outer, vertical.coerceAtLeast(outer), outer, vertical.coerceAtLeast(outer))
         pillHandle.setOnClickListener { setPillCollapsed(false) }
         pillHandle.visibility = GONE
+        raiseGlass(pillHandle)
         switcherPanel.orientation = LinearLayout.VERTICAL
-        switcherPanel.background = GalaxyChrome.sessionCapsule(context)
-        switcherPanel.setPadding(padH, padV, padH, padV)
+        switcherPanel.background = GalaxyChrome.sessionCapsule(context, SessionPill.SWITCHER_RADIUS_DP)
+        switcherPanel.setPadding(0, 0, 0, 0)
         switcherPanel.isClickable = true
         switcherPanel.visibility = GONE
+        raiseGlass(switcherPanel)
+        switcherEmpty.text = "No other windows"
+        switcherEmpty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        switcherEmpty.typeface = Typeface.create(Typeface.DEFAULT, 500, false)
+        switcherEmpty.setTextColor(SessionPill.MUTED)
+        switcherEmpty.setPadding(dp(16), dp(12), dp(16), dp(12))
         windowTabsScroll.minimumHeight = 0
+        windowTabsScroll.setPadding(dp(4), dp(6), dp(4), dp(6))
+        switcherPanel.addView(switcherEmpty, LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         switcherPanel.addView(windowTabsScroll, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         dockOverflow = overflowRow("Dock") { toggleDock() }
         terminalOverflow = overflowRow("Terminal") { onMacTerminal() }
         fileOverflow = overflowRow("Send File") { onSendFile?.invoke() }
         micOverflow = overflowRow("Microphone") { showSettings() }
         sessionOverflow = overflowRow("Session controls") { showAppControls() }
-        for (row in listOf(dockOverflow, terminalOverflow, fileOverflow, micOverflow, sessionOverflow)) {
-            switcherPanel.addView(row, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        }
+    }
+
+    private fun pillDivider() = View(context).apply {
+        setBackgroundColor(SessionPill.DIVIDER)
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    private fun dividerSlot() = LinearLayout.LayoutParams(
+        dp(1).coerceAtLeast(1), dp(SessionPill.DIVIDER_DP),
+    ).apply {
+        marginStart = dp(SessionPill.GAP_DP)
+        marginEnd = dp(SessionPill.GAP_DP)
+        gravity = Gravity.CENTER_VERTICAL
+    }
+
+    private fun pillRipple() = RippleDrawable(
+        ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null,
+        pill(SessionPill.INK, dp(SessionPill.BUTTON_DP).toFloat() / 2),
+    )
+
+    private fun raiseGlass(view: View) {
+        view.elevation = dp(SessionPill.SHADOW_RADIUS_DP).toFloat() + dp(SessionPill.SHADOW_Y_DP) / 4f
+        view.outlineProvider = ViewOutlineProvider.BACKGROUND
+    }
+
+    private fun refreshHandleMark() {
+        val icon = appIcon.drawable?.constantState?.newDrawable()?.mutate()
+        pillHandle.setImageDrawable(GalaxyChrome.showControlsMark(context, icon))
     }
 
     private fun pillIcon(button: ImageButton, glyph: ViewerGlyph?, label: String, action: () -> Unit) {
         button.contentDescription = label
         button.scaleType = ImageView.ScaleType.CENTER
         button.setPadding(0, 0, 0, 0)
-        if (glyph != null) button.setImageDrawable(viewerIcon(glyph))
-        button.background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null,
-            pill(DesignTokens.Neutral.TEXT, dp(SessionPill.BUTTON_DP).toFloat() / 2))
+        if (glyph != null) button.setImageDrawable(ViewerIcon(glyph, dp(SessionPill.SYMBOL_DP), SessionPill.INK))
+        button.background = pillRipple()
         button.setOnClickListener {
             if (!viewerModeLandingVisible && bar.visibility == VISIBLE) action()
         }
@@ -1254,34 +1304,46 @@ class StreamView(
     }
 
     /** What the pill shows. Window chips stay in the switcher, never in a row of their own. */
-    private fun applySessionPillContents() {
+    private fun applySessionPillContents(barPx: Int = width) {
         if (viewerMirrorMode) return
         // Mirror emptied the bar. These views are not children again until this runs.
         configureMirrorHeader(false, false)
-        windowTitle.visibility = GONE
         appIcon.visibility = VISIBLE
         val icon = dp(SessionPill.ICON_DP)
         appIcon.layoutParams?.let {
             it.width = icon
             it.height = icon
         }
-        titleGroup.visibility = VISIBLE
+        val density = resources.displayMetrics.density
+        val barDp = if (density > 0f) barPx / density else barPx.toFloat()
+        val showName = barDp >= SessionPill.NAME_HIDE_DP
+        titleGroup.visibility = if (showName) VISIBLE else GONE
         (titleGroup.layoutParams as? LinearLayout.LayoutParams)?.apply {
             width = LayoutParams.WRAP_CONTENT
             weight = 0f
-            marginStart = dp(SessionPill.GAP_DP)
+            marginStart = dp(10)
         }
         // The titles were match-parent inside a weighted bar. A wrap-content pill needs them to size the name.
         appTitle.layoutParams?.width = LayoutParams.WRAP_CONTENT
         windowTitle.layoutParams?.width = LayoutParams.WRAP_CONTENT
-        appTitle.maxWidth = dp(if (resources.configuration.screenWidthDp >= 600) 280 else 160)
+        val nameCap = dp(SessionPill.nameLimit(barDp))
+        appTitle.maxWidth = nameCap
+        appTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, SessionPill.TITLE_SP.toFloat())
+        appTitle.typeface = Typeface.create(Typeface.DEFAULT, 600, false)
+        appTitle.setTextColor(SessionPill.INK)
+        windowTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, SessionPill.SUBTITLE_SP.toFloat())
+        windowTitle.typeface = Typeface.create(Typeface.DEFAULT, 500, false)
+        windowTitle.setTextColor(SessionPill.MUTED)
+        val subtitle = windowTitle.text?.toString().orEmpty()
+        val title = appTitle.text?.toString().orEmpty()
+        windowTitle.visibility = if (showName && subtitle.isNotEmpty() && subtitle != title) VISIBLE else GONE
         val keyboardLabel = keyboardButton.contentDescription?.toString().orEmpty()
         if (keyboardLabel.isBlank() || keyboardLabel.contains('{')) keyboardButton.contentDescription = "Keyboard"
         keyboardButton.visibility = VISIBLE
         switcherButton.visibility = VISIBLE
         disconnectPillButton.visibility = VISIBLE
         collapseButton.visibility = VISIBLE
-        sessionButton.visibility = GONE
+        sessionButton.visibility = VISIBLE
         for (i in 0 until headerActions.childCount) {
             val child = headerActions.getChildAt(i)
             if (child !== keyboardButton) child.visibility = GONE
@@ -1291,14 +1353,15 @@ class StreamView(
         val chips = windowTabs.isNotEmpty()
         windowTabsRow.visibility = if (chips) VISIBLE else GONE
         windowTabsScroll.visibility = if (chips) VISIBLE else GONE
-        windowTabsScroll.minimumHeight = if (chips) dp(SessionPill.BUTTON_DP) else 0
-        dockOverflow.visibility = if (dockOffered) VISIBLE else GONE
-        terminalOverflow.visibility = if (macTerminalAvailable) VISIBLE else GONE
+        switcherEmpty.visibility = if (chips) GONE else VISIBLE
+        windowTabsScroll.minimumHeight = if (chips) dp(SessionPill.TAB_DP) else 0
+        dockOverflow.visibility = GONE
+        terminalOverflow.visibility = GONE
         terminalOverflow.contentDescription = macTerminalButton.contentDescription
         if (!macTerminalButton.contentDescription.isNullOrEmpty()) terminalOverflow.text = macTerminalButton.contentDescription
-        fileOverflow.visibility = if (onSendFile != null) VISIBLE else GONE
-        micOverflow.visibility = VISIBLE
-        sessionOverflow.visibility = VISIBLE
+        fileOverflow.visibility = GONE
+        micOverflow.visibility = GONE
+        sessionOverflow.visibility = GONE
         val open = switcherOpen && !pillCollapsed
         switcherPanel.visibility = if (open) VISIBLE else GONE
         pillHandle.visibility = if (pillCollapsed) VISIBLE else GONE
@@ -1330,7 +1393,7 @@ class StreamView(
 
     /** Wrap-content capsule, centred. A second pass shrinks only the name when the pane is narrow. */
     private fun sessionPillFrame(area: PixelRect): PixelRect {
-        applySessionPillContents()
+        applySessionPillContents(area.width)
         val y = area.top + dp(SessionPill.TOP_GAP_DP)
         if (pillCollapsed || viewerModeLandingVisible || signInOpen) {
             val w = dp(SessionPill.HANDLE_WIDTH_DP)
@@ -1339,7 +1402,8 @@ class StreamView(
             return PixelRect(left, y, left + w, y + h)
         }
         val maxW = (area.width - 2 * dp(SessionPill.PAD_H_DP)).coerceAtLeast(dp(SessionPill.HEIGHT_DP))
-        val nameCap = dp(if (resources.configuration.screenWidthDp >= 600) 280 else 160)
+        val density = resources.displayMetrics.density
+        val nameCap = dp(SessionPill.nameLimit(if (density > 0f) area.width / density else area.width.toFloat()))
         appTitle.maxWidth = nameCap
         val measuredName = appTitle.paint.measureText(appTitle.text, 0, appTitle.text.length)
         val fallbackName = appTitle.text.length * appTitle.textSize * 0.56f
@@ -1397,15 +1461,16 @@ class StreamView(
         bar.layout(frame.left, frame.top, frame.right, frame.bottom)
         (bar.background as? GradientDrawable)?.cornerRadius = frame.height / 2f
         if (switcherOpen) {
-            val maxW = (pillArea(closedKeyboard = false).width - 2 * dp(SessionPill.PAD_H_DP)).coerceAtLeast(frame.width)
-            switcherPanel.measure(MeasureSpec.makeMeasureSpec(maxW, MeasureSpec.AT_MOST),
+            val area = pillArea(closedKeyboard = false)
+            val budget = area.width - dp(SessionPill.SWITCHER_GUTTER_DP)
+            val w = min(dp(SessionPill.SWITCHER_MAX_DP), max(dp(SessionPill.SWITCHER_MIN_DP), budget)).coerceAtLeast(1)
+            switcherPanel.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-            val w = switcherPanel.measuredWidth.coerceAtLeast(frame.width)
-            val left = frame.left + (frame.width - w) / 2
-            val top = frame.bottom + dp(SessionPill.GAP_DP)
+            val left = area.left + (area.width - w) / 2
+            val top = frame.bottom + dp(SessionPill.SWITCHER_GAP_DP)
             switcherPanel.visibility = VISIBLE
             switcherPanel.layout(left, top, left + w, top + switcherPanel.measuredHeight)
-            (switcherPanel.background as? GradientDrawable)?.cornerRadius = dp(SessionPill.HEIGHT_DP).toFloat() / 2f
+            (switcherPanel.background as? GradientDrawable)?.cornerRadius = dp(SessionPill.SWITCHER_RADIUS_DP).toFloat()
         } else {
             switcherPanel.visibility = GONE
             switcherPanel.layout(0, 0, 0, 0)
@@ -3691,6 +3756,7 @@ class StreamView(
         val bitmap = selected?.let(iconForApp)
         if (bitmap != null) appIcon.setImageBitmap(bitmap)
         else appIcon.setImageDrawable(viewerIcon(ViewerGlyph.WINDOW))
+        if (!viewerMirrorMode) refreshHandleMark()
     }
 
     var onUpdateFromMac: () -> Unit = {}
@@ -4329,11 +4395,20 @@ class StreamView(
 
     private fun pictureRoom(): RectF = pictureSlot().toRectF()
 
-    private fun keyboardCropsPicture() = !wholeHost &&
+    /** Software keyboard over a shared window or the full picture. The terminal keeps its own reflow. */
+    private fun keyboardCropsPicture() = macTerminalPane == null &&
         (imeBottom > systemBottom || height < streamWindowHeight - systemBottom)
 
-    private fun keyboardCrop(slot: PixelRect, fit: RectF = pictureFitRoom()): Boolean =
-        keyboardCropsPicture() && (slot.top > fit.top || slot.bottom < fit.bottom)
+    private fun keyboardCrop(slot: PixelRect, fit: RectF = pictureFitRoom()): Boolean {
+        if (!keyboardCropsPicture()) return false
+        return slot.height <= fit.height()
+    }
+
+    private fun caretFraction(): Float? {
+        inlinePosition()?.second?.toFloat()?.let { return it.coerceIn(0f, 1f) }
+        val frame = focusedKeyboard.hint?.frame?.takeIf { it.valid && scopedInput != null } ?: return null
+        return (frame.y + frame.height).toFloat().coerceIn(0f, 1f)
+    }
 
     /** Full Screen Mirror keeps its Fill/Fit choice. A window share covers the slot ([PictureFill.windowShareScale]). */
     private fun pictureScale() = if (viewerMirrorMode) mirrorScale else PictureFill.windowShareScale
@@ -4344,6 +4419,14 @@ class StreamView(
     private fun pictureFitRoom() = pictureRoom()
 
     private fun projectPicture(slot: PixelRect, applyKeyboardPan: Boolean = true): StreamPicture {
+        if (keyboardCropsPicture() && videoW > 0 && videoH > 0 && slot.width > 0 && slot.height > 0) {
+            val fitted = KeyboardPicture.open(slot.toRectF().toBox(), videoW, videoH, caretFraction())
+            val base = PixelRect(fitted.left.toInt(), fitted.top.toInt(), fitted.right.toInt(), fitted.bottom.toInt())
+            val picture = StreamPicture.place(base, slot, false, null, 0)
+            return if (applyKeyboardPan && (keyboardPanX != 0f || keyboardPanY != 0f)) {
+                picture.pan(slot, keyboardPanX, keyboardPanY)
+            } else picture
+        }
         val room = pictureFitRoom()
         val base = PictureFill.frame(room.toBox(), videoW, videoH, pictureScale(), zoom, panX, panY)
         val cropped = keyboardCrop(slot, room)
@@ -5168,6 +5251,8 @@ class StreamView(
         private val velocity = VelocityTracker()
         private val momentum = Momentum()
         private val stroke = PictureStroke()
+        private val macChord = MacGesture(dp(24).toFloat(), dp(40).toFloat(), dp(20).toFloat())
+        private var macChordHeld = false
         private var selectStroke: ScopedSelectDrag.Recorder? = null
         private var selectMoved = false
         private var selectClosed = false
@@ -5244,6 +5329,57 @@ class StreamView(
             }
         }
 
+        /**
+         * Three or four fingers on a host that already takes kind 28. One and two fingers stay
+         * on their existing paths. A host that omits `gestures` keeps the local picture pan.
+         */
+        private fun takeMacGesture(e: MotionEvent): Boolean {
+            if (!MacGesture.accepts(hostList?.gestures) || preciseTool(e)) {
+                if (macChordHeld) {
+                    macChord.clear()
+                    macChordHeld = false
+                }
+                return false
+            }
+            if (!macChordHeld) {
+                if (e.actionMasked != MotionEvent.ACTION_POINTER_DOWN || e.pointerCount < 3) return false
+                stopInFlight(true)
+                for (i in 0 until e.pointerCount) {
+                    macChord.down(e.getPointerId(i), e.getX(i), e.getY(i), e.eventTime)
+                }
+                macChordHeld = true
+                return true
+            }
+            when (e.actionMasked) {
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    val index = e.actionIndex
+                    macChord.down(e.getPointerId(index), e.getX(index), e.getY(index), e.eventTime)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    for (i in 0 until e.pointerCount) {
+                        macChord.move(e.getPointerId(i), e.getX(i), e.getY(i), e.eventTime)
+                    }
+                }
+                MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP -> {
+                    val index = e.actionIndex
+                    val id = e.getPointerId(index)
+                    macChord.move(id, e.getX(index), e.getY(index), e.eventTime)
+                    macChord.up(id, e.getX(index), e.getY(index), e.eventTime)?.let {
+                        onMacGesture(it.name, it.fingers)
+                    }
+                    if (!macChord.active()) {
+                        macChord.clear()
+                        macChordHeld = false
+                    }
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    macChord.clear()
+                    macChordHeld = false
+                }
+            }
+            return true
+        }
+
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(e: MotionEvent): Boolean {
             if (viewerModeLandingVisible) return true
@@ -5254,6 +5390,7 @@ class StreamView(
                 gestureAccepted = !waiting && (gestureRelative || displayedPicture.contains(e.x, e.y))
             }
             if (!gestureAccepted || waiting) return true
+            if (takeMacGesture(e)) return true
             if (!gestureRelative && e.actionMasked == MotionEvent.ACTION_POINTER_DOWN &&
                 !displayedPicture.contains(e.getX(e.actionIndex), e.getY(e.actionIndex))) {
                 val cancel = MotionEvent.obtain(e)
@@ -6480,7 +6617,7 @@ class StreamView(
             val density = resources.displayMetrics.density
             val inset = (8 * density).toInt()
             setPaddingRelative(inset, 0, inset, 0)
-            minimumWidth = (96 * density).toInt()
+            minimumWidth = (SessionPill.TAB_DP * density).toInt()
             minimumHeight = (48 * density).toInt()
             image.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
             image.scaleType = ImageView.ScaleType.FIT_CENTER
@@ -6518,4 +6655,234 @@ class StreamView(
         }
     }
 
+}
+
+/**
+ * The picture while the software keyboard is open. Width matches the visible slot, the Mac's
+ * aspect stays, and the caret is panned into that slot. Closing the keyboard returns [closed],
+ * the fit the picture already had. This does not change the size sent to the Mac.
+ */
+internal object KeyboardPicture {
+    fun frame(
+        slot: PictureBox, videoW: Int, videoH: Int, keyboard: Boolean, caret: Float?, closed: PictureBox,
+    ): PictureBox = if (keyboard) open(slot, videoW, videoH, caret) else closed
+
+    fun open(slot: PictureBox, videoW: Int, videoH: Int, caret: Float?): PictureBox {
+        if (slot.width <= 0f || slot.height <= 0f || videoW <= 0 || videoH <= 0) {
+            return PictureBox(slot.centerX, slot.centerY, slot.centerX, slot.centerY)
+        }
+        val width = slot.width
+        val height = width * videoH.toFloat() / videoW.toFloat()
+        val left = slot.left
+        val top = if (height <= slot.height) {
+            slot.centerY - height / 2f
+        } else {
+            val fraction = (caret ?: 1f).coerceIn(0f, 1f)
+            val preferred = slot.centerY - fraction * height
+            preferred.coerceIn(slot.bottom - height, slot.top)
+        }
+        return PictureBox(left, top, left + width, top + height)
+    }
+
+    fun visible(frame: PictureBox, slot: PictureBox): PictureBox = PictureBox(
+        max(frame.left, slot.left), max(frame.top, slot.top),
+        min(frame.right, slot.right), min(frame.bottom, slot.bottom),
+    )
+
+    fun hits(frame: PictureBox, slot: PictureBox, x: Float, y: Float): Boolean {
+        val seen = visible(frame, slot)
+        return x >= seen.left && x < seen.right && y >= seen.top && y < seen.bottom
+    }
+}
+
+/**
+ * A three- or four-finger stroke the Mac already accepts as kind 28. Two fingers never arm it.
+ * Distances are in the same unit as the points (the view passes dp).
+ */
+internal class MacGesture(
+    private val chordTravel: Float,
+    private val swipeDistance: Float,
+    private val flickDistance: Float,
+    private val flickSpeed: Float = 500f,
+    private val chordWindowMs: Long = 150,
+    private val flickWindowMs: Long = 50,
+    private val axisRatio: Float = 1.3f,
+    private val swipeShare: Float = 0.5f,
+    private val pinchRatio: Float = 0.25f,
+) {
+    data class Decision(val name: String, val fingers: Int)
+
+    private class Finger(val landedAt: Long, val x0: Float, val y0: Float, var x: Float, var y: Float)
+
+    private class Other(val startX: Float, val startY: Float, var x: Float, var y: Float)
+
+    private val fingers = mutableMapOf<Int, Finger>()
+    private val others = mutableMapOf<Int, Other>()
+    private val track = ArrayList<Pair<Long, Pair<Float, Float>>>()
+    private var travelled = false
+    private var cancelledEarly = false
+    private var done = false
+    private var armedBy = emptyList<Int>()
+    private val armedAt = HashMap<Int, Pair<Float, Float>>()
+
+    fun active(): Boolean = fingers.isNotEmpty()
+
+    fun clear() {
+        fingers.clear()
+        others.clear()
+        track.clear()
+        travelled = false
+        cancelledEarly = false
+        done = false
+        armedBy = emptyList()
+        armedAt.clear()
+    }
+
+    fun down(id: Int, x: Float, y: Float, time: Long) {
+        if (fingers.isEmpty()) clear()
+        if (fingers.containsKey(id)) {
+            move(id, x, y, time)
+            return
+        }
+        fingers[id] = Finger(time, x, y, x, y)
+        if (fingers.size >= 5) done = true
+        if (armedBy.isNotEmpty()) {
+            others[id] = Other(x, y, x, y)
+            return
+        }
+        if (fingers.size < 3 || travelled) return
+        val ordered = fingers.entries.sortedWith(compareBy({ it.value.landedAt }, { it.key }))
+        val three = ordered.takeLast(3)
+        val first = three.first().value.landedAt
+        if (!done && !cancelledEarly && time - first <= chordWindowMs) {
+            armedBy = three.map { it.key }.sorted()
+            for (armed in armedBy) {
+                val finger = fingers.getValue(armed)
+                armedAt[armed] = finger.x to finger.y
+            }
+            for ((otherId, finger) in fingers) {
+                if (otherId !in armedAt) others[otherId] = Other(finger.x, finger.y, finger.x, finger.y)
+            }
+            track.clear()
+            track.add(time to centroid(armedAt))
+        }
+    }
+
+    fun move(id: Int, x: Float, y: Float, time: Long) {
+        val finger = fingers[id] ?: return
+        finger.x = x
+        finger.y = y
+        if (armedBy.isEmpty()) {
+            if (hypot(x - finger.x0, y - finger.y0) >= chordTravel) travelled = true
+            return
+        }
+        others[id]?.let { it.x = x; it.y = y }
+        if (!done && id in armedBy) track.add(time to centroid(nowOfArmed()))
+    }
+
+    fun up(id: Int, x: Float, y: Float, time: Long): Decision? {
+        move(id, x, y, time)
+        val finger = fingers[id] ?: return null
+        others[id]?.let { it.x = x; it.y = y }
+        var decision: Decision? = null
+        if (id in armedBy && !done) {
+            done = true
+            decision = decide(time)
+        }
+        fingers.remove(id)
+        return if (finger.landedAt >= 0) decision else null
+    }
+
+    private fun nowOfArmed(): Map<Int, Pair<Float, Float>> {
+        val now = HashMap<Int, Pair<Float, Float>>()
+        for (id in armedBy) {
+            val finger = fingers[id]
+            now[id] = if (finger != null) finger.x to finger.y else armedAt.getValue(id)
+        }
+        return now
+    }
+
+    private fun decide(time: Long): Decision? {
+        val now = nowOfArmed()
+        val start = centroid(armedAt)
+        val end = centroid(now)
+        val dx = end.first - start.first
+        val dy = end.second - start.second
+        val travel = hypot(dx, dy)
+        val movers = others.filter { hypot(it.value.x - it.value.startX, it.value.y - it.value.startY) >= chordTravel }
+        val count = min(3 + movers.size, 4)
+        val flicked = travel >= flickDistance && speed(end, time) >= flickSpeed
+        if (travel >= swipeDistance || flicked) {
+            val major = max(abs(dx), abs(dy))
+            val minor = min(abs(dx), abs(dy))
+            if (major >= axisRatio * minor) {
+                val name = if (abs(dx) > abs(dy)) {
+                    if (dx < 0f) "swipeLeft" else "swipeRight"
+                } else {
+                    if (dy < 0f) "swipeUp" else "swipeDown"
+                }
+                val axisX = if (name == "swipeLeft") -1f else if (name == "swipeRight") 1f else 0f
+                val axisY = if (name == "swipeUp") -1f else if (name == "swipeDown") 1f else 0f
+                val along = dx * axisX + dy * axisY
+                fun share(fromX: Float, fromY: Float, toX: Float, toY: Float) =
+                    (toX - fromX) * axisX + (toY - fromY) * axisY
+                val together = armedBy.all { id ->
+                    val from = armedAt.getValue(id)
+                    val at = now.getValue(id)
+                    share(from.first, from.second, at.first, at.second) >= swipeShare * along
+                } && movers.values.all { share(it.startX, it.startY, it.x, it.y) > -swipeShare * along }
+                if (together && along != 0f) return Decision(name, count)
+            }
+        }
+        val before = HashMap<Int, Pair<Float, Float>>(armedAt)
+        val after = HashMap(now)
+        for ((id, other) in movers) {
+            before[id] = other.startX to other.startY
+            after[id] = other.x to other.y
+        }
+        val r0 = spread(before, centroid(before))
+        val r1 = spread(after, centroid(after))
+        if (r0 <= 0f) return null
+        val change = r1 / r0
+        if (change <= 1f - pinchRatio) return Decision("pinch", count)
+        if (change >= 1f + pinchRatio) return Decision("spread", count)
+        return null
+    }
+
+    private fun speed(end: Pair<Float, Float>, time: Long): Float {
+        if (track.isEmpty()) return 0f
+        var from = track.first()
+        for (sample in track) if (sample.first <= time - flickWindowMs) from = sample
+        val dt = (time - from.first) / 1000f
+        if (dt <= 0f) return 0f
+        return hypot(end.first - from.second.first, end.second - from.second.second) / dt
+    }
+
+    private fun centroid(points: Map<Int, Pair<Float, Float>>): Pair<Float, Float> {
+        if (points.isEmpty()) return 0f to 0f
+        var x = 0f
+        var y = 0f
+        for (id in points.keys.sorted()) {
+            x += points.getValue(id).first
+            y += points.getValue(id).second
+        }
+        val n = points.size.toFloat()
+        return x / n to y / n
+    }
+
+    private fun spread(points: Map<Int, Pair<Float, Float>>, center: Pair<Float, Float>): Float {
+        if (points.isEmpty()) return 0f
+        var total = 0f
+        for (id in points.keys.sorted()) {
+            val point = points.getValue(id)
+            total += hypot(point.first - center.first, point.second - center.second)
+        }
+        return total / points.size
+    }
+
+    companion object {
+        const val GENERATION = 1
+
+        fun accepts(gestures: Int?) = (gestures ?: 0) >= GENERATION
+    }
 }

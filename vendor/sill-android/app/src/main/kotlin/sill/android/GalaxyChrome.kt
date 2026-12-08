@@ -33,20 +33,55 @@ import kotlin.math.roundToInt
  * Capsule radius, a short height and a translucent fill replace [DesignTokens] on this screen.
  */
 internal object SessionPill {
-    const val HEIGHT_DP = 48
-    const val BUTTON_DP = 40
+    /** 6 pt pad + 42 pt button + 6 pt pad. The capsule radius is half of whatever height is laid out. */
+    const val HEIGHT_DP = 54
+    const val BUTTON_DP = 42
     const val ICON_DP = 28
-    const val PAD_H_DP = 8
-    const val PAD_V_DP = 4
+    const val SYMBOL_DP = 17
+    const val PAD_H_DP = 6
+    const val PAD_V_DP = 6
     const val GAP_DP = 4
-    const val TOP_GAP_DP = 8
-    const val HANDLE_WIDTH_DP = 72
-    const val HANDLE_HEIGHT_DP = 28
+    const val TOP_GAP_DP = 10
+    const val DIVIDER_DP = 26
+    const val TITLE_SP = 15
+    const val SUBTITLE_SP = 12
+    const val NAME_HIDE_DP = 340
+    const val SWITCHER_RADIUS_DP = 22
+    const val SWITCHER_MAX_DP = 440
+    const val SWITCHER_MIN_DP = 160
+    const val SWITCHER_GUTTER_DP = 48
+    const val SWITCHER_GAP_DP = 10
+    const val TAB_DP = 124
+    const val HANDLE_ICON_DP = 18
+    const val HANDLE_DASH_W_DP = 26
+    const val HANDLE_DASH_H_DP = 4
+    const val HANDLE_INNER_GAP_DP = 7
+    const val HANDLE_PAD_H_DP = 12
+    const val HANDLE_PAD_V_DP = 6
+    const val HANDLE_OUTER_DP = 8
+    const val HANDLE_GLASS_W_DP = HANDLE_ICON_DP + HANDLE_INNER_GAP_DP + HANDLE_DASH_W_DP + HANDLE_PAD_H_DP * 2
+    const val HANDLE_GLASS_H_DP = HANDLE_ICON_DP + HANDLE_PAD_V_DP * 2
+    const val HANDLE_WIDTH_DP = HANDLE_GLASS_W_DP + HANDLE_OUTER_DP * 2
+    /** The glass is 30 pt. The button stays a full 48 dp target. */
+    const val HANDLE_HEIGHT_DP = 48
+    const val SHADOW_RADIUS_DP = 11
+    const val SHADOW_Y_DP = 10
     /** Idle time before the open pill tucks to the Show Controls handle. A stream touch tucks sooner. */
     const val TUCK_AFTER_MS = 3_000L
-    /** Dark glass, lighter than the canvas so the capsule reads on the picture and on the bars. */
-    const val FILL = 0xF03A3A3C.toInt()
-    const val STROKE = 0x55FFFFFF
+    /** `#0A0A0C` at 45% over the blur, with a 1 dp edge at white 16%. */
+    const val FILL = 0x730A0A0C
+    const val STROKE = 0x29FFFFFF
+    const val DIVIDER = 0x1FFFFFFF
+    const val INK = 0xF2FFFFFF.toInt()
+    const val MUTED = 0x5CFFFFFF
+    const val DASH = 0xBFFFFFFF.toInt()
+
+    /** App name cap from the bar width: 96 / 150 / 260. Hidden by the caller under [NAME_HIDE_DP]. */
+    fun nameLimit(barDp: Float): Int = when {
+        barDp < 520f -> 96
+        barDp < 760f -> 150
+        else -> 260
+    }
 }
 
 /** Material 3 presentation for AppShare's native Android Views. */
@@ -222,17 +257,31 @@ internal object GalaxyChrome {
     }
 
     /** A capsule. The corner is half the laid-out height so the pill stays round as it grows. */
-    fun sessionCapsule(context: Context): GradientDrawable = GradientDrawable().apply {
+    fun sessionCapsule(context: Context, radiusDp: Int = SessionPill.HEIGHT_DP): GradientDrawable = GradientDrawable().apply {
         setColor(SessionPill.FILL)
-        cornerRadius = dp(context, SessionPill.HEIGHT_DP).toFloat()
+        cornerRadius = dp(context, radiusDp).toFloat()
         setStroke(dp(context, 1).coerceAtLeast(1), SessionPill.STROKE)
     }
 
     /** Chevron for the open session pill. [up] is the control that collapses it. */
-    fun chevron(context: Context, up: Boolean): Drawable = PillChevron(up, dp(context, 18))
+    fun chevron(context: Context, up: Boolean): Drawable = PillChevron(up, dp(context, SessionPill.SYMBOL_DP))
 
-    /** Window glyph and a short dash, drawn together for the tucked Show Controls handle. */
-    fun showControlsMark(context: Context): Drawable = ShowControlsMark(dp(context, 36), dp(context, 16))
+    /** App icon and the 26×4 white dash, drawn together for the tucked Show Controls handle. */
+    fun showControlsMark(context: Context, icon: Drawable? = null): Drawable = ShowControlsMark(
+        icon,
+        dp(context, SessionPill.HANDLE_ICON_DP),
+        dp(context, SessionPill.HANDLE_DASH_W_DP),
+        dp(context, SessionPill.HANDLE_DASH_H_DP),
+        dp(context, SessionPill.HANDLE_INNER_GAP_DP),
+    )
+
+    /** Glass inset by the handle's outer pad, so the 48 dp target is larger than the capsule. */
+    fun showControlsPlate(context: Context): Drawable {
+        val glass = sessionCapsule(context)
+        val side = dp(context, SessionPill.HANDLE_OUTER_DP)
+        val vertical = dp(context, SessionPill.HANDLE_HEIGHT_DP - SessionPill.HANDLE_GLASS_H_DP) / 2
+        return android.graphics.drawable.InsetDrawable(glass, side, vertical.coerceAtLeast(side), side, vertical.coerceAtLeast(side))
+    }
 }
 
 private class PillChevron(private val up: Boolean, private val pixels: Int) : Drawable() {
@@ -265,34 +314,44 @@ private class PillChevron(private val up: Boolean, private val pixels: Int) : Dr
     override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
 
-/** A small window and a short horizontal mark, centred as one group. */
-private class ShowControlsMark(private val widthPx: Int, private val heightPx: Int) : Drawable() {
+/** The app icon at 18 pt and a 26×4 capsule at white 75%, centred as one group. */
+private class ShowControlsMark(
+    private val icon: Drawable?,
+    private val iconPx: Int,
+    private val dashW: Int,
+    private val dashH: Int,
+    private val gap: Int,
+) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = DesignTokens.Neutral.TEXT
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
+        color = SessionPill.DASH
+        style = Paint.Style.FILL
     }
 
     override fun draw(canvas: Canvas) {
-        val h = bounds.height().toFloat()
-        if (h <= 0f || bounds.width() <= 0) return
-        paint.strokeWidth = (h / 8f).coerceAtLeast(2f)
-        val icon = h * 0.72f
-        val gap = h * 0.28f
-        val dash = h * 0.46f
-        val left = bounds.exactCenterX() - (icon + gap + dash) / 2f
-        val top = bounds.exactCenterY() - icon / 2f
-        canvas.drawRoundRect(left, top, left + icon, top + icon, icon * 0.18f, icon * 0.18f, paint)
-        val title = top + icon * 0.30f
-        canvas.drawLine(left, title, left + icon, title, paint)
-        val dashLeft = left + icon + gap
-        val dashY = bounds.exactCenterY()
-        canvas.drawLine(dashLeft, dashY, dashLeft + dash, dashY, paint)
+        if (bounds.width() <= 0 || bounds.height() <= 0) return
+        val groupW = iconPx + gap + dashW
+        val left = bounds.exactCenterX() - groupW / 2f
+        val iconTop = bounds.exactCenterY() - iconPx / 2f
+        val drawn = icon?.constantState?.newDrawable()?.mutate()
+        if (drawn != null) {
+            drawn.setBounds(left.toInt(), iconTop.toInt(), (left + iconPx).toInt(), (iconTop + iconPx).toInt())
+            drawn.draw(canvas)
+        } else {
+            paint.style = Paint.Style.STROKE
+            paint.color = SessionPill.INK
+            paint.strokeWidth = (iconPx / 10f).coerceAtLeast(2f)
+            canvas.drawRoundRect(left, iconTop, left + iconPx, iconTop + iconPx, iconPx * 0.22f, iconPx * 0.22f, paint)
+        }
+        val dashLeft = left + iconPx + gap
+        val dashTop = bounds.exactCenterY() - dashH / 2f
+        paint.style = Paint.Style.FILL
+        paint.color = SessionPill.DASH
+        val radius = dashH / 2f
+        canvas.drawRoundRect(dashLeft, dashTop, dashLeft + dashW, dashTop + dashH, radius, radius, paint)
     }
 
-    override fun getIntrinsicWidth() = widthPx
-    override fun getIntrinsicHeight() = heightPx
+    override fun getIntrinsicWidth() = iconPx + gap + dashW
+    override fun getIntrinsicHeight() = maxOf(iconPx, dashH)
     override fun setAlpha(alpha: Int) { paint.alpha = alpha }
     override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) { paint.colorFilter = colorFilter }
     @Deprecated("Deprecated in Android")
