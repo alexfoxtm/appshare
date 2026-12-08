@@ -548,7 +548,9 @@ class FoldableLayoutTest {
         val root = dialog.window!!.decorView as ViewGroup
         val field = root.descendants.filterIsInstance<EditText>().single()
         field.requestFocus()
-        field.setText("draft query")
+        // Typing filters the rows already held. "Doc" matches Doc A and Doc B, so Example stays selectable.
+        val draft = "Doc"
+        field.setText(draft)
 
         val dispatcher = backDispatcher(dialog)
         var imeCalls = 0
@@ -565,7 +567,7 @@ class FoldableLayoutTest {
         assertEquals(1, imeCalls)
         assertTrue(dialog.isShowing)
         assertEquals(0, cancels)
-        assertEquals("draft query", root.descendants.filterIsInstance<EditText>().single().text?.toString())
+        assertEquals(draft, root.descendants.filterIsInstance<EditText>().single().text?.toString())
 
         // With keyboard open and an app selected in beside mode: IME still wins ahead of popping detail.
         root.descendants.first { it.isClickable && it.contentDescription?.startsWith("Example") == true }.performClick()
@@ -578,7 +580,7 @@ class FoldableLayoutTest {
         assertEquals(2, imeCalls)
         assertTrue(dialog.isShowing)
         assertTrue(root.descendants.filterIsInstance<TextView>().any { it.text == "Doc A" })
-        assertEquals("draft query", root.descendants.filterIsInstance<EditText>().single().text?.toString())
+        assertEquals(draft, root.descendants.filterIsInstance<EditText>().single().text?.toString())
         assertEquals(0, cancels)
 
         // Once the keyboard closes (IME unregisters), picker Back pops detail first, then closes and notifies owner.
@@ -591,7 +593,7 @@ class FoldableLayoutTest {
         assertTrue("first Back after keyboard closes must clear beside selection", dialog.isShowing)
         assertTrue(root.descendants.filterIsInstance<TextView>().any { it.text == "Choose an app" })
         assertFalse(root.descendants.filterIsInstance<TextView>().any { it.text == "Doc A" })
-        assertEquals("draft query", root.descendants.filterIsInstance<EditText>().single().text?.toString())
+        assertEquals(draft, root.descendants.filterIsInstance<EditText>().single().text?.toString())
         assertEquals(0, cancels)
 
         val fourthTop = dispatcher.javaClass.getMethod("getTopCallback").invoke(dispatcher) as OnBackInvokedCallback
