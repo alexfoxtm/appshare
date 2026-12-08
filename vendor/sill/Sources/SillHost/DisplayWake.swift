@@ -67,6 +67,9 @@ struct DisplayWake {
         case nextDisplay
         /// A press held back on a display that read asleep (`pass`): it only wakes the display.
         case wakingPress
+        /// A scoped capture restart whose display reads asleep, or while none is on (`ScopedCaptureRecovery.wakesFirst`).
+        /// The coordinator declares it directly. It is not a message from the device.
+        case captureRestart
     }
 
     enum Decision: Equatable {
@@ -240,6 +243,7 @@ struct DisplayWake {
         case .gesture: return "made a trackpad gesture"
         case .nextDisplay: return "stepped the Desktop to the next display"
         case .wakingPress: return "clicked while the display was asleep; the click was held back"
+        case .captureRestart: return "restarted screen capture"
         }
     }
 
