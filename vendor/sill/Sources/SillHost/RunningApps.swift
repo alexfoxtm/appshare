@@ -157,10 +157,13 @@ package enum RunningApps {
     }
 
     /// The rows for one snapshot: exact on-screen, minimized and off-screen choices, or the app row when there
-    /// is none. `windowStates` proves that an off-screen title belongs to a live standard window and
-    /// maps that title to its minimized state. An empty result leaves unverified surfaces out.
+    /// is none. `windowStates` proves which non-empty titles belong to live standard windows. A shared title
+    /// is still offered: off-screen rows are minimized when every standard window with that title that is not
+    /// already on screen is minimized, and on another Space when none of them is minimized. A title that is
+    /// both minimized and on another Space is left out, because a pick can confirm only one of those states
+    /// and would otherwise unminimize the wrong window. An empty result leaves unverified surfaces out.
     /// Nil means the process's launch identity no longer matches, and that app is left out.
-    /// Off-screen helpers and windows stranded on a detached display are excluded.
+    /// Off-screen helpers and windows stranded on a detached display are excluded. Untitled windows stay out.
     package static func sources(apps: [App], windows: [Window], ownPID: Int32, ownBundleID: String? = nil,
                                 windowStates: (App) -> [String: Bool]? = { _ in [:] }) -> [WindowPickerBroker.Source] {
         let rows = listed(apps: apps, ownPID: ownPID, ownBundleID: ownBundleID)
@@ -189,15 +192,19 @@ package enum RunningApps {
                     } else {
                         continue
                     }
-                    let surfaceCounts = offScreen.isEmpty ? [:] : Dictionary(grouping: mine.filter { $0.pid == app.pid }, by: \.title)
+                    let owned = mine.filter { $0.pid == app.pid }
+                    let onScreenCounts = Dictionary(grouping: owned.filter(\.isOnScreen), by: { $0.title ?? "" })
+                    let offScreenCounts = Dictionary(grouping: offScreen, by: { $0.title ?? "" })
                     for window in offScreen {
-                        guard let title = window.title, let minimized = states[title],
-                              surfaceCounts[title]?.count == 1,
-                              minimized || window.intersectsDisplay else { continue }
+                        guard let title = window.title, !title.isEmpty,
+                              let kind = offScreenKind(title: title, intersectsDisplay: window.intersectsDisplay,
+                                                       states: states,
+                                                       onScreen: onScreenCounts[title]?.count ?? 0,
+                                                       offScreen: offScreenCounts[title]?.count ?? 0) else { continue }
                         choices.append(.init(windowID: window.windowID, pid: app.pid, launched: launched,
                                              app: window.appName ?? app.name, title: title,
                                              bundleID: window.bundleID ?? app.bundleID,
-                                             kind: minimized ? .minimized : .offscreen))
+                                             kind: kind))
                     }
                 }
             }
@@ -209,5 +216,38 @@ package enum RunningApps {
             out.append(contentsOf: choices)
         }
         return out
+    }
+
+    /// The kind of one titled off-screen row, or nil when it is not a live standard window we can name.
+    ///
+    /// `states[title]` is the minimized flag. When Accessibility counts are present they override that flag:
+    /// on-screen rows consume the not-minimized windows first, and the off-screen rows that remain are
+    /// minimized only when nothing not-minimized is still unaccounted for. More off-screen rows than those
+    /// windows is a retained surface sharing the title, so none of them is offered. A Boolean without counts
+    /// is the flag the checks inject: true lists every off-screen row as minimized, false lists rows that
+    /// meet a display as on another Space.
+    private static func offScreenKind(title: String, intersectsDisplay: Bool, states: [String: Bool],
+                                      onScreen: Int, offScreen: Int) -> WindowPickerBroker.Source.Kind? {
+        let minimizedCount: Int
+        let openCount: Int
+        if let counts = ScopedReveal.standardWindowCounts(states, title: title) {
+            minimizedCount = counts.minimized
+            openCount = counts.open
+        } else if states[title] == true {
+            minimizedCount = offScreen
+            openCount = 0
+        } else if states[title] == false {
+            minimizedCount = 0
+            openCount = onScreen + offScreen
+        } else {
+            return nil
+        }
+        guard minimizedCount + openCount > 0, offScreen > 0 else { return nil }
+        let otherSpace = max(0, openCount - onScreen)
+        // A retained surface leaves more off-screen rows than Accessibility can account for.
+        guard offScreen <= minimizedCount + otherSpace else { return nil }
+        if minimizedCount > 0, otherSpace == 0 { return .minimized }
+        if minimizedCount == 0, otherSpace > 0, intersectsDisplay { return .offscreen }
+        return nil
     }
 }

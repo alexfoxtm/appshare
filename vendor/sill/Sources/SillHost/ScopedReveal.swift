@@ -42,18 +42,49 @@ enum ScopedReveal {
         return value(app, kAXWindowsAttribute) as? [AXUIElement]
     }
 
-    /// A retained WindowServer surface is insufficient evidence of an open window. Match a
-    /// disclosed title only when it identifies one live standard window in this process.
+    /// A retained WindowServer surface is insufficient evidence of an open window. Every non-empty
+    /// title of a live standard window is included, even when several windows share it. The Boolean
+    /// is true when at least one of those windows is minimized, and false when none is. An empty
+    /// title stays out: it does not identify a window. `standardWindowCounts` is the minimized and
+    /// not-minimized counts for that title, so the list can still separate the two.
     static func uniqueWindowStates(pid: pid_t) -> [String: Bool] {
-        let byTitle = Dictionary(grouping: windows(pid: pid), by: \.title)
-        return byTitle.compactMapValues { $0.count == 1 && !$0[0].title.isEmpty ? $0[0].minimized : nil }
+        var states: [String: Bool] = [:]
+        for (title, group) in Dictionary(grouping: windows(pid: pid), by: \.title) where !title.isEmpty && !group.isEmpty {
+            let minimized = group.filter(\.minimized).count
+            states[title] = minimized > 0
+            states[standardWindowCountKey(title, minimized: minimized, open: group.count - minimized)] = true
+        }
+        return states
     }
 
-    /// Unminimizes and raises the one window of the app titled `title`, if it is the only one so titled and is
-    /// minimized now.
+    /// Minimized and not-minimized standard-window counts stored beside `title` for the running list.
+    /// Absent when `states` only has the Boolean the checks inject.
+    nonisolated static func standardWindowCounts(_ states: [String: Bool], title: String) -> (minimized: Int, open: Int)? {
+        let suffix = "\u{0}\(title)"
+        for key in states.keys where states[key] == true && key.hasPrefix(countKeyPrefix) && key.hasSuffix(suffix) {
+            let body = key.dropFirst(countKeyPrefix.count).dropLast(suffix.count)
+            let parts = body.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count == 3, parts[2].isEmpty,
+                  let minimized = Int(parts[0]), let open = Int(parts[1]),
+                  minimized >= 0, open >= 0, minimized + open > 0 else { continue }
+            return (minimized, open)
+        }
+        return nil
+    }
+
+    private nonisolated static let countKeyPrefix = "\u{0}sill-ax:"
+
+    private nonisolated static func standardWindowCountKey(_ title: String, minimized: Int, open: Int) -> String {
+        "\(countKeyPrefix)\(minimized):\(open):\u{0}\(title)"
+    }
+
+    /// Unminimizes and raises the minimized window titled `title` after the person picks it.
+    /// A window that is not minimized may share the title; the one minimized window is still this one.
+    /// Two minimized windows with the title stay as they are: the pick cannot say which one it was.
     static func unminimize(pid: pid_t, title: String, allowsAction: () -> Bool = { true }) -> Bool {
-        let matches = windows(pid: pid).filter { $0.title == title }
-        guard matches.count == 1, let window = matches.first, window.minimized, allowsAction() else { return false }
+        guard !title.isEmpty else { return false }
+        let minimized = windows(pid: pid).filter { $0.title == title && $0.minimized }
+        guard minimized.count == 1, let window = minimized.first, allowsAction() else { return false }
         guard AXUIElementSetAttributeValue(window.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success
         else { return false }
         if allowsAction() { AXUIElementPerformAction(window.element, kAXRaiseAction as CFString) }
