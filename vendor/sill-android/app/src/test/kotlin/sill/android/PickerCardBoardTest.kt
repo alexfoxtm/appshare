@@ -1,0 +1,86 @@
+package sill.android
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import sill.protocol.WindowPicker
+
+class PickerCardBoardTest {
+    private fun window(id: String, app: String, title: String, detail: String? = null) =
+        WindowPicker.Choice(id, app, title, kind = WindowPicker.WINDOW_KIND, detail = detail)
+
+    private fun input(
+        choices: List<WindowPicker.Choice>,
+        query: String = "",
+        phase: WindowPicker.Phase = WindowPicker.Phase.READY,
+        installed: Boolean = false,
+        searching: Boolean = false,
+        failure: String? = null,
+        note: String? = null,
+    ) = PickerCardBoard.Input(phase, choices, query, installed, searching, failure, "offer", note)
+
+    @Test fun phoneGridIsTwoColumnsAndRefreshesAfterFourSeconds() {
+        assertEquals(2, PickerCardBoard.columnCount(360))
+        assertEquals(2, PickerCardBoard.columnCount(599))
+        assertEquals(3, PickerCardBoard.columnCount(600))
+        assertEquals(4, PickerCardBoard.columnCount(840))
+        assertFalse(PickerCardBoard.refreshDue(windowsVisible = true, nowMs = 3_999L, armedAtMs = 0L))
+        assertFalse(PickerCardBoard.refreshDue(windowsVisible = false, nowMs = 4_000L, armedAtMs = 1L))
+        assertFalse(PickerCardBoard.refreshDue(windowsVisible = true, nowMs = 4_999L, armedAtMs = 1_000L))
+        assertTrue(PickerCardBoard.refreshDue(windowsVisible = true, nowMs = 5_000L, armedAtMs = 1_000L))
+        assertEquals(4_000L, PickerCardBoard.REFRESH_MS)
+    }
+
+    @Test fun windowsSegmentListsThumbnailCardsAndHidesNothingFromTheAppRowNames() {
+        val board = PickerCardBoard.arrange(
+            PickerCardBoard.Segment.WINDOWS,
+            input(listOf(
+                window("w1", "Safari", "Inbox"),
+                window("w2", "Safari", "Draft", detail = "Minimized"),
+                WindowPicker.Choice("inst", "Mail", "Mail", kind = WindowPicker.INSTALLED_KIND),
+            )),
+        )
+        assertEquals(listOf("w1", "w2"), board.windows.map { it.id })
+        assertEquals("Window card Inbox, Safari", board.windows[0].spoken)
+        assertTrue(board.windows[1].hidden)
+        assertEquals("Hidden · Safari", board.windows[1].subtitle)
+        assertFalse(board.windows[0].spoken.startsWith("Safari,"))
+        assertEquals(listOf("w1"), board.openNow.map { it.id })
+        assertEquals("Open now Safari", board.openNow[0].spoken)
+        assertEquals(listOf("inst"), board.allApps.map { it.id })
+        assertNull(board.emptyTitle)
+    }
+
+    @Test fun appsSegmentKeepsOpenNowAboveInstalledApps() {
+        val board = PickerCardBoard.arrange(
+            PickerCardBoard.Segment.APPS,
+            input(listOf(
+                window("w1", "Notes", "Agenda"),
+                WindowPicker.Choice("pages", "Pages", "Pages", kind = WindowPicker.INSTALLED_KIND),
+            )),
+        )
+        assertEquals(PickerCardBoard.OPEN_NOW, "Open now")
+        assertEquals(listOf("Notes"), board.openNow.map { it.title })
+        assertEquals(PickerCardBoard.ALL_APPS, "All apps")
+        assertEquals(listOf("pages"), board.allApps.map { it.id })
+        assertEquals("All apps Pages", board.allApps[0].spoken)
+    }
+
+    @Test fun typingFiltersCardsAndAnEmptyWindowGridSaysSo() {
+        val choices = listOf(window("w1", "Safari", "Inbox"), window("w2", "Notes", "Agenda"))
+        val matched = PickerCardBoard.arrange(PickerCardBoard.Segment.WINDOWS, input(choices, query = "age"))
+        assertEquals(listOf("w2"), matched.windows.map { it.id })
+        val none = PickerCardBoard.arrange(PickerCardBoard.Segment.WINDOWS, input(choices, query = "zzz"))
+        assertEquals("No windows match “zzz”", none.emptyTitle)
+        val empty = PickerCardBoard.arrange(PickerCardBoard.Segment.WINDOWS, input(emptyList()))
+        assertEquals(PickerCardBoard.EMPTY_TITLE, empty.emptyTitle)
+        assertEquals(PickerCardBoard.EMPTY_DETAIL, empty.emptyDetail)
+        val noted = PickerCardBoard.arrange(
+            PickerCardBoard.Segment.WINDOWS,
+            input(emptyList(), note = "Allow Screen Recording on the Mac."),
+        )
+        assertEquals("Allow Screen Recording on the Mac.", noted.emptyDetail)
+    }
+}

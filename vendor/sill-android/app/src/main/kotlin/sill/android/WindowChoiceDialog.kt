@@ -149,11 +149,13 @@ internal class WindowChoiceDialog(
     private var previewAvailable = false
     private var previewBlock: LinearLayout? = null
     private var previewRail: PickerPreviewRail? = null
+    private var pickerCardGrid: PickerCardGrid? = null
 
     fun updatePreviewCards(offer: String, cards: Map<String, PickerPreviews.Card>) {
         if (this.offer != offer || previewCards == null) return
         if (previewCards == cards) return
         previewCards = cards
+        pickerCardGrid?.updateShots(cards)
         val block = previewBlock ?: return
         fillPreviewBlock(block, offer)
         if (!inline) {
@@ -267,6 +269,8 @@ internal class WindowChoiceDialog(
     fun dismiss() {
         dismissView()
         inlineHost?.removeAllViews()
+        pickerCardGrid?.stopRefresh()
+        pickerCardGrid = null
         clearPreviews()
         inline = false
         galleryOnly = false
@@ -662,6 +666,7 @@ internal class WindowChoiceDialog(
         cards.clear()
         besideSplit = null
         previewBlock = null
+        if (!galleryOnly && !levelsBeside) mountPickerCardGrid(body, phase, capturedOffer, localQuery)
         val failure = searchFailure
         if (!searching && phase == WindowPicker.Phase.READY && !installed && !galleryOnly &&
             (drilled == null || levelsBeside)) {
@@ -678,8 +683,9 @@ internal class WindowChoiceDialog(
                         contentDescription = failure
                     })
                 }
-                val showArea = capturedOffer != null && !installed && previewCards != null
-                val showAsk = !showArea && previewAvailable && !installed
+                val hasPreviews = capturedOffer != null && !installed && previewCards != null
+                val showArea = hasPreviews && (galleryOnly || levelsBeside)
+                val showAsk = !hasPreviews && previewAvailable && !installed
                 if (capturedOffer != null && showArea) addPreviewArea(body, capturedOffer)
                 else if (showAsk) {
                     body.addView(showPreviewsButton(), LinearLayout.LayoutParams(
@@ -772,8 +778,9 @@ internal class WindowChoiceDialog(
                 contentDescription = failure
             })
         }
-        val showArea = capturedOffer != null && !installed && previewCards != null
-        val showAsk = !showArea && previewAvailable && !installed
+        val hasPreviews = capturedOffer != null && !installed && previewCards != null
+        val showArea = hasPreviews && (galleryOnly || levelsBeside)
+        val showAsk = !hasPreviews && previewAvailable && !installed
         if (capturedOffer != null && showArea) addPreviewArea(body, capturedOffer)
         else if (showAsk) {
             body.addView(showPreviewsButton(), LinearLayout.LayoutParams(
@@ -1739,6 +1746,37 @@ internal class WindowChoiceDialog(
             current = current.parent as? View
         }
         return false
+    }
+
+    /** Phone grid above the existing rows. Beside and gallery keep the preview rail. */
+    private fun mountPickerCardGrid(
+        body: LinearLayout,
+        phase: WindowPicker.Phase,
+        capturedOffer: String?,
+        query: String,
+    ) {
+        val grid = pickerCardGrid ?: PickerCardGrid(activity).also { pickerCardGrid = it }
+        (grid.parent as? ViewGroup)?.takeIf { it !== body }?.removeView(grid)
+        if (grid.parent == null) {
+            body.addView(grid, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(DesignTokens.Space.MD_DP) })
+        }
+        grid.render(
+            PickerCardBoard.Input(
+                phase, rows, query, installed, searching, searchFailure, capturedOffer, note, supportsAllApps,
+            ),
+            previewCards.orEmpty(),
+            choose = { id -> capturedOffer?.let { choose(id, it) } },
+            refresh = { manual ->
+                if (manual || (drill == null && !searching && queryField?.isFocused != true)) {
+                    requestPreviews()
+                    request()
+                }
+            },
+            catalog = onCatalog,
+        )
     }
 
     private fun dismissView() {
