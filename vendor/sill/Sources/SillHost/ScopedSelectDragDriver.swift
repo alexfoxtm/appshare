@@ -210,7 +210,11 @@ final class LiveScopedSelectDrag: ScopedSelectDragEnvironment, ScopedSelectDragM
         return downs &- leftDowns > postedDowns || drags &- leftDrags > postedDrags
     }
 
-    func pointer() -> CGPoint? { ScopedWheelPoster.pointerLocation() }
+    func pointer() -> CGPoint? {
+        guard let location = PointerWatch.pointerLocation() else { return nil }
+        guard location.x.isFinite, location.y.isFinite else { return nil }
+        return location
+    }
 
     func warp(to point: CGPoint) -> Bool {
         ScopedWheelPoster.warp(to: point, source: source)
