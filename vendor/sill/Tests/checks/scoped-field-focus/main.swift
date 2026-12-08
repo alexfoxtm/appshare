@@ -69,7 +69,26 @@ check(!ScopedFieldFocus(scope: scope, seq: manual.seq, state: .text).matchesInpu
       "field rejects manual marker at identical sequence")
 check(hint.encodeInput(.key(hidUsage: 0x50, down: true, modifiers: 1 << 17)) != nil, "Shift navigation")
 for modifier in [UInt64(1 << 18), 1 << 19, 1 << 20] {
-    check(hint.encodeInput(.key(hidUsage: 0x2a, down: true, modifiers: modifier)) == nil, "shortcut refused")
+    check(hint.encodeInput(.key(hidUsage: 0x2a, down: true, modifiers: modifier)) != nil, "shortcut accepted")
+}
+let command: UInt64 = 1 << 20
+let option: UInt64 = 1 << 19
+let control: UInt64 = 1 << 18
+let shift: UInt64 = 1 << 17
+check(hint.encodeInput(.key(hidUsage: 0x14, down: true, modifiers: command)) != nil, "Command-Q accepted")
+var refused: [(UInt16, UInt64)] = [
+    (0x2C, command), (0x2C, command | option), // Spotlight
+    (0x2B, command), (0x2B, command | shift), // app switcher
+    (0x29, command | option), // Force Quit
+    (0x14, command | control), // Lock
+    (0x14, command | shift), (0x14, command | option | shift), // Log Out
+    (0x52, control), // Mission Control
+    (0x51, control), // application windows
+    (0x50, control), (0x4F, control), // Spaces
+]
+for usage in UInt16(0x1E)...UInt16(0x26) { refused.append((usage, control)) } // Spaces, Desktop 1–9
+for (usage, modifiers) in refused {
+    check(hint.encodeInput(.key(hidUsage: usage, down: true, modifiers: modifiers)) == nil, "system chord refused")
 }
 check(!ScopedFieldFocus.accepts(.text(String(UnicodeScalar(10)))), "embedded control refused")
 check(ScopedPopupClick.roleIsProtected("AXTextField", subrole: "AXSecureTextField", protectedContent: nil),
@@ -135,6 +154,28 @@ check(events[0].0 == .hid && events[1].0 == events[0].0 && events[0].1.type == .
     && events[0].1.flags == .maskShift && events[1].1.flags.isEmpty, "paired release clears Shift on the same route")
 events.removeAll()
 check(attemptPress() == 0 && events.isEmpty, "refused press emits neither edge")
+
+func checkPosted(_ input: InputEvent, _ flags: CGEventFlags, _ label: String) {
+    events.removeAll()
+    ready = true
+    let posted = ScopedKeyboardDelivery.post(input, to: app, layoutOnly: true, canPost: { true }, modifiersClear: { true },
+        emit: { route, event in
+            events.append((route, event))
+            ready = false
+        }, ready: { ready }).posted
+    check(posted == 1 && events.count == 2 && events[0].0 == .hid && events[1].0 == .hid
+        && events[0].1.type == .keyDown && events[1].1.type == .keyUp
+        && events[0].1.flags == flags && events[1].1.flags.isEmpty, label)
+}
+checkPosted(.key(hidUsage: 0x2a, down: true, modifiers: CGEventFlags.maskControl.rawValue), .maskControl, "Control Backspace posts as Control")
+checkPosted(.key(hidUsage: 0x2a, down: true, modifiers: CGEventFlags.maskAlternate.rawValue), .maskAlternate, "Option Backspace posts as Option")
+checkPosted(.key(hidUsage: 0x2a, down: true, modifiers: CGEventFlags.maskCommand.rawValue), .maskCommand, "Command Backspace posts as Command")
+checkPosted(.key(hidUsage: 0x06, down: true, modifiers: CGEventFlags.maskCommand.rawValue | CGEventFlags.maskShift.rawValue),
+            [.maskCommand, .maskShift], "Command-Shift-C posts both modifiers")
+checkPosted(.key(hidUsage: 0x06, down: true, modifiers: command | UInt64(1 << 16)),
+            [.maskCommand, .maskAlphaShift], "Command with Caps Lock does not become Shift")
+checkPosted(.key(hidUsage: 0x06, down: true, modifiers: command | UInt64(1 << 21)),
+            .maskCommand, "Command with the numeric pad does not become Shift")
 
 let publication = ScopedPublication()
 let recipient = ObjectIdentifier(publication)

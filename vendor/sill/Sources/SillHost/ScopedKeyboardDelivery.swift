@@ -116,11 +116,11 @@ enum ScopedKeyboardDelivery {
         guard ScopedFieldFocus.accepts(input), canPost(),
               let source = CGEventSource(stateID: .privateState) else { return result }
 
-        func press(_ code: CGKeyCode, units: [UInt16] = [], shifted: Bool = false,
+        func press(_ code: CGKeyCode, units: [UInt16] = [], flags: CGEventFlags = [],
                    unicodeFallback: Bool = false, layoutCurrent: () -> Bool = { true }) -> Bool {
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
                   let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { return false }
-            down.flags = shifted ? .maskShift : []
+            down.flags = flags
             up.flags = []
             if !units.isEmpty {
                 guard down.getIntegerValueField(.keyboardEventKeycode) == Int64(code) else { return false }
@@ -143,7 +143,9 @@ enum ScopedKeyboardDelivery {
         switch input {
         case .key(let usage, true, let flags):
             guard let code = KeyStrokes.virtualKeys[usage == 0x58 ? 0x28 : usage] else { return result }
-            if press(code, shifted: flags != 0) { result.posted += 1 }
+            // Accepted bits only: caps lock, shift, control, option, command. Numeric pad stays off
+            // this event, and a shortcut is never rewritten as Shift.
+            if press(code, flags: CGEventFlags(rawValue: KeyStrokes.flags(fromDevice: flags))) { result.posted += 1 }
 
         case .text(let text):
             let keyboard = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue()
@@ -156,7 +158,7 @@ enum ScopedKeyboardDelivery {
             for character in text {
                 let units = Array(String(character).utf16)
                 if units.count == 1, let key = keys?[units[0]], identifier != nil {
-                    guard press(key.code, units: units, shifted: key.shifted, layoutCurrent: layoutCurrent) else { break }
+                    guard press(key.code, units: units, flags: key.shifted ? .maskShift : [], layoutCurrent: layoutCurrent) else { break }
                 } else if layoutOnly {
                     result.unsupported += 1
                     continue
