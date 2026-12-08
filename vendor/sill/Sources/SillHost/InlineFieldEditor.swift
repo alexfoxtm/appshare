@@ -287,12 +287,11 @@ final class InlineFieldEditor<Element: Equatable> {
 
     /// The selection must still be collapsed where the remote segment ends, or cover only a verified
     /// trailing inline autocomplete suggestion (or initial select-all URL in Chrome's omnibox).
+    /// Safari's address field is not in that set: its edit is the AXValue, and a readable range is
+    /// not a caret this binding set. `refresh` still rotates when that value changes.
     private func selectionIntact(_ binding: Binding) -> Bool {
-        guard let (location, length) = text.selection(binding.field) else {
-            // The address field's range stays unreadable. The value check is the proof that it did not move.
-            if case .addressValue = binding.backend { return true }
-            return false
-        }
+        if case .addressValue = binding.backend { return true }
+        guard let (location, length) = text.selection(binding.field) else { return false }
         return location == binding.autocompletePrefix + binding.prefix.count + binding.owned.count
             && length == binding.autocompleteSpan
     }

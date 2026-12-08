@@ -214,8 +214,9 @@ enum InlineFieldCheck {
         print("Inline field segment, Claude whole-value and plain drafts, revisions, duplicates, stale, rotation, negotiated Backspace and fail-closed verification passed.")
     }
 
-    /// Safari's address field confirms by AXValue. A missing caret must not become `.unknown`, and a
-    /// field without that proof must not be written.
+    /// Safari's address field confirms by AXValue. A missing caret must not become `.unknown`, a
+    /// readable range after the write must not rotate or refuse the next edit, and a field without
+    /// that proof must not be written. A value that changes at the Mac still rotates.
     @MainActor
     static func safariAddress() async {
         let hidden = Field(.native, "Hello world", caret: 11)
@@ -254,6 +255,62 @@ enum InlineFieldCheck {
         pageEditor.bind(7, epoch: 1)
         check(pageEditor.grant == nil && page.writes.isEmpty,
               "a value without the Safari address proof is not written")
+
+        // Mid-string edit. selectionReadable stays true. The range after AXValue is not the caret
+        // the binding owns: (0, 0), the whole value, or the end. Refresh sits between the two edits.
+        func readableRange(_ label: String, _ range: @escaping (Int) -> (Int, Int)) async {
+            let field = Field(.native, "Hello world", caret: 5)
+            field.addressValue = true
+            field.textArea = false
+            field.selectionReadable = true
+            field.afterWrite = {
+                field.selection = range(field.value.count)
+                field.selectionReadable = true
+            }
+            let editor = field.makeEditor()
+            editor.bind(7, epoch: 1)
+            guard let grant = editor.grant else { fatalError("Safari address \(label) was not granted") }
+            let first = await send(editor, 0, " big")
+            let written = range(field.value.count)
+            check(first?.outcome == .applied && first?.revision == 1 &&
+                  field.string == "Hello big world" && field.selectionReadable && field.selection == written &&
+                  field.writes == ["value:Hello big world"] && field.selections.isEmpty &&
+                  editor.grant?.token == grant.token && editor.grant?.revision == 1,
+                  "Safari address \(label) confirms the first AXValue write")
+            editor.refresh(allowsAction: { true })
+            check(editor.grant?.token == grant.token && editor.grant?.revision == 1 &&
+                  field.string == "Hello big world" && field.selection == written && field.writes.count == 1,
+                  "Safari address \(label) keeps the binding when refresh sees the range")
+            let second = await send(editor, 1, " bigger")
+            check(second?.outcome == .applied && second?.revision == 2 &&
+                  field.string == "Hello bigger world" &&
+                  field.writes == ["value:Hello big world", "value:Hello bigger world"] &&
+                  field.selections.isEmpty && editor.grant?.token == grant.token &&
+                  editor.grant?.revision == 2,
+                  "Safari address \(label) applies the next edit")
+        }
+        await readableRange("(0, 0)") { _ in (0, 0) }
+        await readableRange("(0, length)") { count in (0, count) }
+        await readableRange("(length, 0)") { count in (count, 0) }
+
+        let changed = Field(.native, "Hello world", caret: 5)
+        changed.addressValue = true
+        changed.textArea = false
+        changed.selectionReadable = true
+        changed.afterWrite = {
+            changed.selection = (0, 0)
+            changed.selectionReadable = true
+        }
+        let changedEditor = changed.makeEditor()
+        changedEditor.bind(7, epoch: 1)
+        guard let changedGrant = changedEditor.grant else { fatalError("Safari address value change was not granted") }
+        let kept = await send(changedEditor, 0, " big")
+        check(kept?.outcome == .applied && changedEditor.grant?.token == changedGrant.token,
+              "Safari address value change starts from an applied edit")
+        changed.value = Array("Hello big world!".utf16)
+        changedEditor.refresh(allowsAction: { true })
+        check(changedEditor.grant?.token != changedGrant.token && changed.string == "Hello big world!",
+              "a changed Safari address value still rotates on refresh")
     }
 
     @MainActor
