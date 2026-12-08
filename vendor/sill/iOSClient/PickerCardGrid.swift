@@ -1,4 +1,5 @@
 import SwiftUI
+import StreamProtocol
 
 /// Windows and Apps as a grid of cards. Window cards show the latest thumbnail the Mac has
 /// sent and ask again about every 4 seconds while this grid is on screen.

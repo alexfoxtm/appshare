@@ -3442,15 +3442,15 @@ struct ScopedWindowHeader: View {
     /// Tour, settings, pairing, or the terminal is up: leave the pill as it is.
     let tuckHeld: Bool
 
-    @State private var menuOpen = false
     /// The pill starts open so the session is readable, then rests tucked.
     @State private var collapsed = false
     @State private var switcherOpen = false
-    @State private var overflowOpen = false
+    /// The Apple session menu is up, so the timer must not tuck it away.
+    @State private var sessionMenuOpen = false
     /// The open pill's wait before it tucks on its own.
     @State private var tuckTask: Task<Void, Never>?
     /// Same pause as the Dock. A few seconds, then the handle.
-    private static let tuckAfter = MirrorDock.hideAfter
+    private static let tuckAfter = DockPresence.hideAfter
     @Environment(\.openViewerModeChooser) private var openViewerModeChooser
     private static let minimumTabWidth: CGFloat = 124
     /// Porthole's on-state blue, measured from its control capsule. These screens follow that
@@ -3461,30 +3461,11 @@ struct ScopedWindowHeader: View {
 
     private var hostName: String { client.macName.isEmpty ? "Mac" : client.macName }
 
-    private var caps: Set<String> {
-        var visible: Set<String> = []
-        if window != nil { visible.insert("window") }
-        if client.windowPicker != nil && !client.showsInlineAppPicker { visible.insert("windowPicker") }
-        if client.menus.hasMenus { visible.insert("menus") }
-        if client.macTerminal == nil &&
-            (client.inlineFieldCanEdit || client.scopedComposerLabel != nil || client.scopedFieldFocusOffered) {
-            visible.insert("composer")
-        }
-        if showTrackpad { visible.insert("trackpadShown") }
-        if client.canSwitchScopedWindow { visible.insert("windowSwitch") }
-        if client.showsSharedWindowActions { visible.insert("windowActions") }
-        if client.scopedFrameRateOffer != nil { visible.insert("fullFrameRate") }
-        if client.appleUpdateOffered { visible.insert("macUpdate") }
-        return visible
-    }
-
     private var switcherWidth: CGFloat {
         let pages = (leadingPageWidth ?? 0) + (trailingPageWidth ?? 0)
         let budget = pages > 0 ? pages : barWidth
         return min(440, max(160, budget - 48))
     }
-
-    private var overflowMaxHeight: CGFloat { compactMenu || oneRow ? 240 : 360 }
 
     private var nameLimit: CGFloat {
         if barWidth < 520 { return 96 }
@@ -3498,11 +3479,9 @@ struct ScopedWindowHeader: View {
                 collapsedHandle
             } else if client.showsInlineAppPicker {
                 pickerPill
-                if overflowOpen { overflowPanel }
             } else {
                 streamPill
                 if switcherOpen { switcherPanel }
-                if overflowOpen { overflowPanel }
             }
         }
         .frame(maxWidth: .infinity)
@@ -3510,7 +3489,6 @@ struct ScopedWindowHeader: View {
         .padding(.horizontal, max(12, leadingInset))
         .animation(actionReduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.38, dampingFraction: 0.86), value: collapsed)
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: switcherOpen)
-        .animation(.spring(response: 0.38, dampingFraction: 0.86), value: overflowOpen)
         .onAppear { armTuck() }
         .onDisappear {
             tuckTask?.cancel()
@@ -3546,7 +3524,7 @@ struct ScopedWindowHeader: View {
 
     /// The app list, an open pill panel, or a screen that is holding the person: the pill stays put.
     private var tuckBlocked: Bool {
-        client.showsInlineAppPicker || switcherOpen || overflowOpen || menuOpen || tuckHeld
+        client.showsInlineAppPicker || switcherOpen || sessionMenuOpen || tuckHeld
     }
 
     /// Starts the few-second wait. An open panel, the app list, or a held screen does not.
@@ -3567,10 +3545,9 @@ struct ScopedWindowHeader: View {
     /// The timer does not, so an open switcher or menu is not taken away at the end of the wait.
     private func tuckNow(fromStream: Bool) {
         guard !collapsed, !client.showsInlineAppPicker, !tuckHeld else { return }
-        if !fromStream && (switcherOpen || overflowOpen || menuOpen) { return }
+        if !fromStream && (switcherOpen || sessionMenuOpen) { return }
         switcherOpen = false
-        overflowOpen = false
-        menuOpen = false
+        sessionMenuOpen = false
         collapsed = true
         #if DEBUG
         print("pill: tucked " + (fromStream ? "by a touch on the stream" : "after a few seconds"))
@@ -3601,6 +3578,8 @@ struct ScopedWindowHeader: View {
                 .foregroundStyle(Self.pillInk)
                 .frame(maxWidth: nameLimit)
             overflowButton
+            pillDivider
+            pillButton("xmark.circle", label: "Disconnect", action: disconnect)
             collapseButton
         }
         .padding(6)
@@ -3641,89 +3620,6 @@ struct ScopedWindowHeader: View {
         }
         .frame(maxWidth: switcherWidth)
         .modifier(PillGlass(capsule: false, radius: 22))
-    }
-
-    private var overflowPanel: some View {
-        let slots = AppShareSurfaces.visible(AppShareSurfaces.sessionMore, caps: caps)
-        let groups = Dictionary(grouping: slots, by: \.group)
-        let sizesOffered = client.virtualDesktopConnection === client.connection
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 2) {
-                if client.hasNegotiatedViewerModes {
-                    Button("Change view", systemImage: "rectangle.3.group") {
-                        overflowOpen = false
-                        openViewerModeChooser()
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                }
-                if client.menus.hasMenus { menusOverflowRow }
-                if client.macTerminalOffered && !client.hasNegotiatedViewerModes {
-                    Button(client.macTerminal == nil ? "Open Terminal" : "Close Terminal", systemImage: "terminal") {
-                        overflowOpen = false
-                        terminal()
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                }
-                if client.hostFileReceiveOffered {
-                    Button("Send File to Mac…", systemImage: "square.and.arrow.up") {
-                        overflowOpen = false
-                        client.fileSender.pick()
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                }
-                if client.hostMicrophone != nil || client.scopedMicrophoneGrant != nil {
-                    Button("Microphone", systemImage: "mic") {
-                        overflowOpen = false
-                        settings()
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                }
-                if let enabled = client.scopedWindowTabs.tabs.count > 1 ? client.siblingWindowPreviews : nil {
-                    Button(enabled ? "Hide Other Window Previews" : "Show More Window Previews", systemImage: "photo.on.rectangle") {
-                        client.setSiblingWindowPreviews(!enabled)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                }
-                if compactMenu {
-                    if let disconnect = slots.first(where: { $0.id == "disconnect" }) {
-                        sessionAction(disconnect)
-                    }
-                    compactSessionActions(slots: slots, groups: groups, sizesOffered: sizesOffered)
-                } else {
-                    if sizesOffered {
-                        Menu("Virtual Desktop Size", systemImage: "rectangle.arrowtriangle.2.inward") {
-                            desktopSizeActions
-                        }
-                    }
-                    ForEach(groups.keys.sorted(), id: \.self) { group in
-                        ForEach(groups[group] ?? [], id: \.id) { slot in
-                            sessionAction(slot)
-                                .simultaneousGesture(TapGesture().onEnded { overflowOpen = false })
-                        }
-                    }
-                }
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(width: 280)
-        .frame(maxHeight: overflowMaxHeight)
-        .modifier(PillGlass(capsule: false, radius: 22))
-    }
-
-    private var menusOverflowRow: some View {
-        HStack(spacing: 8) {
-            Image(systemName: MacMenuButton.symbol)
-            Text("\(client.menus.app ?? window?.appName ?? "Mac") menus")
-                .lineLimit(1)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, minHeight: 44)
-        .accessibilityHidden(true)
-        .overlay {
-            MacMenuTrigger(client: client, open: $menuOpen, onOpen: menusOpened, onClose: menusClosed)
-        }
     }
 
     private var pillIdentity: some View {
@@ -3814,15 +3710,27 @@ struct ScopedWindowHeader: View {
     private var switcherButton: some View {
         pillButton("macwindow.on.rectangle", label: "Switch window", on: switcherOpen) {
             switcherOpen.toggle()
-            if switcherOpen { overflowOpen = false }
         }
     }
 
     private var overflowButton: some View {
-        pillButton("ellipsis.circle", label: "Session controls", on: overflowOpen) {
-            overflowOpen.toggle()
-            if overflowOpen { switcherOpen = false }
-        }
+        PillSessionMenuButton(
+            client: client,
+            window: window,
+            showTrackpad: showTrackpad,
+            openViewerModeChooser: openViewerModeChooser,
+            trackpad: trackpad,
+            fit: fit,
+            zoomBy: zoomBy,
+            chooseWindow: chooseWindow,
+            updateFromMac: updateFromMac,
+            terminal: terminal,
+            menusOpened: menusOpened,
+            menusClosed: menusClosed,
+            settings: settings,
+            onShow: { switcherOpen = false },
+            onOpenChange: { sessionMenuOpen = $0 }
+        )
         .tourTarget(.sessionControls)
     }
 
@@ -3830,7 +3738,7 @@ struct ScopedWindowHeader: View {
         Button {
             collapsed = true
             switcherOpen = false
-            overflowOpen = false
+            sessionMenuOpen = false
         } label: {
             Image(systemName: "chevron.up")
                 .font(.system(size: 16, weight: .semibold))
@@ -3913,100 +3821,6 @@ struct ScopedWindowHeader: View {
         .foregroundStyle(Palette.text)
         .background(tab.selected ? Palette.controlOpen : Palette.control, in: shape)
         .overlay { if tab.selected { shape.strokeBorder(Palette.accent, lineWidth: 1) } }
-    }
-
-
-    @ViewBuilder
-    private func compactSessionActions(slots: [AppShareSurfaces.Slot], groups: [Int: [AppShareSurfaces.Slot]],
-                                       sizesOffered: Bool) -> some View {
-        // The short iPhone menu needs room for Disconnect even with every capability offered.
-        // Keep the same actions and put the secondary groups one level down in the native menu.
-        if let settings = slots.first(where: { $0.id == "settings" }) { sessionAction(settings) }
-        if groups[1] != nil || groups[4] != nil {
-            Menu("Window", systemImage: "macwindow") {
-                ForEach(groups[1] ?? [], id: \.id, content: sessionAction)
-                Section { ForEach(groups[4] ?? [], id: \.id, content: sessionAction) }
-            }
-        }
-        if groups[2] != nil || sizesOffered {
-            Menu("View", systemImage: "magnifyingglass") {
-                ForEach(groups[2] ?? [], id: \.id, content: sessionAction)
-                if sizesOffered {
-                    Menu("Virtual Desktop Size", systemImage: "rectangle.arrowtriangle.2.inward") { desktopSizeActions }
-                }
-            }
-        }
-        let update = slots.first(where: { $0.id == "update" })
-        if client.hostFileReceiveOffered || update != nil {
-            Menu("Mac Actions", systemImage: "desktopcomputer") {
-                if client.hostFileReceiveOffered { sendFileAction }
-                if let update { sessionAction(update) }
-            }
-        }
-    }
-
-    private var sendFileAction: some View {
-        Button("Send File to Mac…", systemImage: "square.and.arrow.up") { client.fileSender.pick() }
-    }
-
-    @ViewBuilder private var desktopSizeActions: some View {
-        Button("Fit the panel", systemImage: "rectangle.arrowtriangle.2.inward") {
-            client.setVirtualDesktopCustom(width: nil, height: nil)
-        }
-        Button("1280×800") { client.setVirtualDesktopCustom(width: 1280, height: 800) }
-        Button("1600×900") { client.setVirtualDesktopCustom(width: 1600, height: 900) }
-        Button("1920×1080") { client.setVirtualDesktopCustom(width: 1920, height: 1080) }
-    }
-
-    @ViewBuilder
-    private func sessionAction(_ slot: AppShareSurfaces.Slot) -> some View {
-        switch slot.id {
-        case "chooseWindow":
-            Button(slot.label, systemImage: "macwindow", action: chooseWindow)
-        case "switchWindow":
-            Menu(slot.label, systemImage: "macwindow.on.rectangle") {
-                ForEach(client.scopedWindowTabs.tabs) { tab in
-                    Button {
-                        client.selectScopedWindow(tab.id)
-                    } label: {
-                        Label(tab.title, systemImage: tab.selected ? "checkmark" : "macwindow")
-                    }
-                    .disabled(tab.selected)
-                }
-            }
-        case "fitWindow":
-            Button(slot.label, systemImage: "arrow.up.left.and.arrow.down.right", action: fit)
-        case "zoomIn":
-            Button(slot.label, systemImage: "plus.magnifyingglass") { zoomBy(1.25) }
-        case "zoomOut":
-            Button(slot.label, systemImage: "minus.magnifyingglass") { zoomBy(0.8) }
-        case "fullFrameRate":
-            if let offer = client.scopedFrameRateOffer {
-                let owner = client.connection
-                Toggle(slot.label, isOn: Binding(get: { offer.full }, set: { full in
-                    client.setFullFrameRate(full, offered: offer, on: owner)
-                }))
-            }
-        case "showTrackpad", "hideTrackpad":
-            Button(slot.label, systemImage: "rectangle.dashed", action: trackpad)
-        case "settings":
-            Button(slot.label, systemImage: "gearshape", action: settings)
-        case "update":
-            Button(slot.label, systemImage: "arrow.down.circle", action: updateFromMac)
-        case "closeWindow", "quitApp":
-            let quit = slot.id == "quitApp"
-            let owner = client.connection
-            let scope = client.scopedWindowSwitch
-            let windowID = window?.id
-            Button(slot.label, systemImage: quit ? "power" : "xmark.app", role: quit ? .destructive : nil) {
-                client.requestSharedWindowAction(quit: quit, owner: owner, scope: scope, windowID: windowID)
-            }
-        case "disconnect":
-            Button(slot.label, systemImage: "xmark.circle",
-                   role: DuoLayout.phoneArrangement ? nil : .destructive, action: disconnect)
-        default:
-            EmptyView()
-        }
     }
 
 }
