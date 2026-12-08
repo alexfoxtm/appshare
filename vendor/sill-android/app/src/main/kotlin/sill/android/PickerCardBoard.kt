@@ -21,8 +21,40 @@ internal object PickerCardBoard {
     const val OPEN_NOW = "Open now"
     const val ALL_APPS = "All apps"
     const val REFRESH = "Refresh"
+    const val CANCEL = "Cancel"
     const val EMPTY_TITLE = "No windows to show"
-    const val EMPTY_DETAIL = "Open an app window on the Mac, then try again."
+    const val EMPTY_DETAIL = "Allow Screen Recording for AppShare on the Mac, then tap Refresh."
+    const val EMPTY_OPEN_NOW = "Nothing is open right now."
+    const val EMPTY_APPS = "No apps to show"
+
+    /**
+     * iPhone picker measurements from PickerCardGrid / PickerCardModel.
+     * Lengths are dp. Alphas are fractions of white, except the named fills.
+     */
+    object Chrome {
+        const val GRID_GAP_DP = 12
+        const val PAGE_INSET_DP = 16
+        const val CARD_RADIUS_DP = 16
+        const val CARD_STROKE_DP = 1
+        const val CARD_PADDING_DP = 8
+        const val THUMB_RADIUS_DP = 10
+        const val THUMB_WIDTH = 160
+        const val THUMB_HEIGHT = 104
+        const val TITLE_SP = 15
+        const val DETAIL_SP = 12
+        const val SEGMENT_MIN_HEIGHT_DP = 36
+        const val SEGMENT_INSET_DP = 4
+        const val HEADER_GAP_DP = 12
+        const val ACTION_MIN_DP = 44
+        const val TRACK_RGB = 0x0A0A0C
+        const val TRACK_ALPHA = 0.45f
+        const val SELECTED_RGB = 0x78A8FF
+        const val SELECTED_ALPHA = 0.28f
+        const val CARD_FILL_ALPHA = 0.08f
+        const val STROKE_ALPHA = 0.16f
+        const val TITLE_ALPHA = 0.95f
+        const val DETAIL_ALPHA = 0.36f
+    }
 
     enum class Segment { WINDOWS, APPS }
 
@@ -59,13 +91,25 @@ internal object PickerCardBoard {
         val supportsAllApps: Boolean = true,
     )
 
-    /** Window cards. A phone stays two across. A wide pane is denser than the old three or four. */
+    /**
+     * Window cards. Breaks match the iPhone grid: 6/5/4/3/2/1 at 1200/980/740/520/340.
+     * A 520 to 600 dp pane is three columns.
+     */
     fun columnCount(widthDp: Int): Int = when {
         widthDp >= 1200 -> 6
-        widthDp >= 840 -> 5
-        widthDp >= 600 -> 4
-        else -> 2
+        widthDp >= 980 -> 5
+        widthDp >= 740 -> 4
+        widthDp >= 520 -> 3
+        widthDp >= 340 -> 2
+        else -> 1
     }
+
+    /** Cancel sits beside Refresh only when the picker is a sheet, not the inline stream grid. */
+    fun showsCancel(inline: Boolean): Boolean = !inline
+
+    /** The inline grid shares the activity window. A dialog window does not. Unattached stays a sheet. */
+    fun hostedInline(viewToken: Any?, activityToken: Any?): Boolean =
+        viewToken != null && viewToken === activityToken
 
     /** Compact rows. A phone is one list. A wide pane wraps the rows. */
     fun rowColumns(widthDp: Int): Int = when {

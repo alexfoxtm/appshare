@@ -1,12 +1,17 @@
 package sill.android
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.text.TextPaint
 import android.text.TextUtils
@@ -39,23 +44,34 @@ internal class PickerCardGrid(context: Context) : LinearLayout(context) {
     private var onChoose: (String) -> Unit = {}
     private var onRefresh: (Boolean) -> Unit = {}
     private var onCatalog: (Boolean) -> Unit = {}
+    private var onCancel: () -> Unit = {}
+    private var inlineOverride: Boolean? = null
     private val windowsButton = segmentButton(PickerCardBoard.WINDOWS)
     private val appsButton = segmentButton(PickerCardBoard.APPS)
-    private val refreshButton = Button(context).apply {
-        text = PickerCardBoard.REFRESH
-        contentDescription = PickerCardBoard.REFRESH
-        isAllCaps = false
+    private val cancelButton = pickerTextAction(context, PickerCardBoard.CANCEL).apply {
+        setOnClickListener {
+            val host = rootView.findViewById<Button>(android.R.id.button2)
+            if (host != null && host !== this) host.performClick() else onCancel()
+        }
+    }
+    private val refreshButton = pickerTextAction(context, PickerCardBoard.REFRESH).apply {
         setOnClickListener { onRefresh(true) }
+    }
+    private val emptyRefresh = pickerTextAction(context, PickerCardBoard.REFRESH).apply {
+        setOnClickListener { onRefresh(true) }
+        visibility = GONE
     }
     private val tiles = PickerCardTiles(context)
     private val message = TextView(context).apply {
-        setTextColor(DesignTokens.Neutral.SUPPORTING)
-        textSize = 16f
+        setTextColor(DesignTokens.withAlpha(0xFFFFFF, PickerCardBoard.Chrome.TITLE_ALPHA))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, PickerCardBoard.Chrome.TITLE_SP.toFloat())
+        typeface = Typeface.create(Typeface.DEFAULT, 600, false)
         gravity = Gravity.CENTER_HORIZONTAL
     }
     private val detail = TextView(context).apply {
-        setTextColor(DesignTokens.Neutral.SUPPORTING)
-        textSize = 14f
+        setTextColor(DesignTokens.withAlpha(0xFFFFFF, PickerCardBoard.Chrome.DETAIL_ALPHA))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, PickerCardBoard.Chrome.DETAIL_SP.toFloat())
+        typeface = Typeface.create(Typeface.DEFAULT, 500, false)
         gravity = Gravity.CENTER_HORIZONTAL
     }
     private val tick = Runnable {
@@ -73,20 +89,29 @@ internal class PickerCardGrid(context: Context) : LinearLayout(context) {
         val track = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = GalaxyChrome.surface(context, radiusDp = DesignTokens.Space.XL_DP, outlined = true)
-            val inset = dp(DesignTokens.Space.XS_DP)
+            background = capsuleDrawable(
+                fill = DesignTokens.withAlpha(PickerCardBoard.Chrome.TRACK_RGB, PickerCardBoard.Chrome.TRACK_ALPHA),
+                stroke = DesignTokens.withAlpha(0xFFFFFF, PickerCardBoard.Chrome.STROKE_ALPHA),
+            )
+            val inset = dp(PickerCardBoard.Chrome.SEGMENT_INSET_DP)
             setPadding(inset, inset, inset, inset)
-            addView(windowsButton, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-            addView(appsButton, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(DesignTokens.Space.XS_DP)
+            val segmentHeight = dp(PickerCardBoard.Chrome.SEGMENT_MIN_HEIGHT_DP)
+            addView(windowsButton, LayoutParams(0, segmentHeight, 1f))
+            addView(appsButton, LayoutParams(0, segmentHeight, 1f).apply {
+                marginStart = inset
             })
         }
+        val actionHeight = dp(PickerCardBoard.Chrome.ACTION_MIN_DP)
+        val headerGap = dp(PickerCardBoard.Chrome.HEADER_GAP_DP)
         val header = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(track, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-            addView(refreshButton, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-                marginStart = dp(DesignTokens.Space.SM_DP)
+            addView(cancelButton, LayoutParams(LayoutParams.WRAP_CONTENT, actionHeight).apply {
+                marginStart = headerGap
+            })
+            addView(refreshButton, LayoutParams(LayoutParams.WRAP_CONTENT, actionHeight).apply {
+                marginStart = headerGap
             })
         }
         addView(header, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -94,10 +119,25 @@ internal class PickerCardGrid(context: Context) : LinearLayout(context) {
             topMargin = dp(DesignTokens.Space.SM_DP)
         })
         addView(detail, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        addView(emptyRefresh, LayoutParams(LayoutParams.WRAP_CONTENT, actionHeight).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = dp(DesignTokens.Space.SM_DP)
+        })
         addView(tiles, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(DesignTokens.Space.SM_DP)
         })
-        GalaxyChrome.action(refreshButton, GalaxyChrome.Tone.TEXT)
+        paintSelection()
+        applyHeaderActions()
+    }
+
+    /** The dialog does not pass this. Call it when a host already knows the inline flag. */
+    internal fun setInline(inline: Boolean) {
+        inlineOverride = inline
+        applyHeaderActions()
+    }
+
+    internal fun setOnCancel(action: () -> Unit) {
+        onCancel = action
     }
 
     fun stopRefresh() {
@@ -145,11 +185,6 @@ internal class PickerCardGrid(context: Context) : LinearLayout(context) {
         schedule()
     }
 
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        schedule()
-    }
-
     override fun onDetachedFromWindow() {
         removeCallbacks(tick)
         super.onDetachedFromWindow()
@@ -166,6 +201,7 @@ internal class PickerCardGrid(context: Context) : LinearLayout(context) {
         message.visibility = if (board.emptyTitle.isNullOrEmpty()) GONE else VISIBLE
         detail.text = board.emptyDetail
         detail.visibility = if (board.emptyDetail.isNullOrEmpty()) GONE else VISIBLE
+        emptyRefresh.visibility = detail.visibility
         tiles.show(
             if (windows) board.windows else emptyList(),
             if (windows) emptyList() else board.openNow,
@@ -174,7 +210,14 @@ internal class PickerCardGrid(context: Context) : LinearLayout(context) {
             offer,
             onChoose,
             appsMode = !windows,
+            refresh = { onRefresh(true) },
         )
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        applyHeaderActions()
+        schedule()
     }
 
     private fun paintSelection() {
@@ -185,7 +228,45 @@ internal class PickerCardGrid(context: Context) : LinearLayout(context) {
 
     private fun styleSegment(button: Button, selected: Boolean) {
         button.isSelected = selected
-        GalaxyChrome.action(button, if (selected) GalaxyChrome.Tone.TONAL else GalaxyChrome.Tone.TEXT)
+        button.isAllCaps = false
+        button.stateListAnimator = null
+        button.backgroundTintList = null
+        button.minHeight = dp(PickerCardBoard.Chrome.SEGMENT_MIN_HEIGHT_DP)
+        button.minimumHeight = button.minHeight
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, PickerCardBoard.Chrome.TITLE_SP.toFloat())
+        button.typeface = Typeface.create(Typeface.DEFAULT, 600, false)
+        button.setTextColor(DesignTokens.withAlpha(
+            0xFFFFFF,
+            if (selected) PickerCardBoard.Chrome.TITLE_ALPHA else PickerCardBoard.Chrome.DETAIL_ALPHA,
+        ))
+        button.background = capsuleDrawable(
+            fill = if (selected) {
+                DesignTokens.withAlpha(PickerCardBoard.Chrome.SELECTED_RGB, PickerCardBoard.Chrome.SELECTED_ALPHA)
+            } else {
+                Color.TRANSPARENT
+            },
+            stroke = null,
+        )
+        button.setPadding(dp(DesignTokens.Space.SM_DP), 0, dp(DesignTokens.Space.SM_DP), 0)
+    }
+
+    private fun applyHeaderActions() {
+        cancelButton.visibility = if (PickerCardBoard.showsCancel(inlineNow())) VISIBLE else GONE
+    }
+
+    private fun inlineNow(): Boolean {
+        inlineOverride?.let { return it }
+        val activity = generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>()
+            .firstOrNull()
+        return PickerCardBoard.hostedInline(windowToken, activity?.window?.decorView?.windowToken)
+    }
+
+    private fun capsuleDrawable(fill: Int, stroke: Int?): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dp(999).toFloat()
+        setColor(fill)
+        if (stroke != null) setStroke(dp(PickerCardBoard.Chrome.CARD_STROKE_DP), stroke)
     }
 
     private fun segmentButton(label: String) = Button(context).apply {
@@ -223,10 +304,13 @@ internal class PickerCardTiles(context: Context) : LinearLayout(context) {
     private val windows = CardWrap(context)
     private val openHeader = heading(context, PickerCardBoard.OPEN_NOW)
     private val openNow = CardWrap(context)
-    private val openEmpty = note(context, "No apps are open right now.")
+    private val openEmpty = note(context, PickerCardBoard.EMPTY_OPEN_NOW)
     private val allHeader = heading(context, PickerCardBoard.ALL_APPS)
     private val allApps = CardWrap(context)
-    private val allEmpty = note(context, "No other apps are in this list.")
+    private val allEmpty = note(context, PickerCardBoard.EMPTY_APPS)
+    private val allRefresh = pickerTextAction(context, PickerCardBoard.REFRESH).apply {
+        visibility = GONE
+    }
 
     init {
         orientation = VERTICAL
@@ -237,6 +321,10 @@ internal class PickerCardTiles(context: Context) : LinearLayout(context) {
         addView(allHeader)
         addView(allApps)
         addView(allEmpty)
+        addView(allRefresh, LayoutParams(
+            LayoutParams.WRAP_CONTENT,
+            GalaxyChrome.dp(context, PickerCardBoard.Chrome.ACTION_MIN_DP),
+        ).apply { topMargin = GalaxyChrome.dp(context, DesignTokens.Space.SM_DP) })
     }
 
     fun show(
@@ -247,6 +335,7 @@ internal class PickerCardTiles(context: Context) : LinearLayout(context) {
         offer: String?,
         onChoose: (String) -> Unit,
         appsMode: Boolean,
+        refresh: () -> Unit = {},
     ) {
         windows.visibility = if (windowItems.isNotEmpty()) VISIBLE else GONE
         windows.bind(windowItems, cards, offer, onChoose, compactRows = false)
@@ -257,7 +346,10 @@ internal class PickerCardTiles(context: Context) : LinearLayout(context) {
         allHeader.visibility = if (appsMode) VISIBLE else GONE
         allApps.visibility = if (appItems.isNotEmpty()) VISIBLE else GONE
         allApps.bind(appItems, cards, offer, onChoose, compactRows = true)
-        allEmpty.visibility = if (appsMode && appItems.isEmpty()) VISIBLE else GONE
+        val appsEmpty = appsMode && appItems.isEmpty()
+        allEmpty.visibility = if (appsEmpty) VISIBLE else GONE
+        allRefresh.visibility = if (appsEmpty) VISIBLE else GONE
+        allRefresh.setOnClickListener { refresh() }
         visibility = if (!appsMode && windowItems.isEmpty()) GONE else VISIBLE
     }
 
@@ -280,10 +372,28 @@ internal class PickerCardTiles(context: Context) : LinearLayout(context) {
 
     private fun note(context: Context, label: String) = TextView(context).apply {
         text = label
-        setTextColor(DesignTokens.Neutral.SUPPORTING)
-        textSize = 14f
+        setTextColor(DesignTokens.withAlpha(0xFFFFFF, PickerCardBoard.Chrome.DETAIL_ALPHA))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, PickerCardBoard.Chrome.DETAIL_SP.toFloat())
+        typeface = Typeface.create(Typeface.DEFAULT, 500, false)
         visibility = GONE
     }
+}
+
+private fun pickerTextAction(context: Context, label: String) = Button(context).apply {
+    text = label
+    contentDescription = label
+    isAllCaps = false
+    stateListAnimator = null
+    backgroundTintList = null
+    setBackgroundColor(Color.TRANSPARENT)
+    val min = GalaxyChrome.dp(context, PickerCardBoard.Chrome.ACTION_MIN_DP)
+    minimumWidth = min
+    minimumHeight = min
+    minWidth = min
+    minHeight = min
+    setTextSize(TypedValue.COMPLEX_UNIT_SP, PickerCardBoard.Chrome.DETAIL_SP.toFloat())
+    typeface = Typeface.create(Typeface.DEFAULT, 600, false)
+    setTextColor(DesignTokens.withAlpha(0xFFFFFF, PickerCardBoard.Chrome.TITLE_ALPHA))
 }
 
 private class CardWrap(context: Context) : ViewGroup(context) {
@@ -333,7 +443,7 @@ private class CardWrap(context: Context) : ViewGroup(context) {
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(0)
         val columns = columnsFor(width)
-        val gap = dp(DesignTokens.Space.SM_DP)
+        val gap = dp(PickerCardBoard.Chrome.GRID_GAP_DP)
         val cell = ((width - gap * (columns - 1)) / columns).coerceAtLeast(1)
         var rowHeight = 0
         var total = 0
@@ -355,7 +465,7 @@ private class CardWrap(context: Context) : ViewGroup(context) {
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         val columns = columnsFor(width)
-        val gap = dp(DesignTokens.Space.SM_DP)
+        val gap = dp(PickerCardBoard.Chrome.GRID_GAP_DP)
         var x = 0
         var y = 0
         var rowHeight = 0
@@ -406,7 +516,25 @@ private class ThumbCard(context: Context) : View(context) {
     private var compactRows = false
     private var bitmap: Bitmap? = null
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = DesignTokens.Neutral.SURFACE }
+    private val cardFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = DesignTokens.withAlpha(0xFFFFFF, PickerCardBoard.Chrome.CARD_FILL_ALPHA)
+    }
+    private val cardStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp(PickerCardBoard.Chrome.CARD_STROKE_DP).toFloat()
+        color = DesignTokens.withAlpha(0xFFFFFF, PickerCardBoard.Chrome.STROKE_ALPHA)
+    }
     private val well = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = DesignTokens.Neutral.CONTROL }
+    private val cardTitle = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = DesignTokens.withAlpha(0xFFFFFF, PickerCardBoard.Chrome.TITLE_ALPHA)
+        textSize = sp(PickerCardBoard.Chrome.TITLE_SP.toFloat())
+        typeface = Typeface.create(Typeface.DEFAULT, 600, false)
+    }
+    private val cardDetail = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = DesignTokens.withAlpha(0xFFFFFF, PickerCardBoard.Chrome.DETAIL_ALPHA)
+        textSize = sp(PickerCardBoard.Chrome.DETAIL_SP.toFloat())
+        typeface = Typeface.create(Typeface.DEFAULT, 500, false)
+    }
     private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = DesignTokens.Neutral.TEXT
         textSize = sp(14f)
@@ -478,8 +606,12 @@ private class ThumbCard(context: Context) : View(context) {
             setMeasuredDimension(width, dp(52))
             return
         }
-        val image = (width * 10f / 16f).roundToInt()
-        setMeasuredDimension(width, image + dp(44))
+        val pad = dp(PickerCardBoard.Chrome.CARD_PADDING_DP)
+        val inner = (width - pad * 2).coerceAtLeast(dp(1))
+        val image = (inner.toFloat() * PickerCardBoard.Chrome.THUMB_HEIGHT / PickerCardBoard.Chrome.THUMB_WIDTH).roundToInt()
+        val gap = dp(6)
+        val text = (cardTitle.descent() - cardTitle.ascent() + gap + cardDetail.descent() - cardDetail.ascent()).roundToInt()
+        setMeasuredDimension(width, pad + image + gap + text + pad)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -487,26 +619,31 @@ private class ThumbCard(context: Context) : View(context) {
             drawRow(canvas)
             return
         }
-        val radius = dp(DesignTokens.Layout.CARD_RADIUS_DP).toFloat()
+        val radius = dp(PickerCardBoard.Chrome.CARD_RADIUS_DP).toFloat()
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
-        canvas.drawRoundRect(rect, radius, radius, fill)
-        val inset = dp(DesignTokens.Space.SM_DP).toFloat()
-        val imageBottom = width * 10f / 16f
+        canvas.drawRoundRect(rect, radius, radius, cardFill)
+        val halfStroke = cardStroke.strokeWidth / 2f
+        rect.inset(halfStroke, halfStroke)
+        canvas.drawRoundRect(rect, radius - halfStroke, radius - halfStroke, cardStroke)
+        val inset = dp(PickerCardBoard.Chrome.CARD_PADDING_DP).toFloat()
+        val imageHeight = (width - inset * 2f) * PickerCardBoard.Chrome.THUMB_HEIGHT / PickerCardBoard.Chrome.THUMB_WIDTH
+        val imageBottom = inset + imageHeight
         rect.set(inset, inset, width - inset, imageBottom)
+        val thumbRadius = dp(PickerCardBoard.Chrome.THUMB_RADIUS_DP).toFloat()
         path.reset()
-        path.addRoundRect(rect, dp(10).toFloat(), dp(10).toFloat(), Path.Direction.CW)
+        path.addRoundRect(rect, thumbRadius, thumbRadius, Path.Direction.CW)
         val checkpoint = canvas.save()
         canvas.clipPath(path)
         canvas.drawRect(rect, well)
         val picture = bitmap
         if (picture != null) canvas.drawBitmap(picture, null, rect, null)
         canvas.restoreToCount(checkpoint)
-        var baseline = imageBottom + dp(DesignTokens.Space.SM_DP) - titlePaint.ascent()
+        var baseline = imageBottom + dp(6) - cardTitle.ascent()
         val reserve = markerWidth()
-        drawLine(canvas, title, inset, baseline, titlePaint, reserve)
+        drawLine(canvas, title, inset, baseline, cardTitle, reserve)
         marker?.let { drawMarker(canvas, it, baseline) }
-        baseline += dp(18)
-        drawLine(canvas, subtitle, inset, baseline, subPaint, 0f)
+        baseline += cardTitle.descent() + dp(4) - cardDetail.ascent()
+        drawLine(canvas, subtitle, inset, baseline, cardDetail, 0f)
     }
 
     private fun drawRow(canvas: Canvas) {

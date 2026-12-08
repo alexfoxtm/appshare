@@ -21,12 +21,25 @@ class PickerCardBoardTest {
         note: String? = null,
     ) = PickerCardBoard.Input(phase, choices, query, installed, searching, failure, "offer", note)
 
-    @Test fun phoneGridIsTwoColumnsAndRefreshesAfterFourSeconds() {
+    @Test fun columnsFollowTheIphoneBreaksAndRefreshAfterFourSeconds() {
+        assertEquals(1, PickerCardBoard.columnCount(339))
+        assertEquals(2, PickerCardBoard.columnCount(340))
         assertEquals(2, PickerCardBoard.columnCount(360))
-        assertEquals(2, PickerCardBoard.columnCount(599))
-        assertEquals(4, PickerCardBoard.columnCount(600))
-        assertEquals(5, PickerCardBoard.columnCount(840))
+        assertEquals(2, PickerCardBoard.columnCount(519))
+        assertEquals(3, PickerCardBoard.columnCount(520))
+        assertEquals(3, PickerCardBoard.columnCount(600))
+        assertEquals(3, PickerCardBoard.columnCount(739))
+        assertEquals(4, PickerCardBoard.columnCount(740))
+        assertEquals(4, PickerCardBoard.columnCount(979))
+        assertEquals(5, PickerCardBoard.columnCount(980))
+        assertEquals(5, PickerCardBoard.columnCount(1199))
         assertEquals(6, PickerCardBoard.columnCount(1200))
+        val activity = Any()
+        assertFalse(PickerCardBoard.showsCancel(inline = true))
+        assertTrue(PickerCardBoard.showsCancel(inline = false))
+        assertFalse(PickerCardBoard.hostedInline(null, activity))
+        assertTrue(PickerCardBoard.hostedInline(activity, activity))
+        assertFalse(PickerCardBoard.hostedInline(Any(), activity))
         assertEquals(1, PickerCardBoard.rowColumns(360))
         assertEquals(2, PickerCardBoard.rowColumns(800))
         assertEquals(3, PickerCardBoard.rowColumns(1024))
@@ -84,6 +97,10 @@ class PickerCardBoardTest {
         val empty = PickerCardBoard.arrange(PickerCardBoard.Segment.WINDOWS, input(emptyList()))
         assertEquals(PickerCardBoard.EMPTY_TITLE, empty.emptyTitle)
         assertEquals(PickerCardBoard.EMPTY_DETAIL, empty.emptyDetail)
+        assertEquals("No windows to show", empty.emptyTitle)
+        assertEquals("Allow Screen Recording for AppShare on the Mac, then tap Refresh.", empty.emptyDetail)
+        assertEquals("Nothing is open right now.", PickerCardBoard.EMPTY_OPEN_NOW)
+        assertEquals("No apps to show", PickerCardBoard.EMPTY_APPS)
         val noted = PickerCardBoard.arrange(
             PickerCardBoard.Segment.WINDOWS,
             input(emptyList(), note = "Allow Screen Recording on the Mac."),
@@ -108,5 +125,32 @@ class PickerCardBoardTest {
         assertEquals("2 windows", apps.openNow[0].subtitle)
         assertFalse(apps.openNow[0].acceptsThumbnail)
         assertEquals("compact-row", PickerCardBoard.placement(PickerCardBoard.Segment.APPS, hasThumbnail = true))
+    }
+
+    @Test fun cardChromeMatchesTheIphonePicker() {
+        with(PickerCardBoard.Chrome) {
+            assertEquals(12, GRID_GAP_DP)
+            assertEquals(16, PAGE_INSET_DP)
+            assertEquals(16, CARD_RADIUS_DP)
+            assertEquals(1, CARD_STROKE_DP)
+            assertEquals(8, CARD_PADDING_DP)
+            assertEquals(10, THUMB_RADIUS_DP)
+            assertEquals(160, THUMB_WIDTH)
+            assertEquals(104, THUMB_HEIGHT)
+            assertEquals(15, TITLE_SP)
+            assertEquals(12, DETAIL_SP)
+            assertEquals(36, SEGMENT_MIN_HEIGHT_DP)
+            assertEquals(4, SEGMENT_INSET_DP)
+            assertEquals(12, HEADER_GAP_DP)
+            assertEquals(44, ACTION_MIN_DP)
+            assertEquals(0x0A0A0C, TRACK_RGB)
+            assertEquals(0.45f, TRACK_ALPHA)
+            assertEquals(0x78A8FF, SELECTED_RGB)
+            assertEquals(0.28f, SELECTED_ALPHA)
+            assertEquals(0.08f, CARD_FILL_ALPHA)
+            assertEquals(0.16f, STROKE_ALPHA)
+            assertEquals(0.95f, TITLE_ALPHA)
+            assertEquals(0.36f, DETAIL_ALPHA)
+        }
     }
 }
