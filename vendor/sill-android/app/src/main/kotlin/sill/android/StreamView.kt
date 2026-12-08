@@ -301,6 +301,20 @@ class StreamView(
     private var macTerminalPane: MacTerminalPane? = null
     private val heldSharedKeys = mutableMapOf<Pair<Int, Int>, Int>()
     private val sessionButton = ImageButton(context)
+    private val switcherButton = ImageButton(context)
+    private val disconnectPillButton = ImageButton(context)
+    private val collapseButton = ImageButton(context)
+    private val pillHandle = ImageButton(context)
+    private val switcherPanel = LinearLayout(context)
+    private var pillCollapsed = false
+    private var switcherOpen = false
+    /** Opens the system picker for a file the Mac has offered to receive. Null hides the row. */
+    var onSendFile: (() -> Unit)? = null
+    private lateinit var dockOverflow: Button
+    private lateinit var terminalOverflow: Button
+    private lateinit var fileOverflow: Button
+    private lateinit var micOverflow: Button
+    private lateinit var sessionOverflow: Button
     private var controlsMenu: AlertDialog? = null
     private var refreshOverflowRows: (() -> Unit)? = null
     private var settingsDialog: AlertDialog? = null
@@ -796,6 +810,7 @@ class StreamView(
                 }
             }
         }
+        installSessionPill()
         defaultBarChildren = (0 until bar.childCount).map { index ->
             val child = bar.getChildAt(index)
             child to LinearLayout.LayoutParams(child.layoutParams as LinearLayout.LayoutParams)
@@ -804,7 +819,9 @@ class StreamView(
             val child = headerActions.getChildAt(index)
             child to LinearLayout.LayoutParams(child.layoutParams as LinearLayout.LayoutParams)
         }
-        addView(bar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        addView(bar, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        addView(switcherPanel, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        addView(pillHandle, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         barRule.setBackgroundColor(DesignTokens.Neutral.DIVIDER)
         barRule.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         barRule.isClickable = false
@@ -813,13 +830,9 @@ class StreamView(
         updateAppBar()
     }
 
-    /** The identity stays on the leading page and the tabs and actions on the trailing page. */
+    /** Mirror keeps its strip. App Windows is the floating pill, so this only refreshes what that strip shows. */
     private fun measureHeaderSlots(bounds: PixelRect, controls: FoldLayout) {
         val width = bounds.width
-        val gutter = dp(DesignTokens.Space.MD_DP)
-        val gap = dp(DesignTokens.Space.XS_DP)
-        val step = dp(DesignTokens.MinTarget.ANDROID) + gap
-        val identityIcon = dp(DesignTokens.Layout.ICON_SLOT_DP) + dp(DesignTokens.Layout.ICON_GAP_DP)
         val pages = headerPages(bounds, controls, bar.layoutDirection == View.LAYOUT_DIRECTION_RTL)
         val wideMirror = viewerMirrorMode && pages.size <= 1 && width >= dp(600)
         configureMirrorHeader(viewerMirrorMode, wideMirror)
@@ -856,69 +869,13 @@ class StreamView(
             }
             mirrorHeaderControl(sessionButton, context.getString(R.string.viewer_toolbar_settings))
             sessionButton.isEnabled = true
+            switcherOpen = false
+            switcherPanel.visibility = GONE
+            pillHandle.visibility = GONE
+            pillCollapsed = false
             return
         }
-        val split = pages.size == 2 && pages.first().width >= gutter + identityIcon + minimumWindowTabWidth &&
-            pages.last().width >= gutter + 2 * step
-        // If one fragment is too narrow even for a title or two actions, use the larger page.
-        val single = if (split) null else pages.maxByOrNull { it.width }
-        val leftEdge = single?.left ?: pages.minOfOrNull { it.left } ?: bounds.left
-        val rightEdge = single?.right ?: pages.maxOfOrNull { it.right } ?: bounds.right
-        val leftPad = gutter + leftEdge - bounds.left
-        val rightPad = gutter + bounds.right - rightEdge
-        bar.setPadding(leftPad, gap, rightPad, gap)
-        val usable = (width - leftPad - rightPad).coerceAtLeast(0)
-        val otherActions = offeredHeaderActions.count { it !== trackpadButton }
-        val showIcon = split || usable >= identityIcon + minimumWindowTabWidth + (otherActions + 1) * step
-        appIcon.visibility = if (showIcon) VISIBLE else GONE
-        val iconRoom = if (showIcon) identityIcon else 0
-        (titleGroup.layoutParams as LinearLayout.LayoutParams).apply {
-            marginStart = if (showIcon) dp(DesignTokens.Layout.ICON_GAP_DP) else 0
-            resolveLayoutDirection(bar.layoutDirection)
-        }
-        val tabGap = dp(DesignTokens.Space.SM_DP)
-        val tileNeed = minimumWindowTabWidth + tabGap
-        val reserve = if (windowTabs.isNotEmpty()) tileNeed else 0
-        val maxTitle = if (split) pages.first().width - gutter - iconRoom else
-            minOf(dp(220) - iconRoom, maxOf(minimumWindowTabWidth, (width * 0.35f).toInt() - iconRoom),
-                (usable - iconRoom - step - reserve).coerceAtLeast(0))
-        titleGroup.measure(MeasureSpec.makeMeasureSpec(maxTitle.coerceAtLeast(0), MeasureSpec.AT_MOST),
-            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-        val title = titleGroup.measuredWidth
-        val actionAndTileRoom = if (split) pages.last().width - gutter else usable - iconRoom - title
-        val inline = offeredHeaderActions.take(inlineActionCount(actionAndTileRoom - reserve, step, offeredHeaderActions.size))
-        for (i in 0 until headerActions.childCount) {
-            val button = headerActions.getChildAt(i)
-            button.visibility = if (button in inline) VISIBLE else GONE
-        }
-        refreshOverflowRows?.invoke()
-        val room = (actionAndTileRoom - step * (inline.size + 1)).coerceAtLeast(0)
-        val chooseNeed = chooseHeaderWidth + tabGap
-        val flip = if (localPairedDesktop) SessionThumbnails.hostFlip(hostList, rememberedWindow, localPaired = true) else null
-        val fitted = SessionThumbnails.fit(
-            room, tileNeed, chooseNeed,
-            wantTiles = windowTabs.isNotEmpty(),
-            wantChoose = false,
-            wantFlip = flip != null && windowTabs.isEmpty(),
-        )
-        val showTabs = fitted.tiles
-        hostFlipButton.visibility = if (fitted.hostFlip) VISIBLE else GONE
-        chooseHeaderButton.visibility = if (fitted.chooseApp) VISIBLE else GONE
-        if (fitted.hostFlip && flip != null) {
-            hostFlipButton.text = flip.caption
-            hostFlipButton.contentDescription = flip.caption
-        }
-        val titleShares = showTabs || fitted.hostFlip || fitted.chooseApp
-        titleGroup.layoutParams.width = if (split) pages.first().width - gutter - iconRoom else
-            if (titleShares) title else (actionAndTileRoom + title - step * (inline.size + 1)).coerceAtLeast(0)
-        // The weighted slot also keeps actions trailing when no tab fits.
-        windowTabsRow.visibility = if (showTabs) VISIBLE else GONE
-        windowTabsScroll.minimumHeight = if (showTabs) dp(DesignTokens.MinTarget.ANDROID) else 0
-        val hingeWidth = if (split) rightEdge - leftEdge - pages.sumOf { it.width } else 0
-        (windowTabsScroll.layoutParams as LinearLayout.LayoutParams).apply {
-            marginStart = hingeWidth + (if (showTabs) tabGap else 0)
-            resolveLayoutDirection(bar.layoutDirection)
-        }
+        applySessionPillContents()
     }
 
     private fun configureMirrorHeader(active: Boolean, wide: Boolean) {
@@ -1065,11 +1022,10 @@ class StreamView(
     private fun headerAction(button: ImageButton, icon: ViewerGlyph, label: String, action: () -> Unit) {
         initIconButton(button, icon, label) {
             if (!viewerModeLandingVisible && bar.visibility == VISIBLE &&
-                (button === sessionButton || button in offeredHeaderActions)) action()
+                (button === sessionButton || button === keyboardButton || button in offeredHeaderActions)) action()
         }
         val touchSize = dp(DesignTokens.MinTarget.ANDROID)
-        val parent = if (button === sessionButton) bar else headerActions
-        parent.addView(button, LinearLayout.LayoutParams(touchSize, touchSize).apply {
+        headerActions.addView(button, LinearLayout.LayoutParams(touchSize, touchSize).apply {
             marginStart = dp(DesignTokens.Space.XS_DP)
         })
     }
@@ -1084,6 +1040,253 @@ class StreamView(
         button.background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null,
             pill(DesignTokens.Neutral.TEXT, dp(DesignTokens.MinTarget.ANDROID).toFloat() / 2))
         button.setOnClickListener { action() }
+    }
+
+    /**
+     * One floating pill: icon, name, keyboard, switcher, disconnect, and a chevron.
+     * Window chips and the rest of the session (Dock, Terminal, file send, microphone, session
+     * controls) open from the switcher. They are not rows above the picture.
+     */
+    private fun installSessionPill() {
+        listOf(headerActions, windowTabsScroll, hostFlipButton, chooseHeaderButton).forEach {
+            (it.parent as? ViewGroup)?.removeView(it)
+        }
+        (keyboardButton.parent as? ViewGroup)?.removeView(keyboardButton)
+        val button = dp(SessionPill.BUTTON_DP)
+        val gap = dp(SessionPill.GAP_DP)
+        fun slot(view: View) = LinearLayout.LayoutParams(button, button).apply { marginStart = gap }
+        bar.addView(keyboardButton, slot(keyboardButton))
+        pillIcon(switcherButton, ViewerGlyph.WINDOW, "Switcher") { toggleSwitcher() }
+        bar.addView(switcherButton, slot(switcherButton))
+        pillIcon(disconnectPillButton, ViewerGlyph.DISCONNECT, "Disconnect") { onDisconnect() }
+        bar.addView(disconnectPillButton, slot(disconnectPillButton))
+        pillIcon(collapseButton, null, "Collapse") { setPillCollapsed(true) }
+        collapseButton.setImageDrawable(GalaxyChrome.chevron(context, up = true))
+        bar.addView(collapseButton, slot(collapseButton))
+        bar.orientation = LinearLayout.HORIZONTAL
+        bar.gravity = Gravity.CENTER_VERTICAL
+        bar.background = GalaxyChrome.sessionCapsule(context)
+        bar.minimumHeight = dp(SessionPill.HEIGHT_DP)
+        val padH = dp(SessionPill.PAD_H_DP)
+        val padV = dp(SessionPill.PAD_V_DP)
+        bar.setPadding(padH, padV, padH, padV)
+        pillHandle.setImageDrawable(GalaxyChrome.chevron(context, up = false))
+        pillHandle.contentDescription = "Expand"
+        pillHandle.scaleType = ImageView.ScaleType.CENTER
+        pillHandle.background = GalaxyChrome.sessionCapsule(context)
+        pillHandle.setPadding(padH, 0, padH, 0)
+        pillHandle.setOnClickListener { setPillCollapsed(false) }
+        pillHandle.visibility = GONE
+        switcherPanel.orientation = LinearLayout.VERTICAL
+        switcherPanel.background = GalaxyChrome.sessionCapsule(context)
+        switcherPanel.setPadding(padH, padV, padH, padV)
+        switcherPanel.isClickable = true
+        switcherPanel.visibility = GONE
+        windowTabsScroll.minimumHeight = 0
+        switcherPanel.addView(windowTabsScroll, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        dockOverflow = overflowRow("Dock") { toggleDock() }
+        terminalOverflow = overflowRow("Terminal") { onMacTerminal() }
+        fileOverflow = overflowRow("Send File") { onSendFile?.invoke() }
+        micOverflow = overflowRow("Microphone") { showSettings() }
+        sessionOverflow = overflowRow("Session controls") { showAppControls() }
+        for (row in listOf(dockOverflow, terminalOverflow, fileOverflow, micOverflow, sessionOverflow)) {
+            switcherPanel.addView(row, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+    }
+
+    private fun pillIcon(button: ImageButton, glyph: ViewerGlyph?, label: String, action: () -> Unit) {
+        button.contentDescription = label
+        button.scaleType = ImageView.ScaleType.CENTER
+        button.setPadding(0, 0, 0, 0)
+        if (glyph != null) button.setImageDrawable(viewerIcon(glyph))
+        button.background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY), null,
+            pill(DesignTokens.Neutral.TEXT, dp(SessionPill.BUTTON_DP).toFloat() / 2))
+        button.setOnClickListener {
+            if (!viewerModeLandingVisible && bar.visibility == VISIBLE) action()
+        }
+    }
+
+    private fun overflowRow(label: String, action: () -> Unit) = Button(context).apply {
+        text = label
+        contentDescription = label
+        isAllCaps = false
+        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        GalaxyChrome.action(this, GalaxyChrome.Tone.TEXT)
+        setOnClickListener {
+            if (viewerModeLandingVisible || bar.visibility != VISIBLE) return@setOnClickListener
+            closeSwitcher()
+            action()
+        }
+    }
+
+    private fun toggleSwitcher() {
+        switcherOpen = !switcherOpen
+        if (!switcherOpen) switcherPanel.visibility = GONE
+        requestLayout()
+    }
+
+    private fun closeSwitcher() {
+        if (!switcherOpen) return
+        switcherOpen = false
+        switcherPanel.visibility = GONE
+        requestLayout()
+    }
+
+    private fun setPillCollapsed(collapsed: Boolean) {
+        if (pillCollapsed == collapsed) return
+        pillCollapsed = collapsed
+        if (collapsed) closeSwitcher()
+        requestLayout()
+    }
+
+    /** What the pill shows. Window chips stay in the switcher, never in a row of their own. */
+    private fun applySessionPillContents() {
+        if (viewerMirrorMode) return
+        windowTitle.visibility = GONE
+        appIcon.visibility = VISIBLE
+        val icon = dp(SessionPill.ICON_DP)
+        appIcon.layoutParams?.let {
+            it.width = icon
+            it.height = icon
+        }
+        titleGroup.visibility = VISIBLE
+        (titleGroup.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            width = LayoutParams.WRAP_CONTENT
+            weight = 0f
+            marginStart = dp(SessionPill.GAP_DP)
+        }
+        // The titles were match-parent inside a weighted bar. A wrap-content pill needs them to size the name.
+        appTitle.layoutParams?.width = LayoutParams.WRAP_CONTENT
+        windowTitle.layoutParams?.width = LayoutParams.WRAP_CONTENT
+        appTitle.maxWidth = dp(if (resources.configuration.screenWidthDp >= 600) 280 else 160)
+        val keyboardLabel = keyboardButton.contentDescription?.toString().orEmpty()
+        if (keyboardLabel.isBlank() || keyboardLabel.contains('{')) keyboardButton.contentDescription = "Keyboard"
+        keyboardButton.visibility = VISIBLE
+        switcherButton.visibility = VISIBLE
+        disconnectPillButton.visibility = VISIBLE
+        collapseButton.visibility = VISIBLE
+        sessionButton.visibility = GONE
+        for (i in 0 until headerActions.childCount) {
+            val child = headerActions.getChildAt(i)
+            if (child !== keyboardButton) child.visibility = GONE
+        }
+        hostFlipButton.visibility = GONE
+        chooseHeaderButton.visibility = GONE
+        val chips = windowTabs.isNotEmpty()
+        windowTabsRow.visibility = if (chips) VISIBLE else GONE
+        windowTabsScroll.visibility = if (chips) VISIBLE else GONE
+        windowTabsScroll.minimumHeight = if (chips) dp(SessionPill.BUTTON_DP) else 0
+        dockOverflow.visibility = if (dockOffered) VISIBLE else GONE
+        terminalOverflow.visibility = if (macTerminalAvailable) VISIBLE else GONE
+        terminalOverflow.contentDescription = macTerminalButton.contentDescription
+        if (!macTerminalButton.contentDescription.isNullOrEmpty()) terminalOverflow.text = macTerminalButton.contentDescription
+        fileOverflow.visibility = if (onSendFile != null) VISIBLE else GONE
+        micOverflow.visibility = VISIBLE
+        sessionOverflow.visibility = VISIBLE
+        val open = switcherOpen && !pillCollapsed
+        switcherPanel.visibility = if (open) VISIBLE else GONE
+        pillHandle.visibility = if (pillCollapsed) VISIBLE else GONE
+        if (pillCollapsed) bar.visibility = GONE else if (bar.visibility != VISIBLE) bar.visibility = VISIBLE
+        bar.background = GalaxyChrome.sessionCapsule(context)
+        val padH = dp(SessionPill.PAD_H_DP)
+        val padV = dp(SessionPill.PAD_V_DP)
+        bar.setPadding(padH, padV, padH, padV)
+        bar.minimumHeight = dp(SessionPill.HEIGHT_DP)
+    }
+
+    private fun chromeView(): View = when {
+        viewerMirrorMode -> bar
+        pillCollapsed -> pillHandle
+        else -> bar
+    }
+
+    /** The picture page, inside the safe area. The pill is centred here and does not span a hinge. */
+    private fun pillArea(closedKeyboard: Boolean): PixelRect {
+        val bottomLimit = if (closedKeyboard) streamWindowHeight - systemBottom else liveBottom()
+        val safe = PixelRect(safeLeft, safeTop, (width - safeRight).coerceAtLeast(safeLeft), bottomLimit.coerceAtLeast(safeTop))
+        val picture = picturePane()
+        val left = max(safe.left, picture.left)
+        val top = max(safe.top, picture.top)
+        val right = min(safe.right, picture.right).coerceAtLeast(left)
+        val bottom = min(safe.bottom, picture.bottom).coerceAtLeast(top)
+        return if (right > left && bottom > top) PixelRect(left, top, right, bottom) else safe
+    }
+
+    /** Wrap-content capsule, centred. A second pass shrinks only the name when the pane is narrow. */
+    private fun sessionPillFrame(area: PixelRect): PixelRect {
+        applySessionPillContents()
+        val y = area.top + dp(SessionPill.TOP_GAP_DP)
+        if (pillCollapsed || viewerModeLandingVisible || signInOpen) {
+            val w = dp(SessionPill.HANDLE_WIDTH_DP)
+            val h = dp(SessionPill.HANDLE_HEIGHT_DP)
+            val left = area.left + (area.width - w) / 2
+            return PixelRect(left, y, left + w, y + h)
+        }
+        val maxW = (area.width - 2 * dp(SessionPill.PAD_H_DP)).coerceAtLeast(dp(SessionPill.HEIGHT_DP))
+        val nameCap = dp(if (resources.configuration.screenWidthDp >= 600) 280 else 160)
+        appTitle.maxWidth = nameCap
+        val measuredName = appTitle.paint.measureText(appTitle.text, 0, appTitle.text.length)
+        val fallbackName = appTitle.text.length * appTitle.textSize * 0.56f
+        val textWidth = max(measuredName, fallbackName).toInt().coerceIn(dp(48), nameCap)
+        appTitle.layoutParams?.width = textWidth
+        (titleGroup.layoutParams as? LinearLayout.LayoutParams)?.width = LayoutParams.WRAP_CONTENT
+        val heightCap = dp(SessionPill.HEIGHT_DP + SessionPill.PAD_V_DP * 2)
+        bar.measure(MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+            MeasureSpec.makeMeasureSpec(heightCap, MeasureSpec.AT_MOST))
+        if (bar.measuredWidth > maxW) {
+            val fitted = (textWidth - (bar.measuredWidth - maxW)).coerceAtLeast(dp(48))
+            appTitle.maxWidth = fitted
+            appTitle.layoutParams?.width = fitted
+            bar.measure(MeasureSpec.makeMeasureSpec(maxW, MeasureSpec.AT_MOST),
+                MeasureSpec.makeMeasureSpec(heightCap, MeasureSpec.AT_MOST))
+        }
+        val w = bar.measuredWidth.coerceIn(1, maxW)
+        val h = bar.measuredHeight.coerceAtLeast(dp(SessionPill.HEIGHT_DP))
+        val left = area.left + (area.width - w) / 2
+        return PixelRect(left, y, left + w, y + h)
+    }
+
+    /** Lays the pill or its handle on the picture and returns the rect the picture starts under. */
+    private fun placeSessionPill(): PixelRect? {
+        barRule.visibility = GONE
+        barRule.layout(0, 0, 0, 0)
+        if (width <= 0 || height <= 0) return null
+        if (viewerModeLandingVisible || signInOpen) {
+            bar.visibility = GONE
+            pillHandle.visibility = GONE
+            switcherPanel.visibility = GONE
+            return null
+        }
+        val frame = sessionPillFrame(pillArea(closedKeyboard = false))
+        if (pillCollapsed) {
+            bar.visibility = GONE
+            pillHandle.visibility = VISIBLE
+            switcherPanel.visibility = GONE
+            pillHandle.measure(MeasureSpec.makeMeasureSpec(frame.width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(frame.height, MeasureSpec.EXACTLY))
+            pillHandle.layout(frame.left, frame.top, frame.right, frame.bottom)
+            (pillHandle.background as? GradientDrawable)?.cornerRadius = frame.height / 2f
+            return frame
+        }
+        pillHandle.visibility = GONE
+        bar.visibility = VISIBLE
+        bar.layout(frame.left, frame.top, frame.right, frame.bottom)
+        (bar.background as? GradientDrawable)?.cornerRadius = frame.height / 2f
+        if (switcherOpen) {
+            val maxW = (pillArea(closedKeyboard = false).width - 2 * dp(SessionPill.PAD_H_DP)).coerceAtLeast(frame.width)
+            switcherPanel.measure(MeasureSpec.makeMeasureSpec(maxW, MeasureSpec.AT_MOST),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+            val w = switcherPanel.measuredWidth.coerceAtLeast(frame.width)
+            val left = frame.left + (frame.width - w) / 2
+            val top = frame.bottom + dp(SessionPill.GAP_DP)
+            switcherPanel.visibility = VISIBLE
+            switcherPanel.layout(left, top, left + w, top + switcherPanel.measuredHeight)
+            (switcherPanel.background as? GradientDrawable)?.cornerRadius = dp(SessionPill.HEIGHT_DP).toFloat() / 2f
+        } else {
+            switcherPanel.visibility = GONE
+            switcherPanel.layout(0, 0, 0, 0)
+        }
+        return frame
     }
 
     private fun buildChrome() {
@@ -2906,6 +3109,10 @@ class StreamView(
             val y = ev.y.toInt()
             val now = dockClock()
             val onPicture = dockOffered && displayedSlot.contains(x, y)
+            if (switcherOpen && !viewerMirrorMode && !hits(switcherPanel, x, y) && !hits(switcherButton, x, y)) {
+                switcherOpen = false
+                switcherPanel.visibility = GONE
+            }
             if (dockOffered && dockPresence.shown) {
                 val onDock = dockBar.visibility == VISIBLE && x >= dockBar.left && x < dockBar.right &&
                     y >= dockBar.top && y < dockBar.bottom
@@ -3068,7 +3275,7 @@ class StreamView(
             else -> detail
         }
         if (windowTitle.text.toString() != subtitle) windowTitle.text = subtitle
-        windowTitle.visibility = if (subtitle.isNotEmpty() && subtitle != target) VISIBLE else GONE
+        windowTitle.visibility = if (!viewerMirrorMode) GONE else if (subtitle.isNotEmpty() && subtitle != target) VISIBLE else GONE
         if (iconBundle != window?.bundleID) {
             iconBundle = window?.bundleID
             refreshAppIcon(iconBundle)
@@ -3164,6 +3371,7 @@ class StreamView(
             }
         }
         refreshOverflowRows?.invoke()
+        if (!viewerMirrorMode && ::dockOverflow.isInitialized) applySessionPillContents()
     }
 
     private fun updateWindowTabs() {
@@ -4025,7 +4233,8 @@ class StreamView(
 
     private fun pictureSlot(): PixelRect {
         val safe = PixelRect(safeLeft, safeTop, width - safeRight, liveBottom())
-        val barRect = PixelRect(bar.left, bar.top, bar.right, bar.bottom)
+        val chrome = chromeView()
+        val barRect = PixelRect(chrome.left, chrome.top, chrome.right, chrome.bottom)
         return StreamPicture.usableSlot(picturePane(), safe, barRect, controlBand(), terminalKeysBounds)
     }
 
@@ -4048,7 +4257,8 @@ class StreamView(
     private fun pickerPane(inline: Boolean): PixelRect? {
         val safe = PixelRect(safeLeft, safeTop, width - safeRight, liveBottom())
         val clear = terminalFoldLayout.clearPanes(safe)
-        val barRect = PixelRect(bar.left, bar.top, bar.right, bar.bottom)
+        val chrome = chromeView()
+        val barRect = PixelRect(chrome.left, chrome.top, chrome.right, chrome.bottom)
         val panes = if (inline) clear.map { StreamPicture.usableSlot(it, safe, barRect, null, null) } else clear
         if (terminalFoldLayout.pose == FoldPose.TABLETOP) {
             return controlsPane(panes.asReversed(), minWidth = dp(DesignTokens.MinTarget.ANDROID),
@@ -4064,8 +4274,6 @@ class StreamView(
     private fun keyboardCropsPicture() = !wholeHost &&
         (imeBottom > systemBottom || height < streamWindowHeight - systemBottom)
 
-    private fun pictureFitRoom() = if (viewerMirrorMode || wholeHost || canOpenTerminalKeyboard()) pictureRoom() else fitPicturePixels().toRectF()
-
     private fun keyboardCrop(slot: PixelRect, fit: RectF = pictureFitRoom()): Boolean =
         keyboardCropsPicture() && (slot.top > fit.top || slot.bottom < fit.bottom)
 
@@ -4073,6 +4281,12 @@ class StreamView(
     private fun pictureScale() = if (viewerMirrorMode) mirrorScale else PictureScale.FIT
 
     private fun RectF.toBox() = PictureBox(left, top, right, bottom)
+
+    /**
+     * The live slot under the pill. Aspect-fit uses this same rectangle, so the picture meets
+     * the left and right edges or the top and bottom, and is centred on the other axis.
+     */
+    private fun pictureFitRoom() = pictureRoom()
 
     private fun projectPicture(slot: PixelRect, applyKeyboardPan: Boolean = true): StreamPicture {
         val room = pictureFitRoom()
@@ -4208,13 +4422,13 @@ class StreamView(
         val minimum = dp(if (composerOpen) 196 else 72) + (controlsKeys?.height ?: 0)
         // The terminal keys can sit next to the IME even if the app bar must move across the hinge.
         val pane = headerPane(safe, minimum)
-        chromeInPicture = pane?.overlaps(foldLayout.picture) == true
+        chromeInPicture = if (viewerMirrorMode) pane?.overlaps(foldLayout.picture) == true else true
         val paneLeft = max(safeLeft, pane?.left ?: 0)
         val paneRight = min(width - safeRight, pane?.right ?: width)
         val top = max(safeTop, pane?.top ?: 0) + verticalGap
         val paneBottom = min(safeBottom, pane?.bottom ?: height)
         val bottom = paneBottom - verticalGap
-        val barRect = if (paneRight > paneLeft && bottom > top) {
+        val barRect = if (!viewerMirrorMode) placeSessionPill() else if (paneRight > paneLeft && bottom > top) {
             measureHeaderSlots(PixelRect(paneLeft, top, paneRight, bottom), terminalFoldLayout)
             // Slot widths and relative margins can change while the actual bar bounds stay identical.
             bar.forceLayout()
@@ -4389,15 +4603,16 @@ class StreamView(
             val bottom = safeBottom - gap
             val requestedHeight = (windowHeight * 0.2f).toInt().coerceIn(dp(84), dp(150))
             val picture = picturePane()
-            val floor = if (keyboardClosed) hostChromeCut(picture) else bar.bottom
+            val chrome = chromeView()
+            val floor = if (keyboardClosed) hostChromeCut(picture) else chrome.bottom
             val top = (bottom - requestedHeight).coerceAtLeast(floor + gap)
-            val left = if (keyboardClosed) safeLeft else bar.left
-            val right = if (keyboardClosed) width - safeRight else bar.right
+            val left = if (keyboardClosed || !viewerMirrorMode) safeLeft else bar.left
+            val right = if (keyboardClosed || !viewerMirrorMode) width - safeRight else bar.right
             if (bottom - top < dp(DesignTokens.MinTarget.ANDROID) || right <= left) return null
             return PixelRect(left, top, right, bottom)
         }
         val moved = if (keyboardClosed) hostHeaderPane()?.overlaps(foldLayout.picture) == true else chromeInPicture
-        val barBottom = if (keyboardClosed) hostBarRect().bottom else bar.bottom
+        val barBottom = if (keyboardClosed) hostBarRect().bottom else chromeView().bottom
         val top = if (moved) c.top else max(c.top, barBottom)
         val bottom = min(c.bottom, safeBottom)
         val left = max(c.left, safeLeft)
@@ -4417,6 +4632,7 @@ class StreamView(
 
     /** Where the app bar sits with the software keyboard closed. */
     private fun hostBarRect(): PixelRect {
+        if (!viewerMirrorMode && width > 0) return sessionPillFrame(pillArea(closedKeyboard = true))
         val gap = dp(DesignTokens.Space.SM_DP)
         val pane = hostHeaderPane()
         val paneLeft = max(safeLeft, pane?.left ?: 0)

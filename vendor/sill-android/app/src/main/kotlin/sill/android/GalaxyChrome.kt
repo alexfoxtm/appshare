@@ -3,8 +3,12 @@ package sill.android
 import android.app.AlertDialog
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
@@ -23,6 +27,25 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import sill.protocol.DesignTokens
 import kotlin.math.roundToInt
+
+/**
+ * The session pill, measured to sit on the picture instead of the shared full-width bars.
+ * Capsule radius, a short height and a translucent fill replace [DesignTokens] on this screen.
+ */
+internal object SessionPill {
+    const val HEIGHT_DP = 48
+    const val BUTTON_DP = 40
+    const val ICON_DP = 28
+    const val PAD_H_DP = 8
+    const val PAD_V_DP = 4
+    const val GAP_DP = 4
+    const val TOP_GAP_DP = 8
+    const val HANDLE_WIDTH_DP = 72
+    const val HANDLE_HEIGHT_DP = 28
+    /** Dark glass, lighter than the canvas so the capsule reads on the picture and on the bars. */
+    const val FILL = 0xF03A3A3C.toInt()
+    const val STROKE = 0x55FFFFFF
+}
 
 /** Material 3 presentation for AppShare's native Android Views. */
 internal object GalaxyChrome {
@@ -195,6 +218,46 @@ internal object GalaxyChrome {
         params.y = y
         window.attributes = params
     }
+
+    /** A capsule. The corner is half the laid-out height so the pill stays round as it grows. */
+    fun sessionCapsule(context: Context): GradientDrawable = GradientDrawable().apply {
+        setColor(SessionPill.FILL)
+        cornerRadius = dp(context, SessionPill.HEIGHT_DP).toFloat()
+        setStroke(dp(context, 1).coerceAtLeast(1), SessionPill.STROKE)
+    }
+
+    /** Chevron for the session pill. [up] collapses the pill; down is the handle that brings it back. */
+    fun chevron(context: Context, up: Boolean): Drawable = PillChevron(up, dp(context, 18))
+}
+
+private class PillChevron(private val up: Boolean, private val pixels: Int) : Drawable() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = DesignTokens.Neutral.TEXT
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    override fun draw(canvas: Canvas) {
+        val size = minOf(bounds.width(), bounds.height()).toFloat()
+        if (size <= 0f) return
+        paint.strokeWidth = (size / 10f).coerceAtLeast(2f)
+        canvas.save()
+        canvas.translate(bounds.exactCenterX(), bounds.exactCenterY())
+        if (up) canvas.scale(1f, -1f)
+        val w = size * 0.22f
+        val h = size * 0.12f
+        canvas.drawLine(-w, -h, 0f, h, paint)
+        canvas.drawLine(0f, h, w, -h, paint)
+        canvas.restore()
+    }
+
+    override fun getIntrinsicWidth() = pixels
+    override fun getIntrinsicHeight() = pixels
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+    override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) { paint.colorFilter = colorFilter }
+    @Deprecated("Deprecated in Android")
+    override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
 
 internal class GalaxyTransferBanner(
