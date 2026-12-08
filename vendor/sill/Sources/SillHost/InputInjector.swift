@@ -103,6 +103,7 @@ final class InputInjector {
                stageSuccessorOf: ((KeyStrokes.Device) -> Bool)? = nil,
                repeatAuthorization: (() -> Bool)? = nil,
                scrollAuthorization: ((CGPoint) -> Bool)? = nil) {
+        noteInputForSilence()
         // A Mac off console takes nothing from a device but the up of what it holds down (LockPolicy,
         // docs/locked-mac-plan.md): the coordinator decides first; this is the last word before a post.
         if lockReading?() == .offConsole, !releasesWhatItHolds(event, from: device) {
@@ -857,6 +858,41 @@ final class InputInjector {
         if post(event) { Stats.shared.bump("in.keyRepeat") }
     }
 
+    // MARK: Held-key silence
+
+    /// A key or a button a device holds down goes up after this long with no new input, while the
+    /// device stays connected: its up never came (its link dropped it, or the device hung), and left
+    /// down a modifier would make every later click a ⌘-click and a button every later move a drag.
+    /// About three seconds: long past the repeat's half-second device silence, short enough that a
+    /// stuck key does not linger. The leave/revoke/quit releases below stay as they are; this only
+    /// covers the quiet-but-connected case.
+    private static let heldSilenceTimeout: Double = 3
+    private var silenceTask: Task<Void, Never>?
+
+    /// Any input arrived: the silence clock starts over. Called first, so even input that goes
+    /// nowhere (off console, dropped) counts as the device still talking.
+    private func noteInputForSilence() {
+        silenceTask?.cancel()
+        // Main actor, inherited from this method, as the scroll watchdog's.
+        silenceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.heldSilenceTimeout * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.silenceWentQuiet()
+        }
+    }
+
+    /// About three seconds with no new input: let go of every held key and button, where the pointer
+    /// is for the buttons. Counted as a let-go, like a device that left. A late up that arrives after
+    /// posts harmlessly for a key or a button already up.
+    private func silenceWentQuiet() {
+        silenceTask = nil
+        guard !keys.down.isEmpty || left.isDown || right.isDown else { return }
+        post(keys.releaseAll(), letGo: true)
+        stopRepeating()
+        if left.isDown { pointer(.leftUp, at: pointerNow()) }
+        if right.isDown { pointer(.rightUp, at: pointerNow()) }
+    }
+
     // MARK: Gestures
 
     /// A trackpad gesture's shortcut (kind 28, docs/trackpad-gestures-plan.md §7.3): the key down
@@ -876,6 +912,7 @@ final class InputInjector {
     /// Spotlight key's ⌘ once reached the text typed after it (`type`). The shortcut acts on the key
     /// down. `checkModifiersLeft` says so in the log if the table still holds the chord's modifiers.
     func chord(keyCode: UInt16, flags: UInt64) {
+        noteInputForSilence()
         // No gesture's shortcut at a locked Mac (LockPolicy): the coordinator refuses it first.
         if lockReading?().locked == true { Stats.shared.bump("in.locked"); return }
         if !dryRun { remindAboutAccessibilityIfNeeded() }
