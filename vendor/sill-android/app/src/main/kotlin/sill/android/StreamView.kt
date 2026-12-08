@@ -3881,8 +3881,11 @@ class StreamView(
             if (list?.galaxyUpdate == AppUpdate.GENERATION) add("macUpdate")
             if (!viewerMirrorMode && frameOffer != null) add("fullFrameRate")
         }
-        val panel = SessionSheet(context)
-        val sheet = AlertDialog.Builder(context).setView(panel).create()
+        val menu = PillMenu(context)
+        val sheet = AlertDialog.Builder(context).setView(menu).create()
+        val view = menu.section("View")
+        val app = menu.section("App")
+        val session = menu.section("Session")
         fun current() = hostList?.launchID == list?.launchID &&
             hostList?.active == list?.active && hostList?.scopedWindowSwitch == list?.scopedWindowSwitch &&
             hostList?.locked == list?.locked && hostList?.offConsole == list?.offConsole
@@ -3891,15 +3894,6 @@ class StreamView(
                 sheet.dismiss()
                 action()
             }
-        }
-        fun row(parent: LinearLayout, label: String, icon: ViewerGlyph, nav: Boolean = false,
-                primary: Boolean = false, tile: Boolean = false, action: () -> Unit): Button {
-            val tone = if (primary) GalaxyChrome.Tone.FILLED else GalaxyChrome.Tone.TEXT
-            val button = panel.command(label, icon, nav, tone, tile) {
-                perform(action)
-            }
-            parent.addView(button, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-            return button
         }
         fun windowChoices() {
             if (list == null || !current()) return
@@ -3932,107 +3926,61 @@ class StreamView(
             picker.setOnDismissListener { if (controlsMenu === picker) controlsMenu = null }
             GalaxyChrome.show(picker, sheet = true, anchor = this, workspace = ::sessionSheetWorkspace)
         }
-        val overflow = panel.group()
         if (canChangeViewerMode) {
-            row(panel.group(), context.getString(R.string.viewer_change_view), ViewerGlyph.VIEWS, nav = true,
-                action = ::showViewerModeOptions)
-        }
-        val mirrorGroup = if (viewerMirrorMode) panel.group() else null
-        val mirrorCaption = mirrorGroup?.let { group ->
-            panel.caption(mirrorStatus()).apply {
-                accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
-                val gutter = dp(DesignTokens.Layout.GUTTER_DP)
-                setPaddingRelative(gutter, dp(DesignTokens.Space.SM_DP), gutter, dp(DesignTokens.Space.SM_DP))
-                group.addView(this)
+            view.row(context.getString(R.string.viewer_change_view), ViewerGlyph.VIEWS, nav = true) {
+                perform(::showViewerModeOptions)
             }
         }
-        val controlRow = mirrorGroup?.let { row(it, "", ViewerGlyph.POINTER, action = ::requestMirrorControl) }
-        val controlHelp = mirrorGroup?.let { group ->
-            panel.caption(context.getString(R.string.viewer_mirror_accessibility_required)).apply {
-                val gutter = dp(DesignTokens.Layout.GUTTER_DP)
-                setPaddingRelative(gutter, 0, gutter, dp(DesignTokens.Space.SM_DP))
-                group.addView(this)
+        val slots = Surfaces.visible(Surfaces.SESSION_MORE, caps)
+        for (slot in slots) {
+            when (slot.id) {
+                "chooseWindow" -> app.row(slot.label, ViewerGlyph.WINDOW, nav = true) { perform(onChooseWindow) }
+                // The pill already shows the switcher. This row is the explicit window list.
+                "switchWindow" -> app.row(slot.label, ViewerGlyph.WINDOW, nav = true) { perform(::windowChoices) }
+                "fitWindow" -> view.row(slot.label, ViewerGlyph.FIT) { perform(::resetZoom) }
+                "zoomIn" -> view.row(slot.label, ViewerGlyph.ZOOM_IN) { perform { changeZoom(1.25f) } }
+                "zoomOut" -> view.row(slot.label, ViewerGlyph.ZOOM_OUT) { perform { changeZoom(0.8f) } }
+                "showTrackpad", "hideTrackpad" -> view.row(slot.label, ViewerGlyph.TRACKPAD) { perform(::toggleTrackpad) }
+                "fullFrameRate" -> if (frameOffer != null) {
+                    view.toggle(slot.label, frameOffer.full, ViewerGlyph.FRAME_RATE) { full ->
+                        perform { if (current()) onFullFrameRate(frameOffer, full) }
+                    }
+                }
+                "settings" -> session.row(slot.label, ViewerGlyph.SETTINGS, nav = true) { perform(::showSettings) }
+                "update" -> session.row(slot.label, ViewerGlyph.DOWNLOAD) { perform(onUpdateFromMac) }
+                "closeWindow" -> menu.footerRow(slot.label, ViewerGlyph.CLOSE) {
+                    perform { if (list != null && fieldStamp == renderedStamp) onCloseWindow(list, renderedStamp) }
+                }
+                "quitApp" -> menu.footerRow(slot.label, ViewerGlyph.POWER) {
+                    perform { if (list != null && fieldStamp == renderedStamp) onQuitApp(list, renderedStamp) }
+                }
+                "disconnect" -> menu.footerRow(slot.label, ViewerGlyph.DISCONNECT) { perform(onDisconnect) }
             }
         }
-        val galleryRow = mirrorGroup?.let {
-            row(it, context.getString(R.string.viewer_window_gallery), ViewerGlyph.WINDOW, nav = true,
-                action = { if (mirrorGalleryAvailable && hasMirrorPicture()) onMirrorGallery() })
+        if (viewerModeChoices == null && slots.any { it.id == "switchWindow" } && list != null &&
+            list.siblingWindowPreviews != null) {
+            val enabled = list.siblingWindowPreviews == true
+            view.row(if (enabled) "Hide Other Window Previews" else "Show More Window Previews", ViewerGlyph.WINDOW) {
+                perform { if (current() && fieldStamp == renderedStamp) onSiblingWindowPreviews(list, !enabled) }
+            }
         }
-        val displayRow = mirrorGroup?.let { row(it, "", ViewerGlyph.MIRROR, nav = true, action = ::showMirrorDisplays) }
-        val spaceRow = mirrorGroup?.let { row(it, "", ViewerGlyph.VIEWS, nav = true, action = ::showMirrorSpaces) }
-        val mirrorAudioRow = mirrorGroup?.let { row(it, "", ViewerGlyph.SPEAKER, action = ::toggleMirrorAudio) }
-        val closeOverviewRow = mirrorGroup?.let { row(it, context.getString(R.string.viewer_mirror_close_overview), ViewerGlyph.CLOSE) {
-            if (mirrorOverviewCloseAvailable) onCloseMirrorOverview()
-        } }
-        val keyboardRow = mirrorGroup?.let { row(it, "", ViewerGlyph.KEYBOARD) { toggleMirrorKeyboard(fromSheet = true) } }
-        val trackpadRow = mirrorGroup?.let { row(it, "", ViewerGlyph.TRACKPAD) {
-            if (canSendMirrorInput()) toggleTrackpad()
-        } }
-        val overflowRows = listOf(menusButton to ViewerGlyph.APP_MENU, keyboardButton to ViewerGlyph.KEYBOARD,
-            macTerminalButton to ViewerGlyph.TERMINAL).map { (button, glyph) ->
-            button to row(overflow, button.contentDescription.toString(), glyph) {
-                if (current() && fieldStamp == renderedStamp && bar.visibility == VISIBLE &&
-                    button.visibility == GONE && button in offeredHeaderActions && button.isEnabled) {
-                    if (button === keyboardButton) toggleKeyboard { current() && fieldStamp == renderedStamp }
-                    else button.performClick()
+        if (slots.any { it.id == "disconnect" } && list?.virtualDesktop == 1) {
+            view.row("Fit the panel", ViewerGlyph.WINDOW) {
+                perform {
+                    if (current()) {
+                        virtualDesktopCustomWidth = null
+                        virtualDesktopCustomHeight = null
+                        onVirtualDesktopCustom?.invoke(null, null)
+                    }
                 }
             }
-        }
-        val refreshRows = {
-            mirrorCaption?.text = mirrorStatus()
-            galleryRow?.visibility = if (mirrorGalleryAvailable && hasMirrorPicture()) VISIBLE else GONE
-            fun mirrorRow(item: Button?, button: ImageButton) {
-                item ?: return
-                item.visibility = if (button in offeredHeaderActions) VISIBLE else GONE
-                item.isEnabled = button.isEnabled
-                item.text = button.contentDescription
-            }
-            displayRow?.apply {
-                visibility = if (mirrorActionsAvailable() && (mirrorControls?.displays?.size ?: 0) > 1) VISIBLE else GONE
-                isEnabled = !mirrorChanging()
-                text = mirrorDisplayName()?.let { context.getString(R.string.viewer_mirror_selected_display, it) }
-                    ?: context.getString(R.string.viewer_mirror_display)
-            }
-            val spaces = mirrorControls?.spaces
-            spaceRow?.apply {
-                visibility = if (spaces != null && mirrorActionsAvailable()) VISIBLE else GONE
-                isEnabled = canSendMirrorInput() && (spaces?.ids?.size ?: 0) > 1
-                if (spaces != null) {
-                    text = context.getString(R.string.viewer_mirror_space_current,
-                        spaces.ids.indexOf(spaces.current) + 1, spaces.ids.size)
-                }
-            }
-            val showsControl = mirrorActionsAvailable() && mirrorControls != null
-            controlRow?.apply {
-                visibility = if (showsControl && mirrorControls?.automaticControl == false) VISIBLE else GONE
-                isEnabled = mirrorControlButton.isEnabled
-                text = mirrorControlButton.contentDescription
-            }
-            controlHelp?.visibility = if (showsControl && mirrorControls?.canControl == false) VISIBLE else GONE
-            closeOverviewRow?.visibility = if (mirrorActionsAvailable() && mirrorOverviewCloseAvailable) VISIBLE else GONE
-            mirrorAudioRow?.apply {
-                visibility = if (mirrorAudioGrant() != null) VISIBLE else GONE
-                text = mirrorAudioLabel()
-            }
-            mirrorRow(keyboardRow, mirrorKeyboardButton)
-            trackpadRow?.visibility = if (canSendMirrorInput()) VISIBLE else GONE
-            trackpadRow?.setText(if (trackpadVisible()) R.string.viewer_mirror_hide_trackpad else R.string.viewer_mirror_show_trackpad)
-            for ((button, item) in overflowRows) {
-                item.visibility = if (button in offeredHeaderActions && button.visibility == GONE) VISIBLE else GONE
-                item.isEnabled = button.isEnabled
-                if (item.text != button.contentDescription) {
-                    item.text = button.contentDescription
-                    item.contentDescription = button.contentDescription
-                }
-            }
-            overflow.visibility = if (overflowRows.any { it.second.visibility == VISIBLE }) VISIBLE else GONE
-        }
-        val groups = Surfaces.visible(Surfaces.SESSION_MORE, caps).groupBy { it.group }
-        for (slots in groups.values) {
-            if (!viewerMirrorMode && slots.any { it.id == "disconnect" } && list?.virtualDesktop == 1) {
-                val sizes = panel.group("Virtual display size")
-                fun sizeRow(label: String, width: Double?, height: Double?) {
-                    row(sizes, label, ViewerGlyph.WINDOW) {
+            for ((label, width, height) in listOf(
+                Triple("1280×800", 1280.0, 800.0),
+                Triple("1600×900", 1600.0, 900.0),
+                Triple("1920×1080", 1920.0, 1080.0),
+            )) {
+                view.row(label, ViewerGlyph.WINDOW) {
+                    perform {
                         if (current()) {
                             virtualDesktopCustomWidth = width
                             virtualDesktopCustomHeight = height
@@ -4040,70 +3988,47 @@ class StreamView(
                         }
                     }
                 }
-                sizeRow("Fit the panel", null, null)
-                sizeRow("1280×800", 1280.0, 800.0)
-                sizeRow("1600×900", 1600.0, 900.0)
-                sizeRow("1920×1080", 1920.0, 1080.0)
             }
-            if (slots.singleOrNull()?.id == "disconnect") {
-                panel.disconnectFooter(slots.single().label) { perform(onDisconnect) }
-                continue
-            }
-            val group = panel.group()
-            // Keep the primary app choice above any displaced toolbar commands.
-            if (slots.any { it.id == "chooseWindow" || it.id == "switchWindow" }) {
-                panel.body.removeView(overflow)
-                panel.body.addView(overflow)
-            }
-            var strip: LinearLayout? = null
-            for (slot in slots) {
-                if (viewerMirrorMode && (slot.id == "showTrackpad" || slot.id == "hideTrackpad")) continue
-                val tile = slot.id in setOf("fitWindow", "zoomIn", "zoomOut", "closeWindow", "quitApp")
-                val parent = if (tile) strip ?: panel.commandStrip(group).also { strip = it } else group
-                when (slot.id) {
-                    "chooseWindow", "switchWindow" -> row(parent, slot.label, ViewerGlyph.WINDOW,
-                        nav = true, primary = slot == slots.first(),
-                        action = if (slot.id == "chooseWindow") onChooseWindow else ::windowChoices)
-                    "fitWindow" -> row(parent, if (viewerMirrorMode) context.getString(R.string.viewer_mirror_fit) else slot.label,
-                        ViewerGlyph.FIT, tile = true, action = ::resetZoom)
-                    "zoomIn" -> row(parent, slot.label, ViewerGlyph.ZOOM_IN, tile = true) { changeZoom(1.25f) }
-                    "zoomOut" -> row(parent, slot.label, ViewerGlyph.ZOOM_OUT, tile = true) { changeZoom(0.8f) }
-                    "showTrackpad", "hideTrackpad" -> {
-                        panel.divider(group)
-                        row(parent, slot.label, ViewerGlyph.TRACKPAD, action = ::toggleTrackpad)
-                    }
-                    "fullFrameRate" -> if (frameOffer != null) {
-                        panel.divider(group, DesignTokens.Layout.TEXT_RAIL_DP)
-                        group.addView(panel.toggle(slot.label, frameOffer.full, ViewerGlyph.FRAME_RATE) { full ->
-                            perform { if (current()) onFullFrameRate(frameOffer, full) }
-                        })
-                    }
-                    "settings" -> row(parent, slot.label, ViewerGlyph.SETTINGS, nav = true, action = ::showSettings)
-                    "update" -> row(parent, slot.label, ViewerGlyph.DOWNLOAD, action = onUpdateFromMac)
-                    "closeWindow" -> row(parent, slot.label, ViewerGlyph.CLOSE, tile = true) {
-                        if (list != null && fieldStamp == renderedStamp) onCloseWindow(list, renderedStamp)
-                    }
-                    "quitApp" -> row(parent, slot.label, ViewerGlyph.POWER, tile = true) {
-                        if (list != null && fieldStamp == renderedStamp) onQuitApp(list, renderedStamp)
-                    }
-                }
-            }
-            if (viewerModeChoices == null && slots.any { it.id == "switchWindow" } && list != null &&
-                list.siblingWindowPreviews != null) {
-                val enabled = list.siblingWindowPreviews == true
-                row(group, if (enabled) "Hide Other Window Previews" else "Show More Window Previews", ViewerGlyph.WINDOW) {
-                    if (current() && fieldStamp == renderedStamp) onSiblingWindowPreviews(list, !enabled)
+        }
+        fun overflowRow(button: ImageButton, glyph: ViewerGlyph) = app.row(button.contentDescription?.toString().orEmpty(), glyph) {
+            perform {
+                if (current() && fieldStamp == renderedStamp && bar.visibility == VISIBLE &&
+                    button.visibility == GONE && button in offeredHeaderActions && button.isEnabled) {
+                    if (button === keyboardButton) toggleKeyboard { current() && fieldStamp == renderedStamp }
+                    else button.performClick()
                 }
             }
         }
+        val menusRow = overflowRow(menusButton, ViewerGlyph.APP_MENU)
+        app.row("Microphone", ViewerGlyph.SPEAKER) { perform(::showSettings) }
+        val overflowRows = listOf(
+            menusButton to menusRow,
+            keyboardButton to overflowRow(keyboardButton, ViewerGlyph.KEYBOARD),
+            macTerminalButton to overflowRow(macTerminalButton, ViewerGlyph.TERMINAL),
+        )
+        val refreshRows = {
+            for ((button, item) in overflowRows) {
+                val offered = button in offeredHeaderActions && button.visibility == GONE
+                item.visibility = if (offered) VISIBLE else GONE
+                item.isEnabled = button.isEnabled
+                val label = button.contentDescription?.toString().orEmpty()
+                if (label.isNotEmpty() && item.text != label) {
+                    item.text = label
+                    item.contentDescription = label
+                }
+            }
+            view.sync()
+            app.sync()
+            session.sync()
+        }
         controlsMenu = sheet
         refreshOverflowRows = refreshRows
-        refreshRows()
         sheet.setOnDismissListener {
             if (controlsMenu === sheet) controlsMenu = null
             if (refreshOverflowRows === refreshRows) refreshOverflowRows = null
         }
-        GalaxyChrome.show(sheet, sheet = true, anchor = this, workspace = ::sessionSheetWorkspace, alignEndOnWidePane = true)
+        refreshRows()
+        menu.place(sheet, bar, ::sessionSheetWorkspace)
     }
 
     fun chooseAppFromSettings() {
