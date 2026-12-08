@@ -855,15 +855,16 @@ class StreamView(
 
     /** Mirror keeps its strip. App Windows is the floating pill, so this only refreshes what that strip shows. */
     private fun measureHeaderSlots(bounds: PixelRect, controls: FoldLayout) {
-        val width = bounds.width
         val pages = headerPages(bounds, controls, bar.layoutDirection == View.LAYOUT_DIRECTION_RTL)
-        val wideMirror = viewerMirrorMode && pages.size <= 1 && width >= dp(600)
-        configureMirrorHeader(viewerMirrorMode, wideMirror)
+        // The iPhone compact strip is the same at every width, including 600 dp and wider.
+        configureMirrorHeader(viewerMirrorMode, wide = false)
         if (viewerMirrorMode) {
             val page = pages.maxByOrNull { it.width } ?: bounds
-            val inset = dp(if (wideMirror) 22 else 14)
+            val inset = dp(14)
             bar.setPadding(page.left - bounds.left + inset, 0, bounds.right - page.right + inset, 0)
-            bar.minimumHeight = dp(if (resources.configuration.screenWidthDp >= 600) 86 else 78)
+            bar.minimumHeight = dp(78)
+            bar.clipChildren = true
+            bar.background = GalaxyChrome.surface(context, radiusDp = 0)
             mirrorHeaderControl(viewerModeButton, context.getString(R.string.viewer_toolbar_views)).apply {
                 isEnabled = canChangeViewerMode
                 viewerModeButton.isEnabled = isEnabled
@@ -939,10 +940,13 @@ class StreamView(
         bar.addView(keyboard)
         bar.addView(desktop)
         bar.addView(settings)
-        sessionButton.setImageDrawable(viewerIcon(ViewerGlyph.SETTINGS))
+        sessionButton.setImageDrawable(ViewerIcon(ViewerGlyph.SETTINGS, dp(22)))
+        bar.background = GalaxyChrome.surface(context, radiusDp = 0)
     }
 
     private fun mirrorHeaderControl(button: ImageButton, label: String): LinearLayout {
+        val buttonWidth = dp(64)
+        val buttonHeight = dp(58)
         val column = mirrorHeaderColumns.getOrPut(button) {
             LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
@@ -951,9 +955,11 @@ class StreamView(
                 importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
                 setOnClickListener { if (isEnabled) button.performClick() }
                 (button.parent as? ViewGroup)?.removeView(button)
-                addView(button, LinearLayout.LayoutParams(dp(48), dp(48)))
-                addView(TextView(context).apply {
-                    textSize = 12f
+                addView(button, LinearLayout.LayoutParams(buttonWidth, buttonHeight))
+                addView(TextView(context, null, 0).apply {
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    includeFontPadding = false
+                    minHeight = 0
                     gravity = Gravity.CENTER
                     setTextColor(DesignTokens.Neutral.TEXT)
                     isSingleLine = true
@@ -964,14 +970,23 @@ class StreamView(
         }
         if (button.parent !== column) {
             (button.parent as? ViewGroup)?.removeView(button)
-            column.addView(button, 0, LinearLayout.LayoutParams(dp(48), dp(48)))
+            column.addView(button, 0, LinearLayout.LayoutParams(buttonWidth, buttonHeight))
         }
-        (column.getChildAt(1) as TextView).text = label
+        (button.layoutParams as? LinearLayout.LayoutParams)?.apply {
+            width = buttonWidth
+            height = buttonHeight
+        }
+        val caption = column.getChildAt(1) as TextView
+        caption.text = label
+        caption.includeFontPadding = false
+        caption.minHeight = 0
+        caption.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        (button.drawable as? ViewerIcon)?.sized(dp(22))?.let { button.setImageDrawable(it) }
         button.visibility = VISIBLE
         button.background = RippleDrawable(ColorStateList.valueOf(DesignTokens.State.PRESS_OVERLAY),
             GalaxyChrome.surface(context, color = if (button === mirrorKeyboardButton && mirrorInput != null)
-                DesignTokens.Neutral.DIVIDER else DesignTokens.Neutral.CONTROL, radiusDp = 10),
-            GalaxyChrome.surface(context, radiusDp = 10))
+                DesignTokens.Neutral.DIVIDER else DesignTokens.Neutral.CONTROL, radiusDp = 16),
+            GalaxyChrome.surface(context, radiusDp = 16))
         return column
     }
 
@@ -1366,6 +1381,7 @@ class StreamView(
         switcherPanel.visibility = if (open) VISIBLE else GONE
         pillHandle.visibility = if (pillCollapsed) VISIBLE else GONE
         if (pillCollapsed) bar.visibility = GONE else if (bar.visibility != VISIBLE) bar.visibility = VISIBLE
+        bar.clipChildren = false
         bar.background = GalaxyChrome.sessionCapsule(context)
         val padH = dp(SessionPill.PAD_H_DP)
         val padV = dp(SessionPill.PAD_V_DP)
@@ -3511,7 +3527,7 @@ class StreamView(
                 else R.string.viewer_mirror_scale_to_fill)
             mirrorScaleButton.contentDescription = scaleLabel
             mirrorScaleButton.tooltipText = scaleLabel
-            mirrorScaleButton.setImageDrawable(viewerIcon(if (mirrorScale == PictureScale.FILL) ViewerGlyph.FIT else ViewerGlyph.FILL))
+            mirrorScaleButton.setImageDrawable(ViewerIcon(if (mirrorScale == PictureScale.FILL) ViewerGlyph.FIT else ViewerGlyph.FILL, dp(22)))
             mirrorHeaderColumns[mirrorScaleButton]?.let { (it.getChildAt(1) as? TextView)?.text = mirrorScaleLabel() }
             touch.contentDescription = context.getString(R.string.viewer_mirror_picture)
         }
@@ -4578,8 +4594,9 @@ class StreamView(
             measureHeaderSlots(PixelRect(paneLeft, top, paneRight, bottom), terminalFoldLayout)
             // Slot widths and relative margins can change while the actual bar bounds stay identical.
             bar.forceLayout()
-            measureChrome(bar, paneRight - paneLeft, bottom - top)
-            bar.layout(paneLeft, top, paneRight, top + bar.measuredHeight)
+            val barHeight = dp(78).coerceAtMost((bottom - top).coerceAtLeast(0))
+            measureChrome(bar, paneRight - paneLeft, barHeight)
+            bar.layout(paneLeft, top, paneRight, top + barHeight)
             val rule = dp(DesignTokens.Layout.HAIRLINE_DP).coerceAtLeast(1)
             barRule.visibility = bar.visibility
             barRule.layout(bar.left, bar.bottom - rule, bar.right, bar.bottom)

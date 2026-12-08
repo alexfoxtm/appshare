@@ -155,6 +155,9 @@ internal class ViewerIcon(private val glyph: ViewerGlyph, private val pixels: In
         canvas.restore()
     }
 
+    /** Same glyph and ink at another pixel size. The Mirror strip uses 22; the session pill does not. */
+    internal fun sized(pixels: Int): ViewerIcon = if (pixels == this.pixels) this else ViewerIcon(glyph, pixels, ink)
+
     override fun getIntrinsicWidth() = pixels
     override fun getIntrinsicHeight() = pixels
     override fun setAlpha(alpha: Int) { paint.alpha = alpha }
