@@ -257,6 +257,8 @@ package struct WindowPickerBroker {
         let includesAllApps: Bool
         let includesIcons: Bool
         let includesReopenLast: Bool
+        /// Mirror gallery: the list is exact windows, never an app, reopen, or installed row.
+        let exactWindowsOnly: Bool
         var page: Int
         /// Nil until a device sets a filter. An empty string is an explicit clear and is echoed.
         var query: String? = nil
@@ -264,7 +266,7 @@ package struct WindowPickerBroker {
     }
     private enum Phase {
         case pending(request: UUID, asked: TimeInterval, page: Int, includesIcons: Bool,
-                     includesReopenLast: Bool, includesAllApps: Bool)
+                     includesReopenLast: Bool, includesAllApps: Bool, exactWindowsOnly: Bool)
         case ready(Offer)
         /// Remember just the expired token briefly so a delayed choose gets a terminal answer.
         case expired(offer: UUID, until: TimeInterval)
@@ -358,7 +360,7 @@ package struct WindowPickerBroker {
         guard let key else { return .init(state: .available) }
         if let entry = entries[session], entry.key == key {
             switch entry.phase {
-            case .pending(_, _, _, _, _, let includesAllApps):
+            case .pending(_, _, _, _, _, let includesAllApps, _):
                 return .init(state: .pending, catalog: includesAllApps ? WindowPickerState.installedCatalog : nil)
             case .expired: break
             case .ready(let offer):
@@ -405,8 +407,12 @@ package struct WindowPickerBroker {
     /// frozen choices and keeps the offer id. It does not look the catalog up again. A query that fails
     /// `WindowPickerMessage.isValidQuery`, or that does not name this session's unexpired ready offer, is
     /// ignored and does not rescan.
+    ///
+    /// `exactWindowsOnly` is the Mirror gallery. Pushes for that offer keep exact windows and drop app,
+    /// reopen, and installed rows.
     package mutating func request(from session: ObjectIdentifier, key: Data, page: Int = 0, offer named: String? = nil,
                                   includesIcons: Bool = false, includesReopenLast: Bool = false, includesAllApps: Bool = false,
+                                  exactWindowsOnly: Bool = false,
                                   query: String? = nil, now: TimeInterval) -> RequestOutcome {
         if let query, !WindowPickerMessage.isValidQuery(query) { return .ignored }
         if let entry = entries[session], entry.key != key {
@@ -446,7 +452,8 @@ package struct WindowPickerBroker {
                                                            page: min(max(0, page), WindowPickerState.maxPages - 1),
                                                            includesIcons: includesIcons,
                                                            includesReopenLast: includesReopenLast,
-                                                           includesAllApps: includesAllApps))
+                                                           includesAllApps: includesAllApps,
+                                                           exactWindowsOnly: exactWindowsOnly))
         lastPush[session] = nil
         return .lookup(request)
     }
@@ -454,7 +461,7 @@ package struct WindowPickerBroker {
     /// The pending request still belongs to this session and its deadline has not passed.
     package func isLookingUp(_ request: UUID, for session: ObjectIdentifier, key: Data, now: TimeInterval) -> Bool {
         guard let entry = entries[session], entry.key == key,
-              case .pending(let pending, let asked, _, _, _, _) = entry.phase else { return false }
+              case .pending(let pending, let asked, _, _, _, _, _) = entry.phase else { return false }
         return pending == request && now - asked < Self.lookupTimeout
     }
 
@@ -466,56 +473,116 @@ package struct WindowPickerBroker {
                                now: TimeInterval) -> ObjectIdentifier? {
         guard let (session, entry) = entries.first(where: {
             isLookingUp(request, for: $0.key, key: $0.value.key, now: now)
-        }), case .pending(_, _, let page, let includesIcons, let includesReopenLast, let includesAllApps) = entry.phase else { return nil }
-        let listed = Self.listedSources(sources, includesReopenLast: includesReopenLast, includesAllApps: includesAllApps)
+        }), case .pending(_, _, let page, let includesIcons, let includesReopenLast, let includesAllApps, let exactWindowsOnly) = entry.phase else { return nil }
+        let reopenLast = includesReopenLast && !exactWindowsOnly
+        let allApps = includesAllApps && !exactWindowsOnly
+        let catalogSources = exactWindowsOnly ? sources.filter(\.isExactWindow) : sources
+        let listed = Self.listedSources(catalogSources, includesReopenLast: reopenLast, includesAllApps: allApps)
         let (appIDs, icons) = Self.makeAppIDsAndIcons(for: listed, includesIcons: includesIcons,
                                                       iconsByPID: iconsByPID, iconsByBundle: iconsByBundle,
                                                       closedAppIcon: closedAppIcon, installedIcons: installedIcons,
                                                       reusing: nil)
         var offer = Offer(id: UUID(), choices: listed.map { (id: UUID(), source: $0) }, appIDs: appIDs,
-                          icons: icons, expires: now + Self.offerLifetime, includesAllApps: includesAllApps,
-                          includesIcons: includesIcons, includesReopenLast: includesReopenLast, page: 0)
+                          icons: icons, expires: now + Self.offerLifetime, includesAllApps: allApps,
+                          includesIcons: includesIcons, includesReopenLast: reopenLast,
+                          exactWindowsOnly: exactWindowsOnly, page: 0)
         offer.page = min(page, offer.pageCount - 1)
         entries[session] = Entry(key: entry.key, phase: .ready(offer))
         lastPush[session] = now
         return session
     }
 
-    /// Host push: refresh every ready list from a fresh catalog sweep, throttled to about once a
-    /// second per session. A session whose visible rows are unchanged keeps its offer untouched;
-    /// a changed one keeps its offer id (so the waiting list still admits it), its filter and its
-    /// page when the page still exists, extends its lifetime, and reuses stable choice and app ids
-    /// for rows that persisted. Returns the sessions whose list changed and should be published.
-    /// Pending lookups, picks, handoffs, denials and spacing are untouched, so the sibling refresh
-    /// during an active share and the close fallback that takes a sibling window keep working.
-    package mutating func refreshReadyOffers(sources: [Source], iconsByPID: [Int32: Data] = [:],
-                                            iconsByBundle: [String: Data] = [:],
-                                            closedAppIcon: Data? = nil, installedIcons: [String: Data] = [:],
-                                            now: TimeInterval) -> Set<ObjectIdentifier> {
-        var changed: Set<ObjectIdentifier> = []
-        for (session, entry) in Array(entries) {
-            guard case .ready(let offer) = entry.phase else { continue }
-            guard now < offer.expires else { continue }
-            if let last = lastPush[session], now - last < Self.pushSpacing { continue }
-            lastPush[session] = now
-            let listed = Self.listedSources(sources, includesReopenLast: offer.includesReopenLast,
-                                            includesAllApps: offer.includesAllApps)
-            if listed == offer.choices.map(\.source) { continue }
-            let (appIDs, icons) = Self.makeAppIDsAndIcons(for: listed, includesIcons: offer.includesIcons,
-                                                          iconsByPID: iconsByPID, iconsByBundle: iconsByBundle,
-                                                          closedAppIcon: closedAppIcon, installedIcons: installedIcons,
-                                                          reusing: offer)
-            let next = Offer(id: offer.id, choices: Self.reusedChoiceIDs(for: listed, reusing: offer),
-                             appIDs: appIDs, icons: icons, expires: now + Self.offerLifetime,
-                             includesAllApps: offer.includesAllApps, includesIcons: offer.includesIcons,
-                             includesReopenLast: offer.includesReopenLast,
-                             page: min(offer.page, max(0, Self.pageCount(for: listed.count) - 1)),
-                             query: offer.query)
-            entries[session] = Entry(key: entry.key, phase: .ready(next))
-            changed.insert(session)
+    /// One session's catalog for a host push. `running` may be shared across sessions; a
+    /// `.closedApp` row in it is ignored. `closedApp` is this session's reopen-last row only.
+    /// `installed` is merged, alphabetically, only into an All Apps offer.
+    package struct PushCatalog: Sendable {
+        package var running: [Source]
+        package var installed: [Source]
+        package var closedApp: Source?
+        package var iconsByPID: [Int32: Data]
+        package var iconsByBundle: [String: Data]
+        package var closedAppIcon: Data?
+        package var installedIcons: [String: Data]
+
+        package init(running: [Source], installed: [Source] = [], closedApp: Source? = nil,
+                     iconsByPID: [Int32: Data] = [:], iconsByBundle: [String: Data] = [:],
+                     closedAppIcon: Data? = nil, installedIcons: [String: Data] = [:]) {
+            self.running = running
+            self.installed = installed
+            self.closedApp = closedApp
+            self.iconsByPID = iconsByPID
+            self.iconsByBundle = iconsByBundle
+            self.closedAppIcon = closedAppIcon
+            self.installedIcons = installedIcons
         }
+    }
+
+    /// Host push for one ready chooser, throttled to about once a second for that session.
+    /// Other sessions keep their offers and their push times, so a second session can be
+    /// refreshed in the same second from its own catalog.
+    ///
+    /// Reopen-last uses only `catalog.closedApp`. An All Apps offer is rebuilt alphabetically
+    /// from this session's running rows plus its installed rows. A Mirror gallery offer keeps
+    /// exact windows only. Unchanged rows keep the offer. A changed list keeps its offer id,
+    /// filter, and page when that page still exists, and reuses stable choice and app ids.
+    /// Pending lookups, picks, handoffs, denials and spacing are untouched.
+    /// Returns whether this session's published rows changed.
+    @discardableResult
+    package mutating func refreshReadyOffer(for session: ObjectIdentifier, key: Data,
+                                           catalog: PushCatalog, now: TimeInterval) -> Bool {
+        guard let entry = entries[session], entry.key == key,
+              case .ready(let offer) = entry.phase, now < offer.expires else { return false }
+        if let last = lastPush[session], now - last < Self.pushSpacing { return false }
+        lastPush[session] = now
+        let listed = Self.pushedSources(for: offer, catalog: catalog)
+        if listed == offer.choices.map(\.source) {
+            boundPush()
+            return false
+        }
+        let (appIDs, icons) = Self.makeAppIDsAndIcons(for: listed, includesIcons: offer.includesIcons,
+                                                      iconsByPID: catalog.iconsByPID, iconsByBundle: catalog.iconsByBundle,
+                                                      closedAppIcon: catalog.closedAppIcon, installedIcons: catalog.installedIcons,
+                                                      reusing: offer)
+        let next = Offer(id: offer.id, choices: Self.reusedChoiceIDs(for: listed, reusing: offer),
+                         appIDs: appIDs, icons: icons, expires: now + Self.offerLifetime,
+                         includesAllApps: offer.includesAllApps, includesIcons: offer.includesIcons,
+                         includesReopenLast: offer.includesReopenLast, exactWindowsOnly: offer.exactWindowsOnly,
+                         page: min(offer.page, max(0, Self.pageCount(for: listed.count) - 1)),
+                         query: offer.query)
+        entries[session] = Entry(key: entry.key, phase: .ready(next))
         boundPush()
-        return changed
+        return true
+    }
+
+    /// Rows this offer publishes from this session's catalog. A closed-app row carried in
+    /// `running` is dropped so one pairing's last app cannot ride into another pairing.
+    private static func pushedSources(for offer: Offer, catalog: PushCatalog) -> [Source] {
+        let withoutClosed = catalog.running.filter { source in
+            if case .closedApp = source.kind { return false }
+            return true
+        }
+        if offer.exactWindowsOnly {
+            return listedSources(withoutClosed.filter(\.isExactWindow),
+                                 includesReopenLast: false, includesAllApps: false)
+        }
+        if offer.includesAllApps {
+            let running = withoutClosed.filter { source in
+                if case .installedApp = source.kind { return false }
+                return true
+            }
+            let carried = withoutClosed.filter { source in
+                if case .installedApp = source.kind { return true }
+                return false
+            }
+            let merged = WindowPickerCatalog.withInstalledApps(running: running,
+                                                               installed: catalog.installed + carried)
+            return listedSources(merged, includesReopenLast: false, includesAllApps: true)
+        }
+        var running = withoutClosed
+        if offer.includesReopenLast, let closed = catalog.closedApp, case .closedApp = closed.kind {
+            running.append(closed)
+        }
+        return listedSources(running, includesReopenLast: offer.includesReopenLast, includesAllApps: false)
     }
 
     private static func listedSources(_ sources: [Source], includesReopenLast: Bool,
@@ -666,7 +733,7 @@ package struct WindowPickerBroker {
                                       supersedingOffer: Bool = false) -> Ticket? {
         if !supersedingOffer, let entry = entries[session] {
             switch entry.phase {
-            case .pending(_, let asked, _, _, _, _) where now - asked < Self.lookupTimeout: return nil
+            case .pending(_, let asked, _, _, _, _, _) where now - asked < Self.lookupTimeout: return nil
             case .ready(let offer) where now < offer.expires: return nil
             default: break
             }
@@ -754,7 +821,7 @@ package struct WindowPickerBroker {
         var changed = false
         for (session, entry) in entries {
             switch entry.phase {
-            case .pending(_, let asked, _, _, _, _) where now - asked >= Self.lookupTimeout:
+            case .pending(_, let asked, _, _, _, _, _) where now - asked >= Self.lookupTimeout:
                 entries[session] = nil
                 changed = true
             case .ready(let offer) where now >= offer.expires:
@@ -780,7 +847,7 @@ package struct WindowPickerBroker {
         if denied.count != shown { changed = true }
         lastRequest = lastRequest.filter { now - $0.value < Self.requestSpacing }
         lastInstalledRequest = lastInstalledRequest.filter { now - $0.value < Self.requestSpacing }
-        lastPush = lastPush.filter { session in
+        lastPush = lastPush.filter { session, _ in
             guard let entry = entries[session], case .ready(let offer) = entry.phase else { return false }
             return now < offer.expires
         }
