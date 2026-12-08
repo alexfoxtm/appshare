@@ -10482,6 +10482,45 @@ extension StreamCoordinator {
         }
     }
 
+    /// A scoped restart try wakes the display first when `ScopedCaptureRecovery.wakesFirst` says so
+    /// (Sill #453 `081aebd1`). The window's own display, else the main one. None on wakes the main
+    /// display. A locked or off-console Mac does not (`wakeOnActivity`). A test host only counts.
+    private func wakeScopedCaptureDisplay(_ share: ScopedWindowShare) {
+        let allowed = LockPolicy.allowed(lockReading, offConsoleView: lockGate.offConsoleView)
+        let asleep: Bool
+        let noDisplay: Bool
+        let display: CGDirectDisplayID?
+        if synthetic {
+            asleep = testDisplayAsleepFile.map { FileManager.default.fileExists(atPath: $0) } ?? false
+            noDisplay = false
+            display = nil
+        } else {
+            var count: UInt32 = 0
+            guard CGGetActiveDisplayList(0, nil, &count) == .success else { return }
+            if count == 0 {
+                asleep = false
+                noDisplay = true
+                display = nil
+            } else {
+                noDisplay = false
+                var found = CGDirectDisplayID(0)
+                var foundCount: UInt32 = 0
+                let point = CGPoint(x: share.frame.midX, y: share.frame.midY)
+                let shown = CGGetDisplaysWithPoint(point, 1, &found, &foundCount) == .success && foundCount == 1
+                    ? found : CGMainDisplayID()
+                display = shown
+                asleep = CGDisplayIsAsleep(shown) != 0
+            }
+        }
+        guard ScopedCaptureRecovery.wakesFirst(displayAsleep: asleep, noDisplay: noDisplay,
+                                                wakeAllowed: allowed.wakeOnActivity) else { return }
+        if synthetic {
+            Stats.shared.bump(DisplayWake.dryKey)
+            return
+        }
+        displayActivity.declare(for: deviceName(share.connection), .captureRestart, display: noDisplay ? nil : display)
+    }
+
     /// Keep the approved window reserved and input fenced until a fresh first frame is ready.
     @discardableResult
     private func restartInterruptedScopedCapture(
@@ -10541,6 +10580,7 @@ extension StreamCoordinator {
                 if hardwareReturn == nil { self.scopedCaptureRetryPolicy[share.publication.generation] = retries }
                 try? await Task.sleep(for: .seconds(delay))
                 guard current() else { break }
+                self.wakeScopedCaptureDisplay(share)
                 guard await self.awaitHeadlessWithdrawal(generation: share.publication.generation, current: current) else { break }
                 // During a capture loss the watch is paused. The current bounds are a candidate for
                 // the exact-window lookup below. A voluntary encoder return keeps its bound frame.

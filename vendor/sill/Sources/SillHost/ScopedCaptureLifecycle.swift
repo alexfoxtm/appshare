@@ -24,6 +24,13 @@ struct ScopedCaptureRecovery {
     }
 
     mutating func recovered(now: TimeInterval) { recoveredAt = now.isFinite ? now : nil }
+
+    /// Whether a restart try wakes the display before it looks for the window. The display the
+    /// window is on reads asleep, or none is on, and the lock lets a device's activity wake it.
+    /// Sill #453 `081aebd1` (`CaptureRestart.wakesFirst`). A test host counts instead of declaring.
+    static func wakesFirst(displayAsleep: Bool, noDisplay: Bool, wakeAllowed: Bool) -> Bool {
+        wakeAllowed && (displayAsleep || noDisplay)
+    }
 }
 
 /// The completion-handler calls shared by ordinary and scoped window capture.

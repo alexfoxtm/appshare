@@ -58,6 +58,10 @@ var pauses = [TimeInterval]()
 while let delay = recovery.nextDelay(current: true) { pauses.append(delay) }
 precondition(pauses == [0.25, 0.5, 1, 2, 4, 8] && recovery.nextDelay(current: true) == nil)
 let captureDomain = "com.apple.ScreenCaptureKit.SCStreamErrorDomain"
+precondition(ScopedCaptureRecovery.wakesFirst(displayAsleep: true, noDisplay: false, wakeAllowed: true))
+precondition(ScopedCaptureRecovery.wakesFirst(displayAsleep: false, noDisplay: true, wakeAllowed: true))
+precondition(!ScopedCaptureRecovery.wakesFirst(displayAsleep: true, noDisplay: true, wakeAllowed: false))
+precondition(!ScopedCaptureRecovery.wakesFirst(displayAsleep: false, noDisplay: false, wakeAllowed: true))
 precondition(ScopedCaptureRecovery.permits(errorDomain: captureDomain, code: -3821))
 precondition(!ScopedCaptureRecovery.permits(errorDomain: captureDomain, code: -3801) &&
              !ScopedCaptureRecovery.permits(errorDomain: captureDomain, code: -3817) &&

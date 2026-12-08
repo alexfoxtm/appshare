@@ -38,6 +38,8 @@ Run `./scripts/check-upstream.sh` to print comparisons. Review individual change
 
 ## Adopted changes
 
+- 2026-12-08 — Adapted Noah Saffer's capture-restart wake rule from [Saffsanity/sill#453](https://github.com/Saffsanity/sill/pull/453), commit [`081aebd18d640240943fc99c3c01c38c5e645c65`](https://github.com/Saffsanity/sill/commit/081aebd18d640240943fc99c3c01c38c5e645c65). A scoped retry wakes the display first when the window's display reads asleep, or none is on, and the lock allows a device's activity to wake it. A test host only counts. Skipped [`a610705d3744efee73112f3354ab73d8e00d76dd`](https://github.com/Saffsanity/sill/commit/a610705d3744efee73112f3354ab73d8e00d76dd): it only changes Sill's whole-desktop `Scripts/capture-check/live.py` gate for client-clock skew and a lock-screen start that must fail. AppShare's scoped retry already stops when the Mac is locked, and that harness is not the product path.
+
 - 2026-12-04 — Reused the Apple viewer’s native toolbar buttons, thumbnail presentation and sizing, and the Mac status menu, live status card and Settings tabs from [Sill at 16a7d442](https://github.com/Saffsanity/sill/tree/16a7d44230e5c13eaa79fd170a83b90825669885). Full Screen Mirror connects the controls to AppShare’s paired session and window selection. Galaxy follows the same layout with Android controls.
 
 - 2026-12-03 — Adapted the window thumbnail and desktop workflow from [Sill main at 16a7d442](https://github.com/Saffsanity/sill/tree/16a7d44230e5c13eaa79fd170a83b90825669885). The scoped viewer uses separate thumbnails for the live grant and requires Mac approval to preview sibling windows. Full Desktop Mode is started explicitly on the Mac and requires local pairing.
