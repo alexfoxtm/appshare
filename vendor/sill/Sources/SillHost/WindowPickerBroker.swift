@@ -229,6 +229,8 @@ package struct WindowPickerBroker {
     package enum ChooseOutcome: Equatable { case ignored, refused, grant(Source, Ticket) }
 
     package static let requestSpacing: TimeInterval = 1
+    /// The host republishes a waiting chooser about this often when its catalog changed.
+    package static let pushSpacing: TimeInterval = 1
     package static let deniedCooldown: TimeInterval = 3
     /// How long `denied` stays in the key's list before it says available again.
     package static let deniedShown: TimeInterval = 60
@@ -253,6 +255,8 @@ package struct WindowPickerBroker {
         let icons: [UUID: String]
         let expires: TimeInterval
         let includesAllApps: Bool
+        let includesIcons: Bool
+        let includesReopenLast: Bool
         var page: Int
         /// Nil until a device sets a filter. An empty string is an explicit clear and is echoed.
         var query: String? = nil
@@ -280,13 +284,16 @@ package struct WindowPickerBroker {
     private var denied: [Data: (at: TimeInterval, note: String?)] = [:]
     private var picks: [Data: (id: UUID, expires: TimeInterval)] = [:]
     private var handoff: Handoff?
+    /// Last host push check per session with a ready list, so a catalog sweep publishes at most
+    /// about once a second per chooser. Cleared with its entry; never a pick, handoff or spacing.
+    private var lastPush: [ObjectIdentifier: TimeInterval] = [:]
 
     package init() {}
 
     /// Nothing waits on a timer: no lookup, offer, pick, handoff, denial shown or spacing.
     package var isIdle: Bool {
         entries.isEmpty && handoff == nil && picks.isEmpty && denied.isEmpty
-            && lastRequest.isEmpty && lastInstalledRequest.isEmpty
+            && lastRequest.isEmpty && lastInstalledRequest.isEmpty && lastPush.isEmpty
     }
 
     /// A pick in flight or a handoff exists: the Mac offers Stop for it. A list alone is not a choice under way.
@@ -405,6 +412,7 @@ package struct WindowPickerBroker {
         if let entry = entries[session], entry.key != key {
             if query != nil { return .ignored }
             entries[session] = nil
+            lastPush[session] = nil
         }
         if case .ready(var live) = entries[session]?.phase, let named, live.id.uuidString.lowercased() == named,
            now < live.expires {
@@ -428,7 +436,10 @@ package struct WindowPickerBroker {
             Self.bound(&lastRequest)
         }
         // One list per key: another session of the same key gives its offer up.
-        for (other, entry) in entries where other != session && entry.key == key { entries[other] = nil }
+        for (other, entry) in entries where other != session && entry.key == key {
+            entries[other] = nil
+            lastPush[other] = nil
+        }
         denied[key] = nil
         let request = UUID()
         entries[session] = Entry(key: key, phase: .pending(request: request, asked: now,
@@ -436,6 +447,7 @@ package struct WindowPickerBroker {
                                                            includesIcons: includesIcons,
                                                            includesReopenLast: includesReopenLast,
                                                            includesAllApps: includesAllApps))
+        lastPush[session] = nil
         return .lookup(request)
     }
 
@@ -455,6 +467,59 @@ package struct WindowPickerBroker {
         guard let (session, entry) = entries.first(where: {
             isLookingUp(request, for: $0.key, key: $0.value.key, now: now)
         }), case .pending(_, _, let page, let includesIcons, let includesReopenLast, let includesAllApps) = entry.phase else { return nil }
+        let listed = Self.listedSources(sources, includesReopenLast: includesReopenLast, includesAllApps: includesAllApps)
+        let (appIDs, icons) = Self.makeAppIDsAndIcons(for: listed, includesIcons: includesIcons,
+                                                      iconsByPID: iconsByPID, iconsByBundle: iconsByBundle,
+                                                      closedAppIcon: closedAppIcon, installedIcons: installedIcons,
+                                                      reusing: nil)
+        var offer = Offer(id: UUID(), choices: listed.map { (id: UUID(), source: $0) }, appIDs: appIDs,
+                          icons: icons, expires: now + Self.offerLifetime, includesAllApps: includesAllApps,
+                          includesIcons: includesIcons, includesReopenLast: includesReopenLast, page: 0)
+        offer.page = min(page, offer.pageCount - 1)
+        entries[session] = Entry(key: entry.key, phase: .ready(offer))
+        lastPush[session] = now
+        return session
+    }
+
+    /// Host push: refresh every ready list from a fresh catalog sweep, throttled to about once a
+    /// second per session. A session whose visible rows are unchanged keeps its offer untouched;
+    /// a changed one keeps its offer id (so the waiting list still admits it), its filter and its
+    /// page when the page still exists, extends its lifetime, and reuses stable choice and app ids
+    /// for rows that persisted. Returns the sessions whose list changed and should be published.
+    /// Pending lookups, picks, handoffs, denials and spacing are untouched, so the sibling refresh
+    /// during an active share and the close fallback that takes a sibling window keep working.
+    package mutating func refreshReadyOffers(sources: [Source], iconsByPID: [Int32: Data] = [:],
+                                            iconsByBundle: [String: Data] = [:],
+                                            closedAppIcon: Data? = nil, installedIcons: [String: Data] = [:],
+                                            now: TimeInterval) -> Set<ObjectIdentifier> {
+        var changed: Set<ObjectIdentifier> = []
+        for (session, entry) in Array(entries) {
+            guard case .ready(let offer) = entry.phase else { continue }
+            guard now < offer.expires else { continue }
+            if let last = lastPush[session], now - last < Self.pushSpacing { continue }
+            lastPush[session] = now
+            let listed = Self.listedSources(sources, includesReopenLast: offer.includesReopenLast,
+                                            includesAllApps: offer.includesAllApps)
+            if listed == offer.choices.map(\.source) { continue }
+            let (appIDs, icons) = Self.makeAppIDsAndIcons(for: listed, includesIcons: offer.includesIcons,
+                                                          iconsByPID: iconsByPID, iconsByBundle: iconsByBundle,
+                                                          closedAppIcon: closedAppIcon, installedIcons: installedIcons,
+                                                          reusing: offer)
+            let next = Offer(id: offer.id, choices: Self.reusedChoiceIDs(for: listed, reusing: offer),
+                             appIDs: appIDs, icons: icons, expires: now + Self.offerLifetime,
+                             includesAllApps: offer.includesAllApps, includesIcons: offer.includesIcons,
+                             includesReopenLast: offer.includesReopenLast,
+                             page: min(offer.page, max(0, Self.pageCount(for: listed.count) - 1)),
+                             query: offer.query)
+            entries[session] = Entry(key: entry.key, phase: .ready(next))
+            changed.insert(session)
+        }
+        boundPush()
+        return changed
+    }
+
+    private static func listedSources(_ sources: [Source], includesReopenLast: Bool,
+                                      includesAllApps: Bool) -> [Source] {
         let running = sources.filter { !$0.isClosedApp }
         let runningBundles = Set(running.map(\.bundleID).filter { !$0.isEmpty })
         let normalized: [Source]
@@ -474,13 +539,37 @@ package struct WindowPickerBroker {
             }) : nil
             normalized = (closedCandidate.map { [$0] } ?? []) + running
         }
-        let listed = Array(normalized.prefix(Self.maxListed))
+        return Array(normalized.prefix(Self.maxListed))
+    }
+
+    private static func makeAppIDsAndIcons(for listed: [Source], includesIcons: Bool,
+                                           iconsByPID: [Int32: Data], iconsByBundle: [String: Data],
+                                           closedAppIcon: Data?, installedIcons: [String: Data],
+                                           reusing old: Offer?) -> ([UUID], [UUID: String]) {
+        var oldReps: [(source: Source, id: UUID)] = []
+        if let old {
+            for (index, appID) in old.appIDs.enumerated() {
+                guard index < old.choices.count else { continue }
+                if !oldReps.contains(where: { $0.id == appID }) {
+                    oldReps.append((old.choices[index].source, appID))
+                }
+            }
+        }
         var instances: [(source: Source, id: UUID)] = []
-        let appIDs: [UUID] = listed.map { source in
-            if let known = instances.first(where: { $0.source.sameInstance(source) }) { return known.id }
-            let id = UUID()
-            instances.append((source, id))
-            return id
+        var appIDs: [UUID] = []
+        appIDs.reserveCapacity(listed.count)
+        for source in listed {
+            if let known = instances.first(where: { $0.source.sameInstance(source) }) {
+                appIDs.append(known.id)
+            } else if let old = oldReps.first(where: { $0.source.sameInstance(source) }),
+                      !instances.contains(where: { $0.id == old.id }) {
+                instances.append((source, old.id))
+                appIDs.append(old.id)
+            } else {
+                let id = UUID()
+                instances.append((source, id))
+                appIDs.append(id)
+            }
         }
         var icons: [UUID: String] = [:]
         if includesIcons {
@@ -498,14 +587,33 @@ package struct WindowPickerBroker {
                 }
                 if let png, let icon = WindowPickerIcon.encode(png) {
                     icons[instance.id] = icon
+                } else if let old, let kept = old.icons[instance.id] {
+                    icons[instance.id] = kept
                 }
             }
+        } else if let old {
+            icons = old.icons
         }
-        var offer = Offer(id: UUID(), choices: listed.map { (id: UUID(), source: $0) }, appIDs: appIDs,
-                          icons: icons, expires: now + Self.offerLifetime, includesAllApps: includesAllApps, page: 0)
-        offer.page = min(page, offer.pageCount - 1)
-        entries[session] = Entry(key: entry.key, phase: .ready(offer))
-        return session
+        return (appIDs, icons)
+    }
+
+    private static func reusedChoiceIDs(for listed: [Source], reusing old: Offer) -> [(id: UUID, source: Source)] {
+        var used: Set<UUID> = []
+        return listed.map { source in
+            if let match = old.choices.first(where: { $0.source == source && !used.contains($0.id) }) {
+                used.insert(match.id)
+                return (id: match.id, source: source)
+            }
+            return (id: UUID(), source: source)
+        }
+    }
+
+    private mutating func boundPush() {
+        lastPush = lastPush.filter { entries[$0.key] != nil }
+        guard lastPush.count > Self.maxKeys else { return }
+        for (session, _) in lastPush.sorted(by: { $0.value < $1.value }).prefix(lastPush.count - Self.maxKeys) {
+            lastPush[session] = nil
+        }
     }
 
     /// A choose consumes the session's offer whatever comes of it. Only a fresh, matching one grants, and
@@ -521,11 +629,13 @@ package struct WindowPickerBroker {
         case .expired(let old, let until):
             guard now < until, old.uuidString.lowercased() == offer else { return .ignored }
             entries[session] = nil
+            lastPush[session] = nil
             deny(key, note: expiredNote, now: now)
             return .refused
         case .ready(let live): current = live
         }
         entries[session] = nil
+        lastPush[session] = nil
         guard now < current.expires, current.id.uuidString.lowercased() == offer,
               let pick = current.choices.first(where: { $0.id.uuidString.lowercased() == id }),
               Self.matches(pick.source, query: current.query) else {
@@ -544,7 +654,7 @@ package struct WindowPickerBroker {
     package mutating func grantDock(_ source: Source, from session: ObjectIdentifier, key: Data,
                                     now: TimeInterval) -> Ticket? {
         guard !reserved(against: key), picks[key] == nil, handoff?.key != key else { return nil }
-        if entries[session]?.key == key { entries[session] = nil }
+        if entries[session]?.key == key { entries[session] = nil; lastPush[session] = nil }
         let ticket = Ticket(id: UUID(), key: key)
         picks[key] = (ticket.id, now + Self.pickLifetime)
         return ticket
@@ -562,7 +672,7 @@ package struct WindowPickerBroker {
             }
         }
         guard !reserved(against: key), picks[key] == nil, handoff == nil else { return nil }
-        if supersedingOffer { entries[session] = nil }
+        if supersedingOffer { entries[session] = nil; lastPush[session] = nil }
         let ticket = Ticket(id: UUID(), key: key)
         picks[key] = (ticket.id, now + Self.pickLifetime)
         return ticket
@@ -630,7 +740,10 @@ package struct WindowPickerBroker {
     /// The key was cut off (its pairing removed, its route disabled or revoked): nothing of it survives,
     /// with or without a session.
     package mutating func revoke(key: Data) {
-        for (session, entry) in entries where entry.key == key { entries[session] = nil }
+        for (session, entry) in entries where entry.key == key {
+            entries[session] = nil
+            lastPush[session] = nil
+        }
         picks[key] = nil
         if handoff?.key == key { handoff = nil }
     }
@@ -667,12 +780,19 @@ package struct WindowPickerBroker {
         if denied.count != shown { changed = true }
         lastRequest = lastRequest.filter { now - $0.value < Self.requestSpacing }
         lastInstalledRequest = lastInstalledRequest.filter { now - $0.value < Self.requestSpacing }
+        lastPush = lastPush.filter { session in
+            guard let entry = entries[session], case .ready(let offer) = entry.phase else { return false }
+            return now < offer.expires
+        }
         return changed
     }
 
     /// A session left or was revoked. What follows the key (spacing, a denial, a pick in flight, a handoff)
     /// stays with the key.
-    package mutating func forget(_ session: ObjectIdentifier) { entries[session] = nil }
+    package mutating func forget(_ session: ObjectIdentifier) {
+        entries[session] = nil
+        lastPush[session] = nil
+    }
 
     /// Lock, sleep, Stop at the Mac, a manual grant, quit: nothing looked up, offered, in flight or held
     /// survives, and nothing resumes until a device asks again. A key whose pick or handoff this voids gets
@@ -683,6 +803,7 @@ package struct WindowPickerBroker {
         entries = [:]
         picks = [:]
         handoff = nil
+        lastPush = [:]
     }
 
     private static func pageCount(for count: Int) -> Int {
