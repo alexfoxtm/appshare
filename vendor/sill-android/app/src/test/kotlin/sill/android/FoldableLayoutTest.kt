@@ -59,7 +59,7 @@ class FoldableLayoutTest {
         )
         picker.show(WindowPicker.Phase.READY, rows, 0, 1, null, "offer", null, { _, _ -> }, {}, { _, _ -> }, {})
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
-        var beside = false
+        var grid = false
         repeat(5) {
             shadowOf(Looper.getMainLooper()).idle()
             val root = dialog.window!!.decorView as ViewGroup
@@ -69,9 +69,9 @@ class FoldableLayoutTest {
             )
             root.layout(0, 0, 850, 800)
             shadowOf(Looper.getMainLooper()).idle()
-            beside = root.descendants.filterIsInstance<TextView>().any { it.text == "Choose an app" }
+            grid = wideCardGrid(root)
         }
-        assertTrue("a short catalog in a tall tabletop pane stays beside", beside)
+        assertTrue("a short catalog in a tall tabletop pane shows the card grid", grid)
         assertTrue(dialog.isShowing)
     }
 
@@ -174,14 +174,8 @@ class FoldableLayoutTest {
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
         settle(dialog)
         val root = dialog.window!!.decorView as ViewGroup
-        root.descendants.first { it.isClickable && it.contentDescription?.startsWith("Example") == true }.performClick()
-        settle(dialog)
-        assertTrue(root.descendants.filterIsInstance<TextView>().any { it.text == "Doc A" })
-        dialog.onBackPressed()
-        shadowOf(Looper.getMainLooper()).idle()
-        assertTrue("Back clears the selection and leaves the dialog open", dialog.isShowing)
-        assertTrue(root.descendants.filterIsInstance<TextView>().any { it.text == "Choose an app" })
-        assertFalse(root.descendants.filterIsInstance<TextView>().any { it.text == "Doc A" })
+        assertTrue("wide tabletop mounts the card grid", wideCardGrid(root))
+        // The card grid chooses a window directly. It has no beside selection for Back to clear.
         dialog.onBackPressed()
         shadowOf(Looper.getMainLooper()).idle()
         assertFalse(dialog.isShowing)
@@ -193,11 +187,7 @@ class FoldableLayoutTest {
         val inline = WindowChoiceDialog(activity) { null }
         inline.showInline(host, WindowPicker.Phase.READY, rows, 0, 1, null, "offer", null, { _, _ -> }, {}, { _, _ -> })
         measure(outer, host, 800)
-        host.descendants.first { it.isClickable && it.contentDescription?.startsWith("Example") == true }.performClick()
-        measure(outer, host, 800)
-        assertTrue(inline.navigateBack())
-        measure(outer, host, 800)
-        assertTrue(host.descendants.filterIsInstance<TextView>().any { it.text == "Choose an app" })
+        assertTrue(wideCardGrid(host))
         assertFalse(inline.navigateBack())
     }
 
@@ -422,12 +412,12 @@ class FoldableLayoutTest {
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
         settle(dialog)
         val root = dialog.window!!.decorView as ViewGroup
-        assertTrue(root.descendants.filterIsInstance<TextView>().any { it.text == "Choose an app" })
-        root.descendants.first { it.isClickable && it.contentDescription?.startsWith("Solo") == true }.performClick()
+        assertTrue(wideCardGrid(root))
+        root.descendants.first { it.isClickable && it.contentDescription == "Window card Doc, Solo" }.performClick()
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals("only", chosen)
         assertTrue(dialog.isShowing)
-        assertTrue(root.descendants.filterIsInstance<TextView>().any { it.text == "Choose an app" })
+        assertTrue(wideCardGrid(root))
     }
 
     @Test
@@ -546,6 +536,7 @@ class FoldableLayoutTest {
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
         repeat(5) { shadowOf(Looper.getMainLooper()).idle() }
         val root = dialog.window!!.decorView as ViewGroup
+        assertTrue(wideCardGrid(root))
         val field = root.descendants.filterIsInstance<EditText>().single()
         field.requestFocus()
         // Typing filters the rows already held. "Doc" matches Doc A and Doc B, so Example stays selectable.
@@ -569,37 +560,14 @@ class FoldableLayoutTest {
         assertEquals(0, cancels)
         assertEquals(draft, root.descendants.filterIsInstance<EditText>().single().text?.toString())
 
-        // With keyboard open and an app selected in beside mode: IME still wins ahead of popping detail.
-        root.descendants.first { it.isClickable && it.contentDescription?.startsWith("Example") == true }.performClick()
-        repeat(5) { shadowOf(Looper.getMainLooper()).idle() }
-        assertTrue(root.descendants.filterIsInstance<TextView>().any { it.text == "Doc A" })
-        val secondTop = dispatcher.javaClass.getMethod("getTopCallback").invoke(dispatcher) as OnBackInvokedCallback
-        secondTop.onBackInvoked()
-        shadowOf(Looper.getMainLooper()).idle()
-        assertSame("IME callback must still win with a beside app selected", ime, secondTop)
-        assertEquals(2, imeCalls)
-        assertTrue(dialog.isShowing)
-        assertTrue(root.descendants.filterIsInstance<TextView>().any { it.text == "Doc A" })
-        assertEquals(draft, root.descendants.filterIsInstance<EditText>().single().text?.toString())
-        assertEquals(0, cancels)
-
-        // Once the keyboard closes (IME unregisters), picker Back pops detail first, then closes and notifies owner.
+        // Once the keyboard closes, the card grid has no beside selection to pop. Back closes and notifies the owner.
         dispatcher.javaClass
             .getMethod("unregisterOnBackInvokedCallback", OnBackInvokedCallback::class.java)
             .invoke(dispatcher, ime)
-        val thirdTop = dispatcher.javaClass.getMethod("getTopCallback").invoke(dispatcher) as OnBackInvokedCallback
-        thirdTop.onBackInvoked()
-        repeat(5) { shadowOf(Looper.getMainLooper()).idle() }
-        assertTrue("first Back after keyboard closes must clear beside selection", dialog.isShowing)
-        assertTrue(root.descendants.filterIsInstance<TextView>().any { it.text == "Choose an app" })
-        assertFalse(root.descendants.filterIsInstance<TextView>().any { it.text == "Doc A" })
-        assertEquals(draft, root.descendants.filterIsInstance<EditText>().single().text?.toString())
-        assertEquals(0, cancels)
-
-        val fourthTop = dispatcher.javaClass.getMethod("getTopCallback").invoke(dispatcher) as OnBackInvokedCallback
-        fourthTop.onBackInvoked()
+        val closeTop = dispatcher.javaClass.getMethod("getTopCallback").invoke(dispatcher) as OnBackInvokedCallback
+        closeTop.onBackInvoked()
         shadowOf(Looper.getMainLooper()).idle()
-        assertFalse("final Back must close the dialog", dialog.isShowing)
+        assertFalse("Back with no beside selection closes the dialog", dialog.isShowing)
         assertEquals("final Back must deliver owner callback once", 1, cancels)
     }
 
@@ -612,20 +580,23 @@ class FoldableLayoutTest {
         modal.show(WindowPicker.Phase.READY, nineWindows, 0, 1, null, "offer", null, { _, _ -> }, {}, { _, _ -> }, {})
         val dlg = ShadowAlertDialog.getLatestAlertDialog()
         val root = dlg.window!!.decorView as ViewGroup
-        repeat(5) { shadowOf(Looper.getMainLooper()).idle() }
-        assertTrue(root.descendants.filterIsInstance<TextView>().any { it.text == "Choose an app" })
-
-        val row = root.descendants.first { it.isClickable && it.contentDescription?.startsWith("Example") == true }
-        row.performClick()
-        repeat(5) { shadowOf(Looper.getMainLooper()).idle() }
-        val doc = root.descendants.filterIsInstance<TextView>().first { it.text == "Doc 0" }
-        val detail = root.descendants.filterIsInstance<ScrollView>().first { it.tag == "windows" }
+        repeat(5) {
+            shadowOf(Looper.getMainLooper()).idle()
+            root.measure(
+                View.MeasureSpec.makeMeasureSpec(850, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+            )
+            root.layout(0, 0, 850, 800)
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(wideCardGrid(root))
+        val first = root.descendants.first { it.contentDescription == "Window card Doc 0, Example" }
         assertTrue(
-            "first window must be visible on screen (detail height=${detail.height}, decor=${root.width}x${root.height})",
-            doc.getGlobalVisibleRect(Rect()) && onScreen(detail, doc),
+            "first window card must be visible (decor=${root.width}x${root.height})",
+            first.getGlobalVisibleRect(Rect()),
         )
 
-        // Inline same-arrangement resize: shrinking from 750x850 to 750x500 must keep beside columns inside the viewport.
+        // Inline resize stays on the card grid. A wide pane has no beside column to fit.
         val outer = FrameLayout(activity)
         val host = FrameLayout(activity)
         activity.setContentView(outer)
@@ -650,29 +621,17 @@ class FoldableLayoutTest {
             }
         }
         layoutInline(750, 850)
-        val outerScroll = host.descendants.filterIsInstance<ScrollView>().first()
-        val appScrollTall = host.descendants.filterIsInstance<ScrollView>().first { it.tag == "apps" }
-        val initialHeight = appScrollTall.height
-        assertTrue("tall beside column must fit inside outer viewport", initialHeight in 1..outerScroll.height)
+        assertTrue(wideCardGrid(host))
 
         layoutInline(750, 500)
-        val appScrollShort = host.descendants.filterIsInstance<ScrollView>().first { it.tag == "apps" }
-        assertTrue(
-            "shrunk beside column (${appScrollShort.height}) must fit inside shorter viewport (${outerScroll.height})",
-            appScrollShort.height in 1..outerScroll.height && appScrollShort.height < initialHeight,
-        )
+        assertTrue(wideCardGrid(host))
 
-        // With preview action above the split, the beside columns shrink further to fit inside the 500 px viewport.
         inline.showInline(
             host, WindowPicker.Phase.READY, fortyApps, 0, 1, null, "offer", null,
             { _, _ -> }, {}, { _, _ -> }, supportsSearch = true, supportsAllApps = true, previewAvailable = true,
         )
         layoutInline(750, 500)
-        val appScrollWithPreviewHeader = host.descendants.filterIsInstance<ScrollView>().first { it.tag == "apps" }
-        assertTrue(
-            "preview header above split must be subtracted from column height (${appScrollWithPreviewHeader.height} vs ${appScrollShort.height})",
-            appScrollWithPreviewHeader.height in 1 until appScrollShort.height,
-        )
+        assertTrue(wideCardGrid(host))
     }
 
     @Test
@@ -1010,6 +969,15 @@ class FoldableLayoutTest {
         val decor = dialog.window!!.decorView
         val root = View::class.java.getMethod("getViewRootImpl").invoke(decor)
         return checkNotNull(root.javaClass.getMethod("getOnBackInvokedDispatcher").invoke(root))
+    }
+
+    /** Wide pane: the Apps | Windows card grid, and not the old beside prompt. */
+    private fun wideCardGrid(root: ViewGroup): Boolean {
+        val views = root.descendants
+        return views.filterIsInstance<PickerCardGrid>().any() &&
+            views.filterIsInstance<Button>().any { it.text == "Apps" } &&
+            views.filterIsInstance<Button>().any { it.text == "Windows" } &&
+            views.filterIsInstance<TextView>().none { it.text == "Choose an app" }
     }
 
     private fun activity(): Activity = Robolectric.buildActivity(PickerTestActivity::class.java).setup().get().apply {
