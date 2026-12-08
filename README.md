@@ -80,4 +80,6 @@ Each build command prints its output path. Apple builds require Xcode and the co
 
 AppShare is maintained in this repository with its own app identities and pairing. Its Mac host and Apple viewer build on [Saffsanity/Sill](https://github.com/Saffsanity/sill). The Android viewer builds on Sill Android source. Upstream licenses and notices are retained with the vendored source.
 
+UI design reference: Porthole by iamngoni (github.com/iamngoni/porthole)
+
 [Source revisions and credits](UPSTREAMS.md) · [Architecture](ARCHITECTURE.md) · [Design system](design/README.md) · [Qualification](docs/QUALIFICATION.md)

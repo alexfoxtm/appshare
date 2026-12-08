@@ -34,6 +34,19 @@ enum Palette {
     static let iconFallback = Color(hex: AppShareDesign.Neutral.divider)
 }
 
+/// Windows mode asks ContentView to open the existing mode sheet. The default does nothing
+/// in the layout harness, which has no mode bar.
+struct OpenViewerModeChooserKey: EnvironmentKey {
+    static let defaultValue: () -> Void = {}
+}
+
+extension EnvironmentValues {
+    var openViewerModeChooser: () -> Void {
+        get { self[OpenViewerModeChooserKey.self] }
+        set { self[OpenViewerModeChooserKey.self] = newValue }
+    }
+}
+
 // MARK: - Layout selection
 
 /// Which layout a screen gets, decided from its size in points alone: no device check, no idiom,
@@ -294,7 +307,6 @@ struct StreamScreen: View {
     /// Where the tour's targets are, as the layout on screen reports them.
     @State private var tourTargets: [TourTarget: CGRect] = [:]
     /// The Keyboard toggle on the Duo's inner display (#215), while it shows: the clipboard's chip keeps clear.
-    @State private var scopedHeaderHeight: CGFloat = CGFloat(AppShareDesign.MinTarget.ios) + 12
     @State private var scopedKeysHeight = StreamFit.terminalKeyBar
     @State private var keyboardToggleFrame: CGRect? = nil
     /// This session's first picture (the Mac's name, a frame size, a source), systemUptime.
@@ -2884,49 +2896,45 @@ struct StreamScreen: View {
         let fold = posture.info(in: size)
         let controlsTop = fold.horizontalBand?.maxY ?? 0
         let wantsRead = fold.horizontalBand != nil && streamHoldsKeyboard && (keyboardShown || inlineFieldKeyboard || scopedFieldKeyboard)
-        let glass = wantsRead ? DuoPosture.keyboardGlass(reported: inlineKeyboardFrame.frame.map { $0.minY - origin.y },
-            read: inlineKeyboardFrame.read.map { $0.offsetBy(dx: -origin.x, dy: -origin.y) }, size: size,
-            controlsTop: controlsTop, laptop: true) : nil
-        let laptop = posture.scopedLaptop(size: size, glass: glass, headerHeight: scopedHeaderHeight,
-                                          keysHeight: terminalKeyBarShown ? scopedKeysHeight : 0)
         let menuViewport = CGRect(x: 0, y: 0, width: size.width, height: max(0, size.height - bottomInset))
         let compactMenu = DuoLayout.phoneArrangement
-            && posture.scopedSessionMenuIsCompact(in: menuViewport, controls: laptop?.controls)
+            && posture.scopedSessionMenuIsCompact(in: menuViewport, controls: nil)
         let bookPages = fold.verticalBand.flatMap { _ in fold.pages(in: CGRect(origin: .zero, size: size)) }
         let bookSide = posture.bookPictureSide(in: size)
         let padOnLeading = bookSide == .trailing
         let padPage = padOnLeading ? bookPages?.leading : bookPages?.trailing
-        let pictureSize = laptop?.picture.size ?? size
         let showHeader = !hidden || client.showsInlineAppPicker
-        return VStack(spacing: 0) {
-            if laptop == nil && showHeader { scopedHeader(fold: fold, width: size.width, compactMenu: compactMenu) }
+        let showPad = !client.showsInlineAppPicker && !hidden && scopedTrackpadShown && scopedWindow != nil
+        return ZStack(alignment: .top) {
             if client.showsInlineAppPicker {
                 Group {
                     if !windowPickerPresented && !windowPickerSheetShowing {
-                        ScopedWindowPicker(client: client, inline: true,
-                                           headerHeight: laptop?.headerFits == true ? scopedHeaderHeight : 0) {}
+                        ScopedWindowPicker(client: client, inline: true, headerHeight: 0) {}
                     } else {
                         Color.clear
                     }
                 }
                 .background(Palette.panel)
             } else {
-                scopedPicture(size: pictureSize, hidden: hidden, room: room, laptop: laptop, bookSide: bookSide)
-                    .frame(height: laptop?.picture.height)
-            }
-            if laptop == nil && !hidden && scopedTrackpadShown && scopedWindow != nil {
-                scopedPad(width: padPage?.width ?? size.width, height: size.height)
-                    .frame(width: padPage?.width, alignment: .center)
-                    .frame(maxWidth: .infinity, alignment: padOnLeading ? .leading : .trailing)
+                // The cover keeps an 84 pt camera strip in the safe area. The picture fills the
+                // screen under that strip; the pill overlay stays in the clear area above.
+                scopedPicture(size: size, hidden: hidden, room: room)
+                    .ignoresSafeArea()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // The blank parts around the picture: a tap there hides a shown Dock too.
         .background { if windowDock.shown { DockOutsideCatcher(tappedOutside: windowTappedOutsideDock) } }
         .background(Color.black)
-        .overlay(alignment: .topLeading) {
-            if let laptop, showHeader {
-                scopedLaptopControls(laptop, fold: fold, glass: glass, posture: posture, compactMenu: compactMenu)
+        .overlay(alignment: padOnLeading ? .bottomLeading : .bottomTrailing) {
+            if showPad {
+                scopedPad(width: padPage?.width ?? size.width, height: size.height)
+                    .padding(.bottom, terminalKeyBarShown ? scopedKeysHeight + 8 : 8)
+            }
+        }
+        .overlay(alignment: .top) {
+            if showHeader {
+                scopedHeader(fold: fold, width: size.width, compactMenu: compactMenu)
             }
         }
         .onChange(of: wantsRead ? origin.y + controlsTop : nil, initial: true) { previous, top in
@@ -2953,41 +2961,6 @@ struct StreamScreen: View {
             .transition(.opacity)
     }
 
-    @ViewBuilder
-    private func scopedLaptopControls(_ laptop: DuoPosture.ScopedLaptop, fold: FoldInfo,
-                                      glass: DuoPosture.KeyboardGlass?, posture: DuoPosture, compactMenu: Bool) -> some View {
-        let page = laptop.controls
-        VStack(spacing: 0) {
-            scopedHeader(fold: fold, width: page.width, compactMenu: compactMenu, oneRow: true)
-                .fixedSize(horizontal: false, vertical: true)
-                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { scopedHeaderHeight = $0 }
-                .opacity(laptop.headerFits ? 1 : 0)
-                .allowsHitTesting(laptop.headerFits)
-                .accessibilityHidden(!laptop.headerFits)
-                .frame(height: laptop.headerFits ? nil : 0)
-            if glass == nil && scopedTrackpadShown && scopedWindow != nil && !showsInlinePicker {
-                ScrollView { scopedPad(width: page.width, height: page.height) }
-            }
-            Spacer(minLength: 0)
-            if laptop.keysBelow { scopedKeys }
-        }
-        .frame(width: page.width, height: page.height)
-        .clipped()
-        .position(x: page.midX, y: page.midY)
-        if glass != nil && !laptop.headerFits && !terminalKeyBarShown {
-            let clear = posture.clearOfOcclusions(laptop.picture)
-            let toggle = DuoPosture.keyboardToggle(paneBottom: clear.maxY, sides: clear.minX + DuoPosture.keyboardToggleInset)
-            if clear.contains(toggle) {
-                DuoKeyboardToggle {
-                    if inlineFieldKeyboard { inlineFieldKeyboard = false }
-                    else if scopedFieldKeyboard { scopedFieldKeyboard = false }
-                    else { overlay.setKeyboard(shown: false) }
-                }
-                .position(x: toggle.midX, y: toggle.midY)
-            }
-        }
-    }
-
     private var scopedKeys: some View {
         ScopedTerminalKeyBar(sendKey: { usage, mods in
             guard let startedAt = client.connectedAt else { return }
@@ -2998,13 +2971,17 @@ struct StreamScreen: View {
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { scopedKeysHeight = $0 }
     }
 
-    private func scopedPicture(size: CGSize, hidden: Bool, room: CGRect, laptop: DuoPosture.ScopedLaptop?,
-                               bookSide: DuoPosture.BookSide?) -> some View {
+    private func scopedPicture(size: CGSize, hidden: Bool, room: CGRect) -> some View {
         GeometryReader { geometry in
-            let page = DuoPosture.read(geometry, duoEnvironment).bookPicturePage(in: geometry.size, side: bookSide)
-            scopedPictureContent(hidden: hidden, laptop: laptop)
-                .frame(width: page.width, height: page.height)
-                .position(x: page.midX, y: page.midY)
+            // The shared window fills this view edge to edge. Aspect fit stays centred in
+            // HEVCDisplayView / StreamFit. A book fold no longer parks it on one page.
+            scopedPictureContent(hidden: hidden, laptop: nil)
+                .frame(width: geometry.size.width, height: geometry.size.height)
+                #if DEBUG
+                .onChange(of: "\(Int(geometry.size.width))x\(Int(geometry.size.height))", initial: true) { _, line in
+                    print("scoped picture: \(line)")
+                }
+                #endif
         }
         .padding(hidden ? EdgeInsets(top: room.minY, leading: room.minX, bottom: max(0, size.height - room.maxY),
                                      trailing: max(0, size.width - room.maxX)) : EdgeInsets())
@@ -3397,6 +3374,31 @@ private struct AppleViewerUpdateSheet: View {
     }
 }
 
+/// Frosted capsule measured from Porthole's floating control bar: radius 40, canvas at 45%,
+/// a 1 pt edge at white 16%, and a soft shadow.
+private struct PillGlass: ViewModifier {
+    var capsule: Bool
+    var radius: CGFloat = 40
+
+    func body(content: Content) -> some View {
+        let fill = Color(hex: 0x0A0A0C).opacity(0.45)
+        let edge = Color.white.opacity(0.16)
+        if capsule {
+            content
+                .background(.ultraThinMaterial, in: Capsule())
+                .background(fill, in: Capsule())
+                .overlay(Capsule().strokeBorder(edge, lineWidth: 1))
+                .shadow(color: Color.black.opacity(0.5), radius: 11, y: 10)
+        } else {
+            content
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                .background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(edge, lineWidth: 1))
+                .shadow(color: Color.black.opacity(0.5), radius: 11, y: 10)
+        }
+    }
+}
+
 struct ScopedWindowHeader: View {
     @ObservedObject var client: StreamClient
     let window: WindowInfo?
@@ -3425,11 +3427,16 @@ struct ScopedWindowHeader: View {
     let disconnect: () -> Void
 
     @State private var menuOpen = false
+    @State private var collapsed = false
+    @State private var switcherOpen = false
+    @State private var overflowOpen = false
+    @Environment(\.openViewerModeChooser) private var openViewerModeChooser
     private static let minimumTabWidth: CGFloat = 124
-    private var directAppPicker: Bool {
-        client.windowPicker != nil && !client.showsInlineAppPicker
-            && (leadingPageWidth.map { $0 >= 188 } ?? (barWidth >= 360))
-    }
+    /// Porthole's on-state blue, measured from its control capsule. These screens follow that
+    /// chrome instead of design/tokens.json.
+    private static let pillAccent = Color(hex: 0x78A8FF)
+    private static let pillInk = Color.white.opacity(0.95)
+    private static let pillMuted = Color.white.opacity(0.36)
 
     private var hostName: String { client.macName.isEmpty ? "Mac" : client.macName }
 
@@ -3450,112 +3457,309 @@ struct ScopedWindowHeader: View {
         return visible
     }
 
+    private var switcherWidth: CGFloat {
+        let pages = (leadingPageWidth ?? 0) + (trailingPageWidth ?? 0)
+        let budget = pages > 0 ? pages : barWidth
+        return min(440, max(160, budget - 48))
+    }
+
+    private var overflowMaxHeight: CGFloat { compactMenu || oneRow ? 240 : 360 }
+
+    private var nameLimit: CGFloat {
+        if barWidth < 520 { return 96 }
+        if barWidth < 760 { return 150 }
+        return 260
+    }
+
     var body: some View {
-        let tabs = client.scopedWindowTabs.tabs
-        let identityLimit = min(220, barWidth * 0.35)
-        HStack(spacing: 6) {
-            if client.showsInlineAppPicker {
-                if let leadingPageWidth, let trailingPageWidth {
-                    pickerIdentity.frame(width: max(0, leadingPageWidth - leadingInset))
-                    Spacer(minLength: 0)
-                    pickerActions.frame(width: max(0, trailingPageWidth - 12), alignment: .trailing)
-                } else {
-                    pickerIdentity
-                    pickerActions
-                }
-            } else if let leadingPageWidth, let trailingPageWidth {
-                splitHeader(tabs: tabs, leadingWidth: max(0, leadingPageWidth - leadingInset),
-                            trailingWidth: max(0, trailingPageWidth - 12))
+        VStack(spacing: 10) {
+            if collapsed {
+                collapsedHandle
+            } else if client.showsInlineAppPicker {
+                pickerPill
+                if overflowOpen { overflowPanel }
             } else {
-                ViewThatFits(in: .horizontal) {
-                    if !tabs.isEmpty {
-                        HStack(spacing: 6) {
-                            appIdentity.frame(maxWidth: identityLimit, alignment: .leading).layoutPriority(1)
-                            windowTabs(tabs)
-                            actions.fixedSize(horizontal: true, vertical: false)
+                streamPill
+                if switcherOpen { switcherPanel }
+                if overflowOpen { overflowPanel }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 10)
+        .padding(.horizontal, max(12, leadingInset))
+        .animation(.spring(response: 0.38, dampingFraction: 0.86), value: collapsed)
+        .animation(.spring(response: 0.38, dampingFraction: 0.86), value: switcherOpen)
+        .animation(.spring(response: 0.38, dampingFraction: 0.86), value: overflowOpen)
+        .onChange(of: client.scopedWindowTabs.tabs.first(where: \.selected)?.id) { _, _ in
+            switcherOpen = false
+        }
+    }
+
+    private var streamPill: some View {
+        HStack(spacing: 4) {
+            pillIdentity
+            pillDivider
+            keyboardControl
+            switcherButton
+            overflowButton
+            pillDivider
+            pillButton("xmark.circle", label: "Disconnect", action: disconnect)
+            collapseButton
+        }
+        .padding(6)
+        .modifier(PillGlass(capsule: true))
+    }
+
+    private var pickerPill: some View {
+        HStack(spacing: 4) {
+            pillButton("chevron.left", label: "Back to Macs", action: disconnect)
+            Text(hostName)
+                .font(.system(size: 15, weight: .semibold))
+                .lineLimit(1)
+                .foregroundStyle(Self.pillInk)
+                .frame(maxWidth: nameLimit)
+            overflowButton
+            collapseButton
+        }
+        .padding(6)
+        .modifier(PillGlass(capsule: true))
+    }
+
+    private var collapsedHandle: some View {
+        Button {
+            collapsed = false
+        } label: {
+            HStack(spacing: 7) {
+                appIcon(18)
+                Capsule().fill(Color.white.opacity(0.75)).frame(width: 26, height: 4)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .modifier(PillGlass(capsule: true))
+            .padding(8)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Show controls")
+    }
+
+    private var switcherPanel: some View {
+        let tabs = client.scopedWindowTabs.tabs
+        return Group {
+            if tabs.isEmpty {
+                Text("No other windows")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Self.pillMuted)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+            } else {
+                windowTabs(tabs)
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 4)
+            }
+        }
+        .frame(maxWidth: switcherWidth)
+        .modifier(PillGlass(capsule: false, radius: 22))
+    }
+
+    private var overflowPanel: some View {
+        let slots = AppShareSurfaces.visible(AppShareSurfaces.sessionMore, caps: caps)
+        let groups = Dictionary(grouping: slots, by: \.group)
+        let sizesOffered = client.virtualDesktopConnection === client.connection
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                if client.hasNegotiatedViewerModes {
+                    Button("Change view", systemImage: "rectangle.3.group") {
+                        overflowOpen = false
+                        openViewerModeChooser()
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                if client.menus.hasMenus { menusOverflowRow }
+                if client.macTerminalOffered && !client.hasNegotiatedViewerModes {
+                    Button(client.macTerminal == nil ? "Open Terminal" : "Close Terminal", systemImage: "terminal") {
+                        overflowOpen = false
+                        terminal()
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                if client.hostFileReceiveOffered {
+                    Button("Send File to Mac…", systemImage: "square.and.arrow.up") {
+                        overflowOpen = false
+                        client.fileSender.pick()
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                if client.hostMicrophone != nil || client.scopedMicrophoneGrant != nil {
+                    Button("Microphone", systemImage: "mic") {
+                        overflowOpen = false
+                        settings()
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                if let enabled = client.scopedWindowTabs.tabs.count > 1 ? client.siblingWindowPreviews : nil {
+                    Button(enabled ? "Hide Other Window Previews" : "Show More Window Previews", systemImage: "photo.on.rectangle") {
+                        client.setSiblingWindowPreviews(!enabled)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                if compactMenu {
+                    if let disconnect = slots.first(where: { $0.id == "disconnect" }) {
+                        sessionAction(disconnect)
+                    }
+                    compactSessionActions(slots: slots, groups: groups, sizesOffered: sizesOffered)
+                } else {
+                    if sizesOffered {
+                        Menu("Virtual Desktop Size", systemImage: "rectangle.arrowtriangle.2.inward") {
+                            desktopSizeActions
                         }
                     }
-                    if oneRow && !tabs.isEmpty {
-                        HStack(spacing: 6) {
-                            appPickerButton
-                            windowTabs(tabs)
-                            actions.fixedSize(horizontal: true, vertical: false)
+                    ForEach(groups.keys.sorted(), id: \.self) { group in
+                        ForEach(groups[group] ?? [], id: \.id) { slot in
+                            sessionAction(slot)
+                                .simultaneousGesture(TapGesture().onEnded { overflowOpen = false })
                         }
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            appIdentity.layoutPriority(1)
-                            Spacer(minLength: 0)
-                            actions.fixedSize(horizontal: true, vertical: false)
-                        }
-                        if !oneRow && !tabs.isEmpty { windowTabs(tabs) }
                     }
                 }
             }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.leading, leadingInset)
-        .padding(.trailing, 12)
-        .padding(.vertical, 6)
-        .background(Palette.bar)
-        .tint(Palette.accent)
+        .frame(width: 280)
+        .frame(maxHeight: overflowMaxHeight)
+        .modifier(PillGlass(capsule: false, radius: 22))
     }
 
-    private var appIdentity: some View {
-        HStack(spacing: 6) {
-            appPickerButton
-            identity
+    private var menusOverflowRow: some View {
+        HStack(spacing: 8) {
+            Image(systemName: MacMenuButton.symbol)
+            Text("\(client.menus.app ?? window?.appName ?? "Mac") menus")
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .accessibilityHidden(true)
+        .overlay {
+            MacMenuTrigger(client: client, open: $menuOpen, onOpen: menusOpened, onClose: menusClosed)
         }
     }
 
-    @ViewBuilder
-    private var appPickerButton: some View {
-        if directAppPicker {
-            Button(action: chooseWindow) { icon("magnifyingglass") }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Choose App")
-        }
-    }
-
-    private var pickerIdentity: some View {
-        HStack(spacing: 6) {
-            Button(action: disconnect) { icon("chevron.left") }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Back to Macs")
-            VStack(spacing: 2) {
-                Text(hostName).font(.headline).lineLimit(1)
-                Text("Connected").font(.caption).foregroundStyle(Color(hex: AppShareDesign.Neutral.supporting))
+    private var pillIdentity: some View {
+        HStack(spacing: 10) {
+            appIcon(28)
+            if barWidth >= 340 {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(appTitle)
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                    if let windowSubtitle {
+                        Text(windowSubtitle)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Self.pillMuted)
+                            .lineLimit(1)
+                    }
+                }
+                .foregroundStyle(Self.pillInk)
+                .frame(minWidth: 0, maxWidth: nameLimit, alignment: .leading)
             }
-            .frame(maxWidth: .infinity)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityLabel(windowSubtitle.map { "\(appTitle), \($0)" } ?? appTitle)
+    }
+
+    private var appTitle: String {
+        window.flatMap { $0.appName.isEmpty ? nil : $0.appName } ?? hostName
+    }
+
+    private var windowSubtitle: String? {
+        let title = window?.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.flatMap { $0.isEmpty || $0 == appTitle ? nil : $0 }
+    }
+
+    @ViewBuilder private func appIcon(_ side: CGFloat) -> some View {
+        Group {
+            if let window, let image = client.icons[window.bundleID] {
+                Image(uiImage: image).resizable().scaledToFit()
+            } else {
+                Image(systemName: "macwindow")
+                    .font(.system(size: side * 0.62, weight: .medium))
+                    .foregroundStyle(Self.pillInk)
+            }
+        }
+        .frame(width: side, height: side)
+        .accessibilityHidden(true)
+    }
+
+    private var pillDivider: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.12))
+            .frame(width: 1, height: 26)
+            .padding(.horizontal, 4)
+    }
+
+    private func pillButton(_ symbol: String, label: String, on: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .medium))
+                .frame(width: 42, height: 42)
+                .foregroundStyle(on ? Self.pillAccent : Self.pillInk)
+                .background(on ? Color.white.opacity(0.10) : Color.clear, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    @ViewBuilder private var keyboardControl: some View {
+        if client.inlineFieldCanEdit && !client.scopedSecureFocused {
+            pillButton("keyboard", label: inlineFieldKeyboard ? "Hide the keyboard" : "Show the keyboard",
+                       on: inlineFieldKeyboard, action: compose)
+        } else if !client.scopedSecureFocused, let label = client.scopedComposerLabel {
+            pillButton("keyboard", label: label, action: compose)
+        } else if client.scopedFieldFocusOffered {
+            pillButton("keyboard", label: scopedFieldKeyboard ? "Hide the keyboard" : "Show the keyboard",
+                       on: scopedFieldKeyboard, action: compose)
+            .disabled(!client.scopedFieldFocusReady)
+        } else {
+            pillButton("keyboard", label: "Show the keyboard", action: {})
+                .disabled(true)
         }
     }
 
-    private var pickerActions: some View {
-        HStack(spacing: 6) {
-            terminalButton
-            sessionControls(label: "Session controls")
+    private var switcherButton: some View {
+        pillButton("macwindow.on.rectangle", label: "Switch window", on: switcherOpen) {
+            switcherOpen.toggle()
+            if switcherOpen { overflowOpen = false }
         }
     }
 
-    @ViewBuilder
-    private func splitHeader(tabs: [ScopedWindowTabs.Tab], leadingWidth: CGFloat, trailingWidth: CGFloat) -> some View {
-        let count = AppShareSurfaces.visible(AppShareSurfaces.sessionHeader, caps: caps).count - 1
-            + (client.macTerminalOffered && !client.hasNegotiatedViewerModes ? 1 : 0)
-        let target = CGFloat(AppShareDesign.MinTarget.ios)
-        let showsTabs = !tabs.isEmpty && trailingWidth - CGFloat(count) * (target + 6) >= Self.minimumTabWidth
-        VStack(alignment: .leading, spacing: 6) {
-            appIdentity
-            if !oneRow && !showsTabs && !tabs.isEmpty { windowTabs(tabs) }
+    private var overflowButton: some View {
+        pillButton("ellipsis.circle", label: "Session controls", on: overflowOpen) {
+            overflowOpen.toggle()
+            if overflowOpen { switcherOpen = false }
         }
-        .frame(width: leadingWidth, alignment: .leading)
-        Spacer(minLength: 0)
-        HStack(spacing: 6) {
-            if showsTabs { windowTabs(tabs) }
-            actions.fixedSize(horizontal: true, vertical: false)
-        }
-        .frame(width: trailingWidth, alignment: .trailing)
+        .tourTarget(.sessionControls)
     }
+
+    private var collapseButton: some View {
+        Button {
+            collapsed = true
+            switcherOpen = false
+            overflowOpen = false
+        } label: {
+            Image(systemName: "chevron.up")
+                .font(.system(size: 16, weight: .semibold))
+                .frame(width: 36, height: 36)
+                .foregroundStyle(Self.pillInk)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Hide controls")
+    }
+
 
     private func windowTabs(_ tabs: [ScopedWindowTabs.Tab]) -> some View {
         ScrollViewReader { reader in
@@ -3629,103 +3833,6 @@ struct ScopedWindowHeader: View {
         .overlay { if tab.selected { shape.strokeBorder(Palette.accent, lineWidth: 1) } }
     }
 
-    private var actions: some View {
-        let slots = AppShareSurfaces.visible(AppShareSurfaces.sessionHeader, caps: caps)
-        return HStack(spacing: 6) {
-            terminalButton
-            ForEach(slots, id: \.id) { slot in
-                switch slot.id {
-                case "macMenus":
-                    Image(systemName: MacMenuButton.symbol)
-                        .frame(width: 44, height: 44)
-                        .foregroundStyle(Palette.text)
-                        .background(menuOpen ? Palette.controlOpen : .clear, in: Circle())
-                        .accessibilityHidden(true)
-                        .overlay {
-                            MacMenuTrigger(client: client, open: $menuOpen, onOpen: menusOpened, onClose: menusClosed)
-                        }
-                case "compose":
-                    if client.inlineFieldCanEdit && !client.scopedSecureFocused {
-                        Button(action: compose) { icon("keyboard") }
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(inlineFieldKeyboard ? Palette.accent : Palette.text)
-                            .accessibilityLabel(inlineFieldKeyboard ? "Hide the keyboard" : "Show the keyboard")
-                    } else if !client.scopedSecureFocused, let label = client.scopedComposerLabel {
-                        Button(action: compose) { icon("keyboard") }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel(label)
-                    } else if client.scopedFieldFocusOffered {
-                        Button(action: compose) { icon("keyboard") }
-                            .buttonStyle(.borderless)
-                            .foregroundStyle(scopedFieldKeyboard ? Palette.accent : Palette.text)
-                            .disabled(!client.scopedFieldFocusReady)
-                            .accessibilityLabel(scopedFieldKeyboard ? "Hide the keyboard" : "Show the keyboard")
-                    }
-                case "sessionControls":
-                    sessionControls(label: slot.label)
-                default:
-                    EmptyView()
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private var terminalButton: some View {
-        if client.macTerminalOffered && !client.hasNegotiatedViewerModes {
-            Button(action: terminal) { icon("terminal") }
-                .buttonStyle(.borderless)
-                .background(client.macTerminal == nil ? .clear : Palette.controlOpen, in: Circle())
-                .accessibilityLabel(client.macTerminal == nil ? "Open Terminal" : "Close Terminal")
-        }
-    }
-
-    private func sessionControls(label: String) -> some View {
-        let slots = AppShareSurfaces.visible(AppShareSurfaces.sessionMore, caps: caps)
-            .filter { !directAppPicker || $0.id != "chooseWindow" }
-        let phone = DuoLayout.phoneArrangement
-        let firstAction = phone ? slots.first { $0.id == "disconnect" } : nil
-        let groups = Dictionary(grouping: slots.filter { $0.id != firstAction?.id }, by: \.group)
-        let sizesOffered = client.virtualDesktopConnection === client.connection
-        let tabs = client.scopedWindowTabs.tabs
-        let siblingPreviews = tabs.count > 1 ? client.siblingWindowPreviews : nil
-        let sendFileOffered = client.hostFileReceiveOffered
-        let state = ScopedSessionMenuState(
-            label: label, slots: slots, compact: compactMenu, phone: phone,
-            tabs: slots.contains(where: { $0.id == "switchWindow" }) ? tabs : [],
-            siblingPreviews: siblingPreviews, frameRate: client.scopedFrameRateOffer,
-            sendFileOffered: sendFileOffered, sizesOffered: sizesOffered,
-            client: ObjectIdentifier(client), owner: client.connection.map(ObjectIdentifier.init),
-            scope: client.scopedWindowSwitch, windowID: window?.id,
-            scenePhase: actionScenePhase, reduceMotion: actionReduceMotion
-        )
-        return ScopedSessionMenu(state: state) {
-            Menu {
-                if let firstAction { sessionAction(firstAction) }
-                if let enabled = siblingPreviews {
-                    Button(enabled ? "Hide Other Window Previews" : "Show More Window Previews", systemImage: "photo.on.rectangle") {
-                        client.setSiblingWindowPreviews(!enabled)
-                    }
-                }
-                if compactMenu {
-                    compactSessionActions(slots: slots, groups: groups, sizesOffered: sizesOffered)
-                } else {
-                    if sendFileOffered { sendFileAction }
-                    if sizesOffered { desktopSizeActions }
-                    ForEach(groups.keys.sorted(), id: \.self) { group in
-                        Section {
-                            ForEach(groups[group] ?? [], id: \.id, content: sessionAction)
-                        }
-                    }
-                }
-            } label: {
-                icon("ellipsis.circle")
-            }
-            .menuOrder(.fixed)
-            .accessibilityLabel(label)
-        }
-        .equatable()
-        .tourTarget(.sessionControls)
-    }
 
     @ViewBuilder
     private func compactSessionActions(slots: [AppShareSurfaces.Slot], groups: [Int: [AppShareSurfaces.Slot]],
@@ -3820,71 +3927,8 @@ struct ScopedWindowHeader: View {
         }
     }
 
-    private var identity: some View {
-        let app = window.flatMap { $0.appName.isEmpty ? nil : $0.appName } ?? hostName
-        let windowTitle = window?.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let subtitle = windowTitle.flatMap { $0.isEmpty || $0 == app ? nil : $0 }
-        return HStack(spacing: 10) {
-            Group {
-                if let window, let image = client.icons[window.bundleID] {
-                    Image(uiImage: image).resizable().scaledToFit()
-                } else {
-                    Image(systemName: "macwindow").font(.body).foregroundStyle(Palette.text)
-                }
-            }
-            .frame(width: 24, height: 24)
-            .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(app)
-                    .font(.headline)
-                    .lineLimit(1)
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.subheadline)
-                        .foregroundStyle(Palette.text)
-                        .lineLimit(1)
-                }
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-
-    private func icon(_ name: String) -> some View {
-        Image(systemName: name)
-            .font(.body)
-            .frame(width: AppShareDesign.MinTarget.ios, height: AppShareDesign.MinTarget.ios)
-            .contentShape(Rectangle())
-    }
 }
 
-// Live stream statistics and thumbnails republish the header. Rebuild its native menu only
-// when its own contents or the window and connection captured by its actions change.
-private struct ScopedSessionMenuState: Equatable {
-    let label: String
-    let slots: [AppShareSurfaces.Slot]
-    let compact: Bool
-    let phone: Bool
-    let tabs: [ScopedWindowTabs.Tab]
-    let siblingPreviews: Bool?
-    let frameRate: ScopedFrameRate?
-    let sendFileOffered: Bool
-    let sizesOffered: Bool
-    let client: ObjectIdentifier
-    let owner: ObjectIdentifier?
-    let scope: String?
-    let windowID: UInt32?
-    let scenePhase: ScenePhase
-    let reduceMotion: Bool
-}
-
-private struct ScopedSessionMenu<Content: View>: View, Equatable {
-    let state: ScopedSessionMenuState
-    @ViewBuilder let content: () -> Content
-
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.state == rhs.state }
-    var body: some View { content() }
-}
 
 private struct ScopedPickerPresentation: ViewModifier {
     func body(content: Content) -> some View {

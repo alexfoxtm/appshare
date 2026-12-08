@@ -295,8 +295,9 @@ struct ContentView: View {
             if client.connected {
                 if let mode = client.viewerModePicked {
                     VStack(spacing: 0) {
-                        // In the system's vertical bar the Mirror controls leave the top strip to the picture.
-                        if mode != .mirror || mirrorBarPlacement == .topStrip {
+                        // Mirror keeps its strip except when the system draws the vertical bar.
+                        // Windows mode has no permanent row: StreamScreen floats one pill.
+                        if mode != .windows && (mode != .mirror || mirrorBarPlacement == .topStrip) {
                             connectedModeBar(mode)
                         }
                         if mode == .mirror {
@@ -339,7 +340,9 @@ struct ContentView: View {
                 ConnectScreen(client: client)
             }
         }
-        let sheets = screens.preferredColorScheme(.dark)
+        let sheets = screens
+            .environment(\.openViewerModeChooser) { choosingMode = true }
+            .preferredColorScheme(.dark)
         .sheet(isPresented: $choosingMode) {
             ViewerModeChooser(mac: client.macName, current: client.viewerModePicked,
                               offered: client.viewerModeState?.offered ?? [],
