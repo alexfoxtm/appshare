@@ -37,6 +37,18 @@ check("4 seconds is due",
                                      now: start.addingTimeInterval(4), last: start))
 
 check("a refreshed offer keeps the same picture key", safari.imageKey == safariRefresh.imageKey)
+let claudeAppsRow = PickerCardItem(id: "claude-offer-1", app: "Claude", title: "", kind: "app", detail: nil,
+                                   bundleID: "com.anthropic.claudefordesktop", appID: "offer-claude-1",
+                                   iconPNG: nil, virtualDesktop: nil)
+var claudeAppsReloaded = claudeAppsRow
+claudeAppsReloaded.id = "claude-offer-2"
+claudeAppsReloaded.appID = "offer-claude-2"
+let claudeSecondInstance = PickerCardItem(id: "claude-2-offer", app: "Claude (2)", title: "", kind: "app",
+                                          detail: nil, bundleID: "com.anthropic.claudefordesktop",
+                                          appID: "offer-claude-second", iconPNG: nil, virtualDesktop: nil)
+check("a reloaded Apps row matches after a new app id, and Claude does not match Claude (2)",
+      claudeAppsRow.imageKey == claudeAppsReloaded.imageKey
+        && claudeAppsRow.imageKey != claudeSecondInstance.imageKey)
 check("phone width is two columns", PickerCardMetrics.columns(for: 390) == 2)
 check("narrow width is one column", PickerCardMetrics.columns(for: 320) == 1)
 check("duo width is four columns", PickerCardMetrics.columns(for: 800) == 4)
