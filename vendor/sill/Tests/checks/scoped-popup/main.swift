@@ -63,6 +63,21 @@ check(!ScopedPopupClick.pressWasNoOp(control("AXPopUpButton", before: true, afte
 check(!ScopedPopupClick.pressWasNoOp(control("AXPopUpButton", before: false, after: nil)), "a missing expanded value is not proof of a no-op")
 check(!ScopedPopupClick.pressWasNoOp(control("AXMenuItem", before: false, after: false)), "a menu item is not a popup-trigger no-op")
 
+let toolbarPath: [String?] = ["AXButton", "AXToolbar", "AXWindow"]
+check(ScopedPopupClick.prefersChromeAXPress(control: control("AXButton"), press: .lists, pathRoles: toolbarPath),
+      "a toolbar button that lists a press takes AXPress")
+check(ScopedPopupClick.prefersChromeAXPress(control: control("AXButton"), press: .lists,
+                                            pathRoles: ["AXButton", "AXTitleBar", "AXWindow"]),
+      "a title-bar button that lists a press takes AXPress")
+check(!ScopedPopupClick.prefersChromeAXPress(control: control("AXButton"), press: .lists, pathRoles: ["AXButton", "AXWindow"]),
+      "a content button keeps its click")
+check(!ScopedPopupClick.prefersChromeAXPress(control: control("AXButton", web: true), press: .lists, pathRoles: toolbarPath),
+      "the same toolbar path in a web tree keeps its click")
+check(!ScopedPopupClick.prefersChromeAXPress(control: control("AXCell"), press: .lacks, pathRoles: ["AXCell", "AXRow", "AXOutline"]),
+      "a message-list row is unchanged")
+check(!ScopedPopupClick.prefersChromeAXPress(control: control("AXButton"), press: .unread, pathRoles: toolbarPath),
+      "an unread action list does not take the chrome press")
+
 // Where a tap goes on its hit path, leaf first: the nearest press or pointer role; a row only when nothing takes it.
 func route(_ lists: [ScopedPopupClick.ActionLookup], pointer: Set<Int> = [], press: Bool = true) -> (Int?, Int) {
     let routed = ScopedPopupClick.route(count: lists.count, press: press, lookup: { lists[$0] },
@@ -2308,3 +2323,61 @@ do {
           "a focused Safari click still takes the private post and returns before the Mail retry")
 }
 print("Mail row plain retry checks passed.")
+
+func swiftBody(_ source: String, signature: String) -> String? {
+    guard let sig = source.range(of: signature),
+          let open = source[sig.upperBound...].firstIndex(of: "{") else { return nil }
+    var depth = 0
+    var index = open
+    while index < source.endIndex {
+        let ch = source[index]
+        if ch == "{" { depth += 1 }
+        if ch == "}" {
+            depth -= 1
+            if depth == 0 { return String(source[sig.lowerBound...index]) }
+        }
+        index = source.index(after: index)
+    }
+    return nil
+}
+
+guard let pressBody = swiftBody(actions, signature: "func pressTarget("),
+      let chromeCall = pressBody.range(of: "prefersChromeAXPress("),
+      let nativePost = pressBody.range(of: "postNativeClick()"),
+      let chromeReturn = pressBody.range(of: "if chromePress { return }"),
+      let noOpFallback = pressBody.range(of: "pressWasNoOp") else {
+    check(false, "pressTarget calls prefersChromeAXPress before postNativeClick and returns before pressWasNoOp")
+    fatalError("chrome press call site missing")
+}
+check(chromeCall.lowerBound < nativePost.lowerBound,
+      "pressTarget calls prefersChromeAXPress before postNativeClick")
+guard let cachedRoles = pressBody.range(of: "let pathRoles = chain.map { access.roleNotes.role(of: $0) }") else {
+    check(false, "pressTarget reads chrome roles from the role cache before the private click")
+    fatalError("chrome role cache read missing")
+}
+check(cachedRoles.lowerBound < chromeCall.lowerBound && chromeCall.lowerBound < nativePost.lowerBound,
+      "pressTarget reads chrome roles from the role cache before the private click")
+check(chromeReturn.lowerBound < noOpFallback.lowerBound,
+      "a chrome press returns before the pressWasNoOp click")
+guard let predicateBody = swiftBody(posterSrc, signature: "static func prefersChromeAXPress(") else {
+    check(false, "prefersChromeAXPress is present")
+    fatalError("chrome press predicate missing")
+}
+check(!predicateBody.contains("bundleID") && !predicateBody.contains("bundleIdentifier")
+      && !predicateBody.contains("com.apple"),
+      "the chrome press predicate names no bundle identifier")
+let diff = Process()
+diff.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+diff.arguments = ["diff", "--name-only", "HEAD"]
+let diffOut = Pipe()
+diff.standardOutput = diffOut
+diff.standardError = Pipe()
+try! diff.run()
+diff.waitUntilExit()
+let diffNames = String(data: diffOut.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+let captureOrFit = ["StreamFit.swift", "HEVCDisplayView.swift", "InputOverlay.swift",
+                    "StreamScreen.swift", "WindowCapture.swift", "StreamCoordinator.swift"]
+check(diff.terminationStatus == 0
+      && captureOrFit.allSatisfy { name in !diffNames.contains(name) },
+      "no capture or fit file is in the diff")
+print("Chrome toolbar press checks passed.")

@@ -146,6 +146,13 @@ enum ScopedPopupClick {
         onHitPath && control.inWebTree && !prefersPointer(control)
     }
 
+    /// A native toolbar or title-bar item that lists AXPress. The private click is a titlebar click the item does not take.
+    static func prefersChromeAXPress(control: Control, press: ActionLookup, pathRoles: [String?]) -> Bool {
+        guard !control.inWebTree, press == .lists else { return false }
+        // HIServices publishes kAXToolbarRole and no title-bar role constant. The role is AXTitleBar.
+        return pathRoles.contains(kAXToolbarRole) || pathRoles.contains("AXTitleBar")
+    }
+
     /// A popup trigger whose press left it collapsed. Absent `AXExpanded` is not proof.
     static func pressWasNoOp(_ control: Control) -> Bool {
         let trigger = control.role == "AXPopUpButton" || control.subrole == "AXPopUpButton" || control.hasPopup

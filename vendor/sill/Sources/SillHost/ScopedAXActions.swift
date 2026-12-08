@@ -413,7 +413,12 @@ final class ScopedAXActions {
                                          knownPress: resolvedPress, knownPointer: carriedPointer,
                                          routedRole: roleForRedirect.isEmpty ? nil : roleForRedirect,
                                          buttonOwnsTap: buttonOwnsTap)
-            if postNativeClick() {
+            // Roles already noted on this tap. The press is the one the route or findActionable already read.
+            let pathRoles = chain.map { access.roleNotes.role(of: $0) }
+            let chromePress = knownPress.map { press in
+                ScopedPopupClick.prefersChromeAXPress(control: control, press: press, pathRoles: pathRoles)
+            } ?? false
+            if !chromePress, postNativeClick() {
                 fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
                 deliverVerifiedEditor(succeeded: true)
                 return
@@ -470,6 +475,8 @@ final class ScopedAXActions {
                 fieldEditor?.adoptFocusedAfterPress(previous: previousFocused, fieldTap: fieldTap, allowsAction: allowsAction)
             }
             deliverVerifiedEditor(succeeded: status == .success)
+            // The chrome press already ran. A later click would land on the titlebar.
+            if chromePress { return }
             guard press else { return }
             var after = control
             after.expandedAfter = access.flag(target, "AXExpanded")
@@ -778,7 +785,8 @@ final class ScopedAXActions {
                     verifiedEditor = element
                 }
                 guard let chain = access.path(from: element, through: window, pid: pid) else { return }
-                pressTarget(element, along: chain)
+                // The search already read the action list. A listed press is .lists; an unread list is still a listed find.
+                pressTarget(element, along: chain, knownPress: access.knownAction(on: element) ?? .lists)
                 return
             }
         }
