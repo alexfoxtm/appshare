@@ -1,5 +1,6 @@
 package sill.android
 
+import sill.protocol.DesignTokens
 import sill.protocol.PickerPreviews
 import sill.protocol.WindowPicker
 
@@ -33,6 +34,7 @@ internal object PickerCardBoard {
      */
     object Chrome {
         const val GRID_GAP_DP = 12
+        const val COMPACT_ROW_DP = 44
         const val PAGE_INSET_DP = 16
         const val CARD_RADIUS_DP = 16
         const val CARD_STROKE_DP = 1
@@ -117,6 +119,13 @@ internal object PickerCardBoard {
         widthDp >= 740 -> 2
         else -> 1
     }
+
+    /**
+     * Apps rows are measured inside the chooser gutters. Add both 16 dp gutters
+     * back so the 740 break sees the pane width. 752 is two columns. 360 stays one.
+     */
+    fun compactRowColumns(contentWidthDp: Int): Int =
+        rowColumns(contentWidthDp + DesignTokens.Layout.GUTTER_DP * 2)
 
     /**
      * Windows with a thumbnail are cards. Apps, and a window with no thumbnail, are compact rows.
