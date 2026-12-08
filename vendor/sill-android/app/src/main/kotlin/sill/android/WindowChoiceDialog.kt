@@ -10,6 +10,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
@@ -25,6 +26,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.window.OnBackInvokedDispatcher
@@ -50,6 +52,8 @@ import sill.protocol.WindowPicker
 private const val PICKER_MAX_WIDTH_DP = 960 + 2 * DesignTokens.Layout.GUTTER_DP
 private const val APP_SCROLL = "apps"
 private const val WINDOW_SCROLL = "windows"
+/** Decor tag for the non-inline picker: a full-screen sheet, not a card dialog. */
+internal const val PICKER_FULL_SCREEN_SHEET = "picker-fullscreen-sheet"
 
 /**
  * Native app list for a paired Mac. Opening it asks for the list; a row chooses that app.
@@ -57,7 +61,7 @@ private const val WINDOW_SCROLL = "windows"
  * The Mac's opaque id never appears on screen.
  *
  * A host that advertised `allApps:1` shows Running and All Apps in this same list, either inline
- * under the session header or in the Choose App dialog. An older host keeps the dialog only.
+ * under the session header or in a full-screen sheet over black with Cancel. An older host keeps the sheet only.
  */
 internal class WindowChoiceDialog(
     private val activity: Activity,
@@ -865,11 +869,57 @@ internal class WindowChoiceDialog(
         created.getButton(AlertDialog.BUTTON_NEGATIVE)?.contentDescription = "Cancel"
     }
 
+    /**
+     * No fold pane: the iPhone sheet, edge to edge over black, with the dialog's Cancel.
+     * A smaller workspace pane stays on that pane so a fold still sizes the list.
+     */
     private fun positionDialog(target: AlertDialog) {
+        val pane = dialogWorkspace()
+        if (coversScreen(pane)) {
+            presentFullScreenSheet(target)
+            return
+        }
         GalaxyChrome.show(
             target, sheet = true, anchor = activity.window.decorView, workspace = dialogWorkspace, keyboardInput = true,
             maxWidthDp = PICKER_MAX_WIDTH_DP, keepKeyboardInPane = true,
         )
+        target.window?.decorView?.tag = null
+    }
+
+    private fun coversScreen(pane: Rect?): Boolean {
+        if (pane == null || pane.width() <= 0 || pane.height() <= 0) return true
+        val bounds = runCatching { activity.windowManager.currentWindowMetrics.bounds }.getOrNull() ?: return false
+        return pane.width() >= bounds.width() && pane.height() >= bounds.height()
+    }
+
+    private fun presentFullScreenSheet(target: AlertDialog) {
+        val firstShow = !target.isShowing
+        if (firstShow) target.show()
+        val window = target.window ?: return
+        val black = ColorDrawable(DesignTokens.Neutral.CANVAS)
+        window.setBackgroundDrawable(black)
+        window.setDimAmount(0f)
+        window.decorView.setPadding(0, 0, 0, 0)
+        window.decorView.setBackgroundColor(DesignTokens.Neutral.CANVAS)
+        window.decorView.tag = PICKER_FULL_SCREEN_SHEET
+        dialogContainer?.setBackgroundColor(DesignTokens.Neutral.CANVAS)
+        chooserScroll?.setBackgroundColor(DesignTokens.Neutral.CANVAS)
+        if (firstShow) {
+            window.setSoftInputMode(
+                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                    WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED,
+            )
+            target.getButton(AlertDialog.BUTTON_NEGATIVE)?.let { GalaxyChrome.action(it, GalaxyChrome.Tone.TEXT) }
+        }
+        val params = window.attributes
+        params.width = ViewGroup.LayoutParams.MATCH_PARENT
+        params.height = ViewGroup.LayoutParams.MATCH_PARENT
+        params.gravity = Gravity.TOP or Gravity.START
+        params.horizontalMargin = 0f
+        params.verticalMargin = 0f
+        params.x = 0
+        params.y = 0
+        window.attributes = params
     }
 
     private fun catalogTabs(loading: Boolean): View {
