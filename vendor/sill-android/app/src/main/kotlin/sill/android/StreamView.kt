@@ -1142,6 +1142,8 @@ class StreamView(
     /** What the pill shows. Window chips stay in the switcher, never in a row of their own. */
     private fun applySessionPillContents() {
         if (viewerMirrorMode) return
+        // Mirror emptied the bar. These views are not children again until this runs.
+        configureMirrorHeader(false, false)
         windowTitle.visibility = GONE
         appIcon.visibility = VISIBLE
         val icon = dp(SessionPill.ICON_DP)
@@ -4428,7 +4430,11 @@ class StreamView(
         val top = max(safeTop, pane?.top ?: 0) + verticalGap
         val paneBottom = min(safeBottom, pane?.bottom ?: height)
         val bottom = paneBottom - verticalGap
-        val barRect = if (!viewerMirrorMode) placeSessionPill() else if (paneRight > paneLeft && bottom > top) {
+        val barRect = if (!viewerMirrorMode) {
+            // The Mirror branch is the only other caller. Restore the pill before it is measured.
+            configureMirrorHeader(false, false)
+            placeSessionPill()
+        } else if (paneRight > paneLeft && bottom > top) {
             measureHeaderSlots(PixelRect(paneLeft, top, paneRight, bottom), terminalFoldLayout)
             // Slot widths and relative margins can change while the actual bar bounds stay identical.
             bar.forceLayout()
