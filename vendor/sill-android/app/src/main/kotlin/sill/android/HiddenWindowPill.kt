@@ -1,6 +1,7 @@
 package sill.android
 
 import android.content.Context
+import android.graphics.Typeface
 import android.util.TypedValue
 import android.view.View
 import android.widget.LinearLayout
@@ -19,6 +20,12 @@ internal object HiddenWindowPill {
     const val LABEL = "Hidden"
     /** Porthole's pick hint. The row's choose does this; the pill only names the state. */
     const val HINT = "Brings this window forward and shows it"
+    /** SwiftUI `.caption`. Type sizes are not design tokens. */
+    private const val CAPTION_SP = 12f
+    /** White edge, the same 16 percent as the iPhone capsule stroke. */
+    private const val STROKE_ALPHA = 0.16f
+    /** Taller than the caption, so the drawable clamps it to a capsule. */
+    private const val CAPSULE_RADIUS_DP = 1000
 
     fun applies(choice: WindowPicker.Choice, galleryOnly: Boolean = false): Boolean =
         !galleryOnly &&
@@ -35,10 +42,14 @@ internal object HiddenWindowPill {
 
     fun view(context: Context): TextView = TextView(context).apply {
         text = LABEL
-        setTextColor(DesignTokens.Neutral.SUPPORTING)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        setTextColor(DesignTokens.Neutral.TEXT)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, CAPTION_SP)
+        typeface = Typeface.create(Typeface.DEFAULT, 600, false)
+        maxLines = 1
         isClickable = false
+        isLongClickable = false
         isFocusable = false
+        isFocusableInTouchMode = false
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         contentDescription = spokenLabel()
         val padH = GalaxyChrome.dp(context, DesignTokens.Space.SM_DP)
@@ -47,8 +58,13 @@ internal object HiddenWindowPill {
         background = GalaxyChrome.surface(
             context,
             color = DesignTokens.Neutral.CONTROL,
-            radiusDp = DesignTokens.Space.XL_DP,
-        )
+            radiusDp = CAPSULE_RADIUS_DP,
+        ).apply {
+            setStroke(
+                GalaxyChrome.dp(context, DesignTokens.Layout.HAIRLINE_DP),
+                DesignTokens.withAlpha(DesignTokens.Neutral.TEXT, STROKE_ALPHA),
+            )
+        }
     }
 
     /**

@@ -2600,9 +2600,12 @@ struct StreamScreen: View {
     }
 
     private func streamSurface(scopedPane: StreamFit.Pane? = nil) -> some View {
-        ZStack {
+        let focus = client.scopedFieldFocus?.frame.map {
+            CGRect(x: $0.x, y: $0.y, width: $0.width, height: $0.height)
+        }
+        return ZStack {
             // Scaled and moved by the picture's zoom, inside the clip below.
-            ZoomedStreamView(client: client, zoom: zoom, scopedPane: scopedPane,
+            ZoomedStreamView(client: client, zoom: zoom, scopedPane: scopedPane, focus: focus,
                              keyboardMotion: inlineKeyboardFrame.motion)
             // Match the video's origin and the zoom's visible pane so touch mapping can undo the zoom.
             if !client.hostScopedWindow || (client.active != .none && !client.switchingWindow && client.lockShade == nil && scenePhase == .active) {
@@ -3010,10 +3013,11 @@ struct StreamScreen: View {
             // The Mac window takes the shape of the pane left above a docked keyboard, so its
             // picture fills that pane whole (TB-21); the whole pane again when the keyboard goes.
             let pane = StreamFit.Pane(size: picture.size, inset: kbInset)
-            let iPadPane = UIDevice.current.userInterfaceIdiom == .pad ? pane : nil
-            streamSurface(scopedPane: iPadPane)
+            // Every idiom, a shared app window and a full window: the pane's visible band is the
+            // picture. An extra bottom pad would subtract the keyboard again.
+            let scopedPane = pane
+            streamSurface(scopedPane: scopedPane)
                 .clipped()
-                .padding(.bottom, iPadPane == nil ? kbInset : 0)
                 .background(Color.black)
                 .overlay {
                     Color.clear
@@ -3032,20 +3036,18 @@ struct StreamScreen: View {
                 }
                 .clipped()
                 .onChange(of: kbInset) { _, inset in
-                    revealScopedEditor(in: picture.size, inset: inset, scopedPane: iPadPane)
+                    revealScopedEditor(in: picture.size, inset: inset, scopedPane: scopedPane)
                 }
                 .onChange(of: client.scopedFieldFocus) { _, _ in
-                    revealScopedEditor(in: picture.size, inset: kbInset, scopedPane: iPadPane)
+                    revealScopedEditor(in: picture.size, inset: kbInset, scopedPane: scopedPane)
                 }
                 .onChange(of: client.videoSize) { _, _ in
-                    if iPadPane != nil {
-                        revealScopedEditor(in: picture.size, inset: kbInset, scopedPane: iPadPane)
-                    }
+                    revealScopedEditor(in: picture.size, inset: kbInset, scopedPane: scopedPane)
                 }
                 .onChange(of: pane, initial: true) { previous, current in
                     let next = current.requestedFit
                     guard next.width > 0, next.height > 0 else { return }
-                    if iPadPane != nil, hasStaleRotatedDockedKeyboard {
+                    if hasStaleRotatedDockedKeyboard {
                         // Rotation changed the pane before UIKit posted the rotated keyboard frame;
                         // hold off rather than sending a spurious inset-0 viewport.
                         pendingViewport?.cancel()
@@ -3056,13 +3058,13 @@ struct StreamScreen: View {
                     let freshKeyboardEvent = motion.startedAt.map {
                         $0 != scopedFitKeyboardEvent && CACurrentMediaTime() - $0 < max(0.05, motion.duration)
                     } ?? false
-                    if iPadPane != nil { scopedFitKeyboardEvent = motion.startedAt }
-                    let keyboardEndpoint = iPadPane != nil && freshKeyboardEvent
+                    scopedFitKeyboardEvent = motion.startedAt
+                    let keyboardEndpoint = freshKeyboardEvent
                         && previous.size == current.size && previous.inset != current.inset
                     measureScopedFit(next, keyboardEndpoint: keyboardEndpoint)
                 }
                 .onChange(of: hasStaleRotatedDockedKeyboard) { wasStale, isStale in
-                    guard wasStale, !isStale, iPadPane != nil else { return }
+                    guard wasStale, !isStale else { return }
                     let next = pane.requestedFit
                     guard next.width > 0, next.height > 0 else { return }
                     measureScopedFit(next, keyboardEndpoint: true, flushWithheld: true)

@@ -95,6 +95,8 @@ final class HEVCDisplayView: UIView {
     /// Main-thread copy of the frame size the layer draws. Zero hides the sprite.
     private var pointerVideoSize: CGSize = .zero
     private var scopedPane: StreamFit.Pane?
+    /// Unit rectangle of the frame (`ScopedFieldFocus.frame`). Nil leaves the cover unshifted.
+    private var scopedFocus: CGRect?
     private var fitTransition = StreamFit.Transition()
     private var fitTimeout: DispatchWorkItem?
     private var keyboardMotion = KeyboardFrameMonitor.Motion()
@@ -227,7 +229,7 @@ final class HEVCDisplayView: UIView {
         #endif
     }
 
-    func setScopedPane(_ pane: StreamFit.Pane?, motion: KeyboardFrameMonitor.Motion, reduceMotion: Bool, zoom: StreamZoom) {
+    func setScopedPane(_ pane: StreamFit.Pane?, motion: KeyboardFrameMonitor.Motion, reduceMotion: Bool, zoom: StreamZoom, focus: CGRect? = nil) {
         let zoomOnly = pane != nil && pane == scopedPane && zoom != self.zoom
         let insetChanged = pane?.inset != scopedPane?.inset && pane?.size == scopedPane?.size
         // The picture already fits the sample's aspect. Fill that rect even if the compositor
@@ -236,6 +238,7 @@ final class HEVCDisplayView: UIView {
             displayLayer.videoGravity = pane == nil ? .resizeAspect : .resize
         }
         scopedPane = pane
+        scopedFocus = focus
         keyboardMotion = motion
         self.reduceMotion = reduceMotion
         if pane == nil { fitTransition = StreamFit.Transition() }
@@ -247,7 +250,7 @@ final class HEVCDisplayView: UIView {
     func targetVideoRect(in pane: StreamFit.Pane) -> CGRect {
         var next = fitTransition
         next.update(pane: pane, frame: pointerVideoSize, now: CACurrentMediaTime())
-        return next.rect(frame: pointerVideoSize, zoom: zoom)
+        return next.rect(frame: pointerVideoSize, zoom: zoom, focus: scopedFocus)
     }
 
     private func zoomTransform(for pane: StreamFit.Pane?) -> CGAffineTransform {
@@ -265,7 +268,7 @@ final class HEVCDisplayView: UIView {
         let nextZoomTransform: CGAffineTransform
         if let scopedPane {
             animate = fitTransition.update(pane: scopedPane, frame: pointerVideoSize, now: now)
-            unzoomed = fitTransition.rect(frame: pointerVideoSize, zoom: zoom)
+            unzoomed = fitTransition.rect(frame: pointerVideoSize, zoom: zoom, focus: scopedFocus)
             nextZoomTransform = zoomTransform(for: scopedPane)
         } else {
             unzoomed = Self.videoRect(in: bounds, videoSize: pointerVideoSize)
@@ -1237,6 +1240,8 @@ struct StreamView: UIViewRepresentable {
     /// The picture's zoom, which the sprite counters (`HEVCDisplayView.setZoom`).
     var zoom = StreamZoom()
     var scopedPane: StreamFit.Pane? = nil
+    /// Unit rectangle of the focused field. The display view shifts the cover by it.
+    var focus: CGRect? = nil
     var keyboardMotion = KeyboardFrameMonitor.Motion()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1272,7 +1277,7 @@ struct StreamView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: HEVCDisplayView, context: Context) {
-        uiView.setScopedPane(scopedPane, motion: keyboardMotion, reduceMotion: reduceMotion, zoom: zoom)
+        uiView.setScopedPane(scopedPane, motion: keyboardMotion, reduceMotion: reduceMotion, zoom: zoom, focus: focus)
     }
 }
 
@@ -1327,6 +1332,8 @@ struct ZoomedStreamView: View {
     let client: StreamClient
     @ObservedObject var zoom: StreamZoomModel
     var scopedPane: StreamFit.Pane? = nil
+    /// Unit rectangle of the focused field, forwarded to the display view with the pane.
+    var focus: CGRect? = nil
     var keyboardMotion = KeyboardFrameMonitor.Motion()
     /// The stream's size, for Full Screen Mirror's Fill and its pan clamp. Nil keeps the pane as the picture.
     var picture: CGSize? = nil
@@ -1340,7 +1347,7 @@ struct ZoomedStreamView: View {
 
     var body: some View {
         let current = displayedZoom
-        StreamView(client: client, zoom: current, scopedPane: scopedPane, keyboardMotion: keyboardMotion)
+        StreamView(client: client, zoom: current, scopedPane: scopedPane, focus: focus, keyboardMotion: keyboardMotion)
             .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
                 zoom.paneResized(to: scopedPane?.zoomSize ?? size)
             }

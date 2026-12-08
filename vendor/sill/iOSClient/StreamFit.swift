@@ -4,8 +4,10 @@ import CoreGraphics
 /// (TB-21, docs/steps/2026-11-26-t3-ipad-keyboard-fit.md): the software keyboard's bite out of the scoped
 /// viewer's pane, the area the Mac window is fitted to (the viewport sent with `fitSharedWindow`), the
 /// rect the picture is drawn in and a point's fraction of the frame. A scoped picture covers the pane
-/// that remains (`coverRect` via `Transition.rect`); `videoRect` is the aspect-fit rect, bars only where
-/// the aspects differ. HEVCDisplayView sizes the scoped picture to `Transition.rect` and the input view
+/// that remains (`coverRect` via `Transition.rect`). A focused field shifts that cover, clamped to the
+/// overflow, so the field sits in the band; no focus, or no keyboard, leaves the cover where it was.
+/// `videoRect` is the aspect-fit rect, bars only where the aspects differ. HEVCDisplayView sizes the
+/// scoped picture to `Transition.rect` and the input view
 /// maps that same rect, so a point on the picture hits the window and a point in a real margin does not.
 /// StreamScreen measures the pane with `keyboardInset` and sends `fitSize`. Pure: CoreGraphics only, checked
 /// by Tests/checks/keyboard-fit and keyboard-transition.
@@ -152,14 +154,18 @@ enum StreamFit {
             }
         }
 
-        func rect(frame: CGSize, zoom: StreamZoom = StreamZoom()) -> CGRect {
+        func rect(frame: CGSize, zoom: StreamZoom = StreamZoom(), focus: CGRect? = nil) -> CGRect {
             guard let pane else { return .zero }
             // The picture fills the area that remains (the pane above a docked keyboard) at 1×,
             // including while a host frame is still outstanding. A pinch keeps the older
             // full-pane tracking so the zoom does not jump mid-gesture.
             let zoomed = zoom.scale != 1 || zoom.offset != .zero
             if deadline == nil || !zoomed {
-                return StreamFit.coverRect(in: pane.visibleBounds, videoSize: frame)
+                let covered = StreamFit.coverRect(in: pane.visibleBounds, videoSize: frame)
+                // Zoom pans the unshifted cover. No focus, or no keyboard, is that cover exactly,
+                // so hiding the keyboard restores the open rect.
+                guard !zoomed, pane.inset > 0 else { return covered }
+                return StreamFit.focusShifted(covered, in: pane.visibleBounds, focus: focus)
             }
             let full = StreamFit.videoRect(in: CGRect(origin: .zero, size: pane.size), videoSize: frame)
             // Clamp in screen points first. At the coverage threshold both limits meet cleanly,
@@ -319,6 +325,33 @@ enum StreamFit {
     /// this rect is a real margin and is not a click. `.zero` while the video size is unknown.
     static func coverRect(in bounds: CGRect, videoSize: CGSize) -> CGRect {
         placed(in: bounds, videoSize: videoSize, cover: true)
+    }
+
+    /// Slides a covered picture so `focus` (a unit rectangle of the frame) sits in `visible`.
+    /// The shift on an axis is the field's middle minus the band's middle, clamped to that axis's
+    /// overflow, then applied back toward the band: a field below the middle moves the picture up.
+    /// X moves only when the picture overflows the band sideways. No focus leaves `rect` untouched.
+    static func focusShifted(_ rect: CGRect, in visible: CGRect, focus: CGRect?) -> CGRect {
+        guard let focus, focus.width > 0, focus.height > 0, rect.width > 0, rect.height > 0,
+              visible.width > 0, visible.height > 0 else { return rect }
+        let field = CGRect(x: rect.minX + focus.minX * rect.width,
+                           y: rect.minY + focus.minY * rect.height,
+                           width: focus.width * rect.width,
+                           height: focus.height * rect.height)
+        var shifted = rect
+        let dy = clampShift(field.midY - visible.midY, visible.minY - rect.minY, visible.maxY - rect.maxY)
+        shifted.origin.y -= dy
+        if rect.minX < visible.minX - 0.001 || rect.maxX > visible.maxX + 0.001 {
+            let dx = clampShift(field.midX - visible.midX, visible.minX - rect.minX, visible.maxX - rect.maxX)
+            shifted.origin.x -= dx
+        }
+        return shifted
+    }
+
+    private static func clampShift(_ value: CGFloat, _ boundA: CGFloat, _ boundB: CGFloat) -> CGFloat {
+        let lower = min(boundA, boundB)
+        let upper = max(boundA, boundB)
+        return min(max(value, lower), upper)
     }
 
     private static func placed(in bounds: CGRect, videoSize: CGSize, cover: Bool) -> CGRect {

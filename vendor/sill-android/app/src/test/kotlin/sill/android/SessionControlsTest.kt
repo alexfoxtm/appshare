@@ -9,7 +9,6 @@ import android.widget.Button
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
 import androidx.core.view.descendants
 import org.junit.Assert.assertEquals
@@ -65,21 +64,23 @@ class SessionControlsTest {
         val scrollWeight = (body.layoutParams as LinearLayout.LayoutParams).weight
         assertEquals(0f, scrollWeight)
         val rows = body.descendants.filterIsInstance<TextView>().map { it.text.toString() }.toList()
-        assertTrue(rows.containsAll(listOf("View", "App", "Session", "1920×1080", "Microphone")))
-        assertFalse("Disconnect" in rows)
+        assertTrue(rows.containsAll(listOf("1920×1080", "Microphone", "Full frame rate", "Disconnect")))
+        assertFalse(rows.contains("View"))
+        assertFalse(rows.contains("App"))
+        assertFalse(rows.contains("Session"))
         assertEquals("Disconnect", root.descendants.filterIsInstance<TextView>()
             .last { it.isShown && it.isClickable }.text.toString())
         val lead = GalaxyChrome.dp(activity, DesignTokens.Layout.GUTTER_DP)
-        val pads = root.descendants.filterIsInstance<Button>().filter { it !is Switch }.map { it.paddingStart }.toSet()
+        val pads = root.descendants.filterIsInstance<Button>().map { it.paddingStart }.toSet()
         assertEquals(setOf(lead), pads)
         val window = menu.window!!.attributes
         assertEquals(Gravity.TOP, window.gravity and Gravity.VERTICAL_GRAVITY_MASK)
         assertTrue(window.height == ViewGroup.LayoutParams.WRAP_CONTENT || window.height in 1 until 720)
         val offers = mutableListOf<Pair<ScopedFrameRate, Boolean>>()
         stream.onFullFrameRate = { grant, full -> offers.add(grant to full) }
-        val toggle = body.descendants.filterIsInstance<Switch>().single()
-        assertEquals(lead, (toggle.parent as View).paddingStart)
-        assertTrue(toggle.isChecked)
+        val toggle = body.descendants.filterIsInstance<Button>().single { it.text == "Full frame rate" }
+        assertEquals(lead, toggle.paddingStart)
+        assertTrue(toggle.compoundDrawablesRelative[2] != null)
         toggle.performClick()
         assertEquals(listOf(rate to false), offers)
         assertFalse(menu.isShowing)
@@ -87,7 +88,8 @@ class SessionControlsTest {
 
     @Test fun replacedWindowCannotDispatchOldFrameRateSwitch() {
         val menu = openMenu()
-        val toggle = (menu.window!!.decorView as ViewGroup).descendants.filterIsInstance<Switch>().single()
+        val toggle = (menu.window!!.decorView as ViewGroup).descendants.filterIsInstance<Button>()
+            .single { it.text == "Full frame rate" }
         var sends = 0
         stream.onFullFrameRate = { _, _ -> sends++ }
         stream.onHostList(list.copy(active = Source.None, scopedFrameRate = null), 2)

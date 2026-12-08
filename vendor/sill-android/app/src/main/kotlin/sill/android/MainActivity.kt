@@ -3674,6 +3674,11 @@ class MainActivity : Activity() {
         sv.onMirrorSpace = ::selectMirrorSpace
         sv.onMirrorWorkspace = ::selectMirrorWorkspace
         sv.onMirrorGesture = ::sendMirrorGesture
+        sv.onMacGesture = { name, fingers ->
+            if (canSendViewerInput() && MacGesture.accepts(windowList?.gestures)) {
+                session?.send(Kind.GESTURE, Json.bytes(mapOf("gesture" to name, "fingers" to fingers)))
+            }
+        }
         sv.onCloseMirrorOverview = ::closeMirrorOverview
         sv.onChooseViewerMode = ::chooseViewerMode
         sv.onUnlockMac = {

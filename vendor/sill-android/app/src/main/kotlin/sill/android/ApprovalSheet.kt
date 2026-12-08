@@ -2,12 +2,15 @@ package sill.android
 
 import android.app.Activity
 import android.app.Dialog
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.os.CancellationSignal
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -35,47 +38,57 @@ class ApprovalSheet(private val activity: Activity) {
             setBackgroundColor(DesignTokens.Neutral.CANVAS)
             setPadding(dp(DesignTokens.Space.XL_DP), dp(DesignTokens.Space.XL_DP), dp(DesignTokens.Space.XL_DP), dp(DesignTokens.Space.XL_DP))
         }
-        root.addView(TextView(activity).apply {
+        fun add(view: View) {
+            val params = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+            if (root.childCount > 0) params.topMargin = dp(DesignTokens.Space.LG_DP)
+            root.addView(view, params)
+        }
+        add(TextView(activity).apply {
             text = "Approve sudo"
             setTextColor(DesignTokens.Neutral.TEXT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = Typeface.create(Typeface.DEFAULT, 600, false)
         })
-        root.addView(TextView(activity).apply {
+        add(TextView(activity).apply {
             text = comparison
             setTextColor(DesignTokens.Neutral.TEXT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 32f)
-            letterSpacing = 0.2f
+            typeface = Typeface.MONOSPACE
+            letterSpacing = 0f
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(0, dp(DesignTokens.Space.LG_DP), 0, dp(DesignTokens.Space.SM_DP))
+            textAlignment = View.TEXT_ALIGNMENT_CENTER
         })
-        root.addView(TextView(activity).apply {
+        add(TextView(activity).apply {
             text = "Match this code on the Mac. AppShare does not type the Mac password."
             setTextColor(DesignTokens.Neutral.SUPPORTING)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
         })
         val dialog = Dialog(activity)
-        val approve = Button(activity).apply {
-            text = "Approve with fingerprint"
-            setTextColor(DesignTokens.Neutral.ON_ACTION)
-            setBackgroundColor(DesignTokens.Neutral.ACTION)
-            minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
-            setOnClickListener { fingerprint(dialog, challenge, macID, executor, onApprove, onDecline) }
-        }
-        val decline = Button(activity).apply {
-            text = "Use Mac Password"
-            setTextColor(DesignTokens.Neutral.TEXT)
-            setBackgroundColor(DesignTokens.Neutral.CONTROL)
-            minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
-            setOnClickListener {
-                dialog.dismiss()
-                onDecline()
+        fun button(label: String, fill: Int, ink: Int, stroke: Int, onClick: () -> Unit) =
+            Button(activity, null, android.R.attr.borderlessButtonStyle).apply {
+                text = label
+                isAllCaps = false
+                stateListAnimator = null
+                setTextColor(ink)
+                backgroundTintList = null
+                background = GradientDrawable().apply {
+                    setColor(fill)
+                    cornerRadius = dp(DesignTokens.Layout.CONTROL_RADIUS_DP).toFloat()
+                    if (stroke != 0) setStroke(dp(DesignTokens.Layout.HAIRLINE_DP).coerceAtLeast(1), stroke)
+                }
+                minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
+                setOnClickListener { onClick() }
             }
-        }
-        val gap = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        gap.topMargin = dp(DesignTokens.Space.MD_DP)
-        root.addView(approve, gap)
-        root.addView(decline, LinearLayout.LayoutParams(gap))
+        add(button("Approve with fingerprint", DesignTokens.Neutral.ACTION, DesignTokens.Neutral.ON_ACTION, 0) {
+            fingerprint(dialog, challenge, macID, executor, onApprove, onDecline)
+        })
+        add(button("Use Mac Password", Color.TRANSPARENT, DesignTokens.Neutral.TEXT, DesignTokens.Neutral.DIVIDER) {
+            dialog.dismiss()
+            onDecline()
+        })
         dialog.setContentView(root)
         dialog.setCancelable(true)
         dialog.setOnCancelListener { onDecline() }
