@@ -1551,22 +1551,60 @@ expect(!ScopedWheelPoster.warp(to: CGPoint(x: CGFloat.nan, y: 1), source: nil), 
 expect(ScopedWheelScroll.probeBudget == 0.05, "the whole hit probe shares a 50 ms budget")
 
 let actions = (try? String(contentsOfFile: "Sources/SillHost/ScopedAXActions.swift", encoding: .utf8)) ?? ""
-expect(actions.contains("if phase == .began { releaseWheel(why: \"began\") }\n        if phase == .began || phase == .momentumEnded { endStroke() }"),
-       "scrollBoundary only releases on began and ends the stroke on began or momentumEnded")
+// c4ccd232 replaced the parked lease with a phased pixel wheel. began and momentumEnded end the
+// stroke. ended and momentumBegan only finish the current phase, so inertia can follow.
+expect(actions.contains("""
+    func scrollBoundary(_ phase: ScrollPhase) {
+        switch phase {
+        case .began:
+            endStroke()
+            wheel.phase = .scroll
+        case .ended:
+            finishWheelPhase()
+            wheel.phase = .idle
+        case .momentumBegan:
+            finishWheelPhase()
+            wheel.phase = .momentum
+        case .momentumEnded:
+            endStroke()
+        }
+    }
+"""),
+       "scrollBoundary ends the stroke on began and momentumEnded and phases the pixel wheel")
 expect(!actions.contains("releaseWheel(why: \"anchor\")"), "a moved anchor does not release the lease")
 expect(actions.contains("} else if wheelSearch.takeRetry(dx: dx, dy: dy) {"),
        "only a horizontal retry resolves the horizontal search again")
 expect(actions.contains("defer { verticalTarget = vertical }"), "a horizontal retry keeps the vertical target")
-expect(actions.contains("guard wheel.hasLease else { return }"), "an idle release builds no wheel IO")
-expect(actions.contains("wheel.endGesture()"), "ending the stroke clears the wheel remainder")
+expect(actions.contains("guard started, let anchor else { return nil }")
+       && actions.contains("case .idle: return nil")
+       && actions.contains("guard let ending = wheel.finish(), postPointerEvents, let wheelSource,"),
+       "an idle release builds no wheel IO")
+expect(actions.contains("""
+    func endStroke() {
+        pendingPopupRetry?.cancel()
+        pendingPopupRetry = nil
+        releaseWheel()
+        resetScrollTargets()
+    }
+""") && actions.contains("""
+    func releaseWheel(why: String = "stop") {
+        finishWheelPhase()
+        wheel = WheelGesture()
+    }
+""") && actions.contains("private var remainder = CGPoint.zero"),
+       "ending the stroke clears the wheel remainder")
 expect(!actions.contains("menuBarHeight"), "the wheel IO has no menu-bar height")
 expect(actions.contains("ScopedWheelSearch.walkTargets(") && actions.contains("wheelSearch.finishWalk("),
        "ScopedAXActions delegates target walking to the tested ScopedWheelSearch helper")
-expect(actions.contains("io.probeHit = { [weak self] point in") && actions.contains("ScopedWheelHit.probe(at: point,")
+expect(actions.contains("let point = wheel.anchor ?? requestedPoint")
+       && actions.contains("pointerRefusal(window, at: point,")
+       && actions.contains("ScopedWheelPoster.post($0, at: point, windowID: windowID, pid: pid, source: wheelSource)")
+       && actions.contains("ScopedWheelPoster.post(ending.wheel, at: ending.point, windowID: windowID, pid: pid, source: wheelSource)")
        && !actions.contains("postingAt"),
-       "ScopedAXActions probes the resolved point passed by ScopedWheelSession")
-expect(actions.contains("io.localIdle = { cursor in ScopedWheelHit.localIdle(cursor: cursor) }"),
-       "ScopedAXActions passes the session's mask cursor to local idle")
+       "the pixel wheel probes and posts the same resolved anchor")
+expect(actions.contains("ScopedPanelPointer.canPlacePointer(localIdle: ScopedWheelHit.localIdle(),")
+       && !actions.contains("localIdle(cursor:"),
+       "the panel pixel wheel checks local idle on the live cursor")
 expect(actions.contains("        case .failed:\n            bar = .failed\n        case .value(let element):"),
        "a failed horizontal bar read still reads the page action, as 7a997e2b did")
 let injector = (try? String(contentsOfFile: "Sources/SillHost/InputInjector.swift", encoding: .utf8)) ?? ""

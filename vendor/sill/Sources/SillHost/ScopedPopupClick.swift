@@ -2262,6 +2262,8 @@ enum AppShareOwnHID {
     }
 }
 
+/// Posts the verified click. Web tracking posts a HID-level click so Chromium sees pointerdown.
+/// A panel click uses a private event source and postToPid, and does not move the cursor.
 enum ScopedPopupClickPoster {
     static func click(pid: pid_t, windowID: UInt32, at point: CGPoint, within frame: CGRect,
                       button: CGMouseButton, count: Int64, webTracking: Bool, canPress: () -> Bool) -> Bool {

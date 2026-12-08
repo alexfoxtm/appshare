@@ -1829,7 +1829,7 @@ check(actions.contains("ancestors=\\(trail"), "ax.press logs ancestor summary")
 check(actions.components(separatedBy: "ScopedPopupClickPoster.click").count == 2,
       "ScopedPopupClickPoster.click is called from a single gated site")
 let posterSrc = try! String(contentsOfFile: "Sources/SillHost/ScopedPopupClick.swift", encoding: .utf8)
-let commentAt = posterSrc.range(of: "Posts a real HID-level left click")
+let commentAt = posterSrc.range(of: "Posts the verified click. Web tracking posts a HID-level click")
 let posterAt = posterSrc.range(of: "enum ScopedPopupClickPoster")
 let hidAt = posterSrc.range(of: "enum AppShareOwnHID")
 check(commentAt != nil && posterAt != nil && hidAt != nil
