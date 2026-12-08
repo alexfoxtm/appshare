@@ -572,5 +572,67 @@ do {
           "oversized first IDR cannot be drained")
 }
 
+// iPhone keyboard fit. The same rect rules as keyboard-fit: app-window 390×500 and full-window
+// 390×844, videos 700×1200, 1600×900 and 900×900, inset 0 then 260 then 0.
+do {
+    struct Mode { let name: String; let pane: CGSize }
+    let modes = [
+        Mode(name: "app-window", pane: dims(390, 500)),
+        Mode(name: "full-window", pane: dims(390, 844)),
+    ]
+    let videos = [dims(700, 1200), dims(1600, 900), dims(900, 900)]
+    let focus = CGRect(x: 0.90, y: 0.92, width: 0.08, height: 0.06)
+    func field(_ focus: CGRect, in rect: CGRect) -> CGRect {
+        CGRect(x: rect.minX + focus.minX * rect.width, y: rect.minY + focus.minY * rect.height,
+               width: focus.width * rect.width, height: focus.height * rect.height)
+    }
+    func covers(_ rect: CGRect, _ band: CGRect) -> Bool {
+        rect.minX <= band.minX + 0.000_01 && rect.minY <= band.minY + 0.000_01
+            && rect.maxX >= band.maxX - 0.000_01 && rect.maxY >= band.maxY - 0.000_01
+    }
+    func liesInside(_ field: CGRect, _ band: CGRect) -> Bool {
+        field.minX >= band.minX - 0.000_01 && field.minY >= band.minY - 0.000_01
+            && field.maxX <= band.maxX + 0.000_01 && field.maxY <= band.maxY + 0.000_01
+    }
+    print("\n### iPhone keyboard fit\n")
+    print("| Mode | Video | Inset | Rect |")
+    print("| --- | --- | ---: | --- |")
+    for mode in modes {
+        for video in videos {
+            let openPane = StreamFit.Pane(size: mode.pane, inset: 0)
+            let keyPane = StreamFit.Pane(size: mode.pane, inset: 260)
+            var live = StreamFit.Transition()
+            _ = live.update(pane: openPane, frame: video, now: 0)
+            let open = live.rect(frame: video, focus: focus)
+            let openBare = live.rect(frame: video)
+            _ = live.update(pane: keyPane, frame: video, now: 0.1)
+            let shown = live.rect(frame: video, focus: focus)
+            let shownBare = live.rect(frame: video)
+            _ = live.update(pane: openPane, frame: video, now: 0.2)
+            let hidden = live.rect(frame: video, focus: focus)
+            let label = "\(mode.name) \(Int(video.width))×\(Int(video.height))"
+            let aspect = video.width / video.height
+            func row(_ inset: CGFloat, _ rect: CGRect, _ band: CGRect) {
+                let on = CGPoint(x: band.midX, y: band.midY)
+                let beside = CGPoint(x: rect.minX - 1, y: band.midY)
+                print("| \(mode.name) | \(Int(video.width))×\(Int(video.height)) | \(Int(inset)) | \(describe(rect)) |")
+                check(covers(rect, band) && near(rect.width / rect.height, aspect)
+                        && StreamFit.fraction(of: on, inVideoRect: rect, clamped: false) != nil
+                        && StreamFit.fraction(of: beside, inVideoRect: rect, clamped: false) == nil,
+                      "\(label) inset \(Int(inset)) covers the band, keeps the aspect, and maps only a point on the rect")
+            }
+            row(0, open, openPane.visibleBounds)
+            row(260, shown, keyPane.visibleBounds)
+            row(0, hidden, openPane.visibleBounds)
+            check(liesInside(field(focus, in: shown), keyPane.visibleBounds),
+                  "\(label) focus frame at the bottom of the band lies inside after reveal")
+            check(same(openBare, StreamFit.coverRect(in: openPane.visibleBounds, videoSize: video))
+                    && same(shownBare, StreamFit.coverRect(in: keyPane.visibleBounds, videoSize: video))
+                    && same(open, openBare) && same(hidden, open),
+                  "\(label) no focus is the open cover, and hiding returns exactly the inset-0 rect")
+        }
+    }
+}
+
 print("\nkeyboard-transition: \(checks - failures)/\(checks) checks passed")
 if failures != 0 { exit(1) }

@@ -383,5 +383,72 @@ do {
           StreamFit.coverRect(in: openBounds, videoSize: matched) == StreamFit.videoRect(in: openBounds, videoSize: matched))
 }
 
+// iPhone keyboard fit. App-window and full-window panes, three videos, inset 0 then 260 then 0.
+// The shown rect covers the visible band (its width included), keeps the video aspect, brings a
+// focus frame at the bottom of the video inside the band, maps a point on the rect, and ignores a
+// point beside it. Hiding the keyboard returns the inset-0 rect exactly.
+do {
+    struct Mode { let name: String; let pane: CGSize }
+    let modes = [
+        Mode(name: "app-window", pane: CGSize(width: 390, height: 500)),
+        Mode(name: "full-window", pane: CGSize(width: 390, height: 844)),
+    ]
+    let videos = [
+        CGSize(width: 700, height: 1200),
+        CGSize(width: 1600, height: 900),
+        CGSize(width: 900, height: 900),
+    ]
+    let focus = CGRect(x: 0.90, y: 0.92, width: 0.08, height: 0.06)
+    func field(_ focus: CGRect, in rect: CGRect) -> CGRect {
+        CGRect(x: rect.minX + focus.minX * rect.width, y: rect.minY + focus.minY * rect.height,
+               width: focus.width * rect.width, height: focus.height * rect.height)
+    }
+    func covers(_ rect: CGRect, _ band: CGRect) -> Bool {
+        rect.minX <= band.minX + 0.001 && rect.minY <= band.minY + 0.001
+            && rect.maxX >= band.maxX - 0.001 && rect.maxY >= band.maxY - 0.001
+    }
+    func liesInside(_ field: CGRect, _ band: CGRect) -> Bool {
+        field.minX >= band.minX - 0.001 && field.minY >= band.minY - 0.001
+            && field.maxX <= band.maxX + 0.001 && field.maxY <= band.maxY + 0.001
+    }
+    print("| Mode | Video | Inset | Rect |")
+    print("| --- | --- | ---: | --- |")
+    for mode in modes {
+        for video in videos {
+            let openPane = StreamFit.Pane(size: mode.pane, inset: 0)
+            let keyPane = StreamFit.Pane(size: mode.pane, inset: 260)
+            var live = StreamFit.Transition()
+            _ = live.update(pane: openPane, frame: video, now: 0)
+            let open = live.rect(frame: video, focus: focus)
+            let openBare = live.rect(frame: video)
+            _ = live.update(pane: keyPane, frame: video, now: 0.1)
+            let shown = live.rect(frame: video, focus: focus)
+            let shownBare = live.rect(frame: video)
+            _ = live.update(pane: openPane, frame: video, now: 0.2)
+            let hidden = live.rect(frame: video, focus: focus)
+            let label = "\(mode.name) \(Int(video.width))×\(Int(video.height))"
+            let aspect = video.width / video.height
+            func row(_ inset: CGFloat, _ rect: CGRect, _ band: CGRect) {
+                let on = CGPoint(x: band.midX, y: band.midY)
+                let beside = CGPoint(x: rect.minX - 1, y: band.midY)
+                print("| \(mode.name) | \(Int(video.width))×\(Int(video.height)) | \(Int(inset)) | \(str(rect)) |")
+                check("\(label) inset \(Int(inset)): the picture covers the band, keeps the aspect, a point on it maps and a point beside it does not",
+                      covers(rect, band) && near(rect.width / rect.height, aspect, 0.000_01)
+                        && StreamFit.fraction(of: on, inVideoRect: rect, clamped: false) != nil
+                        && StreamFit.fraction(of: beside, inVideoRect: rect, clamped: false) == nil)
+            }
+            row(0, open, openPane.visibleBounds)
+            row(260, shown, keyPane.visibleBounds)
+            row(0, hidden, openPane.visibleBounds)
+            check("\(label): a focus frame at the bottom of the band lies inside after reveal",
+                  liesInside(field(focus, in: shown), keyPane.visibleBounds))
+            check("\(label): no focus is the open cover, and hiding returns exactly the inset-0 rect",
+                  openBare == StreamFit.coverRect(in: openPane.visibleBounds, videoSize: video)
+                    && shownBare == StreamFit.coverRect(in: keyPane.visibleBounds, videoSize: video)
+                    && open == openBare && hidden == open)
+        }
+    }
+}
+
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)
