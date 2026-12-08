@@ -4,12 +4,11 @@ import StreamProtocol
 
 /// The Mac-point size a scoped share asks of the shared window (`Viewport.fitSharedWindow`).
 ///
-/// The device sends its usable area and draws the frame aspect-fit, with touches as fractions of
-/// that frame (the iOS client's `HEVCDisplayView.videoRect`, the Android client's letterboxed
-/// picture). Widening the Mac window at the same aspect still fills the device: the device scales
-/// the picture down and the fractions still land on the window. One function is the size the host
-/// asks for, compares with the live bounds, logs as "asked" and records for the restore, so a
-/// viewport that did not change cannot start a refit loop.
+/// The host asks for none. The phone fits the picture, and the shared window stays at the size
+/// the person left it. `size` returns nil, which is the host's leave-it answer: no position is
+/// written and no size is written. A window already resized still goes back through
+/// `WindowRestore` (the ledger, `stop`, and `restore` are unchanged). The floor and the log line
+/// stay so a fit already recorded can still be described. They are not asked of a window.
 ///
 /// Pure: Foundation, CoreGraphics and StreamProtocol. Tests/checks/scoped-window-fit.
 enum ScopedWindowFit {
@@ -37,35 +36,18 @@ enum ScopedWindowFit {
     /// a tablet-class width starts. The floor is the upper bound: an area already at 1024 is left.
     static let tabletMinimumWidth: Double = 600
 
-    /// The size to ask for, or nil when `viewport` does not ask for a fit, is outside the sides a
-    /// host takes, or `area` has no size: the window is left alone. A tablet-class width (from
-    /// `tabletMinimumWidth` up to but not including `minimumLayoutWidth`) is raised to that floor
-    /// and the height by the same factor, then shrunk whole into `area` (`ViewportBounds.fitting`).
-    /// When the display cannot hold the widened size, the result is the largest same-aspect size
-    /// that does, which can land under the floor.
-    ///
-    /// `desktopLayout` off is today's 1:1 fit. The Mac's Settings switch, on by default.
-    /// `terminalSession` skips the floor. The host passes true only when the iTerm session resolved:
-    /// a grant that asked for terminal input and got none is pointer control, and takes the floor.
-    /// A glyph grid has no responsive breakpoint and wants the largest type that fills the device,
-    /// including when the on-screen keyboard sends a shorter area.
-    static func size(for viewport: Viewport, within area: CGSize, terminalSession: Bool,
-                     desktopLayout: Bool = true) -> CGSize? {
-        guard viewport.fitSharedWindow == true,
-              ViewportBounds.sides.contains(viewport.width),
-              ViewportBounds.sides.contains(viewport.height) else { return nil }
-        let logical: CGSize
-        if raisesToFloor(width: viewport.width, desktopLayout: desktopLayout, terminalSession: terminalSession) {
-            logical = CGSize(width: minimumLayoutWidth,
-                             height: viewport.height * minimumLayoutWidth / viewport.width)
-        } else {
-            logical = CGSize(width: viewport.width, height: viewport.height)
-        }
-        return ViewportBounds.fitting(logical, within: area)
+    /// Nothing. The shared window is not resized to the phone, in portrait or landscape, and it is
+    /// not raised to the layout floor. `viewport`, `area`, `terminalSession`, and `desktopLayout`
+    /// are the arguments the host still passes; none of them selects a size. Nil leaves the window
+    /// where it is, including a window a previous fit already recorded for restore.
+    static func size(for _: Viewport, within _: CGSize, terminalSession _: Bool,
+                     desktopLayout _: Bool = true) -> CGSize? {
+        return nil
     }
 
-    /// Whether this area is asked for the layout floor: the Mac's switch on, not a resolved terminal
-    /// session, and a width in `[tabletMinimumWidth, minimumLayoutWidth)`.
+    /// Whether this area would have been asked for the layout floor: the Mac's switch on, not a
+    /// resolved terminal session, and a width in `[tabletMinimumWidth, minimumLayoutWidth)`.
+    /// `size` does not apply it.
     static func raisesToFloor(width: Double, desktopLayout: Bool, terminalSession: Bool) -> Bool {
         desktopLayout && !terminalSession
             && width >= tabletMinimumWidth && width < minimumLayoutWidth
