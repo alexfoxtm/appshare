@@ -74,9 +74,10 @@ struct PickerCardItem: Equatable, Identifiable {
     /// Windows of this app collapsed into one Apps row. Zero for a reopen or installed row.
     var windowCount: Int = 0
 
-    /// Stable across a refreshed offer. Choice ids change every list; the picture does not.
+    /// Stable across a refreshed offer. Choice ids and per-offer app ids change every list.
+    /// The app name stays, so Claude and Claude (2) do not share a key.
     var imageKey: String {
-        [app, title, kind ?? "", detail ?? "", bundleID ?? "", appID ?? ""].joined(separator: "\n")
+        [app, title, kind ?? "", detail ?? "", bundleID ?? ""].joined(separator: "\n")
     }
 
     var isWindow: Bool { kind == "window" }
