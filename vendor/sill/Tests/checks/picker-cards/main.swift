@@ -39,7 +39,12 @@ check("4 seconds is due",
 check("a refreshed offer keeps the same picture key", safari.imageKey == safariRefresh.imageKey)
 check("phone width is two columns", PickerCardMetrics.columns(for: 390) == 2)
 check("narrow width is one column", PickerCardMetrics.columns(for: 320) == 1)
-check("wide width is three columns", PickerCardMetrics.columns(for: 1024) == 3)
+check("duo width is four columns", PickerCardMetrics.columns(for: 800) == 4)
+check("iPad width is five columns", PickerCardMetrics.columns(for: 1024) == 5)
+check("large iPad is six columns", PickerCardMetrics.columns(for: 1200) == 6)
+check("phone app rows are one column", PickerCardMetrics.rowColumns(for: 390) == 1)
+check("iPad app rows are three columns", PickerCardMetrics.rowColumns(for: 1024) == 3)
+check("thumbnail long side is 720", PickerCardMetrics.thumbnailLongSide == 720)
 check("card metrics stay on the measured scale",
       PickerCardMetrics.pageInset == 16 && PickerCardMetrics.gridGap == 12
         && PickerCardMetrics.titlePointSize == 15 && PickerCardMetrics.subtitlePointSize == 12
@@ -64,6 +69,33 @@ check("empty copy names the screen recording hint",
         && PickerCardBoard.refreshLabel == "Refresh"
         && PickerCardBoard.closeWindowLabel == "Close Window"
         && PickerCardBoard.quitAppLabel == "Quit App")
+
+let claudeOne = PickerCardItem(id: "c1", app: "Claude", title: "One", kind: "window", detail: nil,
+                               bundleID: "com.anthropic.claudefordesktop", appID: "app-claude",
+                               iconPNG: nil, virtualDesktop: nil)
+let claudeTwo = PickerCardItem(id: "c2", app: "Claude", title: "Two", kind: "window", detail: "Minimized",
+                               bundleID: "com.anthropic.claudefordesktop", appID: "app-claude",
+                               iconPNG: nil, virtualDesktop: nil)
+let claudeWindows = PickerCardBoard.sections(segment: .windows, running: [claudeOne, claudeTwo], installed: [])
+let claudeApps = PickerCardBoard.sections(segment: .apps, running: [claudeOne, claudeTwo], installed: [])
+check("windows keeps one item per window",
+      claudeWindows.count == 1 && claudeWindows[0].items.map(\.id) == ["c1", "c2"])
+check("a window with a thumbnail is a window card",
+      PickerCardBoard.placement(segment: .windows, isWindow: true, hasThumbnail: true) == .windowCard)
+check("a missing thumbnail is a compact row",
+      PickerCardBoard.placement(segment: .windows, isWindow: true, hasThumbnail: false) == .compactRow)
+check("apps stay compact rows even when a thumbnail exists",
+      PickerCardBoard.placement(segment: .apps, isWindow: true, hasThumbnail: true) == .compactRow)
+check("two Claude windows are one app row with count 2",
+      claudeApps.first?.items.count == 1
+        && claudeApps.first?.items.first?.app == "Claude"
+        && claudeApps.first?.items.first?.windowCount == 2
+        && PickerCardBoard.rowTitle(claudeApps[0].items[0], segment: .apps) == "Claude"
+        && PickerCardBoard.rowDetail(claudeApps[0].items[0], segment: .apps) == "2 windows")
+check("minimized is its own marker",
+      PickerCardBoard.marker(detail: notes.detail) == .minimized
+        && PickerCardBoard.marker(detail: "Off-screen") == .hidden
+        && PickerCardBoard.rowDetail(notes, segment: .windows) == "Notes")
 
 if fails == 0 {
     print("picker-cards: all checks passed")

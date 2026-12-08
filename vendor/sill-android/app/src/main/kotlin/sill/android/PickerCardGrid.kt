@@ -23,9 +23,11 @@ import sill.protocol.WindowPicker
 import kotlin.math.roundToInt
 
 /**
- * Live thumbnail cards for the phone picker. Titles are drawn, not [TextView]s, so the
- * list under the grid keeps the row text the fold tests look up. The window grid asks
- * for fresh shots about every four seconds while it is on screen.
+ * Live thumbnail cards for the phone picker, and compact rows for Apps and for a window
+ * with no thumbnail. Titles are drawn, not [TextView]s, so the list under the grid keeps
+ * the row text the fold tests look up. The window grid asks for fresh shots about every
+ * four seconds while it is on screen.
+ * UI design reference: Porthole by iamngoni (github.com/alexfoxtm/porthole).
  */
 internal class PickerCardGrid(context: Context) : LinearLayout(context) {
     private var segment = PickerCardBoard.Segment.WINDOWS
@@ -247,14 +249,14 @@ internal class PickerCardTiles(context: Context) : LinearLayout(context) {
         appsMode: Boolean,
     ) {
         windows.visibility = if (windowItems.isNotEmpty()) VISIBLE else GONE
-        windows.bind(windowItems, cards, offer, onChoose)
+        windows.bind(windowItems, cards, offer, onChoose, compactRows = false)
         openHeader.visibility = if (appsMode) VISIBLE else GONE
         openNow.visibility = if (openItems.isNotEmpty()) VISIBLE else GONE
-        openNow.bind(openItems, cards, offer, onChoose)
+        openNow.bind(openItems, cards, offer, onChoose, compactRows = true)
         openEmpty.visibility = if (appsMode && openItems.isEmpty()) VISIBLE else GONE
         allHeader.visibility = if (appsMode) VISIBLE else GONE
         allApps.visibility = if (appItems.isNotEmpty()) VISIBLE else GONE
-        allApps.bind(appItems, cards, offer, onChoose)
+        allApps.bind(appItems, cards, offer, onChoose, compactRows = true)
         allEmpty.visibility = if (appsMode && appItems.isEmpty()) VISIBLE else GONE
         visibility = if (!appsMode && windowItems.isEmpty()) GONE else VISIBLE
     }
@@ -289,17 +291,20 @@ private class CardWrap(context: Context) : ViewGroup(context) {
     private var cards: Map<String, PickerPreviews.Card> = emptyMap()
     private var offer: String? = null
     private var onChoose: (String) -> Unit = {}
+    private var compactRows = false
 
     fun bind(
         next: List<PickerCardBoard.Item>,
         shots: Map<String, PickerPreviews.Card>,
         token: String?,
         choose: (String) -> Unit,
+        compactRows: Boolean,
     ) {
         items = next
         cards = shots
         offer = token
         onChoose = choose
+        this.compactRows = compactRows
         rebuild()
     }
 
@@ -308,6 +313,7 @@ private class CardWrap(context: Context) : ViewGroup(context) {
         for (index in 0 until childCount) {
             (getChildAt(index) as? ThumbCard)?.applyShot(cards)
         }
+        requestLayout()
     }
 
     private fun rebuild() {
@@ -318,14 +324,15 @@ private class CardWrap(context: Context) : ViewGroup(context) {
         removeAllViews()
         for ((position, item) in items.withIndex()) {
             val view = keep.firstOrNull { it.itemId == item.id }?.also { keep.remove(it) } ?: ThumbCard(context)
-            view.bind(item, cards[item.id], offer, onChoose)
+            val shot = if (compactRows) null else cards[item.id]
+            view.bind(item, shot, offer, onChoose, compactRows)
             addView(view, position)
         }
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(0)
-        val columns = PickerCardBoard.columnCount(widthDp(width)).coerceAtLeast(1)
+        val columns = columnsFor(width)
         val gap = dp(DesignTokens.Space.SM_DP)
         val cell = ((width - gap * (columns - 1)) / columns).coerceAtLeast(1)
         var rowHeight = 0
@@ -347,7 +354,7 @@ private class CardWrap(context: Context) : ViewGroup(context) {
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        val columns = PickerCardBoard.columnCount(widthDp(width)).coerceAtLeast(1)
+        val columns = columnsFor(width)
         val gap = dp(DesignTokens.Space.SM_DP)
         var x = 0
         var y = 0
@@ -365,6 +372,20 @@ private class CardWrap(context: Context) : ViewGroup(context) {
         }
     }
 
+    private fun columnsFor(widthPx: Int): Int {
+        val dp = widthDp(widthPx)
+        val count = if (usesCards()) PickerCardBoard.columnCount(dp) else PickerCardBoard.rowColumns(dp)
+        return count.coerceAtLeast(1)
+    }
+
+    private fun usesCards(): Boolean {
+        if (compactRows) return false
+        for (index in 0 until childCount) {
+            if ((getChildAt(index) as? ThumbCard)?.hasThumbnail == true) return true
+        }
+        return false
+    }
+
     private fun widthDp(widthPx: Int): Int {
         val density = resources.displayMetrics.density
         return if (density > 0f) (widthPx / density).toInt() else widthPx
@@ -376,9 +397,13 @@ private class CardWrap(context: Context) : ViewGroup(context) {
 private class ThumbCard(context: Context) : View(context) {
     var itemId: String? = null
         private set
+    var hasThumbnail: Boolean = false
+        private set
     private var title = ""
     private var subtitle = ""
     private var placeholder = ""
+    private var marker: String? = null
+    private var compactRows = false
     private var bitmap: Bitmap? = null
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = DesignTokens.Neutral.SURFACE }
     private val well = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = DesignTokens.Neutral.CONTROL }
@@ -399,41 +424,69 @@ private class ThumbCard(context: Context) : View(context) {
     private val rect = RectF()
     private val path = Path()
 
-    fun bind(item: PickerCardBoard.Item, shot: PickerPreviews.Card?, offer: String?, onChoose: (String) -> Unit) {
+    fun bind(
+        item: PickerCardBoard.Item,
+        shot: PickerPreviews.Card?,
+        offer: String?,
+        onChoose: (String) -> Unit,
+        compactRows: Boolean,
+    ) {
         itemId = item.id
         title = item.title
         subtitle = item.subtitle
+        marker = item.marker
+        this.compactRows = compactRows
         contentDescription = item.spoken
         isClickable = offer != null
         isFocusable = false
         minimumHeight = dp(DesignTokens.MinTarget.ANDROID)
         setOnClickListener(if (offer == null) null else OnClickListener { onChoose(item.id) })
-        val decoded = shot?.jpeg?.let(::decode)
-        when {
-            decoded != null -> bitmap = decoded
-            shot == null || shot.loading -> Unit
-            else -> bitmap = null
+        if (compactRows) {
+            bitmap = null
+        } else {
+            val decoded = shot?.jpeg?.let(::decode)
+            when {
+                decoded != null -> bitmap = decoded
+                shot == null || shot.loading -> Unit
+                else -> bitmap = null
+            }
         }
-        placeholder = if (shot?.loading == true && bitmap == null) "Loading preview" else item.placeholder
+        placeholder = if (!compactRows && shot?.loading == true && bitmap == null) "Loading preview" else item.placeholder
+        refreshThumbnail()
         invalidate()
     }
 
     fun applyShot(cards: Map<String, PickerPreviews.Card>) {
+        if (compactRows) return
         val id = itemId ?: return
         val shot = cards[id] ?: return
         val decoded = shot.jpeg?.let(::decode)
         if (decoded != null) bitmap = decoded
         if (shot.loading && bitmap == null) placeholder = "Loading preview"
+        refreshThumbnail()
+        requestLayout()
         invalidate()
+    }
+
+    private fun refreshThumbnail() {
+        hasThumbnail = !compactRows && bitmap != null
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(dp(1))
+        if (!hasThumbnail) {
+            setMeasuredDimension(width, dp(52))
+            return
+        }
         val image = (width * 10f / 16f).roundToInt()
-        setMeasuredDimension(width, image + dp(56))
+        setMeasuredDimension(width, image + dp(44))
     }
 
     override fun onDraw(canvas: Canvas) {
+        if (!hasThumbnail) {
+            drawRow(canvas)
+            return
+        }
         val radius = dp(DesignTokens.Layout.CARD_RADIUS_DP).toFloat()
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
         canvas.drawRoundRect(rect, radius, radius, fill)
@@ -447,22 +500,66 @@ private class ThumbCard(context: Context) : View(context) {
         canvas.drawRect(rect, well)
         val picture = bitmap
         if (picture != null) canvas.drawBitmap(picture, null, rect, null)
-        else {
-            val mark = placeholder.ifEmpty { "App" }
-            canvas.drawText(
-                mark, rect.centerX(),
-                rect.centerY() - (markPaint.ascent() + markPaint.descent()) / 2f, markPaint,
-            )
-        }
         canvas.restoreToCount(checkpoint)
         var baseline = imageBottom + dp(DesignTokens.Space.SM_DP) - titlePaint.ascent()
-        drawLine(canvas, title, inset, baseline, titlePaint)
+        val reserve = markerWidth()
+        drawLine(canvas, title, inset, baseline, titlePaint, reserve)
+        marker?.let { drawMarker(canvas, it, baseline) }
         baseline += dp(18)
-        drawLine(canvas, subtitle, inset, baseline, subPaint)
+        drawLine(canvas, subtitle, inset, baseline, subPaint, 0f)
     }
 
-    private fun drawLine(canvas: Canvas, text: String, x: Float, baseline: Float, paint: TextPaint) {
-        val max = (width - 2 * dp(DesignTokens.Space.SM_DP)).toFloat().coerceAtLeast(0f)
+    private fun drawRow(canvas: Canvas) {
+        val radius = dp(12).toFloat()
+        rect.set(0f, 0f, width.toFloat(), height.toFloat())
+        canvas.drawRoundRect(rect, radius, radius, fill)
+        val inset = dp(10).toFloat()
+        val circle = dp(28).toFloat()
+        val cy = height / 2f
+        rect.set(inset, cy - circle / 2f, inset + circle, cy + circle / 2f)
+        canvas.drawOval(rect, well)
+        val mark = placeholder.ifEmpty { "App" }.take(1)
+        canvas.drawText(
+            mark, rect.centerX(),
+            rect.centerY() - (markPaint.ascent() + markPaint.descent()) / 2f, markPaint,
+        )
+        val reserve = markerWidth()
+        val textLeft = inset + circle + dp(10)
+        val max = (width - textLeft - inset - reserve).coerceAtLeast(0f)
+        val titleShown = TextUtils.ellipsize(title, titlePaint, max, TextUtils.TruncateAt.END).toString()
+        val subShown = TextUtils.ellipsize(subtitle, subPaint, max, TextUtils.TruncateAt.END).toString()
+        val gap = dp(2).toFloat()
+        val titleHeight = titlePaint.descent() - titlePaint.ascent()
+        val subHeight = if (subtitle.isEmpty()) 0f else subPaint.descent() - subPaint.ascent()
+        val block = titleHeight + if (subHeight == 0f) 0f else gap + subHeight
+        val titleBaseline = cy - block / 2f - titlePaint.ascent()
+        canvas.drawText(titleShown, textLeft, titleBaseline, titlePaint)
+        if (subHeight > 0f) {
+            val subBaseline = titleBaseline + titlePaint.descent() + gap - subPaint.ascent()
+            canvas.drawText(subShown, textLeft, subBaseline, subPaint)
+        }
+        marker?.let { drawMarker(canvas, it, cy - (subPaint.ascent() + subPaint.descent()) / 2f) }
+    }
+
+    private fun markerWidth(): Float {
+        val text = marker ?: return 0f
+        return subPaint.measureText(text) + dp(12)
+    }
+
+    private fun drawMarker(canvas: Canvas, text: String, baseline: Float) {
+        val x = width - dp(DesignTokens.Space.SM_DP) - subPaint.measureText(text)
+        canvas.drawText(text, x, baseline, subPaint)
+    }
+
+    private fun drawLine(
+        canvas: Canvas,
+        text: String,
+        x: Float,
+        baseline: Float,
+        paint: TextPaint,
+        reserve: Float,
+    ) {
+        val max = (width - 2 * dp(DesignTokens.Space.SM_DP) - reserve).coerceAtLeast(0f)
         val shown = TextUtils.ellipsize(text, paint, max, TextUtils.TruncateAt.END).toString()
         canvas.drawText(shown, x, baseline, paint)
     }
@@ -470,7 +567,8 @@ private class ThumbCard(context: Context) : View(context) {
     private fun decode(bytes: ByteArray): Bitmap? {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-        if (options.outWidth !in 1..720 || options.outHeight !in 1..720) return null
+        val cap = PickerCardBoard.THUMBNAIL_LONG_SIDE
+        if (options.outWidth !in 1..cap || options.outHeight !in 1..cap) return null
         options.inJustDecodeBounds = false
         options.inPreferredConfig = Bitmap.Config.RGB_565
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)

@@ -1,8 +1,10 @@
 import SwiftUI
 import StreamProtocol
 
-/// Windows and Apps as a grid of cards. Window cards show the latest thumbnail the Mac has
-/// sent and ask again about every 4 seconds while this grid is on screen.
+/// Windows are thumbnail cards, one per window. Apps are compact rows: icon, name, window count.
+/// A window with no thumbnail is a compact row too. Thumbnails refresh about every 4 seconds
+/// while this grid is on screen, from the picker's existing preview path.
+/// UI design reference: Porthole by iamngoni (github.com/alexfoxtm/porthole).
 struct PickerCardGrid: View {
     @ObservedObject var client: StreamClient
     var inline = false
@@ -150,15 +152,73 @@ struct PickerCardGrid: View {
             if section.items.isEmpty {
                 emptyCopy(section)
             } else {
-                let columns = PickerCardMetrics.columns(for: width)
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: PickerCardMetrics.gridGap), count: columns),
-                          spacing: PickerCardMetrics.gridGap) {
-                    ForEach(section.items) { item in
-                        card(item, installedCatalog: section.kind == .allApps)
+                let windows = section.kind == .windows
+                VStack(alignment: .leading, spacing: PickerCardMetrics.gridGap) {
+                    ForEach(runs(section.items, windows: windows)) { run in
+                        switch run.kind {
+                        case .cards(let items):
+                            LazyVGrid(columns: gridColumns(PickerCardMetrics.columns(for: width)),
+                                      spacing: PickerCardMetrics.gridGap) {
+                                ForEach(items) { item in
+                                    windowCard(item, installedCatalog: section.kind == .allApps)
+                                }
+                            }
+                        case .rows(let items):
+                            LazyVGrid(columns: gridColumns(PickerCardMetrics.rowColumns(for: width)),
+                                      spacing: PickerCardMetrics.gridGap) {
+                                ForEach(items) { item in
+                                    compactRow(item, installedCatalog: section.kind == .allApps)
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    private func gridColumns(_ count: Int) -> [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: PickerCardMetrics.gridGap), count: max(1, count))
+    }
+
+    private struct PickerRun: Identifiable {
+        enum Kind {
+            case cards([PickerCardItem])
+            case rows([PickerCardItem])
+        }
+        var id: String
+        var kind: Kind
+    }
+
+    private func runs(_ items: [PickerCardItem], windows: Bool) -> [PickerRun] {
+        var out: [PickerRun] = []
+        var cards: [PickerCardItem] = []
+        var rows: [PickerCardItem] = []
+        func flushCards() {
+            guard !cards.isEmpty else { return }
+            out.append(PickerRun(id: "c:" + cards.map(\.id).joined(separator: ","), kind: .cards(cards)))
+            cards = []
+        }
+        func flushRows() {
+            guard !rows.isEmpty else { return }
+            out.append(PickerRun(id: "r:" + rows.map(\.id).joined(separator: ","), kind: .rows(rows)))
+            rows = []
+        }
+        for item in items {
+            let card = windows && PickerCardBoard.placement(
+                segment: .windows, isWindow: item.isWindow, hasThumbnail: picture(for: item) != nil
+            ) == .windowCard
+            if card {
+                flushRows()
+                cards.append(item)
+            } else {
+                flushCards()
+                rows.append(item)
+            }
+        }
+        flushCards()
+        flushRows()
+        return out
     }
 
     @ViewBuilder private func emptyCopy(_ section: PickerCardSection) -> some View {
@@ -200,22 +260,34 @@ struct PickerCardGrid: View {
         .padding(.vertical, 28)
     }
 
-    private func card(_ item: PickerCardItem, installedCatalog: Bool) -> some View {
+    private func windowCard(_ item: PickerCardItem, installedCatalog: Bool) -> some View {
         Button {
             Task { await activate(item, allApps: installedCatalog) }
         } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                thumbnail(item)
-                Text(cardTitle(item))
-                    .font(.system(size: PickerCardMetrics.titlePointSize, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.95))
-                    .lineLimit(1)
-                Text(cardSubtitle(item))
+            VStack(alignment: .leading, spacing: 6) {
+                if let image = picture(for: item) {
+                    Color.clear
+                        .aspectRatio(PickerCardMetrics.thumbnailAspect, contentMode: .fit)
+                        .overlay { Image(uiImage: image).resizable().scaledToFill() }
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .accessibilityHidden(true)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(PickerCardBoard.rowTitle(item, segment: .windows))
+                        .font(.system(size: PickerCardMetrics.titlePointSize, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.95))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if let marker = PickerCardBoard.marker(detail: item.detail) {
+                        markerPill(marker)
+                    }
+                }
+                Text(PickerCardBoard.rowDetail(item, segment: .windows))
                     .font(.system(size: PickerCardMetrics.subtitlePointSize, weight: .medium))
                     .foregroundStyle(Color.white.opacity(0.36))
                     .lineLimit(1)
             }
-            .padding(10)
+            .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: PickerCardMetrics.cardRadius, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: PickerCardMetrics.cardRadius, style: .continuous)
@@ -223,21 +295,58 @@ struct PickerCardGrid: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text("\(cardTitle(item)), \(cardSubtitle(item))"))
+        .accessibilityLabel(Text(spoken(item, segment: .windows)))
     }
 
-    private func thumbnail(_ item: PickerCardItem) -> some View {
-        Color.white.opacity(0.04)
-            .aspectRatio(PickerCardMetrics.thumbnailAspect, contentMode: .fit)
-            .overlay {
-                if let image = picture(for: item) {
-                    Image(uiImage: image).resizable().scaledToFill()
-                } else {
-                    PickerCardIcon(encoded: item.iconPNG)
+    private func compactRow(_ item: PickerCardItem, installedCatalog: Bool) -> some View {
+        let detail = PickerCardBoard.rowDetail(item, segment: segment)
+        return Button {
+            Task { await activate(item, allApps: installedCatalog) }
+        } label: {
+            HStack(spacing: 10) {
+                PickerCardIcon(encoded: item.iconPNG)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(PickerCardBoard.rowTitle(item, segment: segment))
+                        .font(.system(size: PickerCardMetrics.titlePointSize, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.95))
+                        .lineLimit(1)
+                    if !detail.isEmpty {
+                        Text(detail)
+                            .font(.system(size: PickerCardMetrics.subtitlePointSize, weight: .medium))
+                            .foregroundStyle(Color.white.opacity(0.36))
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 8)
+                if segment == .windows, let marker = PickerCardBoard.marker(detail: item.detail) {
+                    markerPill(marker)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .accessibilityHidden(true)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.16), lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(spoken(item, segment: segment)))
+    }
+
+    private func markerPill(_ marker: PickerCardMarker) -> some View {
+        Text(marker.rawValue)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(Color.white.opacity(0.95))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Color.white.opacity(0.14), in: Capsule())
+    }
+
+    private func spoken(_ item: PickerCardItem, segment: PickerCardSegment) -> String {
+        let title = PickerCardBoard.rowTitle(item, segment: segment)
+        let detail = PickerCardBoard.rowDetail(item, segment: segment)
+        let marker = segment == .windows ? PickerCardBoard.marker(detail: item.detail)?.rawValue : nil
+        return [title, detail, marker].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     private func picture(for item: PickerCardItem) -> UIImage? {
@@ -253,28 +362,6 @@ struct PickerCardGrid: View {
                 && SafeText.label($0.title, limit: WindowPickerState.maxTitle) == item.title
         }) else { return nil }
         return client.scopedThumbnails[window.id] ?? client.thumbnails[window.id]
-    }
-
-    private func cardTitle(_ item: PickerCardItem) -> String {
-        if item.isWindow {
-            let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return title.isEmpty ? "Untitled Window" : title
-        }
-        let name = item.app.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? "Mac App" : name
-    }
-
-    private func cardSubtitle(_ item: PickerCardItem) -> String {
-        if item.isWindow {
-            var parts = [item.app]
-            if let detail = item.detail, !detail.isEmpty { parts.append(detail) }
-            if item.virtualDesktop == 1 { parts.append("Virtual Desktop") }
-            return parts.filter { !$0.isEmpty }.joined(separator: " · ")
-        }
-        if let detail = item.detail, !detail.isEmpty { return detail }
-        if item.kind == WindowPickerState.Choice.reopenKind { return WindowPickerState.Choice.reopenDetail }
-        if item.kind == WindowPickerState.Choice.installedKind { return WindowPickerState.Choice.installedDetail }
-        return item.app
     }
 
     private func clock() async {
@@ -428,11 +515,12 @@ private struct PickerCardIcon: View {
     var body: some View {
         Group {
             if let image {
-                Image(uiImage: image).resizable().scaledToFit().frame(width: 36, height: 36)
+                Image(uiImage: image).resizable().scaledToFit().frame(width: 28, height: 28)
             } else {
                 Image(systemName: "macwindow")
-                    .font(.system(size: 22, weight: .medium))
+                    .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(Color.white.opacity(0.36))
+                    .frame(width: 28, height: 28)
             }
         }
         .task(id: encoded) { image = Self.decode(encoded) }

@@ -24,8 +24,13 @@ class PickerCardBoardTest {
     @Test fun phoneGridIsTwoColumnsAndRefreshesAfterFourSeconds() {
         assertEquals(2, PickerCardBoard.columnCount(360))
         assertEquals(2, PickerCardBoard.columnCount(599))
-        assertEquals(3, PickerCardBoard.columnCount(600))
-        assertEquals(4, PickerCardBoard.columnCount(840))
+        assertEquals(4, PickerCardBoard.columnCount(600))
+        assertEquals(5, PickerCardBoard.columnCount(840))
+        assertEquals(6, PickerCardBoard.columnCount(1200))
+        assertEquals(1, PickerCardBoard.rowColumns(360))
+        assertEquals(2, PickerCardBoard.rowColumns(800))
+        assertEquals(3, PickerCardBoard.rowColumns(1024))
+        assertEquals(720, PickerCardBoard.THUMBNAIL_LONG_SIDE)
         assertFalse(PickerCardBoard.refreshDue(windowsVisible = true, nowMs = 3_999L, armedAtMs = 0L))
         assertFalse(PickerCardBoard.refreshDue(windowsVisible = false, nowMs = 4_000L, armedAtMs = 1L))
         assertFalse(PickerCardBoard.refreshDue(windowsVisible = true, nowMs = 4_999L, armedAtMs = 1_000L))
@@ -44,8 +49,10 @@ class PickerCardBoardTest {
         )
         assertEquals(listOf("w1", "w2"), board.windows.map { it.id })
         assertEquals("Window card Inbox, Safari", board.windows[0].spoken)
+        assertTrue(board.windows[0].acceptsThumbnail)
         assertTrue(board.windows[1].hidden)
-        assertEquals("Hidden · Safari", board.windows[1].subtitle)
+        assertEquals("Minimized", board.windows[1].marker)
+        assertEquals("Minimized · Safari", board.windows[1].subtitle)
         assertFalse(board.windows[0].spoken.startsWith("Safari,"))
         assertEquals(listOf("w1"), board.openNow.map { it.id })
         assertEquals("Open now Safari", board.openNow[0].spoken)
@@ -82,5 +89,24 @@ class PickerCardBoardTest {
             input(emptyList(), note = "Allow Screen Recording on the Mac."),
         )
         assertEquals("Allow Screen Recording on the Mac.", noted.emptyDetail)
+    }
+
+    @Test fun windowsStayPerWindowAndAppsCollapseToACount() {
+        val claude = listOf(
+            window("c1", "Claude", "One"),
+            window("c2", "Claude", "Two", detail = "Minimized"),
+        )
+        val windows = PickerCardBoard.arrange(PickerCardBoard.Segment.WINDOWS, input(claude))
+        assertEquals(listOf("c1", "c2"), windows.windows.map { it.id })
+        assertEquals(listOf(1, 1), windows.windows.map { it.windowCount })
+        assertTrue(windows.windows.all { it.acceptsThumbnail })
+        assertEquals("window-card", PickerCardBoard.placement(PickerCardBoard.Segment.WINDOWS, hasThumbnail = true))
+        assertEquals("compact-row", PickerCardBoard.placement(PickerCardBoard.Segment.WINDOWS, hasThumbnail = false))
+        val apps = PickerCardBoard.arrange(PickerCardBoard.Segment.APPS, input(claude))
+        assertEquals(listOf("Claude"), apps.openNow.map { it.title })
+        assertEquals(2, apps.openNow[0].windowCount)
+        assertEquals("2 windows", apps.openNow[0].subtitle)
+        assertFalse(apps.openNow[0].acceptsThumbnail)
+        assertEquals("compact-row", PickerCardBoard.placement(PickerCardBoard.Segment.APPS, hasThumbnail = true))
     }
 }

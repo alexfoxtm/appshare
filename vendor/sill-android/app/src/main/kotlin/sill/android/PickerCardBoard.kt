@@ -5,13 +5,17 @@ import sill.protocol.WindowPicker
 
 /**
  * Phone layout for the Galaxy window picker: a Windows / Apps switch, thumbnail cards,
- * Open now, All apps, an empty state, and a refresh while the window grid is on screen.
+ * compact app rows, Open now, All apps, an empty state, and a refresh while the window
+ * grid is on screen.
  *
  * Spoken names are prefixed so the existing app and window rows keep the descriptions
  * fold and focus tests look up.
+ * UI design reference: Porthole by iamngoni (github.com/alexfoxtm/porthole).
  */
 internal object PickerCardBoard {
     const val REFRESH_MS = 4_000L
+    /** Picker JPEGs are shown up to this long side. A larger shot is not decoded. */
+    const val THUMBNAIL_LONG_SIDE = 720
     const val WINDOWS = "Windows"
     const val APPS = "Apps"
     const val OPEN_NOW = "Open now"
@@ -29,6 +33,9 @@ internal object PickerCardBoard {
         val spoken: String,
         val hidden: Boolean,
         val placeholder: String,
+        val windowCount: Int = 0,
+        val marker: String? = null,
+        val acceptsThumbnail: Boolean = false,
     )
 
     data class Board(
@@ -52,11 +59,28 @@ internal object PickerCardBoard {
         val supportsAllApps: Boolean = true,
     )
 
-    /** Two cards across a phone. Wider panes gain a column at 600 dp and another at 840 dp. */
+    /** Window cards. A phone stays two across. A wide pane is denser than the old three or four. */
     fun columnCount(widthDp: Int): Int = when {
-        widthDp >= 840 -> 4
-        widthDp >= 600 -> 3
+        widthDp >= 1200 -> 6
+        widthDp >= 840 -> 5
+        widthDp >= 600 -> 4
         else -> 2
+    }
+
+    /** Compact rows. A phone is one list. A wide pane wraps the rows. */
+    fun rowColumns(widthDp: Int): Int = when {
+        widthDp >= 980 -> 3
+        widthDp >= 740 -> 2
+        else -> 1
+    }
+
+    /**
+     * Windows with a thumbnail are cards. Apps, and a window with no thumbnail, are compact rows.
+     * The returned words are what the layout test asserts.
+     */
+    fun placement(segment: Segment, hasThumbnail: Boolean): String = when {
+        segment == Segment.WINDOWS && hasThumbnail -> "window-card"
+        else -> "compact-row"
     }
 
     /** True once the window grid has been on screen for about four seconds. */
@@ -117,20 +141,28 @@ internal object PickerCardBoard {
 
     private fun windowItem(app: String, choice: WindowPicker.Choice): Item {
         val hidden = choice.detailMatchesWire && (choice.detail == "Minimized" || choice.detail == "Off-screen")
+        val marker = when {
+            !hidden -> null
+            choice.detail == "Minimized" -> "Minimized"
+            else -> "Hidden"
+        }
         val title = choice.rowTitle()
         return Item(
             id = choice.id,
             title = title,
-            subtitle = if (hidden) "Hidden · $app" else app,
+            subtitle = if (marker != null) "$marker · $app" else app,
             spoken = "Window card $title, $app",
             hidden = hidden,
-            placeholder = if (hidden) "Hidden" else mark(app),
+            placeholder = marker ?: mark(app),
+            windowCount = 1,
+            marker = marker,
+            acceptsThumbnail = true,
         )
     }
 
     private fun appItem(id: String, name: String, windows: List<WindowPicker.Choice>, openNow: Boolean): Item {
         val count = windows.size
-        val subtitle = if (count == 1) windows[0].rowTitle() else "$count windows"
+        val subtitle = if (count == 1) "1 window" else "$count windows"
         val title = if (openNow) name else name
         return Item(
             id = id,
@@ -139,6 +171,8 @@ internal object PickerCardBoard {
             spoken = "Open now $name",
             hidden = windows.all { it.detailMatchesWire && (it.detail == "Minimized" || it.detail == "Off-screen") },
             placeholder = mark(name),
+            windowCount = count,
+            acceptsThumbnail = false,
         )
     }
 
