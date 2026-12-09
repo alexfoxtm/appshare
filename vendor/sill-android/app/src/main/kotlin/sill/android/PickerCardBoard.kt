@@ -156,8 +156,12 @@ internal object PickerCardBoard {
             val windowChoices = shown.filter(::windowLike)
             if (windowChoices.isNotEmpty()) {
                 val pick = PickerPreviews.representative(group.copy(windows = windowChoices))
-                openNow += appItem(pick.id, group.name, windowChoices, openNow = true)
+                openNow += appItem(pick, group.name, windowChoices)
                 windowChoices.forEach { choice -> windows += windowItem(group.name, choice) }
+            } else {
+                shown.firstOrNull { it.kind == WindowPicker.APP_KIND }?.let { pick ->
+                    openNow += appItem(pick, group.name, windowChoices)
+                }
             }
             shown.filter { it.kind == WindowPicker.INSTALLED_KIND }.forEach { choice ->
                 allApps += Item(
@@ -170,7 +174,7 @@ internal object PickerCardBoard {
                 )
             }
         }
-        val (title, detail) = emptyCopy(segment, input, query, windows.isEmpty() && openNow.isEmpty())
+        val (title, detail) = emptyCopy(segment, input, query, windows.isEmpty())
         return Board(segment, windows, openNow, allApps, title, detail)
     }
 
@@ -215,16 +219,21 @@ internal object PickerCardBoard {
         )
     }
 
-    private fun appItem(id: String, name: String, windows: List<WindowPicker.Choice>, openNow: Boolean): Item {
+    private fun appItem(pick: WindowPicker.Choice, name: String, windows: List<WindowPicker.Choice>): Item {
         val count = windows.size
-        val subtitle = if (count == 1) "1 window" else "$count windows"
-        val title = if (openNow) name else name
+        val subtitle = when (count) {
+            0 -> pick.controlDetail(name).orEmpty()
+            1 -> "1 window"
+            else -> "$count windows"
+        }
         return Item(
-            id = id,
-            title = title,
+            id = pick.id,
+            title = name,
             subtitle = subtitle,
             spoken = "Open now $name",
-            hidden = windows.all { it.detailMatchesWire && (it.detail == "Minimized" || it.detail == "Off-screen") },
+            hidden = if (count == 0) pick.detail == "Hidden" || subtitle.isNotEmpty() else {
+                windows.all { it.detailMatchesWire && (it.detail == "Minimized" || it.detail == "Off-screen") }
+            },
             placeholder = mark(name),
             windowCount = count,
             acceptsThumbnail = false,

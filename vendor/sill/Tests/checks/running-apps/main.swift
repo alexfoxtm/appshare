@@ -2,6 +2,11 @@
 // helper whose bundle id extends that app's is a choice of that row.
 import Foundation
 
+if let path = ProcessInfo.processInfo.environment["APPSHARE_RECORDED_PICKER_OFFER"] {
+    try writeRecordedPickerOffer(to: URL(fileURLWithPath: path))
+    exit(0)
+}
+
 var failures = 0
 var cases = 0
 func check(_ ok: Bool, _ what: String) {

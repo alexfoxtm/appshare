@@ -1,11 +1,14 @@
 package sill.android
 
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeNotNull
 import org.junit.Test
 import sill.protocol.DesignTokens
+import sill.protocol.Json
 import sill.protocol.WindowPicker
 
 class PickerCardBoardTest {
@@ -95,6 +98,46 @@ class PickerCardBoardTest {
         assertEquals(PickerCardBoard.ALL_APPS, "All apps")
         assertEquals(listOf("pages"), board.allApps.map { it.id })
         assertEquals("All apps Pages", board.allApps[0].spoken)
+    }
+
+    @Test fun recordedMacAppsStayChoosableOnGalaxy() {
+        // Run via vendor/sill/Tests/checks/running-apps/galaxy.sh to produce the offer with Swift.
+        val offerPath = System.getenv("APPSHARE_RECORDED_PICKER_OFFER")
+        assumeNotNull(offerPath)
+        val offer = requireNotNull(WindowPicker.parse(Json.parseObject(File(requireNotNull(offerPath)).readBytes())))
+        assertEquals(WindowPicker.Phase.READY, offer.phase)
+        val board = PickerCardBoard.arrange(PickerCardBoard.Segment.APPS, input(offer.choices))
+        val expectedApps = setOf(
+            "Activity Monitor", "Astropad Workbench", "Calendar", "Claude", "Claude (2)", "Favro", "Finder",
+            "Google Chrome", "Grok Bot", "Mail", "Obsidian", "Orca", "Safari", "Slack", "T3 Code (Nightly)",
+            "Tailscale", "Wake", "Zoom", "iTerm2",
+        )
+        val missingApps = expectedApps - board.openNow.map { it.title }.toSet()
+        assertTrue("Missing running apps: $missingApps", missingApps.isEmpty())
+        assertEquals(expectedApps.size, board.openNow.size)
+        assertEquals(11, board.windows.size)
+
+        val rowsByName = board.openNow.associateBy { it.title }
+        val choicesById = offer.choices.associateBy { it.id }
+        for (name in listOf("Calendar", "Finder", "Google Chrome", "Orca", "Wake", "Mail")) {
+            val row = rowsByName.getValue(name)
+            assertEquals(WindowPicker.APP_KIND, choicesById.getValue(row.id).kind)
+            assertEquals(0, row.windowCount)
+            assertEquals(if (name == "Mail") "Hidden" else "", row.subtitle)
+            assertEquals(name == "Mail", row.hidden)
+        }
+        for ((name, count) in mapOf("Grok Bot" to 1, "Obsidian" to 3, "T3 Code (Nightly)" to 1)) {
+            val row = rowsByName.getValue(name)
+            assertEquals(count, row.windowCount)
+            assertEquals("Off-screen", choicesById.getValue(row.id).detail)
+        }
+        assertEquals("Minimized", choicesById.getValue(rowsByName.getValue("Activity Monitor").id).detail)
+        assertTrue(board.allApps.isEmpty())
+
+        val finder = choicesById.getValue(rowsByName.getValue("Finder").id)
+        val noWindows = PickerCardBoard.arrange(PickerCardBoard.Segment.WINDOWS, input(listOf(finder)))
+        assertEquals(PickerCardBoard.EMPTY_TITLE, noWindows.emptyTitle)
+        assertTrue(noWindows.windows.isEmpty())
     }
 
     @Test fun typingFiltersCardsAndAnEmptyWindowGridSaysSo() {
