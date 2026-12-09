@@ -602,6 +602,11 @@ class WindowChoice {
         private set
 
     private var advertised: WindowPicker.Advertised? = null
+    /** Pages of the offer on screen. A later page is added. A new offer, query, or catalog replaces them. */
+    private val listedPages = mutableMapOf<Int, List<WindowPicker.Choice>>()
+    private var listedOffer: String? = null
+    private var listedQuery: String? = null
+    private var listedInstalled = false
     private var paired = false
     private var locked = false
     private var macID: String? = null
@@ -705,8 +710,38 @@ class WindowChoice {
         }
     }
 
-    fun choices(now: Long): List<WindowPicker.Choice> =
-        if (phase(now) == WindowPicker.Phase.READY) advertised?.choices.orEmpty() else emptyList()
+    /**
+     * Every received page of the ready offer, in page order. The iPhone client walks the pages and
+     * concatenates them before display. [page] stays the latest page so the next one can be requested.
+     */
+    fun choices(now: Long): List<WindowPicker.Choice> {
+        if (phase(now) != WindowPicker.Phase.READY) return emptyList()
+        val ad = advertised ?: return emptyList()
+        if (listedPages.isEmpty()) return ad.choices
+        return (0 until ad.pageCount.coerceAtLeast(1)).flatMap { listedPages[it].orEmpty() }
+    }
+
+    private fun assignAdvertised(next: WindowPicker.Advertised?) {
+        advertised = next
+        val ready = next?.takeIf { it.phase == WindowPicker.Phase.READY && !it.offer.isNullOrEmpty() }
+        if (ready == null) {
+            listedPages.clear()
+            listedOffer = null
+            listedQuery = null
+            listedInstalled = false
+            return
+        }
+        val query = ready.query.orEmpty()
+        if (ready.offer != listedOffer || query != listedQuery || ready.installedCatalog != listedInstalled) {
+            listedPages.clear()
+            listedOffer = ready.offer
+            listedQuery = query
+            listedInstalled = ready.installedCatalog
+        }
+        listedPages[ready.page] = ready.choices
+        val count = ready.pageCount
+        listedPages.keys.filter { it < 0 || it >= count }.toList().forEach { listedPages.remove(it) }
+    }
 
     fun page(now: Long): Int = if (phase(now) == WindowPicker.Phase.READY) advertised?.page ?: 0 else 0
 
@@ -759,7 +794,7 @@ class WindowChoice {
             activeWindow = true
             launchID = list.launchID
             if (list.windowPicker != null) applyIncoming(list.windowPicker, now) else {
-                advertised = null
+                assignAdvertised(null)
                 seenOffer = null
             }
             latched = Arrival.CONFIRMED
@@ -778,13 +813,13 @@ class WindowChoice {
         if (!eligible) {
             val close = closeGallery || advertised != null || locked
             clearOutstandingInput()
-            advertised = null
+            assignAdvertised(null)
             seenOffer = null
             return close
         }
         if (list.windowPicker == null &&
             (advertised?.phase == WindowPicker.Phase.PENDING || advertised?.phase == WindowPicker.Phase.READY)) {
-            advertised = null
+            assignAdvertised(null)
             seenOffer = null
             latched = Arrival.EXPIRED
             return true
@@ -835,11 +870,11 @@ class WindowChoice {
         searchedOffer = null
         searchNote = null
         droppedPage = null
-        advertised = WindowPicker.Advertised(WindowPicker.Phase.PENDING, null, emptyList(),
+        assignAdvertised(WindowPicker.Advertised(WindowPicker.Phase.PENDING, null, emptyList(),
             supportsIcons = supportsIcons, supportsReopenLast = supportsReopenLast,
             supportsAllApps = supportsAllApps, installedCatalog = installed,
             supportsSearch = supportsSearch, supportsPreviews = supportsPreviews,
-            supportsWindowPreviews = supportsWindowPreviews, supportsOffscreenPreviews = supportsOffscreenPreviews)
+            supportsWindowPreviews = supportsWindowPreviews, supportsOffscreenPreviews = supportsOffscreenPreviews))
         seenOffer = null
         phaseAt = now
         requestedPage = null
@@ -931,7 +966,7 @@ class WindowChoice {
         val body = WindowPicker.chooseBody(offer, id) ?: return null
         localNote = null
         sent = Sent(Pin(mac, launchID), offer, id, waiting = !activeWindow, at = now)
-        advertised = capabilities(WindowPicker.Phase.AVAILABLE)
+        assignAdvertised(capabilities(WindowPicker.Phase.AVAILABLE))
         seenOffer = null
         requestedPage = null
         pendingFresh = null
@@ -946,7 +981,7 @@ class WindowChoice {
     fun abandonRequest() {
         if (sent != null || advertised?.phase != WindowPicker.Phase.PENDING) return
         pendingFresh = null
-        advertised = capabilities(WindowPicker.Phase.AVAILABLE)
+        assignAdvertised(capabilities(WindowPicker.Phase.AVAILABLE))
         phaseAt = 0L
     }
 
@@ -963,7 +998,7 @@ class WindowChoice {
         closedInput = true
         if (sent != null || handoffPin != null) return
         if (advertised?.phase == WindowPicker.Phase.PENDING || advertised?.phase == WindowPicker.Phase.READY) {
-            advertised = capabilities(WindowPicker.Phase.AVAILABLE)
+            assignAdvertised(capabilities(WindowPicker.Phase.AVAILABLE))
             seenOffer = null
         }
     }
@@ -1087,7 +1122,7 @@ class WindowChoice {
         sent = null
         handoffPin = null
         switchingUntil = 0L
-        advertised = null
+        assignAdvertised(null)
         seenOffer = null
         paired = false
         locked = false
@@ -1148,7 +1183,7 @@ class WindowChoice {
         latched = Arrival.EXPIRED
         if (pickerEligible(list) && list.windowPicker != null) applyIncoming(list.windowPicker, now)
         else {
-            advertised = null
+            assignAdvertised(null)
             seenOffer = null
         }
     }
@@ -1156,13 +1191,13 @@ class WindowChoice {
     private fun applyIncoming(incoming: WindowPicker.Advertised?, now: Long): Boolean {
         if (incoming?.ignored == true) {
             if (advertised == null) {
-                advertised = WindowPicker.Advertised(WindowPicker.Phase.AVAILABLE, null, emptyList(),
+                assignAdvertised(WindowPicker.Advertised(WindowPicker.Phase.AVAILABLE, null, emptyList(),
                     supportsIcons = incoming.supportsIcons, supportsReopenLast = incoming.supportsReopenLast,
                     supportsAllApps = incoming.supportsAllApps, supportsSearch = incoming.supportsSearch,
                     supportsPreviews = incoming.supportsPreviews, supportsWindowPreviews = incoming.supportsWindowPreviews,
-                    supportsOffscreenPreviews = incoming.supportsOffscreenPreviews)
+                    supportsOffscreenPreviews = incoming.supportsOffscreenPreviews))
             } else {
-                advertised = advertised?.copy(
+                assignAdvertised(advertised?.copy(
                     supportsIcons = advertised?.supportsIcons == true || incoming.supportsIcons,
                     supportsReopenLast = advertised?.supportsReopenLast == true || incoming.supportsReopenLast,
                     supportsAllApps = advertised?.supportsAllApps == true || incoming.supportsAllApps,
@@ -1170,7 +1205,7 @@ class WindowChoice {
                     supportsPreviews = advertised?.supportsPreviews == true || incoming.supportsPreviews,
                     supportsWindowPreviews = advertised?.supportsWindowPreviews == true || incoming.supportsWindowPreviews,
                     supportsOffscreenPreviews = advertised?.supportsOffscreenPreviews == true || incoming.supportsOffscreenPreviews,
-                )
+                ))
             }
             return false
         }
@@ -1183,7 +1218,7 @@ class WindowChoice {
             if (closedInput && sent == null) {
                 val previousPhase = advertised?.phase
                 val close = previousPhase == WindowPicker.Phase.PENDING || previousPhase == WindowPicker.Phase.READY
-                advertised = WindowPicker.Advertised(
+                assignAdvertised(WindowPicker.Advertised(
                     WindowPicker.Phase.AVAILABLE, null, emptyList(),
                     supportsIcons = advertised?.supportsIcons == true || incoming.supportsIcons,
                     supportsReopenLast = advertised?.supportsReopenLast == true || incoming.supportsReopenLast,
@@ -1192,7 +1227,7 @@ class WindowChoice {
                     supportsPreviews = advertised?.supportsPreviews == true || incoming.supportsPreviews,
                     supportsWindowPreviews = advertised?.supportsWindowPreviews == true || incoming.supportsWindowPreviews,
                     supportsOffscreenPreviews = advertised?.supportsOffscreenPreviews == true || incoming.supportsOffscreenPreviews,
-                )
+                ))
                 seenOffer = null
                 pendingFresh = null
                 pendingQuery = null
@@ -1249,9 +1284,9 @@ class WindowChoice {
             searchedOffer = null
         }
         val keepSearch = advertised?.supportsSearch == true || incoming?.supportsSearch == true
-        advertised = incoming?.let { next ->
+        assignAdvertised(incoming?.let { next ->
             if (next.supportsSearch || !keepSearch) next else next.copy(supportsSearch = true)
-        }
+        })
         seenOffer = nextOffer
         requestedPage = null
         if (incoming?.phase != WindowPicker.Phase.PENDING) pendingFresh = null

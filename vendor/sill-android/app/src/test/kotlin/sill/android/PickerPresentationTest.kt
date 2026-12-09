@@ -108,12 +108,43 @@ class PickerPresentationTest {
         assertFalse(root.descendants.filterIsInstance<ImageButton>().any { it.contentDescription?.contains("favorites") == true })
         assertFalse(root.descendants.filterIsInstance<RadioButton>().any { it.text == "Running" || it.text == "All Apps" })
         assertFalse(root.descendants.filterIsInstance<Button>().any {
+            val token = it.tag as? String
+            if (token == "catalog:running" || token == "catalog:all") return@any false
             val label = it.text?.toString().orEmpty()
             label.startsWith("All ") || it.contentDescription?.startsWith("Filter by") == true ||
                 it.contentDescription?.startsWith("All apps") == true
         })
         assertFalse(root.descendants.filterIsInstance<PickerPreviewRail>().any())
         assertFalse(root.descendants.filterIsInstance<android.widget.TextView>().any { it.text == "Window Previews" })
+    }
+
+    @Test
+    fun readyListAsksForTheNextWindowPage() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val picker = WindowChoiceDialog(activity) { null }
+        val rows = listOf(WindowPicker.Choice("a", "Claude", "Chat", kind = WindowPicker.WINDOW_KIND))
+        val asked = ArrayList<Int>()
+        picker.show(
+            WindowPicker.Phase.READY, rows, 0, 2, null, "offer-pages", null,
+            { _, _ -> }, {}, { page, offer ->
+                assertEquals("offer-pages", offer)
+                asked += page
+            }, {},
+        )
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf(1), asked)
+        picker.show(
+            WindowPicker.Phase.READY, rows, 0, 2, 1, "offer-pages", null,
+            { _, _ -> }, {}, { page, _ -> asked += page }, {},
+        )
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf(1), asked)
+        picker.show(
+            WindowPicker.Phase.READY, rows, 1, 2, null, "offer-pages", null,
+            { _, _ -> }, {}, { page, _ -> asked += page }, {},
+        )
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf(1), asked)
     }
 
     private fun measuredPicker(widthPx: Int, heightPx: Int): ViewGroup {

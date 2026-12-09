@@ -501,6 +501,62 @@ class WindowPickerTest {
         assertEquals(WindowPicker.Phase.PENDING, empty.phase(1))
     }
 
+    @Test fun laterWindowPagesStayChoosableUntilTheOfferChanges() {
+        val obsidianA = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        val obsidianB = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+        val obsidianC = "99999999-9999-4999-8999-999999999999"
+        val safari = "12121212-1212-4121-8121-121212121212"
+        val page0 = WindowPicker.Advertised(
+            WindowPicker.Phase.READY, offer, listOf(
+                WindowPicker.Choice(first, "Claude", "Chat", kind = WindowPicker.WINDOW_KIND),
+                WindowPicker.Choice(obsidianA, "Obsidian", "One", kind = WindowPicker.WINDOW_KIND, detail = "Minimized"),
+                WindowPicker.Choice(obsidianB, "Obsidian", "Two", kind = WindowPicker.WINDOW_KIND, detail = "Minimized"),
+                WindowPicker.Choice(obsidianC, "Obsidian", "Three", kind = WindowPicker.WINDOW_KIND, detail = "Minimized"),
+            ),
+            page = 0, pageCount = 2,
+        )
+        val page1 = page0.copy(
+            choices = listOf(WindowPicker.Choice(safari, "Safari", "Start", kind = WindowPicker.WINDOW_KIND)),
+            page = 1,
+        )
+        val choice = WindowChoice()
+        assertFalse(choice.observe(list(page0), 0, true, mac))
+        assertEquals(listOf(first, obsidianA, obsidianB, obsidianC), choice.choices(0).map { it.id })
+        assertEquals(0, choice.page(0))
+        assertNotNull(choice.requestPage(1, offer, 10))
+        assertFalse(choice.observe(list(page1), 20, true, mac))
+        assertNull(choice.requestedPage)
+        assertEquals(1, choice.page(20))
+        assertEquals(listOf(first, obsidianA, obsidianB, obsidianC, safari), choice.choices(20).map { it.id })
+        assertNotNull(choice.requestPage(0, offer, 30))
+
+        val replaced = page0.copy(
+            choices = listOf(WindowPicker.Choice(first, "Claude", "Chat", kind = WindowPicker.WINDOW_KIND)),
+            page = 0, pageCount = 1,
+        )
+        assertFalse(choice.observe(list(replaced), 40, true, mac))
+        assertNull(choice.requestedPage)
+        assertEquals(listOf(first), choice.choices(40).map { it.id })
+        assertNull(choice.choose(safari, 50))
+
+        val installed = page0.copy(
+            choices = listOf(WindowPicker.Choice(third, "Mail", "", kind = WindowPicker.INSTALLED_KIND)),
+            page = 0, pageCount = 1, installedCatalog = true,
+        )
+        assertFalse(choice.observe(list(installed), 60, true, mac))
+        assertEquals(listOf(third), choice.choices(60).map { it.id })
+        assertNull(choice.choose(first, 65))
+
+        val other = WindowPicker.Advertised(
+            WindowPicker.Phase.READY, second,
+            listOf(WindowPicker.Choice(safari, "Safari", "Start", kind = WindowPicker.WINDOW_KIND)),
+            page = 0, pageCount = 1,
+        )
+        assertTrue(choice.observe(list(other), 70, true, mac))
+        assertEquals(listOf(safari), choice.choices(70).map { it.id })
+        assertNotNull(choice.choose(safari, 80))
+    }
+
     @Test fun recentSharedAppMatchesLiveOfferByStableBundleId() {
         val raw = """{"version":1,"state":"ready","offer":"$offer","choices":[
             {"id":"$first","app":"Notes","title":"Draft","appID":"$third","bundleID":"com.apple.Notes"},

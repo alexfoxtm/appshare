@@ -79,6 +79,8 @@ internal class WindowChoiceDialog(
     private var page = 0
     private var pageCount = 1
     private var requestedPage: Int? = null
+    /** Next page already asked for this offer. A second present must not ask again before it arrives. */
+    private var walkedTo: Pair<String, Int>? = null
     private var drill: String? = null
     private var appFilter: String? = null
     private var filterRail: HorizontalScrollView? = null
@@ -286,6 +288,7 @@ internal class WindowChoiceDialog(
         page = 0
         pageCount = 1
         requestedPage = null
+        walkedTo = null
         offer = null
         note = null
         recentBundleID = null
@@ -397,6 +400,7 @@ internal class WindowChoiceDialog(
             (this.previewCards == null) == (previewCards == null) &&
             (if (inline) inlineHost === host && host?.childCount ?: 0 > 0 else dialog?.isShowing == true)
         if (this.page != page || this.pageCount != pageCount) drill = null
+        if (this.offer != offer || this.page != page || this.pageCount != pageCount) walkedTo = null
         this.inline = inline
         this.galleryOnly = galleryOnly
         this.inlineHost = host
@@ -458,6 +462,22 @@ internal class WindowChoiceDialog(
             mountDialog(scroll, title)
         }
         restoreFocus(savedFocus)
+        walkWindowPages()
+    }
+
+    /**
+     * The wide card grid has no pager. Ask for the next page of the offer on screen until the
+     * host's page count is on the phone. [WindowChoice.choices] keeps the earlier pages.
+     */
+    private fun walkWindowPages() {
+        if (phase != WindowPicker.Phase.READY || searching) return
+        val token = offer ?: return
+        val next = page + 1
+        if (requestedPage != null || next >= pageCount) return
+        val key = token to next
+        if (walkedTo == key) return
+        walkedTo = key
+        onPage(next, token)
     }
 
     /** Keep the controls and reflowing cards on the same measured rail. */
@@ -1851,6 +1871,7 @@ internal class WindowChoiceDialog(
                 }
             },
             catalog = onCatalog,
+            catalogChoice = levelsBeside && !galleryOnly && supportsAllApps,
         )
     }
 

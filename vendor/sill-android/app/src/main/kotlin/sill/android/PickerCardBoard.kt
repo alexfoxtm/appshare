@@ -19,6 +19,8 @@ internal object PickerCardBoard {
     const val THUMBNAIL_LONG_SIDE = 720
     const val WINDOWS = "Windows"
     const val APPS = "Apps"
+    const val RUNNING = "Running"
+    const val ALL_APPS_CHOICE = "All Apps"
     const val OPEN_NOW = "Open now"
     const val ALL_APPS = "All apps"
     const val REFRESH = "Refresh"

@@ -45,6 +45,11 @@ internal class PickerCardGrid(context: Context) : LinearLayout(context) {
     private var onRefresh: (Boolean) -> Unit = {}
     private var onCatalog: (Boolean) -> Unit = {}
     private var onCancel: () -> Unit = {}
+    private var catalogChoice = false
+    private var catalogAll = false
+    private var catalogOffer: String? = null
+    private var runningChoices: List<WindowPicker.Choice> = emptyList()
+    private var installedChoices: List<WindowPicker.Choice> = emptyList()
     private var inlineOverride: Boolean? = null
     private val windowsButton = segmentButton(PickerCardBoard.WINDOWS)
     private val appsButton = segmentButton(PickerCardBoard.APPS)
@@ -60,6 +65,17 @@ internal class PickerCardGrid(context: Context) : LinearLayout(context) {
     private val emptyRefresh = pickerTextAction(context, PickerCardBoard.REFRESH).apply {
         setOnClickListener { onRefresh(true) }
         visibility = GONE
+    }
+    private val runningChoice = catalogButton(PickerCardBoard.RUNNING, "catalog:running", false)
+    private val allChoice = catalogButton(PickerCardBoard.ALL_APPS_CHOICE, "catalog:all", true)
+    private val catalogRow = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        visibility = GONE
+        val height = dp(PickerCardBoard.Chrome.SEGMENT_MIN_HEIGHT_DP)
+        addView(runningChoice, LayoutParams(0, height, 1f))
+        addView(allChoice, LayoutParams(0, height, 1f).apply {
+            marginStart = dp(PickerCardBoard.Chrome.HEADER_GAP_DP)
+        })
     }
     private val tiles = PickerCardTiles(context)
     private val message = TextView(context).apply {
@@ -123,6 +139,9 @@ internal class PickerCardGrid(context: Context) : LinearLayout(context) {
             gravity = Gravity.CENTER_HORIZONTAL
             topMargin = dp(DesignTokens.Space.SM_DP)
         })
+        addView(catalogRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(DesignTokens.Space.SM_DP)
+        })
         addView(tiles, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(DesignTokens.Space.SM_DP)
         })
@@ -156,12 +175,21 @@ internal class PickerCardGrid(context: Context) : LinearLayout(context) {
         choose: (String) -> Unit,
         refresh: (Boolean) -> Unit,
         catalog: (Boolean) -> Unit,
+        catalogChoice: Boolean = false,
     ) {
         input = next
         cards = shots
         onChoose = choose
         onRefresh = refresh
         onCatalog = catalog
+        this.catalogChoice = catalogChoice
+        if (next.phase == WindowPicker.Phase.READY) {
+            if (next.installed) installedChoices = next.choices else runningChoices = next.choices
+        }
+        if (next.offer != catalogOffer) {
+            catalogOffer = next.offer
+            catalogAll = next.installed
+        }
         val wanted = wantedApps
         segment = when {
             wanted == null -> if (next.installed) PickerCardBoard.Segment.APPS else PickerCardBoard.Segment.WINDOWS
@@ -171,7 +199,13 @@ internal class PickerCardGrid(context: Context) : LinearLayout(context) {
             }
             else -> if (wanted) PickerCardBoard.Segment.APPS else PickerCardBoard.Segment.WINDOWS
         }
-        var board = PickerCardBoard.arrange(segment, next)
+        val arranged = if (catalogChoice) {
+            val side = if (segment == PickerCardBoard.Segment.WINDOWS || !catalogAll) runningChoices else installedChoices
+            next.copy(choices = side)
+        } else {
+            next
+        }
+        var board = PickerCardBoard.arrange(segment, arranged)
         if (segment == PickerCardBoard.Segment.WINDOWS && next.phase == WindowPicker.Phase.PENDING &&
             board.windows.isEmpty() && heldWindows.isNotEmpty()
         ) {
@@ -197,19 +231,25 @@ internal class PickerCardGrid(context: Context) : LinearLayout(context) {
 
     private fun bind(board: PickerCardBoard.Board, offer: String?) {
         val windows = segment == PickerCardBoard.Segment.WINDOWS
+        val choice = catalogChoice && !windows
         message.text = board.emptyTitle
         message.visibility = if (board.emptyTitle.isNullOrEmpty()) GONE else VISIBLE
         detail.text = board.emptyDetail
         detail.visibility = if (board.emptyDetail.isNullOrEmpty()) GONE else VISIBLE
         emptyRefresh.visibility = detail.visibility
+        catalogRow.visibility = if (choice) VISIBLE else GONE
+        styleSegment(runningChoice, !catalogAll)
+        styleSegment(allChoice, catalogAll)
         tiles.show(
             if (windows) board.windows else emptyList(),
-            if (windows) emptyList() else board.openNow,
-            if (windows) emptyList() else board.allApps,
+            if (windows || (choice && catalogAll)) emptyList() else board.openNow,
+            if (windows || (choice && !catalogAll)) emptyList() else board.allApps,
             cards,
             offer,
             onChoose,
             appsMode = !windows,
+            showOpen = !choice || !catalogAll,
+            showInstalled = !choice || catalogAll,
             refresh = { onRefresh(true) },
         )
     }
@@ -280,8 +320,26 @@ internal class PickerCardGrid(context: Context) : LinearLayout(context) {
             val selected = if (apps) PickerCardBoard.Segment.APPS else PickerCardBoard.Segment.WINDOWS
             if (segment == selected) return@setOnClickListener
             wantedApps = apps
-            if (current.supportsAllApps && current.installed != apps) onCatalog(apps)
-            render(current, cards, onChoose, onRefresh, onCatalog)
+            if (catalogChoice) {
+                if (!apps && current.installed) onCatalog(false)
+            } else if (current.supportsAllApps && current.installed != apps) {
+                onCatalog(apps)
+            }
+            render(current, cards, onChoose, onRefresh, onCatalog, catalogChoice)
+        }
+    }
+
+    private fun catalogButton(label: String, token: String, all: Boolean) = Button(context).apply {
+        text = label
+        contentDescription = label
+        tag = token
+        isAllCaps = false
+        setOnClickListener {
+            val current = input ?: return@setOnClickListener
+            if (!catalogChoice || segment != PickerCardBoard.Segment.APPS || catalogAll == all) return@setOnClickListener
+            catalogAll = all
+            if (current.supportsAllApps && current.installed != all) onCatalog(all)
+            render(current, cards, onChoose, onRefresh, onCatalog, catalogChoice)
         }
     }
 
@@ -336,18 +394,22 @@ internal class PickerCardTiles(context: Context) : LinearLayout(context) {
         offer: String?,
         onChoose: (String) -> Unit,
         appsMode: Boolean,
+        showOpen: Boolean = true,
+        showInstalled: Boolean = true,
         refresh: () -> Unit = {},
     ) {
         windows.visibility = if (windowItems.isNotEmpty()) VISIBLE else GONE
         windows.bind(windowItems, cards, offer, onChoose, compactRows = false)
-        openHeader.visibility = if (appsMode) VISIBLE else GONE
+        val open = appsMode && showOpen
+        val installed = appsMode && showInstalled
+        openHeader.visibility = if (open) VISIBLE else GONE
         openNow.visibility = if (openItems.isNotEmpty()) VISIBLE else GONE
         openNow.bind(openItems, cards, offer, onChoose, compactRows = true)
-        openEmpty.visibility = if (appsMode && openItems.isEmpty()) VISIBLE else GONE
-        allHeader.visibility = if (appsMode) VISIBLE else GONE
+        openEmpty.visibility = if (open && openItems.isEmpty()) VISIBLE else GONE
+        allHeader.visibility = if (installed) VISIBLE else GONE
         allApps.visibility = if (appItems.isNotEmpty()) VISIBLE else GONE
         allApps.bind(appItems, cards, offer, onChoose, compactRows = true)
-        val appsEmpty = appsMode && appItems.isEmpty()
+        val appsEmpty = installed && appItems.isEmpty()
         allEmpty.visibility = if (appsEmpty) VISIBLE else GONE
         allRefresh.visibility = if (appsEmpty) VISIBLE else GONE
         allRefresh.setOnClickListener { refresh() }

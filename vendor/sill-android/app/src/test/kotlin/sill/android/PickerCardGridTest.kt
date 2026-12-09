@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.TextView
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -65,9 +66,58 @@ class PickerCardGridTest {
         assertTrue(shown.contains(PickerCardBoard.REFRESH))
     }
 
-    private fun input(installed: Boolean) = PickerCardBoard.Input(
-        WindowPicker.Phase.READY, emptyList(), "", installed, false, null, "offer", null,
+    @Test fun appsTabKeepsRunningUntilAllAppsIsChosen() {
+        val grid = PickerCardGrid(activity)
+        val catalogs = ArrayList<Boolean>()
+        val running = listOf(
+            window("claude", "Claude", "Chat"),
+            window("o1", "Obsidian", "One", "Minimized"),
+            window("o2", "Obsidian", "Two", "Minimized"),
+            window("o3", "Obsidian", "Three", "Minimized"),
+            window("safari", "Safari", "Start"),
+        )
+        grid.render(input(installed = false, choices = running, offer = "running"), emptyMap(), {}, {}, { catalogs += it }, catalogChoice = true)
+        assertEquals(setOf("card:claude", "card:o1", "card:o2", "card:o3", "card:safari"), cardTags(grid))
+        assertTrue(button(grid, PickerCardBoard.APPS).performClick())
+        assertTrue(catalogs.isEmpty())
+        var shown = visibleDescriptions(grid)
+        assertTrue(shown.contains("Open now Claude"))
+        assertTrue(shown.contains("Open now Obsidian"))
+        assertTrue(shown.contains("Open now Safari"))
+        assertTrue(shown.contains(PickerCardBoard.RUNNING))
+        assertTrue(shown.contains(PickerCardBoard.ALL_APPS_CHOICE))
+        assertTrue(button(grid, PickerCardBoard.ALL_APPS_CHOICE).performClick())
+        assertEquals(listOf(true), catalogs)
+        val installed = listOf(
+            WindowPicker.Choice("mail", "Mail", "Mail", kind = WindowPicker.INSTALLED_KIND),
+            WindowPicker.Choice("pages", "Pages", "Pages", kind = WindowPicker.INSTALLED_KIND),
+        )
+        grid.render(
+            input(installed = true, choices = installed, offer = "installed"),
+            emptyMap(), {}, {}, { catalogs += it }, catalogChoice = true,
+        )
+        shown = visibleDescriptions(grid)
+        assertTrue(shown.contains("All apps Mail"))
+        assertTrue(shown.contains("All apps Pages"))
+        assertFalse(shown.contains("Open now Claude"))
+        assertTrue(button(grid, PickerCardBoard.RUNNING).performClick())
+        assertEquals(listOf(true, false), catalogs)
+        shown = visibleDescriptions(grid)
+        assertTrue(shown.contains("Open now Claude"))
+        assertTrue(shown.contains("Open now Obsidian"))
+        assertFalse(shown.contains("All apps Mail"))
+    }
+
+    private fun input(
+        installed: Boolean,
+        choices: List<WindowPicker.Choice> = emptyList(),
+        offer: String = "offer",
+    ) = PickerCardBoard.Input(
+        WindowPicker.Phase.READY, choices, "", installed, false, null, offer, null,
     )
+
+    private fun window(id: String, app: String, title: String, detail: String? = null) =
+        WindowPicker.Choice(id, app, title, kind = WindowPicker.WINDOW_KIND, detail = detail)
 
     private fun button(root: View, label: String): Button =
         buttons(root).first { it.text == label }
@@ -89,6 +139,31 @@ class PickerCardGridTest {
         fun walk(view: View) {
             if (view.visibility != View.VISIBLE) return
             if (view is TextView) out += view.text.toString()
+            if (view is ViewGroup) {
+                for (index in 0 until view.childCount) walk(view.getChildAt(index))
+            }
+        }
+        walk(root)
+        return out
+    }
+
+    private fun visibleDescriptions(root: View): List<String> {
+        val out = ArrayList<String>()
+        fun walk(view: View) {
+            if (view.visibility != View.VISIBLE) return
+            view.contentDescription?.toString()?.takeIf { it.isNotEmpty() }?.let(out::add)
+            if (view is ViewGroup) {
+                for (index in 0 until view.childCount) walk(view.getChildAt(index))
+            }
+        }
+        walk(root)
+        return out
+    }
+
+    private fun cardTags(root: View): Set<String> {
+        val out = HashSet<String>()
+        fun walk(view: View) {
+            (view.tag as? String)?.takeIf { it.startsWith("card:") }?.let(out::add)
             if (view is ViewGroup) {
                 for (index in 0 until view.childCount) walk(view.getChildAt(index))
             }
