@@ -5,7 +5,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeNotNull
 import org.junit.Test
 import sill.protocol.DesignTokens
 import sill.protocol.Json
@@ -101,10 +100,14 @@ class PickerCardBoardTest {
     }
 
     @Test fun recordedMacAppsStayChoosableOnGalaxy() {
-        // Run via vendor/sill/Tests/checks/running-apps/galaxy.sh to produce the offer with Swift.
-        val offerPath = System.getenv("APPSHARE_RECORDED_PICKER_OFFER")
-        assumeNotNull(offerPath)
-        val offer = requireNotNull(WindowPicker.parse(Json.parseObject(File(requireNotNull(offerPath)).readBytes())))
+        // galaxy.sh supplies a fresh Swift replay. Gradle alone uses its recorded wire offer.
+        val offerBytes = System.getenv("APPSHARE_RECORDED_PICKER_OFFER")?.let { File(it).readBytes() }
+            ?: requireNotNull(javaClass.getResourceAsStream("/running-apps/macos-0630-offer.json")) {
+                "Missing macos-0630 replay offer on the unit-test classpath"
+            }.use { it.readBytes() }
+        val offer = requireNotNull(WindowPicker.parse(Json.parseObject(offerBytes))) {
+            "Invalid macos-0630 replay offer"
+        }
         assertEquals(WindowPicker.Phase.READY, offer.phase)
         val board = PickerCardBoard.arrange(PickerCardBoard.Segment.APPS, input(offer.choices))
         val expectedApps = setOf(
