@@ -3,15 +3,20 @@ import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { ConnectionsRouteScreen } from "./features/connection/ConnectionsRouteScreen";
 import { MirrorRouteScreen } from "./features/mirror/MirrorRouteScreen";
 import { SettingsAppearanceRouteScreen } from "./features/settings/SettingsAppearanceRouteScreen";
+import {
+  SettingsOpenSourceLicenseRouteScreen,
+  SettingsOpenSourceLicensesRouteScreen,
+} from "./features/settings/SettingsOpenSourceLicensesRouteScreen";
 
 export type RootStackParamList = {
   Connections: undefined;
   Mirror: { macId: string };
   SettingsAppearance: undefined;
+  SettingsOpenSourceLicenses: undefined;
+  SettingsOpenSourceLicense: { entryKey: string };
 };
 
 declare global {
-  // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace ReactNavigation {
     interface RootParamList extends RootStackParamList {}
   }
@@ -32,6 +37,14 @@ export function RootStack() {
         options={{ orientation: "all", gestureEnabled: false }}
       />
       <Stack.Screen name="SettingsAppearance" component={SettingsAppearanceRouteScreen} />
+      <Stack.Screen
+        name="SettingsOpenSourceLicenses"
+        component={SettingsOpenSourceLicensesRouteScreen}
+      />
+      <Stack.Screen
+        name="SettingsOpenSourceLicense"
+        component={SettingsOpenSourceLicenseRouteScreen}
+      />
     </Stack.Navigator>
   );
 }
