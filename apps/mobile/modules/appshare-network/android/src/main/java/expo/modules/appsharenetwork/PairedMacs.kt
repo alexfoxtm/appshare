@@ -79,6 +79,8 @@ class PairedMacs(private val prefs: KeyValueStore) {
       @Suppress("UNCHECKED_CAST")
       val map = entry as? Map<String, Any?> ?: throw StorageUnreadable()
       val mac = PairedMac.fromJson(map) ?: throw StorageUnreadable()
+      // Reject a supplied invalid node before it can erase the saved pin's peer association.
+      if (map["nodeID"] != null && mac.nodeID == null) throw StorageUnreadable()
       if (mac.recognitionKey?.size != 32) throw StorageUnreadable()
       if (mac.macID != MacId.make(mac.fingerprint)) throw StorageUnreadable()
       mac
