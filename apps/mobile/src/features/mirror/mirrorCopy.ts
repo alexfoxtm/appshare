@@ -49,6 +49,8 @@ const errorCopy: Partial<Record<MirrorError["code"], () => string>> = {
   superseded: () => m(msg("A newer connection took its place.")),
   homeRouteUnavailable: () => m(msg("This saved Mac isn’t available on your local network.")),
   homeRouteAmbiguous: () => m(msg("More than one local route was found for this Mac.")),
+  homeRouteAuthenticationUnavailable: () =>
+    m(msg("This Mac’s local connection could not be authenticated.")),
   homeIdentityUnavailable: () => m(msg("This device’s pairing identity is unavailable.")),
   homePinMismatch: () => m(msg("The Mac’s identity does not match the saved pairing.")),
   homeProtocolMismatch: () => m(msg("The Mac did not negotiate the expected AppShare protocol.")),

@@ -185,9 +185,10 @@ export type MirrorError = {
     | "macLocked"
     | "noPicture"
     | "superseded"
-    // The Apple Home route and lifecycle codes (`MirrorModuleError.code`).
+    // Native Home route and lifecycle codes (`MirrorModuleError.code`).
     | "homeRouteUnavailable"
     | "homeRouteAmbiguous"
+    | "homeRouteAuthenticationUnavailable"
     | "homeIdentityUnavailable"
     | "homePinMismatch"
     | "homeProtocolMismatch"
