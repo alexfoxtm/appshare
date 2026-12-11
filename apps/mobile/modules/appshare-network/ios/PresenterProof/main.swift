@@ -292,6 +292,158 @@ do {
     check("retention-released", !claim.isHeld)
 }
 
+// 9. Settlement ownership (injected local driver, real unit — no camera,
+// no host). The presenter delegates every settle/teardown decision to
+// PairingPresentationSettlement; these orderings are the R3 root fixes.
+do {
+    let success = "{\"ok\":true,\"peer\":\"m\",\"appId\":\"a\",\"macKey\":\"k\",\"environmentId\":\"e\"}"
+    let cancelled = NetworkPairing.safeError("cancelled")
+
+    // S1 ordinary TLS cancel: the dismissal wins at the boundary and settles
+    // cancelled once; the queued boundary callback resolves nothing further
+    // but still releases the owner.
+    do {
+        let s = PairingPresentationSettlement(token: 1)
+        s.noteAttempt(7)
+        check("s1-cancel-settles", s.onViewDismiss(dismissWon: true, hadAttempt: true) == cancelled)
+        check("s1-settled", s.isSettled && !s.mayReleaseOwner)
+        check("s1-late-terminal-drops", s.onResult(reply: cancelled, token: 1) == nil)
+        check("s1-owner-releases", s.mayReleaseOwner)
+        check("s1-repeat-dismiss-quiet", s.onViewDismiss(dismissWon: false, hadAttempt: true) == nil)
+    }
+
+    // S2 queued saved success vs dismissal: no fabricated cancel; the late
+    // authoritative success settles even though the screen is gone.
+    do {
+        let s = PairingPresentationSettlement(token: 2)
+        s.noteAttempt(9)
+        check("s2-dismiss-loses-quiet", s.onViewDismiss(dismissWon: false, hadAttempt: true) == nil)
+        check("s2-pending", !s.isSettled && !s.mayReleaseOwner && !s.isLive)
+        check("s2-success-wins", s.onResult(reply: success, token: 2) == success)
+        check("s2-owner-releases", s.mayReleaseOwner)
+    }
+
+    // S3 stale token and foreign attempt settle nothing.
+    do {
+        let s = PairingPresentationSettlement(token: 3)
+        s.noteAttempt(11)
+        check("s3-stale-token-drops", s.onResult(reply: success, token: 99) == nil)
+        check("s3-untouched", !s.isSettled && !s.mayReleaseOwner && s.isLive)
+    }
+
+    // S4 pre-attempt dismissal: the single scoped terminal, owner released.
+    do {
+        let s = PairingPresentationSettlement(token: 4)
+        check("s4-pre-attempt-cancel", s.onViewDismiss(dismissWon: false, hadAttempt: false) == cancelled)
+        check("s4-owner-releases", s.mayReleaseOwner)
+    }
+
+    // S5 refused presentation: closed terminal, nothing pending, released.
+    do {
+        let s = PairingPresentationSettlement(token: 5)
+        check("s5-refused-settles", s.onTerminalClosed(reply: cancelled) == cancelled)
+        check("s5-owner-releases", s.mayReleaseOwner && !s.isLive)
+        check("s5-repeat-quiet", s.onTerminalClosed(reply: cancelled) == nil)
+    }
+
+    // S6 gate failure then a stale result: the gate code stands.
+    do {
+        let gate = NetworkPairing.safeError("pairing-unavailable")
+        let s = PairingPresentationSettlement(token: 6)
+        check("s6-gate-settles", s.onTerminalClosed(reply: gate) == gate)
+        check("s6-stale-result-drops", s.onResult(reply: success, token: 6) == nil)
+    }
+
+    // S7 double dismissal with a pending native result settles nothing twice.
+    do {
+        let s = PairingPresentationSettlement(token: 7)
+        s.noteAttempt(13)
+        check("s7-first-awaits", s.onViewDismiss(dismissWon: false, hadAttempt: true) == nil)
+        check("s7-second-quiet", s.onViewDismiss(dismissWon: false, hadAttempt: true) == nil)
+        check("s7-terminal-then-settles", s.onResult(reply: cancelled, token: 7) == cancelled)
+    }
+
+    // S8 immediate reopen uses a fresh settlement: the old token cannot
+    // settle the new presentation and vice versa.
+    do {
+        let old = PairingPresentationSettlement(token: 8)
+        old.noteAttempt(15)
+        _ = old.onViewDismiss(dismissWon: true, hadAttempt: true)
+        let fresh = PairingPresentationSettlement(token: 9)
+        check("s8-old-token-foreign", fresh.onResult(reply: success, token: 8) == nil)
+        check("s8-fresh-unsettled", !fresh.isSettled)
+    }
+
+    // S9 the control dismissal is recorded once: a second teardown for the
+    // same attempt reuses the recorded boundary answer instead of cancelling
+    // twice, and still settles exactly once.
+    do {
+        let s = PairingPresentationSettlement(token: 10)
+        s.noteAttempt(17)
+        s.noteControlDismiss(won: true)
+        s.noteControlDismiss(won: false) // late duplicate: first wins
+        check("s9-recorded-once", s.controlDismissWon == true)
+        check("s9-teardown-settles-once", s.onViewDismiss(dismissWon: true, hadAttempt: true) == cancelled)
+        check("s9-repeat-quiet", s.onViewDismiss(dismissWon: true, hadAttempt: true) == nil)
+    }
+}
+
+// 10. Presenter-ordered boundary sequences (real coordinator + real unit).
+// The view-side control dismissal reaches the boundary before the host
+// teardown; the teardown reuses the recorded answer. Both the cancelled and
+// the saved-terminal orderings settle exactly once.
+do {
+    let cancelled = NetworkPairing.safeError("cancelled")
+    let success = "{\"ok\":true,\"peer\":\"m\",\"appId\":\"a\",\"macKey\":\"k\",\"environmentId\":\"e\"}"
+
+    // T-cancelled: control cancel wins, teardown reuses it, late queued
+    // terminal resolves nothing further but releases the owner.
+    do {
+        let coordinator = PairingCoordinator()
+        let channel = FakePairingChannel(pin: fingerprint, read: suspendForever)
+        let attempt = coordinator.start(link: link, selectedPeer: nil, existing: [],
+                                        environmentID: { "appshare-\($0)" },
+                                        deviceName: "iPad", deviceModel: nil, macLabel: "Mac mini",
+                                        open: { _, _ in channel },
+                                        onVerified: { _, _ in })
+        let s = PairingPresentationSettlement(token: 20)
+        s.noteAttempt(attempt)
+        let won = coordinator.cancelIfCurrent(attempt) // view-side control
+        check("t-cancel-control-wins", won == true)
+        s.noteControlDismiss(won: won)
+        // Host teardown: must not cancel again — the recorded answer decides.
+        let already = s.controlDismissWon
+        check("t-cancel-no-recancel", already == true)
+        check("t-cancel-settles", s.onViewDismiss(dismissWon: already ?? false, hadAttempt: true) == cancelled)
+        check("t-cancel-late-quiet", s.onResult(reply: cancelled, token: 20) == nil)
+        check("t-cancel-owner-releases", s.mayReleaseOwner)
+        check("t-cancel-second-teardown-quiet", s.onViewDismiss(dismissWon: true, hadAttempt: true) == nil)
+    }
+
+    // T-saved: the terminal (retire = verified + saved) lands first; both
+    // the control and the teardown lose the race, fabricate nothing, and the
+    // queued authoritative success settles the promise after dismissal.
+    do {
+        let coordinator = PairingCoordinator()
+        let channel = FakePairingChannel(pin: fingerprint, read: suspendForever)
+        let attempt = coordinator.start(link: link, selectedPeer: nil, existing: [],
+                                        environmentID: { "appshare-\($0)" },
+                                        deviceName: "iPad", deviceModel: nil, macLabel: "Mac mini",
+                                        open: { _, _ in channel },
+                                        onVerified: { _, _ in })
+        coordinator.retirePeer(attempt) // verified + saved at the boundary
+        let s = PairingPresentationSettlement(token: 21)
+        s.noteAttempt(attempt)
+        let won = coordinator.cancelIfCurrent(attempt) // view-side control
+        check("t-saved-control-loses", won == false)
+        s.noteControlDismiss(won: won)
+        check("t-saved-teardown-quiet", s.onViewDismiss(dismissWon: won, hadAttempt: true) == nil)
+        check("t-saved-pending", !s.isSettled && !s.mayReleaseOwner)
+        check("t-saved-success-wins", s.onResult(reply: success, token: 21) == success)
+        check("t-saved-owner-releases", s.mayReleaseOwner)
+    }
+}
+
 if failures == 0 {
     print("OK presenter-proof: all checks passed (no camera, no devices, no Keychain, no peers)")
 } else {

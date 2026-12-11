@@ -254,9 +254,12 @@ public final class AppShareNetworkModule: Module {
         _ = coordinator.setCardSinkIfAbsent { [weak self] card in
             guard let self else { return }
             self.boundary.async {
+                // Ownership before caching: a callback queued behind a
+                // retirement or cleanup drops entirely instead of reinserting
+                // the retired attempt's comparison data for a later observer.
+                guard self.coordinator.isCurrent(card.attempt) else { return }
                 self.lastCard[card.attempt] = card
-                guard self.coordinator.isCurrent(card.attempt),
-                      let handler = self.cardObservers[card.attempt] else { return }
+                guard let handler = self.cardObservers[card.attempt] else { return }
                 handler(.card(card))
             }
         }

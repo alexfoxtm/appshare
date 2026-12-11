@@ -461,7 +461,8 @@ enum NetworkPairing {
     // MARK: - Safe replies
 
     /// The safe reply: stable IDs and the public pin only. No identity,
-    /// proof, token, secret, handle or login URL.
+    /// proof, token, secret, handle or login URL. Keys are sorted for
+    /// byte-stable output (same ABI shape, deterministic bytes).
     static func safeReply(_ verified: VerifiedPairing) -> String {
         let object: [String: Any] = [
             "ok": true,
@@ -470,7 +471,7 @@ enum NetworkPairing {
             "macKey": verified.macKey,
             "environmentId": verified.environmentID,
         ]
-        let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{\"ok\":false}".utf8)
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{\"ok\":false}".utf8)
         return String(data: data, encoding: .utf8) ?? "{\"ok\":false}"
     }
 
