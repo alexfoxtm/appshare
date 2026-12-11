@@ -120,3 +120,115 @@ func presenterOutcome(of reply: String) -> PairingScannerOutcome {
     let code = body["error"] as? String ?? "not-paired"
     return PairingScannerOutcome(succeeded: false, error: code)
 }
+
+// MARK: - Single-owner settlement (visual teardown vs terminal settlement)
+
+/// The settlement state for one presentation. Foundation-only; the exact
+/// unit the presenter delegates to, and the offline harness drives with an
+/// injected local driver.
+///
+/// Visual teardown and terminal settlement are separate responsibilities:
+/// dismissal ends the attempt exactly once at the module boundary (the
+/// single cancel owner); the promise settles from the authoritative native
+/// callback even when it arrives after the screen is gone. A queued saved
+/// success still wins — no cancel is fabricated for an already-terminal
+/// attempt — and a stale token or a repeated teardown settles nothing.
+///
+/// Release rules: the busy-slot claim frees at visual dismissal (held busy
+/// until actual dismissal); the table retain (the promise owner) drops when
+/// settled with no native callback outstanding.
+final class PairingPresentationSettlement {
+    /// The presenter's token. Every native callback names it; anything else
+    /// is a stale modal's delivery and settles nothing.
+    let token: Int
+    /// The exact attempt this presentation started, stored before any card or
+    /// outcome delivery. Card/answer/dismiss paths bind to it.
+    private(set) var attempt: Int?
+    private(set) var settledReply: String?
+    private(set) var visualGone = false
+    private(set) var resultReceived = false
+    private(set) var cachedReply: String?
+    private(set) var cachedOutcome: PairingScannerOutcome?
+    /// The view-side control already cancelled the owned attempt once
+    /// (model dismissal reaches the boundary before the host teardown). The
+    /// recorded boundary answer is reused by the teardown instead of
+    /// cancelling the same attempt twice. Nil until the first control call.
+    private(set) var controlDismissWon: Bool?
+
+    init(token: Int) {
+        self.token = token
+    }
+
+    /// Still allowed to read, answer and display. False after dismissal, but
+    /// the promise may still be pending the authoritative callback.
+    var isLive: Bool { !visualGone }
+    var isSettled: Bool { settledReply != nil }
+    /// The table retain (the promise owner) may drop: settled with no native
+    /// callback outstanding. A dismissed screen awaiting its authoritative
+    /// result stays retained.
+    var mayReleaseOwner: Bool { isSettled && (attempt == nil || resultReceived) }
+
+    func noteAttempt(_ value: Int) {
+        attempt = value
+    }
+
+    /// The authoritative native callback. Accepted for the matching token —
+    /// including after visual dismissal, and including when the promise
+    /// already settled through the dismissal path: arrival is still recorded
+    /// so the owner releases. The first reply wins the promise; later ones
+    /// are dropped. Returns the reply to resolve when this call settles.
+    @discardableResult
+    func onResult(reply: String, token: Int) -> String? {
+        guard token == self.token else { return nil }
+        resultReceived = true
+        guard settledReply == nil else { return nil }
+        if cachedReply == nil {
+            cachedReply = reply
+            cachedOutcome = presenterOutcome(of: reply)
+        }
+        settledReply = cachedReply
+        return cachedReply
+    }
+
+    /// Records the view-side control's dismissal (model Cancel/Done reaches
+    /// the boundary before the host teardown). The teardown reuses the
+    /// recorded answer instead of cancelling the same attempt twice.
+    func noteControlDismiss(won: Bool) {
+        if controlDismissWon == nil {
+            controlDismissWon = won
+        }
+    }
+
+    /// The view's dismissal. `dismissWon` is the boundary's answer for the
+    /// owned attempt (true when this dismissal actually ended it);
+    /// `hadAttempt` tells whether an attempt existed at all. A lost race —
+    /// already terminal, superseded, forgotten — leaves settlement to the
+    /// pending authoritative callback and fabricates nothing. A pre-attempt
+    /// dismissal is the single scoped terminal. Returns the reply to resolve
+    /// now, if any.
+    @discardableResult
+    func onViewDismiss(dismissWon: Bool, hadAttempt: Bool) -> String? {
+        visualGone = true
+        guard settledReply == nil else { return nil }
+        guard hadAttempt else { return settleCancelled() }
+        guard dismissWon else { return nil }
+        return settleCancelled()
+    }
+
+    /// A closed terminal before any attempt exists (gate failure, no host,
+    /// refused presentation). Settles once and marks the visual gone.
+    /// Returns the reply to resolve when this call settles.
+    @discardableResult
+    func onTerminalClosed(reply: String) -> String? {
+        visualGone = true
+        guard settledReply == nil else { return nil }
+        settledReply = reply
+        return reply
+    }
+
+    private func settleCancelled() -> String {
+        let reply = NetworkPairing.safeError("cancelled")
+        settledReply = reply
+        return reply
+    }
+}

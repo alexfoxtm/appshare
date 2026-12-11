@@ -4,7 +4,7 @@ import Foundation
 import SwiftUI
 import UIKit
 
-// AppShare Apple pairing presenter binding (T3 round 2/3): the Route A entry
+// AppShare Apple pairing presenter binding (T3 round 3/3): the Route A entry
 // point the scanner (T2) and lifecycle (T1) lanes folded toward.
 //
 // - `isPairingAvailable()`: synchronous, configuration-only (see
@@ -16,36 +16,29 @@ import UIKit
 //   safe-error JSON). It never rejects, never takes a pairing URL or digits
 //   from JS, and never logs a secret.
 //
-// Binding contract (Astra R1 items, fixed here):
-// - One live presenter per module. A second overlapping call resolves
-//   `busy` before constructing UI or touching another attempt. With a single
-//   live presentation, no screen can display, answer or revoke another
-//   attempt's prompt.
-// - Exact attempt at the control boundary. `card()` returns nil until this
-//   presentation owns a live attempt AND the atomic card names it; answers
-//   and dismissals are likewise scoped to the owned attempt. A prompt is
-//   never displayed without its exact owned attempt.
-// - One model initialization. The view's `onAppear` is the single initializer;
-//   the presenter never calls `model.present()` and never re-presents.
-// - No Published reentry. The `$result` sink only enqueues
-//   `DispatchQueue.main.async`; the QR-to-start transition runs post-publish
-//   with an owner check (still `recognized`, still ours, nothing started).
-// - Settle-vs-dismiss is serialized at the attempt boundary. A persisted
-//   success (retired attempt) wins: `dismissCard` reports false and the
-//   authoritative `onResult` settles the promise — this path never resolves
-//   `cancelled`. Only an attempt the dismissal actually ends settles
-//   `cancelled` here, including pre-attempt cancellation.
-// - Retain until explicit cleanup. The file table holds the presentation
-//   from `storeLive()` until dismissal teardown — no expiry timer, so a
-//   pending promise always has an owner. The view's dismissal always drops
-//   the host, even on a repeated teardown.
-// - Stable host selection. The foreground-active scene's key window wins,
-//   deterministically; a failed UIKit presentation settles and releases
-//   with no live handle left behind.
-// - Retry is a fresh call. The in-sheet Try Again is removed: after a
-//   terminal the promise is settled and the old attempt retained, so
-//   re-presenting would only restore the old failure. Done dismisses; JS
-//   starts a new `scanAndPair` for retry.
+// Binding contract (Astra R2 items, fixed here):
+// - Visual teardown and terminal settlement are separate, with a single
+//   cancel owner. Dismissal ends the attempt exactly once at the module
+//   boundary; the promise settles from the authoritative native callback
+//   even when it arrives after the screen is gone. All settlement decisions
+//   live in `PairingPresentationSettlement` (policy file) — this class only
+//   executes them — so a dismissed screen never drops a retained result or
+//   promise before the native callback, a queued saved success still wins,
+//   and no cancel is fabricated for an already-terminal attempt.
+// - The initiating controller comes from the Expo UI actor
+//   (`appContext?.utilities?.currentViewController()`): the foregrounded
+//   scene's key window, skipping controllers that are being dismissed. No
+//   hand-rolled scene enumeration, no unrelated modal/sheet, no stale
+//   window. When no initiating controller can be established, the call
+//   settles `cancelled` with no host, no claim leak and no live handle.
+// - A refused presentation is detected even when UIKit never calls the
+//   presentation completion: a bounded startup acknowledgment re-checks
+//   attachment shortly after presenting, and settles + releases on refusal.
+//   The busy claim is held until actual dismissal (dismissal completion with
+//   the same bounded fallback), so an immediate reopen targets a live host.
+// - One live presenter per module; exact attempt at the control boundary;
+//   one model initialization (the view's `onAppear`); the `$result` sink only
+//   enqueues; retry is a fresh call.
 //
 // Reference UI (CodeScanner / PairingCompareView) is Apache-2.0; see the
 // module README notice. No camera, host, key, signing or live pairing here.
@@ -115,33 +108,30 @@ private var gLivePresentations: [ObjectIdentifier: AppSharePairingPresentation] 
 /// All entry points are main-actor; module callbacks hop here with
 /// `DispatchQueue.main.async` and are scoped by token + attempt. The `$result`
 /// sink and every module handler only enqueue — no synchronous model writes
-/// from within a publish.
+/// from inside a publish.
+///
+/// Settlement ownership: every settle/teardown decision is computed by
+/// `settlement` (the exact unit the offline harness drives); this class
+/// executes the returned action (resolve, dismiss host, release claim/table)
+/// and nothing more.
 @MainActor
 final class AppSharePairingPresentation {
     private static var nextToken = 0
 
-    private let token: Int
+    private let settlement: PairingPresentationSettlement
     private weak var module: AppShareNetworkModule?
     private let selectedPeer: String?
     private var model: AppSharePairingScannerModel?
     private var host: UIViewController?
     private var promise: Promise?
     private var cancellable: AnyCancellable?
-
-    /// The exact attempt this presentation started, stored before any card
-    /// or outcome delivery. Every async path checks it.
-    private var attempt: Int?
-    /// The authoritative terminal, filled by `onResult` (B2). The model's
-    /// `outcome()` reads this cache; a fast failure that settles before
-    /// `observeCard` still surfaces and still resolves.
-    private var cachedOutcome: PairingScannerOutcome?
-    private var cachedReply: String?
-    private var settled = false
-    private var tornDown = false
+    /// Claim release is once-only and happens at actual dismissal (or on a
+    /// pre-host exit path), never at dismissal start.
+    private var claimReleased = false
 
     init(module: AppShareNetworkModule, selectedPeer: String?, promise: Promise) {
         AppSharePairingPresentation.nextToken += 1
-        self.token = AppSharePairingPresentation.nextToken
+        self.settlement = PairingPresentationSettlement(token: AppSharePairingPresentation.nextToken)
         self.module = module
         self.selectedPeer = selectedPeer
         self.promise = promise
@@ -149,14 +139,19 @@ final class AppSharePairingPresentation {
 
     // MARK: Begin (main; the view initializes the model)
 
-    /// Presents the screen. The view's `onAppear` is the single model
-    /// initializer — this method never calls `model.present()`. Gate
-    /// failures surface through the result observation below, after the
-    /// single initialization, so the sheet shows words and the promise
-    /// settles with no camera and no attempt. Call on main.
+    /// Presents on the initiating controller from the Expo UI actor. The
+    /// view's `onAppear` is the single model initializer — this method never
+    /// calls `model.present()`. Gate failures surface through the result
+    /// observation after the single initialization. When no initiating
+    /// controller can be established, settles `cancelled` with no host, no
+    /// claim leak and no live handle. Call on main.
     func begin(with copy: PairingScreenCopy) {
         guard let module else {
-            settleLocked(reply: NetworkPairing.safeError("cancelled"))
+            // The module is Expo-retained for app lifetime, so this is
+            // defensive only: the claim lives on the module and dies with it
+            // (no leak), and only the file-table entry — owned here — needs
+            // dropping.
+            resolveTerminalClosed(NetworkPairing.safeError("cancelled"))
             tearDownTable()
             return
         }
@@ -165,10 +160,8 @@ final class AppSharePairingPresentation {
             isPairingEnabled: { PairingAvailability.isEnabled() },
             isCameraConfigured: { PairingAvailability.cameraConfigured() })
         self.model = model
-        guard let top = Self.topViewController() else {
-            // No host to present from: leave no live handle. The claim and
-            // the table entry are released; nothing was presented.
-            settleLocked(reply: NetworkPairing.safeError("cancelled"))
+        guard let top = module.initiatingViewController() else {
+            resolveTerminalClosed(NetworkPairing.safeError("cancelled"))
             self.model = nil
             teardown()
             return
@@ -190,19 +183,39 @@ final class AppSharePairingPresentation {
         top.present(host, animated: true) { [weak self, weak host] in
             self?.verifyPresented(host: host)
         }
+        // Bounded startup acknowledgment: a refusal that never calls the
+        // completion still releases everything. The check is scoped (live,
+        // unsettled, unattached) so a normal dismissal or a settled terminal
+        // never triggers it.
+        let token = settlement.token
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            self?.verifyAttached(token: token)
+        }
     }
 
-    /// Completion fallback: if UIKit could not present, settle and release
-    /// with no live handle. A torn-down presentation ignores the callback.
+    /// Presentation completion: attach confirmed, or refusal detected.
     private func verifyPresented(host: UIViewController?) {
-        guard !tornDown, let host else { return }
+        guard settlement.isLive, !settlement.isSettled, let host else { return }
         guard host.presentingViewController != nil else {
-            if !settled {
-                settleLocked(reply: NetworkPairing.safeError("cancelled"))
-            }
-            teardown()
+            refusePresentation()
             return
         }
+    }
+
+    /// Bounded fallback for a completion that never fires.
+    private func verifyAttached(token: Int) {
+        guard token == settlement.token, settlement.isLive, !settlement.isSettled else { return }
+        guard let host = host, host.presentingViewController != nil else {
+            refusePresentation()
+            return
+        }
+    }
+
+    /// A refused presentation settles once and releases everything: no host
+    /// to dismiss, no attempt to cancel, no live handle left behind.
+    private func refusePresentation() {
+        resolveTerminalClosed(NetworkPairing.safeError("cancelled"))
+        teardown()
     }
 
     // MARK: Control (bound to module + presentation + exact attempt)
@@ -211,14 +224,14 @@ final class AppSharePairingPresentation {
     /// presentation's token AND its owned attempt. No prompt is displayed
     /// without the exact owned attempt: `card()` returns nil until an
     /// attempt is stored and the atomic card names it. Outcome reads the
-    /// `onResult` cache (authoritative). Observe is a bookkeeping no-op —
-    /// the attempt relay below registers directly with the module.
+    /// `onResult` cache (authoritative). Observe is bookkeeping only — the
+    /// live relay registers directly with the module.
     private static func makeControl(presentation: AppSharePairingPresentation,
                                     module: AppShareNetworkModule) -> PairingScannerControl {
         PairingScannerControl(
             card: { [weak presentation, weak module] in
-                guard let presentation, !presentation.tornDown,
-                      let owned = presentation.attempt else { return nil }
+                guard let presentation, presentation.settlement.isLive,
+                      let owned = presentation.settlement.attempt else { return nil }
                 // Atomic read on main; stale/superseded cards name another
                 // attempt and are dropped here (the model also filters).
                 // `currentCard()` briefly holds the boundary from main (the
@@ -228,18 +241,24 @@ final class AppSharePairingPresentation {
                                           prompt: card.prompt, attempt: card.attempt)
             },
             answer: { [weak presentation, weak module] prompt, accepted in
-                guard let presentation, !presentation.tornDown,
-                      presentation.attempt != nil else { return false }
+                guard let presentation, presentation.settlement.isLive,
+                      presentation.settlement.attempt != nil else { return false }
                 return module?.answerCard(prompt: prompt, accepted: accepted) ?? false
             },
             dismiss: { [weak presentation, weak module] attempt in
-                guard let presentation, !presentation.tornDown,
-                      presentation.attempt == attempt else { return false }
-                return module?.dismissCard(attempt: attempt) ?? false
+                guard let presentation, presentation.settlement.isLive,
+                      presentation.settlement.attempt == attempt else { return false }
+                // A missing module cannot settle: treat as won so the promise
+                // never hangs. (The module is Expo-retained for app lifetime;
+                // this is defensive only.) The answer is recorded so the host
+                // teardown never cancels the same attempt twice.
+                let won = module?.dismissCard(attempt: attempt) ?? true
+                presentation.settlement.noteControlDismiss(won: won)
+                return won
             },
             outcome: { [weak presentation] in
-                guard let presentation, !presentation.tornDown else { return nil }
-                return presentation.cachedOutcome
+                guard let presentation, presentation.settlement.isLive else { return nil }
+                return presentation.settlement.cachedOutcome
             },
             observe: { _ in
                 // Bookkeeping only: the model holds the token and cancels it
@@ -254,19 +273,25 @@ final class AppSharePairingPresentation {
     /// the model first reports `recognized`; settles gate failures;
     /// otherwise defers to the authoritative `onResult`.
     private func didUpdateResult(_ result: PairingScannerResult) {
-        guard !tornDown, model != nil else { return }
+        guard settlement.isLive, model != nil else { return }
         switch result.phase {
-        case "recognized" where attempt == nil:
+        case "recognized" where settlement.attempt == nil:
             // Post-transition with owner check: re-validate after the hop.
             // A dismiss that landed first tears down, leaving nothing to do.
             startIfRecognized()
+            return
         case "unavailable", "unconfigured":
             // The single initialization reported a failed gate: words on
             // screen, promise settled, no camera, no attempt, claim released.
-            settleLocked(reply: NetworkPairing.safeError(result.error ?? "pairing-unavailable"))
+            resolveTerminalClosed(NetworkPairing.safeError(result.error ?? "pairing-unavailable"))
             teardown()
         case "failed", "succeeded":
-            maybeSettleFromModel()
+            // The doorbell path: the authoritative callback settles; this
+            // only covers a model terminal reached without one (superseded
+            // ordering keeps the screen truthful).
+            if let cached = settlement.cachedReply, !settlement.isSettled {
+                resolveNow(cached)
+            }
         default:
             break
         }
@@ -276,12 +301,12 @@ final class AppSharePairingPresentation {
     /// `startNativePairing`, wipes at the ownership boundary, and stores the
     /// returned attempt before any card or outcome delivery.
     private func startIfRecognized() {
-        guard !tornDown, attempt == nil, let module, let model,
+        guard settlement.isLive, settlement.attempt == nil, let module, let model,
               model.result.phase == "recognized" else { return }
         guard var link = model.consumeLink() else { return }
         // The camera is already stopped: leaving `listening` unmounted the
         // scanner at first acceptance, through settlement.
-        let token = token
+        let token = settlement.token
         let linkCopy = link
         // `onResult` runs on the serial boundary and only enqueues: it can
         // never execute before this main-actor method returns, so the attempt
@@ -295,7 +320,7 @@ final class AppSharePairingPresentation {
         // in `defer`. The QR string itself never leaves native code (Route A
         // accepted limit) and nothing is logged.
         EmbeddedPairLink.wipe(&link.secret)
-        self.attempt = attempt
+        settlement.noteAttempt(attempt)
         model.noteStartedAttempt(attempt)
         wireCardRelay(for: attempt)
     }
@@ -305,11 +330,11 @@ final class AppSharePairingPresentation {
     /// atomic card is re-read there. Synchronous reentry is impossible: the
     /// handler only enqueues.
     private func wireCardRelay(for attempt: Int) {
-        let token = token
+        let token = settlement.token
         module?.observeCard(for: attempt) { [weak self] _ in
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.token == token, !self.tornDown,
-                      self.attempt == attempt, let model = self.model else { return }
+                guard let self, self.settlement.token == token, self.settlement.isLive,
+                      self.settlement.attempt == attempt, let model = self.model else { return }
                 // Re-read on main without replaying answered cards: the model
                 // keeps the shown card when the atomic read is nil and an
                 // attempt is owned (answer away, host unsettled).
@@ -318,85 +343,113 @@ final class AppSharePairingPresentation {
         }
     }
 
-    // MARK: Outcome (onResult authoritative; resolve-once)
+    // MARK: Outcome (onResult authoritative; resolve-once; survives dismissal)
 
+    /// The settlement unit accepts the reply for the matching token — even
+    /// after visual dismissal, and even when the dismissal already settled —
+    /// so a queued saved success still wins over a stale dismissal, a queued
+    /// terminal still resolves an ordinary cancellation, and arrival always
+    /// releases the owner. Stale tokens settle nothing.
     private func handleResult(reply: String, token: Int) {
-        guard token == self.token, !tornDown else { return }
-        if cachedReply == nil {
-            cachedReply = reply
-            cachedOutcome = presenterOutcome(of: reply)
+        if let resolved = settlement.onResult(reply: reply, token: token) {
+            model?.refresh()
+            resolveNow(resolved)
         }
-        // Surface the terminal even if it precedes the card subscription
-        // (B2): the model reads the cache, not the push.
-        model?.refresh()
-        settleLocked(reply: cachedReply ?? reply)
-    }
-
-    /// The model reached terminal through the doorbell path without a cached
-    /// `onResult` yet (superseded ordering): keep the screen truthful, but
-    /// let `onResult` settle the promise so exactly one settlement wins.
-    private func maybeSettleFromModel() {
-        guard !settled, let reply = cachedReply else { return }
-        settleLocked(reply: reply)
+        releaseOwnerIfSettled()
     }
 
     // MARK: Settle + teardown (scoped; exactly once; success wins)
 
-    /// Resolves the promise once and only for this presentation. Terminal
-    /// screens (failed/succeeded words, Done) stay up until the person
-    /// closes them; cancel paths dismiss the host in `viewDismissed`.
-    private func settleLocked(reply: String) {
-        guard !settled else { return }
-        settled = true
+    /// Resolves the promise once. Terminal screens (failed/succeeded words,
+    /// Done) stay up until the person closes them.
+    private func resolveNow(_ reply: String) {
         promise?.resolve(reply)
         promise = nil
     }
 
-    /// The view's `onDismiss` (Done/Cancel/swipe): ends our attempt through
-    /// the attempt-scoped dismiss, drops the observation, releases the claim
-    /// and the table entry. Settlement honors the dismissal return, so a
-    /// persisted success wins over a stale dismissal: a retired or
-    /// superseded attempt reports false and its authoritative `onResult`
-    /// settles the promise — this path never resolves `cancelled` for it.
-    /// Only an attempt this dismissal actually ends (or a pre-attempt
-    /// cancellation, the single scoped terminal) settles `cancelled` here.
-    /// The host is always dropped, even on a repeated teardown.
+    /// Resolves a closed terminal (gate failure, no host, refused present):
+    /// exactly once per the unit, then releases everything on these
+    /// attempt-less paths.
+    private func resolveTerminalClosed(_ reply: String) {
+        guard let resolved = settlement.onTerminalClosed(reply: reply) else { return }
+        resolveNow(resolved)
+    }
+
+    /// Drops the table retain once settlement allows: settled with no native
+    /// callback outstanding. A dismissed screen awaiting its authoritative
+    /// result stays retained — the promise always has an owner.
+    private func releaseOwnerIfSettled() {
+        guard settlement.mayReleaseOwner else { return }
+        forgetLive()
+    }
+
+    /// The view's `onDismiss` (Done/Cancel/swipe): ends the owned attempt
+    /// exactly once at the module boundary (the single cancel owner). The
+    /// view-side control dismissal (model Cancel/Done) reaches the boundary
+    /// first and its recorded answer is reused here, so the same attempt is
+    /// never cancelled twice. Drops the card observation, and settles per
+    /// the unit — a won dismissal settles `cancelled`, a lost race (already
+    /// terminal or superseded) leaves settlement to the pending authoritative
+    /// callback and fabricates nothing, and a pre-attempt dismissal is the
+    /// single scoped terminal. The claim stays held until the dismissal
+    /// actually completes (completion plus a bounded fallback); the host
+    /// always drops.
     private func viewDismissed() {
-        if !tornDown {
-            tornDown = true
-            cancellable?.cancel()
-            cancellable = nil
-            if let attempt, let module {
-                module.unobserveCard(for: attempt)
-                if module.dismissCard(attempt: attempt), !settled {
-                    settleLocked(reply: NetworkPairing.safeError("cancelled"))
-                }
-            } else if !settled {
-                settleLocked(reply: NetworkPairing.safeError("cancelled"))
+        let hadAttempt = settlement.attempt != nil
+        let dismissWon: Bool
+        if let attempt = settlement.attempt {
+            module?.unobserveCard(for: attempt)
+            if let recorded = settlement.controlDismissWon {
+                dismissWon = recorded
+            } else {
+                // A missing module cannot settle: treat as won so the
+                // promise never hangs. (The module is Expo-retained for app
+                // lifetime; this is defensive only.)
+                dismissWon = module?.dismissCard(attempt: attempt) ?? true
             }
-            module?.presenterEnded()
-            forgetLive()
+        } else {
+            dismissWon = false
         }
+        if let reply = settlement.onViewDismiss(dismissWon: dismissWon, hadAttempt: hadAttempt) {
+            resolveNow(reply)
+        }
+        releaseOwnerIfSettled()
+        if let host = host, host.presentingViewController != nil {
+            host.dismiss(animated: true) { [weak self] in
+                self?.finishVisualTeardown()
+            }
+            // Bounded fallback: a dismissal completion that never fires must
+            // not hold the busy slot past an immediate reopen.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+                self?.finishVisualTeardown()
+            }
+        } else {
+            finishVisualTeardown()
+        }
+        host = nil
+    }
+
+    /// Non-dismissal teardown (gate failure, no host, refused present):
+    /// nothing was presented and no attempt can exist on these paths.
+    private func teardown() {
+        cancellable?.cancel()
+        cancellable = nil
+        model = nil
+        finishVisualTeardown()
+        releaseOwnerIfSettled()
         if let host = host, host.presentingViewController != nil {
             host.dismiss(animated: true)
         }
         host = nil
     }
 
-    /// Non-dismissal teardown (gate failure, no host). Settles first via the
-    /// caller, then releases everything. Never dismisses an attempt: no
-    /// attempt exists on these paths.
-    private func teardown() {
-        tornDown = true
-        cancellable?.cancel()
-        cancellable = nil
-        model = nil
+    /// Releases the busy claim exactly once: at actual dismissal, or on a
+    /// path that never presented. Idempotent by flag as well as by the
+    /// lock-guarded claim itself.
+    private func finishVisualTeardown() {
+        guard !claimReleased else { return }
+        claimReleased = true
         module?.presenterEnded()
-        forgetLive()
-        if let host = host, host.presentingViewController != nil {
-            host.dismiss(animated: true)
-        }
-        host = nil
     }
 
     /// Drops the file table's retain. Exactly-once release per presentation.
@@ -414,40 +467,7 @@ final class AppSharePairingPresentation {
 
     /// Releases the table entry without touching module state (module gone).
     private func tearDownTable() {
-        tornDown = true
         forgetLive()
-    }
-
-    /// Stable host selection: the foreground-active scene's key window wins;
-    /// deterministic fallbacks after that, so the same state yields the same
-    /// host. Never returns a host that is already presenting our sheet.
-    private static func topViewController() -> UIViewController? {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let ordered = scenes.sorted {
-            func rank(_ s: UIWindowScene) -> Int {
-                switch s.activationState {
-                case .foregroundActive: return 0
-                case .foregroundInactive: return 1
-                default: return 2
-                }
-            }
-            return rank($0) < rank($1)
-        }
-        for scene in ordered {
-            if let key = scene.windows.first(where: { $0.isKeyWindow }) {
-                var top = key.rootViewController
-                while let presented = top?.presentedViewController { top = presented }
-                if let top { return top }
-            }
-        }
-        for scene in ordered {
-            if let root = scene.windows.first?.rootViewController {
-                var top = root
-                while let presented = top.presentedViewController { top = presented }
-                return top
-            }
-        }
-        return nil
     }
 }
 
@@ -458,6 +478,15 @@ extension AppShareNetworkModule {
     /// ABI: `isPairingAvailable(): boolean`.
     func pairingAvailable() -> Bool {
         AppSharePairingPresenterGate.isAvailable()
+    }
+
+    /// The initiating controller for a presentation, from the Expo UI actor:
+    /// the foregrounded scene's key window with dismissing controllers
+    /// skipped. Nil when no initiating scene can be established — the caller
+    /// then fails safe with no host and no live handle. Never falls back to
+    /// an unrelated scene's modal or a stale window.
+    func initiatingViewController() -> UIViewController? {
+        appContext?.utilities?.currentViewController()
     }
 
     /// Async entry: one safe envelope or safe-error JSON, resolved once.
@@ -489,9 +518,9 @@ extension AppShareNetworkModule {
                 return
             }
             // One fresh presentation + model per call. The module is the
-            // acquisition point for every card/answer/dismiss call below,
-            // and the presentation lives in the file table until its own
-            // dismissal teardown — retained until explicit cleanup.
+            // acquisition point for every card/answer/dismiss call below;
+            // the presentation lives in the file table until settlement
+            // allows its release, and the claim holds until actual dismissal.
             let presentation = AppSharePairingPresentation(module: self,
                                                            selectedPeer: selectedPeer,
                                                            promise: promise)
