@@ -20,11 +20,12 @@ object MirrorSessionStore {
     main.launch { existing()?.disconnectForeground(foreground) }
   }
 
-  /** Call once before the module or a view first obtains the session. */
+  /** Returns false if composition missed the first session creation or supplied a source already. */
   @Synchronized
-  fun installHomeSource(source: MirrorHomeRouteSource) {
-    check(this.source == null && session == null)
+  fun installHomeSource(source: MirrorHomeRouteSource): Boolean {
+    if (this.source != null || session != null) return false
     this.source = source
+    return true
   }
 
   @Synchronized

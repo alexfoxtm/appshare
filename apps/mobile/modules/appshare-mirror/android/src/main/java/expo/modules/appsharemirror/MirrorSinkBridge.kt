@@ -85,13 +85,16 @@ internal class MirrorSinkBridge<G : Any>(
 
   fun isBound(grant: G): Boolean = synchronized(lock) { !closed && this.grant == grant }
 
-  fun inbound(grant: G, kind: MirrorWireKind, payload: ByteArray, isKeyframe: Boolean): Boolean {
+  fun inbound(
+    grant: G, kind: MirrorWireKind, payload: ByteArray, isKeyframe: Boolean,
+    submitIfCurrent: (() -> Boolean) -> Boolean = { it() },
+  ): Boolean {
     if (kind != MirrorWireKind.PARAMETER_SETS && kind != MirrorWireKind.FRAME) return false
-    val identity = synchronized(lock) {
+    return synchronized(lock) {
       if (closed || this.grant != grant || currentGrant() != grant) return false
-      share
-    } ?: return false
-    return sink.submit(identity, kind, payload, isKeyframe)
+      val identity = share ?: return false
+      submitIfCurrent { sink.submit(identity, kind, payload, isKeyframe) }
+    }
   }
 
   fun close() = synchronized(lock) {

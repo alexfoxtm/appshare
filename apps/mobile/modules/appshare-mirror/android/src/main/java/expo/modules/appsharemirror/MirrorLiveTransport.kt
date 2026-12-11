@@ -79,11 +79,17 @@ internal data class MirrorNegotiatedHello(
   }.toString().toByteArray(Charsets.UTF_8)
 }
 
-internal data class MirrorLivePicture(val grant: MirrorSession.PictureGrant, val inbound: MirrorInbound)
+/** Authorization captured before reading the body and redeemed at submission. */
+internal class MirrorPictureIngress(
+  val grant: MirrorSession.PictureGrant,
+  val submitIfCurrent: (() -> Boolean) -> Boolean,
+)
+
+internal data class MirrorLivePicture(val ingress: MirrorPictureIngress, val inbound: MirrorInbound)
 
 /** Admission runs in wire order. The sink may enqueue bounded decoder work with this exact tag. */
 internal class MirrorLivePictureSink(
-  val grant: suspend (Int) -> MirrorSession.PictureGrant?,
+  val capture: suspend (Int) -> MirrorPictureIngress?,
   val accept: suspend (MirrorLivePicture) -> Unit,
 )
 
@@ -373,8 +379,8 @@ private class MirrorLiveSocket(
         else -> null
       }
       val media = kind == MirrorWireKind.PARAMETER_SETS || kind == MirrorWireKind.FRAME
-      val grant = if (media) pictureSink?.grant?.invoke(owner)?.takeIf { it.owner == owner } else null
-      if (kind == null || (media && grant == null)) {
+      val ingress = if (media) pictureSink?.capture?.invoke(owner)?.takeIf { it.grant.owner == owner } else null
+      if (kind == null || (media && ingress == null)) {
         var remaining = length.toInt()
         while (remaining > 0) {
           val count = minOf(remaining, scratch.size)
@@ -392,7 +398,7 @@ private class MirrorLiveSocket(
         return decodeGoodbye(payload)
       }
       val inbound = MirrorInbound(owner, kind, payload, headerBytes[9] == 1.toByte())
-      if (grant != null) pictureSink?.accept?.invoke(MirrorLivePicture(grant, inbound))
+      if (ingress != null) pictureSink?.accept?.invoke(MirrorLivePicture(ingress, inbound))
       else onMessage(inbound)
     }
     return MirrorGoodbye(null, false)
