@@ -94,6 +94,7 @@ internal object AndroidLanBrowse {
     private val connectivity: ConnectivityManager,
     private val nsd: NsdManager,
     private val handler: Handler,
+    private val store: PairedMacs,
   ) {
     @Volatile var state = State.IDLE
       private set
@@ -107,11 +108,14 @@ internal object AndroidLanBrowse {
     private val rows = LinkedHashMap<String, Row>()
     private val waiting = LinkedHashSet<String>()
     private val registrations = LanNsdRegistrations<NsdManager.ServiceInfoCallback>(8)
+    private var seenOwners = emptyList<PairedMacs.Authorization>()
 
     private class Row(val request: ResolveRequest) {
       var accepted: LanBrowseHit? = null
       var owned: OwnedLease? = null
       var attempts = 0
+      var parked = false
+      var expiry: Runnable? = null
     }
 
     private data class OwnedLease(val lease: RouteLease, val lifetime: LanRouteLifetime)
@@ -123,45 +127,56 @@ internal object AndroidLanBrowse {
       val network: Network,
       val interfaceIndex: Int,
       val generation: Int,
-      selected: PairedMac,
+      private val savedOwner: PairedMacs.Authorization,
       private val kind: String,
       private val lifetime: LanRouteLifetime,
     ) {
-      private val selected = selected.snapshot()
-      val saved: PairedMac get() = selected.snapshot()
+      val saved: PairedMac get() = savedOwner.record
 
-      fun isCurrent(): Boolean = lifetime.isCurrent &&
+      fun isCurrent(): Boolean = savedOwner.isCurrent && lifetime.isCurrent &&
         currentNetwork(connectivity) == network &&
         observe(connectivity, network) == ObservedNet(network, candidate.interfaceName, interfaceIndex, kind) &&
-        lifetime.isCurrent
+        lifetime.isCurrent && savedOwner.isCurrent
 
-      fun observeRevocation(close: () -> Unit): (() -> Unit)? = lifetime.observe(close)
+      fun observeRevocation(close: () -> Unit): (() -> Unit)? {
+        val unwatchRoute = lifetime.observe(close) ?: return null
+        val unwatchSaved = savedOwner.observeRevocation(close)
+        if (unwatchSaved == null) {
+          unwatchRoute()
+          return null
+        }
+        return { unwatchRoute(); unwatchSaved() }
+      }
 
       companion object {
-        fun snapshot(browser: Browser, saved: List<PairedMac>, deliver: (List<RouteLease>) -> Unit) {
-          val records = saved.map { it.snapshot() }
+        @TargetApi(34)
+        fun snapshot(browser: Browser, deliver: (List<RouteLease>) -> Unit) {
           browser.handler.post {
             val observed = browser.observed
             if (observed == null || !browser.routeIsCurrent(observed)) {
               deliver(emptyList())
               return@post
             }
+            val owners = browser.store.currentAuthorizations().filter { it.isCurrent }
+            browser.updateOwners(owners, observed)
+            val records = owners.map { it.record }
             deliver(browser.session.snapshotPairedCandidates(records).mapNotNull { candidate ->
               val row = browser.rows[candidate.serviceName] ?: return@mapNotNull null
               val hit = row.accepted ?: return@mapNotNull null
               val match = LanDiscoverySeam.matchSaved(hit.tag, records) ?: return@mapNotNull null
+              val owner = owners.firstOrNull { it.isCurrent && it.matches(match) } ?: return@mapNotNull null
               if (candidate.interfaceIndex != observed.interfaceIndex ||
                 !LanBrowseSeam.ownerMatches(candidate, hit.tag, match, observed.interfaceName, observed.interfaceIndex)
               ) return@mapNotNull null
               row.owned?.let { previous ->
-                if (previous.lease.isCurrent() && previous.lease.selected.exactlyMatches(match)) {
+                if (previous.lease.isCurrent() && previous.lease.savedOwner === owner) {
                   return@mapNotNull previous.lease
                 }
                 previous.lifetime.revoke()
               }
               val lifetime = LanRouteLifetime()
               RouteLease(candidate, browser.connectivity, observed.network, observed.interfaceIndex,
-                browser.generation, match, observed.kind, lifetime).also {
+                browser.generation, owner, observed.kind, lifetime).also {
                 row.owned = OwnedLease(it, lifetime)
               }
             })
@@ -170,16 +185,17 @@ internal object AndroidLanBrowse {
       }
     }
 
-    fun routeLeases(saved: List<PairedMac>, deliver: (List<RouteLease>) -> Unit) =
-      RouteLease.snapshot(this, saved, deliver)
-
-    fun revokeLeases(macID: String) {
-      handler.post {
-        rows.values.filter { it.owned?.lease?.candidate?.macID == macID }.forEach(::revoke)
+    fun routeLeases(deliver: (List<RouteLease>) -> Unit) {
+      if (!supportsAttribution(Build.VERSION.SDK_INT)) {
+        handler.post { deliver(emptyList()) }
+        return
       }
+      store.refreshAuthorizations()
+      RouteLease.snapshot(this, deliver)
     }
 
     fun start() {
+      if (supportsAttribution(Build.VERSION.SDK_INT)) store.refreshAuthorizations()
       handler.post {
         if (state == State.CLOSED) return@post
         if (!supportsAttribution(Build.VERSION.SDK_INT)) {
@@ -262,8 +278,10 @@ internal object AndroidLanBrowse {
       generation = 0
       state = next
       waiting.clear()
+      registrations.keys().forEach(::unregister)
       rows.values.forEach(::revoke)
       rows.clear()
+      seenOwners = emptyList()
       observed = null
       session.close()
       monitor?.let { callback ->
@@ -274,7 +292,6 @@ internal object AndroidLanBrowse {
         try { nsd.stopServiceDiscovery(listener) } catch (_: RuntimeException) {}
       }
       discovery = null
-      registrations.keys().forEach(::unregister)
     }
 
     fun close() {
@@ -287,9 +304,13 @@ internal object AndroidLanBrowse {
     @TargetApi(34)
     private fun found(request: ResolveRequest, route: ObservedNet) {
       val key = request.serviceName
-      if (rows.containsKey(key)) lose(key)
-      // The adapter and seam admit the same keys at the same cap.
-      if (rows.size >= LanBrowseSeam.MAX_PENDING) return
+      // Discovery found carries no revision. Loss/found or an attributed
+      // service-info change is evidence of replacement; repeated found is not.
+      if (key in rows) return
+      if (rows.size >= LanBrowseSeam.MAX_PENDING) {
+        val evicted = rows.entries.firstOrNull { it.value.parked }?.key ?: return
+        lose(evicted)
+      }
       if (!session.onFound(generation, endpoint(request, route))) return
       rows[key] = Row(request)
       waiting.add(key)
@@ -318,6 +339,30 @@ internal object AndroidLanBrowse {
     }
 
     @TargetApi(34)
+    private fun updateOwners(owners: List<PairedMacs.Authorization>, route: ObservedNet) {
+      if (owners == seenOwners) return
+      seenOwners = owners
+      val saved = owners.map { it.record }
+      for ((key, row) in rows) {
+        val hit = row.accepted
+        if (hit != null && LanDiscoverySeam.matchSaved(hit.tag, saved) == null) park(key, row, route)
+        if (row.parked && saved.isNotEmpty()) {
+          row.parked = false
+          row.attempts = 0
+          waiting.add(key)
+        }
+      }
+      pump()
+    }
+
+    @TargetApi(34)
+    private fun park(key: String, row: Row, route: ObservedNet) {
+      withdraw(row, route)
+      row.parked = true
+      unregister(key)
+    }
+
+    @TargetApi(34)
     private fun pump() {
       val route = observed ?: return
       while (registrations.hasCapacity && waiting.isNotEmpty()) {
@@ -343,8 +388,9 @@ internal object AndroidLanBrowse {
         override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
           if (owns()) {
             registrations.finish(key, this)
+            cancelExpiry(row)
             withdraw(row, route)
-            if (row.attempts < 2) waiting.add(key)
+            if (row.attempts < 2) waiting.add(key) else row.parked = true
           } else {
             registrations.finishRetiring(this)
           }
@@ -359,10 +405,15 @@ internal object AndroidLanBrowse {
           }
           val resolved = resolvedEndpoint(info, request, route, ++nextResolveId)
           val hit = resolved?.let(LanBrowseSeam::normalizeEndpoint)
-          if (resolved == null || hit == null || !session.onResolved(gen, resolved)) {
-            withdraw(row, route)
+          val saved = store.currentAuthorizations().filter { it.isCurrent }.map { it.record }
+          if (resolved == null || hit == null || LanDiscoverySeam.matchSaved(hit.tag, saved) == null ||
+            !session.onResolved(gen, resolved)
+          ) {
+            park(key, row, route)
+            pump()
             return
           }
+          cancelExpiry(row)
           if (row.accepted != hit) revoke(row)
           row.accepted = hit
         }
@@ -386,10 +437,22 @@ internal object AndroidLanBrowse {
       registrations.add(key, callback)
       try {
         nsd.registerServiceInfoCallback(info, executor, callback)
+        row.expiry = Runnable {
+          if (gen == generation && registrations.owns(key, callback)) {
+            park(key, row, route)
+            pump()
+          }
+        }.also { handler.postDelayed(it, LOOKUP_TIMEOUT_MILLIS) }
       } catch (_: RuntimeException) {
         registrations.finish(key, callback)
         withdraw(row, route)
+        row.parked = true
       }
+    }
+
+    private fun cancelExpiry(row: Row) {
+      row.expiry?.let(handler::removeCallbacks)
+      row.expiry = null
     }
 
     private fun withdraw(row: Row, route: ObservedNet) {
@@ -400,6 +463,7 @@ internal object AndroidLanBrowse {
 
     @TargetApi(34)
     private fun unregister(key: String) {
+      rows[key]?.let(::cancelExpiry)
       val callback = registrations.retire(key) ?: return
       try {
         nsd.unregisterServiceInfoCallback(callback)
@@ -447,10 +511,7 @@ internal object AndroidLanBrowse {
     notVpn = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN),
   )
 
-  private fun PairedMac.snapshot() = copy(
-    fingerprint = fingerprint.copyOf(),
-    recognitionKey = recognitionKey?.copyOf(),
-  )
+  private const val LOOKUP_TIMEOUT_MILLIS = 5_000L
 }
 
 internal class LanNsdRegistrations<T : Any>(private val capacity: Int) {
@@ -471,29 +532,5 @@ internal class LanNsdRegistrations<T : Any>(private val capacity: Int) {
 
   fun finish(key: String, registration: T) {
     if (owns(key, registration)) active.remove(key)
-  }
-}
-
-internal class LanRouteLifetime {
-  private val lock = Any()
-  private var revoked = false
-  private val closers = mutableMapOf<Any, () -> Unit>()
-  val isCurrent: Boolean get() = synchronized(lock) { !revoked }
-
-  fun observe(close: () -> Unit): (() -> Unit)? {
-    val id = Any()
-    synchronized(lock) {
-      if (revoked) return null
-      closers[id] = close
-    }
-    return { synchronized(lock) { closers.remove(id) } }
-  }
-
-  fun revoke() {
-    val callbacks = synchronized(lock) {
-      revoked = true
-      closers.values.toList().also { closers.clear() }
-    }
-    callbacks.forEach { it() }
   }
 }

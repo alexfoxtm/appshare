@@ -1,5 +1,6 @@
 package expo.modules.appsharenetwork
 
+import sill.protocol.Crypto
 import sill.protocol.EmbeddedIds
 import sill.protocol.Json
 import sill.protocol.MacId
@@ -38,10 +39,38 @@ interface KeyValueStore {
  * the records. Only an explicit reset clears it.
  */
 class PairedMacs(private val prefs: KeyValueStore) {
-  private val lock = Any()
+  class Authorization internal constructor(record: PairedMac) {
+    private val selected = record.snapshot()
+    private val lifetime = LanRouteLifetime()
+    val record: PairedMac get() = selected.snapshot()
+    val isCurrent: Boolean get() = lifetime.isCurrent
+
+    internal fun matches(record: PairedMac): Boolean = selected.exactlyMatches(record)
+    internal fun observeRevocation(close: () -> Unit): (() -> Unit)? = lifetime.observe(close)
+    internal fun revoke() = lifetime.revoke()
+  }
+
+  @Volatile
+  private var authorizations = emptyList<Authorization>()
+
+  internal fun currentAuthorizations(): List<Authorization> = authorizations
+
+  @Synchronized
+  internal fun refreshAuthorizations() {
+    try { list() } catch (_: StorageUnreadable) { }
+  }
 
   @Synchronized
   fun list(): List<PairedMac> {
+    return try {
+      read().also(::publish)
+    } catch (error: Exception) {
+      publish(emptyList())
+      throw error
+    }
+  }
+
+  private fun read(): List<PairedMac> {
     val text = prefs.getString(KEY) ?: return emptyList()
     val raw = try { Json.parse(text) as? List<*> } catch (error: Exception) {
       throw StorageUnreadable(cause = error)
@@ -93,10 +122,73 @@ class PairedMacs(private val prefs: KeyValueStore) {
   @Synchronized
   fun forgetAll(): Boolean = write(emptyList())
 
-  private fun write(records: List<PairedMac>): Boolean =
-    prefs.putString(KEY, Json.write(records.map { it.toJson() }))
+  private fun write(records: List<PairedMac>): Boolean {
+    retainMatching(records)
+    try {
+      if (prefs.putString(KEY, Json.write(records.map { it.toJson() }))) {
+        publish(records)
+        return true
+      }
+    } catch (error: Exception) {
+      publish(emptyList())
+      throw error
+    }
+    publish(emptyList())
+    return false
+  }
+
+  private fun retainMatching(records: List<PairedMac>) {
+    val prior = authorizations
+    val kept = prior.filter { owner -> records.any(owner::matches) }
+    prior.filterNot { it in kept }.forEach(Authorization::revoke)
+    authorizations = kept
+  }
+
+  private fun publish(records: List<PairedMac>) {
+    retainMatching(records)
+    val kept = authorizations
+    authorizations = records.map { record ->
+      kept.firstOrNull { it.matches(record) } ?: Authorization(record)
+    }
+  }
 
   companion object {
     const val KEY = "pairedMacs"
+  }
+}
+
+
+// PairedMac.equals compares the short Mac ID only.
+internal fun PairedMac.exactlyMatches(other: PairedMac): Boolean =
+  macID == other.macID && nodeID == other.nodeID && name == other.name &&
+    lastHost == other.lastHost && lastPort == other.lastPort &&
+    Crypto.equal(fingerprint, other.fingerprint) && recognitionKey.contentEquals(other.recognitionKey)
+
+private fun PairedMac.snapshot() = copy(
+  fingerprint = fingerprint.copyOf(),
+  recognitionKey = recognitionKey?.copyOf(),
+)
+
+internal class LanRouteLifetime {
+  private val lock = Any()
+  private var revoked = false
+  private val closers = mutableMapOf<Any, () -> Unit>()
+  val isCurrent: Boolean get() = synchronized(lock) { !revoked }
+
+  fun observe(close: () -> Unit): (() -> Unit)? {
+    val id = Any()
+    synchronized(lock) {
+      if (revoked) return null
+      closers[id] = close
+    }
+    return { synchronized(lock) { closers.remove(id) } }
+  }
+
+  fun revoke() {
+    val callbacks = synchronized(lock) {
+      revoked = true
+      closers.values.toList().also { closers.clear() }
+    }
+    callbacks.forEach { it() }
   }
 }

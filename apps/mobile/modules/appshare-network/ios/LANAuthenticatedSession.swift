@@ -25,15 +25,15 @@ public final class LANAuthenticatedSession: @unchecked Sendable {
     }
 
     public func close() {
-        let (first, cleanup) = lock.withLock { () -> (Bool, (@Sendable () -> Void)?) in
-            guard !closed else { return (false, nil) }
+        let cleanup = lock.withLock { () -> (@Sendable () -> Void)? in
+            guard !closed else { return nil }
             closed = true
+            connection.forceCancel()
             let cleanup = unobserve
             unobserve = nil
-            return (true, cleanup)
+            return cleanup
         }
         cleanup?()
-        if first { connection.cancel() }
     }
 
     fileprivate func watch(_ lease: LANRouteLease) -> Bool {
@@ -71,11 +71,10 @@ enum LANSessionOpenError: Error {
 enum LANSessionOpener {
     private static let queue = DispatchQueue(label: "dev.appshare.lan-session", attributes: .concurrent)
 
-    /// The browser attests the route. The caller supplies only store access,
-    /// authorization, and the read-only identity loader.
+    /// The browser attests the route and carries the saved-store lifetime.
+    /// Run the caller authorization and read-only identity loader off the deadline queue.
     static func open(
         lease: LANRouteLease,
-        readSaved: @escaping @Sendable () -> PairedMac?,
         isCurrent: @escaping @Sendable () -> Bool,
         identityIfPresent: @escaping @Sendable () -> RemoteIdentity?
     ) async throws -> LANAuthenticatedSession {
@@ -87,7 +86,7 @@ enum LANSessionOpener {
             throw LANSessionOpenError.stale
         }
         let ownerIsCurrent: @Sendable () -> Bool = {
-            lease.isCurrent && isCurrent() && readSaved() == lease.saved && isCurrent() && lease.isCurrent
+            lease.isCurrent && isCurrent() && lease.isCurrent
         }
         let pending = LANPendingOpen(deadline: deadline)
         guard lease.isCurrent, let unobserve = lease.observeRevocation({ [weak pending] in
@@ -125,7 +124,8 @@ enum LANSessionOpener {
             pending.fail(CancellationError())
         }
         guard !Task.isCancelled else { session.close(); throw CancellationError() }
-        guard session.connectionIfCurrent() != nil else { throw LANSessionOpenError.stale }
+        guard DispatchTime.now() < deadline else { session.close(); throw LANSessionOpenError.timeout }
+        guard lease.isCurrent, session.isReady else { session.close(); throw LANSessionOpenError.stale }
         return session
     }
 
@@ -207,11 +207,12 @@ private final class LANPendingOpen: @unchecked Sendable {
     private let deadline: DispatchTime
     private var next: CheckedContinuation<LANAuthenticatedSession, Error>?
     private var result: Result<LANAuthenticatedSession, Error>?
+    private var settling = false
     private var session: LANAuthenticatedSession?
 
     init(deadline: DispatchTime) { self.deadline = deadline }
 
-    var isOpen: Bool { lock.withLock { result == nil } }
+    var isOpen: Bool { lock.withLock { !settling } }
 
     func install(_ continuation: CheckedContinuation<LANAuthenticatedSession, Error>) {
         let finished = lock.withLock {
@@ -223,7 +224,7 @@ private final class LANPendingOpen: @unchecked Sendable {
 
     func attach(_ value: LANAuthenticatedSession) -> Bool {
         lock.withLock {
-            guard result == nil else { return false }
+            guard !settling else { return false }
             session = value
             return true
         }
@@ -238,19 +239,22 @@ private final class LANPendingOpen: @unchecked Sendable {
     }
 
     private func finish(_ outcome: Result<LANAuthenticatedSession, Error>) {
-        let settlement: (Result<LANAuthenticatedSession, Error>,
-                         CheckedContinuation<LANAuthenticatedSession, Error>?, LANAuthenticatedSession?)? = lock.withLock {
-            guard result == nil else { return nil }
+        let settlement: (Result<LANAuthenticatedSession, Error>, LANAuthenticatedSession?)? = lock.withLock {
+            guard !settling else { return nil }
+            settling = true
             let settled = DispatchTime.now() < deadline ? outcome : .failure(LANSessionOpenError.timeout)
+            let held = session
+            session = nil
+            return (settled, held)
+        }
+        guard let (settled, held) = settlement else { return }
+        if case .failure = settled { held?.close() }
+        let wait = lock.withLock {
             result = settled
             let wait = next
-            let held = session
             next = nil
-            session = nil
-            return (settled, wait, held)
+            return wait
         }
-        guard let (settled, wait, held) = settlement else { return }
-        if case .failure = settled { held?.close() }
         wait?.resume(with: settled)
     }
 }

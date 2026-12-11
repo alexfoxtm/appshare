@@ -11,7 +11,6 @@ import android.system.Os
 import android.system.OsConstants
 import expo.modules.appsharenetwork.LanSessionOpenError.Reason
 import sill.protocol.DeviceIdentity
-import sill.protocol.PairedMac
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -21,13 +20,12 @@ import java.net.Socket
 internal object AndroidLanSession {
   fun attempt(
     lease: AndroidLanBrowse.Browser.RouteLease,
-    readSaved: () -> PairedMac?,
     isCurrent: () -> Boolean,
     identityIfPresent: () -> DeviceIdentity?,
   ): LanSessionAttempt {
     val candidate = lease.candidate
     val selected = lease.saved
-    if (!lease.isCurrent() || !isCurrent() ||
+    if (!lease.isCurrent() ||
       candidate.macID != selected.macID || candidate.nodeID != selected.nodeID
     ) throw LanSessionOpenError(Reason.STALE)
 
@@ -49,7 +47,7 @@ internal object AndroidLanSession {
       InetSocketAddress(address, candidate.port))
     if (!lease.isCurrent()) throw LanSessionOpenError(Reason.STALE)
     if (!route.isCurrent()) throw LanSessionOpenError(Reason.NO_PATH)
-    return LanSessionAttempt(route, selected, readSaved, { lease.isCurrent() && isCurrent() },
+    return LanSessionAttempt(route, selected, { lease.isCurrent() && isCurrent() && lease.isCurrent() },
       identityIfPresent, observeRevocation = lease::observeRevocation)
   }
 

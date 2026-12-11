@@ -47,62 +47,37 @@ struct LANBrowseRow {
 /// Only LANBrowseSource can issue this authorization from an accepted row.
 final class LANRouteLease: @unchecked Sendable {
     let candidate: LANMatchedCandidate
-    let saved: PairedMac
+    let savedOwner: PairedMacs.Authorization
+    var saved: PairedMac { savedOwner.record }
     let interface: NWInterface
     let interfaceIndex: UInt32
     let generation: Int
     private let lifetime = LANRouteLifetime()
 
-    fileprivate init(candidate: LANMatchedCandidate, saved: PairedMac,
+    fileprivate init(candidate: LANMatchedCandidate, savedOwner: PairedMacs.Authorization,
                      interface: NWInterface, generation: Int) {
         self.candidate = candidate
-        self.saved = saved
+        self.savedOwner = savedOwner
         self.interface = interface
         self.interfaceIndex = UInt32(interface.index)
         self.generation = generation
     }
 
     var isCurrent: Bool {
-        lifetime.isCurrent && if_nametoindex(interface.name) == interfaceIndex && lifetime.isCurrent
+        lifetime.isCurrent && savedOwner.isCurrent && if_nametoindex(interface.name) == interfaceIndex
+            && savedOwner.isCurrent && lifetime.isCurrent
     }
 
     func observeRevocation(_ close: @escaping @Sendable () -> Void) -> (@Sendable () -> Void)? {
-        lifetime.observe(close)
+        guard let unwatchRoute = lifetime.observe(close) else { return nil }
+        guard let unwatchSaved = savedOwner.observeRevocation(close) else {
+            unwatchRoute()
+            return nil
+        }
+        return { unwatchRoute(); unwatchSaved() }
     }
 
     fileprivate func revoke() { lifetime.revoke() }
-}
-
-final class LANRouteLifetime: @unchecked Sendable {
-    private let lock = NSLock()
-    private var revoked = false
-    private var closers: [UUID: @Sendable () -> Void] = [:]
-
-    var isCurrent: Bool { lock.withLock { !revoked } }
-
-    func observe(_ close: @escaping @Sendable () -> Void) -> (@Sendable () -> Void)? {
-        let id = UUID()
-        guard lock.withLock({
-            guard !revoked else { return false }
-            closers[id] = close
-            return true
-        }) else { return nil }
-        return { [weak self] in self?.remove(id) }
-    }
-
-    private func remove(_ id: UUID) {
-        lock.withLock { _ = closers.removeValue(forKey: id) }
-    }
-
-    func revoke() {
-        let callbacks = lock.withLock {
-            revoked = true
-            let callbacks = Array(closers.values)
-            closers.removeAll()
-            return callbacks
-        }
-        callbacks.forEach { $0() }
-    }
 }
 
 /// Interface-bound archived resolver (RemoteConnector.resolve/resolveHost,
@@ -277,10 +252,6 @@ final class LANResolveAdmission {
 
 /// Owns all platform work and route issuance on its private serial queue.
 final class LANBrowseSource: @unchecked Sendable {
-    private struct SavedRecords: @unchecked Sendable {
-        let values: [PairedMac]
-    }
-
     private struct Observation {
         let row: LANBrowseRow
         let found: LANResolvedEndpoint
@@ -382,8 +353,14 @@ final class LANBrowseSource: @unchecked Sendable {
         for key in Array(rows.keys) where observed[key] == nil { lose(key) }
 
         let changed = Set(changes.flatMap { change -> [String] in
-            guard case .changed(let old, let new, _) = change else { return [] }
-            return (advertisedRows(old) + advertisedRows(new)).map(key)
+            switch change {
+            case .added(let result), .removed(let result):
+                return advertisedRows(result).map(key)
+            case .changed(let old, let new, _):
+                return (advertisedRows(old) + advertisedRows(new)).map(key)
+            default:
+                return []
+            }
         })
 
         for (key, row) in observed {
@@ -464,38 +441,29 @@ final class LANBrowseSource: @unchecked Sendable {
         }
     }
 
-    func routeLeases(saved: [PairedMac]) async -> [LANRouteLease] {
-        let records = SavedRecords(values: saved)
+    func routeLeases() async -> [LANRouteLease] {
+        let owners = PairedMacs.captureAuthorizations()
         return await withCheckedContinuation { continuation in
             queue.async { [self] in
-                let saved = records.values
+                let saved = owners.filter { $0.isCurrent }.map(\.record)
                 let leases = session.snapshotPairedCandidates(saved: saved).compactMap { candidate -> LANRouteLease? in
                     let key = candidate.serviceName + "\u{1F}" + candidate.interfaceName
                     guard var observation = rows[key], let hit = observation.accepted,
                           let match = LANDiscoverySeam.matchSaved(tag: hit.tag, in: saved),
+                          let owner = owners.first(where: { $0.record == match }), owner.isCurrent,
                           let index = observation.found.iface.interfaceIndex, index > 0,
                           candidate.interfaceIndex == index, if_nametoindex(candidate.interfaceName) == index,
                           LANBrowseSeam.ownerMatches(candidate: candidate, tag: hit.tag, saved: match,
                                                      interfaceName: hit.interfaceName, interfaceIndex: index) else { return nil }
-                    if let lease = observation.lease, lease.isCurrent, lease.saved == match { return lease }
+                    if let lease = observation.lease, lease.isCurrent, lease.savedOwner === owner { return lease }
                     observation.lease?.revoke()
-                    let lease = LANRouteLease(candidate: candidate, saved: match,
+                    let lease = LANRouteLease(candidate: candidate, savedOwner: owner,
                                               interface: observation.row.interface, generation: generation)
                     observation.lease = lease
                     rows[key] = observation
                     return lease
                 }
                 continuation.resume(returning: leases)
-            }
-        }
-    }
-
-    func revokeLeases(forMacID macID: String) {
-        queue.async { [self] in
-            for key in Array(rows.keys) where rows[key]?.lease?.saved.macID == macID {
-                let lease = rows[key]?.lease
-                rows[key]?.lease = nil
-                lease?.revoke()
             }
         }
     }
