@@ -114,6 +114,8 @@ export function SettingsAppShareNetworkRouteScreen() {
           break;
         case "unavailable":
           updatePendingSignOut(null);
+          // The Unavailable section speaks for itself; an older notice is noise.
+          setNotice(null);
           break;
         case "unreadable":
           setNotice(gt`Couldn't read the account. Try again.`);
@@ -131,7 +133,9 @@ export function SettingsAppShareNetworkRouteScreen() {
     setNotice(null);
     setRead(null);
     const next = await management.readStatus();
-    if (!mounted.current || generation !== readGeneration.current) return;
+    // A read that overlaps a logout attempt must not speak for it: it may
+    // predate the attempt or the ticket it would settle.
+    if (!mounted.current || generation !== readGeneration.current || signingOutRef.current) return;
     setRead(next);
     // A retained ticket must reconcile on focus too, not only on Check status.
     const pending = pendingSignOutRef.current;
@@ -151,10 +155,15 @@ export function SettingsAppShareNetworkRouteScreen() {
     signingOutRef.current = true;
     setSigningOut(true);
     setNotice(null);
+    // A read begun before this attempt cannot speak for its result.
+    readGeneration.current += 1;
     const result = await management.signOut();
     signingOutRef.current = false;
     if (!mounted.current) return;
     setSigningOut(false);
+    // A read begun during the attempt is stale once it settles, even when the
+    // result carries no status to apply.
+    readGeneration.current += 1;
 
     switch (result.kind) {
       case "unavailable":
