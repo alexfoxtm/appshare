@@ -55,6 +55,11 @@ export function ConnectionsRouteScreen() {
         closeAccessibilityLabel={gt`Close environments`}
         actions={[
           {
+            accessibilityLabel: gt`Appearance settings`,
+            icon: "gearshape",
+            onPress: () => navigation.navigate("SettingsAppearance"),
+          },
+          {
             accessibilityLabel: gt`Add environment`,
             icon: "plus",
             onPress: () => setPairingOpen(true),
