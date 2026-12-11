@@ -1,7 +1,6 @@
 import { WS_METHODS, type ServerConfig } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import { RpcSchema } from "effect/rpc";
 import * as Stream from "effect/Stream";
 
@@ -26,7 +25,7 @@ import * as RpcSession from "../rpc/session.ts";
 /** RPC tags whose success schema is a stream, so the client returns a Stream. */
 const streamingMethods: ReadonlySet<string> = new Set(
   [...WsRpcClientGroup.requests].flatMap(([tag, rpc]) =>
-    Option.isSome(RpcSchema.getStreamSchemas(rpc.successSchema)) ? [tag] : [],
+    RpcSchema.isStreamSchema(rpc.successSchema) ? [tag] : [],
   ),
 );
 
@@ -101,9 +100,11 @@ export const make = Effect.gen(function* () {
       subscribeServerConfig: (
         input?: Parameters<RpcSession.RpcSession["subscribeServerConfig"]>[0],
       ) =>
-        handle.subscribe(WS_METHODS.subscribeServerConfig, input ?? {}).pipe(
-          Stream.mapError(mapError),
-        ) as unknown as ReturnType<RpcSession.RpcSession["subscribeServerConfig"]>,
+        handle
+          .subscribe(WS_METHODS.subscribeServerConfig, input ?? {})
+          .pipe(Stream.mapError(mapError)) as unknown as ReturnType<
+          RpcSession.RpcSession["subscribeServerConfig"]
+        >,
       ready: Effect.void,
       probe: call(WS_METHODS.serverProbe, {}).pipe(Effect.asVoid),
       inboundFrames: handle.inboundFrames,

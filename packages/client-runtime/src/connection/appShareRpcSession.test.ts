@@ -58,18 +58,20 @@ describe("AppShare RPC session", () => {
       },
       close: async () => JSON.stringify({ ok: true }),
     };
-    const layerWebSocket = Layer.succeed(
-      Socket.WebSocketConstructor,
-      (() => {
-        webSockets += 1;
-        throw new Error("the upstream WebSocket must not be constructed");
-      }) as unknown as Socket.WebSocketConstructor["Service"],
-    );
+    const layerWebSocket = Layer.succeed(Socket.WebSocketConstructor, (() => {
+      webSockets += 1;
+      throw new Error("the upstream WebSocket must not be constructed");
+    }) as unknown as Socket.WebSocketConstructor["Service"]);
     return Effect.gen(function* () {
       const factory = yield* RpcSession.RpcSessionFactory.pipe(
-        Effect.provide(AppShareRpcSession.layer),
-        Effect.provide(AppShare.layerFromNative({ engine: undefined, link })),
-        Effect.provide(layerWebSocket),
+        Effect.provide(
+          Layer.merge(
+            AppShareRpcSession.layer.pipe(
+              Layer.provide(AppShare.layerFromNative({ engine: undefined, link })),
+            ),
+            layerWebSocket,
+          ),
+        ),
       );
       const session = yield* factory.connect(PREPARED).pipe(Effect.scoped);
       yield* session.probe;
@@ -96,27 +98,33 @@ describe("AppShare RPC session", () => {
     };
     return Effect.gen(function* () {
       const factory = yield* RpcSession.RpcSessionFactory.pipe(
-        Effect.provide(AppShareRpcSession.layer),
-        Effect.provide(AppShare.layerFromNative({ engine: undefined, link })),
+        Effect.provide(
+          AppShareRpcSession.layer.pipe(
+            Layer.provide(AppShare.layerFromNative({ engine: undefined, link })),
+          ),
+        ),
       );
-      const error = yield* factory
-        .connect({ ...PREPARED, appShare: undefined })
-        .pipe(Effect.scoped, Effect.flip);
+      const { appShare: _appShare, ...unpaired } = PREPARED;
+      const error = yield* factory.connect(unpaired).pipe(Effect.scoped, Effect.flip);
       expect(error._tag).toBe("ConnectionBlockedError");
     });
   });
 
   it.effect("blocks a session for a different Mac identity", () => {
     const link: AppShare.AppShareNativeSession = {
-      open: async () => JSON.stringify({ ok: true, session: "s1", macKey: "other-key", port: 50123 }),
+      open: async () =>
+        JSON.stringify({ ok: true, session: "s1", macKey: "other-key", port: 50123 }),
       request: async () => JSON.stringify({ ok: true, reply: null }),
       subscribe: () => () => {},
       close: async () => JSON.stringify({ ok: true }),
     };
     return Effect.gen(function* () {
       const factory = yield* RpcSession.RpcSessionFactory.pipe(
-        Effect.provide(AppShareRpcSession.layer),
-        Effect.provide(AppShare.layerFromNative({ engine: undefined, link })),
+        Effect.provide(
+          AppShareRpcSession.layer.pipe(
+            Layer.provide(AppShare.layerFromNative({ engine: undefined, link })),
+          ),
+        ),
       );
       const error = yield* factory.connect(PREPARED).pipe(Effect.scoped, Effect.flip);
       expect(error._tag).toBe("ConnectionBlockedError");

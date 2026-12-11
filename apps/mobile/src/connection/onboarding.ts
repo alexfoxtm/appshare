@@ -20,18 +20,17 @@ export const connectPairingUrl = createRuntimeCommand(connectionAtomRuntime, {
     key: (input: { readonly pairingUrl: string; readonly expectedEnvironmentId?: EnvironmentId }) =>
       JSON.stringify([input.pairingUrl, input.expectedEnvironmentId ?? null]),
   },
-  execute: (input: {
+  execute: Effect.fn("MobileConnection.connectPairingUrl")(function* (input: {
     readonly pairingUrl: string;
     readonly expectedEnvironmentId?: EnvironmentId;
-  }) =>
-    Effect.gen(function* () {
-      const appShare = yield* Effect.serviceOption(AppShareConnection.AppSharePairing);
-      if (Option.isSome(appShare)) {
-        return yield* ConnectionOnboarding.registerAppSharePairing(input, appShare.value);
-      }
-      const onboarding = yield* ConnectionOnboarding.ConnectionOnboarding;
-      return yield* onboarding.registerPairing(input);
-    }),
+  }) {
+    const appShare = yield* Effect.serviceOption(AppShareConnection.AppSharePairing);
+    if (Option.isSome(appShare)) {
+      return yield* ConnectionOnboarding.registerAppSharePairing(input, appShare.value);
+    }
+    const onboarding = yield* ConnectionOnboarding.ConnectionOnboarding;
+    return yield* onboarding.registerPairing(input);
+  }),
 });
 
 export const updateBearerConnection = createRuntimeCommand(connectionAtomRuntime, {

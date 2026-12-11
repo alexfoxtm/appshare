@@ -47,17 +47,14 @@ function mapAppShareError(error: AppShare.AppShareError): ConnectionAttemptError
       hop: "device",
     });
   }
-  if (
-    error.code === "not-found" ||
-    error.code === "offline" ||
-    error.code === "peer-offline"
-  ) {
+  if (error.code === "not-found" || error.code === "offline" || error.code === "peer-offline") {
     return new ConnectionTransientError({
       reason: "endpoint-unavailable",
       ...translatableDetail(msg`The Mac is not reachable through AppShare Network.`),
       hop: "device",
     });
-  }  return new ConnectionTransientError({
+  }
+  return new ConnectionTransientError({
     reason: "transport",
     detail: error.detail,
     hop: "device",
@@ -88,9 +85,7 @@ export const make = Effect.gen(function* () {
       });
     }
     const bridge = yield* appShare.dial(identity.peer).pipe(Effect.mapError(mapAppShareError));
-    yield* Effect.addFinalizer(() =>
-      appShare.close(bridge.handle).pipe(Effect.catch(() => Effect.void)),
-    );
+    yield* Effect.addFinalizer(() => Effect.ignore(appShare.close(bridge.handle)));
     const prepared: PreparedConnection = {
       environmentId: target.environmentId,
       label: target.label,
@@ -130,7 +125,7 @@ export const make = Effect.gen(function* () {
           ? "ready"
           : "silent",
       ),
-      Effect.catch(() => Effect.succeed("unchecked")),
+      Effect.orElseSucceed((): ConnectionDriver.RoutePreflight => "unchecked"),
     );
   };
 

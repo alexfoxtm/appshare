@@ -8,10 +8,7 @@ import * as Scope from "effect/Scope";
 
 import * as AppShare from "./appshare.ts";
 import * as AppShareDriver from "./appshareDriver.ts";
-import {
-  BearerConnectionProfile,
-  type ConnectionCatalogEntry,
-} from "./catalog.ts";
+import { BearerConnectionProfile, type ConnectionCatalogEntry } from "./catalog.ts";
 import * as ConnectionDriver from "./driver.ts";
 import { BearerConnectionTarget, RelayConnectionTarget } from "./model.ts";
 import * as RpcSession from "../rpc/session.ts";
@@ -61,9 +58,11 @@ describe("AppShare connection driver", () => {
     };
     return Effect.gen(function* () {
       const driver = yield* ConnectionDriver.ConnectionDriver.pipe(
-        Effect.provide(AppShareDriver.layer),
-        Effect.provide(AppShare.layerFromBridge(bridge)),
-        Effect.provide(layerSessions),
+        Effect.provide(
+          AppShareDriver.layer.pipe(
+            Layer.provide(Layer.merge(AppShare.layerFromBridge(bridge), layerSessions)),
+          ),
+        ),
       );
       const progress: Array<ConnectionDriver.ConnectionDriverProgress> = [];
       const scope = yield* Scope.make();
@@ -104,9 +103,11 @@ describe("AppShare connection driver", () => {
     };
     return Effect.gen(function* () {
       const driver = yield* ConnectionDriver.ConnectionDriver.pipe(
-        Effect.provide(AppShareDriver.layer),
-        Effect.provide(AppShare.layerFromBridge(bridge)),
-        Effect.provide(layerSessions),
+        Effect.provide(
+          AppShareDriver.layer.pipe(
+            Layer.provide(Layer.merge(AppShare.layerFromBridge(bridge), layerSessions)),
+          ),
+        ),
       );
       const route = { target: ENTRY.target, profile: ENTRY.profile };
       expect(yield* driver.preflight(ENTRY, route)).toBe("ready");
@@ -133,9 +134,11 @@ describe("AppShare connection driver", () => {
     };
     return Effect.gen(function* () {
       const driver = yield* ConnectionDriver.ConnectionDriver.pipe(
-        Effect.provide(AppShareDriver.layer),
-        Effect.provide(AppShare.layerFromBridge(bridge)),
-        Effect.provide(layerSessions),
+        Effect.provide(
+          AppShareDriver.layer.pipe(
+            Layer.provide(Layer.merge(AppShare.layerFromBridge(bridge), layerSessions)),
+          ),
+        ),
       );
       const relay: ConnectionCatalogEntry = {
         target: new RelayConnectionTarget({

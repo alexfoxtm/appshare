@@ -8,7 +8,7 @@
  * formulas, and these vectors hold on iPhone, iPad and Galaxy alike.
  */
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 
 import {
   buildViewport,

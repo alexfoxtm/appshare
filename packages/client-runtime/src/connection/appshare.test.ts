@@ -271,7 +271,7 @@ describe("AppShare connection seam", () => {
         Effect.scoped,
         Effect.forkChild,
       );
-      yield* Effect.yieldNow();
+      yield* Effect.yieldNow;
       yield* Fiber.interrupt(fiber);
       resolveOpen(JSON.stringify({ ok: true, session: "late", macKey: "key-1", port: 50123 }));
       yield* Effect.promise(() => pending.then(() => undefined));
@@ -314,8 +314,7 @@ describe("AppShare connection seam", () => {
 
   it.effect("completes a clean stream end", () => {
     const native: AppShare.AppShareNativeSession = {
-      open: async () =>
-        JSON.stringify({ ok: true, session: "s1", macKey: "key-1", port: 50123 }),
+      open: async () => JSON.stringify({ ok: true, session: "s1", macKey: "key-1", port: 50123 }),
       request: async () => JSON.stringify({ ok: true, reply: null }),
       subscribe: (_session, _request, listener) => {
         listener(JSON.stringify({ ok: true, end: true }));
@@ -345,8 +344,7 @@ describe("AppShare connection seam", () => {
   it.effect("settles the published handle on EOF with no subscription", () => {
     let closedListener: (() => void) | undefined;
     const native: AppShare.AppShareNativeSession = {
-      open: async () =>
-        JSON.stringify({ ok: true, session: "s1", macKey: "key-1", port: 50123 }),
+      open: async () => JSON.stringify({ ok: true, session: "s1", macKey: "key-1", port: 50123 }),
       request: async () => JSON.stringify({ ok: true, reply: null }),
       subscribe: () => () => {},
       close: async () => JSON.stringify({ ok: true }),
@@ -393,7 +391,8 @@ describe("AppShare connection seam", () => {
         })
         .pipe(Effect.scoped, Effect.flip);
       expect(error.code).toBe("bridge-unavailable");
-    }));
+    }),
+  );
 
   it.effect("reports an unavailable bridge as configuration, not a network attempt", () => {
     return Effect.gen(function* () {

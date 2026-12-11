@@ -644,7 +644,7 @@ describe("EnvironmentSupervisor", () => {
       yield* harness.setNetworkStatus("online");
       yield* supervisor.connect;
       yield* TestClock.adjust("1 hour");
-      yield* Effect.yieldNow();
+      yield* Effect.yieldNow;
       expect(yield* Ref.get(harness.prepareCount)).toBe(1);
 
       yield* supervisor.retryNow;

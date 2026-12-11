@@ -156,12 +156,10 @@ vi.mock("../lib/runtime", async () => {
     import("@t3tools/client-runtime/authorization").then((m) => m.TokenStore),
     import("effect/Random"),
     import("../native/nativeWebSocket"),
-    import("effect/http/HttpClient").then((m) => m.HttpClient),
+    import("effect/http/HttpClient"),
     import("@t3tools/client-runtime/connection").then((m) => m.ProfileStore),
     import("@t3tools/client-runtime/connection").then((m) => m.CredentialStore),
-    import("@t3tools/client-runtime/connection").then(
-      (m) => m.makePullRequestRoutingPermissions,
-    ),
+    import("@t3tools/client-runtime/connection").then((m) => m.makePullRequestRoutingPermissions),
   ]);
 
   // Everything mutable is allocated when the graph is built, so a second case
@@ -235,14 +233,17 @@ vi.mock("../lib/runtime", async () => {
       Layer.succeed(Persistence.ConnectionRegistrationStore, registrationStore),
       Layer.mock(Persistence.EnvironmentCacheStore, {}),
       Layer.mock(ClientCapabilities.SshEnvironmentGateway, {}),
-      Layer.mock(ClientCapabilities.ClientPresentation, {}),
+      Layer.mock(ClientCapabilities.ClientPresentation, { metadata: {} }),
       Layer.mock(ClientCapabilities.PrimaryEnvironmentAuth, {}),
       Layer.mock(ClientCapabilities.CloudSession, {}),
       Layer.mock(ClientCapabilities.RelayDeviceIdentity, {}),
-      Layer.mock(ManagedRelay.ManagedRelayClient, {}),
+      Layer.mock(ManagedRelay.ManagedRelayClient, { relayUrl: "https://relay.invalid" }),
       Layer.mock(ManagedRelay.ManagedRelayDpopSigner, {}),
       Layer.mock(TokenStore.RemoteDpopAccessTokenStore, {}),
-      Layer.mock(HttpClient, {}),
+      Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make(() => Effect.die("Unexpected HTTP request")),
+      ),
       Layer.succeed(ProfileStore.ConnectionProfileStore, profileStore as never),
       Layer.succeed(CredentialStore.ConnectionCredentialStore, credentialStore as never),
       Layer.effect(
@@ -288,9 +289,7 @@ vi.mock("./platform", async () => {
     const network = yield* SubscriptionRef.make<"online" | "offline">("online");
     // A broadcast hub: relay discovery and the supervisor each receive every
     // wakeup, unlike a queue where one consumer takes the item.
-    const wakeups = yield* PubSub.unbounded<
-      "application-active-long" | "network-changed"
-    >();
+    const wakeups = yield* PubSub.unbounded<"application-active-long" | "network-changed">();
     shared.wakeups = wakeups;
     return Layer.mergeAll(
       Layer.succeed(
@@ -340,7 +339,7 @@ vi.mock("./background-activity", async () => {
       current: () => "active",
       onChange: () => () => {},
     },
-  } as never);
+  });
   return { layerObserver: activity.layerObserver, layerReporter: activity.layerReporter };
 });
 
@@ -413,11 +412,11 @@ describe("mobile connection runtime", () => {
         yield* ConnectionOnboarding.registerAppSharePairing({ pairingUrl: OFFER }, pairing).pipe(
           Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
         );
-        yield* awaitState(registry, (state) => state.stage === "synchronizing");
         yield* awaitState(registry, (state) => state.phase === "connected");
 
         // The probe starts only from a connected-session signal.
         shared.probeWaiter = makeWaiter();
+        yield* awaitCondition("wakeup subscribers", () => shared.wakeupSubscribers >= 2);
         yield* PubSub.publish(
           shared.wakeups as PubSub.PubSub<"application-active-long">,
           "application-active-long",
@@ -444,50 +443,47 @@ describe("mobile connection runtime", () => {
       }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
   );
 
-  it.effect(
-    "holds a wrong key across wakeups and an hour, then retries explicitly",
-    () =>
-      Effect.gen(function* () {
-        resetRecorded();
-        shared.openMacKey = "other-key";
-        const scope = yield* Scope.make();
-        const context = yield* Layer.buildWithScope(layerConnection, scope);
-        const registry = Context.get(context, EnvironmentRegistry.EnvironmentRegistry);
-        const pairing = Context.get(context, AppShareConnection.AppSharePairing);
-        yield* ConnectionOnboarding.registerAppSharePairing({ pairingUrl: OFFER }, pairing).pipe(
-          Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
-        );
-        yield* awaitState(
-          registry,
-          (state) => state.phase === "blocked" && state.lastFailure?.reason === "identity",
-        );
-        expect(shared.log).toEqual(["open", "session:s1", "engine:bridge-1"]);
+  it.effect("holds a wrong key across wakeups and an hour, then retries explicitly", () =>
+    Effect.gen(function* () {
+      resetRecorded();
+      shared.openMacKey = "other-key";
+      const scope = yield* Scope.make();
+      const context = yield* Layer.buildWithScope(layerConnection, scope);
+      const registry = Context.get(context, EnvironmentRegistry.EnvironmentRegistry);
+      const pairing = Context.get(context, AppShareConnection.AppSharePairing);
+      yield* ConnectionOnboarding.registerAppSharePairing({ pairingUrl: OFFER }, pairing).pipe(
+        Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
+      );
+      yield* awaitState(
+        registry,
+        (state) => state.phase === "blocked" && state.lastFailure?.reason === "identity",
+      );
+      expect(shared.log).toEqual(["open", "session:s1", "engine:bridge-1"]);
 
-        const wakeups = shared.wakeups as PubSub.PubSub<
-          "application-active-long" | "network-changed"
-        >;
-        // Both consumers must be attached before the events are published.
-        yield* awaitCondition("wakeup subscribers", () => shared.wakeupSubscribers >= 2);
-        yield* PubSub.publish(wakeups, "application-active-long");
-        yield* PubSub.publish(wakeups, "network-changed");
-        yield* awaitCondition(
-          "wakeup deliveries",
-          () =>
-            shared.deliveries.filter(
-              (record) =>
-                record.includes("application-active-long") &&
-                record.includes("network-changed"),
-            ).length >= 2,
-        );
-        yield* TestClock.adjust("1 hour");
-        expect(shared.opens).toHaveLength(1);
+      const wakeups = shared.wakeups as PubSub.PubSub<
+        "application-active-long" | "network-changed"
+      >;
+      // Both consumers must be attached before the events are published.
+      yield* awaitCondition("wakeup subscribers", () => shared.wakeupSubscribers >= 2);
+      yield* PubSub.publish(wakeups, "application-active-long");
+      yield* PubSub.publish(wakeups, "network-changed");
+      yield* awaitCondition(
+        "wakeup deliveries",
+        () =>
+          shared.deliveries.filter(
+            (record) =>
+              record.includes("application-active-long") && record.includes("network-changed"),
+          ).length >= 2,
+      );
+      yield* TestClock.adjust("1 hour");
+      expect(shared.opens).toHaveLength(1);
 
-        shared.openWaiter = makeWaiter();
-        yield* registry.retryNow(ENVIRONMENT_ID);
-        yield* Effect.promise(() => shared.openWaiter!.promise);
-        expect(shared.opens).toHaveLength(2);
-        yield* Scope.close(scope, Exit.void);
-        shared.openMacKey = "key-1";
-      }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
+      shared.openWaiter = makeWaiter();
+      yield* registry.retryNow(ENVIRONMENT_ID);
+      yield* Effect.promise(() => shared.openWaiter!.promise);
+      expect(shared.opens).toHaveLength(2);
+      yield* Scope.close(scope, Exit.void);
+      shared.openMacKey = "key-1";
+    }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
   );
 });
