@@ -29,12 +29,16 @@ import UIKit
 // and dismisses nothing.
 //
 // QR intake is native-only: there is deliberately no function taking a
-// pairing URL. The future native scanner passes a parsed `EmbeddedPairLink`
+// pairing URL. The native scanner passes a parsed `EmbeddedPairLink`
 // straight into `startNativePairing(link:selectedPeer:)` (in-process; the
-// secret is wiped in `defer` at every scope it crosses). No caller exists yet:
-// until the scanner lane lands, pairing cannot start and `pairingState`
-// stays `idle`. Typed-code (PAKE) redemption is not offered: the UI must not
-// offer it until a later round lands it.
+// secret is wiped in `defer` at every scope it crosses). The Route A entry is
+// `scanAndPair` (T3 presenter lane): one fresh screen + model per call,
+// gated by `AppSharePairingEnabled` + `NSCameraUsageDescription` before any
+// UI or camera exists, resolving once with the safe envelope. The flag stays
+// absent in every committed config, so until an owner enables a local test
+// build the entry rejects `pairing-unavailable` and pairing cannot start.
+// Typed-code (PAKE) redemption is not offered: the UI must not offer it
+// until a later round lands it.
 //
 // One serialized ownership boundary: every store read-modify-write (save,
 // forget, reset, load), every UI-success publication and every result
@@ -85,6 +89,20 @@ public final class AppShareNetworkModule: Module {
             ]
             let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
             return String(data: data, encoding: .utf8) ?? "{}"
+        }
+
+        Function("isPairingAvailable") { () -> Bool in
+            // Synchronous, configuration-only: the Route A off switch plus
+            // the TCC description. No camera, no UI, no presentation.
+            self.pairingAvailable()
+        }
+
+        AsyncFunction("scanAndPair") { (options: [String: Any]?, promise: Promise) in
+            // Route A entry: re-checks the same gate before constructing any
+            // UI or touching the camera, then presents one fresh screen +
+            // model per call and resolves once with the safe envelope JSON
+            // (or safe-error JSON). Never rejects; never takes a URL.
+            self.startPairingPresentation(options: options, promise: promise)
         }
 
         Function("forgetPairing") { (peer: String) -> String in
@@ -224,11 +242,26 @@ public final class AppShareNetworkModule: Module {
     private var cardObservers: [Int: (PairingCardUpdate) -> Void] = [:]
     private var lastCard: [Int: PairingCoordinator.DisplayedCard] = [:]
 
-    /// Installs the coordinator's card-appearance sink (idempotent). The
+    /// Guards the one safe sink installation (T1-R3 B1). `ensureCardSink`
+    /// runs both on `boundary` (from `startNativePairing`) and on arbitrary
+    /// caller threads (from `observeCard`), while `decide` reads the sink
+    /// under the coordinator lock — so the install itself takes this lock.
+    private let cardSinkLock = NSLock()
+    private var cardSinkInstalled = false
+
+    /// Installs the coordinator's card-appearance sink exactly once. The
     /// sink forwards on `boundary.async` — never under the coordinator lock
     /// — and only while the card's attempt is still current, so a replaced
     /// attempt's card can neither reach nor leak into a newer observation.
+    /// Re-entry (second presentation, second start, late observer) is a
+    /// no-op: one closure, one registration lifetime.
     private func ensureCardSink() {
+        let fresh = cardSinkLock.withLock { () -> Bool in
+            guard !cardSinkInstalled else { return false }
+            cardSinkInstalled = true
+            return true
+        }
+        guard fresh else { return }
         coordinator.cardSink = { [weak self] card in
             guard let self else { return }
             self.boundary.async {

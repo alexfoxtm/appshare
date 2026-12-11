@@ -150,6 +150,11 @@ struct AppSharePairingScannerScreen: View {
             }
         }
         .onAppear {
+            // Fresh presentation identity per appearance: a reused view that
+            // already dismissed must still tear down its next presentation
+            // (scanner V1). The presenter also builds one fresh screen+model
+            // per call and never re-shows a retained controller.
+            dismissed = false
             model.present()
             presentedID = model.presentationID
             gate = CameraGate.current(unless: model.result.phase)
@@ -269,6 +274,7 @@ struct AppSharePairingScannerScreen: View {
                                                answerSent: model.answeredPrompt == card.prompt) {
                         answer($0, $1)
                     }
+                    .id(card.prompt)
                 }
             case "waiting":
                 Label(copy.startingCaption, systemImage: "qrcode.viewfinder")
@@ -402,6 +408,7 @@ struct AppSharePairingScannerScreen: View {
     }
 
     private func listenAgain() {
+        dismissed = false
         model.present()
         presentedID = model.presentationID
         gate = CameraGate.current(unless: model.result.phase)

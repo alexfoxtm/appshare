@@ -402,6 +402,22 @@ final class AppSharePairingScannerModel: ObservableObject {
     func refresh() {
         guard isLive else { return }
         if let card = control.card() {
+            // Owned-attempt filter (scanner V3): a foreign card (a replaced
+            // attempt's push racing this presentation) is ignored outright —
+            // it can neither swap the shown digits nor clear the answer mark.
+            // With no owned attempt yet (pre-start), any card is accepted.
+            if let owned = ownedAttempt, card.attempt != owned {
+                if let outcome = control.outcome() {
+                    wipeHeld()
+                    shownCard = nil
+                    ownedAttempt = nil
+                    answeredPrompt = nil
+                    invalidShown = false
+                    result = PairingScannerResult(phase: outcome.succeeded ? "succeeded" : "failed",
+                                                  peer: nil, mac: nil, code: nil, error: outcome.error)
+                }
+                return
+            }
             if shownCard?.prompt != card.prompt { answeredPrompt = nil }
             shownCard = card
             invalidShown = false

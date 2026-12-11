@@ -48,6 +48,13 @@ authors. Ported from the pinned sources at
 - `vendor/sill/iOSClient/StreamClient+Remote.swift` (`pairEmbedded(peer:link:)`,
   exchange, showComparison/accept/decline/endComparison, afterComparison,
   paired, comparison hold, busy retry) -> `ios/NetworkPairing.swift`
+- `vendor/sill/iOSClient/CodeScanner.swift` (`ScannerRepresentable`,
+  camera-access states) + `vendor/sill/iOSClient/PairingOverlay.swift`
+  (`PairingCompareView`: six-digit tiles, Codes Match / Don't Match, corner
+  marks, permission copy) -> `ios/AppSharePairingScanner.swift`
+  (+ `ios/AppSharePairingScannerModel.swift` state, `ios/AppSharePairingPresenter.swift`
+  Route A binding). Camera frameworks (`SwiftUI`, `AVFoundation`, `VisionKit`)
+  declared in `ios/AppShareNetwork.podspec` for this port.
 - `vendor/sill/iOSClient/RemoteConnector.swift` (session `.session` pin,
   pairing `.pairing` pin, one address at a time, ALPN rejection, stagger /
   whole-dial deadlines) + `vendor/sill/iOSClient/EmbeddedBridgeFramer.swift`
@@ -64,6 +71,17 @@ in 0.7.0.
 
 Expo surface (all safe; no raw secrets, tokens or URLs cross):
 
+- `isPairingAvailable() -> Bool`: synchronous, configuration-only (the
+  `AppSharePairingEnabled` switch plus `NSCameraUsageDescription`). No
+  camera, no UI. False in every committed config (the flag stays absent).
+- `scanAndPair({selectedPeer?, copy?}) -> Promise<string>`: re-checks the
+  same gate before constructing any UI or touching the camera, presents one
+  fresh native screen + model per call, and resolves once with the safe
+  envelope JSON (`{ok, peer, appId, macKey, environmentId}` after the
+  durable save) or safe-error JSON (`{ok:false, error:<safe-code>}`). Never
+  rejects; never takes a pairing URL or digits. `selectedPeer` (optional,
+  node charset) fails `wrong-mac` before any byte is sent on mismatch.
+  `copy` is plain strings for the known screen keys (unknown keys ignored).
 - `call(request: String) -> String`: strict-scanned (`strictOp` rejects
   duplicates, `"Op"` case-variants, unexpected keys and unknown ops), then a
   canonically built native request with the fixed app-private dir and
@@ -96,10 +114,12 @@ boundary and must hop to the UI thread — never call back synchronously.
 QR intake is native-only: no Expo function takes a pairing URL. The future
 native scanner passes a parsed `EmbeddedPairLink` straight into
 `startNativePairing(link:selectedPeer:)` (in-process; the secret is wiped in
-`defer` at every scope it crosses). No caller exists yet: until the scanner
-lane lands, pairing cannot start and `pairingState` stays `idle`. The UI and
+`defer` at every scope it crosses). The Route A entry is `scanAndPair`
+(one fresh screen + model per call, gated before any UI/camera, resolve-once
+with the safe envelope; the flag stays absent in every committed config, so
+a disabled build rejects `pairing-unavailable` with no camera). The UI and
 TS layers must treat pairing as unavailable until then; nothing here claims
-a scanner, caller entitlements, or a live host exist. Typed-code (PAKE)
+a live host. Typed-code (PAKE)
 redemption is not offered: the UI must not offer it until a later round
 lands it.
 
