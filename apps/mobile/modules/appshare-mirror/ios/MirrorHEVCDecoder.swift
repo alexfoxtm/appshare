@@ -235,6 +235,7 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
   var inflightCount: Int { work.sync { inflight.count } }
   var outstandingDecodeCount: Int { work.sync { outstandingDecodes } }
   var chainEpochCount: UInt64 { work.sync { chainEpoch } }
+  var attachedGrantTag: MirrorPictureGrantTag? { work.sync { attachedGrant } }
   var keyframeRequests: Int { work.sync { _keyframeRequests } }
   var retiredAsksDiscarded: Int { work.sync { _retiredAsksDiscarded } }
   var droppedFramesMissingFlag: Int { work.sync { _droppedFramesMissingFlag } }
@@ -257,6 +258,7 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
     let sequence: UInt64
     let generation: UInt64
     let chainEpoch: UInt64
+    let grantTag: MirrorPictureGrantTag?
     let isKeyframe: Bool
     let deadline: DispatchTime
     var expired: Bool
@@ -270,6 +272,7 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
   /// (buffer-free, rare), so coalescing pixels can never lose readiness.
   private struct PendingPush {
     let pixel: MirrorHEVCDecodedPixel
+    let chainEpoch: UInt64
     let isKeyframe: Bool
     let onDecodedPixel: ((MirrorHEVCDecodedPixel) -> Void)?
   }
@@ -289,6 +292,12 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
   /// callback drains (including stale/retired drains). Never cleared by
   /// revoke, so the four-frame cap spans detached sessions.
   private var outstandingDecodes = 0
+  /// Traveling grant bound at `attachForShare`, rechecked atomically at
+  /// every kind 0/1 admission. A payload whose header-captured grant no
+  /// longer equals this tag (a body arriving after a replacement) is
+  /// dropped before it can enter the replacement or retag it. Nil means no
+  /// grant binding (legacy/fixture path): only untagged submissions admit.
+  private var attachedGrant: MirrorPictureGrantTag?
   private var armedForFirstFrame = true
   private var latestPixelOnQueue: MirrorHEVCDecodedPixel?
   private var lastDeliveredSize: MirrorGeometry.Size?
@@ -308,6 +317,17 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
   private var signalScheduled = false
   private var lastAskAt = DispatchTime(uptimeNanoseconds: 0)
   private var lastAskGeneration: UInt64?
+  /// Coalesced keyframe ask: one slot, latest chain wins. Each recovery
+  /// event refreshes it instead of queueing a block per decline, so a
+  /// blocked consumer can never retain old asks and their closures.
+  private struct PendingAsk {
+    let generation: UInt64
+    let chainEpoch: UInt64
+    let callback: (() -> Void)?
+  }
+
+  private var pendingAsk: PendingAsk?
+  private var askScheduled = false
   private var _onPictureSizeChanged: ((MirrorGeometry.Size) -> Void)?
   private var _onFirstFrame: ((MirrorGeometry.Size) -> Void)?
   private var _onDecodedPixel: ((MirrorHEVCDecodedPixel) -> Void)?
@@ -343,14 +363,16 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
   /// The production entry: admission is synchronous (true = admitted for
   /// async decode, false = declined and never decoded). Decoded pixels and
   /// size signals arrive later on the callbacks queue, only for frames that
-  /// pass the publication and delivery gates.
+  /// pass the publication and delivery gates. The traveling `grantTag` is
+  /// the header-captured grant; it must equal the attached grant or the
+  /// payload drops before admission.
   @discardableResult
-  func submitPayload(_ data: Data, kind: MirrorWireKind, isKeyframe: Bool) -> Bool {
+  func submitPayload(_ data: Data, kind: MirrorWireKind, isKeyframe: Bool, grantTag: MirrorPictureGrantTag? = nil) -> Bool {
     switch kind {
     case .parameterSets:
-      return applyParameterSets(data)
+      return applyParameterSets(data, grantTag: grantTag)
     case .frame:
-      return work.sync { submitFrameOnQueue(data, isKeyframe: isKeyframe) }
+      return work.sync { submitFrameOnQueue(data, isKeyframe: isKeyframe, grantTag: grantTag) }
     default:
       work.sync { _declinedFrames += 1 }
       return false
@@ -369,7 +391,8 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
     onDecodedPixel: ((MirrorHEVCDecodedPixel) -> Void)?,
     onFirstFrame: ((MirrorGeometry.Size) -> Void)?,
     onPictureSizeChanged: ((MirrorGeometry.Size) -> Void)?,
-    onNeedsKeyframe: (() -> Void)?
+    onNeedsKeyframe: (() -> Void)?,
+    grantTag: MirrorPictureGrantTag? = nil
   ) {
     work.sync {
       _onDecodedPixel = onDecodedPixel
@@ -377,6 +400,7 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
       _onPictureSizeChanged = onPictureSizeChanged
       _onNeedsKeyframe = onNeedsKeyframe
       revokeOnQueue(dropFormat: true)
+      attachedGrant = grantTag
       armedForFirstFrame = true
     }
   }
@@ -391,6 +415,12 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
   private func revokeOnQueue(dropFormat: Bool) {
     generation &+= 1
     chainEpoch &+= 1
+    // Note: the grant binding (`attachedGrant`) is owned by share
+    // lifecycle only (`attachForShare` sets it; `flushForNewGrant` and
+    // `clear` clear it). Same-share recovery — expiry, format replacement,
+    // decode failure — preserves the binding so the healed keyframe under
+    // the same grant still admits. Only a new attach or an explicit
+    // grant-scoped flush/clear changes who may submit.
     detachSessionOnQueue()
     for (_, admitted) in inflight {
       if admitted.expired { _expiredCompletions += 1 } else { _droppedStaleCompletions += 1 }
@@ -413,17 +443,23 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
 
   /// A new grant on the same format: keep the decoder description and the
   /// shown image, drop in-flight work, wait for the next keyframe. Never
-  /// re-arms onFirstFrame: the share's readiness already fired.
+  /// re-arms onFirstFrame: the share's readiness already fired. Clears the
+  /// grant binding: nothing admits again until the new grant attaches.
   func flushForNewGrant() {
-    work.sync { revokeOnQueue(dropFormat: false) }
+    work.sync {
+      revokeOnQueue(dropFormat: false)
+      attachedGrant = nil
+    }
   }
 
   /// A new share generation: forget the format and the picture too, and
   /// re-arm first-frame. Prefer `attachForShare` (bind + clear together);
-  /// this bare form keeps the installed callbacks.
+  /// this bare form keeps the installed callbacks. Clears the grant
+  /// binding: nothing admits again until the next attach.
   func clear() {
     work.sync {
       revokeOnQueue(dropFormat: true)
+      attachedGrant = nil
       armedForFirstFrame = true
     }
   }
@@ -431,11 +467,19 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
   // MARK: - Kind 0 (ported from apply)
 
   @discardableResult
-  func applyParameterSets(_ data: Data) -> Bool {
-    work.sync { applyOnQueue(data) }
+  func applyParameterSets(_ data: Data, grantTag: MirrorPictureGrantTag? = nil) -> Bool {
+    work.sync { applyOnQueue(data, grantTag: grantTag) }
   }
 
-  private func applyOnQueue(_ data: Data) -> Bool {
+  private func applyOnQueue(_ data: Data, grantTag: MirrorPictureGrantTag?) -> Bool {
+    // Exact grant gate (kind 0): a body arriving after a replacement (A
+    // after B) drops here. No revoke, no wait change, no ask: it is another
+    // grant's bytes, not a break in this chain — and revoking would kill
+    // the replacement's format.
+    guard grantTag == attachedGrant else {
+      _droppedStaleCompletions += 1
+      return false
+    }
     guard data.count <= Self.maxParameterSetsPayload,
           let ps = MirrorHEVCParameterSets(encoded: data),
           !ps.sets.isEmpty, ps.sets.allSatisfy({ !$0.isEmpty })
@@ -488,7 +532,15 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
   /// later through the publication and delivery gates, never inline. The
   /// wait clears at keyframe admission (native enqueue), so the follow-on
   /// delta chain is admitted in order behind the accepted IDR.
-  private func submitFrameOnQueue(_ data: Data, isKeyframe: Bool) -> Bool {
+  private func submitFrameOnQueue(_ data: Data, isKeyframe: Bool, grantTag: MirrorPictureGrantTag?) -> Bool {
+    // Exact grant gate (kind 1): serialized with attach/replacement on the
+    // state queue, so an A-body check racing a B-attach still drops at the
+    // admission below. No wait change, no ask: another grant's frame is not
+    // a break in this chain.
+    guard grantTag == attachedGrant else {
+      _droppedStaleCompletions += 1
+      return false
+    }
     guard let desc = format else {
       _declinedFrames += 1
       // No format to decode with: if a picture is due, ask (throttled) so the
@@ -540,6 +592,7 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
     if isKeyframe { chainEpoch = admittedChain }
     let admitted = Admitted(
       sequence: nextSequence, generation: generation, chainEpoch: admittedChain,
+      grantTag: grantTag,
       isKeyframe: isKeyframe,
       deadline: .now() + Self.frameDeadline,
       expired: false,
@@ -667,15 +720,22 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
     // Real successful decode: the only place pixels and size originate.
     // The wait stays owned by admission (native enqueue): publication never
     // clears it, so an older IDR completing after a newer decline cannot
-    // reopen the chain.
+    // reopen the chain. The pending push keeps the highest sequence:
+    // same-chain output completing out of order can never replace a newer
+    // pending pixel with an older one.
     let size = MirrorGeometry.Size(width: Double(w), height: Double(h))
     let pixel = MirrorHEVCDecodedPixel(
       buffer: image, size: size, sequence: seq, generation: admitted.generation)
     latestPixelOnQueue = pixel
     _decodedFrames += 1
-    if pendingPush != nil { _coalescedDrops += 1 }
+    if let cur = pendingPush {
+      _coalescedDrops += 1
+      if cur.pixel.sequence >= seq {
+        return
+      }
+    }
     pendingPush = PendingPush(
-      pixel: pixel, isKeyframe: admitted.isKeyframe,
+      pixel: pixel, chainEpoch: admitted.chainEpoch, isKeyframe: admitted.isKeyframe,
       onDecodedPixel: admitted.onDecodedPixel)
     if !pushScheduled {
       pushScheduled = true
@@ -695,12 +755,13 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
   }
 
   /// Bounded pixel push: at most one pending slot plus the delivery in
-  /// flight; newer publications coalesce onto the slot (counted). One push
-  /// per callbacks block, then re-enqueue: signals and asks queued on the
-  /// same serial queue interleave instead of starving behind a replenished
-  /// push loop. The take rechecks currency, and a stale take keeps the loop
-  /// alive instead of jamming it: a revoke between publish and delivery
-  /// drops the retired pixel and schedules the next pending one.
+  /// flight; newer publications coalesce onto the slot (counted, highest
+  /// sequence wins). One push per callbacks block, then re-enqueue: signals
+  /// and asks queued on the same serial queue interleave instead of starving
+  /// behind a replenished push loop. The take rechecks generation and chain
+  /// currency, and a stale take keeps the loop alive instead of jamming it:
+  /// a revoke — or a chain break after publication — between publish and
+  /// delivery drops the retired pixel and schedules the next pending one.
   private func runPushOnCallbacks() {
     let taken: PendingPush? = work.sync {
       guard let taken = pendingPush else {
@@ -708,7 +769,7 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
         return nil
       }
       pendingPush = nil
-      if taken.pixel.generation != generation {
+      guard taken.pixel.generation == generation, taken.chainEpoch == chainEpoch else {
         _droppedStaleCompletions += 1
         return nil
       }
@@ -802,11 +863,19 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
   }
 
   /// Deadline reaper: a slot VT never answered for revokes the session
-  /// (invalidate + wait + ask) instead of silently freeing budget. The
-  /// timed-out job keeps its slot until its callback drains or the retire
-  /// sweep below removes it.
+  /// (invalidate + wait + ask) instead of silently freeing budget — but
+  /// only when the timed-out slot still belongs to the current chain. An
+  /// older chain's deadline firing after a newer chain started only drops
+  /// its own slot (counted expired): it must never retire the new chain.
+  /// The timed-out job keeps its outstanding charge until its callback
+  /// drains or the retire sweep below removes it.
   private func expireOnQueue(_ seq: UInt64) {
-    guard inflight[seq] != nil else { return }
+    guard let admitted = inflight[seq] else { return }
+    guard admitted.generation == generation, admitted.chainEpoch == chainEpoch else {
+      inflight.removeValue(forKey: seq)
+      _expiredCompletions += 1
+      return
+    }
     inflight[seq]?.expired = true
     revokeOnQueue(dropFormat: false)
     askForKeyframeOnQueue()
@@ -820,9 +889,13 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
 
   // MARK: - Keyframe ask (ported from checkLayer's onNeedsKeyframe)
 
-  /// Single throttled recovery gate, per current owner: a new generation
-  /// is never rate-limited by a retired one. Delivery rechecks currency:
-  /// asks retired before delivery are discarded, counted, and never sent.
+  /// Single throttled recovery gate, per current owner and chain: a new
+  /// generation is never rate-limited by a retired one. Asks coalesce to
+  /// one slot (latest chain wins); delivery fires only when the ask's
+  /// generation and chain are still current, otherwise it is discarded,
+  /// counted, and never sent. The ingress binds the fired callback to the
+  /// originating grant, so a retired chain's ask can never emit for the
+  /// replacement.
   private func askForKeyframeOnQueue() {
     let now = DispatchTime.now()
     if let lastGen = lastAskGeneration, lastGen == generation {
@@ -833,15 +906,43 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
     lastAskGeneration = generation
     lastAskAt = now
     _keyframeRequests += 1
-    let gen = generation
-    let cb = _onNeedsKeyframe
-    callbacks.async { [weak self] in
-      guard let self else { return }
-      if self.work.sync(execute: { self.generation }) == gen {
-        cb?()
-      } else {
-        self.work.sync { self._retiredAsksDiscarded += 1 }
+    pendingAsk = PendingAsk(generation: generation, chainEpoch: chainEpoch, callback: _onNeedsKeyframe)
+    if !askScheduled {
+      askScheduled = true
+      callbacks.async { [weak self] in self?.runAskOnCallbacks() }
+    }
+  }
+
+  /// Single coalesced ask block. Takes the latest pending ask, fires it
+  /// only when its generation and chain are still current, then re-enqueues
+  /// only when a newer recovery refreshed the slot during the fire.
+  private func runAskOnCallbacks() {
+    let ask: PendingAsk? = work.sync {
+      guard let ask = pendingAsk else {
+        askScheduled = false
+        return nil
       }
+      pendingAsk = nil
+      return ask
+    }
+    if let ask {
+      let current: Bool = work.sync { generation == ask.generation && chainEpoch == ask.chainEpoch }
+      if current {
+        ask.callback?()
+      } else {
+        work.sync { _retiredAsksDiscarded += 1 }
+      }
+    }
+    let more: Bool = work.sync {
+      if pendingAsk != nil {
+        return true
+      }
+      askScheduled = false
+      return false
+    }
+    if more {
+      work.sync { askScheduled = true }
+      callbacks.async { [weak self] in self?.runAskOnCallbacks() }
     }
   }
 

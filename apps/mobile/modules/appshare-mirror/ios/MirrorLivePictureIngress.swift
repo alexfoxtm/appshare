@@ -4,21 +4,31 @@ import Foundation
 ///
 /// The traveling `PictureGrant` is captured once at wire-header admission by
 /// `MirrorLiveSocket` and carried in every `MirrorLivePicture` through
-/// payload reads into this sink. This ingress never rereads a newer grant
-/// at the sink: admission, decode and acceptance all use the traveling
-/// grant. A regrant or revoke that lands after admission cannot redirect
-/// the in-flight frame; the surface policy rejects it on grant mismatch.
+/// payload reads into this sink. This ingress never rereads a newer grant:
+/// `MirrorIngressAdmission` holds the attached grant, `ingest` drops any
+/// frame whose traveling grant no longer equals it (an A-body arriving after
+/// a B-attach, for kind 0 and kind 1 alike), and the decoder rechecks the
+/// tag atomically at admission — so the check racing the replacement still
+/// drops at the decoder. Admitted frames keep the callbacks captured at
+/// admission, so an in-flight A completion can never be retagged to B: it
+/// delivers with A's tag and the surface rejects it once B is attached.
 ///
 /// Threading: the sink entry is invoked on the adapter ingest path. Decode
 /// submission runs on the decoder state queue (`submitPayload` serializes
-/// briefly there); pixel delivery runs on the decoder callbacks queue. No
+/// admission there); pixel delivery runs on the decoder callbacks queue. No
 /// ingress state lives on the main actor or under a session lock. The owned
-/// ACK (`surfaceAccepted`) hops to the main actor only after the surface
-/// actually accepted the current-tagged pixel, exactly once per acceptance.
+/// ACK hops to the main actor only after the surface driver confirms an
+/// actual layer assignment under current ownership, exactly once per
+/// assignment.
 ///
-/// Keyframe recovery: `onNeedsKeyframe` is bound by the handoff to a
-/// future owner-bound kind-44 send only. Nothing else is sent from it.
+/// Keyframe recovery: `onNeedsKeyframe` is the grant-bound gate sender for
+/// the originating whole grant. The handoff owner injects the downstream
+/// (future owned-link kind-44 write, authorized again at irreversible write
+/// admission); the gate drops fires from retired grants. Nothing else is
+/// ever sent from it, and no socket code changes here.
 final class MirrorLivePictureIngress {
+  private let admission = MirrorIngressAdmission()
+  private let gate: MirrorKeyframeGate
   private let decoder: MirrorHEVCDecoder
   private let surface: MirrorPictureSurface
   private weak var session: MirrorSession?
@@ -27,6 +37,13 @@ final class MirrorLivePictureIngress {
     self.decoder = decoder
     self.surface = surface
     self.session = session
+    self.gate = MirrorKeyframeGate(admission: admission)
+  }
+
+  /// Inject the downstream kind-44 sender (test hook / future owned-link
+  /// write). The gate still binds every fire to the originating grant.
+  func setKeyframeSender(_ sender: (() -> Void)?) {
+    gate.setDownstream(sender)
   }
 
   /// Build the adapter sink. The grant closure captures the session's
@@ -43,40 +60,60 @@ final class MirrorLivePictureIngress {
   }
 
   /// Bind decoder callbacks for one share. Runs inside `openShare`'s
-  /// critical section before `startWrite` in the future wiring; the surface
-  /// grant is attached here so no frame is admitted before the bind.
-  func attachForGrant(_ grant: MirrorSession.PictureGrant, onNeedsKeyframe: (() -> Void)?) {
-    let tag = MirrorPictureGrantTag(owner: grant.owner, generation: grant.generation, scope: grant.scope)
-    surface.attach(tag: tag)
+  /// critical section before `startWrite` in the future wiring; the grant
+  /// is attached before any frame of the share can admit.
+  func attachForGrant(_ grant: MirrorSession.PictureGrant) {
+    let tag = MirrorPictureSurface.tag(grant)
+    admission.attach(tag: tag)
+    surface.attach(tag: tag) { [weak self] ack in
+      self?.ack(ack)
+    }
     decoder.attachForShare(
       onDecodedPixel: { [weak self] pixel in
-        self?.deliver(pixel: pixel, grant: grant, tag: tag)
+        self?.deliver(pixel: pixel, tag: tag)
       },
       onFirstFrame: nil,
       onPictureSizeChanged: nil,
-      onNeedsKeyframe: onNeedsKeyframe)
+      onNeedsKeyframe: gate.sender(for: tag),
+      grantTag: tag)
   }
 
-  func revoke() {
+  /// Conditional revoke: a stale teardown carrying an old grant returns
+  /// false and changes nothing — it can neither flush the replacement's
+  /// decoder work nor clear its surface.
+  @discardableResult
+  func revoke(expected: MirrorSession.PictureGrant) -> Bool {
+    let tag = MirrorPictureSurface.tag(expected)
+    guard admission.revoke(expected: tag) else { return false }
     decoder.flushForNewGrant()
-    surface.revoke()
+    _ = surface.revoke(expected: tag)
+    return true
   }
 
   private func ingest(_ picture: MirrorLivePicture) {
-    // The real header flag travels in `inbound.isKeyframe`: never inferred
-    // from NAL types. Submission is synchronous admission only; decode
-    // completes asynchronously on the decoder queues.
+    // The exact traveling grant, converted once from the header-captured
+    // session grant. The real header flag travels in `inbound.isKeyframe`:
+    // never inferred from NAL types.
+    let traveling = MirrorPictureGrantTag(
+      owner: picture.grant.owner, generation: picture.grant.generation, scope: picture.grant.scope)
+    guard admission.shouldAdmit(traveling: traveling) else { return }
     let inbound = picture.inbound
-    _ = decoder.submitPayload(inbound.payload, kind: inbound.kind, isKeyframe: inbound.isKeyframe)
+    _ = decoder.submitPayload(
+      inbound.payload, kind: inbound.kind, isKeyframe: inbound.isKeyframe, grantTag: traveling)
   }
 
-  private func deliver(pixel: MirrorHEVCDecodedPixel, grant: MirrorSession.PictureGrant, tag: MirrorPictureGrantTag) {
-    // Surface ownership decides: only the current surface owner consuming
-    // the tagged pixel may trigger readiness. Stale or out-of-order pixels
-    // are dropped here, never ACKed.
-    guard surface.offer(pixel: pixel, tag: tag) else { return }
-    let size = pixel.size
-    let sequence = pixel.sequence
+  private func deliver(pixel: MirrorHEVCDecodedPixel, tag: MirrorPictureGrantTag) {
+    // The tag travels with the admission (captured at attach, stored per
+    // admitted frame): never reread, never retagged. The surface driver
+    // decides acceptance; the ACK fires from its assignment confirm.
+    surface.renderOffer(pixel: pixel, tag: tag)
+  }
+
+  private func ack(_ ack: MirrorRenderDriver.Ack) {
+    let grant = MirrorSession.PictureGrant(
+      owner: ack.grant.owner, generation: ack.grant.generation, scope: ack.grant.scope)
+    let size = ack.size
+    let sequence = ack.sequence
     Task { @MainActor [weak session] in
       session?.surfaceAccepted(grant, sequence: sequence, size: size)
     }
@@ -102,8 +139,9 @@ enum MirrorLiveHandoff {
     let surface = MirrorPictureSurface()
     let ingress = MirrorLivePictureIngress(decoder: decoder, surface: surface, session: session)
     // Future kind-44 sender: owner-bound at send time by the session's
-    // owned write. Inactive today: no link exists, so this closure never
-    // sends. It must never send any other kind.
+    // owned write, gated here to the originating grant. Inactive today: no
+    // link exists, so the injected sender is absent and gate fires drop.
+    // It must never send any other kind.
     let sink = ingress.makeSink()
     return Made(decoder: decoder, surface: surface, ingress: ingress, sink: sink)
   }

@@ -40,16 +40,37 @@ struct MirrorPicturePolicy: Equatable {
 
   /// Attach a new grant. Replaces any previous grant: old pixels are
   /// rejected from here on, and the sequence watermark restarts.
-  mutating func attach(grant: MirrorPictureGrantTag) {
+  /// Idempotent: re-attaching the same grant returns false and keeps the
+  /// watermark (no reset, no image loss).
+  @discardableResult
+  mutating func attach(grant: MirrorPictureGrantTag) -> Bool {
+    guard activeGrant != grant else { return false }
     activeGrant = grant
     lastSequence = nil
+    return true
   }
 
   /// Revoke the current picture. Clears the grant and the watermark; every
   /// later offer is rejected until the next attach.
-  mutating func revoke() {
+  mutating func revokeAll() {
     activeGrant = nil
     lastSequence = nil
+  }
+
+  /// Conditional revoke: only clears when the expected grant is still the
+  /// active one. A stale detach carrying an old grant returns false and
+  /// changes nothing, so it can never clear a replacement.
+  @discardableResult
+  mutating func revoke(expected: MirrorPictureGrantTag) -> Bool {
+    guard activeGrant == expected else { return false }
+    revokeAll()
+    return true
+  }
+
+  /// Unconditional revoke (teardown paths that own the whole surface).
+  /// Prefer `revoke(expected:)` wherever a replacement may have landed.
+  mutating func revoke() {
+    revokeAll()
   }
 
   /// Offer a decoded pixel for the traveling grant. Returns true only when
