@@ -9,10 +9,12 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermission
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -495,54 +497,62 @@ class EmbeddedController(
     }
 
     /**
-     * One bridge, or null. With [timeoutMs] the caller stops waiting at the
-     * deadline instead of blocking on the engine executor; a bridge that
-     * arrives after the deadline is closed and wiped by the task itself, so
-     * no handle leaks and a replacement is never stuck behind the old call.
+     * One bridge, or null. [timeoutMs] bounds the caller's wait. An in-flight
+     * native dial still occupies the engine executor until it returns.
      */
-    fun dial(peerId: String, timeoutMs: Long = 0L): NetBridge? {
+    fun dial(peerId: String, timeoutMs: Long = 0L): NetBridge? = dial(peerId) { result ->
+        if (Thread.interrupted()) throw InterruptedException()
+        if (timeoutMs <= 0) result.get() else result.get(timeoutMs, TimeUnit.MILLISECONDS)
+    }
+
+    internal fun dial(
+        peerId: String,
+        await: (CompletableFuture<NetBridge?>) -> NetBridge?,
+    ): NetBridge? {
         val ticket = epoch.get()
-        val gate = Any()
-        var abandoned = false
-        var delivered: NetBridge? = null
-        val done = java.util.concurrent.CountDownLatch(1)
+        val result = CompletableFuture<NetBridge?>()
         exec.execute {
-            var late: NetBridge? = null
             try {
+                if (result.isDone || !alive || epoch.get() != ticket) return@execute
+                val bridge = try { net.dial(peerId) } catch (_: NetError) { return@execute }
                 if (alive && epoch.get() == ticket) {
-                    val bridge = try { net.dial(peerId) } catch (_: NetError) { null }
-                    if (bridge != null) {
-                        synchronized(gate) {
-                            if (!abandoned && alive && epoch.get() == ticket) {
-                                held.add(bridge.handle)
-                                delivered = bridge
-                            } else {
-                                late = bridge
-                            }
-                        }
-                    }
+                    held.add(bridge.handle)
+                    if (result.complete(bridge)) return@execute
+                    held.remove(bridge.handle)
                 }
+                bridge.wipe()
+                net.close(bridge.handle)
             } finally {
-                late?.let { unused ->
-                    try { net.close(unused.handle) } catch (_: Exception) {}
-                    unused.wipe()
-                }
-                done.countDown()
+                result.complete(null)
             }
         }
-        try {
-            if (timeoutMs <= 0) {
-                done.await()
-            } else if (!done.await(timeoutMs, TimeUnit.MILLISECONDS)) {
-                synchronized(gate) { abandoned = true }
-                return null
-            }
+        val bridge = try {
+            await(result)
+        } catch (_: TimeoutException) {
+            return abandonDial(result, ticket)
         } catch (_: InterruptedException) {
-            synchronized(gate) { abandoned = true }
             Thread.currentThread().interrupt()
-            return null
+            return abandonDial(result, ticket)
         }
-        return synchronized(gate) { delivered }
+        if (bridge != null && (!alive || epoch.get() != ticket)) {
+            return abandonDial(result, ticket)
+        }
+        return bridge
+    }
+
+    private fun abandonDial(result: CompletableFuture<NetBridge?>, ticket: Long): NetBridge? {
+        // Completing with null gives late cleanup to the engine task. If it already
+        // published a bridge, ownership of cleanup passes to this caller.
+        if (!result.complete(null)) {
+            result.getNow(null)?.let { bridge ->
+                bridge.wipe()
+                synchronized(this) {
+                    // A retired epoch releases its own handles during stop/logout.
+                    if (epoch.get() == ticket) release(bridge.handle)
+                }
+            }
+        }
+        return null
     }
 
     fun release(handle: String) {
