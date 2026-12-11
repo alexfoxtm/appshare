@@ -2,6 +2,8 @@ package expo.modules.appsharenetwork
 
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import java.io.File
 import java.nio.file.Files
@@ -93,7 +95,7 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
     },
     persist = { mac -> store.save(mac) },
     identity = { keys.identity() },
-    publish = { state -> pairingListener?.second?.invoke(state) },
+    publish = { state -> pairingEvents.publish(state) },
     releaseBridge = { bridge ->
       bridge.wipe()
       release(bridge.handle)
@@ -170,12 +172,12 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
   fun pairingStateJson(): String = Json.write(PairingScanPolicy.observable(coordinator.snapshot()))
 
   fun forgetPairing(peer: String): String =
-    Json.write(coordinator.forget(peer) { store.forget(peer) })
+    Json.write(scanner.forget(coordinator, peer) { store.forget(peer) })
 
   fun resetPairings(): String {
     dialer.cancelPending()
     return Json.write(
-      coordinator.reset(clear = { store.forgetAll() }, forgetKey = { keys.delete() }),
+      scanner.reset(coordinator, clear = { store.forgetAll() }, forgetKey = { keys.delete() }),
     )
   }
 
@@ -277,28 +279,27 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
     @Volatile
     private var instance: NetworkRuntime? = null
 
-    private val scanner = PairingScanAdmission(Executors.newSingleThreadExecutor { runnable ->
-      Thread(runnable, "appshare-scan-admission").apply { isDaemon = true }
-    })
+    private val scanner = PairingScanAdmission(
+      admissions = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "appshare-scan-admission").apply { isDaemon = true }
+      },
+      actions = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "appshare-scan-actions").apply { isDaemon = true }
+      },
+    )
 
-    @Volatile
-    private var pairingListener: Pair<Any, (PairingState) -> Unit>? = null
-
-    internal fun ownsPairingModule(owner: Any): Boolean = pairingListener?.first === owner
-
-    internal fun registerPairingModule(owner: Any, listener: (PairingState) -> Unit) {
-      synchronized(scanner.lock) {
-        pairingListener = owner to listener
-        scanner.replaceModule(owner)
-      }
+    private val pairingEvents by lazy {
+      val main = Handler(Looper.getMainLooper())
+      PairingModuleEvents { task -> main.post(task) }
     }
 
-    internal fun unregisterPairingModule(owner: Any) {
-      synchronized(scanner.lock) {
-        if (ownsPairingModule(owner)) pairingListener = null
-        scanner.removeModule(owner)
-      }
-    }
+    internal fun ownsPairingModule(owner: Any): Boolean = pairingEvents.owns(owner)
+
+    internal fun registerPairingModule(owner: Any, listener: (Map<String, Any?>) -> Unit) =
+      pairingEvents.replace(owner, listener) { scanner.replaceModule(owner) }
+
+    internal fun unregisterPairingModule(owner: Any) =
+      pairingEvents.remove(owner) { scanner.removeModule(owner) }
 
     internal fun scannerProvider(owner: Any, context: Context): PairingScanProvider {
       val app = context.applicationContext
