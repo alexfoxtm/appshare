@@ -282,11 +282,13 @@ final class ScriptedBoundary: PairingBoundaryPort {
     var liveCard: PairingCoordinator.DisplayedCard?
     var cardUpdate: (() -> Void)?
     var synchronousStartReply: String?
+    var acceptsStart = true
     var cancelWins = true
     var answers: [UInt64] = []
 
     func startNativePairing(link: EmbeddedPairLink, selectedPeer: String?,
-                            onResult: @escaping (String) -> Void) -> Int {
+                            onResult: @escaping (String) -> Void) -> Int? {
+        guard acceptsStart else { return nil }
         callbacks.append(onResult)
         selectedPeers.append(selectedPeer)
         if let synchronousStartReply { onResult(synchronousStartReply) }
@@ -475,6 +477,28 @@ func provePresenter() async {
     second.detach()
     check("pre-attempt-swipe-releases-once", f.replies == [saved, cancelled] && f.slot.activePairing == nil
           && f.boundary.dismissed.isEmpty)
+
+    f.replies = []
+    f.boundary.acceptsStart = false
+    let callbacksBeforeRefusal = f.boundary.callbacks.count
+    f.open(22)
+    let retired = f.modals.last!
+    retired.appear()
+    _ = retired.model.ingest(link.url)
+    await drainPresenterCallbacks()
+    check("retired-start-dismisses-without-registering-an-attempt", retired.dismissals == 1 && f.replies.isEmpty
+          && f.boundary.callbacks.count == callbacksBeforeRefusal && f.boundary.cardUpdate == nil)
+    f.onReply = { [unowned f] _ in
+        f.onReply = nil
+        f.boundary.acceptsStart = true
+        f.open(11)
+    }
+    retired.detach()
+    let reopenedAfterRefusal = f.modals.last!
+    retired.events.attachmentChanged()
+    check("retired-start-settles-after-detach-and-can-reopen", f.replies == [cancelled]
+          && reopenedAfterRefusal !== retired && reopenedAfterRefusal.dismissals == 0 && f.slot.activePairing != nil)
+    reopenedAfterRefusal.detach()
 
     // Drive both orderings of a synchronous cancel callback, a cancellation
     // that loses to a queued save, and external detachment during compare.

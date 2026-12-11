@@ -3,7 +3,7 @@ import Foundation
 
 @MainActor
 protocol PairingBoundaryPort: AnyObject {
-    func startNativePairing(link: EmbeddedPairLink, selectedPeer: String?, onResult: @escaping (String) -> Void) -> Int
+    func startNativePairing(link: EmbeddedPairLink, selectedPeer: String?, onResult: @escaping (String) -> Void) -> Int?
     func currentCard() -> PairingCoordinator.DisplayedCard?
     func answerCard(prompt: UInt64, accepted: Bool) -> Bool
     func dismissCard(attempt: Int) -> Bool
@@ -169,12 +169,16 @@ final class PairingPresentationDriver {
     }
 
     private func startIfRecognized() {
-        guard lease.acceptsInput, lease.attempt == nil, let boundary, let model,
+        guard lease.acceptsInput, lease.attempt == nil, let model,
               model.result.phase == "recognized" else { return }
         // React can remove or move the initiating view between appearance and
         // QR recognition. Recheck on main before taking the secret.
         guard host?.hasCallerOwnership == true else {
             callerUnavailable()
+            return
+        }
+        guard let boundary else {
+            requestClose()
             return
         }
         guard var link = model.consumeLink() else { return }
@@ -183,6 +187,10 @@ final class PairingPresentationDriver {
             // One attempt per driver. A weak reference to this exact driver
             // fences both early callbacks and callbacks from an old lease.
             DispatchQueue.main.async { [weak self] in self?.didReceive(reply) }
+        }
+        guard let attempt else {
+            requestClose()
+            return
         }
         lease.attempt = attempt
         model.noteStartedAttempt(attempt)
@@ -359,7 +367,7 @@ extension AppShareNetworkModule: PairingBoundaryPort {
         // tokens keep the older admission shape; this app always sends one.
         let expectedMount = (options?["mountToken"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         DispatchQueue.main.async { [weak self] in
-            guard let self else {
+            guard let self, self.ownsPairingPresentation() else {
                 promise.resolve(NetworkPairing.safeError("cancelled"))
                 return
             }
