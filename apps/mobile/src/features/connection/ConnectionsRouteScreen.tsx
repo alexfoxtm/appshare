@@ -11,7 +11,6 @@ import { AppBar } from "../../components/ui/AppBar";
 import { AppText as Text } from "../../components/ui/AppText";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { LocalEnvironmentList } from "./LocalEnvironmentList";
-import { PullRequestRoutingSettings } from "./PullRequestRoutingSettings";
 import { LinkedEnvironmentsSection } from "./LinkedEnvironmentsSection";
 import { LinkSeveralEnvironmentsAction } from "./LinkSeveralEnvironments";
 
@@ -52,13 +51,6 @@ export function ConnectionsRouteScreen() {
         title={gt`Environments`}
         onClose={() => navigation.goBack()}
         closeAccessibilityLabel={gt`Close environments`}
-        actions={[
-          {
-            accessibilityLabel: gt`Add environment`,
-            icon: "plus",
-            onPress: () => navigation.navigate("ConnectionsNew"),
-          },
-        ]}
       />
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
@@ -133,7 +125,6 @@ export function ConnectionsRouteScreen() {
               />
             </Fragment>
           ))}
-        <PullRequestRoutingSettings />
       </ScrollView>
     </View>
   );

@@ -16,7 +16,11 @@ import {
 import { loadPreferences, savePreferencesPatch } from "../../../persistence/imperative";
 import { rootStackState, type RootStackNavigation } from "../../../lib/root-stack-reset";
 import { workspaceRoutesOf } from "../workspace-overlay-routes";
-import type { ThreadWorkGroupScrollPosition } from "../../threads/thread-feed-scroll-position";
+type ThreadWorkGroupScrollPosition = {
+  readonly environmentId?: string;
+  readonly threadId?: string;
+  readonly [key: string]: unknown;
+};
 import type { WorkspaceSelections } from "../../../persistence/mobile-preferences";
 import { appAtomRegistry } from "../../../state/atom-registry";
 import { environmentPresentations } from "../../../state/presentation";

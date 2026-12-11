@@ -97,11 +97,6 @@ import {
 } from "./workspace/WorkspaceTabsContext";
 import { HomeListOptionsProvider } from "../home/home-list-options";
 import { buildHomeProjectScopes, resolveHomeProjectFilterScope } from "../home/homeThreadList";
-import {
-  newTaskDestination,
-  newTaskFilteredProject,
-  newTaskListEnvironmentId,
-} from "../threads/new-task-project-selection";
 import { RenderErrorBoundary, RenderFailureView } from "../../components/RenderErrorBoundary";
 import { PaneContext } from "../../components/ui/Pane";
 import { WORKSPACE_PANE_TIMING } from "./workspace-pane-animation";
@@ -620,72 +615,6 @@ function AdaptiveWorkspaceLayoutContent(
   const projects = useProjects();
   const compactAndroidSettings =
     Platform.OS === "android" && androidSettingsOpen && !layout.usesSplitView;
-  // Reads the open page when pressed, so the layout context doesn't change on every navigation.
-  const handleStartNewTask = () => {
-    const state = rootStackState(navigation);
-    const currentRoute = workspaceRoutesOf(
-      state?.routes.slice(0, state.index + 1) ?? [],
-    ).workspace.at(-1);
-    const params =
-      currentRoute?.name === "Thread"
-        ? (currentRoute.params as ReactNavigation.RootParamList["Thread"])
-        : undefined;
-    const first = (value: string | string[] | undefined) =>
-      Array.isArray(value) ? value[0] : value;
-    const environmentId = first(params?.environmentId);
-    const threadId = first(params?.threadId);
-    // The full index, not the sidebar list: subagent and archived threads are current threads too.
-    const projectId =
-      environmentId && threadId
-        ? appAtomRegistry
-            .get(
-              environmentThreadShells.environmentThreadIndexAtom(EnvironmentId.make(environmentId)),
-            )
-            .get(ThreadId.make(threadId))?.projectId
-        : undefined;
-    const preferences = appAtomRegistry.get(mobilePreferencesAtom);
-    const saved = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
-    const listFilters = saved?.threadListFilters;
-    const environments = appAtomRegistry.get(workspaceConnections.environmentsAtom);
-    const listEnvironmentId = newTaskListEnvironmentId(listFilters?.environmentId, environments);
-    const filteredScope = resolveHomeProjectFilterScope(
-      buildHomeProjectScopes({ projects, environmentId: listEnvironmentId, projectGroupingMode }),
-      projects,
-      { selectedProjectKey: listFilters?.projectKey ?? null, projectGroupingMode },
-    );
-    const connectedEnvironmentIds = new Set(
-      environments
-        .filter((environment) => environment.connectionState === "connected")
-        .map((environment) => environment.environmentId),
-    );
-    const destination = newTaskDestination({
-      projects,
-      requestId: uuidv4(),
-      useLastProject: saved?.useLastProjectForNewThreads,
-      currentProject: environmentId && projectId ? { environmentId, projectId } : undefined,
-      filteredProject: filteredScope
-        ? newTaskFilteredProject(
-            filteredScope,
-            listEnvironmentId,
-            connectedEnvironmentIds,
-            saved?.lastThreadProject,
-          )
-        : undefined,
-      lastProject: saved?.lastThreadProject,
-    });
-    // Without a project the draft would only push the picker over itself a frame later; open it directly.
-    if (destination.draft.projectId === undefined) {
-      navigation.dispatch(CommonActions.navigate("NewTaskProject"));
-      return;
-    }
-    handleSelectThreadRoute(destination);
-  };
-
-  useHardwareKeyboardCommand("newTask", () => {
-    handleStartNewTask();
-    return true;
-  });
-
   const inspectorColumnTargetWidth = panes.auxiliaryPaneVisible
     ? (panes.auxiliaryPaneWidth ?? 0)
     : 0;

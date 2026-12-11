@@ -53,8 +53,6 @@
     "typecheck": "effect-tsgo tsrs --noEmit"
   },
   "dependencies": {
-    "@clerk/expo": "catalog:",
-    "@clerk/expo-native-components": "1.0.0",
     "@effect/atom-react": "catalog:",
     "@exodus/bytes": "1.15.1",
     "@expo-google-fonts/dm-sans": "^0.4.2",
@@ -121,7 +119,6 @@
     "expo-updates": "~58.0.22",
     "expo-video": "58.0.14",
     "expo-web-browser": "~58.1.0",
-    "expo-widgets": "58.0.29",
     "gt-react-native": "12.0.0-samsara.15",
     "pele": "catalog:",
     "react": "catalog:",

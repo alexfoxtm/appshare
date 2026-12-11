@@ -16,7 +16,7 @@ import {
   type EnvironmentId,
 } from "@t3tools/contracts";
 import * as Result from "effect/Result";
-import { T, useGT, useMessages, plural, part, n } from "gt-react-native";
+import { T, msg, useGT, useMessages, plural, part, n } from "gt-react-native";
 import { useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -35,7 +35,37 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsSection } from "../settings/components/SettingsSection";
-import { LINK_ACCESS_CHOICES } from "../threads/LinkRequestCard";
+const LINK_ACCESS_CHOICES: ReadonlyArray<{
+  readonly access: AuthMcpClientAccess;
+  readonly label: string;
+  readonly description: string;
+}> = [
+  {
+    access: "read-only",
+    label: msg("Read only"),
+    description: msg("Read projects and threads. Cannot start, message or change anything."),
+  },
+  {
+    access: "approval-required",
+    label: msg("Supervised"),
+    description: msg("Ask before commands and file changes."),
+  },
+  {
+    access: "auto-accept-edits",
+    label: msg("Auto-accept edits"),
+    description: msg("Auto-approve edits, ask before other actions."),
+  },
+  {
+    access: "auto",
+    label: msg("Auto"),
+    description: msg("Supported providers approve routine actions; others still ask."),
+  },
+  {
+    access: "full-access",
+    label: msg("Full access"),
+    description: msg("Allow commands and edits without prompts."),
+  },
+];
 
 const NO_MACHINES: ReadonlySet<EnvironmentId> = new Set();
 const NO_OUTCOMES: ReadonlyMap<EnvironmentId, LinkBatchOutcome> = new Map();

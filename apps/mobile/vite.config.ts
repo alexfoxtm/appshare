@@ -50,14 +50,8 @@ const reactTests = [
   "src/state/queries.debounce.test.tsx",
   "src/state/use-vcs-action-state.test.tsx",
   "src/features/terminal/useTerminalExitNavigation.test.tsx",
-  "src/features/threads/use-composer-command-menu.select.test.tsx",
-  "src/features/threads/ThreadScreenHost.test.tsx",
-  "src/features/threads/useThreadListV2.test.tsx",
-  "src/features/home/home-route-visibility.test.tsx",
-  "src/features/connection/ConnectionsNewRouteScreen.test.tsx",
   "src/features/devices/device-stream.browser.test.ts",
   "src/features/keyboard/keyboardControllerState.test.tsx",
-  "src/widgets/SubscriptionUsageCoordinator.test.tsx",
 ];
 
 const sourceRoot = `${normalizePath(NodeURL.fileURLToPath(new URL("./src", import.meta.url)))}/`;
