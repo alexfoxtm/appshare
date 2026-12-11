@@ -395,8 +395,9 @@ final class MirrorSession {
       && (request.control == (mirror.controlScope != nil))
   }
 
-  func shareScreen(displayId: String?, control: Bool? = nil) async throws {
+  func shareScreen(displayId: String?, control: Bool? = nil, expectedOwner: String? = nil) async throws {
     try await performShareOperation { id, continuation in
+      if let expectedOwner, ownerToken != expectedOwner { throw MirrorModuleError.superseded }
       if let failure = connectionOwner.withLock({ $0.admission?.failure }) { throw failure }
       guard !viewOnly || control != true else { throw MirrorModuleError.notOffered }
       guard link != nil else { throw MirrorModuleError.notConnected }
@@ -419,11 +420,13 @@ final class MirrorSession {
     }
   }
 
-  func shareWindow(offerId: String, choiceId: String) async throws {
+  func shareWindow(offerId: String, choiceId: String, expectedOwner: String? = nil) async throws {
+    if let expectedOwner, ownerToken != expectedOwner { throw MirrorModuleError.superseded }
     throw MirrorModuleError.notOffered
   }
 
-  func shareWindowId(_ windowId: Int) async throws {
+  func shareWindowId(_ windowId: Int, expectedOwner: String? = nil) async throws {
+    if let expectedOwner, ownerToken != expectedOwner { throw MirrorModuleError.superseded }
     throw MirrorModuleError.notOffered
   }
 

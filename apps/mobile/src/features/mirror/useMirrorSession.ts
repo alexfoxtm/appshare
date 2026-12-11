@@ -7,6 +7,7 @@ import {
   getAppShareMirror,
   isMirrorError,
   type ConnectionState,
+  type RouteShareSelection,
   type ShareState,
   type Sources,
   type WindowOffer,
@@ -32,7 +33,7 @@ const emptySources: Sources = {
 };
 
 export type MirrorActionResult =
-  | { readonly ok: true; readonly confirmed: ShareState | null }
+  | { readonly ok: true; readonly confirmed: ShareState | null; readonly token: MirrorActionToken }
   | { readonly ok: false; readonly message: string };
 
 export type MirrorActionToken = {
@@ -250,14 +251,16 @@ export function useMirrorSession(macId: string, active = true, isRouteActive?: (
     return { macId, gen: genRef.current, owner: ownerOf(connectionRef.current) };
   }, [macId]);
 
+  const isActionCurrent = useCallback(
+    (token: MirrorActionToken) =>
+      mayAct() && genRef.current === token.gen && ownerOf(connectionRef.current) === token.owner,
+    [mayAct],
+  );
+
   /** Fail closed: verify this route still owns the live connection. */
   const checkOwnership = useCallback(
     async (token: MirrorActionToken): Promise<string | null> => {
-      if (
-        !mayAct() ||
-        genRef.current !== token.gen ||
-        ownerOf(connectionRef.current) !== token.owner
-      ) {
+      if (!isActionCurrent(token)) {
         return "The connection changed. Nothing was sent.";
       }
       let current: ConnectionState;
@@ -269,70 +272,40 @@ export function useMirrorSession(macId: string, active = true, isRouteActive?: (
       if (!isConnectionActionable(current, token.macId) || token.owner === undefined) {
         return "This Mac is no longer connected. Nothing was sent.";
       }
-      if (
-        !mayAct() ||
-        genRef.current !== token.gen ||
-        ownerOf(current) !== token.owner ||
-        ownerOf(connectionRef.current) !== token.owner
-      ) {
+      if (!isActionCurrent(token) || ownerOf(current) !== token.owner) {
         return "The connection changed. Nothing was sent.";
       }
       return null;
     },
-    [mayAct],
+    [isActionCurrent],
   );
 
-  const runAction = useCallback(
-    async (work: () => Promise<ShareState | null>) => {
+  const renderedOwner = ownerOf(snapshot.connection);
+  const shareRoute = useCallback(
+    async (selection: RouteShareSelection): Promise<MirrorActionResult> => {
       const token = captureToken();
+      if (token.owner !== renderedOwner) {
+        return { ok: false, message: "The connection changed. Nothing was sent." };
+      }
       const blocked = await checkOwnership(token);
-      if (blocked !== null) return { ok: false as const, message: blocked };
+      if (blocked !== null) return { ok: false, message: blocked };
+      if (token.owner === undefined) {
+        return { ok: false, message: "This Mac is no longer connected. Nothing was sent." };
+      }
       setActing(true);
       try {
-        const confirmed = await work();
-        return { ok: true as const, confirmed };
+        const api = getAppShareMirror();
+        await api.shareRoute(token.owner, selection);
+        const share = await api.getShareState().catch(() => null);
+        const confirmed = share !== null && (await checkOwnership(token)) === null ? share : null;
+        return { ok: true, confirmed, token };
       } catch (value) {
-        return { ok: false as const, message: toMessage(value) };
+        return { ok: false, message: toMessage(value) };
       } finally {
         setActing(false);
       }
     },
-    [captureToken, checkOwnership],
-  );
-
-  const confirmShare = useCallback(async (): Promise<ShareState | null> => {
-    try {
-      return await getAppShareMirror().getShareState();
-    } catch {
-      return null;
-    }
-  }, []);
-
-  const shareScreen = useCallback(
-    (displayId?: string): Promise<MirrorActionResult> =>
-      runAction(async () => {
-        await getAppShareMirror().shareScreen(displayId ? { displayId } : undefined);
-        return confirmShare();
-      }),
-    [confirmShare, runAction],
-  );
-
-  const shareWindowId = useCallback(
-    (windowId: number): Promise<MirrorActionResult> =>
-      runAction(async () => {
-        await getAppShareMirror().shareWindowId({ windowId });
-        return confirmShare();
-      }),
-    [confirmShare, runAction],
-  );
-
-  const shareWindowChoice = useCallback(
-    (opts: { offerId: string; choiceId: string }): Promise<MirrorActionResult> =>
-      runAction(async () => {
-        await getAppShareMirror().shareWindowChoice(opts);
-        return confirmShare();
-      }),
-    [confirmShare, runAction],
+    [captureToken, checkOwnership, renderedOwner],
   );
 
   const requestWindowChoices = useCallback(
@@ -385,9 +358,8 @@ export function useMirrorSession(macId: string, active = true, isRouteActive?: (
     disconnecting,
     reload,
     captureToken,
-    shareScreen,
-    shareWindowId,
-    shareWindowChoice,
+    isActionCurrent,
+    shareRoute,
     requestWindowChoices,
     stopAndDisconnect,
   };

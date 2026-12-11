@@ -42,7 +42,6 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
 import type {
   AppShareMirrorViewHandle,
-  ShareState,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import {
   getAppShareMirrorView,
@@ -69,7 +68,7 @@ import {
 } from "./mirrorSpaces.ts";
 import { describeCloseReason, describeMirrorError, describeShareEndReason } from "./mirrorCopy";
 import { useMirrorPosture } from "./useMirrorPosture";
-import { useMirrorSession } from "./useMirrorSession";
+import { useMirrorSession, type MirrorActionResult } from "./useMirrorSession";
 
 function useScreenReaderEnabled(): boolean {
   const [enabled, setEnabled] = useState(false);
@@ -306,12 +305,10 @@ export function MirrorStage(props: {
     }
   };
 
-  const announceConfirmed = (confirmed: ShareState | null) => {
-    // Announce only while this route still owns the session; a replacement
-    // mid-flight must not announce its own share under this Mac's name.
-    if (screenReader && isConnectionActionable(session.connection, props.macId)) {
+  const announceConfirmed = ({ confirmed, token }: Extract<MirrorActionResult, { ok: true }>) => {
+    if (screenReader && confirmed?.phase === "sharing" && session.isActionCurrent(token)) {
       AccessibilityInfo.announceForAccessibility(
-        `Sharing ${describeShareTarget(confirmed ?? session.share, session.sources)}`,
+        `Sharing ${describeShareTarget(confirmed, sessionRef.current.sources)}`,
       );
     }
   };
@@ -577,33 +574,33 @@ export function MirrorStage(props: {
               onSelectSpace={props.onSelectSpace}
               onShareScreen={(displayId) => {
                 if (session.acting || session.disconnecting) return;
-                void session.shareScreen(displayId).then((result) => {
+                void session.shareRoute({ target: "screen", displayId }).then((result) => {
                   if (!result.ok) {
                     setNotice(result.message);
                     return;
                   }
-                  announceConfirmed(result.confirmed);
+                  announceConfirmed(result);
                 });
               }}
               onShareWindowId={(windowId) => {
                 if (session.acting || session.disconnecting) return;
-                void session.shareWindowId(windowId).then((result) => {
+                void session.shareRoute({ target: "windowId", windowId }).then((result) => {
                   if (!result.ok) {
                     setNotice(result.message);
                     return;
                   }
-                  announceConfirmed(result.confirmed);
+                  announceConfirmed(result);
                 });
               }}
               onShareWindowChoice={({ offerId, choiceId }) => {
                 if (session.acting || session.disconnecting) return;
-                void session.shareWindowChoice({ offerId, choiceId }).then((result) => {
+                void session.shareRoute({ target: "windowChoice", offerId, choiceId }).then((result) => {
                   if (!result.ok) {
                     setNotice(result.message);
                     return;
                   }
                   setPopoverOpen(false);
-                  announceConfirmed(result.confirmed);
+                  announceConfirmed(result);
                 });
               }}
               requestWindowChoices={session.requestWindowChoices}

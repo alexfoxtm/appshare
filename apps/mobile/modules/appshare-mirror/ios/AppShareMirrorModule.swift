@@ -143,6 +143,36 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
+    AsyncFunction("shareRoute") { (owner: String, selection: [String: Any], promise: Promise) in
+      Task { @MainActor in
+        do {
+          guard self.ownsSession else { throw MirrorModuleError.cancelled }
+          switch selection["target"] as? String {
+          case "screen":
+            try await self.session.shareScreen(
+              displayId: selection["displayId"] as? String, expectedOwner: owner)
+          case "windowId":
+            guard let windowId = selection["windowId"] as? Int else {
+              throw MirrorModuleError.notOffered
+            }
+            try await self.session.shareWindowId(windowId, expectedOwner: owner)
+          case "windowChoice":
+            guard let offerId = selection["offerId"] as? String,
+              let choiceId = selection["choiceId"] as? String
+            else { throw MirrorModuleError.offerExpired }
+            try await self.session.shareWindow(offerId: offerId, choiceId: choiceId, expectedOwner: owner)
+          default:
+            throw MirrorModuleError.notOffered
+          }
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
     AsyncFunction("shareScreen") { (options: [String: Any]?, promise: Promise) in
       Task { @MainActor in
         do {
