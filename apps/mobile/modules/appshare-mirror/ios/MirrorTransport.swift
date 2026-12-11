@@ -73,6 +73,30 @@ func mirrorViewportMessage(
   )
 }
 
+/// A touch aimed at the Mac, in the host input representation (kind 8).
+/// Positions are picture pixels: every touch is mapped back through the zoom
+/// and pan before it is built, so the caller converts nothing. Round 2 binds
+/// these fields to `InputEvent`'s exact coding keys when the transport
+/// decodes the live host list; the shape — phases plus picture-pixel
+/// positions — is fixed here.
+enum MirrorInput {
+  /// One finger: `down`, `drag`, `up` (a tap is down + up with no drag), `hold`.
+  case pointer(phase: String, x: Double, y: Double)
+  /// Two-finger scroll, in picture pixels per the inverse picture transform.
+  case scroll(dx: Double, dy: Double)
+
+  func payload() -> Data? {
+    let object: [String: Any]
+    switch self {
+    case let .pointer(phase, x, y):
+      object = ["phase": phase, "x": x, "y": y]
+    case let .scroll(dx, dy):
+      object = ["phase": "scroll", "dx": dx, "dy": dy]
+    }
+    return try? JSONSerialization.data(withJSONObject: object)
+  }
+}
+
 /// The transport seam: TLS to the Mac's pinned key, hello first (kind 23),
 /// then kinds 2, 16 and 18 in. Later rounds put the socket here; the module
 /// only speaks in `MirrorWireKind` and never in a second protocol.
@@ -104,6 +128,9 @@ protocol MirrorFrameDecoder: AnyObject {
   var pictureSize: MirrorGeometry.Size? { get }
   /// Feed one kind 0/1 payload. True when a frame came out of it.
   func decode(_ data: Data, kind: MirrorWireKind) -> Bool
+  /// A later frame of the same share changed size. Not readiness: the view
+  /// applies §5.5 to its current zoom and pan.
+  var onPictureSizeChanged: ((MirrorGeometry.Size) -> Void)? { get set }
   func requestKeyframe() async
   var onFirstFrame: ((MirrorGeometry.Size) -> Void)? { get set }
 }
@@ -113,6 +140,9 @@ protocol MirrorFrameDecoder: AnyObject {
 /// model is testable end to end before the decoder lands.
 final class UnavailableFrameDecoder: MirrorFrameDecoder {
   var pictureSize: MirrorGeometry.Size? { nil }
+  var onPictureSizeChanged: ((MirrorGeometry.Size) -> Void)? {
+    get { nil } set {}
+  }
   var onFirstFrame: ((MirrorGeometry.Size) -> Void)? {
     get { nil } set {}
   }

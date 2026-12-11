@@ -1,5 +1,6 @@
 package expo.modules.appsharemirror
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -71,6 +72,9 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
 
   /** First frame of the current share, with the share's target (§4.4). */
   var onFirstFrame: ((Int, MirrorGeometry.Size, ShareTarget) -> Unit)? = null
+
+  /** A later frame of the same share changed size (§5.5, no readiness). */
+  var onPictureSizeChanged: ((Int, MirrorGeometry.Size) -> Unit)? = null
   var onShareEnded: (() -> Unit)? = null
 
   /**
@@ -86,28 +90,40 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var connectEpoch = 0
+  private var shareGeneration = 0
+
+  /** The share request waiting on its first drawn frame (§4.3). */
+  private var pendingShare: CompletableDeferred<Unit>? = null
+  private var pendingShareGeneration = 0
   private var pane = MirrorGeometry.Size.ZERO
   private var localCursor = true
   private var fps = 60
 
-  init {
-    decoder.onFirstFrame = { size -> didDrawFirstFrame(size) }
-  }
-
   // MARK: - Connection (§4.2)
 
+  private fun requireTransport(): MirrorTransport {
+    // A missing transport is a failure: nothing may report a Mac connected
+    // without the transport confirming it.
+    return transport ?: throw MirrorModuleError("notConnected", "The share service is not ready.")
+  }
+
   suspend fun connect(macId: String, macName: String): Map<String, String> {
+    val transport = requireTransport()
     connectEpoch += 1
     val epoch = connectEpoch
     connection = Connection.Connecting(macId)
-    transport?.open(macId)
+    transport.open(macId)
     if (epoch != connectEpoch) throw MirrorModuleError("superseded", "A newer connect took its place.")
+    // Published only after the transport confirms the connection.
     connection = Connection.Connected(macId, macName, "nearby")
     return mapOf("macId" to macId, "macName" to macName)
   }
 
   suspend fun disconnect() {
     connectEpoch += 1
+    decoder.onFirstFrame = null
+    decoder.onPictureSizeChanged = null
+    failPendingShare(MirrorModuleError("cancelled", "Cancelled."))
     transport?.close()
     when (val current = connection) {
       is Connection.Connected -> connection = Connection.Closed(
@@ -123,52 +139,102 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
     }
     share = Share.None
     lastFrame = null
+    onShareEnded?.invoke()
   }
 
   // MARK: - Sharing (§4.3)
 
+  private suspend fun beginShare(target: String, send: suspend (MirrorTransport) -> Unit) {
+    if (connection !is Connection.Connected) {
+      throw MirrorModuleError("notConnected", "Not connected to this Mac.")
+    }
+    val transport = requireTransport()
+    // A replacement share invalidates the cached frame and supersedes the
+    // previous pending request: the old picture is never replayed.
+    shareGeneration += 1
+    val generation = shareGeneration
+    failPendingShare(MirrorModuleError("superseded", "A newer share took its place."))
+    lastFrame = null
+    onShareEnded?.invoke()
+    share = Share.Starting(target)
+    // The decoder callbacks capture this generation; callbacks from an
+    // earlier share are discarded when they arrive.
+    decoder.onFirstFrame = { size -> didDrawFirstFrame(size, generation) }
+    decoder.onPictureSizeChanged = { size -> didChangePictureSize(size, generation) }
+    send(transport)
+    // Resolves on the first drawn frame of this share. Cancelled by a stop,
+    // a disconnect, or a replacement share.
+    val deferred = CompletableDeferred<Unit>()
+    pendingShare = deferred
+    pendingShareGeneration = generation
+    deferred.await()
+  }
+
   suspend fun shareScreen(displayId: String?) {
-    checkConnected()
-    share = Share.Starting("screen")
     // Kind 216 when the host offers mirror; kind 6 on a Mac with no
     // viewerModes (§7.1). The transport picks by the live window list.
-    transport?.send(MirrorWireKind.VIEWER_MODE_REQUEST, null)
+    beginShare("screen") { transport -> transport.send(MirrorWireKind.VIEWER_MODE_REQUEST, null) }
   }
 
   suspend fun shareWindow(offerId: String, choiceId: String) {
-    checkConnected()
-    share = Share.Starting("window")
-    transport?.send(MirrorWireKind.WINDOW_PICKER, null)
+    beginShare("window") { transport -> transport.send(MirrorWireKind.WINDOW_PICKER, null) }
   }
 
   suspend fun shareWindowId(windowId: Int) {
-    checkConnected()
-    share = Share.Starting("window")
-    transport?.send(MirrorWireKind.SELECT_SOURCE, null)
+    beginShare("window") { transport -> transport.send(MirrorWireKind.SELECT_SOURCE, null) }
   }
 
   suspend fun stopSharing() {
     transport?.send(MirrorWireKind.SELECT_SOURCE, null)
+    decoder.onFirstFrame = null
+    decoder.onPictureSizeChanged = null
+    failPendingShare(MirrorModuleError("cancelled", "Cancelled."))
     share = Share.None
     lastFrame = null
     onShareEnded?.invoke()
   }
 
-  private fun checkConnected() {
-    if (connection !is Connection.Connected) {
-      throw MirrorModuleError("notConnected", "Not connected to this Mac.")
-    }
+  private fun failPendingShare(error: MirrorModuleError) {
+    val pending = pendingShare ?: return
+    pendingShare = null
+    pending.completeExceptionally(error)
   }
 
-  private fun didDrawFirstFrame(size: MirrorGeometry.Size) {
-    val target = when (val current = share) {
-      is Share.Starting -> if (current.target == "window") ShareTarget.WINDOW else ShareTarget.SCREEN
-      is Share.SharingWindow -> ShareTarget.WINDOW
-      else -> ShareTarget.SCREEN
-    }
+  private fun didDrawFirstFrame(size: MirrorGeometry.Size, generation: Int) {
+    // Only the current generation completes its share; earlier shares were
+    // stopped, disconnected or replaced.
+    if (generation != shareGeneration) return
+    val starting = share as? Share.Starting ?: return
+    val target = if (starting.target == "window") ShareTarget.WINDOW else ShareTarget.SCREEN
     val id = frameId++
     lastFrame = Triple(id, size, target)
+    // The share state moves with the picture; emitted once via the setter.
+    // Window labels come from the offer decode in round 2.
+    share = if (starting.target == "window") {
+      Share.SharingWindow("", "", size)
+    } else {
+      Share.SharingScreen(size)
+    }
+    val deferred = if (pendingShareGeneration == generation) pendingShare else null
+    pendingShare = null
+    // Queued behind the state change: the view revalidates the id against
+    // the live frame, so a queued event from an ended share is discarded.
     scope.launch { onFirstFrame?.invoke(id, size, target) }
+    deferred?.complete(Unit)
+  }
+
+  private fun didChangePictureSize(size: MirrorGeometry.Size, generation: Int) {
+    // A later frame of the same share changed size: publish the new share
+    // size and apply §5.5 through the view, without replaying readiness.
+    if (generation != shareGeneration) return
+    share = when (val current = share) {
+      is Share.SharingScreen -> Share.SharingScreen(size)
+      is Share.SharingWindow -> Share.SharingWindow(current.app, current.title, size)
+      else -> return
+    }
+    val last = lastFrame ?: return
+    lastFrame = Triple(last.first, size, last.third)
+    scope.launch { onPictureSizeChanged?.invoke(last.first, size) }
   }
 
   // MARK: - Pane changes (§5.5, §6)

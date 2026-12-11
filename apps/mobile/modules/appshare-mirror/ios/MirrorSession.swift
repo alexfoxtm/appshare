@@ -23,7 +23,7 @@ final class MirrorSession {
     case ended(reason: String)
   }
 
-  struct Sources {
+  struct Sources: Equatable {
     var screenOffered = false
     var displayId: String?
     var canControl = false
@@ -37,53 +37,65 @@ final class MirrorSession {
     didSet { if share != oldValue { onShare?(share) } }
   }
   var sources = Sources() {
-    didSet { onSources?(sources) }
+    didSet { if sources != oldValue { onSources?(sources) } }
   }
 
   var onConnection: ((Connection) -> Void)?
   var onShare: ((Share) -> Void)?
   var onSources: ((Sources) -> Void)?
-  /// First frame of the current share, with the share's target (§4.4).
   var onFirstFrame: ((Int, MirrorGeometry.Size, AppShareMirrorView.ShareTarget) -> Void)?
+  var onPictureSizeChanged: ((Int, MirrorGeometry.Size) -> Void)?
   var onShareEnded: (() -> Void)?
 
   /// The first frame of the live share, kept so a view that mounts onto a
   /// running share gets both events with no new frame needed (§4.4).
   var lastFrame: (id: Int, size: MirrorGeometry.Size, target: AppShareMirrorView.ShareTarget)?
-  private var frameId = 0
 
   var transport: MirrorTransport?
   let decoder: MirrorFrameDecoder
 
   private var connectEpoch = 0
+  private var shareGeneration = 0
+  private var frameId = 0
+  /// The share request waiting on its first drawn frame (§4.3).
+  private var pendingShare: CheckedContinuation<Void, Error>?
+  private var pendingShareGeneration = 0
   private var pane = MirrorGeometry.Size.zero
   private var localCursor = true
   private var fps = 60
 
   init(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
     self.decoder = decoder
-    decoder.onFirstFrame = { [weak self] size in
-      guard let self else { return }
-      DispatchQueue.main.async { self.didDrawFirstFrame(size) }
-    }
   }
 
   // MARK: - Connection (§4.2)
 
+  private func requireTransport() throws -> MirrorTransport {
+    // A missing transport is a failure: nothing may report a Mac connected
+    // without the transport confirming it.
+    guard let transport else { throw MirrorModuleError.notConnected }
+    return transport
+  }
+
   func connect(macId: String, macName: String) async throws -> [String: String] {
+    let transport = try requireTransport()
     connectEpoch += 1
     let epoch = connectEpoch
     connection = .connecting(macId: macId)
-    try await transport?.open(macId: macId)
+    try await transport.open(macId: macId)
     guard epoch == connectEpoch else {
       throw MirrorModuleError.superseded
     }
+    // Published only after the transport confirms the connection.
     connection = .connected(macId: macId, macName: macName, route: "nearby")
     return ["macId": macId, "macName": macName]
   }
 
   func disconnect() async {
     connectEpoch += 1
+    decoder.onFirstFrame = nil
+    decoder.onPictureSizeChanged = nil
+    failPendingShare(MirrorModuleError.cancelled)
     await transport?.close()
     if case let .connected(macId, _, _) = connection {
       connection = .closed(macId: macId, reason: "userDisconnected", message: nil, willRetry: false)
@@ -94,47 +106,113 @@ final class MirrorSession {
     }
     share = .none
     lastFrame = nil
+    onShareEnded?()
   }
 
   // MARK: - Sharing (§4.3)
 
-  func shareScreen(displayId: String?) async throws {
+  private func beginShare(target: String, send: @escaping (MirrorTransport) async throws -> Void) async throws {
     guard case .connected = connection else { throw MirrorModuleError.notConnected }
-    share = .starting(target: "screen")
+    let transport = try requireTransport()
+    // A replacement share invalidates the cached frame and supersedes the
+    // previous pending request: the old picture is never replayed.
+    shareGeneration += 1
+    let generation = shareGeneration
+    failPendingShare(MirrorModuleError.superseded)
+    lastFrame = nil
+    onShareEnded?()
+    share = .starting(target: target)
+    // The decoder callbacks capture this generation; callbacks from an
+    // earlier share are discarded when they arrive.
+    decoder.onFirstFrame = { [weak self] size in
+      self?.didDrawFirstFrame(size, generation: generation)
+    }
+    decoder.onPictureSizeChanged = { [weak self] size in
+      self?.didChangePictureSize(size, generation: generation)
+    }
+    try await send(transport)
+    // Resolves on the first drawn frame of this share. Cancelled by a stop,
+    // a disconnect, or a replacement share.
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      pendingShare = continuation
+      pendingShareGeneration = generation
+    }
+  }
+
+  func shareScreen(displayId: String?) async throws {
     // Kind 216 when the host offers mirror; kind 6 on a Mac with no
     // viewerModes (§7.1). The transport picks by the live window list.
-    try await transport?.send(kind: .viewerModeRequest, payload: nil)
+    try await beginShare(target: "screen") { transport in
+      try await transport.send(kind: .viewerModeRequest, payload: nil)
+    }
   }
 
   func shareWindow(offerId: String, choiceId: String) async throws {
-    guard case .connected = connection else { throw MirrorModuleError.notConnected }
-    share = .starting(target: "window")
-    try await transport?.send(kind: .windowPicker, payload: nil)
+    try await beginShare(target: "window") { transport in
+      try await transport.send(kind: .windowPicker, payload: nil)
+    }
   }
 
   func shareWindowId(_ windowId: Int) async throws {
-    guard case .connected = connection else { throw MirrorModuleError.notConnected }
-    share = .starting(target: "window")
-    try await transport?.send(kind: .selectSource, payload: nil)
+    try await beginShare(target: "window") { transport in
+      try await transport.send(kind: .selectSource, payload: nil)
+    }
   }
 
   func stopSharing() async {
-    try? await transport?.send(kind: .selectSource, payload: nil)
+    if let transport = transport {
+      try? await transport.send(kind: .selectSource, payload: nil)
+    }
+    decoder.onFirstFrame = nil
+    decoder.onPictureSizeChanged = nil
+    failPendingShare(MirrorModuleError.cancelled)
     share = .none
     lastFrame = nil
     onShareEnded?()
   }
 
-  private func didDrawFirstFrame(_ size: MirrorGeometry.Size) {
-    let target: AppShareMirrorView.ShareTarget
-    switch share {
-    case .starting(let t): target = t == "window" ? .window : .screen
-    case .sharingWindow: target = .window
-    default: target = .screen
-    }
-    lastFrame = (frameId, size, target)
+  private func failPendingShare(_ error: Error) {
+    guard let pending = pendingShare else { return }
+    pendingShare = nil
+    pending.resume(throwing: error)
+  }
+
+  private func didDrawFirstFrame(_ size: MirrorGeometry.Size, generation: Int) {
+    // Only the current generation completes its share; earlier shares were
+    // stopped, disconnected or replaced.
+    guard generation == shareGeneration, case let .starting(target) = share else { return }
+    let viewTarget: AppShareMirrorView.ShareTarget = target == "window" ? .window : .screen
+    let id = frameId
     frameId += 1
-    onFirstFrame?(lastFrame!.id, size, target)
+    lastFrame = (id, size, viewTarget)
+    // The share state moves with the picture; emitted once via didSet.
+    // Window labels come from the offer decode in round 2.
+    share = target == "window"
+      ? .sharingWindow(app: "", title: "", picture: size)
+      : .sharingScreen(picture: size)
+    onFirstFrame?(id, size, viewTarget)
+    if pendingShareGeneration == generation, let pending = pendingShare {
+      pendingShare = nil
+      pending.resume()
+    }
+  }
+
+  private func didChangePictureSize(_ size: MirrorGeometry.Size, generation: Int) {
+    // A later frame of the same share changed size: apply §5.5 through the
+    // view, publish the new share size, and never replay readiness.
+    guard generation == shareGeneration else { return }
+    switch share {
+    case .sharingScreen:
+      share = .sharingScreen(picture: size)
+    case let .sharingWindow(app, title, _):
+      share = .sharingWindow(app: app, title: title, picture: size)
+    default:
+      return
+    }
+    if let last = lastFrame {
+      lastFrame = (last.id, size, last.target)
+      onPictureSizeChanged?(last.id, size)
+    }
   }
 
   // MARK: - Pane changes (§5.5, §6)
@@ -151,13 +229,13 @@ final class MirrorSession {
       return
     }
     let payload = try? JSONEncoder().encode(message)
-    Task { try? await transport?.send(kind: .viewport, payload: payload) }
+    Task { try? await self.transport?.send(kind: .viewport, payload: payload) }
   }
 
   /// A touch aimed at the Mac, already mapped back through zoom and pan.
   func sendInput(_ payload: Data?) {
     guard case .connected = connection else { return }
-    Task { try? await transport?.send(kind: .input, payload: payload) }
+    Task { try? await self.transport?.send(kind: .input, payload: payload) }
   }
 }
 

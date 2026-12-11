@@ -40,26 +40,41 @@ ios/
 android/                 the same contract in Kotlin (mirrors ios/ file for file)
 ```
 
-## Seams (round 1)
+## Seams (round 2 state)
 
 - **Transport** (`MirrorTransport`): the socket, hello-first, pairing store,
   Network peer list, window-list decoding and the kind 216-vs-6 choice land
-  in round 2. The kinds are fixed here (§7.1); no second wire protocol.
-- **HEVC decoder** (`MirrorFrameDecoder`): not in this repo. Round 1 ships
+  in round 3. The kinds are fixed here (§7.1); no second wire protocol.
+  `connect` and every share call require the transport: with none, they
+  reject instead of reporting a phantom connection.
+- **Share completion**: a share request resolves on the first drawn frame of
+  its share, which also moves `ShareState` out of `starting` (emitted once).
+  A stop, disconnect or replacement share rejects the pending request; stale
+  decoder callbacks are discarded by share generation, and the view
+  revalidates the frame id before applying.
+- **HEVC decoder** (`MirrorFrameDecoder`): not in this repo. Round 2 ships
   `UnavailableFrameDecoder` — no picture, empty viewport, commands resolve
-  against it — so the zoom model is testable end to end before it lands.
-  When it lands, `decode` feeds kinds 0/1 and `onFirstFrame` fires once per
-  share; an interrupted picture sends kind 44 (≤1/s) until the keyframe comes.
+  against it — plus the `onPictureSizeChanged` path: a same-share resize
+  applies §5.5 to the current zoom and pan and republishes the new share
+  size with no readiness replay. When a decoder lands, `decode` feeds kinds
+  0/1, `onFirstFrame` fires once per share, and an interrupted picture sends
+  kind 44 (≤1/s) until the keyframe comes.
+- **Input** (`MirrorInput`, kind 8): down / drag / up (a tap is down + up),
+  0.5 s hold, and scroll deltas in picture pixels — every position mapped
+  back through the zoom and pan first. Round 3 binds the exact `InputEvent`
+  keys when the transport decodes the live host list.
 - **Discovery/sources UI data**: `getMacs`/`getSources` return empty
   shapes until the transport decodes the window list. The state machines,
   payloads and events are real.
 
 ## Mount delivery (§4.4, check 13)
 
-The view emits `onViewportChange` once when it mounts. When a frame of the
-current share is already drawn it then emits `onPictureReady` — with no new
-frame needed, guarded by the frame id so a re-attach never replays. The
-session keeps the live share's first frame for this. `getViewport()` agrees
+The view emits `onViewportChange` once when it mounts onto real bounds. When
+a frame of the current share is already drawn it then emits `onPictureReady`
+— with no new frame needed, guarded by the frame id so a re-attach never
+replays. The session keeps the live share's first frame for this. Attaching
+before the first layout applies nothing: a cover computed on a 0×0 pane
+would be 1, and the fit-first rule would keep it. `getViewport()` agrees
 with the mounted event; with no share the viewport is the empty one and
 there is no picture event.
 

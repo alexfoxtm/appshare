@@ -14,6 +14,7 @@ import {
   clampZoom,
   coverZoomFor,
   fittedSize,
+  isDrawablePaneAndPicture,
   maxZoomFor,
   MIRROR_MIN_ZOOM,
   panLimits,
@@ -265,6 +266,24 @@ export function applyGeometryChange(
     zoom,
     pan: clampPan(scaledPan, panLimits(pane, fitted, zoom)),
   };
+}
+
+/**
+ * Deferred attach (§4.4, check 13). A view that attaches before its first
+ * real layout has a 0×0 pane: applying the cached frame then would compute
+ * a cover of 1, and the first real layout would preserve that 1 by the
+ * fit-first rule. Null while the pane has no drawable size — the caller
+ * waits for real bounds and applies the frame there, so a cover start lands
+ * on the cover, not at fit. After the first delivery the view takes every
+ * frame as it arrives.
+ */
+export function applyAttachedFrame(
+  state: MirrorViewState,
+  picture: Size,
+  target: ShareTarget,
+): MirrorViewState | null {
+  if (!isDrawablePaneAndPicture(state.pane, picture)) return null;
+  return applyFirstFrame(state, picture, target);
 }
 
 export function mirrorNoPicture(): { code: "noPicture"; message: string } {

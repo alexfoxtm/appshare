@@ -117,12 +117,38 @@ export type AppShareMirrorViewHandle = {
 let cachedView: ComponentType<AppShareMirrorViewProps> | undefined;
 
 export function getAppShareMirrorView(): ComponentType<AppShareMirrorViewProps> {
-  cachedView ??= requireNativeView<AppShareMirrorViewProps, AppShareMirrorViewHandle>(
-    "AppShareMirror",
-    "Mirror",
-  );
+  cachedView ??= requireNativeView<AppShareMirrorViewProps>("AppShareMirror", "Mirror");
   return cachedView;
 }
+
+export type ShareWindowOptions =
+  | { offerId: string; choiceId: string }
+  | { windowId: number };
+
+/**
+ * The documented module value: every call in §4.1–§4.3, the matching
+ * getters, and `shareWindow` dispatching both window option shapes to the
+ * corresponding native method (§4.3).
+ */
+export type AppShareMirrorApi = AppShareMirrorModule & {
+  shareWindow: (opts: ShareWindowOptions) => Promise<void>;
+};
+
+function createAppShareMirror(): AppShareMirrorApi {
+  const native = getAppShareMirror();
+  return {
+    ...native,
+    shareWindow: (opts) =>
+      "windowId" in opts
+        ? native.shareWindowId({ windowId: opts.windowId })
+        : native.shareWindowChoice({ offerId: opts.offerId, choiceId: opts.choiceId }),
+  };
+}
+
+export const AppShareMirror: AppShareMirrorApi = createAppShareMirror();
+
+/** The documented view value: the native view that draws the picture (§4.4). */
+export const AppShareMirrorView: ComponentType<AppShareMirrorViewProps> = getAppShareMirrorView();
 
 /** Re-thrown so callers can narrow on `code` without importing expo types. */
 export function isMirrorError(value: unknown): value is MirrorError {

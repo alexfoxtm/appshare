@@ -2,6 +2,7 @@ package expo.modules.appsharemirror
 
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 
 /**
  * Wire kinds the module speaks (from `StreamMessage.Kind` on the host).
@@ -64,6 +65,39 @@ fun mirrorViewportMessage(
 }
 
 /**
+ * A touch aimed at the Mac, in the host input representation (kind 8).
+ * Positions are picture pixels: every touch is mapped back through the zoom
+ * and pan before it is built, so the caller converts nothing. Round 2 binds
+ * these fields to `InputEvent`'s exact keys when the transport decodes the
+ * live host list; the shape — phases plus picture-pixel positions — is fixed
+ * here.
+ */
+sealed interface MirrorInput {
+  /** One finger: `down`, `drag`, `up` (a tap is down + up), `hold`. */
+  data class Pointer(val phase: String, val x: Double, val y: Double) : MirrorInput
+
+  /** Two-finger scroll, in picture pixels per the inverse picture transform. */
+  data class Scroll(val dx: Double, val dy: Double) : MirrorInput
+
+  fun payload(): ByteArray {
+    val json = JSONObject()
+    when (this) {
+      is Pointer -> {
+        json.put("phase", phase)
+        json.put("x", x)
+        json.put("y", y)
+      }
+      is Scroll -> {
+        json.put("phase", "scroll")
+        json.put("dx", dx)
+        json.put("dy", dy)
+      }
+    }
+    return json.toString().toByteArray()
+  }
+}
+
+/**
  * The transport seam: TLS to the Mac's pinned key, hello first (kind 23),
  * then kinds 2, 16 and 18 in. Later rounds put the socket here; the module
  * only speaks in [MirrorWireKind] and never in a second protocol.
@@ -102,6 +136,12 @@ interface MirrorFrameDecoder {
 
   /** Feed one kind 0/1 payload. True when a frame came out of it. */
   fun decode(data: ByteArray, kind: MirrorWireKind): Boolean
+
+  /**
+   * A later frame of the same share changed size. Not readiness: the view
+   * applies §5.5 to its current zoom and pan.
+   */
+  var onPictureSizeChanged: ((MirrorGeometry.Size) -> Unit)?
   suspend fun requestKeyframe()
   var onFirstFrame: ((MirrorGeometry.Size) -> Unit)?
 }
@@ -113,6 +153,7 @@ interface MirrorFrameDecoder {
  */
 class UnavailableFrameDecoder : MirrorFrameDecoder {
   override val pictureSize: MirrorGeometry.Size? = null
+  override var onPictureSizeChanged: ((MirrorGeometry.Size) -> Unit)? = null
   override var onFirstFrame: ((MirrorGeometry.Size) -> Unit)? = null
   private val mutex = Mutex()
   private var lastKeyframeRequest = 0L

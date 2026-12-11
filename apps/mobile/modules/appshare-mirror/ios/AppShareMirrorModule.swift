@@ -19,12 +19,12 @@ public final class AppShareMirrorModule: Module {
 
     // MARK: - Choose a Mac (§4.1)
 
-    AsyncFunction("startDiscovery") { (_: Promise) in
-      // Round 1: nearby browsing and the Network peer list land with the
-      // transport (round 2). Safe to call twice.
+    AsyncFunction("startDiscovery") {
+      // Round 2: nearby browsing and the Network peer list land with the
+      // transport. Safe to call twice.
     }
 
-    AsyncFunction("stopDiscovery") { (_: Promise) in }
+    AsyncFunction("stopDiscovery") { }
 
     AsyncFunction("getMacs") { () -> [[String: Any]] in
       [] // Saved Macs first, then found Macs, each Mac once (round 2).

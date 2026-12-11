@@ -25,6 +25,7 @@ import {
 } from "./geometry.ts";
 import type { Size } from "./types.ts";
 import {
+  applyAttachedFrame,
   applyFirstFrame,
   applyFit,
   applyGeometryChange,
@@ -301,6 +302,29 @@ describe("behaviour checks (pure)", () => {
       initialMirrorViewState(pane, { startAt: "cover" }), picture, "screen");
     expect(viewportOf(state).zoom).toBeGreaterThan(1);
     expect(viewportOf(applyFit(state)).zoom).toBe(1);
+  });
+
+  test("attach before layout: a cached frame waits for real bounds, then delivers viewport before ready", () => {
+    // Near-square screen (§8) with startAt="cover", mounted onto a running
+    // share: the cached frame arrives while the pane is still 0×0.
+    const nearSquare = { width: 1000, height: 1000 };
+    const picture = { width: 1010, height: 1000 };
+    let state = initialMirrorViewState({ width: 0, height: 0 }, { startAt: "cover" });
+    // No delivery on a 0×0 pane: a cover computed now would be 1, and the
+    // first real layout would preserve that 1 by the fit-first rule.
+    expect(applyAttachedFrame(state, picture, "screen")).toBeNull();
+    expect(mountEvents(state)).toEqual(["viewportChange"]);
+    // The first real layout: the pane is drawable, so the frame applies.
+    state = { ...state, pane: { ...nearSquare } };
+    const applied = applyAttachedFrame(state, picture, "screen");
+    expect(applied).not.toBeNull();
+    const view = viewportOf(applied!);
+    // The cover start lands on the cover, not at fit ...
+    expect(view.zoom).toBe(view.coverZoom);
+    expect(view.isCover).toBe(true);
+    expect(view.isFit).toBe(false);
+    // ... and the mount delivers the viewport once, then the ready event.
+    expect(mountEvents(applied!)).toEqual(["viewportChange", "pictureReady"]);
   });
 
   test("13: a mounting view gets the current viewport, then the picture when one is drawn", () => {

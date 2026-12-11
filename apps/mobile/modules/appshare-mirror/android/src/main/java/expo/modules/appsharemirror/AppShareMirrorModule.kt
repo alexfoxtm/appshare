@@ -1,6 +1,5 @@
 package expo.modules.appsharemirror
 
-import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
@@ -28,8 +27,8 @@ class AppShareMirrorModule : Module() {
     // MARK: - Choose a Mac (§4.1)
 
     AsyncFunction("startDiscovery") {
-      // Round 1: nearby browsing and the Network peer list land with the
-      // transport (round 2). Safe to call twice.
+      // Round 2: nearby browsing and the Network peer list land with the
+      // transport. Safe to call twice.
     }
 
     AsyncFunction("stopDiscovery") { }
@@ -38,43 +37,39 @@ class AppShareMirrorModule : Module() {
 
     // MARK: - Connect (§4.2)
 
-    AsyncFunction("connect") Coroutine { macId: String, promise: Promise ->
+    AsyncFunction("connect") Coroutine { macId: String ->
       try {
         // The saved name for this Mac resolves here (round 2); today the id
         // stands in so the state machine is testable without the store.
         val result = session.connect(macId, macId)
         sendEvent("onConnectionStateChanged", connectionPayload())
-        promise.resolve(result)
+        result
       } catch (error: MirrorModuleError) {
-        promise.reject(CodedException(error.code, error))
-      } catch (error: Exception) {
-        promise.reject(CodedException("timeout", error))
+        throw CodedException(error.code, error)
       }
     }
 
-    AsyncFunction("disconnect") Coroutine { promise: Promise ->
+    AsyncFunction("disconnect") Coroutine {
       session.disconnect()
       sendEvent("onConnectionStateChanged", connectionPayload())
-      promise.resolve(Unit)
     }
 
-    Function("getConnectionState") { connectionPayload() }
+    AsyncFunction("getConnectionState") { connectionPayload() }
 
     // MARK: - Share a screen, share an app window (§4.3)
 
-    Function("getSources") { sourcesPayload() }
+    AsyncFunction("getSources") { sourcesPayload() }
 
-    AsyncFunction("shareScreen") Coroutine { options: Map<String, Any?>?, promise: Promise ->
+    AsyncFunction("shareScreen") Coroutine { options: Map<String, Any?>? ->
       try {
         session.shareScreen(options?.get("displayId") as? String)
         sendEvent("onShareStateChanged", sharePayload())
-        promise.resolve(Unit)
       } catch (error: MirrorModuleError) {
-        promise.reject(CodedException(error.code, error))
+        throw CodedException(error.code, error)
       }
     }
 
-    Function("requestWindowChoices") { options: Map<String, Any?>? ->
+    AsyncFunction("requestWindowChoices") { options: Map<String, Any?>? ->
       mapOf(
         "offerId" to "",
         "phase" to "denied",
@@ -85,48 +80,46 @@ class AppShareMirrorModule : Module() {
       )
     }
 
-    AsyncFunction("shareWindowChoice") Coroutine { options: Map<String, Any?>, promise: Promise ->
+    AsyncFunction("shareWindowChoice") Coroutine { options: Map<String, Any?> ->
       try {
         val offerId = options["offerId"] as? String
         val choiceId = options["choiceId"] as? String
         if (offerId == null || choiceId == null) {
-          promise.reject(CodedException("offerExpired", Exception("That list is no longer live.")))
-          return@Coroutine
+          throw CodedException("offerExpired", Exception("That list is no longer live."))
         }
         session.shareWindow(offerId, choiceId)
         sendEvent("onShareStateChanged", sharePayload())
-        promise.resolve(Unit)
       } catch (error: MirrorModuleError) {
-        promise.reject(CodedException(error.code, error))
+        throw CodedException(error.code, error)
       }
     }
 
-    AsyncFunction("shareWindowId") Coroutine { options: Map<String, Any?>, promise: Promise ->
+    AsyncFunction("shareWindowId") Coroutine { options: Map<String, Any?> ->
       try {
         val windowId = (options["windowId"] as? Number)?.toInt()
         if (windowId == null) {
-          promise.reject(CodedException("notOffered", Exception("Not connected to this Mac.")))
-          return@Coroutine
+          throw CodedException("notOffered", Exception("Not connected to this Mac."))
         }
         session.shareWindowId(windowId)
         sendEvent("onShareStateChanged", sharePayload())
-        promise.resolve(Unit)
       } catch (error: MirrorModuleError) {
-        promise.reject(CodedException(error.code, error))
+        throw CodedException(error.code, error)
       }
     }
 
-    AsyncFunction("stopSharing") Coroutine { promise: Promise ->
+    AsyncFunction("stopSharing") Coroutine {
       session.stopSharing()
       sendEvent("onShareStateChanged", sharePayload())
-      promise.resolve(Unit)
     }
 
-    Function("getShareState") { sharePayload() }
+    AsyncFunction("getShareState") { sharePayload() }
 
     // MARK: - View (§4.4)
 
     View(AppShareMirrorView::class) {
+      // JavaScript requests the view as `Mirror`, as on iOS.
+      Name("Mirror")
+
       Events("onViewportChange", "onPictureReady")
 
       Prop("startAt") { view: AppShareMirrorView, startAt: String? ->
@@ -139,20 +132,10 @@ class AppShareMirrorModule : Module() {
       AsyncFunction("getViewport") { view: AppShareMirrorView -> view.currentViewport() }
       AsyncFunction("fit") { view: AppShareMirrorView -> view.fit() }
       AsyncFunction("setZoom") { view: AppShareMirrorView, zoom: Double, options: Map<String, Any?>? ->
-        val anchor = (options?.get("anchor") as? Map<*, *>)?.let {
-          val x = it["x"] as? Number ?: return@let null
-          val y = it["y"] as? Number ?: return@let null
-          MirrorGeometry.Point(x.toDouble(), y.toDouble())
-        }
-        view.setZoom(zoom, anchor)
+        view.setZoom(zoom, anchorOf(options))
       }
       AsyncFunction("zoomBy") { view: AppShareMirrorView, factor: Double, options: Map<String, Any?>? ->
-        val anchor = (options?.get("anchor") as? Map<*, *>)?.let {
-          val x = it["x"] as? Number ?: return@let null
-          val y = it["y"] as? Number ?: return@let null
-          MirrorGeometry.Point(x.toDouble(), y.toDouble())
-        }
-        view.zoomBy(factor, anchor)
+        view.zoomBy(factor, anchorOf(options))
       }
     }
 
@@ -161,6 +144,13 @@ class AppShareMirrorModule : Module() {
       session.onShare = { sendEvent("onShareStateChanged", sharePayload()) }
       session.onSources = { sendEvent("onSourcesChanged", sourcesPayload()) }
     }
+  }
+
+  private fun anchorOf(options: Map<String, Any?>?): MirrorGeometry.Point? {
+    val anchor = options?.get("anchor") as? Map<*, *> ?: return null
+    val x = anchor["x"] as? Number ?: return null
+    val y = anchor["y"] as? Number ?: return null
+    return MirrorGeometry.Point(x.toDouble(), y.toDouble())
   }
 
   // MARK: - Payloads (the §3 shapes, invariant across devices)
