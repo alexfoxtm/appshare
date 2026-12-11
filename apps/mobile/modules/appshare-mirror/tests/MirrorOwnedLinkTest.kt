@@ -25,21 +25,26 @@ class MirrorOwnedLinkTest {
   private val displayA = "22222222-2222-4222-8222-222222222222"
   private val displayB = "33333333-3333-4333-8333-333333333333"
   private val picture = "55555555-5555-4555-8555-555555555555"
+  private val secondPicture = "66666666-6666-4666-8666-666666666666"
+  private val legacyList = """{"macName":"Fixture","windows":[]}"""
   private val size = MirrorGeometry.Size(1440.0, 900.0)
   private val pane = MirrorGeometry.Size(700.0, 600.0)
 
-  private fun offer(revision: Int, active: Boolean = true, note: Boolean = false, control: Boolean = false): String {
+  private fun offer(
+    revision: Int, active: Boolean = true, note: Boolean = false, control: Boolean = false,
+    display: String = displayA, scopeID: String = picture,
+  ): String {
     val scope = if (control) "\"controlScope\":\"44444444-4444-4444-8444-444444444444\"," else ""
     val grant = """
       "active":"mirror",
       "mirror":{"displays":[{"id":"$displayA","name":"Built-in"},{"id":"$displayB","name":"External"}],
-        "display":"$displayA","canControl":true,${scope}"pictureScope":"$picture"},
+        "display":"$display","canControl":true,${scope}"pictureScope":"$scopeID"},
     """.trimIndent()
     val rejection = if (note) "\"note\":\"Rejected\"," else ""
     return """
       {"macName":"Fixture","windows":[],"viewerModes":{
         ${if (active) grant else ""}$rejection
-        "generation":"11111111-1111-4111-8111-11111111111$revision","offered":["mirror"]}}
+        "generation":"11111111-1111-4111-8111-11111111111$revision","offered":["mirror","windows"]}}
     """.trimIndent()
   }
 
@@ -66,6 +71,10 @@ class MirrorOwnedLinkTest {
       closeHold?.await()
       currentCoroutineContext().ensureActive()
       closes += 1
+    }
+
+    fun viewportWidths(): List<Int> = writes.filter { it.first == MirrorWireKind.VIEWPORT }.map {
+      JSONObject(String(requireNotNull(it.second))).getInt("width")
     }
 
     suspend fun list(json: String, owner: Int = this.owner) =
@@ -98,6 +107,7 @@ class MirrorOwnedLinkTest {
     Dispatchers.setMain(StandardTestDispatcher(testScheduler))
     try {
       val (session, transport, link) = connected()
+      session.paneDidChange(MirrorGeometry.Size(600.0, 500.0), 60, true)
       link.list(offer(1, active = false))
       val start = async { session.shareScreen(null) }
       runCurrent()
@@ -110,8 +120,19 @@ class MirrorOwnedLinkTest {
       assertFalse(start.isCompleted)
       session.surfaceAccepted(grant.copy(generation = grant.generation - 1), 1, size)
       assertNull(session.lastFrame)
+      assertEquals(listOf(MirrorWireKind.VIEWER_MODE_REQUEST), link.attempts)
+      val initialHold = CompletableDeferred<Unit>().also { link.writeHold = it }
       session.surfaceAccepted(grant, 1, size)
       start.await()
+      runCurrent()
+      assertEquals(MirrorWireKind.VIEWPORT, link.attempts.last())
+      assertTrue(link.viewportWidths().isEmpty())
+      session.paneDidChange(MirrorGeometry.Size(640.0, 500.0), 60, true)
+      session.paneDidChange(MirrorGeometry.Size(Double.POSITIVE_INFINITY, 500.0), 60, true)
+      initialHold.complete(Unit)
+      runCurrent()
+      link.writeHold = null
+      assertEquals(listOf(640), link.viewportWidths())
       val frame = session.lastFrame
       assertEquals(MirrorSession.Share.SharingScreen(size), session.share)
 
@@ -124,11 +145,29 @@ class MirrorOwnedLinkTest {
 
       val change = async { runCatching { session.shareScreen(displayB) } }
       runCurrent()
+      val deferredPane = MirrorGeometry.Size(680.0, 540.0)
+      session.paneDidChange(deferredPane, 60, true)
       session.surfaceAccepted(grant, 2, pane)
+      runCurrent()
+      assertEquals(listOf(640), link.viewportWidths())
       link.list(offer(4, note = true, control = true))
       assertEquals("notOffered", (change.await().exceptionOrNull() as MirrorModuleError).code)
       assertEquals(frame, session.lastFrame)
       assertEquals(grant, session.pictureGrant(link.owner))
+      runCurrent()
+      assertEquals(listOf(640, 680), link.viewportWidths())
+      session.paneDidChange(deferredPane, 60, true)
+
+      val accepted = async { session.shareScreen(displayB) }
+      runCurrent()
+      link.list(offer(5, display = displayB, scopeID = secondPicture))
+      val newGrant = requireNotNull(session.pictureGrant(link.owner))
+      assertTrue(newGrant != grant)
+      assertEquals(listOf(640, 680), link.viewportWidths())
+      session.surfaceAccepted(newGrant, 1, size)
+      accepted.await()
+      runCurrent()
+      assertEquals(listOf(640, 680, 680), link.viewportWidths())
 
       val writeHold = CompletableDeferred<Unit>().also { link.writeHold = it }
       session.paneDidChange(pane, 60, true)
@@ -139,6 +178,8 @@ class MirrorOwnedLinkTest {
       val stop = launch { session.stopSharing(link.owner) }
       runCurrent()
       assertEquals(1, link.closeStarts)
+      assertEquals(0, link.closes)
+      assertFalse(stop.isCompleted)
       stop.cancel()
       transport.openHold = CompletableDeferred()
       val reconnect = async { session.connect("B", "B") }
@@ -156,8 +197,12 @@ class MirrorOwnedLinkTest {
       assertEquals(1, link.closes)
       assertEquals(0, replacement.closes)
       assertTrue(replacement.writes.isEmpty())
-      assertEquals(List(3) { MirrorWireKind.VIEWER_MODE_REQUEST },
-        link.writes.map { it.first })
+      assertEquals(
+        listOf(MirrorWireKind.VIEWER_MODE_REQUEST, MirrorWireKind.VIEWPORT,
+          MirrorWireKind.VIEWER_MODE_REQUEST, MirrorWireKind.VIEWER_MODE_REQUEST, MirrorWireKind.VIEWPORT,
+          MirrorWireKind.VIEWER_MODE_REQUEST, MirrorWireKind.VIEWPORT),
+        link.writes.map { it.first },
+      )
       assertEquals(MirrorSession.Connection.Connected("B", "B", "nearby"), session.connection)
     } finally {
       Dispatchers.resetMain()
@@ -169,6 +214,24 @@ class MirrorOwnedLinkTest {
     Dispatchers.setMain(StandardTestDispatcher(testScheduler))
     try {
       val (session, _, link) = connected()
+      val unsupportedHold = CompletableDeferred<Unit>().also { link.writeHold = it }
+      link.list(offer(1, active = false))
+      assertTrue(session.sources.screenOffered)
+      assertFalse(session.sources.windowOffered)
+      assertEquals("notOffered", (runCatching { session.shareWindow("offer", "choice") }
+        .exceptionOrNull() as MirrorModuleError).code)
+      assertEquals("notOffered", (runCatching { session.shareWindowId(123) }
+        .exceptionOrNull() as MirrorModuleError).code)
+      link.list(legacyList)
+      assertFalse(session.sources.screenOffered)
+      assertFalse(session.sources.windowOffered)
+      assertEquals("notOffered", (runCatching { session.shareScreen(null) }
+        .exceptionOrNull() as MirrorModuleError).code)
+      runCurrent()
+      assertTrue(link.attempts.isEmpty())
+      assertTrue(link.writes.isEmpty())
+      unsupportedHold.complete(Unit)
+      link.writeHold = null
       link.list(offer(1, active = false))
       val start = launch { session.shareScreen(null) }
       runCurrent()
@@ -185,11 +248,18 @@ class MirrorOwnedLinkTest {
       advanceTimeBy(10_001)
       runCurrent()
       assertEquals("timeout", (control.await().exceptionOrNull() as MirrorModuleError).code)
+      session.paneDidChange(MirrorGeometry.Size(800.0, 600.0), 60, true)
+      runCurrent()
       writeHold.complete(Unit)
       runCurrent()
       assertEquals(1, link.writes.count { it.first == MirrorWireKind.VIEWER_MODE_REQUEST })
+      assertEquals(listOf(800), link.viewportWidths())
       assertEquals(MirrorSession.Share.SharingScreen(size), session.share)
-      session.stopSharing(link.owner)
+      link.list(legacyList)
+      runCurrent()
+      assertFalse(session.sources.screenOffered)
+      assertEquals(1, link.closes)
+      assertEquals(MirrorSession.Connection.Closed("A", "refused", null, false), session.connection)
 
       val (expiring, _, expiringLink) = connected()
       val closeHold = CompletableDeferred<Unit>().also { expiringLink.closeHold = it }
