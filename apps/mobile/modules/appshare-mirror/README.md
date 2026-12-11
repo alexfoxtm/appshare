@@ -46,7 +46,13 @@ android/                 the same contract in Kotlin (mirrors ios/ file for file
   Network peer list, window-list decoding and the kind 216-vs-6 choice land
   in a later round. The kinds are fixed here (§7.1); no second wire protocol.
   `connect` and every share call require the transport: with none, they
-  reject instead of reporting a phantom connection.
+  reject instead of reporting a phantom connection. Each `connect` does all
+  of its transport work as one turn on an ordered stream: a turn starts only
+  after the previous turn finished, so at most one `open` is ever in flight,
+  and a turn whose `open` succeeded after it lost the epoch closes the
+  transport before the turn ends. The seam contract the session relies on:
+  `open` returns or throws in bounded time, a throwing `open` leaves nothing
+  active, and `close` is safe with nothing open and twice in a row.
 - **Share completion**: a share request registers one waiter before the
   send, in the same critical section that opens the generation and admits
   it (admission holds only while the connected epoch is current). The first

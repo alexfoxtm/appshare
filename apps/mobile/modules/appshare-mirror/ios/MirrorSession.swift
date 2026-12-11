@@ -8,9 +8,12 @@ import Foundation
 ///
 /// Main-actor confined: every state touch and every observer call runs on
 /// the main thread, so `onShareEnded` reaches the view there. Share start
-/// and stop transport writes share one ordered stream (`wireTurn`): each
-/// position is reserved synchronously at admission or invalidation, and a
-/// later write waits for the earlier transport write to finish.
+/// and stop transport writes share one ordered stream (`wireTurn`), and each
+/// `connect` does all of its transport work as one turn on the ordered
+/// connect stream (`transportTurn`): a turn starts only after the turn
+/// before it has completely finished, so at most one `open` is ever in
+/// flight, and a turn whose `open` succeeded after it lost the epoch closes
+/// the transport before the turn ends.
 @MainActor
 final class MirrorSession {
   enum Connection: Equatable {
@@ -90,10 +93,12 @@ final class MirrorSession {
   /// stays immediate and never waits on a write.
   private var wireTurn: Task<Void, Never>?
 
-  /// The in-flight captured release send of a replacement. A newer
-  /// replacement waits for it before opening, so `open` never tears down
-  /// the transport under the release write.
-  private var releaseGate: Task<Void, Never>?
+  /// The tail of the ordered connect stream: the most recently reserved
+  /// connect turn. Each `connect` does all of its transport work as one
+  /// turn, and a turn starts only after the turn before it has completely
+  /// finished, so at most one `open` is ever in flight. Waiting for the
+  /// previous turn already includes waiting for its release write.
+  private var transportTurn: Task<Void, Never>?
 
   init(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
     self.decoder = decoder
@@ -108,54 +113,61 @@ final class MirrorSession {
     return transport
   }
 
+  /// Reserve the next position on the ordered connect stream and run `work`
+  /// after the previous turn completely finished. Synchronous: call in the
+  /// entry critical section so positions follow epoch order. The body never
+  /// runs inline: it is queued on the main queue and starts after the caller
+  /// reaches its await. The tail stores a plain task that awaits the outcome
+  /// task, so the stream type stays fixed while `connect` awaits its own
+  /// turn's `Result`.
+  private func enqueueTransportTurn<R>(_ work: @escaping () async -> R) -> Task<R, Never> {
+    let gate = transportTurn
+    let turn = Task<R, Never> { @MainActor in
+      await gate?.value
+      return await work()
+    }
+    transportTurn = Task { @MainActor in
+      _ = await turn.value
+    }
+    return turn
+  }
+
   func connect(macId: String, macName: String) async throws -> [String: String] {
     let transport = try requireTransport()
     // Reserve the epoch and retire the share together, before any
-    // suspension, capturing the view's held release at that point. An
-    // overlapping second connect then sees the consumed press and the newer
-    // epoch: it waits for this release below instead of opening immediately,
-    // and this connect rechecks ownership before opening instead of winning
-    // by recency.
-    let (epoch, displaced, release, hadShare) = openEpoch(macId: macId)
+    // suspension, capturing the view's held release at that point and
+    // reserving this connect's turn on the ordered stream. An overlapping
+    // second connect then sees the consumed press and the newer epoch and
+    // queues behind this turn instead of opening immediately.
+    let (_, displaced, hadShare, turn) = openEpoch(macId: macId, macName: macName, transport: transport)
     displaced?.resume(throwing: MirrorModuleError.cancelled)
     // The retire cleared the share; now clear the mounted view. The press is
     // already consumed above, so this sends no second release.
     if hadShare {
       onShareEnded?()
     }
-    // Send the captured release on the still-old transport and wait for the
-    // write; a replacement waits on the same gate before opening.
-    if let release {
-      let gate = Task { await sendRelease(release) }
-      releaseGate = gate
-      await gate.value
-    } else {
-      await releaseGate?.value
-    }
-    // Recheck ownership: a replacement that reserved a newer epoch while
-    // the release was in flight owns the state now.
-    guard connectEpoch == epoch else {
-      throw MirrorModuleError.superseded
-    }
-    do {
-      try await transport.open(macId: macId)
-    } catch let error as MirrorModuleError {
-      failOpen(epoch: epoch, macId: macId)
+    // The one await in `connect`: its own turn's outcome. Nothing else.
+    // A cancelled caller only stops waiting; the turn lives in the session
+    // so the stream never stalls.
+    switch await turn.value {
+    case let .success(result):
+      return result
+    case let .failure(error):
       throw error
-    } catch {
-      failOpen(epoch: epoch, macId: macId)
-      throw MirrorModuleError.timeout
     }
-    return try publishConnected(epoch: epoch, macId: macId, macName: macName)
   }
 
   /// Connect entry: bump the epoch, retire the share, capture the held
-  /// release and publish `connecting`, all under the lock and before any
-  /// suspension. A second connect ends the current share in the same
-  /// critical section as the epoch bump, and takes the release with it, so
-  /// an overlapping replacement cannot miss it.
-  private func openEpoch(macId: String) -> (
-    epoch: Int, displaced: CheckedContinuation<Void, Error>?, release: Data?, hadShare: Bool
+  /// release and publish `connecting`, then reserve this connect's turn on
+  /// the ordered stream — all under the lock and before any suspension, so
+  /// the order of turns is the order of epochs. A second connect ends the
+  /// current share in the same critical section as the epoch bump, and takes
+  /// the release with it, so an overlapping replacement cannot miss it.
+  private func openEpoch(
+    macId: String, macName: String, transport: MirrorTransport
+  ) -> (
+    epoch: Int, displaced: CheckedContinuation<Void, Error>?,
+    hadShare: Bool, turn: Task<Result<[String: String], MirrorModuleError>, Never>
   ) {
     shareLock.lock()
     defer { shareLock.unlock() }
@@ -168,7 +180,57 @@ final class MirrorSession {
     let displaced = retireShareLocked()
     let release = onCapturePointerRelease?()
     connection = .connecting(macId: macId)
-    return (connectEpoch, displaced, release, hadShare)
+    let epoch = connectEpoch
+    let turn = enqueueTransportTurn {
+      await self.runConnectTurn(epoch: epoch, macId: macId, macName: macName, release: release, transport: transport)
+    }
+    return (epoch, displaced, hadShare, turn)
+  }
+
+  /// One connect's transport work on the ordered stream. Steps, in order:
+  /// T0 wait for the previous turn (done by the stream wrapper, which also
+  /// covered its release write and cleanup close); T1 send the captured
+  /// release even if already superseded; T2 recheck ownership, else
+  /// `superseded` with no open and no close; T3 `open`; T4 on throw
+  /// `failOpen` and the mapped error, no close; T5 `publishConnected`; T6 on
+  /// loss `close` inside the turn, then `superseded`. Returns its outcome
+  /// and never throws it.
+  private func runConnectTurn(
+    epoch: Int, macId: String, macName: String, release: Data?, transport: MirrorTransport
+  ) async -> Result<[String: String], MirrorModuleError> {
+    // T1: the press was on the old Mac and that Mac must get its `leftUp`,
+    // even if this connect already lost the epoch.
+    if let release {
+      await sendRelease(release)
+    }
+    // T2: recheck ownership under the lock. The next statement after a pass
+    // is the open.
+    let owned: Bool = {
+      shareLock.lock()
+      defer { shareLock.unlock() }
+      return connectEpoch == epoch
+    }()
+    guard owned else {
+      return .failure(.superseded)
+    }
+    // T3: open.
+    do {
+      try await transport.open(macId: macId)
+    } catch let error as MirrorModuleError {
+      // T4: failOpen as today; the mapped error is the outcome; no close.
+      failOpen(epoch: epoch, macId: macId)
+      return .failure(error)
+    } catch {
+      failOpen(epoch: epoch, macId: macId)
+      return .failure(.timeout)
+    }
+    // T5: publish; T6: close on loss, then superseded.
+    do {
+      return .success(try publishConnected(epoch: epoch, macId: macId, macName: macName))
+    } catch {
+      await transport.close()
+      return .failure(.superseded)
+    }
   }
 
   /// Success step: throw `superseded` when the epoch moved, otherwise
@@ -321,7 +383,7 @@ final class MirrorSession {
       guard let self else { return }
       Task { @MainActor in self.didChangePictureSize(size, generation: generation) }
     }
-    enqueueWireWrite { await startWrite(generation) }
+    _ = enqueueWireWrite { await startWrite(generation) }
     return .opened(generation: generation, superseded: superseded)
   }
 
@@ -475,9 +537,10 @@ final class MirrorSession {
     Task { try? await self.transport?.send(kind: .input, payload: payload) }
   }
 
-  /// Write one captured pointer release on the transport that is still the
-  /// old one: called strictly between the epoch bump and `open`, with no
-  /// connection check — the bump already moved the state to `connecting`.
+  /// Write one captured pointer release. Called as T1 of a connect turn, on
+  /// the still-old transport: the turn runs strictly after the previous
+  /// turn finished, and replacement opens wait behind it. No connection
+  /// check — the entry bump already moved the state to `connecting`.
   private func sendRelease(_ payload: Data) async {
     guard let transport = transport else { return }
     try? await transport.send(kind: .input, payload: payload)

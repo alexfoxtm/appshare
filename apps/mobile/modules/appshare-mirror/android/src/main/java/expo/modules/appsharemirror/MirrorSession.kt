@@ -4,10 +4,14 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import expo.modules.kotlin.exception.CodedException
@@ -92,23 +96,26 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
   var onCapturePointerRelease: (() -> ByteArray?)? = null
 
   /**
-   * One connect entry: the reserved epoch, the displaced waiter, the
-   * captured pointer release and whether a share was live — all taken in
-   * the same critical section, before any suspension.
+   * One connect entry: the reserved epoch, the displaced waiter, whether a
+   * share was live, and this connect's turn on the ordered stream — all
+   * taken in the same critical section, before any suspension. The release
+   * moves into the turn's closure.
    */
   private data class ConnectEntry(
     val epoch: Int,
     val displaced: CompletableDeferred<Unit>?,
-    val release: ByteArray?,
     val hadShare: Boolean,
+    val turn: Deferred<Result<Map<String, String>>>,
   )
 
   /**
-   * The in-flight captured release send of a replacement. A newer
-   * replacement waits for it before opening, so `open` never tears down
-   * the transport under the release write.
+   * The tail of the ordered connect stream: the most recently reserved
+   * connect turn. Each `connect` does all of its transport work as one
+   * turn, and a turn starts only after the turn before it has completely
+   * finished, so at most one `open` is ever in flight. Waiting for the
+   * previous turn already includes waiting for its release write.
    */
-  private var releaseGate: Job? = null
+  private var transportTurn: Job? = null
 
   /**
    * The first frame of the live share, kept so a view that mounts onto a
@@ -153,11 +160,10 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
   suspend fun connect(macId: String, macName: String): Map<String, String> {
     val transport = requireTransport()
     // Reserve the epoch and retire the share together, before any
-    // suspension, capturing the view's held release at that point. An
-    // overlapping second connect then sees the consumed press and the newer
-    // epoch: it waits for this release below instead of opening immediately,
-    // and this connect rechecks ownership before opening instead of winning
-    // by recency.
+    // suspension, capturing the view's held release at that point and
+    // reserving this connect's turn on the ordered stream. An overlapping
+    // second connect then sees the consumed press and the newer epoch and
+    // queues behind this turn instead of opening immediately.
     val entry = shareMutex.withLock {
       connectEpoch += 1
       // A second connect retires the current share in the same critical
@@ -167,7 +173,9 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
       val displaced = retireShareLocked()
       val release = onCapturePointerRelease?.invoke()
       connection = Connection.Connecting(macId)
-      ConnectEntry(connectEpoch, displaced, release, hadShare)
+      val epoch = connectEpoch
+      val turn = enqueueTransportTurn { runConnectTurn(epoch, macId, macName, release, transport) }
+      ConnectEntry(epoch, displaced, hadShare, turn)
     }
     entry.displaced?.completeExceptionally(MirrorModuleError("cancelled", "Cancelled."))
     // The retire cleared the share; now clear the mounted view. The press is
@@ -175,39 +183,101 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
     if (entry.hadShare) {
       onShareEnded?.invoke()
     }
-    // Send the captured release on the still-old transport and wait for the
-    // write; a replacement waits on the same gate before opening.
-    val release = entry.release
+    // The one await in `connect`: its own turn's outcome. Nothing else.
+    // A cancelled caller only stops waiting; the turn lives in the session
+    // so the stream never stalls.
+    return withContext(NonCancellable) { entry.turn.await() }.getOrThrow()
+  }
+
+  /**
+   * Reserve the next position on the ordered transport stream and run `work`
+   * after the previous turn completely finished. Synchronous: call in the
+   * entry critical section so positions follow epoch order. The body runs
+   * on Dispatchers.Main — not the scope's Main.immediate — so it starts
+   * only after the caller reaches its await, and a predecessor's failure is
+   * absorbed by join() instead of leaking into this turn.
+   */
+  private fun enqueueTransportTurn(
+    work: suspend () -> Result<Map<String, String>>,
+  ): Deferred<Result<Map<String, String>>> {
+    val previous = transportTurn
+    val turn = scope.async(Dispatchers.Main) {
+      previous?.join()
+      work()
+    }
+    transportTurn = turn
+    return turn
+  }
+
+  /**
+   * One connect's transport work on the ordered stream (T0 already waited
+   * by the stream wrapper, which also covered the previous turn's release
+   * write and cleanup close):
+   * T1 send the captured release even if already superseded;
+   * T2 recheck ownership, else superseded with no open and no close;
+   * T3 open; T4 on throw failOpen and the mapped error, no close;
+   * T5 publish; T6 on loss close inside the turn, then superseded.
+   * Returns its outcome and never throws it.
+   */
+  private suspend fun runConnectTurn(
+    epoch: Int,
+    macId: String,
+    macName: String,
+    release: ByteArray?,
+    transport: MirrorTransport,
+  ): Result<Map<String, String>> {
+    // T1: the press was on the old Mac and that Mac must get its leftUp,
+    // even if this connect already lost the epoch.
     if (release != null) {
-      releaseGate = scope.launch { sendRelease(release) }
+      sendRelease(release)
     }
-    releaseGate?.join()
-    // Recheck ownership: a replacement that reserved a newer epoch while
-    // the release was in flight owns the state now.
-    shareMutex.withLock {
-      if (connectEpoch != entry.epoch) {
-        throw MirrorModuleError("superseded", "A newer connect took its place.")
-      }
+    // T2: recheck ownership under the lock. The next statement after a pass
+    // is the open.
+    if (!shareMutex.withLock { connectEpoch == epoch }) {
+      return Result.failure(MirrorModuleError("superseded", "A newer connect took its place."))
     }
+    // T3: open.
     try {
       transport.open(macId)
     } catch (error: MirrorModuleError) {
-      failOpen(entry.epoch, macId)
-      throw error
+      // T4: failOpen as today; the mapped error is the outcome; no close.
+      failOpen(epoch, macId)
+      return Result.failure(error)
     } catch (error: Exception) {
-      failOpen(entry.epoch, macId)
-      throw MirrorModuleError("timeout", "The Mac did not answer in time.", error)
+      failOpen(epoch, macId)
+      return Result.failure(MirrorModuleError("timeout", "The Mac did not answer in time.", error))
     }
-    return shareMutex.withLock {
-      if (connectEpoch != entry.epoch) {
-        throw MirrorModuleError("superseded", "A newer connect took its place.")
+    // T5: publish; T6: close on loss, then superseded.
+    return try {
+      Result.success(publishConnected(epoch, macId, macName))
+    } catch (error: MirrorModuleError) {
+      try {
+        transport.close()
+      } catch (closeError: CancellationException) {
+        throw closeError
+      } catch (closeError: Throwable) {
+        // A close that fails is still a close.
       }
-      // Published only after the transport confirms the connection, and the
-      // admission opens together with it.
-      connection = Connection.Connected(macId, macName, "nearby")
-      connectedEpoch = entry.epoch
-      mapOf("macId" to macId, "macName" to macName)
+      Result.failure(error)
     }
+  }
+
+  /**
+   * The post-open check, kept as a helper: throw `superseded` when the
+   * epoch moved, otherwise publish `connected` and open admission together
+   * with it.
+   */
+  private suspend fun publishConnected(
+    epoch: Int,
+    macId: String,
+    macName: String,
+  ): Map<String, String> = shareMutex.withLock {
+    if (connectEpoch != epoch) {
+      throw MirrorModuleError("superseded", "A newer connect took its place.")
+    }
+    connection = Connection.Connected(macId, macName, "nearby")
+    connectedEpoch = epoch
+    mapOf("macId" to macId, "macName" to macName)
   }
 
   /**
@@ -450,9 +520,10 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
   }
 
   /**
-   * Write one captured pointer release on the transport that is still the
-   * old one: called strictly between the epoch bump and `open`, with no
-   * connection check — the bump already moved the state to `connecting`.
+   * Write one captured pointer release. Called as T1 of a connect turn, on
+   * the still-old transport: the turn runs strictly after the previous turn
+   * finished, and replacement opens wait behind it. No connection check —
+   * the entry bump already moved the state to `connecting`.
    */
   private suspend fun sendRelease(payload: ByteArray) {
     val active = transport ?: return

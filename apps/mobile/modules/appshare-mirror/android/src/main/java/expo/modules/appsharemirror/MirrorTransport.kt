@@ -97,6 +97,11 @@ sealed interface MirrorInput {
  * The transport seam: TLS to the Mac's pinned key, hello first (kind 23),
  * then kinds 2, 16 and 18 in. Later rounds put the socket here; the module
  * only speaks in [MirrorWireKind] and never in a second protocol.
+ *
+ * The session relies on three things:
+ * - `open` returns or throws in bounded time.
+ * - An `open` that throws leaves no connection active.
+ * - `close` is safe to call when nothing is open, and twice in a row.
  */
 interface MirrorTransport {
   /** Open the session to the Mac. The transport sends kind 23 first. */
