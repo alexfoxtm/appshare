@@ -6,10 +6,8 @@
  * handle or pairing secret is ever chosen in JavaScript. The native side
  * builds the canonical request with its own state directory and role.
  *
- * A logout acknowledgement is not proof of sign-out. The account state is
- * always reread from `status`, and a completed removal is correlated by the
- * native generation. The saved Mac list is never touched here: signing out
- * removes the phone's sign-in, not its paired Macs.
+ * Account state is reread from `status`. The result of a logout is attributed
+ * by its own native generation.
  */
 
 export const APP_SHARE_ACCOUNT_STATES = [
@@ -37,6 +35,8 @@ export interface AppShareAccountStatus {
   readonly signOutFailure: string | null;
   /** Monotonic native generation, for correlating a logout reply with status. */
   readonly generation: number | null;
+  /** Undefined for legacy status, null for a malformed logout record. */
+  readonly lastLogout: NativeLogoutOutcome | null | undefined;
 }
 
 export type AppShareAccountKind = "signed-in" | "signed-out" | "unknown";
@@ -65,10 +65,13 @@ export type AppShareSignOutResult =
       readonly kind: "pending";
       readonly generation: number | null;
       readonly status: AppShareAccountStatus | null;
-      /** A newer native generation owns the state; the old ticket is spent. */
-      readonly superseded: boolean;
     }
-  | { readonly kind: "signed-out"; readonly status: AppShareAccountStatus }
+  | {
+      readonly kind: "signed-out";
+      readonly status: AppShareAccountStatus;
+      readonly removal: LogoutRemoval;
+    }
+  | { readonly kind: "superseded"; readonly status: AppShareAccountStatus }
   /** The request finished but no terminal removal is attributable to it. */
   | { readonly kind: "not-signed-out"; readonly status: AppShareAccountStatus };
 
@@ -89,16 +92,28 @@ interface ParsedReply {
   readonly canSignOut: boolean | null;
   readonly signOutFailure: string | null;
   readonly generation: number | null;
-  readonly completed: boolean;
-  readonly pending: boolean;
+  readonly logoutOutcome: NativeLogoutOutcome | null;
+  readonly lastLogout: NativeLogoutOutcome | null | undefined;
 }
 
 /** Terminal native markers that mean the saved sign-in was removed locally. */
-const SIGNED_OUT_FAILURES: ReadonlySet<string> = new Set([
+const SIGNED_OUT_FAILURES = [
   "signed-out",
   "remote-revocation-unconfirmed",
   "logout-preference",
-]);
+] as const;
+type RemovalMarker = (typeof SIGNED_OUT_FAILURES)[number];
+
+interface LogoutRemoval {
+  readonly marker: RemovalMarker;
+  readonly remoteRevoked: boolean | null;
+}
+
+type NativeLogoutOutcome = { readonly generation: number } & (
+  | { readonly kind: "pending" }
+  | { readonly kind: "failed" }
+  | { readonly kind: "removed"; readonly removal: LogoutRemoval }
+);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -133,6 +148,41 @@ function parseAccountState(value: unknown): AppShareAccountState | null {
   return APP_SHARE_ACCOUNT_STATES.find((candidate) => candidate === value) ?? null;
 }
 
+function parseRemovalMarker(value: unknown): RemovalMarker | null {
+  return SIGNED_OUT_FAILURES.find((marker) => marker === value) ?? null;
+}
+
+function parseLogoutOutcome(value: unknown): NativeLogoutOutcome | null {
+  if (!isRecord(value)) return null;
+  const generation = optionalGeneration(value.generation);
+  if (generation === null || generation === 0) return null;
+
+  const { ok, completed, pending, state, failure, error, remoteRevoked } = value;
+  const hasRemovalFields =
+    state !== undefined || failure !== undefined || remoteRevoked !== undefined;
+  if (pending === true && completed === undefined && !hasRemovalFields && error === undefined) {
+    return ok === true ? { kind: "pending", generation } : null;
+  }
+  if (completed !== true || pending !== undefined) return null;
+  if (ok === false && error === "logout-state" && !hasRemovalFields) {
+    return { kind: "failed", generation };
+  }
+
+  const marker = parseRemovalMarker(failure);
+  if (
+    ok !== true ||
+    error !== undefined ||
+    state !== "stopped" ||
+    marker === null ||
+    typeof remoteRevoked !== "boolean" ||
+    (marker === "signed-out" && !remoteRevoked) ||
+    (marker === "remote-revocation-unconfirmed" && remoteRevoked)
+  ) {
+    return null;
+  }
+  return { kind: "removed", generation, removal: { marker, remoteRevoked } };
+}
+
 function parseReply(raw: string): ParsedReply | null {
   let value: unknown;
   try {
@@ -152,31 +202,21 @@ function parseReply(raw: string): ParsedReply | null {
     canSignOut: optionalBoolean(value.canSignOut),
     signOutFailure: optionalCode(value.failure),
     generation: optionalGeneration(value.generation),
-    completed: value.completed === true,
-    pending: value.pending === true,
+    logoutOutcome: parseLogoutOutcome(value),
+    lastLogout: "lastLogout" in value ? parseLogoutOutcome(value.lastLogout) : undefined,
   };
 }
 
-/** Terminal native markers that mean the saved sign-in was removed locally. */
-function isTerminalRemoval(failure: string | null): boolean {
-  return failure !== null && SIGNED_OUT_FAILURES.has(failure);
-}
-
-/**
- * A stopped or backgrounded node is not a signed-out node. Only a native
- * terminal marker may claim a local sign-out; a saved account survives a
- * stopped state, and a failed removal leaves the account state unknown while
- * `canSignOut` offers the retry. Platforms that report no local presence
- * (Apple) stay unknown for an ambiguous stopped reply.
- */
+/** A saved account can survive Stop. The historical logout result does not describe the current account. */
 export function accountStateOf(status: AppShareAccountStatus): AppShareAccountKind {
-  if (isTerminalRemoval(status.signOutFailure)) return "signed-out";
   if (status.state === "running" || status.state === "needsApproval") return "signed-in";
   if (status.account !== null) return "signed-in";
   if (status.state === "needsLogin") return "signed-out";
   if (status.signOutFailure === "logout-state") return "unknown";
   if (status.accountSaved === true) return "signed-in";
   if (status.accountSaved === false) return "signed-out";
+  if (status.lastLogout === undefined && parseRemovalMarker(status.signOutFailure))
+    return "signed-out";
   return "unknown";
 }
 
@@ -209,6 +249,7 @@ function statusFromReply(reply: ParsedReply): AppShareAccountStatus {
     canSignOut: reply.canSignOut,
     signOutFailure: reply.signOutFailure,
     generation: reply.generation,
+    lastLogout: reply.lastLogout,
   };
 }
 
@@ -240,45 +281,36 @@ export function createAppShareNetworkManagement(
     if (typeof native?.call !== "function") return { kind: "unavailable" };
     const acknowledgement = await callNative(native, { op: "logout" });
     if (!acknowledgement) return { kind: "failed", code: "invalid-reply", status: null };
-    if (!acknowledgement.ok) {
-      if (acknowledgement.error === "unsupported-os") return { kind: "unavailable" };
-      const read = await readStatus();
-      // Keep an unavailable reread unavailable instead of collapsing it to a
-      // null status, so the page can settle straight to Unavailable.
-      if (read.kind === "unavailable") return { kind: "unavailable" };
-      return {
-        kind: "failed",
-        code: acknowledgement.error,
-        status: read.kind === "status" ? read.status : null,
-      };
+    if (!acknowledgement.ok && acknowledgement.error === "unsupported-os") {
+      return { kind: "unavailable" };
     }
 
     const read = await readStatus();
+    if (read.kind === "unavailable") return { kind: "unavailable" };
     const status = read.kind === "status" ? read.status : null;
-    const ticket = acknowledgement.generation;
-    if (ticket !== null && status !== null && status.generation !== null) {
-      if (status.generation > ticket) {
-        // A newer operation owns the state. Never credit it to this request,
-        // even when it says needsLogin or stopped.
-        return { kind: "not-signed-out", status };
-      }
-      if (status.generation === ticket) {
-        if (isTerminalRemoval(status.signOutFailure)) return { kind: "signed-out", status };
-        if (status.signOutFailure === "logout-state") {
-          return { kind: "failed", code: "logout-state", status };
-        }
-      }
+    const ticket = acknowledgement.generation === 0 ? null : acknowledgement.generation;
+    const recovery = recoverPendingSignOut(ticket, read);
+    if (recovery.kind === "superseded" && recovery.status.lastLogout) return recovery;
+    if (!acknowledgement.ok) {
+      return { kind: "failed", code: acknowledgement.error, status };
     }
 
-    // Apple answers only {ok}, and Android can time out: a bare
-    // acknowledgement is never completion evidence.
-    if (read.kind === "unavailable") return { kind: "unavailable" };
-    if (ticket === null) {
-      return status
-        ? { kind: "not-signed-out", status }
-        : { kind: "pending", generation: null, status: null, superseded: false };
+    const outcome = acknowledgement.logoutOutcome;
+    if (outcome?.kind === "removed" && status && status.lastLogout === undefined) {
+      return { kind: "signed-out", status, removal: outcome.removal };
     }
-    return { kind: "pending", generation: ticket, status, superseded: false };
+
+    switch (recovery.kind) {
+      case "confirmed":
+        return { kind: "signed-out", status: recovery.status, removal: recovery.removal };
+      case "failed":
+        return { kind: "failed", code: "logout-state", status: recovery.status };
+      case "superseded":
+      case "unconfirmed":
+        return { kind: "not-signed-out", status: recovery.status };
+      default:
+        return { kind: "pending", generation: ticket, status };
+    }
   };
 
   return { isAvailable, readStatus, signOut };
@@ -287,7 +319,11 @@ export function createAppShareNetworkManagement(
 export type PendingSignOutRecovery =
   | { readonly kind: "unavailable" }
   | { readonly kind: "unreadable" }
-  | { readonly kind: "confirmed"; readonly status: AppShareAccountStatus }
+  | {
+      readonly kind: "confirmed";
+      readonly status: AppShareAccountStatus;
+      readonly removal: LogoutRemoval;
+    }
   | { readonly kind: "failed"; readonly status: AppShareAccountStatus }
   | { readonly kind: "superseded"; readonly status: AppShareAccountStatus }
   /** A ticketless acknowledgement can never be correlated; the request is settled, not claimed. */
@@ -295,12 +331,8 @@ export type PendingSignOutRecovery =
   | { readonly kind: "waiting"; readonly status: AppShareAccountStatus };
 
 /**
- * Resolves a retained logout ticket against a status read. Only terminal
- * evidence at the exact generation confirms or fails it; a newer generation
- * is reported as superseded (authoritative, but not this request's success)
- * and anything else keeps waiting. `needsLogin` alone never confirms. A
- * ticketless acknowledgement (Apple's bare `{ok}`) settles as unconfirmed on
- * any readable status, because no generation can attribute the outcome to it.
+ * A recorded logout controls attribution whenever the field is present.
+ * Older payloads correlate with the lifecycle marker at the exact generation.
  */
 export function recoverPendingSignOut(
   generation: number | null,
@@ -310,10 +342,21 @@ export function recoverPendingSignOut(
   if (read.kind === "failed") return { kind: "unreadable" };
   const status = read.status;
   if (generation === null) return { kind: "unconfirmed", status };
+  const outcome = status.lastLogout;
+  if (outcome !== undefined) {
+    if (outcome && outcome.generation > generation) return { kind: "superseded", status };
+    if (outcome && outcome.generation === generation) {
+      if (outcome.kind === "removed")
+        return { kind: "confirmed", status, removal: outcome.removal };
+      if (outcome.kind === "failed") return { kind: "failed", status };
+    }
+    return { kind: "waiting", status };
+  }
   if (status.generation !== null) {
     if (status.generation > generation) return { kind: "superseded", status };
     if (status.generation === generation) {
-      if (isTerminalRemoval(status.signOutFailure)) return { kind: "confirmed", status };
+      const marker = parseRemovalMarker(status.signOutFailure);
+      if (marker) return { kind: "confirmed", status, removal: { marker, remoteRevoked: null } };
       if (status.signOutFailure === "logout-state") return { kind: "failed", status };
     }
   }

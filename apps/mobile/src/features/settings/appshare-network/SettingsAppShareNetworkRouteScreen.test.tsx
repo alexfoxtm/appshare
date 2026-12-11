@@ -98,7 +98,7 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve };
 }
 
-const SIGNED_IN: AppShareStatusRead = {
+const SIGNED_IN = {
   kind: "status",
   status: {
     state: "running",
@@ -109,8 +109,9 @@ const SIGNED_IN: AppShareStatusRead = {
     canSignOut: null,
     signOutFailure: null,
     generation: null,
+    lastLogout: undefined,
   },
-};
+} as const satisfies AppShareStatusRead;
 
 function setup() {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -198,7 +199,6 @@ it("keeps a ticketless pending recovery when a focus refresh begun during logout
       kind: "pending",
       generation: null,
       status: null,
-      superseded: false,
     });
     expect(page.button("Check status")).not.toBeNull();
 
@@ -208,6 +208,8 @@ it("keeps a ticketless pending recovery when a focus refresh begun during logout
     expect(page.button("Check status")).not.toBeNull();
     expect(page.button("Sign Out")).toBeNull();
     expect(page.hasText("Unavailable")).toBe(false);
+    expect(page.hasText("Checking AppShare Network…")).toBe(false);
+    expect(page.hasText("Signed in")).toBe(true);
     // The pending notice is untouched: the stale read settled nothing.
     expect(page.notice()).toBe(
       "AppShare Network is still finishing. Check the status before trying again.",
@@ -221,6 +223,51 @@ it("keeps a ticketless pending recovery when a focus refresh begun during logout
     expect(page.notice()).toBe("Couldn't confirm the sign-out. Check the account state.");
 
     expect(page.readCalls()).toBe(3);
+    expect(page.logoutCalls()).toBe(1);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("offers sign-out for an unknown account and displays a later account apart from the exact logout warning", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        state: "stopped",
+        autoStartConsent: true,
+        canSignOut: true,
+      },
+    });
+    expect(page.hasText("Account state unknown")).toBe(true);
+    await page.click("Sign Out");
+    await page.deliver(page.logout, { kind: "pending", generation: 10, status: null });
+
+    await page.click("Check status");
+    await page.deliver(page.reads[1]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        generation: 11,
+        accountSaved: true,
+        lastLogout: {
+          kind: "removed",
+          generation: 10,
+          removal: { marker: "remote-revocation-unconfirmed", remoteRevoked: false },
+        },
+      },
+    });
+    expect(page.button("Check status")).toBeNull();
+    expect(page.button("Sign Out")).not.toBeNull();
+    expect(page.hasText("Signed in")).toBe(true);
+    expect(page.notice()).toBe(
+      "The sign-out completed on this phone. Remote sign-out couldn't be confirmed.",
+    );
+    expect(page.readCalls()).toBe(2);
     expect(page.logoutCalls()).toBe(1);
   } finally {
     await page.dispose();

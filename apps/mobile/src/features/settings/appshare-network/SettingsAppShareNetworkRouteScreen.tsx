@@ -28,13 +28,13 @@ import { useAppShareNetworkManagement } from "./useAppShareNetworkManagement";
 function signOutNotice(gt: ReturnType<typeof useGT>, result: AppShareSignOutResult): string {
   switch (result.kind) {
     case "signed-out":
-      switch (result.status.signOutFailure) {
+      switch (result.removal.marker) {
         case "remote-revocation-unconfirmed":
-          return gt`Signed out on this phone. Remote sign-out couldn't be confirmed.`;
+          return gt`The sign-out completed on this phone. Remote sign-out couldn't be confirmed.`;
         case "logout-preference":
-          return gt`Signed out on this phone. Couldn't save the auto-start setting.`;
+          return gt`The sign-out completed on this phone. Couldn't save the auto-start setting.`;
         default:
-          return gt`Signed out on this phone.`;
+          return gt`The sign-out completed on this phone.`;
       }
     case "pending":
       return gt`AppShare Network is still finishing. Check the status before trying again.`;
@@ -42,6 +42,8 @@ function signOutNotice(gt: ReturnType<typeof useGT>, result: AppShareSignOutResu
       return accountStateOf(result.status) === "signed-in"
         ? gt`Still signed in. AppShare Network didn't confirm the sign-out.`
         : gt`Couldn't confirm the sign-out. Check the account state again.`;
+    case "superseded":
+      return gt`A newer network change replaced the sign-out. Check the account state.`;
     case "failed":
       return gt`Couldn't sign out. Try again.`;
     case "unavailable":
@@ -96,9 +98,13 @@ export function SettingsAppShareNetworkRouteScreen() {
       switch (recovery.kind) {
         case "confirmed":
           updatePendingSignOut(null);
-          // Reuse the immediate notice so a delayed terminal marker keeps its
-          // remote-revocation or auto-start warning.
-          setNotice(signOutNotice(gt, { kind: "signed-out", status: recovery.status }));
+          setNotice(
+            signOutNotice(gt, {
+              kind: "signed-out",
+              status: recovery.status,
+              removal: recovery.removal,
+            }),
+          );
           break;
         case "failed":
           updatePendingSignOut(null);
@@ -106,7 +112,7 @@ export function SettingsAppShareNetworkRouteScreen() {
           break;
         case "superseded":
           updatePendingSignOut(null);
-          setNotice(gt`A newer network change replaced the sign-out. Check the account state.`);
+          setNotice(signOutNotice(gt, recovery));
           break;
         case "unconfirmed":
           updatePendingSignOut(null);
@@ -131,7 +137,6 @@ export function SettingsAppShareNetworkRouteScreen() {
   const refresh = useCallback(async () => {
     const generation = ++readGeneration.current;
     setNotice(null);
-    setRead(null);
     const next = await management.readStatus();
     // A read that overlaps a logout attempt must not speak for it: it may
     // predate the attempt or the ticket it would settle.
@@ -142,8 +147,7 @@ export function SettingsAppShareNetworkRouteScreen() {
     if (pending) settleSignOut(recoverPendingSignOut(pending.generation, next));
   }, [management, settleSignOut]);
 
-  // Status can change while this page stays mounted across background and
-  // foreground, so read it again every time the page gets focus.
+  // Refresh on navigation focus.
   useFocusEffect(
     useCallback(() => {
       void refresh();
@@ -167,7 +171,6 @@ export function SettingsAppShareNetworkRouteScreen() {
 
     switch (result.kind) {
       case "unavailable":
-        // Settle immediately: a spinner with nothing checking is a lie.
         readGeneration.current += 1;
         setRead({ kind: "unavailable" });
         updatePendingSignOut(null);
@@ -186,6 +189,7 @@ export function SettingsAppShareNetworkRouteScreen() {
         break;
       case "signed-out":
       case "not-signed-out":
+      case "superseded":
         applyStatus(result.status);
         updatePendingSignOut(null);
         break;
@@ -241,7 +245,7 @@ export function SettingsAppShareNetworkRouteScreen() {
               <ListRowLayout
                 icon="exclamationmark.triangle"
                 label={gt`Couldn't read the account`}
-                description={gt`AppShare Network didn't answer. Nothing was changed.`}
+                description={gt`AppShare Network didn't report the account state.`}
               />
             </SettingsSection>
             <Button
