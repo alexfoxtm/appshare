@@ -617,10 +617,11 @@ final class PairingCoordinator {
         }
     }
 
-    /// Sink for card appearance, invoked once per install outside the lock.
-    /// Set once by the owning module; never called under `lock`, and never
-    /// retained by the coordinator beyond the call. The module forwards to
-    /// the live attempt's observer only.
+    /// Sink for card appearance, installed exactly once (module creation order).
+    /// Set-once removes the T1-R3 producer race: `decide` reads it under the
+    /// coordinator lock, and every writer now shares `cardSinkLock`, so an
+    /// `observeCard` racing a card install is defined behavior. Invocation
+    /// stays outside the coordinator lock; delivery stays on `boundary`.
     var cardSink: ((DisplayedCard) -> Void)?
 
     /// The card as the person sees it, with the ID that answers it: digits,

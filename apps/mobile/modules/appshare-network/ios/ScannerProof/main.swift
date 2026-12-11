@@ -400,6 +400,77 @@ do {
     check("held-terminal-clears-link", model.consumeLink() == nil)
 }
 
+// 16. Owned-attempt filter: a foreign card never swaps the shown digits
+// (presenter B3 / scanner V3). With no owned attempt, any card is accepted.
+do {
+    let fake = FakeAttempt()
+    fake.card = PairingScannerCard(code: "111111", mac: "Own Mac", prompt: 0xAAA, attempt: 21)
+    fake.livePrompts = [0xAAA]
+    let model = AppSharePairingScannerModel(control: fake.control(),
+                                            isPairingEnabled: enabled(true),
+                                            isCameraConfigured: enabled(true))
+    model.present()
+    model.noteStartedAttempt(21)
+    model.refresh()
+    check("own-card-shows", model.result.phase == "comparing" && model.result.code == "111111",
+          "\(model.result)")
+    fake.card = PairingScannerCard(code: "222222", mac: "Foreign Mac", prompt: 0xBBB, attempt: 22)
+    fake.livePrompts.formUnion([0xBBB])
+    model.refresh()
+    check("foreign-card-ignored", model.result.code == "111111"
+        && model.renderCard?.attempt == 21, "\(model.result)")
+    check("foreign-answer-refused", model.answer(prompt: 0xBBB, accepted: true) == false
+        && !fake.answers.contains(where: { $0.0 == 0xBBB }))
+    model.dismiss()
+    check("filter-dismiss-scoped", fake.dismisses == [21], "\(fake.dismisses)")
+}
+
+// 17. Early terminal before any card (presenter B2: onResult authoritative).
+// A settled failure with no card surfaces the safe code; a later stale card
+// for the finished attempt cannot revive comparing.
+do {
+    let fake = FakeAttempt()
+    let model = AppSharePairingScannerModel(control: fake.control(),
+                                            isPairingEnabled: enabled(true),
+                                            isCameraConfigured: enabled(true))
+    model.present()
+    model.noteStartedAttempt(31)
+    model.refresh()
+    check("pre-prompt-waiting-31", model.result.phase == "waiting", "\(model.result.phase)")
+    fake.outcome = PairingScannerOutcome(succeeded: false, error: "timeout")
+    model.refresh()
+    check("early-terminal-fails", model.result.phase == "failed"
+        && model.result.error == "timeout", "\(model.result)")
+    // Production fidelity: T1 clears the decision at terminal, so the atomic
+    // card reads nil afterwards — a late card for the finished attempt cannot
+    // exist. The terminal sticks across refreshes and answers nothing.
+    model.refresh()
+    check("terminal-sticks", model.result.phase == "failed"
+        && model.renderCard == nil, "\(model.result)")
+    check("terminal-answers-nothing", model.answer(prompt: 0xCCC, accepted: true) == false
+        && fake.answers.isEmpty)
+}
+
+// 18. Delayed presentation push is ignored (stale observer regression).
+do {
+    let fake = FakeAttempt()
+    let model = AppSharePairingScannerModel(control: fake.control(),
+                                            isPairingEnabled: enabled(true),
+                                            isCameraConfigured: enabled(true))
+    model.present() // presentation 1
+    let firstID = model.presentationID
+    model.present() // presentation 2 revokes 1
+    fake.card = PairingScannerCard(code: "444444", mac: "Stale Mac", prompt: 0xDDD, attempt: 41)
+    fake.livePrompts = [0xDDD]
+    model.pushed(id: firstID) // delayed push for the closed presentation
+    check("stale-push-ignored", model.result.phase == "listening"
+        && model.renderCard == nil, "\(model.result.phase)")
+    model.dismiss(presentation: firstID)
+    check("stale-dismiss-quiet", model.isLive && model.presentationID == 2)
+    model.dismiss()
+    check("current-dismiss-works", !model.isLive)
+}
+
 // 10. Safe-result audit: no secret material in any surfaced string.
 do {
     let fake = FakeAttempt()

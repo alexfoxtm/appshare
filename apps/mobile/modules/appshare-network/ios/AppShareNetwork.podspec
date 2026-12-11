@@ -9,7 +9,7 @@ Pod::Spec.new do |s|
   s.platforms = { :ios => '17.0' }
   s.source = { :path => '.' }
   s.source_files = '*.swift'
-  s.frameworks = 'Network', 'Security', 'CryptoKit'
+  s.frameworks = 'Network', 'Security', 'CryptoKit', 'SwiftUI', 'AVFoundation', 'VisionKit'
   s.swift_version = '5.9'
   s.dependency 'ExpoModulesCore'
   s.pod_target_xcconfig = {
