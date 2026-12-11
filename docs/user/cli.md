@@ -21,7 +21,7 @@ This fork has no public command-line installer yet. The [install page](./install
 | Command                       | Description                                                                                                                                         |
 | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `t3 service`                  | Manage the background service (`install`, `status`, `restart`, `uninstall`, `protect [--undo]`). See [Background service](./background-service.md). |
-| `t3 update [version]`         | This fork has no published t3 CLI to update.                                                                                                          |
+| `t3 update [version]`         | This fork has no published t3 CLI to update.                                                                                                        |
 | `t3 install` / `t3 uninstall` | Install or remove the `t3` launcher and background service (keeps `~/.t3/userdata`).                                                                |
 
 ## Threads, projects, and workflows
