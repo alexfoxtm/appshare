@@ -28,6 +28,7 @@ import {
   useWindowDimensions,
   type ViewStyle,
 } from "react-native";
+import type { ElementRef } from "react";
 import { useNavigation } from "@react-navigation/native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -92,8 +93,18 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
   const [notice, setNotice] = useState<string | null>(null);
 
   const session = useMirrorSession(props.macId);
+  /** Getter-failure lines dismiss independently of action notices. */
+  const [errorDismissed, setErrorDismissed] = useState(false);
+  useEffect(() => {
+    setErrorDismissed(false);
+  }, [session.error]);
   const viewRef = useRef<AppShareMirrorViewHandle | null>(null);
-  const displayRef = useRef<View | null>(null);
+  const displayRef = useRef<ElementRef<typeof Pressable> | null>(null);
+  /** Set synchronously on a successful owned disconnect: the one navigation
+      that follows must not re-confirm, even before React updates. */
+  const leavingRef = useRef(false);
+  /** Last known Mac name, so the dialog never shows a raw id on reconnect. */
+  const lastMacNameRef = useRef<string | null>(null);
 
   const layout = useMemo(
     () =>
@@ -124,7 +135,8 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
   // connection the same line becomes a dismissible banner instead.
   const hasSessionData = session.connection !== null || session.share !== null;
   const fatalError = !session.loading && session.error !== null && !hasSessionData;
-  const bannerError = !session.loading && session.error !== null && !fatalError;
+  const bannerError =
+    !session.loading && session.error !== null && !fatalError && !errorDismissed;
   const showChrome = actionable && !session.loading && !fatalError && !foreignMac;
   const showPicture = showChrome && shareActive;
   const showFit = showPicture && fitAvailable;
@@ -144,7 +156,16 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
   const macName =
     session.connection?.phase === "connected" && session.connection.macId === props.macId
       ? session.connection.macName
-      : props.macId;
+      : (lastMacNameRef.current ?? props.macId);
+
+  useEffect(() => {
+    if (
+      session.connection?.phase === "connected" &&
+      session.connection.macId === props.macId
+    ) {
+      lastMacNameRef.current = session.connection.macName;
+    }
+  }, [session.connection, props.macId]);
   const fitLabel =
     session.share?.phase === "sharing" && session.share.target === "window"
       ? "Fit window"
@@ -160,22 +181,39 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
   });
 
   // Leaving the route while this route owns a live session goes through the
-  // same scoped Disconnect confirmation. A closed, failed, loading or
-  // replaced session never blocks escape.
+  // same scoped Disconnect confirmation. The one navigation that follows a
+  // successful owned disconnect is allowed without re-confirmation, even
+  // before React updates. Leaving this Mac's connecting or closed-willRetry
+  // state cleans up quietly without a dialog; an idle, foreign, failed or
+  // already-closed session never blocks escape and never starts teardown.
   useEffect(() => {
     const unsubscribe = navigation.addListener("beforeRemove", (e) => {
-      if (!isConnectionActionable(sessionRef.current.connection, props.macId)) return;
+      if (leavingRef.current) return;
+      const conn = sessionRef.current.connection;
+      const ownMac = conn !== null && conn.phase !== "idle" && conn.macId === props.macId;
+      if (!ownMac || !isConnectionActionable(conn, props.macId)) {
+        if (ownMac && (conn.phase === "connecting" || (conn.phase === "closed" && conn.willRetry))) {
+          // Best effort only: ownership fails closed inside, and the route
+          // leaves immediately regardless — escape must not wait on getters.
+          e.preventDefault();
+          void sessionRef.current.stopAndDisconnect().catch(() => {});
+          navigation.dispatch(e.data.action);
+        }
+        return;
+      }
       e.preventDefault();
+      const token = sessionRef.current.captureToken();
       Dialog.confirm({
         title: `Disconnect from ${macNameRef.current}?`,
         confirmText: "Disconnect",
         destructive: true,
         onConfirm: () => {
-          void sessionRef.current.stopAndDisconnect().then((message) => {
+          void sessionRef.current.stopAndDisconnect(token).then((message) => {
             if (message !== null) {
               setNotice(message);
               return;
             }
+            leavingRef.current = true;
             navigation.dispatch(e.data.action);
           });
         },
@@ -247,11 +285,18 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
   };
 
   const announceConfirmed = (confirmed: ShareState | null) => {
-    if (screenReader) {
+    // Announce only while this route still owns the session; a replacement
+    // mid-flight must not announce its own share under this Mac's name.
+    if (screenReader && isConnectionActionable(session.connection, props.macId)) {
       AccessibilityInfo.announceForAccessibility(
         `Sharing ${describeShareTarget(confirmed ?? session.share, session.sources)}`,
       );
     }
+  };
+
+  const exitAfterDisconnect = () => {
+    leavingRef.current = true;
+    props.onClose();
   };
 
   const handleFit = () => {
@@ -345,7 +390,9 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
                 labels={showLabels}
                 maxWidth={layout.capsule.maxWidth}
                 acting={session.acting}
+                disconnecting={session.disconnecting}
                 displayButtonRef={displayRef}
+                captureToken={session.captureToken}
                 onOpenDisplay={() => {
                   interact();
                   if (popoverOpen) closePopover();
@@ -355,7 +402,7 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
                   interact();
                   handleFit();
                 }}
-                onDisconnected={props.onClose}
+                onDisconnected={exitAfterDisconnect}
                 onDisconnectError={setNotice}
                 disconnect={session.stopAndDisconnect}
               />
@@ -385,7 +432,9 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
                 labels={showLabels}
                 maxWidth={layout.capsule.maxWidth}
                 acting={session.acting}
+                disconnecting={session.disconnecting}
                 displayButtonRef={displayRef}
+                captureToken={session.captureToken}
                 onOpenDisplay={() => {
                   interact();
                   if (popoverOpen) closePopover();
@@ -395,7 +444,7 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
                   interact();
                   handleFit();
                 }}
-                onDisconnected={props.onClose}
+                onDisconnected={exitAfterDisconnect}
                 onDisconnectError={setNotice}
                 disconnect={session.stopAndDisconnect}
               />
@@ -423,13 +472,19 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
               pointerEvents="box-none"
               className="flex-row items-center gap-2 rounded-2xl bg-danger px-3 py-2"
             >
-              <AppText className="min-w-0 flex-1 text-sm font-t3-medium text-danger-foreground">
+              <AppText
+                pointerEvents="none"
+                className="min-w-0 flex-1 text-sm font-t3-medium text-danger-foreground"
+              >
                 {notice ?? session.error}
               </AppText>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Dismiss notice"
-                onPress={() => setNotice(null)}
+                onPress={() => {
+                  setNotice(null);
+                  setErrorDismissed(true);
+                }}
                 className="size-11 items-center justify-center rounded-full"
               >
                 <SymbolView name="xmark" size={18} tintColorClassName="accent-danger-foreground" />
@@ -458,9 +513,10 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
               showSplitToggle={showSplitToggle}
               splitAtFold={splitAtFold}
               onSplitChange={setSplitAtFold}
-              disabled={session.acting}
+              disabled={session.acting || session.disconnecting}
+              liveOffer={session.sources.window.offer}
               onShareScreen={(displayId) => {
-                if (session.acting) return;
+                if (session.acting || session.disconnecting) return;
                 void session.shareScreen(displayId).then((result) => {
                   if (!result.ok) {
                     setNotice(result.message);
@@ -470,7 +526,7 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
                 });
               }}
               onShareWindowId={(windowId) => {
-                if (session.acting) return;
+                if (session.acting || session.disconnecting) return;
                 void session.shareWindowId(windowId).then((result) => {
                   if (!result.ok) {
                     setNotice(result.message);
@@ -480,7 +536,7 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
                 });
               }}
               onShareWindowChoice={({ offerId, choiceId }) => {
-                if (session.acting) return;
+                if (session.acting || session.disconnecting) return;
                 void session.shareWindowChoice({ offerId, choiceId }).then((result) => {
                   if (!result.ok) {
                     setNotice(result.message);
@@ -587,16 +643,16 @@ function InactiveMirrorPanel(props: {
         <ActivityIndicator accessibilityLabel="Loading the mirror session" color="#ffffff" />
       ) : null}
       <AppText className="text-center text-sm text-white/70">{title}</AppText>
-      {props.loading || props.foreignMac ? null : (
+      {/* Loading always offers an exit: leaving never waits on hung getters,
+          and the removal guard confirms owned sessions while letting foreign,
+          idle or failed ones go without teardown. */}
+      {props.loading || props.foreignMac || props.error !== null || props.closedReason !== null || props.shareEnded ? (
         <View className="flex-row gap-3">
-          {props.error !== null ? (
+          {props.error !== null && !props.loading ? (
             <Button label="Retry" icon="arrow.clockwise" onPress={props.onRetry} />
           ) : null}
           <Button label="Back" icon="chevron.left" tone="secondary" onPress={props.onExit} />
         </View>
-      )}
-      {props.foreignMac ? (
-        <Button label="Back" icon="chevron.left" tone="secondary" onPress={props.onExit} />
       ) : null}
     </View>
   );

@@ -1,0 +1,368 @@
+/**
+ * Round-3 regressions: the real `useMirrorSession` hook against a
+ * controllable fake `AppShareMirror` module — pending shares, delayed
+ * getters, same-Mac replacement, loading exit and post-disconnect guard.
+ * Bounded promises only; no timers, no network, no native bridge.
+ */
+
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vite-plus/test";
+
+import type {
+  ConnectionState,
+  ShareState,
+  Sources,
+} from "../../../modules/appshare-mirror/src/index.ts";
+
+// NOTE: no static import of the hook module here. The contract caches the
+// native module in module state, so each test resets the registry and
+// re-imports the hook — otherwise every test after the first would drive
+// the first test's fake through the stale cache.
+type UseMirrorSession = typeof import("./useMirrorSession").useMirrorSession;
+
+type Deferred<T> = {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+};
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+type Listener = (payload: never) => void;
+
+const mocks = vi.hoisted(() => ({
+  api: null as {
+    emit: (event: string, payload: unknown) => void;
+    calls: string[];
+    live: { connection: ConnectionState | null };
+    snapshot: {
+      connection: Deferred<ConnectionState>;
+      sources: Deferred<Sources>;
+      share: Deferred<ShareState>;
+    };
+    gates: {
+      shareScreen: Deferred<void>;
+      stopSharing: Deferred<void>;
+      disconnect: Deferred<void>;
+      confirmShare: Deferred<ShareState>;
+    };
+  } | null,
+}));
+
+vi.mock("expo", () => ({
+  requireNativeModule: () => mocks.api,
+  requireNativeView: () => () => null,
+}));
+
+const MAC_A = "mac-a";
+const connectedA: ConnectionState = {
+  phase: "connected",
+  macId: MAC_A,
+  macName: "Studio",
+  route: "network",
+};
+const closedA: ConnectionState = {
+  phase: "closed",
+  macId: MAC_A,
+  reason: "userDisconnected",
+  willRetry: false,
+};
+const foreignB: ConnectionState = {
+  phase: "connected",
+  macId: "mac-b",
+  macName: "Other",
+  route: "network",
+};
+const emptySources: Sources = {
+  screen: { offered: false, displays: [], canControl: false },
+  window: { offered: false },
+  siblings: [],
+};
+
+function makeApi() {
+  const listeners: Record<string, Listener[]> = {
+    onConnectionStateChanged: [],
+    onSourcesChanged: [],
+    onShareStateChanged: [],
+  };
+  const calls: string[] = [];
+  const live: { connection: ConnectionState | null } = { connection: null };
+  const snapshot = {
+    connection: deferred<ConnectionState>(),
+    sources: deferred<Sources>(),
+    share: deferred<ShareState>(),
+  };
+  const gates = {
+    shareScreen: deferred<void>(),
+    stopSharing: deferred<void>(),
+    disconnect: deferred<void>(),
+    confirmShare: deferred<ShareState>(),
+  };
+  let connectionCalls = 0;
+  let shareCalls = 0;
+  const api = {
+    startDiscovery: async () => {},
+    stopDiscovery: async () => {},
+    getMacs: async () => [],
+    connect: async () => ({ macId: MAC_A, macName: "Studio" }),
+    disconnect: async () => {
+      calls.push("disconnect");
+      await gates.disconnect.promise;
+    },
+    getConnectionState: () => {
+      connectionCalls += 1;
+      // First call feeds the mount snapshot; later calls are live checks.
+      return connectionCalls === 1 ? snapshot.connection.promise : Promise.resolve(live.connection);
+    },
+    getSources: () => snapshot.sources.promise,
+    shareScreen: async () => {
+      calls.push("shareScreen");
+      await gates.shareScreen.promise;
+    },
+    requestWindowChoices: async () => ({
+      offerId: "",
+      phase: "denied" as const,
+      catalog: "running" as const,
+      choices: [],
+      page: 0,
+      pageCount: 0,
+    }),
+    shareWindowChoice: async () => {},
+    shareWindowId: async () => {},
+    stopSharing: async () => {
+      calls.push("stopSharing");
+      await gates.stopSharing.promise;
+    },
+    getShareState: () => {
+      shareCalls += 1;
+      return shareCalls === 1 ? snapshot.share.promise : gates.confirmShare.promise;
+    },
+    addListener: (event: string, listener: Listener) => {
+      listeners[event]?.push(listener);
+      return { remove: () => {} };
+    },
+    emit: (event: string, payload: unknown) => {
+      for (const listener of listeners[event] ?? []) listener(payload as never);
+    },
+    calls,
+    live,
+    snapshot,
+    gates,
+  };
+  mocks.api = api;
+  return api;
+}
+
+function setup() {
+  const api = makeApi();
+  let useMirrorSession!: UseMirrorSession;
+  const document = { nodeType: 9, addEventListener() {}, removeEventListener() {} };
+  const container = {
+    nodeType: 1,
+    tagName: "DIV",
+    namespaceURI: "http://www.w3.org/1999/xhtml",
+    ownerDocument: document,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  vi.stubGlobal("document", document);
+  vi.stubGlobal("window", { document, HTMLIFrameElement: EventTarget });
+  vi.stubGlobal("expo", { getViewConfig: () => ({}) });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(container as unknown as HTMLElement);
+  let latest: ReturnType<UseMirrorSession> | null = null;
+  function Probe() {
+    latest = useMirrorSession(MAC_A);
+    return null;
+  }
+  return {
+    api,
+    latest: () => {
+      if (latest === null) throw new Error("hook never rendered");
+      return latest;
+    },
+    async ready() {
+      vi.resetModules();
+      ({ useMirrorSession } = await import("./useMirrorSession"));
+    },
+    async render() {
+      await act(async () => {
+        root.render(<Probe />);
+      });
+    },
+    async settle(promise: Promise<unknown>) {
+      await act(async () => {
+        await promise;
+      });
+    },
+    async dispose() {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+async function resolveSnapshot(input: {
+  api: ReturnType<typeof makeApi>;
+  connection?: ConnectionState;
+  share?: ShareState;
+}) {
+  const { api, connection = connectedA, share = { phase: "none" } as ShareState } = input;
+  await act(async () => {
+    api.snapshot.connection.resolve(connection);
+    api.snapshot.sources.resolve(emptySources);
+    api.snapshot.share.resolve(share);
+  });
+}
+
+it("keeps explicit teardown reachable while a share request awaits its first frame", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+
+  let shareResult: unknown;
+  let stopResult: unknown;
+  await act(async () => {
+    void harness.latest().shareScreen("d1").then((result) => {
+      shareResult = result;
+    });
+    void harness.latest().stopAndDisconnect().then((result) => {
+      stopResult = result;
+    });
+  });
+  // The stop path must not wait on the pending share: both proceed.
+  expect(harness.api.calls).toContain("shareScreen");
+  expect(harness.api.calls).toContain("stopSharing");
+  await harness.settle(
+    (async () => {
+      harness.api.gates.stopSharing.resolve();
+      harness.api.gates.disconnect.resolve();
+      harness.api.gates.shareScreen.resolve();
+      harness.api.gates.confirmShare.resolve({ phase: "none" } as ShareState);
+    })(),
+  );
+  expect(stopResult).toBeNull();
+  // The share still completes afterwards instead of being cancelled.
+  expect(shareResult).toEqual({ ok: true, confirmed: { phase: "none" } });
+  expect(harness.api.calls).toEqual(["shareScreen", "stopSharing", "disconnect"]);
+  await harness.dispose();
+});
+
+it("lets an intervening event beat a delayed stale getter", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await act(async () => {
+    harness.api.emit("onConnectionStateChanged", connectedA);
+    harness.api.snapshot.connection.resolve({ phase: "idle" });
+    harness.api.snapshot.sources.resolve(emptySources);
+    harness.api.snapshot.share.resolve({ phase: "none" } as ShareState);
+  });
+  expect(harness.latest().connection).toEqual(connectedA);
+  expect(harness.latest().loading).toBe(false);
+  await harness.dispose();
+});
+
+it("fails a stale confirmation closed when the same Mac reattaches", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+
+  let stopResult: unknown;
+  let stopPromise!: Promise<string | null>;
+  act(() => {
+    stopPromise = harness.latest().stopAndDisconnect();
+    void stopPromise.then((result) => {
+      stopResult = result;
+    });
+  });
+  await act(async () => {
+    // A replaces itself while the stop is in flight.
+    harness.api.emit("onConnectionStateChanged", closedA);
+    harness.api.emit("onConnectionStateChanged", connectedA);
+    harness.api.gates.stopSharing.resolve();
+    await stopPromise;
+  });
+  expect(stopResult).toBe("The connection changed. Nothing was sent.");
+  expect(harness.api.calls).toEqual(["stopSharing"]);
+  await harness.dispose();
+});
+
+it("starts no teardown for a foreign connection while snapshot getters hang", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  // Snapshot getters never resolve: the route is still loading.
+  harness.api.live.connection = foreignB;
+  let stopResult: unknown;
+  await harness.settle(
+    harness.latest().stopAndDisconnect().then((result) => {
+      stopResult = result;
+    }),
+  );
+  expect(stopResult).toBe("This Mac is no longer connected. Nothing was sent.");
+  expect(harness.api.calls).toEqual([]);
+  expect(harness.latest().loading).toBe(true);
+  await harness.dispose();
+});
+
+it("guards the post-disconnect call: disconnect runs exactly once", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+
+  await harness.settle(
+    (async () => {
+      harness.api.gates.stopSharing.resolve();
+      harness.api.gates.disconnect.resolve();
+      expect(await harness.latest().stopAndDisconnect()).toBeNull();
+    })(),
+  );
+  // The native side closed; the route now sees the close.
+  harness.api.live.connection = closedA;
+  await act(async () => {
+    harness.api.emit("onConnectionStateChanged", closedA);
+  });
+  await harness.settle(
+    (async () => {
+      expect(await harness.latest().stopAndDisconnect()).toBe(
+        "This Mac is no longer connected. Nothing was sent.",
+      );
+    })(),
+  );
+  expect(harness.api.calls.filter((call) => call === "disconnect")).toHaveLength(1);
+  await harness.dispose();
+});
+
+it("survives one rejected getter: the others load and listeners stay live", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await act(async () => {
+    harness.api.snapshot.connection.resolve(connectedA);
+    harness.api.snapshot.sources.reject(new Error("locked"));
+    harness.api.snapshot.share.resolve({ phase: "none" } as ShareState);
+  });
+  expect(harness.latest().connection).toEqual(connectedA);
+  expect(harness.latest().error).not.toBeNull();
+  await act(async () => {
+    harness.api.emit("onShareStateChanged", { phase: "switching" } as ShareState);
+  });
+  expect(harness.latest().share).toEqual({ phase: "switching" });
+  await harness.dispose();
+});

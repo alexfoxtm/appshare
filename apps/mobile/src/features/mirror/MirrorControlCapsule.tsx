@@ -15,7 +15,8 @@
  * the module exposes no API for them, so they are not faked.
  */
 
-import { Pressable, View, type RefObject } from "react-native";
+import { Pressable, View } from "react-native";
+import type { ElementRef, Ref } from "react";
 
 import { MOBILE_MOTION, MOBILE_SHAPE } from "../../lib/designTokens";
 import { AppText } from "../../components/ui/AppText";
@@ -23,6 +24,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
+import type { MirrorActionToken } from "./useMirrorSession";
 
 export const MIRROR_CAPSULE_HEIGHT = 56;
 /** Docked top padding inside the deck; the popover accounts the same pad. */
@@ -39,15 +41,19 @@ export function MirrorControlCapsule(props: {
   readonly labels: boolean;
   readonly maxWidth: number;
   readonly acting: boolean;
-  readonly displayButtonRef?: RefObject<View | null>;
+  /** Teardown runs in its own lane: a pending first frame never disables it. */
+  readonly disconnecting: boolean;
+  readonly displayButtonRef?: Ref<ElementRef<typeof Pressable>>;
+  /** Ownership captured when the confirmation opens, checked at confirm. */
+  readonly captureToken: () => MirrorActionToken;
   readonly onOpenDisplay: () => void;
   readonly onFit: () => void;
   readonly onDisconnected: () => void;
   readonly onDisconnectError: (message: string) => void;
-  readonly disconnect: () => Promise<string | null>;
+  readonly disconnect: (token: MirrorActionToken) => Promise<string | null>;
 }) {
   const sizing = useAndroidControlSizing();
-  const disabled = props.acting;
+  const shareDisabled = props.acting || props.disconnecting;
   return (
     <GlassSurface
       glassEffectStyle="regular"
@@ -66,7 +72,7 @@ export function MirrorControlCapsule(props: {
         accessibilityLabel={`Display, ${props.displayName}. Open display options`}
         accessibilityHint="Shows screens and windows to share"
         onPress={props.onOpenDisplay}
-        disabled={disabled}
+        disabled={shareDisabled}
         className={`flex-row items-center justify-center gap-1.5 rounded-full bg-secondary px-3 ${HIT_TARGET}`}
       >
         <SymbolView
@@ -95,7 +101,7 @@ export function MirrorControlCapsule(props: {
           accessibilityLabel={props.fitLabel}
           accessibilityHint={props.fitHint}
           onPress={props.onFit}
-          disabled={disabled}
+          disabled={shareDisabled}
           className={`items-center justify-center rounded-full bg-secondary px-4 ${HIT_TARGET}`}
         >
           <AppText className="text-sm font-t3-medium text-secondary-foreground">Fit</AppText>
@@ -112,12 +118,15 @@ export function MirrorControlCapsule(props: {
         accessibilityLabel={`Disconnect from ${props.macName}`}
         accessibilityHint="Stops sharing and goes back"
         onPress={() => {
+          // Capture ownership when the confirmation opens; the confirm
+          // re-checks it, so a replacement in between fails closed.
+          const token = props.captureToken();
           Dialog.confirm({
             title: `Disconnect from ${props.macName}?`,
             confirmText: "Disconnect",
             destructive: true,
             onConfirm: () => {
-              void props.disconnect().then((message) => {
+              void props.disconnect(token).then((message) => {
                 if (message !== null) {
                   props.onDisconnectError(message);
                   return;
@@ -127,7 +136,7 @@ export function MirrorControlCapsule(props: {
             },
           });
         }}
-        disabled={disabled}
+        disabled={props.disconnecting}
         style={{ marginLeft: 8 }}
         className={`items-center justify-center rounded-full bg-danger px-4 ${HIT_TARGET}`}
       >

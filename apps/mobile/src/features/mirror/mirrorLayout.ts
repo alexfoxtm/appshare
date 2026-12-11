@@ -113,9 +113,11 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
     const hinge = input.hinge as MirrorHinge;
     const creaseLeft = hinge.rect.x - MIRROR_HINGE_CLEARANCE;
     const creaseRight = hinge.rect.x + hinge.rect.width + MIRROR_HINGE_CLEARANCE;
-    // Wholly to the wider side so no button sits on the crease. The side
-    // comes from the hinge centre against the window centre: a landscape
-    // cutout can push the safe-area x past 16 and must not flip the side.
+    // The side follows the hinge centre against the window centre — not the
+    // safe-area x, which a landscape cutout can push past any threshold —
+    // and not the wider usable width. Either side stays off the crease by
+    // construction; a cutout may leave the picked side narrower, never
+    // crossed.
     const hingeCentre = hinge.rect.x + hinge.rect.width / 2;
     const side: "left" | "right" = hingeCentre >= w / 2 ? "left" : "right";
     const leftWidth = clampNonNegative(creaseLeft - left);

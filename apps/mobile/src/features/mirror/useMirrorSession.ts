@@ -55,6 +55,15 @@ export type MirrorActionResult =
   | { readonly ok: true; readonly confirmed: ShareState | null }
   | { readonly ok: false; readonly message: string };
 
+/**
+ * Ownership captured when an intent starts (e.g. when the Disconnect dialog
+ * opens). Checked synchronously before the confirm acts, so an observed
+ * replacement — including same-Mac reattachment, whose close event already
+ * bumped the generation — fails closed instead of tearing down the new
+ * connection.
+ */
+export type MirrorActionToken = { readonly macId: string; readonly gen: number };
+
 function toMessage(value: unknown): string {
   if (isMirrorError(value)) return value.message;
   return value instanceof Error ? value.message : "Something went wrong.";
@@ -76,6 +85,7 @@ export function useMirrorSession(macId: string) {
     unavailableNotice: null,
   });
   const [acting, setActing] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
   const [retry, setRetry] = useState(0);
   const genRef = useRef(0);
 
@@ -143,6 +153,9 @@ export function useMirrorSession(macId: string) {
     })();
     return () => {
       alive = false;
+      // Invalidate pending work synchronously at unmount: a check captured
+      // before this cleanup must not act after the route is gone.
+      genRef.current += 1;
       for (const listener of listeners) listener.remove();
     };
   }, [macId, retry]);
@@ -151,6 +164,11 @@ export function useMirrorSession(macId: string) {
     setSnapshot((prev) => ({ ...prev, loading: true, error: null }));
     setRetry((value) => value + 1);
   }, []);
+
+  /** Capture the current ownership for an intent that confirms later. */
+  const captureToken = useCallback((): MirrorActionToken => {
+    return { macId, gen: genRef.current };
+  }, [macId]);
 
   /** Fail closed: verify this route still owns the live connection. */
   const checkOwnership = useCallback(
@@ -245,39 +263,53 @@ export function useMirrorSession(macId: string) {
   );
 
   /**
-   * Disconnect fails closed: ownership is verified before `stopSharing`,
-   * and re-verified before `disconnect`, so Mac B is never stopped or
-   * disconnected by Mac A's stale confirmation. A rejected stop skips
-   * disconnect and leaves the explicit Disconnect usable for a retry.
+   * Disconnect fails closed: the captured token is checked synchronously
+   * first (a replacement observed after the dialog opened aborts here,
+   * including same-Mac reattachment), then ownership is re-checked before
+   * `stopSharing`, and re-checked again before `disconnect`, so Mac B is
+   * never stopped or disconnected by Mac A's stale confirmation. Teardown
+   * stays out of the share-action lane: a pending first frame never blocks
+   * this path, and this path never blocks share switches. A rejected stop
+   * skips disconnect and leaves the explicit Disconnect usable for a retry.
    */
-  const stopAndDisconnect = useCallback(async (): Promise<string | null> => {
-    const token = { macId, gen: genRef.current };
-    const blocked = await checkOwnership(token);
-    if (blocked !== null) return blocked;
-    setActing(true);
-    try {
+  const stopAndDisconnect = useCallback(
+    async (token?: MirrorActionToken): Promise<string | null> => {
+      if (token !== undefined) {
+        if (token.macId !== macId || token.gen !== genRef.current) {
+          return "The connection changed. Nothing was sent.";
+        }
+      }
+      const live = { macId, gen: genRef.current };
+      const blocked = await checkOwnership(live);
+      if (blocked !== null) return blocked;
+      setDisconnecting(true);
       try {
-        await getAppShareMirror().stopSharing();
+        try {
+          await getAppShareMirror().stopSharing();
+        } catch (value) {
+          return toMessage(value);
+        }
+        const reblocked = await checkOwnership(live);
+        if (reblocked !== null) return reblocked;
+        await getAppShareMirror().disconnect();
+        return null;
       } catch (value) {
         return toMessage(value);
+      } finally {
+        setDisconnecting(false);
       }
-      const reblocked = await checkOwnership(token);
-      if (reblocked !== null) return reblocked;
-      await getAppShareMirror().disconnect();
-      return null;
-    } catch (value) {
-      return toMessage(value);
-    } finally {
-      setActing(false);
-    }
-  }, [checkOwnership, macId]);
+    },
+    [checkOwnership, macId],
+  );
 
   const sources = snapshot.sources ?? emptySources;
   return {
     ...snapshot,
     sources,
     acting,
+    disconnecting,
     reload,
+    captureToken,
     shareScreen,
     shareWindowId,
     shareWindowChoice,

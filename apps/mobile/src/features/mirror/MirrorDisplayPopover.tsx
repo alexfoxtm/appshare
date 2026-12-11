@@ -13,7 +13,7 @@
  * assistive escape gesture. The selected ring uses the theme token.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -53,6 +53,13 @@ export function MirrorDisplayPopover(props: {
   readonly onSplitChange: (value: boolean) => void;
   /** While an action is in flight the rows refuse new taps (no stacking). */
   readonly disabled: boolean;
+  /**
+   * The live window offer from the session. Rows whose offerId matches are
+   * re-gated to its phase, and a new offerId refetches page 0 — a page that
+   * arrived `pending` must not stay disabled after the Mac makes it `ready`,
+   * and a superseded `ready` row must not stay tappable.
+   */
+  readonly liveOffer?: WindowOffer;
   readonly onShareScreen: (displayId: string) => void;
   readonly onShareWindowId: (windowId: number) => void;
   readonly onShareWindowChoice: (opts: { offerId: string; choiceId: string }) => void;
@@ -188,6 +195,7 @@ export function MirrorDisplayPopover(props: {
       {chooserOpen ? (
         <WindowChooserSheet
           onClose={() => setChooserOpen(false)}
+          liveOffer={props.liveOffer}
           onPick={(offerId, choiceId) => {
             setChooserOpen(false);
             props.onShareWindowChoice({ offerId, choiceId });
@@ -202,6 +210,7 @@ export function MirrorDisplayPopover(props: {
 function WindowChooserSheet(props: {
   readonly onClose: () => void;
   readonly onPick: (offerId: string, choiceId: string) => void;
+  readonly liveOffer?: WindowOffer;
   readonly requestWindowChoices: (opts?: {
     catalog?: "running" | "installed";
     page?: number;
@@ -210,37 +219,44 @@ function WindowChooserSheet(props: {
   const [pages, setPages] = useState<WindowOfferPage[]>([]);
   const [pageCount, setPageCount] = useState(0);
   const [loading, setLoading] = useState(true);
+  const liveOfferId = props.liveOffer?.offerId;
 
-  useEffect(() => {
-    let alive = true;
+  const fetchPage = (page: number, reset: boolean) => {
     setLoading(true);
-    void props.requestWindowChoices({ page: 0 }).then((offer) => {
-      if (!alive) return;
-      setPages([{ offerId: offer.offerId, phase: offer.phase, choices: offer.choices }]);
-      setPageCount(offer.pageCount);
-      setLoading(false);
-    });
-    return () => {
-      alive = false;
-    };
-    // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pager loads its first page on open
-  }, []);
-
-  const loadedPages = pages.length;
-  const loadMore = () => {
-    if (loadedPages >= pageCount) return;
-    setLoading(true);
-    void props.requestWindowChoices({ page: loadedPages }).then((offer) => {
-      setPages((prev) => [
-        ...prev,
-        { offerId: offer.offerId, phase: offer.phase, choices: offer.choices },
-      ]);
+    void props.requestWindowChoices({ page }).then((offer) => {
+      const next: WindowOfferPage = {
+        offerId: offer.offerId,
+        phase: offer.phase,
+        choices: offer.choices,
+      };
+      setPages((prev) => (reset ? [next] : [...prev, next]));
       setPageCount(offer.pageCount);
       setLoading(false);
     });
   };
 
-  const rows = flattenOfferPages(pages);
+  // Initial open and every later offer: page 0 of the current offer.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pager (re)loads page 0 on open and on offer change
+  useEffect(() => {
+    fetchPage(0, true);
+  }, [liveOfferId]);
+
+  const loadedPages = pages.length;
+  const loadMore = () => {
+    if (loading || loadedPages >= pageCount) return;
+    fetchPage(loadedPages, false);
+  };
+
+  const rows = useMemo(() => {
+    const live = props.liveOffer;
+    return flattenOfferPages(
+      live === undefined
+        ? pages
+        : pages.map((page) =>
+            page.offerId === live.offerId ? { ...page, phase: live.phase } : page,
+          ),
+    );
+  }, [pages, props.liveOffer]);
   const hasActionable = rows.some((row) => isOfferActionable(row.phase));
 
   return (

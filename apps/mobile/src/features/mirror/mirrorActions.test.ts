@@ -3,7 +3,7 @@
  * Behaviour only: ownership, invalidation, confirmed labels, per-row offers.
  */
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 
 import type {
   ConnectionState,
@@ -21,12 +21,14 @@ import { flattenOfferPages, isOfferActionable } from "./mirrorOffers.ts";
 const sources: Sources = {
   screen: {
     offered: true,
+    canControl: true,
     displays: [
       { id: "d1", name: "Studio Display" },
       { id: "d2", name: "Built-in" },
     ],
     currentDisplayId: "d2",
   },
+  window: { offered: false },
   siblings: [],
 };
 

@@ -7,7 +7,7 @@
  * and safe-area/ keyboard offsets. No source-text assertions.
  */
 
-import { describe, expect, test } from "vitest";
+import { describe, expect, test } from "vite-plus/test";
 
 import { deriveMirrorLayout, type MirrorLayoutInput } from "./mirrorLayout.ts";
 
