@@ -15,6 +15,7 @@ import {
 } from "./features/settings/appearance/AppearancePreferencesProvider";
 import { I18nProvider } from "./i18n/I18nProvider";
 import { useMobileNavigationTheme } from "./lib/useMobileNavigationTheme";
+import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
 import { RootStack } from "./Stack";
 import { appAtomRegistry } from "./state/atom-registry";
 
@@ -41,14 +42,16 @@ function AppContent() {
       <KeyboardProvider statusBarTranslucent>
         <SafeAreaProvider>
           <StatusBar barStyle={themeAppearance === "dark" ? "light-content" : "dark-content"} />
-          <NavigationContainer
-            theme={navigationTheme}
-            onReady={() => {
-              void SplashScreen.hideAsync().catch(() => {});
-            }}
-          >
-            <RootStack />
-          </NavigationContainer>
+          <NativeLayoutMetricsProvider>
+            <NavigationContainer
+              theme={navigationTheme}
+              onReady={() => {
+                void SplashScreen.hideAsync().catch(() => {});
+              }}
+            >
+              <RootStack />
+            </NavigationContainer>
+          </NativeLayoutMetricsProvider>
           <Dialog.Host />
           <OverlayPortalHost />
         </SafeAreaProvider>
