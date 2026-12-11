@@ -125,6 +125,13 @@ export type AppSharePairingCopy = Readonly<Record<string, string>>;
 export interface AppSharePairingOptions {
   /** The mounted PairingAnchor's Fabric tag. The native screen requires it. */
   readonly anchorTag?: number;
+  /**
+   * The non-secret token of that mount, also set as the anchor view's
+   * `testID`. Native refuses a view that does not carry it, so a recycled
+   * Fabric tag cannot stand in for another mount. Never a QR value, digits or
+   * a route.
+   */
+  readonly mountToken?: string;
   readonly selectedPeer?: string;
   readonly copy?: AppSharePairingCopy;
 }

@@ -265,6 +265,25 @@ describe("AppShare connection seam", () => {
         environmentId: "appshare-mac-1-node",
       },
     });
+    // Asymmetric: bytes 0x00…0x1F. A wrong endianness, byte selection or bit
+    // order would not produce this Mac ID.
+    expect(
+      AppShare.decodePairingReply(
+        JSON.stringify({
+          ...success,
+          appId: "000G40R40M30E209",
+          macKey: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+        }),
+      ),
+    ).toEqual({
+      _tag: "paired",
+      result: {
+        peer: "mac-1-node",
+        appId: "000G40R40M30E209",
+        macKey: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+        environmentId: "appshare-mac-1-node",
+      },
+    });
     const refused = [
       { ...success, extra: "field" },
       { ...success, environmentId: "appshare-other" },

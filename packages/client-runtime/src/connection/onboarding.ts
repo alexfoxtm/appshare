@@ -259,7 +259,9 @@ export type AppSharePairingSave =
   | { readonly _tag: "registered"; readonly environmentId: EnvironmentId }
   /** Native saved the Mac, but this app has no record of it. */
   | { readonly _tag: "not-added"; readonly environmentId: EnvironmentId }
-  /** The record exists, but compatibility or enabling did not finish. */
+  /** A platform-owned record already exists, so this app skipped the write. */
+  | { readonly _tag: "skipped"; readonly environmentId: EnvironmentId }
+  /** A record exists, but compatibility or enabling did not finish. */
   | { readonly _tag: "partial"; readonly environmentId: EnvironmentId };
 
 /**
@@ -296,8 +298,16 @@ export const registerAppSharePairing = Effect.fn(
     Effect.map((added) => (added ? ("added" as const) : ("existing" as const))),
     Effect.orElseSucceed(() => "failed" as const),
   );
-  if (saved === "failed") return { _tag: "not-added", environmentId } as const;
-  if (saved === "existing") return { _tag: "registered", environmentId } as const;
+  if (saved === "failed") {
+    // A failed upsert does not prove absence: a previous record can survive a
+    // failed overwrite or readback. Read the catalog instead of asserting.
+    const survives = (yield* SubscriptionRef.get(registry.entries)).has(environmentId);
+    return survives
+      ? ({ _tag: "partial", environmentId } as const)
+      : ({ _tag: "not-added", environmentId } as const);
+  }
+  // The platform-owned ID guard skips the write; nothing was added here.
+  if (saved === "existing") return { _tag: "skipped", environmentId } as const;
   const compatible = yield* registry.setCompatibility(environmentId, null).pipe(
     Effect.as("done" as const),
     Effect.orElseSucceed(() => "failed" as const),

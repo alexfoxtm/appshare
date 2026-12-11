@@ -157,7 +157,7 @@ export function useRemoteConnections() {
       Dialog.alert(
         m(msg("Remove from this device?")),
         `${m(
-          msg`Forget ${{ name: environment.environmentLabel }} and its cached threads on this device.`,
+          msg`Remove ${{ name: environment.environmentLabel }} from this app and delete its cached threads on this device.`,
         )}\n\n${m(RELAY_REMOVAL_ACCOUNT_NOTE[registration])}`,
         [cancel, remove],
       );
@@ -166,7 +166,7 @@ export function useRemoteConnections() {
     Dialog.alert(
       m(msg("Remove from this device?")),
       m(
-        msg`Forget ${{ name: environment.environmentLabel }} and its cached threads on this device. Switch it off instead to keep it saved.`,
+        msg`Remove ${{ name: environment.environmentLabel }} from this app and delete its cached threads on this device. This doesn't delete anything on the machine it runs on. Switch it off instead to keep it saved.`,
       ),
       [{ text: m(msg("Cancel")), style: "cancel" }, remove],
     );

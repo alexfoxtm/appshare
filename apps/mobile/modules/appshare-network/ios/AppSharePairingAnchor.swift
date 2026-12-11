@@ -28,7 +28,8 @@ import ExpoModulesCore
 import UIKit
 
 final class AppSharePairingAnchorView: ExpoView {
-    func route(copy overrides: [String: String]) -> PairingHostRoute {
+    func route(copy overrides: [String: String],
+               isRegistered: @escaping @MainActor () -> Bool) -> PairingHostRoute {
         guard let window, !window.isHidden, let scene = window.windowScene,
               scene.activationState == .foregroundActive || scene.activationState == .foregroundInactive,
               let initial = owningViewController ?? window.rootViewController,
@@ -40,7 +41,8 @@ final class AppSharePairingAnchorView: ExpoView {
         copy.applyPresenterCopy(overrides)
         return .ready { model, events in
             AppSharePairingHostController(model: model, copy: copy, anchor: self,
-                                          window: window, scene: scene, presenter: presenter, events: events)
+                                          window: window, scene: scene, presenter: presenter,
+                                          isAnchorRegistered: isRegistered, events: events)
         }
     }
 
@@ -56,5 +58,16 @@ final class AppSharePairingAnchorView: ExpoView {
 
 extension UIViewController: PairingWindowedController {
     var pairingWindow: UIWindow? { viewIfLoaded?.window }
+}
+
+/// The non-secret token that binds a pairing request to one mounted anchor.
+/// JS sets it as the view's `testID`, which Fabric stores in
+/// `accessibilityIdentifier`, and sends the same value with `scanAndPair`.
+/// It never carries QR content, comparison digits or a route.
+enum PairingAnchorMount {
+    static func token(of view: AppSharePairingAnchorView) -> String? {
+        guard let value = view.accessibilityIdentifier, !value.isEmpty else { return nil }
+        return value
+    }
 }
 #endif

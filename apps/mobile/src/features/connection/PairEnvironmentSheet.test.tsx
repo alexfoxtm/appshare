@@ -8,9 +8,11 @@ import { PairEnvironmentSheet } from "./PairEnvironmentSheet";
 const harness = vi.hoisted(() => ({
   available: false,
   anchorTag: null as unknown,
-  scanCalls: [] as Array<{ anchorTag: number; copy?: Record<string, string> }>,
+  anchorTestIDs: [] as Array<string | undefined>,
+  scanCalls: [] as Array<{ anchorTag: number; mountToken: string; copy?: Record<string, string> }>,
   result: undefined as unknown,
   pending: undefined as Promise<unknown> | undefined,
+  respond: undefined as ((input: unknown) => Promise<unknown>) | undefined,
   sheetDismissDisabled: [] as Array<boolean | undefined>,
 }));
 
@@ -20,13 +22,14 @@ vi.mock("expo", async () => {
     requireOptionalNativeModule: () => ({}),
     requireNativeView: () =>
       React.forwardRef(function FakeAnchor(
-        props: { readonly onLayout?: () => void },
+        props: { readonly onLayout?: () => void; readonly testID?: string },
         ref: unknown,
       ) {
         React.useImperativeHandle(ref as never, () => ({ fakeAnchor: true }));
         React.useEffect(() => {
+          harness.anchorTestIDs.push(props.testID);
           props.onLayout?.();
-        }, [props.onLayout]);
+        }, [props.onLayout, props.testID]);
         return null;
       }),
   };
@@ -85,10 +88,14 @@ vi.mock("../../connection/runtime", () => ({
 }));
 
 vi.mock("../../state/use-atom-command", () => ({
-  useAtomCommand: () => async (input: { anchorTag: number; copy?: Record<string, string> }) => {
-    harness.scanCalls.push(input);
-    return harness.pending ?? harness.result;
-  },
+  useAtomCommand:
+    () =>
+    async (input: { anchorTag: number; mountToken: string; copy?: Record<string, string> }) => {
+      harness.scanCalls.push(input);
+      return harness.respond === undefined
+        ? (harness.pending ?? harness.result)
+        : await harness.respond(input);
+    },
 }));
 
 function setup(onClose: () => void = () => {}) {
@@ -120,9 +127,11 @@ const registered = { _tag: "Success", value: { _tag: "registered", environmentId
 afterEach(() => {
   harness.available = false;
   harness.anchorTag = null;
+  harness.anchorTestIDs.length = 0;
   harness.scanCalls.length = 0;
   harness.result = undefined;
   harness.pending = undefined;
+  harness.respond = undefined;
   harness.sheetDismissDisabled.length = 0;
 });
 
@@ -162,8 +171,14 @@ it("sends the mounted tag once, disables dismissal while pending and closes on s
     sheet.button("Scan your Mac's code")?.click();
   });
   expect(harness.scanCalls).toEqual([
-    { anchorTag: 42, copy: expect.objectContaining({ screenTitle: "Pair a Mac" }) },
+    {
+      anchorTag: 42,
+      mountToken: expect.any(String),
+      copy: expect.objectContaining({ screenTitle: "Pair a Mac" }),
+    },
   ]);
+  // The token the command names is the one the mounted view carries.
+  expect(harness.anchorTestIDs.at(-1)).toBe(harness.scanCalls[0]!.mountToken);
   expect(harness.sheetDismissDisabled.at(-1)).toBe(true);
 
   await act(async () => {
@@ -230,8 +245,54 @@ it("says setup did not finish when the record exists but enabling failed", async
   harness.result = { _tag: "Success", value: { _tag: "partial", environmentId: "mac" } };
   using sheet = setup();
   await sheet.press("Scan your Mac's code");
-  expect(sheet.text()).toContain("Your Mac is saved and added, but setup didn't finish.");
+  expect(sheet.text()).toContain("Your Mac is saved and listed here, but setup didn't finish.");
   expect(sheet.text()).not.toContain("Connected");
+});
+
+it("does not claim a platform-owned record was added", async () => {
+  harness.available = true;
+  harness.anchorTag = 42;
+  harness.result = { _tag: "Success", value: { _tag: "skipped", environmentId: "mac" } };
+  using sheet = setup();
+  await sheet.press("Scan your Mac's code");
+  expect(sheet.text()).toContain("managed by the platform and wasn't added here.");
+  expect(sheet.text()).not.toContain("Connected");
+});
+
+it("does not let a stale completion dismiss a newer sheet", async () => {
+  harness.available = true;
+  harness.anchorTag = 42;
+  const held: Array<(value: unknown) => void> = [];
+  harness.respond = () =>
+    new Promise((resolve) => {
+      held.push(resolve);
+    });
+  let closedA = 0;
+  let closedB = 0;
+  const a = setup(() => {
+    closedA += 1;
+  });
+  await act(async () => {
+    a.button("Scan your Mac's code")?.click();
+  });
+  // The first mount disappears while its scan is held.
+  a[Symbol.dispose]();
+  const b = setup(() => {
+    closedB += 1;
+  });
+  await act(async () => {
+    b.button("Scan your Mac's code")?.click();
+  });
+  await act(async () => {
+    held[0]!(registered);
+  });
+  expect(closedA).toBe(0);
+  expect(closedB).toBe(0);
+  await act(async () => {
+    held[1]!(registered);
+  });
+  expect(closedB).toBe(1);
+  b[Symbol.dispose]();
 });
 
 it("stays silent on an interrupt and generic on a defect", async () => {

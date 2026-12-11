@@ -51,6 +51,7 @@ const shared = vi.hoisted(() => ({
   pairingAvailable: true,
   scanCalls: [] as Array<unknown>,
   scanReplyFor: undefined as ((options: unknown) => string | Promise<string>) | undefined,
+  failNextRegister: false,
   scanReply: JSON.stringify({
     ok: true,
     peer: "mac-1-node",
@@ -191,10 +192,22 @@ vi.mock("../lib/runtime", async () => {
     });
     const registrationStore = Persistence.ConnectionRegistrationStore.of({
       register: (registration, routes) =>
-        Ref.update(targets, (current) => [
-          ...current.filter((target) => target.environmentId !== registration.target.environmentId),
-          ...routes,
-        ]),
+        shared.failNextRegister
+          ? Effect.suspend(() => {
+              shared.failNextRegister = false;
+              return Effect.fail(
+                new Persistence.ConnectionPersistenceError({
+                  operation: "register-connection",
+                  message: "persist failed",
+                }),
+              );
+            })
+          : Ref.update(targets, (current) => [
+              ...current.filter(
+                (target) => target.environmentId !== registration.target.environmentId,
+              ),
+              ...routes,
+            ]),
       setRoutes: (environmentId, routes) =>
         Ref.update(targets, (current) => [
           ...current.filter((target) => target.environmentId !== environmentId),
@@ -412,6 +425,7 @@ const resetRecorded = () => {
   shared.pairingAvailable = true;
   shared.scanCalls.length = 0;
   shared.scanReplyFor = undefined;
+  shared.failNextRegister = false;
   shared.scanReply = JSON.stringify({
     ok: true,
     peer: "mac-1-node",
@@ -532,7 +546,7 @@ describe("mobile connection runtime", () => {
       const first = runAtomCommand(
         registry,
         scanPairing,
-        { anchorTag: 11 },
+        { anchorTag: 11, mountToken: "mount-a" },
         {
           reportFailure: false,
         },
@@ -540,7 +554,7 @@ describe("mobile connection runtime", () => {
       const second = runAtomCommand(
         registry,
         scanPairing,
-        { anchorTag: 22 },
+        { anchorTag: 22, mountToken: "mount-b" },
         {
           reportFailure: false,
         },
@@ -587,5 +601,93 @@ describe("mobile connection runtime", () => {
       expect((yield* SubscriptionRef.get(registry.entries)).size).toBe(0);
       yield* Scope.close(scope, Exit.void);
     }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("keeps a held flight from a remount that reuses the same tag", () =>
+    Effect.gen(function* () {
+      resetRecorded();
+      const gates: Array<(reply: string) => void> = [];
+      const presented: Array<{ tag: number; token: string | undefined }> = [];
+      shared.scanReplyFor = (options) => {
+        const { anchorTag, mountToken } = options as {
+          readonly anchorTag: number;
+          readonly mountToken?: string;
+        };
+        presented.push({ tag: anchorTag, token: mountToken });
+        return new Promise<string>((resolve) => gates.push(resolve));
+      };
+      const registry = yield* Effect.acquireRelease(
+        Effect.sync(() => AtomRegistry.make()),
+        (registry) => Effect.sync(() => registry.dispose()),
+      );
+      const first = runAtomCommand(
+        registry,
+        scanPairing,
+        { anchorTag: 33, mountToken: "mount-a" },
+        { reportFailure: false },
+      );
+      yield* awaitCondition("first mount presented", () => gates.length === 1);
+      // The first mount is still held; a replacement gets the same number.
+      const second = runAtomCommand(
+        registry,
+        scanPairing,
+        { anchorTag: 33, mountToken: "mount-b" },
+        { reportFailure: false },
+      );
+      yield* awaitCondition("replacement presented", () => gates.length === 2);
+      expect(presented).toEqual([
+        { tag: 33, token: "mount-a" },
+        { tag: 33, token: "mount-b" },
+      ]);
+      gates[0]!(shared.scanReply);
+      gates[1]!(JSON.stringify({ ok: false, error: "busy" }));
+      const firstResult = yield* Effect.promise(() => first);
+      const secondResult = yield* Effect.promise(() => second);
+      expect(firstResult._tag).toBe("Success");
+      expect(secondResult._tag).toBe("Failure");
+      if (secondResult._tag === "Failure") {
+        const error = Cause.squash(secondResult.cause);
+        expect(isAppShareError(error) ? error.code : undefined).toBe("busy");
+      }
+    }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
+  );
+
+  it.effect(
+    "reads back a surviving record after a failed upsert instead of asserting absence",
+    () =>
+      Effect.gen(function* () {
+        resetRecorded();
+        const scope = yield* Scope.make();
+        const context = yield* Layer.buildWithScope(layerConnection, scope);
+        const registry = Context.get(context, EnvironmentRegistry.EnvironmentRegistry);
+        const provideRegistry = Effect.provideService(
+          EnvironmentRegistry.EnvironmentRegistry,
+          registry,
+        );
+        const paired = {
+          peer: "mac-1-node",
+          appId: APP_ID,
+          macKey: MAC_KEY,
+          environmentId: ENVIRONMENT_ID,
+        };
+        expect(
+          yield* ConnectionOnboarding.registerAppSharePairing(paired).pipe(provideRegistry),
+        ).toEqual({ _tag: "registered", environmentId: ENVIRONMENT_ID });
+        shared.failNextRegister = true;
+        expect(
+          yield* ConnectionOnboarding.registerAppSharePairing(paired).pipe(provideRegistry),
+        ).toEqual({ _tag: "partial", environmentId: ENVIRONMENT_ID });
+        // A different Mac with no surviving record is honestly absent.
+        shared.failNextRegister = true;
+        const otherId = EnvironmentId.make("appshare-mac-2-node");
+        expect(
+          yield* ConnectionOnboarding.registerAppSharePairing({
+            ...paired,
+            peer: "mac-2-node",
+            environmentId: otherId,
+          }).pipe(provideRegistry),
+        ).toEqual({ _tag: "not-added", environmentId: otherId });
+        yield* Scope.close(scope, Exit.void);
+      }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
   );
 });

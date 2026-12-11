@@ -21,6 +21,8 @@ const onboardingScheduler = createAtomCommandScheduler();
 export interface ScanPairingInput {
   /** The mounted PairingAnchor's Fabric tag; the sheet never calls this without one. */
   readonly anchorTag: number;
+  /** The non-secret token of the mounting sheet; native checks the view carries it. */
+  readonly mountToken: string;
   readonly selectedPeer?: string;
   readonly copy?: AppShareConnection.AppSharePairingCopy;
   readonly expectedEnvironmentId?: EnvironmentId;
@@ -31,11 +33,12 @@ export const scanPairing = createRuntimeCommand(connectionAtomRuntime, {
   scheduler: onboardingScheduler,
   concurrency: {
     mode: "singleFlight",
-    // The native screen is one presentation at a time, and the anchor identifies
-    // the calling sheet: a shared scheduler must never hand one sheet's result
-    // to another. Nothing secret enters the key.
+    // One flight per mount, not per numeric tag: a recycled Fabric tag must
+    // never join or inherit an earlier mount's result. Nothing secret enters
+    // the key; the token is a non-secret UI handle.
     key: (input: ScanPairingInput) =>
       JSON.stringify([
+        input.mountToken,
         input.anchorTag,
         input.selectedPeer ?? null,
         input.expectedEnvironmentId ?? null,
@@ -52,6 +55,7 @@ export const scanPairing = createRuntimeCommand(connectionAtomRuntime, {
     }
     const paired = yield* appShare.value.scan({
       anchorTag: input.anchorTag,
+      mountToken: input.mountToken,
       ...(input.selectedPeer === undefined ? {} : { selectedPeer: input.selectedPeer }),
       ...(input.copy === undefined ? {} : { copy: input.copy }),
     });

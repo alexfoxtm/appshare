@@ -3,7 +3,7 @@ import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import { T, msg, useGT } from "gt-react-native";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { findNodeHandle, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -13,7 +13,7 @@ import { scanPairing } from "../../connection/onboarding";
 import { isAppSharePairingAvailable } from "../../connection/runtime";
 import { m } from "../../i18n/messages";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { PairingAnchor, isPairingAnchorTag } from "./PairingAnchor";
+import { PairingAnchor, isPairingAnchorTag, newMountToken } from "./PairingAnchor";
 import { appSharePairingErrorText } from "./pairing";
 
 const isAppShareError = Schema.is(AppShareConnection.AppShareError);
@@ -27,12 +27,24 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
   const gt = useGT();
   const scanAvailable = isAppSharePairingAvailable();
   const scanPairingMutation = useAtomCommand(scanPairing, { reportFailure: false });
+  // This mount's identity, never reused. It keys the command and rides the
+  // anchor view, so a recycled Fabric tag cannot join or stand in for it.
+  const [mountToken] = useState(() => newMountToken());
   const anchorRef = useRef<unknown>(null);
   // A ref, not state: two presses in one frame must not both reach the command.
   const scanningRef = useRef(false);
+  const mountedRef = useRef(true);
   const [anchorTag, setAnchorTag] = useState<number | null>(null);
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps a ref in step with this mount's lifetime so a held native reply cannot dismiss a newer sheet
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // The tag comes from the mounted Fabric view, never from a guess. A view
   // that unmounts or reports anything but a positive int32 disables Scan.
@@ -51,6 +63,7 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
     try {
       const result = await scanPairingMutation({
         anchorTag: anchorTagForCall,
+        mountToken,
         copy: {
           screenTitle: gt`Pair a Mac`,
           cancel: gt`Cancel`,
@@ -62,6 +75,9 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
           failedBody: gt`Pairing didn't finish. Try again, or cancel.`,
         },
       });
+      // A completion that arrives after this sheet unmounted must not close
+      // a newer sheet that the parent may have opened.
+      if (!mountedRef.current) return;
       if (AsyncResult.isSuccess(result)) {
         if (result.value._tag === "registered") {
           props.onClose();
@@ -71,10 +87,16 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
               msg`Your Mac is saved on this device but wasn't added. Ask your Mac for a new code and scan again.`,
             ),
           );
+        } else if (result.value._tag === "skipped") {
+          setError(
+            m(
+              msg`Your Mac is saved, but this connection is managed by the platform and wasn't added here.`,
+            ),
+          );
         } else {
           setError(
             m(
-              msg`Your Mac is saved and added, but setup didn't finish. Check Connections, then ask your Mac for a new code and scan again.`,
+              msg`Your Mac is saved and listed here, but setup didn't finish. Check Connections, then ask your Mac for a new code and scan again.`,
             ),
           );
         }
@@ -108,6 +130,7 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
               readAnchorTag(node);
             }}
             style={{ position: "absolute", width: 1, height: 1 }}
+            testID={mountToken}
           />
         )}
         {scanAvailable && (scanning || anchorTag !== null) ? (
