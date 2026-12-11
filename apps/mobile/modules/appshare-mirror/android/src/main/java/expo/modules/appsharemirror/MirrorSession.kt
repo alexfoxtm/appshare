@@ -9,6 +9,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
@@ -51,7 +52,9 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
   data class Sources(
     val screenOffered: Boolean = false,
     val displayId: String? = null,
+    val displays: List<MirrorMirrorGrant.Display> = emptyList(),
     val canControl: Boolean = false,
+    val inputPaused: Boolean = false,
     val windowOffered: Boolean = false,
   )
 
@@ -157,6 +160,29 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
   private var localCursor = true
   private var fps = 60
 
+  /**
+   * The last kind 2 this connection sent, cleared with the epoch that
+   * owned it. The share requests read its viewer-mode generation, display
+   * offer and input grant.
+   */
+  private var windowList: MirrorWindowList? = null
+
+  /**
+   * The one-shot viewer-mode generation a request already used. The host
+   * rotates the generation after every begin or reject; a repeated request
+   * with the old one is refused here before it reaches the Mac.
+   */
+  private var reservedGeneration: String? = null
+
+  /**
+   * The viewer-mode generation and share generation of the pending
+   * first-frame request, so a rejection or timeout settles it and never a
+   * replacement.
+   */
+  private var pendingRequestGeneration: String? = null
+  private var pendingRequestShareGeneration: Int? = null
+  private var pendingTimeout: Job? = null
+
   // MARK: - Connection (§4.2)
 
   private fun requireTransport(): MirrorTransport {
@@ -174,6 +200,10 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
     // queues behind this turn instead of opening immediately.
     val entry = shareMutex.withLock {
       connectEpoch += 1
+      // The cached list and its one-shot generation belonged to the epoch
+      // that just ended. A new Mac must never inherit the previous offer.
+      windowList = null
+      reservedGeneration = null
       // A second connect retires the current share in the same critical
       // section as the epoch bump: admission closes and the share is gone
       // together, before any I/O.
@@ -185,6 +215,9 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
       val turn = enqueueTransportTurn { runConnectTurn(epoch, macId, macName, release, transport) }
       ConnectEntry(epoch, displaced, hadShare, turn)
     }
+    // The old Mac's sources are gone with its epoch; publish the empty set
+    // before this connect can suspend.
+    sources = Sources()
     entry.displaced?.completeExceptionally(MirrorModuleError("cancelled", "Cancelled."))
     // The retire cleared the share; now clear the mounted view. The press is
     // already consumed above, so this sends no second release.
@@ -244,6 +277,15 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
     if (!shareMutex.withLock { connectEpoch == epoch }) {
       return Result.failure(MirrorModuleError("superseded", "A newer connect took its place."))
     }
+    // Inbound messages belong to this connect's epoch. A handler left by an
+    // earlier turn drops what arrives after the epoch moved, so a queued
+    // window list cannot land on a later session.
+    transport.onMessage = { kind, payload ->
+      scope.launch(Dispatchers.Main) {
+        // The epoch is read under the same mutex that moves it.
+        if (shareMutex.withLock { connectEpoch == epoch }) handleMessage(kind, payload)
+      }
+    }
     // T3: open.
     try {
       transport.open(macId)
@@ -302,11 +344,96 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
     }
   }
 
+  // MARK: - Inbound (§7.1)
+
+  /**
+   * One message the transport read. Only the window list acts so far;
+   * pictures and goodbye land with the decoder and the transport.
+   */
+  private suspend fun handleMessage(kind: MirrorWireKind, payload: ByteArray) {
+    when (kind) {
+      MirrorWireKind.WINDOW_LIST -> {
+        val list = parseMirrorWindowList(payload)
+        // A list that cannot be read is a withdrawal, not a reason to keep
+        // the previous offer: nothing may fall back to legacy from it.
+        if (list == null) withdrawWindowList() else applyWindowList(list)
+      }
+      else -> Unit
+    }
+  }
+
+  /**
+   * Publishes what kind 2 lets Mirror do now, by the one eligibility rule,
+   * and settles the pending first-frame request when the Mac definitively
+   * rejected it or withdrew the offer. A replacement share is untouched.
+   */
+  private suspend fun applyWindowList(list: MirrorWindowList) {
+    val eligibility = mirrorEligibility(list)
+    val pending = shareMutex.withLock {
+      windowList = list
+      val reserved = reservedGeneration
+      if (reserved != null && list.viewerModes?.generation != reserved) {
+        reservedGeneration = null
+      }
+      val modes = list.viewerModes
+      val rejected = list.locked == true || list.offConsole == true ||
+        (modes != null && (!modes.offersMirror || (modes.note != null && modes.active != "mirror")))
+      if (rejected && pendingRequestGeneration != null &&
+        pendingShareGeneration == pendingRequestShareGeneration
+      ) {
+        retireShareLocked()
+      } else {
+        null
+      }
+    }
+    if (pending != null) {
+      pending.completeExceptionally(MirrorModuleError("notOffered", "This Mac is not offering that."))
+      onShareEnded?.invoke()
+    }
+    publishSources(eligibility)
+  }
+
+  /** A kind 2 this module cannot read: drop the offer, settle as withdrawn. */
+  private suspend fun withdrawWindowList() {
+    val pending = shareMutex.withLock {
+      windowList = null
+      reservedGeneration = null
+      if (pendingRequestGeneration != null &&
+        pendingShareGeneration == pendingRequestShareGeneration
+      ) {
+        retireShareLocked()
+      } else {
+        null
+      }
+    }
+    if (pending != null) {
+      pending.completeExceptionally(MirrorModuleError("notOffered", "This Mac is not offering that."))
+      onShareEnded?.invoke()
+    }
+    publishSources(MirrorEligibility())
+  }
+
+  /** The one place sources are written, from the same eligibility the writes read. */
+  private fun publishSources(eligibility: MirrorEligibility) {
+    sources = Sources(
+      screenOffered = eligibility.share != MirrorEligibility.Share.NONE,
+      displayId = eligibility.displayId,
+      displays = eligibility.displays,
+      canControl = eligibility.canControl,
+      inputPaused = eligibility.inputPaused,
+      windowOffered = eligibility.windowOffered,
+    )
+  }
+
   suspend fun disconnect() {
     var owned = 0
     var macId: String? = null
     val pending = shareMutex.withLock {
       connectEpoch += 1
+      // Same invalidation as a connect: the cached offer belongs to the
+      // epoch that just ended.
+      windowList = null
+      reservedGeneration = null
       owned = connectEpoch
       macId = when (val current = connection) {
         is Connection.Connected -> current.macId
@@ -316,6 +443,9 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
       }
       retireShareLocked()
     }
+    // The epoch moved: the old Mac's list and sources are no longer this
+    // session's. Published before the close can suspend.
+    sources = Sources()
     pending?.completeExceptionally(MirrorModuleError("cancelled", "Cancelled."))
     onShareEnded?.invoke()
     try {
@@ -354,16 +484,33 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
     return turn
   }
 
-  private suspend fun beginShare(target: String, send: suspend (MirrorTransport) -> Unit) {
+  private suspend fun beginShare(
+    target: String,
+    epoch: Int? = null,
+    requestGeneration: String? = null,
+    send: suspend (MirrorTransport) -> Unit,
+  ) {
     val transport = requireTransport()
     // The waiter is registered before the send, in the same critical
     // section that opens the generation: a frame that arrives inside the
     // send still finds its waiter. Admission is the first statement here:
-    // a share may start only while the connected epoch is current.
+    // a share may start only while the connected epoch is current, and,
+    // when the write was composed from a list, the epoch that published it.
     val deferred = CompletableDeferred<Unit>()
     shareMutex.withLock {
-      if (connectedEpoch == 0 || connectedEpoch != connectEpoch) {
+      if (connectedEpoch == 0 || connectedEpoch != connectEpoch ||
+        (epoch != null && connectedEpoch != epoch)
+      ) {
         throw MirrorModuleError("notConnected", "Not connected to this Mac.")
+      }
+      // The viewer-mode generation is single-use: the host rotates it on
+      // every begin or reject, so a second request with the cached one is
+      // refused here before it reaches the Mac.
+      if (requestGeneration != null) {
+        if (reservedGeneration == requestGeneration) {
+          throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+        }
+        reservedGeneration = requestGeneration
       }
       shareGeneration += 1
       val generation = shareGeneration
@@ -372,6 +519,8 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
       )
       pendingShare = deferred
       pendingShareGeneration = generation
+      pendingRequestGeneration = requestGeneration
+      pendingRequestShareGeneration = if (requestGeneration == null) null else generation
       lastFrame = null
       share = Share.Starting(target)
       // The decoder callbacks capture this generation; callbacks from an
@@ -380,6 +529,15 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
       // delivery order behind anything already queued.
       decoder.onFirstFrame = { size -> scope.launch(Dispatchers.Main) { didDrawFirstFrame(size, generation) } }
       decoder.onPictureSizeChanged = { size -> scope.launch(Dispatchers.Main) { didChangePictureSize(size, generation) } }
+      pendingTimeout?.cancel()
+      if (requestGeneration != null) {
+        // A Mac that neither draws nor answers must not leave the caller
+        // waiting forever. The timeout settles only this generation's waiter.
+        pendingTimeout = scope.launch {
+          delay(10_000)
+          failShare(generation, MirrorModuleError("timeout", "The Mac did not answer in time."))
+        }
+      }
       // Reserve the start write on the ordered wire stream, synchronously
       // at admission: a stop that follows the start waits for this write
       // instead of overtaking it. The body runs on Dispatchers.Main, never
@@ -407,10 +565,78 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
     deferred.await()
   }
 
-  suspend fun shareScreen(displayId: String?) {
-    // Kind 216 when the host offers mirror; kind 6 on a Mac with no
-    // viewerModes (§7.1). The transport picks by the live window list.
-    beginShare("screen") { transport -> transport.send(MirrorWireKind.VIEWER_MODE_REQUEST, null) }
+  /** The current kind 2 with the epoch that owns it, read under the mutex. */
+  private suspend fun currentOffer(): Pair<Int, MirrorWindowList>? = shareMutex.withLock {
+    if (connectedEpoch == 0 || connectedEpoch != connectEpoch) {
+      null
+    } else {
+      windowList?.let { connectedEpoch to it }
+    }
+  }
+
+  /**
+   * Marks a one-shot viewer-mode generation used, under the mutex and only
+   * for the epoch that published it.
+   */
+  private suspend fun reserve(requestGeneration: String, epoch: Int): Boolean =
+    shareMutex.withLock {
+      if (connectEpoch != epoch || connectedEpoch != epoch ||
+        reservedGeneration == requestGeneration
+      ) {
+        false
+      } else {
+        reservedGeneration = requestGeneration
+        true
+      }
+    }
+
+  suspend fun shareScreen(displayId: String?, control: Boolean? = null) {
+    // One eligibility rule for publication and writes: kind 216 for a
+    // viewer-mode list, kind 6 Desktop only for a genuine legacy one (§7.1).
+    val offer = currentOffer()
+      ?: throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+    val (epoch, list) = offer
+    when (mirrorEligibility(list).share) {
+      MirrorEligibility.Share.NONE ->
+        throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+      MirrorEligibility.Share.LEGACY_DESKTOP -> {
+        if (displayId != null || control == true) {
+          throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+        }
+        val payload = MirrorStreamSource.Desktop.payload()
+        beginShare("screen", epoch = epoch) { transport ->
+          transport.send(MirrorWireKind.SELECT_SOURCE, payload)
+        }
+      }
+      MirrorEligibility.Share.VIEWER_MODE -> {
+        val modes = list.viewerModes
+        val mirror = modes?.mirror
+        // A Control change on the running Mirror capture is the host's
+        // regrant: same picture generation, no restart, only keyframe
+        // recovery. It opens no share generation and keeps readiness.
+        if (control != null && modes?.active == "mirror" && mirror != null && mirror.valid &&
+          (displayId == null || displayId == mirror.display)
+        ) {
+          val request = mirrorViewerModeRequest(list, mirror.display, control)
+            ?: throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+          val payload = request.payload()
+          val active = transport
+          if (connection !is Connection.Connected || active == null ||
+            !reserve(request.generation, epoch)
+          ) {
+            throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+          }
+          active.send(MirrorWireKind.VIEWER_MODE_REQUEST, payload)
+          return
+        }
+        val request = mirrorViewerModeRequest(list, displayId, control)
+          ?: throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+        val payload = request.payload()
+        beginShare("screen", epoch = epoch, requestGeneration = request.generation) { transport ->
+          transport.send(MirrorWireKind.VIEWER_MODE_REQUEST, payload)
+        }
+      }
+    }
   }
 
   suspend fun shareWindow(offerId: String, choiceId: String) {
@@ -428,12 +654,18 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
     // and notify the view immediately after unlocking, then join the
     // reserved job. Transport I/O stays outside the lock.
     val (displaced, stopTurn) = shareMutex.withLock {
+      // A viewer-mode list owns the source on the Mac: kind 6 `none` does not
+      // stop Mirror (it only stops a scoped window share, and the server
+      // drops kind 6 without a publication grant), so that stop stays local.
+      // A genuine legacy list is the device's own source choice.
+      val negotiated = windowList?.viewerModes != null
       val displaced = retireShareLocked()
       val active = transport
+      val payload = if (negotiated) null else MirrorStreamSource.None.payload()
       val turn = enqueueWireWrite {
-        if (active == null) return@enqueueWireWrite
+        if (active == null || payload == null) return@enqueueWireWrite
         try {
-          active.send(MirrorWireKind.SELECT_SOURCE, null)
+          active.send(MirrorWireKind.SELECT_SOURCE, payload)
         } catch (error: CancellationException) {
           throw error
         } catch (error: Exception) {
@@ -457,6 +689,10 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
     shareGeneration += 1
     decoder.onFirstFrame = null
     decoder.onPictureSizeChanged = null
+    pendingRequestGeneration = null
+    pendingRequestShareGeneration = null
+    pendingTimeout?.cancel()
+    pendingTimeout = null
     val pending = pendingShare
     pendingShare = null
     lastFrame = null
@@ -499,6 +735,10 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
       }
       val deferred = if (pendingShareGeneration == generation) pendingShare else null
       pendingShare = null
+      pendingRequestGeneration = null
+      pendingRequestShareGeneration = null
+      pendingTimeout?.cancel()
+      pendingTimeout = null
       Triple(id, target, deferred)
     } ?: return
     // Queued behind the state change: the view revalidates the id against

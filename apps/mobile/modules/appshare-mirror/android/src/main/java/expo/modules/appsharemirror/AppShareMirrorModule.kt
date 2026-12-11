@@ -68,7 +68,10 @@ class AppShareMirrorModule : Module() {
 
     AsyncFunction("shareScreen").Coroutine { options: Map<String, Any?>? ->
       ensureObservers()
-      session.shareScreen(options?.get("displayId") as? String)
+      session.shareScreen(
+        options?.get("displayId") as? String,
+        options?.get("control") as? Boolean,
+      )
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("requestWindowChoices") { options: Map<String, Any?>? ->
@@ -206,13 +209,18 @@ class AppShareMirrorModule : Module() {
     is MirrorSession.Share.Ended -> mapOf("phase" to "ended", "reason" to current.reason)
   }
 
-  private fun sourcesPayload(): Map<String, Any?> = mapOf(
-    "screen" to mapOf(
-      "offered" to session.sources.screenOffered,
-      "displays" to emptyList<Map<String, Any>>(),
-      "canControl" to session.sources.canControl,
-    ),
-    "window" to mapOf("offered" to session.sources.windowOffered),
-    "siblings" to emptyList<Map<String, Any>>(),
-  )
+  private fun sourcesPayload(): Map<String, Any?> {
+    val sources = session.sources
+    val screen = buildMap<String, Any?> {
+      put("offered", sources.screenOffered)
+      put("displays", sources.displays.map { mapOf("id" to it.id, "name" to it.name) })
+      put("canControl", sources.canControl)
+      sources.displayId?.let { put("currentDisplayId", it) }
+    }
+    return mapOf(
+      "screen" to screen,
+      "window" to mapOf("offered" to sources.windowOffered),
+      "siblings" to emptyList<Map<String, Any>>(),
+    )
+  }
 }

@@ -26,18 +26,185 @@ enum MirrorWireKind: Int {
   case viewerModeRequest = 216 // out: `{ generation, mode: "mirror", display, control }`
 }
 
-/// What the module takes from a kind 2 `WindowList`: the mirror grant's
-/// displays and display, the window picker, the windows, `locked` and
-/// `offConsole`. Decoded by the transport and handed over whole.
+/// What the module takes from a kind 2 `WindowList`: the viewer-mode offer,
+/// the Mirror grant inside it, and the lock flags. A subset of the host's
+/// `StreamProtocol.WindowList` (`Switcher.swift`); other keys are ignored,
+/// so a newer host never breaks an older module.
 struct MirrorWindowList: Decodable {
-  // Kept open: later rounds map the host's exact JSON. Unknown fields are
-  // ignored so a newer host never breaks an older module.
-  var displays: [MirrorDisplay]?
-  var display: String?
+  var viewerModes: MirrorViewerModeState?
+  /// The Mac shows a placeholder, not its windows; no share can start.
+  var locked: Bool?
+  /// With `locked`: another user's session owns the Mac's console.
+  var offConsole: Bool?
+  /// The host chose the one window. A list with this and no viewer modes is
+  /// not a legacy host: kind 6 needs the recipient's current grant.
+  var scopedWindow: Bool?
+}
 
-  struct MirrorDisplay: Decodable {
-    var id: String?
-    var name: String?
+/// The host's `ViewerModeState`: one offer generation, the modes it offers,
+/// which one is active, and the Mirror grant while Mirror is active.
+struct MirrorViewerModeState: Decodable, Equatable {
+  var generation: String
+  var offered: [String]
+  var active: String?
+  var note: String?
+  var mirror: MirrorMirrorGrant?
+
+  /// True while this list offers Mirror.
+  var offersMirror: Bool { offered.contains("mirror") }
+}
+
+/// The host's `ViewerMirrorState`: the Mirror display offer and this
+/// connection's capture and input grants.
+struct MirrorMirrorGrant: Decodable, Equatable {
+  struct Display: Decodable, Equatable {
+    var id: String
+    var name: String
+    var role: String?
+  }
+
+  var displays: [Display]
+  var display: String
+  var canControl: Bool
+  /// The live input grant. View-only shares and older hosts omit it.
+  var controlScope: String?
+  var inputPaused: Bool?
+  /// The capture's identity, stable across offer and input changes.
+  var pictureScope: String?
+  var automaticControl: Bool?
+
+  static let maxDisplays = 32
+  static let zeroUUID = "00000000-0000-0000-0000-000000000000"
+
+  /// Lowercase 8-4-4-4-12 UUID, 36 ASCII bytes: the host's
+  /// `ScopedField.validToken`, which `WindowPickerMessage.isLowercaseUUID` follows.
+  static func isLowercaseUUID(_ token: String) -> Bool {
+    guard token.count == 36, token == token.lowercased(),
+      let parsed = UUID(uuidString: token)
+    else { return false }
+    return parsed.uuidString.lowercased() == token
+  }
+
+  static func isDisplayID(_ id: String) -> Bool {
+    isLowercaseUUID(id) && id != zeroUUID
+  }
+
+  /// The host's own validity rule (`ViewerMirrorState.valid`): a bounded,
+  /// unique display list that contains the selected display, and scopes
+  /// that are what they claim. A grant that fails it grants nothing. The
+  /// host also checks `workspaces`, which this subtree does not decode
+  /// (review L3): a drift risk only, since the host never emits an invalid one.
+  var valid: Bool {
+    let ids = displays.map(\.id)
+    return ids.count <= Self.maxDisplays
+      && Set(ids).count == ids.count
+      && ids.contains(display)
+      && ids.allSatisfy(Self.isDisplayID)
+      && (controlScope.map { canControl && Self.isLowercaseUUID($0) } ?? true)
+      && (pictureScope.map {
+        Self.isDisplayID($0) && $0 != controlScope && !ids.contains($0)
+      } ?? true)
+  }
+}
+
+/// Kind 216 `ViewerModeRequest` as the host parses it (`ViewerModeRequest.parse`):
+/// at most 256 bytes, a lowercase UUID generation, `mode` "mirror", and a
+/// display only when it is one the offer lists.
+struct MirrorViewerModeRequest: Encodable, Equatable {
+  var generation: String
+  var mode: String
+  var display: String?
+  var control: Bool?
+}
+
+/// Composes the kind 216 a screen share sends, or nil when this list does not
+/// let it: no Mirror offer, a malformed generation, a display the offer does
+/// not list, or Control when the grant cannot give it. `displayId` nil means
+/// the display the Mac already shows.
+func mirrorViewerModeRequest(
+  windowList: MirrorWindowList, displayId: String?, control: Bool?
+) -> MirrorViewerModeRequest? {
+  guard let modes = windowList.viewerModes, modes.offersMirror,
+    MirrorMirrorGrant.isLowercaseUUID(modes.generation)
+  else { return nil }
+  guard let mirror = modes.mirror else {
+    // A mode switch before any Mirror grant: no display to name, and the
+    // host cannot give Control without one. An explicit view-only is kept;
+    // nil alone lets the host's automatic Control decide
+    // (`HostViewerModeSession.begin`).
+    guard displayId == nil, control != true else { return nil }
+    return MirrorViewerModeRequest(
+      generation: modes.generation, mode: "mirror", control: control)
+  }
+  guard mirror.valid else { return nil }
+  let display = displayId ?? mirror.display
+  guard mirror.displays.contains(where: { $0.id == display }) else { return nil }
+  // One rule with what `getSources` publishes: Control needs the grant
+  // and unpaused input.
+  if control == true, !mirror.canControl || mirror.inputPaused == true { return nil }
+  return MirrorViewerModeRequest(
+    generation: modes.generation, mode: "mirror", display: display, control: control)
+}
+
+/// What one kind 2 lets this connection do, by a single rule for what
+/// `getSources` publishes and what `shareScreen`/`stopSharing` send.
+struct MirrorEligibility: Equatable {
+  enum Share: Equatable {
+    case none
+    /// A genuine legacy list: kind 6 carries the source.
+    case legacyDesktop
+    /// A viewer-mode list: kind 216 carries the request.
+    case viewerMode
+  }
+
+  var share: Share = .none
+  var displayId: String?
+  var displays: [MirrorMirrorGrant.Display] = []
+  var canControl = false
+  var inputPaused = false
+  var windowOffered = false
+}
+
+/// The one eligibility rule. A locked or off-console Mac offers nothing.
+/// A viewer-mode list offers Mirror only with a current generation and a
+/// valid Mirror grant. A list with no viewer modes is legacy only when it is
+/// not scoped: a scoped list without them is locked, remote or unpaired, and
+/// its kind 6 needs the recipient's current grant.
+func mirrorEligibility(_ list: MirrorWindowList) -> MirrorEligibility {
+  if list.locked == true || list.offConsole == true { return MirrorEligibility() }
+  guard let modes = list.viewerModes else {
+    guard list.scopedWindow != true else { return MirrorEligibility() }
+    return MirrorEligibility(share: .legacyDesktop)
+  }
+  guard modes.offersMirror, MirrorMirrorGrant.isLowercaseUUID(modes.generation) else {
+    return MirrorEligibility()
+  }
+  if let mirror = modes.mirror, !mirror.valid { return MirrorEligibility() }
+  let mirror = modes.mirror
+  return MirrorEligibility(
+    share: .viewerMode,
+    displayId: mirror?.display,
+    displays: mirror?.displays ?? [],
+    canControl: mirror?.canControl == true && mirror?.inputPaused != true,
+    inputPaused: mirror?.inputPaused == true,
+    windowOffered: modes.offered.contains("windows"))
+}
+
+/// The host's `StreamSource` (kind 6), in the JSON Swift's Codable gives it:
+/// `{"desktop":{}}`, `{"window":{"_0":id}}` or `{"none":{}}`.
+enum MirrorStreamSource: Equatable {
+  case none
+  case desktop
+  case window(UInt32)
+
+  func payload() -> Data? {
+    let body: [String: Any]
+    switch self {
+    case .none: body = ["none": [String: Any]()]
+    case .desktop: body = ["desktop": [String: Any]()]
+    case let .window(id): body = ["window": ["_0": Int(id)]]
+    }
+    return try? JSONSerialization.data(withJSONObject: body)
   }
 }
 

@@ -78,7 +78,8 @@ public final class AppShareMirrorModule: Module {
       Task { @MainActor in
         do {
           let displayId = options?["displayId"] as? String
-          try await self.session.shareScreen(displayId: displayId)
+          let control = options?["control"] as? Bool
+          try await self.session.shareScreen(displayId: displayId, control: control)
           promise.resolve()
         } catch let error as MirrorModuleError {
           promise.reject(error.code, error.message)
@@ -254,12 +255,14 @@ public final class AppShareMirrorModule: Module {
   }
 
   private func sourcesPayload(_ sources: MirrorSession.Sources) -> [String: Any] {
-    [
-      "screen": [
-        "offered": sources.screenOffered,
-        "displays": [[String: Any]](),
-        "canControl": sources.canControl,
-      ] as [String: Any],
+    var screen: [String: Any] = [
+      "offered": sources.screenOffered,
+      "displays": sources.displays.map { ["id": $0.id, "name": $0.name] as [String: Any] },
+      "canControl": sources.canControl,
+    ]
+    if let displayId = sources.displayId { screen["currentDisplayId"] = displayId }
+    return [
+      "screen": screen,
       "window": ["offered": sources.windowOffered] as [String: Any],
       "siblings": [[String: Any]](),
     ]
