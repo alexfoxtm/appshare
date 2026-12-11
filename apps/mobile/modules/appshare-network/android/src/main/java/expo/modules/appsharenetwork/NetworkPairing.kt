@@ -13,6 +13,7 @@ import sill.protocol.Pairing
 import sill.protocol.Tls
 import sill.protocol.TokenProof
 import java.net.SocketTimeoutException
+import java.util.concurrent.CompletionStage
 
 /**
  * The engine operations pairing and dialing need. It is deliberately
@@ -28,6 +29,10 @@ interface PairingEngine {
    * by the engine itself.
    */
   fun dial(peerId: String, timeoutMs: Long = 0L): NetBridge?
+
+  /** Also ends the wait when the owning attempt settles. */
+  fun dial(peerId: String, timeoutMs: Long, settlement: CompletionStage<*>): NetBridge? =
+    dial(peerId, timeoutMs)
 
   /** Closes the bridge's handle. Idempotent in the engine. */
   fun release(handle: String)
@@ -116,7 +121,8 @@ class PairingExchange(
     if (status.state != "running") throw NetError("not-running")
     val peer = status.peers.singleOrNull { it.id == invite.nodeID }
     if (peer == null || !peer.online) throw NetError("peer-offline")
-    val bridge = engine.dial(invite.nodeID, io.dialTimeoutMs()) ?: throw NetError("no-path")
+    io.requireActive()
+    val bridge = engine.dial(invite.nodeID, io.dialTimeoutMs(), io.settlement) ?: throw NetError("no-path")
     io.attachBridge(bridge)
     // The identity is minted here, after the bridge is held, under the
     // attempt lock, never for an invalid invite, an offline peer, a session

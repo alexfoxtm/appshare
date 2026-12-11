@@ -23,6 +23,7 @@ import sill.protocol.Tls
 import sill.protocol.TokenProof
 import sill.protocol.Wire
 import java.net.Socket
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
@@ -81,6 +82,8 @@ class NetworkPairingTest {
     var identityCalls = 0
       private set
     val sockets = mutableListOf<Socket>()
+
+    override val settlement = CompletableFuture<Unit>()
 
     override fun dialTimeoutMs(): Long = 5_000
 

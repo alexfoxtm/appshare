@@ -10,6 +10,7 @@ import java.net.Socket
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermission
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -500,17 +501,23 @@ class EmbeddedController(
      * One bridge, or null. [timeoutMs] bounds the caller's wait. An in-flight
      * native dial still occupies the engine executor until it returns.
      */
-    fun dial(peerId: String, timeoutMs: Long = 0L): NetBridge? = dial(peerId) { result ->
-        if (Thread.interrupted()) throw InterruptedException()
-        if (timeoutMs <= 0) result.get() else result.get(timeoutMs, TimeUnit.MILLISECONDS)
-    }
+    fun dial(peerId: String, timeoutMs: Long = 0L): NetBridge? = dial(peerId, timeoutMs, null)
+
+    internal fun dial(peerId: String, timeoutMs: Long, settlement: CompletionStage<*>?): NetBridge? =
+        dial(peerId, settlement) { result ->
+            if (Thread.interrupted()) throw InterruptedException()
+            if (timeoutMs <= 0) result.get() else result.get(timeoutMs, TimeUnit.MILLISECONDS)
+        }
 
     internal fun dial(
         peerId: String,
+        settlement: CompletionStage<*>? = null,
         await: (CompletableFuture<NetBridge?>) -> NetBridge?,
     ): NetBridge? {
         val ticket = epoch.get()
         val result = CompletableFuture<NetBridge?>()
+        // Register before enqueueing so an already-settled attempt cannot start a native dial.
+        settlement?.whenComplete { _, _ -> result.complete(null) }
         exec.execute {
             try {
                 if (result.isDone || !alive || epoch.get() != ticket) return@execute

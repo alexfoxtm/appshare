@@ -6,6 +6,8 @@ import sill.protocol.PairComparison
 import sill.protocol.PairResult
 import sill.protocol.PairedMac
 import java.net.Socket
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -59,6 +61,8 @@ fun interface DeadlineScheduler {
  * mint a key, keep a socket, or send a proof.
  */
 interface AttemptIo {
+  val settlement: CompletionStage<Unit>
+
   /** Time left before this attempt's one deadline, at least 1 ms. */
   fun dialTimeoutMs(): Long
 
@@ -281,6 +285,8 @@ class PairingCoordinator(
     var exchangeStarted = false
     var deadline: AutoCloseable? = null
     private val deadlineAt = now() + deadlineMs
+    private val settledSignal = CompletableFuture<Unit>()
+    override val settlement: CompletionStage<Unit> get() = settledSignal
     private var bridge: NetBridge? = null
     private var socket: Socket? = null
 
@@ -384,6 +390,7 @@ class PairingCoordinator(
       if (settled) return
       settled = true
       current = null
+      settledSignal.complete(Unit)
       try {
         releaseLocked()
       } finally {
@@ -395,6 +402,7 @@ class PairingCoordinator(
     private fun settleSuccessLocked(mac: PairedMac) {
       settled = true
       current = null
+      settledSignal.complete(Unit)
       try {
         releaseLocked()
       } finally {
