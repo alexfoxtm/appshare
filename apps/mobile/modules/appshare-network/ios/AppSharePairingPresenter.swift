@@ -3,7 +3,7 @@ import Foundation
 
 @MainActor
 protocol PairingBoundaryPort: AnyObject {
-    func startNativePairing(link: EmbeddedPairLink, selectedPeer: String?, onResult: @escaping (String) -> Void) -> Int
+    func startNativePairing(link: EmbeddedPairLink, selectedPeer: String?, onResult: @escaping (String) -> Void) -> Int?
     func currentCard() -> PairingCoordinator.DisplayedCard?
     func answerCard(prompt: UInt64, accepted: Bool) -> Bool
     func dismissCard(attempt: Int) -> Bool
@@ -169,12 +169,16 @@ final class PairingPresentationDriver {
     }
 
     private func startIfRecognized() {
-        guard lease.acceptsInput, lease.attempt == nil, let boundary, let model,
+        guard lease.acceptsInput, lease.attempt == nil, let model,
               model.result.phase == "recognized" else { return }
         // React can remove or move the initiating view between appearance and
         // QR recognition. Recheck on main before taking the secret.
         guard host?.hasCallerOwnership == true else {
             callerUnavailable()
+            return
+        }
+        guard let boundary else {
+            requestClose()
             return
         }
         guard var link = model.consumeLink() else { return }
@@ -183,6 +187,10 @@ final class PairingPresentationDriver {
             // One attempt per driver. A weak reference to this exact driver
             // fences both early callbacks and callbacks from an old lease.
             DispatchQueue.main.async { [weak self] in self?.didReceive(reply) }
+        }
+        guard let attempt else {
+            requestClose()
+            return
         }
         lease.attempt = attempt
         model.noteStartedAttempt(attempt)
@@ -353,14 +361,25 @@ extension AppShareNetworkModule: PairingBoundaryPort {
 
     func startPairingPresentation(options: [String: Any]?, promise: Promise) {
         guard let parsed = PairingPresentationSlot.admit(options, resolve: { promise.resolve($0) }) else { return }
+        // The non-secret mount token names the anchor instance; the numeric tag
+        // alone can name a replacement view. It is not part of the screen
+        // options and never carries QR content, digits or a route. Omitted
+        // tokens keep the older admission shape; this app always sends one.
+        let expectedMount = (options?["mountToken"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         DispatchQueue.main.async { [weak self] in
-            guard let self else {
+            guard let self, self.ownsPairingPresentation() else {
                 promise.resolve(NetworkPairing.safeError("cancelled"))
                 return
             }
             self.pairingPresentation.present(parsed, boundary: self, route: { tag in
                 guard let context = self.appContext,
                       let anchor = context.findView(withTag: tag, ofType: AppSharePairingAnchorView.self) else {
+                    return .unavailable
+                }
+                // A tag can name a replacement view before the first lookup.
+                // Reject it before any presentation; the original identity
+                // check stays in the registered closure below.
+                if let expectedMount, PairingAnchorMount.token(of: anchor) != expectedMount {
                     return .unavailable
                 }
                 return anchor.route(copy: parsed.copy) { [weak context, weak anchor] in

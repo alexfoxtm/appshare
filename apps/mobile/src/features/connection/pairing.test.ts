@@ -1,14 +1,30 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import { readAppSharePairingOffer } from "./pairing";
+import { appSharePairingErrorText } from "./pairing";
 
-describe("readAppSharePairingOffer", () => {
-  it.effect("keeps the node, fingerprint and secret of a pasted AppShare offer", () => {
-    const offer = "appshare://network-pair?v=1&node=mac-1&pin=482913&secret=s3cret";
-    expect(readAppSharePairingOffer(offer)).toBe(offer);
-    expect(readAppSharePairingOffer(" https://mac.example#token=abc ")).toBeNull();
-    expect(readAppSharePairingOffer("")).toBeNull();
+const generic = "Pairing didn't finish. Try again.";
+
+describe("appSharePairingErrorText", () => {
+  it.effect("is silent on cancel and on a busy native screen", () => {
+    expect(appSharePairingErrorText("cancelled")).toBeNull();
+    expect(appSharePairingErrorText("busy")).toBeNull();
+    return Effect.void;
+  });
+
+  it.effect("gives every anchor refusal fixed copy", () => {
+    for (const code of ["anchor-required", "anchor-unavailable", "not-presentable"]) {
+      const text = appSharePairingErrorText(code);
+      expect(text).toBe("Couldn't open the scanner here. Try again.");
+      expect(text).not.toContain(code);
+    }
+    return Effect.void;
+  });
+
+  it.effect("never echoes an unknown native code", () => {
+    expect(appSharePairingErrorText("something-native")).toBe(generic);
+    expect(appSharePairingErrorText("invalid-reply")).toBe(generic);
+    expect(appSharePairingErrorText("")).toBe(generic);
     return Effect.void;
   });
 });

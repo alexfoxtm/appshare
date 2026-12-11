@@ -3,6 +3,7 @@ package expo.modules.appsharenetwork
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import sill.protocol.Json
@@ -50,8 +51,11 @@ class AppShareNetworkModule : Module() {
 
     Events("onPairingChanged")
 
-    AsyncFunction("call") { request: String ->
-      if (!supported()) Json.write(AndroidSupport.unsupportedReply()) else network().callEnvelope(request)
+    AsyncFunction("call").Coroutine { request: String ->
+      if (!supported()) Json.write(AndroidSupport.unsupportedReply())
+      // Admit the operation on Expo's default modules queue. The logout wait
+      // suspends only after the engine work is enqueued.
+      else network().callEnvelope(request)
     }
 
     Function("getMacs") {

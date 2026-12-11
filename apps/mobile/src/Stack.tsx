@@ -2,6 +2,7 @@ import { createNativeStackNavigator } from "@react-navigation/native-stack";
 
 import { ConnectionsRouteScreen } from "./features/connection/ConnectionsRouteScreen";
 import { MirrorRouteScreen } from "./features/mirror/MirrorRouteScreen";
+import { SettingsAppShareNetworkRouteScreen } from "./features/settings/appshare-network/SettingsAppShareNetworkRouteScreen";
 import { SettingsAppearanceRouteScreen } from "./features/settings/SettingsAppearanceRouteScreen";
 import {
   SettingsOpenSourceLicenseRouteScreen,
@@ -12,6 +13,7 @@ export type RootStackParamList = {
   Connections: undefined;
   Mirror: { macId: string };
   SettingsAppearance: undefined;
+  SettingsAppShareNetwork: undefined;
   SettingsOpenSourceLicenses: undefined;
   SettingsOpenSourceLicense: { entryKey: string };
 };
@@ -37,6 +39,10 @@ export function RootStack() {
         options={{ orientation: "all", gestureEnabled: false }}
       />
       <Stack.Screen name="SettingsAppearance" component={SettingsAppearanceRouteScreen} />
+      <Stack.Screen
+        name="SettingsAppShareNetwork"
+        component={SettingsAppShareNetworkRouteScreen}
+      />
       <Stack.Screen
         name="SettingsOpenSourceLicenses"
         component={SettingsOpenSourceLicensesRouteScreen}

@@ -201,7 +201,10 @@ class PairingCoordinator(
   }
 
   private fun run(attempt: Attempt) {
-    if (!isCurrent(attempt)) return
+    synchronized(lock) {
+      if (current !== attempt || attempt.settled) return
+      attempt.exchangeStarted = true
+    }
     try {
       val result = exchange(attempt.invite, attempt::onComparison, attempt::commit, attempt)
       attempt.finish(result)
@@ -210,10 +213,6 @@ class PairingCoordinator(
     } finally {
       attempt.invite.close()
     }
-  }
-
-  private fun isCurrent(attempt: Attempt): Boolean = synchronized(lock) {
-    current === attempt && !attempt.settled
   }
 
   private fun onDeadline(attempt: Attempt) {
@@ -239,6 +238,7 @@ class PairingCoordinator(
     var line: PairComparison? = null
     var decision = Decision.NONE
     var settled = false
+    var exchangeStarted = false
     var deadline: AutoCloseable? = null
     private val deadlineAt = now() + deadlineMs
     private var bridge: NetBridge? = null
@@ -349,6 +349,7 @@ class PairingCoordinator(
     }
 
     private fun releaseLocked() {
+      if (!exchangeStarted) invite.close()
       deadline?.close()
       deadline = null
       val shown = line

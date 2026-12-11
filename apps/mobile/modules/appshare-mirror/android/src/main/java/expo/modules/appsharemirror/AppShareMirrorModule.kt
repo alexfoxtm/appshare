@@ -1,9 +1,14 @@
 package expo.modules.appsharemirror
 
+import com.facebook.react.bridge.ReactContext
+import com.facebook.react.common.LifecycleState
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /**
  * `AppShareMirror`: functions and events for Macs, the connection and what
@@ -12,10 +17,24 @@ import expo.modules.kotlin.modules.ModuleDefinition
  * `get…()`, so a screen that mounts late never waits for an event.
  */
 class AppShareMirrorModule : Module() {
-  private val session: MirrorSession get() = MirrorSessionStore.session
+  private val owner = Any()
+  private val lifetime get() = MirrorSessionStore.lifetime
+  private val session: MirrorSession
+    get() = MirrorSessionStore.get(appContext.reactContext ?: throw MirrorModuleError("cancelled", "Cancelled."))
 
   override fun definition() = ModuleDefinition {
     Name("AppShareMirror")
+
+    OnCreate {
+      val react = appContext.reactContext as? ReactContext
+      lifetime.create(owner, react?.lifecycleState == LifecycleState.RESUMED)
+    }
+    OnActivityEntersForeground { lifetime.resume(owner) }
+    OnActivityEntersBackground { lifetime.pause(owner) }
+    OnDestroy {
+      lifetime.destroy(owner)
+      CoroutineScope(Dispatchers.Main).launch { removeObservers() }
+    }
 
     Events(
       "onMacsChanged",
@@ -43,10 +62,11 @@ class AppShareMirrorModule : Module() {
     // from there, and the view reads the session state there too.
 
     AsyncFunction("connect").Coroutine { macId: String ->
+      val foreground = lifetime.foreground(owner)
       ensureObservers()
       // The saved name for this Mac resolves here (round 4); today the id
       // stands in so the state machine is testable without the store.
-      session.connect(macId, macId)
+      session.connect(macId, macId, foreground)
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("disconnect").Coroutine { ->
@@ -141,7 +161,16 @@ class AppShareMirrorModule : Module() {
 
   }
 
-  private var observersInstalled = false
+  private var observed: MirrorSession? = null
+  private val connectionObserver: (MirrorSession.Connection) -> Unit = {
+    if (lifetime.isModule(owner)) sendEvent("onConnectionStateChanged", connectionPayload())
+  }
+  private val shareObserver: (MirrorSession.Share) -> Unit = {
+    if (lifetime.isModule(owner)) sendEvent("onShareStateChanged", sharePayload())
+  }
+  private val sourcesObserver: (MirrorSession.Sources) -> Unit = {
+    if (lifetime.isModule(owner)) sendEvent("onSourcesChanged", sourcesPayload())
+  }
 
   /**
    * Installs the session observers on first use. Every call below runs on
@@ -153,11 +182,21 @@ class AppShareMirrorModule : Module() {
    * on Expo's asynchronous main queue, publishes `connecting` first.
    */
   private fun ensureObservers() {
-    if (observersInstalled) return
-    observersInstalled = true
-    session.onConnection = { sendEvent("onConnectionStateChanged", connectionPayload()) }
-    session.onShare = { sendEvent("onShareStateChanged", sharePayload()) }
-    session.onSources = { sendEvent("onSourcesChanged", sourcesPayload()) }
+    if (!lifetime.isModule(owner)) throw MirrorModuleError("cancelled", "Cancelled.")
+    if (observed != null) return
+    val current = session
+    observed = current
+    current.onConnection = connectionObserver
+    current.onShare = shareObserver
+    current.onSources = sourcesObserver
+  }
+
+  private fun removeObservers() {
+    val current = observed ?: return
+    if (current.onConnection === connectionObserver) current.onConnection = null
+    if (current.onShare === shareObserver) current.onShare = null
+    if (current.onSources === sourcesObserver) current.onSources = null
+    observed = null
   }
 
   private fun anchorOf(options: Map<String, Any?>?): MirrorGeometry.Point? {

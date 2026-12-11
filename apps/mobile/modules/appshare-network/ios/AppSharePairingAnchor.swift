@@ -59,4 +59,15 @@ final class AppSharePairingAnchorView: ExpoView {
 extension UIViewController: PairingWindowedController {
     var pairingWindow: UIWindow? { viewIfLoaded?.window }
 }
+
+/// The non-secret token that binds a pairing request to one mounted anchor.
+/// JS sets it as the view's `testID`, which Fabric stores in
+/// `accessibilityIdentifier`, and sends the same value with `scanAndPair`.
+/// It never carries QR content, comparison digits or a route.
+enum PairingAnchorMount {
+    static func token(of view: AppSharePairingAnchorView) -> String? {
+        guard let value = view.accessibilityIdentifier, !value.isEmpty else { return nil }
+        return value
+    }
+}
 #endif

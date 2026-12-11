@@ -1,16 +1,27 @@
 package sill.protocol
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermission
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+
+/** Bound for waiting on one logout's terminal evidence; past it the outcome is unknown. */
+private const val LOGOUT_WAIT_MS = 10_000L
+internal const val ACCOUNT_SAVED = "saved"
+internal const val ACCOUNT_REMOVED = "removed"
 
 class NetError(val code: String) : Exception(code)
 
@@ -73,6 +84,64 @@ data class AccountSnapshot(
         }
     }
 }
+
+/**
+ * Terminal evidence for one exact logout request, tied by [generation].
+ * [Pending] means the request had not finished when the caller stopped
+ * waiting: it is an unknown outcome, never a success.
+ */
+sealed interface LogoutOutcome {
+    val generation: Long
+
+    data class Removed(
+        override val generation: Long,
+        val failure: String,
+        val remoteRevoked: Boolean,
+    ) : LogoutOutcome
+
+    data class Failed(override val generation: Long) : LogoutOutcome
+
+    data class Pending(override val generation: Long) : LogoutOutcome
+
+    /** The safe JS envelope; only [Removed] carries a completed local removal. */
+    fun toPayload(): Map<String, Any?> = when (this) {
+        is Removed -> linkedMapOf(
+            "ok" to true,
+            "completed" to true,
+            "generation" to generation,
+            "state" to "stopped",
+            "failure" to failure,
+            "remoteRevoked" to remoteRevoked,
+        )
+        is Failed -> linkedMapOf(
+            "ok" to false,
+            "error" to "logout-state",
+            "completed" to true,
+            "generation" to generation,
+        )
+        is Pending -> linkedMapOf(
+            "ok" to true,
+            "pending" to true,
+            "generation" to generation,
+        )
+    }
+}
+
+/**
+ * Local account facts projected with one published snapshot, so the
+ * generation cannot disagree with the state it describes. [accountSaved] is
+ * actual saved-account evidence and is deliberately not [autoStartConsent]:
+ * consent alone is not proof of an account.
+ */
+data class ManagementStatus(
+    val snapshot: AccountSnapshot,
+    val accountSaved: Boolean?,
+    val autoStartConsent: Boolean,
+    val canSignOut: Boolean,
+    val failure: String?,
+    val generation: Long,
+    val lastLogout: LogoutOutcome?,
+)
 
 object EmbeddedIds {
     fun isStable(id: String): Boolean =
@@ -254,6 +323,8 @@ class EmbeddedController(
     private val intervalMs: Long = 1000,
     private val accountEnabled: () -> Boolean = { false },
     private val saveAccountEnabled: (Boolean) -> Unit = {},
+    private val readAccountEvidence: () -> String? = { null },
+    private val saveAccountEvidence: (Boolean) -> Unit = {},
     private val loginTimeoutMs: Long = 5 * 60_000,
     private val browserReturnGraceMs: Long = 5_000,
     private val displayName: String? = null,
@@ -277,19 +348,26 @@ class EmbeddedController(
     private data class Published(val state: AccountSnapshot, val epoch: Long)
 
     @Volatile private var published = Published(AccountSnapshot("stopped", null, null, null, emptyList(), null, false), 0)
+    @Volatile private var lastLogout: MutableStateFlow<LogoutOutcome>? = null
     val snapshot get() = published.state
 
     var onStatus: (AccountSnapshot) -> Unit = {}
     var onLoginUrl: (String, Long) -> Unit = { _, _ -> }
 
+    /**
+     * Bring the node up. [authorized] is an explicit Start: it may restore once
+     * even when the durable consent was just cleared by an older removal. All
+     * durable consent/evidence writes happen on this serial executor, so a
+     * later authorization always lands after an earlier removal.
+     */
     @Synchronized
-    fun foreground(dir: String) {
+    fun foreground(dir: String, authorized: Boolean = false) {
         configuredDir = dir
         val ticket = epoch.get()
         exec.execute {
             if (epoch.get() != ticket) return@execute
             if (alive) pollOnce(ticket)
-            else if (canRestore() && bringUp(dir, ticket)) pollOnce(ticket)
+            else if ((authorized || canRestore()) && bringUp(dir, ticket)) pollOnce(ticket)
         }
     }
 
@@ -308,16 +386,24 @@ class EmbeddedController(
         }
     }
 
+    /** Reserve the engine order on the caller's queue before the first suspension. */
+    suspend fun logout(dir: String?, timeoutMs: Long = LOGOUT_WAIT_MS): LogoutOutcome {
+        val outcome = beginLogout(dir)
+        return withTimeoutOrNull(timeoutMs) { outcome.first { it !is LogoutOutcome.Pending } } ?: outcome.value
+    }
+
     @Synchronized
-    fun logout() {
+    private fun beginLogout(dir: String?): MutableStateFlow<LogoutOutcome> {
         loginGeneration.incrementAndGet()
         alive = false
         val ticket = epoch.incrementAndGet()
-        val dir = configuredDir
+        val outcome = MutableStateFlow<LogoutOutcome>(LogoutOutcome.Pending(ticket))
+        // Only the latest request is visible to status. Each waiting caller
+        // still owns its own result, even if another logout takes this slot.
+        lastLogout = outcome
         exec.execute {
             clearLogin()
             restoreEnabled = false
-            val saved = runCatching { saveAccountEnabled(false) }.isSuccess
             releaseHeld()
             val remoteRevoked = try {
                 if (dir.isNullOrBlank()) throw NetError("invalid-installation")
@@ -325,26 +411,50 @@ class EmbeddedController(
                 net.logout(dir, role)
             } catch (_: Throwable) {
                 stopNode()
+                restoreEnabled = null
                 publish(AccountSnapshot("error", null, null, null, emptyList(), "logout-state", false), ticket)
+                outcome.value = LogoutOutcome.Failed(ticket)
                 return@execute
             }
             nodeStarted = false
             stopNode()
-            if (epoch.get() != ticket) return@execute
-            publish(AccountSnapshot(
-                state = "stopped",
-                name = null,
-                account = null,
-                tailnet = null,
-                peers = emptyList(),
-                failure = when {
-                    !saved -> "logout-preference"
-                    remoteRevoked -> "signed-out"
-                    else -> "remote-revocation-unconfirmed"
-                },
-                remoteRevoked = remoteRevoked,
-            ), ticket)
+            // Reconcile even after Stop, before any later Start can save its own consent.
+            val evidenceSaved = runCatching { saveAccountEvidence(false) }.isSuccess
+            val saved = runCatching { saveAccountEnabled(false) }.isSuccess
+            val failure = when {
+                !saved || !evidenceSaved -> "logout-preference"
+                remoteRevoked -> "signed-out"
+                else -> "remote-revocation-unconfirmed"
+            }
+            publish(AccountSnapshot("stopped", null, null, null, emptyList(), failure, remoteRevoked), ticket)
+            outcome.value = LogoutOutcome.Removed(ticket, failure, remoteRevoked)
         }
+        return outcome
+    }
+
+    /**
+     * One published snapshot with its local account facts. Reading [published]
+     * once keeps the state, marker and generation from disagreeing.
+     */
+    fun managementStatus(): ManagementStatus {
+        val logout = lastLogout?.value
+        val current = published
+        val marker = readAccountEvidence()
+        val autoStartConsent = accountEnabled()
+        val accountSaved = when (marker) {
+            ACCOUNT_REMOVED -> false
+            ACCOUNT_SAVED -> autoStartConsent
+            else -> if (autoStartConsent) null else false
+        }
+        return ManagementStatus(
+            snapshot = current.state,
+            accountSaved = accountSaved,
+            autoStartConsent = autoStartConsent,
+            canSignOut = current.state.canSignOut || accountSaved == null,
+            failure = current.state.failure,
+            generation = current.epoch,
+            lastLogout = logout,
+        )
     }
 
     fun pollNow() { val ticket = epoch.get(); exec.execute { pollOnce(ticket) } }
@@ -387,54 +497,62 @@ class EmbeddedController(
     }
 
     /**
-     * One bridge, or null. With [timeoutMs] the caller stops waiting at the
-     * deadline instead of blocking on the engine executor; a bridge that
-     * arrives after the deadline is closed and wiped by the task itself, so
-     * no handle leaks and a replacement is never stuck behind the old call.
+     * One bridge, or null. [timeoutMs] bounds the caller's wait. An in-flight
+     * native dial still occupies the engine executor until it returns.
      */
-    fun dial(peerId: String, timeoutMs: Long = 0L): NetBridge? {
+    fun dial(peerId: String, timeoutMs: Long = 0L): NetBridge? = dial(peerId) { result ->
+        if (Thread.interrupted()) throw InterruptedException()
+        if (timeoutMs <= 0) result.get() else result.get(timeoutMs, TimeUnit.MILLISECONDS)
+    }
+
+    internal fun dial(
+        peerId: String,
+        await: (CompletableFuture<NetBridge?>) -> NetBridge?,
+    ): NetBridge? {
         val ticket = epoch.get()
-        val gate = Any()
-        var abandoned = false
-        var delivered: NetBridge? = null
-        val done = java.util.concurrent.CountDownLatch(1)
+        val result = CompletableFuture<NetBridge?>()
         exec.execute {
-            var late: NetBridge? = null
             try {
+                if (result.isDone || !alive || epoch.get() != ticket) return@execute
+                val bridge = try { net.dial(peerId) } catch (_: NetError) { return@execute }
                 if (alive && epoch.get() == ticket) {
-                    val bridge = try { net.dial(peerId) } catch (_: NetError) { null }
-                    if (bridge != null) {
-                        synchronized(gate) {
-                            if (!abandoned && alive && epoch.get() == ticket) {
-                                held.add(bridge.handle)
-                                delivered = bridge
-                            } else {
-                                late = bridge
-                            }
-                        }
-                    }
+                    held.add(bridge.handle)
+                    if (result.complete(bridge)) return@execute
+                    held.remove(bridge.handle)
                 }
+                bridge.wipe()
+                net.close(bridge.handle)
             } finally {
-                late?.let { unused ->
-                    try { net.close(unused.handle) } catch (_: Exception) {}
-                    unused.wipe()
-                }
-                done.countDown()
+                result.complete(null)
             }
         }
-        try {
-            if (timeoutMs <= 0) {
-                done.await()
-            } else if (!done.await(timeoutMs, TimeUnit.MILLISECONDS)) {
-                synchronized(gate) { abandoned = true }
-                return null
-            }
+        val bridge = try {
+            await(result)
+        } catch (_: TimeoutException) {
+            return abandonDial(result, ticket)
         } catch (_: InterruptedException) {
-            synchronized(gate) { abandoned = true }
             Thread.currentThread().interrupt()
-            return null
+            return abandonDial(result, ticket)
         }
-        return synchronized(gate) { delivered }
+        if (bridge != null && (!alive || epoch.get() != ticket)) {
+            return abandonDial(result, ticket)
+        }
+        return bridge
+    }
+
+    private fun abandonDial(result: CompletableFuture<NetBridge?>, ticket: Long): NetBridge? {
+        // Completing with null gives late cleanup to the engine task. If it already
+        // published a bridge, ownership of cleanup passes to this caller.
+        if (!result.complete(null)) {
+            result.getNow(null)?.let { bridge ->
+                bridge.wipe()
+                synchronized(this) {
+                    // A retired epoch releases its own handles during stop/logout.
+                    if (epoch.get() == ticket) release(bridge.handle)
+                }
+            }
+        }
+        return null
     }
 
     fun release(handle: String) {
@@ -525,6 +643,8 @@ class EmbeddedController(
             if (!canRestore()) {
                 if (runCatching { saveAccountEnabled(true) }.isSuccess) restoreEnabled = true
             }
+            // Actual account evidence, separate from the auto-start consent.
+            if (readAccountEvidence() != ACCOUNT_SAVED) runCatching { saveAccountEvidence(true) }
             clearLogin()
         } else if (loginExpired()) {
             abandonLogin(ticket)

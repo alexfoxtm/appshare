@@ -2,8 +2,10 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import type * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -113,22 +115,64 @@ export interface AppShareNativeSession {
   readonly onClosed?: (session: string, listener: () => void) => () => void;
 }
 
-/** AppShare pairing: QR/pairing link redemptions return the Mac's stable identity. */
+/** Plain, non-secret copy for the native pairing screen. Native keeps its own defaults for keys it does not get. */
+export type AppSharePairingCopy = Readonly<Record<string, string>>;
+
+/**
+ * What JS may send to the native pairing screen. The caller never sends the QR
+ * payload, the comparison code or an answer: the screen owns all of them.
+ */
+export interface AppSharePairingOptions {
+  /** The mounted PairingAnchor's Fabric tag. The native screen requires it. */
+  readonly anchorTag?: number;
+  /**
+   * The non-secret token of that mount, also set as the anchor view's
+   * `testID`. Native refuses a view that does not carry it, so a recycled
+   * Fabric tag cannot stand in for another mount. Never a QR value, digits or
+   * a route.
+   */
+  readonly mountToken?: string;
+  readonly selectedPeer?: string;
+  readonly copy?: AppSharePairingCopy;
+}
+
+/**
+ * AppShare pairing: the native screen scans the Mac's code, shows the
+ * comparison and takes the person's answer. JS receives only the safe
+ * projected envelope or a safe error code.
+ */
 export interface AppShareNativePairing {
-  readonly pair: (pairingUrl: string) => Promise<string>;
+  /** Configuration only, no camera or prompt. Absent, false or throwing means unavailable. */
+  readonly isPairingAvailable?: () => boolean;
+  /** Presents the native screen. Resolves the safe envelope or a safe code as JSON. */
+  readonly scanAndPair?: (options?: AppSharePairingOptions) => Promise<string>;
 }
 
 /** The engine object a native module exposes before JSON encoding is applied. */
-export interface AppShareNativeModule {
+export interface AppShareNativeModule extends AppShareNativePairing {
   readonly call?: (request: string) => Promise<string>;
-  readonly pairing?: AppShareNativePairing;
-  /**
-   * The saved-Mac chooser list as a JSON string: `[{ peer, macId, name }]`.
-   * Stable identifiers and a display label only; no pin, key, token or
-   * connection state. Absent on a module that does not expose it.
-   */
+  /** The saved Mac records, as a JSON array of `{peer, macId, name}`. */
   readonly getMacs?: () => string;
 }
+
+/**
+ * Whether this build can present the native pairing screen. Both the entry
+ * point and the configuration switch must be present; a switch that is false
+ * or throws is unavailable. This never probes the camera.
+ */
+export const pairingAvailable = (native: AppShareNativePairing | undefined): boolean => {
+  if (
+    typeof native?.scanAndPair !== "function" ||
+    typeof native.isPairingAvailable !== "function"
+  ) {
+    return false;
+  }
+  try {
+    return native.isPairingAvailable() === true;
+  } catch {
+    return false;
+  }
+};
 
 /**
  * Builds the seam's bridge from a native module. Returns null when the module
@@ -703,37 +747,189 @@ export interface AppSharePairingResult {
 }
 
 export interface AppSharePairingService {
-  readonly pair: (pairingUrl: string) => Effect.Effect<AppSharePairingResult, AppShareError>;
+  readonly scan: (
+    options?: AppSharePairingOptions,
+  ) => Effect.Effect<AppSharePairingResult, AppShareError>;
 }
 
 export class AppSharePairing extends Context.Service<AppSharePairing, AppSharePairingService>()(
   "@t3tools/client-runtime/connection/appshare/AppSharePairing",
 ) {}
 
+const pairingUnavailable = () =>
+  new AppShareError({
+    op: "scanAndPair",
+    code: "pairing-unavailable",
+    detail: "The AppShare pairing screen is not available in this build.",
+  });
+
+/**
+ * The fixed safe error codes the Apple presenter can resolve. Any other
+ * string is projected to `invalid-reply`, so native text never becomes a code.
+ */
+const SAFE_PAIRING_ERRORS: ReadonlySet<string> = new Set([
+  "pairing-unavailable",
+  "camera-unconfigured",
+  "invalid-request",
+  "anchor-required",
+  "anchor-unavailable",
+  "not-presentable",
+  "wrong-mac",
+  "identity-mismatch",
+  "not-paired",
+  "proof-rejected",
+  "denied",
+  "timeout",
+  "cancelled",
+  "bridge-unavailable",
+  "identity-unavailable",
+  "busy",
+  "refused",
+  "refused-code",
+  "refused-closed",
+  "refused-expired",
+  "refused-stopped",
+  "refused-busy",
+  "refused-declined",
+]);
+
+// Producer formats from the Apple module: node is [0-9A-Za-z_-]{1,128}
+// (EmbeddedPairLink), appId is a 16-char Crockford MacID, macKey is the
+// canonical base64url 32-byte pin, and environmentId is derived from the peer.
+const PairingSuccessEnvelope = Schema.Struct({
+  ok: Schema.Literal(true),
+  peer: Schema.String.check(Schema.isPattern(/^[0-9A-Za-z_-]{1,128}$/)),
+  appId: Schema.String.check(Schema.isPattern(/^[0-9ABCDEFGHJKMNPQRSTVWXYZ]{16}$/)),
+  macKey: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{43}$/)),
+  environmentId: Schema.String.check(Schema.isPattern(/^appshare-[0-9A-Za-z_-]{1,128}$/)),
+});
+
+const PairingFailureEnvelope = Schema.Struct({
+  ok: Schema.Literal(false),
+  error: Schema.String,
+});
+
+const decodePairingFailure = Schema.decodeUnknownOption(PairingFailureEnvelope, {
+  onExcessProperty: "error",
+});
+const decodePairingSuccess = Schema.decodeUnknownOption(PairingSuccessEnvelope, {
+  onExcessProperty: "error",
+});
+
+const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/**
+ * The Mac ID the Apple producer derives from a pin: Crockford base32 of the
+ * fingerprint's first ten bytes (80 bits), 16 characters. Mirrors
+ * `MacID.make(fingerprint:)` in RemoteIdentity.swift, which the host checks
+ * against the ID it claims before saving.
+ */
+function macIdFromPin(pin: Uint8Array): string {
+  let out = "";
+  let buffer = 0;
+  let bits = 0;
+  for (const byte of pin.subarray(0, 10)) {
+    buffer = (buffer << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out += CROCKFORD[(buffer >>> bits) & 31];
+    }
+    buffer &= (1 << bits) - 1;
+  }
+  return out;
+}
+
+/**
+ * A pin is the canonical base64url encoding of the Mac's 32-byte SPKI
+ * fingerprint. Any 43 characters decode, so re-encoding is the only check that
+ * the last sextet's padding bits are zero (the producer always emits this form).
+ * Returns the bytes only for that canonical form.
+ */
+const canonicalPinBytes = (value: string): Uint8Array | null => {
+  const decoded = Base64Url.decode(value);
+  return Result.isSuccess(decoded) &&
+    decoded.success.length === 32 &&
+    Base64Url.encode(decoded.success) === value
+    ? decoded.success
+    : null;
+};
+
+export type PairingReply =
+  | { readonly _tag: "paired"; readonly result: AppSharePairingResult }
+  | { readonly _tag: "failure"; readonly code: string };
+
+/**
+ * Decodes one native pairing reply. Exactly one of the two shapes is accepted,
+ * with no extra fields; identity values must match what the producer emits,
+ * and an unknown failure string is never surfaced.
+ */
+export function decodePairingReply(raw: string): PairingReply {
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    return { _tag: "failure", code: "invalid-reply" };
+  }
+  const failure = decodePairingFailure(json);
+  if (failure._tag === "Some") {
+    return {
+      _tag: "failure",
+      code: SAFE_PAIRING_ERRORS.has(failure.value.error) ? failure.value.error : "invalid-reply",
+    };
+  }
+  const success = decodePairingSuccess(json);
+  if (success._tag === "None") return { _tag: "failure", code: "invalid-reply" };
+  const value = success.value;
+  const pin = canonicalPinBytes(value.macKey);
+  // The presenter derives the environment id and the Mac ID from the pin and
+  // the peer. A mismatch could overwrite an unrelated environment or save a
+  // Mac that cannot prove the pin, so it is refused before registration.
+  if (
+    pin === null ||
+    value.environmentId !== `appshare-${value.peer}` ||
+    value.appId !== macIdFromPin(pin)
+  ) {
+    return { _tag: "failure", code: "invalid-reply" };
+  }
+  return {
+    _tag: "paired",
+    result: {
+      peer: value.peer,
+      appId: value.appId,
+      macKey: value.macKey,
+      environmentId: value.environmentId,
+    },
+  };
+}
+
 export const makePairingService = (native: AppShareNativePairing): AppSharePairingService => ({
-  pair: Effect.fn("AppSharePairing.pair")(function* (pairingUrl) {
-    const raw = yield* fromNative("pair", () => native.pair(pairingUrl));
-    const envelope = decodeEnvelope(raw);
-    if (
-      envelope === null ||
-      !envelope.ok ||
-      envelope.peer === undefined ||
-      envelope.appId === undefined ||
-      typeof envelope.macKey !== "string" ||
-      envelope.environmentId === undefined
-    ) {
+  scan: Effect.fn("AppSharePairing.scan")(function* (options) {
+    // Checked here too: a build can lose the switch after the layer was built.
+    if (!pairingAvailable(native)) {
+      return yield* pairingUnavailable();
+    }
+    const raw = yield* fromNative("scanAndPair", () => native.scanAndPair!(options ?? {})).pipe(
+      // A rejected bridge promise carries arbitrary native text. The scan
+      // boundary keeps the safe code and replaces the detail with fixed copy.
+      Effect.mapError(
+        (error) =>
+          new AppShareError({
+            op: "scanAndPair",
+            code: error.code,
+            detail: "The AppShare pairing screen did not answer.",
+          }),
+      ),
+    );
+    const reply = decodePairingReply(raw);
+    if (reply._tag === "failure") {
       return yield* new AppShareError({
-        op: "pair",
-        code: envelope?.error ?? "invalid-reply",
+        op: "scanAndPair",
+        code: reply.code,
         detail: "AppShare could not pair with this Mac.",
       });
     }
-    return {
-      peer: envelope.peer,
-      appId: envelope.appId,
-      macKey: envelope.macKey,
-      environmentId: envelope.environmentId,
-    };
+    return reply.result;
   }),
 });
 
@@ -744,8 +940,8 @@ export const layerPairingUnavailable = (detail: string) =>
   Layer.succeed(
     AppSharePairing,
     AppSharePairing.of({
-      pair: Effect.fn("AppSharePairing.pair")(() =>
-        Effect.fail(new AppShareError({ op: "pair", code: "bridge-unavailable", detail })),
+      scan: Effect.fn("AppSharePairing.scan")(() =>
+        Effect.fail(new AppShareError({ op: "scanAndPair", code: "pairing-unavailable", detail })),
       ),
     }),
   );
@@ -762,7 +958,7 @@ export const layerFromNative = (native: {
   readonly link: AppShareNativeSession | undefined;
 }) => {
   const bridge = bridgeFromNative(native.engine);
-  const pairing = native.engine?.pairing;
+  const pairing = pairingAvailable(native.engine) ? native.engine : undefined;
   const unavailable = "The AppShare network module is not available in this build.";
   return Layer.mergeAll(
     bridge === null ? layerUnavailable(unavailable) : layerFromBridge(bridge),

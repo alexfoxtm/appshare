@@ -44,8 +44,9 @@ import UIKit
 //
 // One serialized ownership boundary: every store read-modify-write (save,
 // forget, reset, load), every UI-success publication and every result
-// observation runs on `boundary`, fenced by the coordinator generation. A
-// cancel/reset/forget that lands before the fence drops the stale outcome:
+// observation runs on `boundary`, fenced by Expo module ownership and the
+// coordinator generation. Retirement or cancel/reset/forget before the
+// fence drops the stale outcome:
 // no save, no success card, and the attempt-scoped observer settles
 // `cancelled`. `startNativePairing` also runs its cancel-old, generation
 // bump, store snapshot and label read here, and the pairing open checks the
@@ -59,12 +60,32 @@ import UIKit
 
 public final class AppShareNetworkModule: Module {
     private var boundary: DispatchQueue { PairedMacs.store.boundary }
-    // Read and written only on the shared store boundary.
+    // Set by the Expo lifetime hooks, on the shared store boundary.
     private static weak var pairingOwner: AppShareNetworkModule?
     private let coordinator = PairingCoordinator()
 
     public func definition() -> ModuleDefinition {
         Name("AppShareNetwork")
+
+        OnCreate { [weak self] in
+            guard let self else { return }
+            self.boundary.sync {
+                let previous = Self.pairingOwner
+                Self.pairingOwner = self
+                if let previous, previous !== self, previous.coordinator.livePeer != nil {
+                    previous.cancelPairingLocked()
+                }
+            }
+        }
+
+        OnDestroy { [weak self] in
+            guard let self else { return }
+            self.boundary.sync {
+                guard self.ownsPairingLocked else { return }
+                Self.pairingOwner = nil
+                if self.coordinator.livePeer != nil { self.cancelPairingLocked() }
+            }
+        }
 
         View(AppSharePairingAnchorView.self) {
             ViewName("PairingAnchor")
@@ -111,37 +132,39 @@ public final class AppShareNetworkModule: Module {
 
         Function("forgetPairing") { (peer: String) -> String in
             self.boundary.sync {
+                guard self.ownsPairingLocked else { return NetworkPairing.safeError("cancelled") }
                 var list = self.loadLocked()
                 list.removeAll(where: { $0.peer == peer })
                 PairedMacs.store.persistLocked(list)
                 // A forget beats an in-flight pair to the same Mac: if the
                 // live attempt targets this peer, cancel it so it can neither
                 // save nor flip the card after the forget.
-                if let owner = Self.pairingOwner, owner.coordinator.livePeer == peer {
-                    owner.cancelPairingLocked()
+                if self.coordinator.livePeer == peer {
+                    self.cancelPairingLocked()
                 }
+                return "{\"ok\":true}"
             }
-            return "{\"ok\":true}"
         }
 
         Function("resetPairings") { () -> String in
             self.boundary.sync {
+                guard self.ownsPairingLocked else { return NetworkPairing.safeError("cancelled") }
                 PairedMacs.store.persistLocked(PairedMacs.reset())
-                Self.pairingOwner?.cancelPairingLocked()
+                self.cancelPairingLocked()
                 // Inside the same boundary: a start that lands after this
                 // point snapshots the cleared store, and key creation is
                 // checked and minted atomically with currency, so the
                 // forgotten key can never serve a new attempt.
                 DeviceIdentity.forget()
+                return "{\"ok\":true}"
             }
-            return "{\"ok\":true}"
         }
     }
 
     // MARK: - Store (single boundary; no legacy migration)
 
     private func loadMacs() -> [PairedMac] {
-        boundary.sync { loadLocked() }
+        boundary.sync { ownsPairingLocked ? loadLocked() : [] }
     }
 
     private func loadLocked() -> [PairedMac] {
@@ -152,7 +175,7 @@ public final class AppShareNetworkModule: Module {
 
     private func handleVerified(_ result: Result<VerifiedPairing, NetworkPairing.Failure>, attempt: Int) {
         boundary.sync {
-            guard Self.pairingOwner === self, coordinator.isCurrent(attempt) else { return }
+            guard ownsPairingLocked, coordinator.isCurrent(attempt) else { return }
             switch result {
             case .success(let verified):
                 guard let fp = Base64URL.decode(verified.mac.fingerprint), fp.count == 32 else {
@@ -222,12 +245,6 @@ public final class AppShareNetworkModule: Module {
     private var cardObservers: [Int: (PairingCardUpdate) -> Void] = [:]
     private var lastCard: [Int: PairingCoordinator.DisplayedCard] = [:]
 
-    /// Guards the one safe sink installation (T1-R3 B1, R2-hardened).
-    /// Install and read share the coordinator's own lock
-    /// (`setCardSinkIfAbsent(_:)` / `decide`): `ensureCardSink` runs both on
-    /// `boundary` (from `startNativePairing`) and on arbitrary caller threads
-    /// (from `observeCard`), and the install below takes no second lock, so
-    /// no thread can observe a half-published closure.
     private func ensureCardSink() {
         _ = coordinator.setCardSinkIfAbsent { [weak self] card in
             guard let self else { return }
@@ -235,7 +252,7 @@ public final class AppShareNetworkModule: Module {
                 // Ownership before caching: a callback queued behind a
                 // retirement or cleanup drops entirely instead of reinserting
                 // the retired attempt's comparison data for a later observer.
-                guard self.coordinator.isCurrent(card.attempt) else { return }
+                guard self.ownsPairingLocked, self.coordinator.isCurrent(card.attempt) else { return }
                 self.lastCard[card.attempt] = card
                 guard let handler = self.cardObservers[card.attempt] else { return }
                 handler(.card(card))
@@ -248,10 +265,10 @@ public final class AppShareNetworkModule: Module {
     /// Replaces any previous observer for the attempt. Pair with
     /// `unobserveCard(for:)` when the presentation goes away.
     func observeCard(for attempt: Int, onUpdate: @escaping (PairingCardUpdate) -> Void) {
-        ensureCardSink()
         boundary.sync {
+            guard ownsPairingLocked, coordinator.isCurrent(attempt) else { return }
             cardObservers[attempt] = onUpdate
-            if let card = lastCard[attempt], coordinator.isCurrent(attempt) {
+            if let card = lastCard[attempt] {
                 onUpdate(.card(card))
             }
         }
@@ -286,8 +303,15 @@ public final class AppShareNetworkModule: Module {
 
     // MARK: - Native scanner boundary
 
+    private var ownsPairingLocked: Bool { Self.pairingOwner === self }
+
+    func ownsPairingPresentation() -> Bool {
+        boundary.sync { ownsPairingLocked }
+    }
+
     /// Starts QR redemption from a natively scanned link and returns the attempt
-    /// number. The secret is wiped in `defer`; only a verified + accepted outcome reaches
+    /// number, or nil when the Expo module is no longer current. The secret is
+    /// wiped in `defer`; only a verified + accepted outcome reaches
     /// `handleVerified`, which saves under the single boundary. The whole
     /// start (cancel-old, generation bump, store snapshot, label read) runs
     /// on the boundary, and the pairing open checks the attempt and mints
@@ -301,12 +325,11 @@ public final class AppShareNetworkModule: Module {
     ///   material crosses here — the reply is the safe envelope or a code.
     @discardableResult
     func startNativePairing(link: EmbeddedPairLink, selectedPeer: String?,
-                            onResult: @escaping (String) -> Void = { _ in }) -> Int {
+                            onResult: @escaping (String) -> Void = { _ in }) -> Int? {
         var mutableLink = link
         defer { EmbeddedPairLink.wipe(&mutableLink.secret) }
         return boundary.sync {
-            if let owner = Self.pairingOwner, owner !== self { owner.cancelPairingLocked() }
-            Self.pairingOwner = self
+            guard ownsPairingLocked else { return nil }
             let superseded = self.coordinator.latestAttempt
             self.ensureCardSink()
             let existing = self.loadLocked()
@@ -328,7 +351,7 @@ public final class AppShareNetworkModule: Module {
                                                                      // Atomic with reset/forget/replace: the
                                                                      // currency check and the mint share one
                                                                      // critical section.
-                                                                     guard Self.pairingOwner === self,
+                                                                     guard self.ownsPairingLocked,
                                                                            self.coordinator.isCurrent(attempt) else {
                                                                          throw DialError.cancelled
                                                                      }
@@ -370,14 +393,14 @@ public final class AppShareNetworkModule: Module {
     /// The live card with its answer ID, read atomically. Nil unless a
     /// decision is installed.
     func currentCard() -> PairingCoordinator.DisplayedCard? {
-        boundary.sync { coordinator.displayedCard() }
+        boundary.sync { ownsPairingLocked ? coordinator.displayedCard() : nil }
     }
 
     /// Answers the installed card through its single-use prompt ID. Stale
     /// IDs answer nothing and report false.
     @discardableResult
     func answerCard(prompt: UInt64, accepted: Bool) -> Bool {
-        boundary.sync { coordinator.answer(prompt: prompt, accepted: accepted) }
+        boundary.sync { ownsPairingLocked && coordinator.answer(prompt: prompt, accepted: accepted) }
     }
 
     /// Dismisses the card bound to the originating attempt, settling its
@@ -387,7 +410,7 @@ public final class AppShareNetworkModule: Module {
     @discardableResult
     func dismissCard(attempt: Int) -> Bool {
         boundary.sync {
-            guard coordinator.cancelIfCurrent(attempt) else { return false }
+            guard ownsPairingLocked, coordinator.cancelIfCurrent(attempt) else { return false }
             settleResultLocked(for: attempt, reply: NetworkPairing.safeError("cancelled"))
             settleCardLocked(for: attempt, succeeded: false, code: "cancelled")
             return true

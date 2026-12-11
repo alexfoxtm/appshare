@@ -255,25 +255,26 @@ const registerPairingConnection = Effect.fn(
 
 const DIRECT_PAIRING_REQUEST_TIMEOUT_MS = 8_000;
 
+export type AppSharePairingSave =
+  | { readonly _tag: "registered"; readonly environmentId: EnvironmentId }
+  /** Native saved the Mac, but this app has no record of it. */
+  | { readonly _tag: "not-added"; readonly environmentId: EnvironmentId }
+  /** A platform-owned record already exists, so this app skipped the write. */
+  | { readonly _tag: "skipped"; readonly environmentId: EnvironmentId }
+  /** A record exists, but compatibility or enabling did not finish. */
+  | { readonly _tag: "partial"; readonly environmentId: EnvironmentId };
+
 /**
- * The fork's pairing: redeem the link through AppShare, then save the Mac's
- * stable peer id and paired identity. The route keeps an https URL only for
- * display; dial and preflight use the saved peer id.
+ * The fork's pairing: save the Mac's stable peer id and paired identity that
+ * the native scan screen returned. The route keeps an https URL only for
+ * display; dial and preflight use the saved peer id. Native has already saved
+ * the Mac when this runs, so a failure here never means the scan failed.
  */
 export const registerAppSharePairing = Effect.fn(
   "clientRuntime.connection.onboarding.registerAppSharePairing",
-)(function* (input: PairingConnectionInput, pairing: AppShare.AppSharePairingService) {
-  const pairingUrl = input.pairingUrl ?? input.host;
-  if (pairingUrl === undefined || pairingUrl.length === 0) {
-    return yield* new ConnectionBlockedError({
-      reason: "configuration",
-      ...translatableDetail(msg`Enter the Mac's AppShare pairing link.`),
-      hop: "device",
-    });
-  }
-  const paired = yield* pairing.pair(pairingUrl);
+)(function* (paired: AppShare.AppSharePairingResult, expectedEnvironmentId?: EnvironmentId) {
   const environmentId = EnvironmentIdValue.make(paired.environmentId);
-  if (input.expectedEnvironmentId !== undefined && input.expectedEnvironmentId !== environmentId) {
+  if (expectedEnvironmentId !== undefined && expectedEnvironmentId !== environmentId) {
     return yield* differentMachineError(paired.peer);
   }
   const registration = new BearerConnectionRegistration({
@@ -293,14 +294,38 @@ export const registerAppSharePairing = Effect.fn(
     credential: new BearerConnectionCredential({ token: paired.appId }),
   });
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-  if (!(yield* registry.register(registration, { knownAddressOnly: false }))) {
-    return environmentId;
+  const saved = yield* registry.register(registration, { knownAddressOnly: false }).pipe(
+    Effect.map((added) => (added ? ("added" as const) : ("existing" as const))),
+    Effect.orElseSucceed(() => "failed" as const),
+  );
+  if (saved === "failed") {
+    // A failed upsert does not prove absence: a previous record can survive a
+    // failed overwrite or readback. Read the catalog instead of asserting.
+    const survives = (yield* SubscriptionRef.get(registry.entries)).has(environmentId);
+    return survives
+      ? ({ _tag: "partial", environmentId } as const)
+      : ({ _tag: "not-added", environmentId } as const);
   }
-  yield* registry.setCompatibility(environmentId, null);
-  yield* registry
-    .setEnabled(environmentId, true)
-    .pipe(Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void }));
-  return environmentId;
+  // The platform-owned ID guard skips the write; nothing was added here.
+  if (saved === "existing") return { _tag: "skipped", environmentId } as const;
+  const compatible = yield* registry.setCompatibility(environmentId, null).pipe(
+    Effect.as("done" as const),
+    Effect.orElseSucceed(() => "failed" as const),
+  );
+  if (compatible === "failed") return { _tag: "partial", environmentId } as const;
+  const enabled = yield* registry.setEnabled(environmentId, true).pipe(
+    Effect.as("enabled" as const),
+    // A concurrent removal between the two writes leaves no record at all.
+    Effect.catchTags({
+      EnvironmentNotRegisteredError: () => Effect.succeed("removed" as const),
+    }),
+    Effect.orElseSucceed(() => "failed" as const),
+  );
+  return enabled === "removed"
+    ? ({ _tag: "not-added", environmentId } as const)
+    : enabled === "failed"
+      ? ({ _tag: "partial", environmentId } as const)
+      : ({ _tag: "registered", environmentId } as const);
 });
 
 /** Whether a host can bind a pairing code to this device's key and renew what it redeems. */
