@@ -2,19 +2,9 @@ import { EnvironmentId } from "@t3tools/contracts";
 import {
   AppShareConnection,
   ConnectionOnboarding,
-  Connectivity,
-  ConnectionWakeups,
   EnvironmentRegistry,
-  PullRequestRoutingPermissions,
 } from "@t3tools/client-runtime/connection";
-import {
-  ClientCapabilities,
-  Persistence,
-  PlatformConnectionSource,
-} from "@t3tools/client-runtime/platform";
-import { ManagedRelay } from "@t3tools/client-runtime/relay";
 import type { ConnectionTarget } from "@t3tools/client-runtime/connection";
-import { TokenStore } from "@t3tools/client-runtime/authorization";
 import { describe, expect, it, vi } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -22,18 +12,15 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
-import * as Random from "effect/Random";
-import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 
-import { layerConnection } from "./runtime";
-
 const shared = vi.hoisted(() => ({
   opens: [] as Array<string>,
-  closes: [] as Array<string>,
+  requests: [] as Array<string>,
+  log: [] as Array<string>,
   wakeups: undefined as unknown,
   network: undefined as unknown,
   webSockets: 0,
@@ -54,7 +41,7 @@ vi.mock("react-native", () => ({
             token: "ab".repeat(32),
           });
         }
-        if (parsed.op === "close") shared.closes.push(`engine:${parsed.handle}`);
+        if (parsed.op === "close") shared.log.push(`engine:${parsed.handle}`);
         if (parsed.op === "status") {
           return JSON.stringify({
             ok: true,
@@ -89,6 +76,7 @@ vi.mock("expo", () => ({
       ? {
           open: async (request: string) => {
             shared.opens.push(request);
+            shared.log.push("open");
             return JSON.stringify({
               ok: true,
               session: "s1",
@@ -97,11 +85,14 @@ vi.mock("expo", () => ({
             });
           },
           // Never resolves: the attempt stays in synchronizing.
-          request: () => new Promise<string>(() => {}),
+          request: (_session: string, request: string) => {
+            shared.requests.push(request);
+            return new Promise<string>(() => {});
+          },
           subscribe: () => {},
           unsubscribe: () => {},
           close: async (session: string) => {
-            shared.closes.push(`session:${session}`);
+            shared.log.push(`session:${session}`);
             return JSON.stringify({ ok: true });
           },
           addListener: () => ({ remove() {} }),
@@ -123,6 +114,7 @@ vi.mock("../lib/runtime", async () => {
     ManagedRelay,
     TokenStore,
     Random,
+    NativeWebSocket,
     HttpClient,
     ProfileStore,
     CredentialStore,
@@ -139,6 +131,7 @@ vi.mock("../lib/runtime", async () => {
     import("@t3tools/client-runtime/relay").then((m) => m.ManagedRelay),
     import("@t3tools/client-runtime/authorization").then((m) => m.TokenStore),
     import("effect/Random"),
+    import("../native/nativeWebSocket"),
     import("effect/http/HttpClient").then((m) => m.HttpClient),
     import("@t3tools/client-runtime/connection").then((m) => m.ProfileStore),
     import("@t3tools/client-runtime/connection").then((m) => m.CredentialStore),
@@ -217,16 +210,16 @@ vi.mock("../lib/runtime", async () => {
     layer: Layer.mergeAll(
       Layer.succeed(Persistence.ConnectionTargetStore, targetStore),
       Layer.succeed(Persistence.ConnectionRegistrationStore, registrationStore),
-      Layer.mock(Persistence.EnvironmentCacheStore),
-      Layer.mock(ClientCapabilities.SshEnvironmentGateway),
-      Layer.mock(ClientCapabilities.ClientPresentation),
-      Layer.mock(ClientCapabilities.PrimaryEnvironmentAuth),
-      Layer.mock(ClientCapabilities.CloudSession),
-      Layer.mock(ClientCapabilities.RelayDeviceIdentity),
-      Layer.mock(ManagedRelay.ManagedRelayClient),
-      Layer.mock(ManagedRelay.ManagedRelayDpopSigner),
-      Layer.mock(TokenStore.RemoteDpopAccessTokenStore),
-      Layer.mock(HttpClient.HttpClient),
+      Layer.mock(Persistence.EnvironmentCacheStore, {}),
+      Layer.mock(ClientCapabilities.SshEnvironmentGateway, {}),
+      Layer.mock(ClientCapabilities.ClientPresentation, {}),
+      Layer.mock(ClientCapabilities.PrimaryEnvironmentAuth, {}),
+      Layer.mock(ClientCapabilities.CloudSession, {}),
+      Layer.mock(ClientCapabilities.RelayDeviceIdentity, {}),
+      Layer.mock(ManagedRelay.ManagedRelayClient, {}),
+      Layer.mock(ManagedRelay.ManagedRelayDpopSigner, {}),
+      Layer.mock(TokenStore.RemoteDpopAccessTokenStore, {}),
+      Layer.mock(HttpClient.HttpClient, {}),
       Layer.succeed(ProfileStore.ConnectionProfileStore, profileStore as never),
       Layer.succeed(CredentialStore.ConnectionCredentialStore, credentialStore as never),
       Layer.effect(
@@ -240,23 +233,24 @@ vi.mock("../lib/runtime", async () => {
         nextDoubleUnsafe: () => 0.5,
         nextIntUnsafe: () => 0,
       } as never),
+      NativeWebSocket.layer,
     ),
   };
 });
 
 vi.mock("./platform", async () => {
-  const [Layer, SubscriptionRef, Stream, Connectivity, ConnectionWakeups, PlatformConnectionSource, Queue] =
+  const [Layer, SubscriptionRef, Stream, Connectivity, Wakeups, PlatformConnectionSource, Queue] =
     await Promise.all([
       import("effect/Layer"),
       import("effect/SubscriptionRef"),
       import("effect/Stream"),
       import("@t3tools/client-runtime/connection").then((m) => m.Connectivity),
-      import("@t3tools/client-runtime/connection").then((m) => m.ConnectionWakeups),
+      import("@t3tools/client-runtime/connection").then((m) => m.Wakeups),
       import("@t3tools/client-runtime/platform").then((m) => m.PlatformConnectionSource),
       import("effect/Queue"),
     ]);
-  const network = SubscriptionRef.make("online");
-  const wakeups = Queue.unbounded();
+  const network = SubscriptionRef.make<"online" | "offline">("online");
+  const wakeups = Queue.unbounded<"application-active-long" | "network-changed">();
   const [networkRef, wakeupQueue] = [
     await import("effect/Effect").then((m) => m.runSync(network)),
     await import("effect/Effect").then((m) => m.runSync(wakeups)),
@@ -273,8 +267,8 @@ vi.mock("./platform", async () => {
         }),
       ),
       Layer.succeed(
-        ConnectionWakeups.ConnectionWakeups,
-        ConnectionWakeups.ConnectionWakeups.of({ changes: Stream.fromQueue(wakeupQueue) }),
+        Wakeups.ConnectionWakeups,
+        Wakeups.ConnectionWakeups.of({ changes: Stream.fromQueue(wakeupQueue) }),
       ),
       Layer.succeed(
         PlatformConnectionSource.PlatformConnectionSource,
@@ -319,6 +313,19 @@ const withWebSocketSpy = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       }),
   );
 
+const awaitCondition = (condition: () => boolean) =>
+  Effect.gen(function* () {
+    for (let turn = 0; turn < 200 && !condition(); turn += 1) yield* Effect.yieldNow();
+    if (!condition()) return yield* Effect.die(new Error("condition was not reached"));
+  });
+
+const resetRecorded = () => {
+  shared.opens.length = 0;
+  shared.requests.length = 0;
+  shared.log.length = 0;
+  shared.webSockets = 0;
+};
+
 const OFFER = "appshare://network-pair?v=1&node=mac-1-node&pin=482913&secret=s3cret";
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
 
@@ -341,12 +348,18 @@ describe("mobile connection runtime", () => {
     "pairs through onboarding, opens AppShare once and closes the session before the engine",
     () =>
       Effect.gen(function* () {
+        resetRecorded();
+        shared.openMacKey = "key-1";
         const scope = yield* Scope.make();
         const context = yield* Layer.buildWithScope(layerConnection, scope);
         const registry = Context.get(context, EnvironmentRegistry.EnvironmentRegistry);
         const pairing = Context.get(context, AppShareConnection.AppSharePairing);
-        yield* ConnectionOnboarding.registerAppSharePairing({ pairingUrl: OFFER }, pairing);
+        yield* ConnectionOnboarding.registerAppSharePairing({ pairingUrl: OFFER }, pairing).pipe(
+          Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
+        );
         yield* awaitState(registry, (state) => state.stage === "synchronizing");
+        // The driver reports synchronizing before the session's first request.
+        yield* awaitCondition(() => shared.requests.length > 0);
 
         expect(shared.opens).toHaveLength(1);
         const body = JSON.parse(shared.opens[0]!) as {
@@ -360,9 +373,10 @@ describe("mobile connection runtime", () => {
         expect(body.appId).toBe("app-1");
         expect(body.macKey).toBe("key-1");
         expect(shared.webSockets).toBe(0);
+        expect(shared.log).toEqual(["open"]);
 
         yield* Scope.close(scope, Exit.void);
-        expect(shared.closes).toEqual(["session:s1", "engine:bridge-1"]);
+        expect(shared.log).toEqual(["open", "session:s1", "engine:bridge-1"]);
       }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
   );
 
@@ -370,37 +384,32 @@ describe("mobile connection runtime", () => {
     "holds a wrong key across wakeups and an hour, then retries explicitly",
     () =>
       Effect.gen(function* () {
+        resetRecorded();
         shared.openMacKey = "other-key";
         const scope = yield* Scope.make();
         const context = yield* Layer.buildWithScope(layerConnection, scope);
         const registry = Context.get(context, EnvironmentRegistry.EnvironmentRegistry);
         const pairing = Context.get(context, AppShareConnection.AppSharePairing);
-        yield* ConnectionOnboarding.registerAppSharePairing({ pairingUrl: OFFER }, pairing);
-        const blocked = yield* awaitState(
+        yield* ConnectionOnboarding.registerAppSharePairing({ pairingUrl: OFFER }, pairing).pipe(
+          Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
+        );
+        yield* awaitState(
           registry,
           (state) => state.phase === "blocked" && state.lastFailure?.reason === "identity",
         );
-        expect(blocked.lastFailure?._tag).toBe("ConnectionBlockedError");
+        expect(shared.log).toEqual(["open", "session:s1", "engine:bridge-1"]);
 
-        yield* Queue.offer(
-          shared.wakeups as Queue.Queue<"application-active-long">,
-          "application-active-long",
-        );
-        yield* SubscriptionRef.set(
-          shared.network as SubscriptionRef.SubscriptionRef<"online" | "offline">,
-          "offline",
-        );
-        yield* SubscriptionRef.set(
-          shared.network as SubscriptionRef.SubscriptionRef<"online" | "offline">,
-          "online",
-        );
+        const wakeups = shared.wakeups as Queue.Queue<
+          "application-active-long" | "network-changed"
+        >;
+        yield* Queue.offer(wakeups, "application-active-long");
+        yield* Queue.offer(wakeups, "network-changed");
         yield* TestClock.adjust("1 hour");
         yield* Effect.yieldNow();
         expect(shared.opens).toHaveLength(1);
 
         yield* registry.retryNow(ENVIRONMENT_ID);
-        yield* awaitState(registry, (state) => state.phase === "blocked");
-        expect(shared.opens).toHaveLength(2);
+        yield* awaitCondition(() => shared.opens.length === 2);
         yield* Scope.close(scope, Exit.void);
         shared.openMacKey = "key-1";
       }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),

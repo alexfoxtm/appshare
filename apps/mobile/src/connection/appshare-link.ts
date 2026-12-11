@@ -73,12 +73,12 @@ export function appShareLink(): AppShareConnection.AppShareNativeSession | undef
           if (parsed.ok === true && typeof parsed.session === "string") {
             const session = parsed.session;
             live.add(session);
-            // Keep only the early event that matches this open's id.
+            // Keep only the early event that matches this open's id. Other
+            // pending opens keep theirs until the last one settles.
             if (early.has(session)) {
               early.delete(session);
               endedOnce.add(session);
             }
-            early.clear();
           }
         } catch {
           // The seam reports the malformed reply; there is no id to retain.
