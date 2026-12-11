@@ -31,6 +31,19 @@ enum MirrorWireKind: Int {
 /// `StreamProtocol.WindowList` (`Switcher.swift`); other keys are ignored,
 /// so a newer host never breaks an older module.
 struct MirrorWindowList: Decodable {
+  struct Window: Decodable, Equatable {
+    var id: UInt32
+    var title: String
+    var appName: String
+    var bundleID: String
+    var width: Int
+    var height: Int
+  }
+
+  /// The host always sends these two (`WindowList`, Switcher.swift). They are
+  /// required here so `{}` is a withdrawal, never a legacy offer.
+  var macName: String
+  var windows: [Window]
   var viewerModes: MirrorViewerModeState?
   /// The Mac shows a placeholder, not its windows; no share can start.
   var locked: Bool?
@@ -286,22 +299,33 @@ enum MirrorInput: Encodable {
   }
 }
 
+/// One inbound message, tagged with the connection owner its socket was
+/// opened under. A provider that reuses one callback for an old socket still
+/// delivers the old owner, which the session drops.
+struct MirrorInbound {
+  var owner: Int
+  var kind: MirrorWireKind
+  var payload: Data
+}
+
 /// The transport seam: TLS to the Mac's pinned key, hello first (kind 23),
 /// then kinds 2, 16 and 18 in. Later rounds put the socket here; the module
 /// only speaks in `MirrorWireKind` and never in a second protocol.
 ///
-/// The session relies on three things:
+/// The session relies on four things:
 /// - `open` returns or throws in bounded time.
 /// - An `open` that throws leaves no connection active.
 /// - `close` is safe to call when nothing is open, and twice in a row.
+/// - Every message carries the `owner` its connection was opened under, so
+///   a callback shared with a newer socket cannot pass old traffic as new.
 protocol MirrorTransport: AnyObject {
-  /// Open the session to the Mac. The transport sends kind 23 first.
-  func open(macId: String) async throws
+  /// Open the session to the Mac under `owner`. The transport sends kind 23 first.
+  func open(macId: String, owner: Int) async throws
   func close() async
   /// One JSON message out. Kind 15 is refused: it never leaves this module.
   func send(kind: MirrorWireKind, payload: Data?) async throws
   /// Set by the module. Called on the main queue.
-  var onMessage: ((MirrorWireKind, Data) -> Void)? { get set }
+  var onMessage: ((MirrorInbound) -> Void)? { get set }
   var onClose: ((MirrorGoodbye) -> Void)? { get set }
 }
 

@@ -2,6 +2,7 @@ package expo.modules.appsharemirror
 
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -64,6 +65,16 @@ fun mirrorViewportMessage(
   )
 }
 
+/** One on-screen Mac window, as kind 2 lists it. */
+data class MirrorWindow(
+  val id: Long,
+  val title: String,
+  val appName: String,
+  val bundleID: String,
+  val width: Int,
+  val height: Int,
+)
+
 /**
  * A kind 2 `WindowList`, in the part Mirror reads: the viewer-mode offer,
  * the Mirror grant inside it, and the lock flags. A subset of the host's
@@ -71,6 +82,12 @@ fun mirrorViewportMessage(
  * breaks an older module.
  */
 data class MirrorWindowList(
+  /**
+   * The host always sends these two (`WindowList`, Messages.kt). They are
+   * required so `{}` is a withdrawal, never a legacy offer.
+   */
+  val macName: String,
+  val windows: List<MirrorWindow>,
   val viewerModes: MirrorViewerModeState?,
   /** The Mac shows a placeholder, not its windows; no share can start. */
   val locked: Boolean?,
@@ -150,6 +167,8 @@ data class MirrorMirrorGrant(
 fun parseMirrorWindowList(payload: ByteArray): MirrorWindowList? = try {
   val root = JSONObject(String(payload, Charsets.UTF_8))
   MirrorWindowList(
+    macName = root.strictString("macName"),
+    windows = parseMirrorWindows(root.getJSONArray("windows")),
     viewerModes = root.strictObjectOrNull("viewerModes")?.let(::parseMirrorViewerModeState),
     locked = root.strictBooleanOrNull("locked"),
     offConsole = root.strictBooleanOrNull("offConsole"),
@@ -158,6 +177,19 @@ fun parseMirrorWindowList(payload: ByteArray): MirrorWindowList? = try {
 } catch (_: Exception) {
   null
 }
+
+private fun parseMirrorWindows(array: JSONArray): List<MirrorWindow> =
+  List(array.length()) { index ->
+    val window = array.get(index) as? JSONObject ?: throw IllegalArgumentException("window")
+    MirrorWindow(
+      id = window.getLong("id"),
+      title = window.strictString("title"),
+      appName = window.strictString("appName"),
+      bundleID = window.strictString("bundleID"),
+      width = window.getInt("width"),
+      height = window.getInt("height"),
+    )
+  }
 
 private fun JSONObject.strictString(key: String): String {
   return get(key) as? String ?: throw IllegalArgumentException("not a string: $key")
@@ -357,16 +389,23 @@ sealed interface MirrorInput {
  * - `close` is safe to call when nothing is open, and twice in a row.
  */
 interface MirrorTransport {
-  /** Open the session to the Mac. The transport sends kind 23 first. */
-  suspend fun open(macId: String)
+  /** Open the session to the Mac under [owner]. The transport sends kind 23 first. */
+  suspend fun open(macId: String, owner: Int)
   suspend fun close()
 
   /** One JSON message out. Kind 15 is refused: it never leaves this module. */
   suspend fun send(kind: MirrorWireKind, payload: ByteArray?)
 
-  var onMessage: ((MirrorWireKind, ByteArray) -> Unit)?
+  var onMessage: ((MirrorInbound) -> Unit)?
   var onClose: ((MirrorGoodbye) -> Unit)?
 }
+
+/**
+ * One inbound message, tagged with the connection owner its socket was
+ * opened under. A provider that reuses one callback for an old socket still
+ * delivers the old owner, which the session drops.
+ */
+data class MirrorInbound(val owner: Int, val kind: MirrorWireKind, val payload: ByteArray)
 
 data class MirrorGoodbye(
   /** The host's own line for the person, shown as written. */

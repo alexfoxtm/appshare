@@ -39,6 +39,8 @@ class MirrorViewerModeRequestTest {
     mirror: MirrorMirrorGrant? = grant(),
     locked: Boolean? = false,
   ) = MirrorWindowList(
+    macName = "Studio",
+    windows = emptyList(),
     viewerModes = MirrorViewerModeState(
       offerGeneration,
       if (offersMirror) listOf("mirror", "windows") else listOf("windows"),
@@ -159,6 +161,8 @@ class MirrorViewerModeRequestTest {
   fun rejectsAViewerModesOfTheWrongType() {
     // Present but not an object: a rejected list, never "absent" (legacy).
     assertNull(parseMirrorWindowList("""{"viewerModes":"legacy"}""".toByteArray()))
+    // The host always sends macName and windows: `{}` is not a legacy list.
+    assertNull(parseMirrorWindowList("{}".toByteArray()))
     assertNull(parseMirrorWindowList("""{"viewerModes":{"generation":1}}""".toByteArray()))
   }
 
@@ -170,12 +174,12 @@ class MirrorViewerModeRequestTest {
     )
     assertEquals(
       MirrorEligibility.Share.LEGACY_DESKTOP,
-      mirrorEligibility(MirrorWindowList(null, null, null, null)).share,
+      mirrorEligibility(MirrorWindowList("Studio", emptyList(), null, null, null, null)).share,
     )
     // A scoped list without viewer modes is not legacy.
     assertEquals(
       MirrorEligibility.Share.NONE,
-      mirrorEligibility(MirrorWindowList(null, null, null, true)).share,
+      mirrorEligibility(MirrorWindowList("Studio", emptyList(), null, null, null, true)).share,
     )
     assertEquals(
       MirrorEligibility.Share.NONE,
@@ -183,7 +187,7 @@ class MirrorViewerModeRequestTest {
     )
     assertEquals(
       MirrorEligibility.Share.NONE,
-      mirrorEligibility(MirrorWindowList(null, null, true, null)).share,
+      mirrorEligibility(MirrorWindowList("Studio", emptyList(), null, null, true, null)).share,
     )
     assertEquals(
       MirrorEligibility.Share.NONE,

@@ -96,11 +96,30 @@ final class MirrorSession {
   /// with the old one is refused here before it reaches the Mac.
   private var reservedGeneration: String?
   /// The viewer-mode generation and share generation of the pending
-  /// first-frame request, so a rejection or timeout settles it and never a
-  /// replacement.
+  /// first-frame request, plus the admitted mode and owner it was composed
+  /// under, so a rejection or timeout settles it and never a replacement.
   private var pendingRequestGeneration: String?
   private var pendingRequestShareGeneration: Int?
   private var pendingTimeout: Task<Void, Never>?
+
+  /// A Control change waiting for the host's matching list. It keeps the
+  /// running picture: only the waiter is settled, never the share.
+  private struct PendingRegrant {
+    var continuation: CheckedContinuation<Void, Error>
+    var requestGeneration: String
+    var display: String
+    var control: Bool
+    var shareGeneration: Int
+    var timeout: Task<Void, Never>?
+  }
+  private var pendingRegrant: PendingRegrant?
+
+  /// The mode and owner of the share this session admitted, carried through
+  /// stop, rejection and timeout so a later list cannot reclassify it.
+  private var admittedMode: MirrorEligibility.Share?
+  private var admittedEpoch: Int?
+  private var admittedDisplay: String?
+  private var admittedControl: Bool?
 
   /// Ordered stream of share start and stop transport writes. Each position
   /// is reserved synchronously at admission (`openShare`) or invalidation
@@ -155,10 +174,12 @@ final class MirrorSession {
     // reserving this connect's turn on the ordered stream. An overlapping
     // second connect then sees the consumed press and the newer epoch and
     // queues behind this turn instead of opening immediately.
-    let (_, displaced, hadShare, turn) = openEpoch(macId: macId, macName: macName, transport: transport)
+    let (_, displaced, hadShare, turn, regrant) = openEpoch(
+      macId: macId, macName: macName, transport: transport)
     // The old Mac's sources are gone with its epoch; publish the empty set
     // before this connect can suspend.
     sources = Sources()
+    regrant?.resume(throwing: MirrorModuleError.superseded)
     displaced?.resume(throwing: MirrorModuleError.cancelled)
     // The retire cleared the share; now clear the mounted view. The press is
     // already consumed above, so this sends no second release.
@@ -186,7 +207,8 @@ final class MirrorSession {
     macId: String, macName: String, transport: MirrorTransport
   ) -> (
     epoch: Int, displaced: CheckedContinuation<Void, Error>?,
-    hadShare: Bool, turn: Task<Result<[String: String], MirrorModuleError>, Never>
+    hadShare: Bool, turn: Task<Result<[String: String], MirrorModuleError>, Never>,
+    regrant: CheckedContinuation<Void, Error>?
   ) {
     shareLock.lock()
     defer { shareLock.unlock() }
@@ -201,13 +223,14 @@ final class MirrorSession {
       return true
     }()
     let displaced = retireShareLocked()
+    let regrant = takeRegrantLocked()?.continuation
     let release = onCapturePointerRelease?()
     connection = .connecting(macId: macId)
     let epoch = connectEpoch
     let turn = enqueueTransportTurn {
       await self.runConnectTurn(epoch: epoch, macId: macId, macName: macName, release: release, transport: transport)
     }
-    return (epoch, displaced, hadShare, turn)
+    return (epoch, displaced, hadShare, turn, regrant)
   }
 
   /// One connect's transport work on the ordered stream. Steps, in order:
@@ -239,15 +262,17 @@ final class MirrorSession {
     // Inbound messages belong to this connect's epoch. A handler left by an
     // earlier turn drops what arrives after the epoch moved, so a queued
     // window list cannot land on a later session.
-    transport.onMessage = { [weak self] kind, payload in
+    transport.onMessage = { [weak self] inbound in
       Task { @MainActor in
-        guard let self, self.epochIsCurrent(epoch) else { return }
-        self.handleMessage(kind, payload)
+        // The owner travels with the message: an old socket delivered through
+        // the newest callback still carries the old owner.
+        guard let self, self.epochIsCurrent(inbound.owner) else { return }
+        self.handleMessage(inbound.kind, inbound.payload)
       }
     }
     // T3: open.
     do {
-      try await transport.open(macId: macId)
+      try await transport.open(macId: macId, owner: epoch)
     } catch let error as MirrorModuleError {
       // T4: failOpen as today; the mapped error is the outcome; no close.
       failOpen(epoch: epoch, macId: macId)
@@ -308,9 +333,14 @@ final class MirrorSession {
     }
   }
 
-  /// Publishes what kind 2 lets Mirror do now, by the one eligibility rule,
-  /// and settles the pending first-frame request when the Mac definitively
-  /// rejected it or withdrew the offer. A replacement share is untouched.
+  /// Publishes what kind 2 lets Mirror do now and applies the host's
+  /// decision rule to the request that is actually outstanding:
+  /// - a withdrawal (locked, off-console, Mirror no longer offered) ends it;
+  /// - an outcome is read only from a *different* generation, so a sticky
+  ///   note on the same offer changes nothing;
+  /// - a matching active Mirror is acceptance (the picture still decides
+  ///   readiness);
+  /// - a note otherwise is a rejection.
   private func applyWindowList(_ list: MirrorWindowList) {
     let eligibility = mirrorEligibility(list)
     shareLock.lock()
@@ -319,17 +349,57 @@ final class MirrorSession {
       reservedGeneration = nil
     }
     let modes = list.viewerModes
-    let rejected = list.locked == true || list.offConsole == true
-      || modes.map { !$0.offersMirror || ($0.note != nil && $0.active != "mirror") } == true
+    let withdrawn = list.locked == true || list.offConsole == true
+      || modes.map { !$0.offersMirror } == true
     var pending: CheckedContinuation<Void, Error>?
-    if rejected, pendingRequestGeneration != nil,
-      pendingShareGeneration == pendingRequestShareGeneration {
+    var regrant: CheckedContinuation<Void, Error>?
+    var regrantError: MirrorModuleError?
+    if withdrawn {
       pending = retireShareLocked()
+      if let taken = takeRegrantLocked() {
+        regrant = taken.continuation
+        regrantError = .notOffered
+      }
+    } else if let modes {
+      if let request = pendingRequestGeneration, modes.generation != request {
+        let matchesDisplay = admittedDisplay.map { modes.mirror?.display == $0 } ?? true
+        let matchesControl = admittedControl.map { (modes.mirror?.controlScope != nil) == $0 } ?? true
+        let accepted = modes.active == "mirror" && matchesDisplay && matchesControl
+        if accepted {
+          // The host took the request; the picture still owns readiness.
+          pendingRequestGeneration = nil
+          pendingRequestShareGeneration = nil
+        } else if modes.note != nil {
+          pending = retireShareLocked()
+        }
+      }
+      if let current = pendingRegrant, modes.generation != current.requestGeneration {
+        let matchesDisplay = modes.mirror?.display == current.display
+        let matchesControl = (modes.mirror?.controlScope != nil) == current.control
+        if modes.active == "mirror", matchesDisplay, matchesControl, modes.note == nil {
+          regrant = takeRegrantLocked()?.continuation
+        } else if modes.note != nil {
+          if let taken = takeRegrantLocked() {
+            regrant = taken.continuation
+            regrantError = .notOffered
+          }
+        } else if modes.active != "mirror" {
+          // The host left Mirror under the running share: end both.
+          if let taken = takeRegrantLocked() {
+            regrant = taken.continuation
+            regrantError = .notOffered
+          }
+          pending = retireShareLocked()
+        }
+      }
     }
     shareLock.unlock()
     if let pending {
       pending.resume(throwing: MirrorModuleError.notOffered)
       onShareEnded?()
+    }
+    if let regrant {
+      regrant.resume(with: regrantError.map { .failure($0) } ?? .success(()))
     }
     publishSources(eligibility)
   }
@@ -340,16 +410,14 @@ final class MirrorSession {
     shareLock.lock()
     windowList = nil
     reservedGeneration = nil
-    var pending: CheckedContinuation<Void, Error>?
-    if pendingRequestGeneration != nil,
-      pendingShareGeneration == pendingRequestShareGeneration {
-      pending = retireShareLocked()
-    }
+    let pending = retireShareLocked()
+    let regrant = takeRegrantLocked()
     shareLock.unlock()
     if let pending {
       pending.resume(throwing: MirrorModuleError.notOffered)
       onShareEnded?()
     }
+    regrant?.continuation.resume(throwing: MirrorModuleError.notOffered)
     publishSources(MirrorEligibility())
   }
 
@@ -366,51 +434,54 @@ final class MirrorSession {
     sources = next
   }
 
-  func disconnect() async {
-    let (owned, macId, pending) = beginClose()
+  func disconnect(expectedEpoch: Int? = nil) async {
+    await closeConnection(
+      expectedEpoch: expectedEpoch, reason: "userDisconnected", message: nil)
+  }
+
+  /// Ends exactly the connection that owns `expectedEpoch` (or the current
+  /// one), once: bump the epoch so no queued command from it can send,
+  /// retire the share and any regrant, close the transport, and publish
+  /// `closed` with `reason` if this close still owns the state.
+  private func closeConnection(expectedEpoch: Int?, reason: String, message: String?) async {
+    let entry: (owned: Int, macId: String?, pending: CheckedContinuation<Void, Error>?, regrant: PendingRegrant?)? = locked {
+      if let expectedEpoch, connectEpoch != expectedEpoch { return nil }
+      connectEpoch += 1
+      windowList = nil
+      reservedGeneration = nil
+      let owned = connectEpoch
+      let macId: String? = {
+        switch connection {
+        case let .connected(id, _, _): return id
+        case let .connecting(id): return id
+        case let .reconnecting(id, _): return id
+        default: return nil
+        }
+      }()
+      return (owned, macId, retireShareLocked(), takeRegrantLocked())
+    }
+    guard let entry else { return }
+    let (owned, macId, pending, regrant) = entry
     // The epoch moved: the old Mac's list and sources are no longer this
     // session's. Published before the close can suspend.
     sources = Sources()
     pending?.resume(throwing: MirrorModuleError.cancelled)
+    regrant?.continuation.resume(throwing: MirrorModuleError.cancelled)
     onShareEnded?()
     await transport?.close()
-    finishClose(owned: owned, macId: macId)
+    finishClose(owned: owned, macId: macId, reason: reason, message: message)
   }
 
-  /// Disconnect, first step, one critical section, before any I/O: bump the
-  /// epoch, read the Mac id, and retire the share. The epoch move closes
-  /// admission; the retire invalidates the share. They are the same step.
-  private func beginClose() -> (
-    owned: Int, macId: String?, pending: CheckedContinuation<Void, Error>?
+  /// Close completion, one critical section: publish `closed` only when this
+  /// close still owns the state. A connect or disconnect that started during
+  /// the close owns it now, and this completion publishes nothing.
+  private func finishClose(
+    owned: Int, macId: String?, reason: String = "userDisconnected", message: String? = nil
   ) {
-    shareLock.lock()
-    connectEpoch += 1
-    // Same invalidation as a connect: the cached offer belongs to the epoch
-    // that just ended.
-    windowList = nil
-    reservedGeneration = nil
-    let owned = connectEpoch
-    let macId: String? = {
-      switch connection {
-      case let .connected(id, _, _): return id
-      case let .connecting(id): return id
-      case let .reconnecting(id, _): return id
-      default: return nil
-      }
-    }()
-    let pending = retireShareLocked()
-    shareLock.unlock()
-    return (owned, macId, pending)
-  }
-
-  /// Disconnect completion, one critical section: publish `closed` only when
-  /// this close still owns the state. A connect or disconnect that started
-  /// during the close owns it now, and this completion publishes nothing.
-  private func finishClose(owned: Int, macId: String?) {
     shareLock.lock()
     defer { shareLock.unlock() }
     guard connectEpoch == owned, let macId else { return }
-    connection = .closed(macId: macId, reason: "userDisconnected", message: nil, willRetry: false)
+    connection = .closed(macId: macId, reason: reason, message: message, willRetry: false)
   }
 
   /// Reserve the next position on the ordered wire stream and run `work`
@@ -429,21 +500,12 @@ final class MirrorSession {
   // MARK: - Sharing (§4.3)
 
   private func beginShare(
-    target: String, epoch: Int? = nil, requestGeneration: String? = nil,
+    target: String, epoch: Int? = nil, mode: MirrorEligibility.Share? = nil,
+    requestGeneration: String? = nil, requestDisplay: String? = nil,
+    requestControl: Bool? = nil,
     send: @escaping (MirrorTransport) async throws -> Void
   ) async throws {
     let transport = try requireTransport()
-    // The waiter is registered before the send, in the same critical
-    // section that opens the generation: a frame that arrives inside the
-    // send still finds its waiter. Admission is the first statement in
-    // that section: a share may start only while the connected epoch is
-    // current. The unlocked connection check above is gone. A late send
-    // never touches the waiter's slot again — completion and invalidation
-    // both take it under the lock.
-    //
-    // The start write reserves its position on the ordered wire stream
-    // synchronously at admission (inside `openShare`): a stop that follows
-    // the start waits for this transport write to finish first.
     let startWrite: (Int) async -> Void = { generation in
       do {
         try await send(transport)
@@ -455,8 +517,9 @@ final class MirrorSession {
     }
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
       switch openShare(
-        target: target, epoch: epoch, requestGeneration: requestGeneration,
-        continuation: continuation, startWrite: startWrite
+        target: target, epoch: epoch, mode: mode,
+        requestGeneration: requestGeneration, requestDisplay: requestDisplay,
+        requestControl: requestControl, continuation: continuation, startWrite: startWrite
       ) {
       case .refused:
         continuation.resume(throwing: MirrorModuleError.notConnected)
@@ -476,14 +539,14 @@ final class MirrorSession {
     case opened(generation: Int, superseded: CheckedContinuation<Void, Error>?)
   }
 
-  /// Opens a share generation: admission test first, then the waiter
-  /// registration, all in one synchronous critical section. The start write
-  /// reserves its position on the ordered wire stream here too, so a later
-  /// stop waits for this transport write to finish.
+  /// Opens a share generation: admission first, then the waiter and the
+  /// one-shot reservation, all in one synchronous critical section. The
+  /// start write takes its wire position here too, but it rechecks the
+  /// owner before it transmits, so a stalled queue never releases a start
+  /// for a connection or share that was replaced.
   private func openShare(
-    target: String,
-    epoch: Int?,
-    requestGeneration: String?,
+    target: String, epoch: Int?, mode: MirrorEligibility.Share?,
+    requestGeneration: String?, requestDisplay: String?, requestControl: Bool?,
     continuation: CheckedContinuation<Void, Error>,
     startWrite: @escaping (Int) async -> Void
   ) -> OpenShare {
@@ -508,6 +571,10 @@ final class MirrorSession {
     let superseded = pendingShare
     pendingShare = continuation
     pendingShareGeneration = generation
+    admittedMode = mode
+    admittedEpoch = epoch ?? connectedEpoch
+    admittedDisplay = requestDisplay
+    admittedControl = requestControl
     pendingRequestGeneration = requestGeneration
     pendingRequestShareGeneration = requestGeneration == nil ? nil : generation
     lastFrame = nil
@@ -524,18 +591,33 @@ final class MirrorSession {
       guard let self else { return }
       Task { @MainActor in self.didChangePictureSize(size, generation: generation) }
     }
-    if requestGeneration != nil {
-      // A Mac that neither draws nor answers must not leave the caller
-      // waiting forever. The timeout settles only this generation's waiter.
+    if mode != nil {
+      // Every bounded share, legacy or negotiated, gets a deadline. A
+      // legacy one is cancelled with kind 6 none; a negotiated one closes
+      // its owning connection, because the Mac keeps capturing otherwise.
       pendingTimeout?.cancel()
       pendingTimeout = Task { @MainActor [weak self] in
         try? await Task.sleep(nanoseconds: 10_000_000_000)
         guard !Task.isCancelled, let self else { return }
-        self.failShare(matching: generation, error: MirrorModuleError.timeout)
+        await self.expireShare(generation: generation)
       }
     }
-    _ = enqueueWireWrite { await startWrite(generation) }
+    if let epoch {
+      _ = enqueueOwnedWrite(epoch: epoch, shareGeneration: generation) {
+        await startWrite(generation)
+      }
+    } else {
+      _ = enqueueWireWrite { await startWrite(generation) }
+    }
     return .opened(generation: generation, superseded: superseded)
+  }
+
+  /// One synchronous critical section. Async functions use this instead of
+  /// calling lock() themselves, which Swift forbids from an async context.
+  private func locked<R>(_ body: () -> R) -> R {
+    shareLock.lock()
+    defer { shareLock.unlock() }
+    return body()
   }
 
   /// Whether `epoch` still owns the connection, read under the lock.
@@ -557,9 +639,7 @@ final class MirrorSession {
 
   /// Marks a one-shot viewer-mode generation used, under the lock and only
   /// for the epoch that published it.
-  private func reserve(requestGeneration: String, epoch: Int) -> Bool {
-    shareLock.lock()
-    defer { shareLock.unlock() }
+  private func reserveLocked(requestGeneration: String, epoch: Int) -> Bool {
     guard connectEpoch == epoch, connectedEpoch == epoch,
       reservedGeneration != requestGeneration
     else { return false }
@@ -567,36 +647,54 @@ final class MirrorSession {
     return true
   }
 
+  /// The running local share's generation, if there is a picture to preserve.
+  private func runningShareGenerationLocked() -> Int? {
+    switch share {
+    case .sharingScreen, .sharingWindow: return shareGeneration
+    default: return nil
+    }
+  }
+
+  private func runningShareGeneration() -> Int? {
+    shareLock.lock()
+    defer { shareLock.unlock() }
+    return runningShareGenerationLocked()
+  }
+
   func shareScreen(displayId: String?, control: Bool? = nil) async throws {
     // One eligibility rule for publication and writes: kind 216 for a
     // viewer-mode list, kind 6 Desktop only for a genuine legacy one (§7.1).
     guard let offer = currentOffer() else { throw MirrorModuleError.notOffered }
-    switch mirrorEligibility(offer.list).share {
+    let eligibility = mirrorEligibility(offer.list)
+    switch eligibility.share {
     case .none:
       throw MirrorModuleError.notOffered
     case .legacyDesktop:
       guard displayId == nil, control != true, let payload = MirrorStreamSource.desktop.payload() else {
         throw MirrorModuleError.notOffered
       }
-      try await beginShare(target: "screen", epoch: offer.epoch) { transport in
+      try await beginShare(
+        target: "screen", epoch: offer.epoch, mode: .legacyDesktop
+      ) { transport in
         try await transport.send(kind: .selectSource, payload: payload)
       }
     case .viewerMode:
-      // A Control change on the running Mirror capture is the host's regrant:
-      // the same picture generation, no restart, only keyframe recovery
-      // (`StreamCoordinator.requestViewerMode`). It must not open a share
-      // generation, clear readiness or wait for a first frame.
-      if control != nil, let modes = offer.list.viewerModes, modes.active == "mirror",
+      // A Control change on the running Mirror capture is the host's
+      // regrant: same picture generation, no restart, only keyframe
+      // recovery (`StreamCoordinator.requestViewerMode`). Only a matching
+      // running local share may take it, and it reports success only after
+      // the host's matching list.
+      if let control, let modes = offer.list.viewerModes, modes.active == "mirror",
         let mirror = modes.mirror, mirror.valid,
-        displayId == nil || displayId == mirror.display {
-        guard let transport = transport,
-          let request = mirrorViewerModeRequest(
-            windowList: offer.list, displayId: mirror.display, control: control),
-          let payload = try? JSONEncoder().encode(request),
-          case .connected = connection,
-          reserve(requestGeneration: request.generation, epoch: offer.epoch)
+        displayId == nil || displayId == mirror.display,
+        runningShareGeneration() != nil {
+        guard let request = mirrorViewerModeRequest(
+          windowList: offer.list, displayId: mirror.display, control: control),
+          let payload = try? JSONEncoder().encode(request)
         else { throw MirrorModuleError.notOffered }
-        try await transport.send(kind: .viewerModeRequest, payload: payload)
+        try await regrant(
+          request: request, payload: payload, display: mirror.display,
+          control: control, epoch: offer.epoch)
         return
       }
       guard let request = mirrorViewerModeRequest(
@@ -604,11 +702,62 @@ final class MirrorSession {
         let payload = try? JSONEncoder().encode(request)
       else { throw MirrorModuleError.notOffered }
       try await beginShare(
-        target: "screen", epoch: offer.epoch, requestGeneration: request.generation
+        target: "screen", epoch: offer.epoch, mode: .viewerMode,
+        requestGeneration: request.generation, requestDisplay: request.display,
+        requestControl: request.control
       ) { transport in
         try await transport.send(kind: .viewerModeRequest, payload: payload)
       }
     }
+  }
+
+  /// Sends one Control change to the running capture and reports success
+  /// only after the host's matching list. The picture generation, readiness
+  /// and frame cache are untouched.
+  private func regrant(
+    request: MirrorViewerModeRequest, payload: Data, display: String,
+    control: Bool, epoch: Int
+  ) async throws {
+    guard let transport = transport else { throw MirrorModuleError.notConnected }
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      let running: Int? = locked {
+        guard pendingRegrant == nil, let running = runningShareGenerationLocked(),
+          reserveLocked(requestGeneration: request.generation, epoch: epoch)
+        else { return nil }
+        var pending = PendingRegrant(
+          continuation: continuation, requestGeneration: request.generation,
+          display: display, control: control, shareGeneration: running, timeout: nil)
+        pending.timeout = Task { @MainActor [weak self] in
+          try? await Task.sleep(nanoseconds: 10_000_000_000)
+          guard !Task.isCancelled else { return }
+          self?.expireRegrant()
+        }
+        pendingRegrant = pending
+        return running
+      }
+      guard let running else {
+        continuation.resume(throwing: MirrorModuleError.notOffered)
+        return
+      }
+      _ = enqueueOwnedWrite(epoch: epoch, shareGeneration: running) {
+        try? await transport.send(kind: .viewerModeRequest, payload: payload)
+      }
+    }
+  }
+
+  /// Takes the pending regrant under the lock; the caller resumes it.
+  private func takeRegrantLocked() -> PendingRegrant? {
+    guard let regrant = pendingRegrant else { return nil }
+    pendingRegrant = nil
+    regrant.timeout?.cancel()
+    return regrant
+  }
+
+  private func expireRegrant() {
+    shareLock.lock()
+    let regrant = takeRegrantLocked()
+    shareLock.unlock()
+    regrant?.continuation.resume(throwing: MirrorModuleError.timeout)
   }
 
   func shareWindow(offerId: String, choiceId: String) async throws {
@@ -623,32 +772,44 @@ final class MirrorSession {
     }
   }
 
-  func stopSharing() async {
-    // A viewer-mode list owns the source on the Mac: kind 6 `none` does not
-    // stop Mirror (it only stops a scoped window share, and the server drops
-    // kind 6 without a publication grant), so that stop stays local. A
-    // genuine legacy list is the device's own source choice and gets the
-    // explicit `none`.
-    let negotiated: Bool = {
-      shareLock.lock()
-      defer { shareLock.unlock() }
-      return windowList?.viewerModes != nil
-    }()
-    // Invalidate the generation, the cache and the view before teardown I/O.
-    // The teardown write takes the next position on the ordered wire stream,
-    // after any earlier transport write finished. The waiter above was
-    // already failed immediately.
-    invalidateShare(MirrorModuleError.cancelled)
-    guard !negotiated, let transport = transport,
-      let payload = MirrorStreamSource.none.payload()
-    else { return }
-    await enqueueWireWrite { try? await transport.send(kind: .selectSource, payload: payload) }.value
+  /// Stops the share that this session admitted. The mode and connection
+  /// come from that admission, never from the latest list: a later list
+  /// cannot flip a negotiated stop into a legacy one or the reverse.
+  func stopSharing(expectedEpoch: Int? = nil) async {
+    let entry: (mode: MirrorEligibility.Share, epoch: Int, hadWork: Bool, pending: CheckedContinuation<Void, Error>?, regrant: PendingRegrant?, retired: Int)? = locked {
+      if let expectedEpoch, connectEpoch != expectedEpoch { return nil }
+      let mode = admittedMode
+        ?? (windowList?.viewerModes != nil ? MirrorEligibility.Share.viewerMode : .legacyDesktop)
+      let hadWork = pendingShare != nil || share != .none || pendingRegrant != nil
+      let pending = retireShareLocked()
+      let regrant = takeRegrantLocked()
+      let retired = shareGeneration
+      return (mode, connectEpoch, hadWork, pending, regrant, retired)
+    }
+    guard let entry else { return }
+    let (mode, epoch, hadWork, pending, regrant, retiredGeneration) = entry
+    guard hadWork else { return }
+    pending?.resume(throwing: MirrorModuleError.cancelled)
+    regrant?.continuation.resume(throwing: MirrorModuleError.cancelled)
+    onShareEnded?()
+    switch mode {
+    case .viewerMode:
+      // Kind 6 none does not end Mirror (it only stops a scoped window
+      // share). Close exactly the owning connection so the Mac revokes its
+      // publication and stops capturing.
+      await closeConnection(expectedEpoch: epoch, reason: "userDisconnected", message: nil)
+    case .legacyDesktop:
+      guard let transport = transport, let payload = MirrorStreamSource.none.payload() else { return }
+      await enqueueOwnedWrite(epoch: epoch, shareGeneration: retiredGeneration) {
+        try? await transport.send(kind: .selectSource, payload: payload)
+      }.value
+    case .none:
+      break
+    }
   }
 
   /// One retire routine, always called with the lock held. Returns the
-  /// pending waiter; the caller fails it after releasing the lock. It has
-  /// exactly three callers: stop, the first step of disconnect, and a send
-  /// failure that wins its waiter.
+  /// pending waiter; the caller fails it after releasing the lock.
   private func retireShareLocked() -> CheckedContinuation<Void, Error>? {
     shareGeneration += 1
     decoder.onFirstFrame = nil
@@ -657,6 +818,10 @@ final class MirrorSession {
     pendingRequestShareGeneration = nil
     pendingTimeout?.cancel()
     pendingTimeout = nil
+    admittedMode = nil
+    admittedEpoch = nil
+    admittedDisplay = nil
+    admittedControl = nil
     let pending = pendingShare
     pendingShare = nil
     lastFrame = nil
@@ -666,15 +831,50 @@ final class MirrorSession {
     return pending
   }
 
-  /// Drops the waiter, the decoder callbacks, the cached frame and the share
-  /// state, and tells the view to clear. The transport I/O that follows
-  /// cannot resurrect them.
-  private func invalidateShare(_ error: Error) {
-    shareLock.lock()
-    let pending = retireShareLocked()
-    shareLock.unlock()
-    pending?.resume(throwing: error)
+  /// The pending share's deadline. It settles only that generation, then
+  /// tears down exactly what the admitted mode needs: a negotiated Mirror
+  /// closes its owning connection, a legacy Desktop is cancelled with kind 6
+  /// none on the same connection.
+  private func expireShare(generation: Int) async {
+    let entry: (epoch: Int, mode: MirrorEligibility.Share, pending: CheckedContinuation<Void, Error>?, retired: Int)? = locked {
+      guard pendingShareGeneration == generation, let mode = admittedMode else { return nil }
+      let epoch = admittedEpoch ?? connectEpoch
+      let pending = retireShareLocked()
+      return (epoch, mode, pending, shareGeneration)
+    }
+    guard let entry else { return }
+    let (epoch, mode, pending, retiredGeneration) = entry
+    pending?.resume(throwing: MirrorModuleError.timeout)
     onShareEnded?()
+    switch mode {
+    case .viewerMode:
+      await closeConnection(expectedEpoch: epoch, reason: "timeout", message: nil)
+    case .legacyDesktop:
+      guard let transport = transport, let payload = MirrorStreamSource.none.payload() else { return }
+      await enqueueOwnedWrite(epoch: epoch, shareGeneration: retiredGeneration) {
+        try? await transport.send(kind: .selectSource, payload: payload)
+      }.value
+    case .none:
+      break
+    }
+  }
+
+  /// A wire position that transmits only while `epoch` still owns the
+  /// connection (and, when given, `expected` is still the share generation).
+  /// The check and the send start in the same synchronous step, so a retired
+  /// owner's command is dropped instead of crossing a replacement.
+  private func enqueueOwnedWrite(
+    epoch: Int, shareGeneration expected: Int? = nil,
+    _ work: @escaping () async -> Void
+  ) -> Task<Void, Never> {
+    enqueueWireWrite { [weak self] in
+      guard let self else { return }
+      let owned = self.locked {
+        self.connectEpoch == epoch && (expected == nil || self.shareGeneration == expected)
+      }
+      guard owned else { return }
+      await work()
+    }
   }
 
   /// Rejects the waiter only when it is still this generation's, retiring
