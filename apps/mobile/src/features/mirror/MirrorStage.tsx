@@ -33,6 +33,7 @@ import { useNavigation } from "@react-navigation/native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { AndroidHingeObserver, type Hinge } from "../../native/AndroidHingeObserver";
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 import { AppText } from "../../components/ui/AppText";
@@ -84,7 +85,9 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
   const navigation = useNavigation();
 
   const [localMetrics, setLocalMetrics] = useState<NativeLayoutMetrics | null>(null);
-  const hinge = useMirrorPosture(localMetrics);
+  /** Stage-space Android crease; null after a clear event, never stale. */
+  const [androidHinge, setAndroidHinge] = useState<Hinge | null>(null);
+  const hinge = useMirrorPosture(localMetrics, androidHinge);
   const [splitAtFold, setSplitAtFold] = useState(true);
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [chromeVisible, setChromeVisible] = useState(true);
@@ -598,14 +601,15 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
         )}
       </View>
 
-      {/* Posture observers take no touches. Restored in this file's scope so
-          the viewer works with or without the global metrics provider. Today
-          the observer is still the null stub: live fold detection belongs to
-          the layout-infra lane (iOS .ios restore) and the native-controls
-          lane (Android horizontal feed). Source checks below do not prove
-          live posture. */}
+      {/* Posture observers take no touches. Both mount at the stage root, so
+          their view-space coordinates are the stage's: the observers never sit
+          inside the picture slot that the hinge itself resizes, and a fold
+          cannot shift the origin of the next report. The Android observer
+          emits only while bent and clears on an empty event; the metrics
+          observer stays the iOS path (and the null stub on Android). */}
       <View collapsable={false} pointerEvents="none" className="absolute inset-0">
         <NativeLayoutObserver onChange={setLocalMetrics} />
+        <AndroidHingeObserver onChange={(next) => setAndroidHinge(next)} />
       </View>
     </View>
   );
