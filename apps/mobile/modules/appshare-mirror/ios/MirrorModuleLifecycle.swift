@@ -8,6 +8,10 @@ final class MirrorModuleLifecycle: Sendable {
 
     var failure: MirrorModuleError? { ended.withLock { $0 } }
 
+    func whileActive(_ commit: () -> Bool) -> Bool {
+      ended.withLock { $0 == nil && commit() }
+    }
+
     fileprivate func end(_ error: MirrorModuleError) {
       ended.withLock { $0 = error }
     }
@@ -66,5 +70,25 @@ final class MirrorModuleLifecycle: Sendable {
       $0.admission?.end(.moduleDestroyed)
       $0.admission = nil
     }
+  }
+}
+
+/// A navigation focus lifetime, independent of the connection it can use.
+final class MirrorRouteFocus: Sendable {
+  let id = UUID().uuidString
+  let macId: String
+  private let active = OSAllocatedUnfairLock(initialState: true)
+
+  init(macId: String) { self.macId = macId }
+
+  var isActive: Bool { active.withLock { $0 } }
+
+  func retire() {
+    active.withLock { $0 = false }
+  }
+
+  // The synchronous blur and the actual socket handoff share this lock.
+  func whileActive(_ commit: () -> Bool) -> Bool {
+    active.withLock { $0 && commit() }
   }
 }

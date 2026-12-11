@@ -7,7 +7,7 @@
  * legacy calls run on iPhone, iPad and Galaxy. The Home route checks the
  * optional route capability before use. Native sizes are layout units.
  *
- * Every call returns a Promise; a rejected Promise carries a `MirrorError`.
+ * Async calls return a Promise; a rejected Promise carries a `MirrorError`.
  * Every module event has a matching `get…()` that returns the current value,
  * so a screen that mounts late never waits for an event.
  */
@@ -77,7 +77,9 @@ export type AppShareMirrorModule = {
   prepareRoute: (macId: string) => Promise<string>;
   connectRoute: (macId: string, attempt: string) => Promise<{ macId: string; macName: string }>;
   releaseRoute: (attempt: string) => Promise<void>;
-  shareRoute: (owner: string, selection: RouteShareSelection) => Promise<void>;
+  beginRouteFocus: (macId: string) => string | undefined;
+  endRouteFocus: (focus: string) => void;
+  shareRoute: (owner: string, focus: string, selection: RouteShareSelection) => Promise<void>;
   stopSharingRoute: (owner: string) => Promise<void>;
   disconnectRoute: (owner: string) => Promise<void>;
   getConnectionState: () => Promise<ConnectionState>;
@@ -153,7 +155,9 @@ export function getAppShareMirror(): AppShareMirrorModule {
     prepareRoute: (macId) => invoke("prepareRoute", [macId]),
     connectRoute: (macId, attempt) => invoke("connectRoute", [macId, attempt]),
     releaseRoute: (attempt) => invoke("releaseRoute", [attempt]),
-    shareRoute: (owner, selection) => invoke("shareRoute", [owner, selection]),
+    beginRouteFocus: (macId) => optionalNativeModule()?.beginRouteFocus?.(macId),
+    endRouteFocus: (focus) => optionalNativeModule()?.endRouteFocus?.(focus),
+    shareRoute: (owner, focus, selection) => invoke("shareRoute", [owner, focus, selection]),
     stopSharingRoute: (owner) => invoke("stopSharingRoute", [owner]),
     disconnectRoute: (owner) => invoke("disconnectRoute", [owner]),
     getConnectionState: () => invoke("getConnectionState"),
@@ -191,6 +195,8 @@ export async function isHomeMirrorAvailable(): Promise<boolean> {
         "prepareRoute",
         "connectRoute",
         "releaseRoute",
+        "beginRouteFocus",
+        "endRouteFocus",
         "shareRoute",
         "stopSharingRoute",
         "disconnectRoute",

@@ -39,7 +39,7 @@ private final class FakeLink: MirrorLink {
   }
 
   func send(
-    kind: MirrorWireKind, payload: Data?, authorize: @escaping @MainActor () -> Bool
+    kind: MirrorWireKind, payload: Data?, commit: @escaping MirrorWriteCommit
   ) async throws {
     attempts.append(kind)
     attempted.fire()
@@ -48,9 +48,11 @@ private final class FakeLink: MirrorLink {
       await holdWrites.wait()
       writeFinished.fire()
     }
-    guard authorize(), closeStarts == 0 else { return }
-    writes.append((kind, payload))
-    didWrite?(kind)
+    guard closeStarts == 0 else { return }
+    _ = commit {
+      writes.append((kind, payload))
+      didWrite?(kind)
+    }
   }
 
   func close() async {

@@ -1,8 +1,9 @@
 import ExpoModulesCore
+import os
 import UIKit
 
 /// `AppShareMirror`: functions and events for Macs, the connection and what
-/// is shared (§4.1–§4.3). Every call returns a Promise; a rejection carries
+/// is shared (§4.1–§4.3). Async calls return a Promise; a rejection carries
 /// a `MirrorError` (`code` + a line safe to show). Every event has a matching
 /// `get…()`, so a screen that mounts late never waits for an event.
 ///
@@ -11,6 +12,7 @@ import UIKit
 public final class AppShareMirrorModule: Module {
   private static let lifecycle = MirrorModuleLifecycle()
   private let ownerID = UUID()
+  private let routeFocus = OSAllocatedUnfairLock<MirrorRouteFocus?>(initialState: nil)
   @MainActor private var session: MirrorSession { MirrorSessionStore.shared.session }
 
   @MainActor private var ownsSession: Bool {
@@ -143,14 +145,30 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
-    AsyncFunction("shareRoute") { (owner: String, selection: [String: Any], promise: Promise) in
+    // Navigation events run these synchronously. A delayed Expo share call can
+    // only pick up the exact ticket it was given, even after focus returns.
+    Function("beginRouteFocus") { (macId: String) -> String in
+      let focus = MirrorRouteFocus(macId: macId)
+      self.setRouteFocus(focus)
+      return focus.id
+    }
+
+    Function("endRouteFocus") { (id: String) in
+      self.setRouteFocus(nil, ending: id)
+    }
+
+    AsyncFunction("shareRoute") { (owner: String, focusId: String, selection: [String: Any], promise: Promise) in
+      let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
+      let requested = Self.lifecycle.admission(for: self.ownerID)
       Task { @MainActor in
         do {
-          guard self.ownsSession else { throw MirrorModuleError.cancelled }
+          _ = try self.routeAdmission(requested)
+          guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
           switch selection["target"] as? String {
           case "screen":
             try await self.session.shareScreen(
-              displayId: selection["displayId"] as? String, expectedOwner: owner)
+              displayId: selection["displayId"] as? String, expectedOwner: owner, focus: focus,
+              isAppActive: { UIApplication.shared.applicationState == .active })
           case "windowId":
             guard let windowId = selection["windowId"] as? Int else {
               throw MirrorModuleError.notOffered
@@ -319,6 +337,7 @@ public final class AppShareMirrorModule: Module {
     }
 
     OnDestroy {
+      self.setRouteFocus(nil)
       let owner = self.ownerID
       Self.lifecycle.destroy(owner)
       Task { @MainActor in
@@ -330,6 +349,7 @@ public final class AppShareMirrorModule: Module {
     }
 
     OnAppEntersBackground {
+      self.setRouteFocus(nil)
       let owner = self.ownerID
       Self.lifecycle.enterBackground(owner)
       Task { @MainActor in
@@ -342,6 +362,18 @@ public final class AppShareMirrorModule: Module {
     OnAppEntersForeground {
       Self.lifecycle.enterForeground(self.ownerID)
     }
+  }
+
+  private func setRouteFocus(_ focus: MirrorRouteFocus?, ending id: String? = nil) {
+    let retired = routeFocus.withLock { current -> MirrorRouteFocus? in
+      guard id == nil || current?.id == id else { return nil }
+      let retired = current
+      retired?.retire()
+      current = focus
+      return retired
+    }
+    guard let retired else { return }
+    Task { @MainActor in self.session.retireRouteFocus(retired) }
   }
 
   @MainActor
