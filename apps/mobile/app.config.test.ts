@@ -1,4 +1,15 @@
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { compileModsAsync, IOSConfig, withPlugins } from "expo/config-plugins";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+
+const require = NodeModule.createRequire(import.meta.url);
+const plist = NodeModule.createRequire(require.resolve("expo/config-plugins"))(
+  "@expo/plist",
+).default;
 
 // Keep config parsing independent of local env files and build credentials.
 vi.mock("../../scripts/lib/public-config.ts", () => ({
@@ -38,3 +49,54 @@ it.each([
     expect(config.scheme).toBe("appshare");
   },
 );
+
+it("generates separate Bonjour inputs for Debug and Release with the Expo dev launcher", async () => {
+  const config = await loadConfig("production");
+  const projectRoot = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "appshare-bonjour-"));
+  try {
+    NodeChildProcess.execFileSync("tar", [
+      "-xf",
+      require.resolve("expo/template.tgz"),
+      "--strip-components=1",
+      "-C",
+      projectRoot,
+      "package/ios",
+    ]);
+    const plugin = "./plugins/withIosBonjourBuildConfigurations.cjs";
+    expect(config.plugins).toContain(plugin);
+    const patched = withPlugins({ ...config, plugins: [], _internal: { projectRoot } }, [
+      require.resolve(plugin),
+      require.resolve("expo-dev-client/app.plugin"),
+    ]);
+    await compileModsAsync(patched, { projectRoot, platforms: ["ios"] });
+
+    const project = IOSConfig.XcodeUtils.getPbxproj(projectRoot);
+    const target = project.getTarget("com.apple.product-type.application").target;
+    const configurations = IOSConfig.XcodeUtils.getBuildConfigurationsForListId(
+      project,
+      target.buildConfigurationList,
+    );
+    const plists = await Promise.all(
+      configurations.map(async ([, { name, buildSettings }]) => [
+        name,
+        plist.parse(
+          await NodeFSP.readFile(
+            NodePath.join(projectRoot, "ios", buildSettings.INFOPLIST_FILE.replaceAll('"', "")),
+            "utf8",
+          ),
+        ),
+      ]),
+    );
+    const { Debug, Release } = Object.fromEntries(plists);
+    expect(Debug.NSBonjourServices).toEqual(["_appshare._tcp", "_expo._tcp"]);
+    expect(Release).toEqual({ ...Debug, NSBonjourServices: ["_appshare._tcp"] });
+    expect(Release.NSLocalNetworkUsageDescription).toBe(
+      "Allow AppShare to find and connect to your paired Mac on your local network.",
+    );
+    expect(target.buildPhases.map((phase: { comment: string }) => phase.comment)).not.toContain(
+      "[Expo Dev Launcher] Strip Local Network Keys for Release",
+    );
+  } finally {
+    await NodeFSP.rm(projectRoot, { recursive: true, force: true });
+  }
+});
