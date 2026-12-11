@@ -5,22 +5,28 @@
  * Disconnect on the bar), AppShare look (glass/tonal capsule, text chips).
  * No shapes, icons or colours are borrowed from either reference app.
  *
- * Round 1 scope: the input segment (Touch/Trackpad) and the Keyboard button
- * are slots only — the module exposes no input-mode or key-send API, so
- * they stay hidden rather than faked. Spaces likewise stays out of the
- * popover. Each omission is a parity-lane backlog item, not a placeholder.
+ * Round 2 notes: the root no longer centres itself — the stage positions the
+ * wrapper inside the actual side rectangle (book) or deck, so the capsule
+ * cannot cover the hinge. Fit takes the contract label ("Fit screen" /
+ * "Fit window", hint "Shows the whole picture"). While an action is in
+ * flight the controls disable so a second tap cannot stack a stale command.
+ *
+ * The input segment (Touch/Trackpad) and the Keyboard button stay absent:
+ * the module exposes no API for them, so they are not faked.
  */
 
-import { Pressable, View } from "react-native";
+import { Pressable, View, type RefObject } from "react-native";
 
 import { MOBILE_MOTION, MOBILE_SHAPE } from "../../lib/designTokens";
-import { AppText } from "../ui/AppText";
-import { SymbolView } from "../ui/AppSymbol";
-import * as Dialog from "../ui/Dialog";
-import { GlassSurface } from "../ui/GlassSurface";
-import { useAndroidControlSizing } from "../ui/useAndroidControlSizing";
+import { AppText } from "../../components/ui/AppText";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import * as Dialog from "../../components/ui/Dialog";
+import { GlassSurface } from "../../components/ui/GlassSurface";
+import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 
 export const MIRROR_CAPSULE_HEIGHT = 56;
+/** Docked top padding inside the deck; the popover accounts the same pad. */
+export const MIRROR_DOCKED_TOP_PAD = 12;
 
 const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]";
 
@@ -28,9 +34,12 @@ export function MirrorControlCapsule(props: {
   readonly displayName: string;
   readonly macName: string;
   readonly fitAvailable: boolean;
+  readonly fitLabel: string;
+  readonly fitHint: string;
   readonly labels: boolean;
-  readonly docked: boolean;
   readonly maxWidth: number;
+  readonly acting: boolean;
+  readonly displayButtonRef?: RefObject<View | null>;
   readonly onOpenDisplay: () => void;
   readonly onFit: () => void;
   readonly onDisconnected: () => void;
@@ -38,6 +47,7 @@ export function MirrorControlCapsule(props: {
   readonly disconnect: () => Promise<string | null>;
 }) {
   const sizing = useAndroidControlSizing();
+  const disabled = props.acting;
   return (
     <GlassSurface
       glassEffectStyle="regular"
@@ -47,15 +57,16 @@ export function MirrorControlCapsule(props: {
         borderRadius: MOBILE_SHAPE.glass,
         maxWidth: props.maxWidth,
         height: MIRROR_CAPSULE_HEIGHT,
-        alignSelf: "center",
       }}
       className="flex-row items-center gap-2 px-3"
     >
       <Pressable
+        ref={props.displayButtonRef}
         accessibilityRole="button"
         accessibilityLabel={`Display, ${props.displayName}. Open display options`}
         accessibilityHint="Shows screens and windows to share"
         onPress={props.onOpenDisplay}
+        disabled={disabled}
         className={`flex-row items-center justify-center gap-1.5 rounded-full bg-secondary px-3 ${HIT_TARGET}`}
       >
         <SymbolView
@@ -81,9 +92,10 @@ export function MirrorControlCapsule(props: {
       {props.fitAvailable ? (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Fit picture to screen"
-          accessibilityHint="Zooms out to show the whole Mac screen"
+          accessibilityLabel={props.fitLabel}
+          accessibilityHint={props.fitHint}
           onPress={props.onFit}
+          disabled={disabled}
           className={`items-center justify-center rounded-full bg-secondary px-4 ${HIT_TARGET}`}
         >
           <AppText className="text-sm font-t3-medium text-secondary-foreground">Fit</AppText>
@@ -98,7 +110,7 @@ export function MirrorControlCapsule(props: {
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`Disconnect from ${props.macName}`}
-        accessibilityHint="Stops sharing and returns to Environments"
+        accessibilityHint="Stops sharing and goes back"
         onPress={() => {
           Dialog.confirm({
             title: `Disconnect from ${props.macName}?`,
@@ -115,6 +127,7 @@ export function MirrorControlCapsule(props: {
             },
           });
         }}
+        disabled={disabled}
         style={{ marginLeft: 8 }}
         className={`items-center justify-center rounded-full bg-danger px-4 ${HIT_TARGET}`}
       >

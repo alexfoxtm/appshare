@@ -24,6 +24,7 @@ test("phone portrait is flat, picture inside the safe area", () => {
   const layout = deriveMirrorLayout(phone);
   expect(layout.posture).toBe("flat");
   expect(layout.deckRect).toBeNull();
+  expect(layout.capsule.side).toBeNull();
   expect(layout.pictureRect).toEqual({ x: 0, y: 59, width: 393, height: 759 });
   expect(layout.capsule.mode).toBe("floating");
   expect(layout.capsule.bottom).toBe(46);
@@ -156,7 +157,25 @@ describe("Galaxy fold", () => {
     expect(layout.capsule.mode).toBe("floating");
     // Crease at 600..612 (+8 clearance): the right side is wider.
     expect(layout.popoverBounds).toEqual({ x: 620, y: 0, width: 1192, height: 2176 });
+    expect(layout.capsule.side).toBe("right");
     expect(layout.capsule.maxWidth).toBe(560);
+  });
+
+  test("book side follows the hinge, not a landscape cutout", () => {
+    const layout = deriveMirrorLayout({
+      ...unfolded,
+      window: { width: 1812, height: 2176 },
+      // A left cutout wider than the 16pt M3 threshold must not flip the side.
+      safeArea: { top: 0, bottom: 0, left: 48, right: 0 },
+      hinge: {
+        orientation: "vertical",
+        bent: true,
+        rect: { x: 600, y: 0, width: 12, height: 2176 },
+      },
+    });
+    expect(layout.posture).toBe("book");
+    expect(layout.capsule.side).toBe("right");
+    expect(layout.popoverBounds.x).toBe(620);
   });
 
   test("unbent vertical crease stays flat (no book without a bent signal)", () => {

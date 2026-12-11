@@ -5,9 +5,12 @@
  * siblings, then "Share a window…" with a Sheet pager), and the iOS-only
  * "Split at fold" toggle while the crease reports no angle. Spaces is
  * omitted on purpose — `Sources` carries no Spaces data, and the contract
- * forbids resizing the Mac from the viewer, so a captured-resolution row
- * would be a lie. The window list keeps window focus (no RN Modal), so the
- * keyboard stays up while choosing.
+ * forbids resizing the Mac from the viewer. The window list keeps window
+ * focus (no RN Modal), so the keyboard stays up while choosing.
+ *
+ * Round 2: chooser rows each carry their own offer (choice ids are
+ * offer-scoped), rows act only on `ready` offers, and the card answers the
+ * assistive escape gesture. The selected ring uses the theme token.
  */
 
 import { useEffect, useState } from "react";
@@ -22,14 +25,22 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { MOBILE_SHAPE } from "../../lib/designTokens";
-import { AppText } from "../ui/AppText";
-import { SymbolView } from "../ui/AppSymbol";
-import { GlassSurface } from "../ui/GlassSurface";
-import { ListToggleRow } from "../ui/ListToggleRow";
-import { OverlayPortal } from "../ui/OverlayPortal";
-import { RowPressable } from "../ui/RowPressable";
-import { Sheet } from "../ui/Sheet";
-import type { Sources, WindowChoice } from "../../../modules/appshare-mirror/src/index.ts";
+import { AppText } from "../../components/ui/AppText";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { GlassSurface } from "../../components/ui/GlassSurface";
+import { ListToggleRow } from "../../components/ui/ListToggleRow";
+import { OverlayPortal } from "../../components/ui/OverlayPortal";
+import { RowPressable } from "../../components/ui/RowPressable";
+import { Sheet } from "../../components/ui/Sheet";
+import type {
+  Sources,
+  WindowOffer,
+} from "../../../modules/appshare-mirror/src/index.ts";
+import {
+  flattenOfferPages,
+  isOfferActionable,
+  type WindowOfferPage,
+} from "./mirrorOffers.ts";
 
 export function MirrorDisplayPopover(props: {
   readonly cardStyle: ViewStyle;
@@ -40,20 +51,15 @@ export function MirrorDisplayPopover(props: {
   readonly showSplitToggle: boolean;
   readonly splitAtFold: boolean;
   readonly onSplitChange: (value: boolean) => void;
+  /** While an action is in flight the rows refuse new taps (no stacking). */
+  readonly disabled: boolean;
   readonly onShareScreen: (displayId: string) => void;
   readonly onShareWindowId: (windowId: number) => void;
-  readonly onShareWindowChoice: (offerId: string, choiceId: string) => void;
+  readonly onShareWindowChoice: (opts: { offerId: string; choiceId: string }) => void;
   readonly requestWindowChoices: (opts?: {
     catalog?: "running" | "installed";
-    query?: string;
     page?: number;
-  }) => Promise<{
-    offerId: string;
-    phase: string;
-    choices: WindowChoice[];
-    page: number;
-    pageCount: number;
-  }>;
+  }) => Promise<WindowOffer>;
   readonly onClose: () => void;
 }) {
   const insets = useSafeAreaInsets();
@@ -64,6 +70,7 @@ export function MirrorDisplayPopover(props: {
         glassEffectStyle="regular"
         accessibilityRole="menu"
         accessibilityLabel="Display options"
+        onAccessibilityEscape={props.onClose}
         style={[
           {
             borderRadius:
@@ -96,9 +103,13 @@ export function MirrorDisplayPopover(props: {
                         accessibilityRole="button"
                         accessibilityLabel={`${display.name}${selected ? ", selected" : ""}`}
                         accessibilityState={{ selected }}
+                        disabled={props.disabled}
                         onPress={() => props.onShareScreen(display.id)}
-                        className="rounded-2xl bg-secondary px-4 py-3"
-                        style={selected ? { borderWidth: 2, borderColor: "#0a84ff" } : undefined}
+                        className={
+                          selected
+                            ? "rounded-2xl border-2 border-primary bg-secondary px-4 py-3"
+                            : "rounded-2xl bg-secondary px-4 py-3"
+                        }
                       >
                         <View className="flex-row items-center gap-3">
                           <SymbolView
@@ -138,6 +149,7 @@ export function MirrorDisplayPopover(props: {
                     key={sibling.windowId}
                     accessibilityRole="button"
                     accessibilityLabel={`Share ${sibling.app}, ${sibling.title}`}
+                    disabled={props.disabled}
                     onPress={() => props.onShareWindowId(sibling.windowId)}
                     className="rounded-2xl bg-secondary px-4 py-3"
                   >
@@ -151,6 +163,7 @@ export function MirrorDisplayPopover(props: {
                   accessibilityRole="button"
                   accessibilityLabel="Share a window"
                   accessibilityHint="Opens the window chooser"
+                  disabled={props.disabled}
                   onPress={() => setChooserOpen(true)}
                   className="items-center rounded-2xl border border-border px-4 py-3"
                 >
@@ -177,7 +190,7 @@ export function MirrorDisplayPopover(props: {
           onClose={() => setChooserOpen(false)}
           onPick={(offerId, choiceId) => {
             setChooserOpen(false);
-            props.onShareWindowChoice(offerId, choiceId);
+            props.onShareWindowChoice({ offerId, choiceId });
           }}
           requestWindowChoices={props.requestWindowChoices}
         />
@@ -191,19 +204,10 @@ function WindowChooserSheet(props: {
   readonly onPick: (offerId: string, choiceId: string) => void;
   readonly requestWindowChoices: (opts?: {
     catalog?: "running" | "installed";
-    query?: string;
     page?: number;
-  }) => Promise<{
-    offerId: string;
-    phase: string;
-    choices: WindowChoice[];
-    page: number;
-    pageCount: number;
-  }>;
+  }) => Promise<WindowOffer>;
 }) {
-  const [offerId, setOfferId] = useState("");
-  const [choices, setChoices] = useState<WindowChoice[]>([]);
-  const [page, setPage] = useState(0);
+  const [pages, setPages] = useState<WindowOfferPage[]>([]);
   const [pageCount, setPageCount] = useState(0);
   const [loading, setLoading] = useState(true);
 
@@ -212,9 +216,7 @@ function WindowChooserSheet(props: {
     setLoading(true);
     void props.requestWindowChoices({ page: 0 }).then((offer) => {
       if (!alive) return;
-      setOfferId(offer.offerId);
-      setChoices(offer.choices);
-      setPage(offer.page);
+      setPages([{ offerId: offer.offerId, phase: offer.phase, choices: offer.choices }]);
       setPageCount(offer.pageCount);
       setLoading(false);
     });
@@ -224,47 +226,67 @@ function WindowChooserSheet(props: {
     // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pager loads its first page on open
   }, []);
 
+  const loadedPages = pages.length;
   const loadMore = () => {
-    if (page + 1 >= pageCount) return;
+    if (loadedPages >= pageCount) return;
     setLoading(true);
-    void props.requestWindowChoices({ page: page + 1 }).then((offer) => {
-      setChoices((prev) => [...prev, ...offer.choices]);
-      setPage(offer.page);
+    void props.requestWindowChoices({ page: loadedPages }).then((offer) => {
+      setPages((prev) => [
+        ...prev,
+        { offerId: offer.offerId, phase: offer.phase, choices: offer.choices },
+      ]);
       setPageCount(offer.pageCount);
       setLoading(false);
     });
   };
 
+  const rows = flattenOfferPages(pages);
+  const hasActionable = rows.some((row) => isOfferActionable(row.phase));
+
   return (
     <Sheet title="Share a window" onClose={props.onClose}>
       <ScrollView contentContainerStyle={{ padding: 16, gap: 8 }}>
-        {loading && choices.length === 0 ? (
+        {loading && rows.length === 0 ? (
           <ActivityIndicator accessibilityLabel="Loading windows" />
-        ) : choices.length === 0 ? (
+        ) : rows.length === 0 ? (
           <AppText className="px-2 py-3 text-sm text-foreground-muted">
             No windows are offered right now.
           </AppText>
         ) : (
-          choices.map((choice) => (
-            <RowPressable
-              key={choice.id}
-              accessibilityRole="button"
-              accessibilityLabel={`Share ${choice.app}, ${choice.title}`}
-              onPress={() => props.onPick(offerId, choice.id)}
-              className="rounded-2xl bg-secondary px-4 py-3"
-            >
-              <View className="gap-0.5">
-                <AppText className="text-base font-t3-medium text-secondary-foreground">
-                  {choice.title}
-                </AppText>
-                <AppText className="text-xs text-foreground-muted">
-                  {[choice.app, choice.detail].filter(Boolean).join(" · ")}
-                </AppText>
-              </View>
-            </RowPressable>
-          ))
+          rows.map((row) => {
+            const actionable = isOfferActionable(row.phase);
+            return (
+              <RowPressable
+                key={`${row.offerId}:${row.choice.id}`}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  actionable
+                    ? `Share ${row.choice.app}, ${row.choice.title}`
+                    : `${row.choice.app}, ${row.choice.title} (not ready)`
+                }
+                accessibilityState={{ disabled: !actionable }}
+                disabled={!actionable}
+                onPress={() => props.onPick(row.offerId, row.choice.id)}
+                className="rounded-2xl bg-secondary px-4 py-3"
+              >
+                <View className="gap-0.5">
+                  <AppText className="text-base font-t3-medium text-secondary-foreground">
+                    {row.choice.title}
+                  </AppText>
+                  <AppText className="text-xs text-foreground-muted">
+                    {[row.choice.app, row.choice.detail].filter(Boolean).join(" · ")}
+                  </AppText>
+                </View>
+              </RowPressable>
+            );
+          })
         )}
-        {page + 1 < pageCount ? (
+        {!hasActionable && !loading && rows.length > 0 ? (
+          <AppText className="px-2 py-1 text-xs text-foreground-muted">
+            The Mac has not made these windows ready to share yet.
+          </AppText>
+        ) : null}
+        {loadedPages < pageCount ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Load more windows"

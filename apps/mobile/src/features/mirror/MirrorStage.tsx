@@ -7,29 +7,51 @@
  * chrome takes touches; everything else goes to the native view, which owns
  * pinch and input (contract §1 rule 7). The capsule never sits within 16pt
  * of the bottom system gesture area (`bottom >= max(safe.bottom, 12) + 12`).
+ *
+ * Round 2: the route owns Back lifecycle while its session is live — the
+ * iOS edge swipe is disabled on this screen (it would steal one-finger Mac
+ * drags), and any navigation away passes the same scoped Disconnect
+ * confirmation. An already closed, failed or replaced session never blocks
+ * escape. The picture and Fit unmount when the share is not active; closed
+ * and ended states show a reason with an exit action.
  */
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AccessibilityInfo,
+  ActivityIndicator,
   BackHandler,
+  findNodeHandle,
   Platform,
   Pressable,
   View,
   useWindowDimensions,
   type ViewStyle,
 } from "react-native";
+import { useNavigation } from "@react-navigation/native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
-import { AppText } from "../ui/AppText";
-import type { AppShareMirrorViewHandle } from "../../../modules/appshare-mirror/src/index.ts";
-import { getAppShareMirrorView } from "../../../modules/appshare-mirror/src/index.ts";
+import { AppText } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import * as Dialog from "../../components/ui/Dialog";
+import type {
+  AppShareMirrorViewHandle,
+  ShareState,
+} from "../../../modules/appshare-mirror/src/index.ts";
+import { getAppShareMirrorView, isMirrorError } from "../../../modules/appshare-mirror/src/index.ts";
+import {
+  describeDisplayButton,
+  describeShareTarget,
+  isConnectionActionable,
+} from "./mirrorGuards.ts";
 import {
   MIRROR_CAPSULE_HEIGHT,
   MIRROR_CAPSULE_IDLE_MS,
+  MIRROR_DOCKED_TOP_PAD,
   MirrorControlCapsule,
 } from "./MirrorControlCapsule";
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
@@ -54,21 +76,24 @@ function useScreenReaderEnabled(): boolean {
 }
 
 export function MirrorStage(props: { readonly macId: string; readonly onClose: () => void }) {
-  const { width, height } = useWindowDimensions();
+  const { width, height, fontScale } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
   const screenReader = useScreenReaderEnabled();
+  const navigation = useNavigation();
 
   const [localMetrics, setLocalMetrics] = useState<NativeLayoutMetrics | null>(null);
   const hinge = useMirrorPosture(localMetrics);
   const [splitAtFold, setSplitAtFold] = useState(true);
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [chromeVisible, setChromeVisible] = useState(true);
+  const [tick, setTick] = useState(0);
   const [fitAvailable, setFitAvailable] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   const session = useMirrorSession(props.macId);
   const viewRef = useRef<AppShareMirrorViewHandle | null>(null);
+  const displayRef = useRef<View | null>(null);
 
   const layout = useMemo(
     () =>
@@ -82,6 +107,88 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
       }),
     [width, height, insets, hinge, screenReader, keyboardHeight, splitAtFold],
   );
+
+  const actionable = isConnectionActionable(session.connection, props.macId);
+  const foreignMac =
+    session.connection !== null &&
+    session.connection.phase !== "idle" &&
+    session.connection.macId !== props.macId;
+  const closedReason =
+    session.connection?.phase === "closed" ? (session.connection.reason ?? "closed") : null;
+  const shareActive =
+    session.share?.phase === "starting" ||
+    session.share?.phase === "sharing" ||
+    session.share?.phase === "switching";
+  const shareEnded = session.share?.phase === "ended";
+  // A getter failure is fatal only when nothing loaded; with a live
+  // connection the same line becomes a dismissible banner instead.
+  const hasSessionData = session.connection !== null || session.share !== null;
+  const fatalError = !session.loading && session.error !== null && !hasSessionData;
+  const bannerError = !session.loading && session.error !== null && !fatalError;
+  const showChrome = actionable && !session.loading && !fatalError && !foreignMac;
+  const showPicture = showChrome && shareActive;
+  const showFit = showPicture && fitAvailable;
+
+  const displayName = useMemo(
+    () => describeDisplayButton(session.share, session.sources),
+    [session.share, session.sources],
+  );
+  const currentWindowLabel =
+    session.share?.phase === "sharing" && session.share.target === "window"
+      ? `${session.share.app} — ${session.share.title}`
+      : null;
+  const shareTitle = useMemo(
+    () => describeShareTarget(session.share, session.sources),
+    [session.share, session.sources],
+  );
+  const macName =
+    session.connection?.phase === "connected" && session.connection.macId === props.macId
+      ? session.connection.macName
+      : props.macId;
+  const fitLabel =
+    session.share?.phase === "sharing" && session.share.target === "window"
+      ? "Fit window"
+      : "Fit screen";
+
+  // Latest session for the removal guard below (the guard must not go stale).
+  const sessionRef = useRef(session);
+  const macNameRef = useRef(macName);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the navigation guard on the current session
+  useEffect(() => {
+    sessionRef.current = session;
+    macNameRef.current = macName;
+  });
+
+  // Leaving the route while this route owns a live session goes through the
+  // same scoped Disconnect confirmation. A closed, failed, loading or
+  // replaced session never blocks escape.
+  useEffect(() => {
+    const unsubscribe = navigation.addListener("beforeRemove", (e) => {
+      if (!isConnectionActionable(sessionRef.current.connection, props.macId)) return;
+      e.preventDefault();
+      Dialog.confirm({
+        title: `Disconnect from ${macNameRef.current}?`,
+        confirmText: "Disconnect",
+        destructive: true,
+        onConfirm: () => {
+          void sessionRef.current.stopAndDisconnect().then((message) => {
+            if (message !== null) {
+              setNotice(message);
+              return;
+            }
+            navigation.dispatch(e.data.action);
+          });
+        },
+      });
+    });
+    return unsubscribe;
+  }, [navigation, props.macId]);
+
+  // A dead share or connection clears transient chrome state.
+  useEffect(() => {
+    if (!shareActive) setFitAvailable(false);
+    if (!actionable) setPopoverOpen(false);
+  }, [shareActive, actionable]);
 
   const idleable =
     layout.capsule.mode === "floating" &&
@@ -97,12 +204,14 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
     setChromeVisible(true);
     const timer = setTimeout(() => setChromeVisible(false), MIRROR_CAPSULE_IDLE_MS);
     return () => clearTimeout(timer);
-  }, [idleable, session.share, fitAvailable, popoverOpen]);
+  }, [idleable, tick, session.share, fitAvailable, popoverOpen]);
 
+  // Android hardware back closes the popover; the route itself is guarded by
+  // beforeRemove above. Escape on assistive tech is on the popover card.
   useEffect(() => {
     if (!popoverOpen) return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      setPopoverOpen(false);
+      closePopover();
       return true;
     });
     return () => subscription.remove();
@@ -116,34 +225,33 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
     }
   }, []);
 
-  const displayName = useMemo(() => {
-    const { screen } = session.sources;
-    const current = screen.displays.find((d) => d.id === screen.currentDisplayId);
-    if (current) return current.name;
-    if (screen.displays[0]) return screen.displays[0].name;
-    if (session.share?.phase === "sharing" && session.share.target === "window") {
-      return session.share.app;
+  const restoreDisplayFocus = () => {
+    try {
+      const tag = findNodeHandle(displayRef.current);
+      if (typeof tag === "number") AccessibilityInfo.setAccessibilityFocus(tag);
+    } catch {
+      // Best effort: no focus API, no trap. The popover still closes.
     }
-    return "Display";
-  }, [session.sources, session.share]);
+  };
 
-  const currentWindowLabel =
-    session.share?.phase === "sharing" && session.share.target === "window"
-      ? `${session.share.app} — ${session.share.title}`
-      : null;
-
-  const shareTitle =
-    session.share?.phase === "sharing"
-      ? session.share.target === "window"
-        ? `${session.share.app} ${session.share.title}`
-        : displayName
-      : "";
-
-  const macName =
-    session.connection?.phase === "connected" ? session.connection.macName : props.macId;
+  const closePopover = () => {
+    setPopoverOpen(false);
+    restoreDisplayFocus();
+  };
 
   const interact = () => {
-    if (idleable) setChromeVisible(true);
+    if (idleable) {
+      setChromeVisible(true);
+      setTick((value) => value + 1);
+    }
+  };
+
+  const announceConfirmed = (confirmed: ShareState | null) => {
+    if (screenReader) {
+      AccessibilityInfo.announceForAccessibility(
+        `Sharing ${describeShareTarget(confirmed ?? session.share, session.sources)}`,
+      );
+    }
   };
 
   const handleFit = () => {
@@ -153,7 +261,14 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
         if (screenReader) AccessibilityInfo.announceForAccessibility("Fit");
       })
       .catch((error: unknown) => {
-        setNotice(error instanceof Error ? error.message : "Fit is not available right now.");
+        // Newer bases normalize rejections to plain {code, message} objects.
+        setNotice(
+          isMirrorError(error)
+            ? error.message
+            : error instanceof Error
+              ? error.message
+              : "Fit is not available right now.",
+        );
       });
   };
 
@@ -163,31 +278,39 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
   const popoverCardStyle: ViewStyle = useMemo(() => {
     const bounds = layout.popoverBounds;
     const cardWidth = Math.min(360, Math.max(0, bounds.width - 32));
-    const cardHeight = Math.min(480, Math.max(0, bounds.height - 24));
-    if (layout.capsule.mode === "docked") {
+    if (layout.capsule.mode === "docked" && layout.deckRect) {
+      // 12pt gap below the docked controls; scrolls inside a short deck.
+      const cardTop = layout.deckRect.y + MIRROR_DOCKED_TOP_PAD + MIRROR_CAPSULE_HEIGHT + 12;
       return {
         position: "absolute",
         left: bounds.x + 16,
-        top: bounds.y + MIRROR_CAPSULE_HEIGHT + 12,
+        top: cardTop,
         width: cardWidth,
-        maxHeight: Math.max(0, bounds.height - MIRROR_CAPSULE_HEIGHT - 24),
+        maxHeight: Math.max(0, bounds.y + bounds.height - cardTop),
       };
     }
+    // Clamp to the space above the capsule anchor so a long list never
+    // extends past the safe top, in landscape or with the keyboard up.
+    const anchorTop = height - layout.capsule.bottom - MIRROR_CAPSULE_HEIGHT - 12;
     return {
       position: "absolute",
       left: Math.max(bounds.x + 16, bounds.x + (bounds.width - cardWidth) / 2),
       bottom: layout.capsule.bottom + MIRROR_CAPSULE_HEIGHT + 12,
       width: cardWidth,
-      maxHeight: cardHeight,
+      maxHeight: Math.max(0, anchorTop - Math.max(bounds.y, insets.top)),
     };
-  }, [layout]);
+  }, [layout, height, insets.top]);
 
-  const capsuleAlign =
+  // Book posture: the wrapper lives inside the actual side rectangle using
+  // the layout's hinge-derived side — never full-width alignment.
+  const floatingBounds =
     layout.posture === "book"
-      ? layout.popoverBounds.x > 16
-        ? "flex-end"
-        : "flex-start"
-      : "center";
+      ? { left: layout.popoverBounds.x, width: layout.popoverBounds.width }
+      : { left: 0, width };
+
+  // Large type scales past AX1 drop the capsule labels to protect the 44pt
+  // targets; the design's "More" overflow stays a later round.
+  const showLabels = layout.capsule.labels && fontScale < 1.5;
 
   return (
     <View collapsable={false} pointerEvents="box-none" className="flex-1 bg-black">
@@ -198,7 +321,7 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
         style={{ zIndex: 10 }}
         className="absolute inset-0"
       >
-        {layout.capsule.mode === "docked" && layout.deckRect ? (
+        {showChrome && layout.capsule.mode === "docked" && layout.deckRect ? (
           <View
             collapsable={false}
             pointerEvents="box-none"
@@ -208,20 +331,25 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
               top: layout.deckRect.y,
               width: layout.deckRect.width,
               height: layout.deckRect.height,
+              paddingTop: MIRROR_DOCKED_TOP_PAD,
             }}
-            className="items-center pt-2"
+            className="items-center"
           >
             {chromeVisible ? (
               <MirrorControlCapsule
                 displayName={displayName}
                 macName={macName}
-                fitAvailable={fitAvailable}
-                labels={layout.capsule.labels}
-                docked
+                fitAvailable={showFit}
+                fitLabel={fitLabel}
+                fitHint="Shows the whole picture"
+                labels={showLabels}
                 maxWidth={layout.capsule.maxWidth}
+                acting={session.acting}
+                displayButtonRef={displayRef}
                 onOpenDisplay={() => {
                   interact();
-                  setPopoverOpen((open) => !open);
+                  if (popoverOpen) closePopover();
+                  else setPopoverOpen(true);
                 }}
                 onFit={() => {
                   interact();
@@ -233,24 +361,35 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
               />
             ) : null}
           </View>
-        ) : (
+        ) : null}
+
+        {showChrome && layout.capsule.mode === "floating" ? (
           <View
             collapsable={false}
             pointerEvents="box-none"
-            style={{ position: "absolute", left: 0, right: 0, bottom: layout.capsule.bottom, alignItems: capsuleAlign }}
-            className="px-4"
+            style={{
+              position: "absolute",
+              left: floatingBounds.left,
+              width: floatingBounds.width,
+              bottom: layout.capsule.bottom,
+            }}
+            className="items-center px-4"
           >
             {chromeVisible ? (
               <MirrorControlCapsule
                 displayName={displayName}
                 macName={macName}
-                fitAvailable={fitAvailable}
-                labels={layout.capsule.labels}
-                docked={false}
+                fitAvailable={showFit}
+                fitLabel={fitLabel}
+                fitHint="Shows the whole picture"
+                labels={showLabels}
                 maxWidth={layout.capsule.maxWidth}
+                acting={session.acting}
+                displayButtonRef={displayRef}
                 onOpenDisplay={() => {
                   interact();
-                  setPopoverOpen((open) => !open);
+                  if (popoverOpen) closePopover();
+                  else setPopoverOpen(true);
                 }}
                 onFit={() => {
                   interact();
@@ -264,7 +403,7 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Show mirror controls"
-                onPress={() => setChromeVisible(true)}
+                onPress={() => interact()}
                 style={{ width: 48, height: 48, alignSelf: "center" }}
                 className="items-center justify-center"
               >
@@ -272,60 +411,87 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
               </Pressable>
             )}
           </View>
-        )}
+        ) : null}
 
-        {notice ?? session.error ? (
+        {notice !== null || bannerError ? (
           <View
             collapsable={false}
             pointerEvents="box-none"
             style={{ position: "absolute", left: 16, right: 16, top: insets.top + 8 }}
           >
-            <View className="rounded-2xl bg-danger px-4 py-3">
-              <AppText className="text-sm font-t3-medium text-danger-foreground">
+            <View
+              pointerEvents="box-none"
+              className="flex-row items-center gap-2 rounded-2xl bg-danger px-3 py-2"
+            >
+              <AppText className="min-w-0 flex-1 text-sm font-t3-medium text-danger-foreground">
                 {notice ?? session.error}
               </AppText>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Dismiss notice"
+                onPress={() => setNotice(null)}
+                className="size-11 items-center justify-center rounded-full"
+              >
+                <SymbolView name="xmark" size={18} tintColorClassName="accent-danger-foreground" />
+              </Pressable>
             </View>
           </View>
         ) : null}
 
-        {popoverOpen ? (
+        {popoverOpen && showChrome ? (
           <>
             <Pressable
-              accessibilityRole="button"
               accessibilityLabel="Close display options"
-              onPress={() => setPopoverOpen(false)}
+              onPress={closePopover}
               style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
             />
             <MirrorDisplayPopover
               cardStyle={popoverCardStyle}
               sources={session.sources}
-              currentDisplayId={session.sources.screen.currentDisplayId}
+              currentDisplayId={
+                session.share?.phase === "sharing" && session.share.target === "screen"
+                  ? (session.sources.screen.currentDisplayId ?? session.share.displayId)
+                  : session.sources.screen.currentDisplayId
+              }
               currentWindowLabel={currentWindowLabel}
               unavailableNotice={session.unavailableNotice}
               showSplitToggle={showSplitToggle}
               splitAtFold={splitAtFold}
               onSplitChange={setSplitAtFold}
+              disabled={session.acting}
               onShareScreen={(displayId) => {
-                void session.shareScreen(displayId).then((message) => {
-                  if (message !== null) {
-                    setNotice(message);
+                if (session.acting) return;
+                void session.shareScreen(displayId).then((result) => {
+                  if (!result.ok) {
+                    setNotice(result.message);
                     return;
                   }
-                  AccessibilityInfo.announceForAccessibility(`Sharing ${displayName}`);
+                  announceConfirmed(result.confirmed);
                 });
               }}
               onShareWindowId={(windowId) => {
-                void session.shareWindowId(windowId).then((message) => {
-                  if (message !== null) setNotice(message);
+                if (session.acting) return;
+                void session.shareWindowId(windowId).then((result) => {
+                  if (!result.ok) {
+                    setNotice(result.message);
+                    return;
+                  }
+                  announceConfirmed(result.confirmed);
                 });
               }}
-              onShareWindowChoice={() => {
-                // Choice shares land through the sibling window-offer lane;
-                // kept as a typed slot so the parity lane has a place for it.
-                setNotice("Window offers are handled by the connection lane.");
+              onShareWindowChoice={({ offerId, choiceId }) => {
+                if (session.acting) return;
+                void session.shareWindowChoice({ offerId, choiceId }).then((result) => {
+                  if (!result.ok) {
+                    setNotice(result.message);
+                    return;
+                  }
+                  setPopoverOpen(false);
+                  announceConfirmed(result.confirmed);
+                });
               }}
               requestWindowChoices={session.requestWindowChoices}
-              onClose={() => setPopoverOpen(false)}
+              onClose={closePopover}
             />
           </>
         ) : null}
@@ -341,7 +507,7 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
           height: layout.pictureRect.height,
         }}
       >
-        {MirrorView ? (
+        {showPicture && MirrorView ? (
           <MirrorView
             ref={viewRef}
             startAt="fit"
@@ -360,20 +526,78 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
             style={{ flex: 1 }}
           />
         ) : (
-          <View className="flex-1 items-center justify-center px-8">
-            <AppText className="text-center text-sm text-white/70">
-              The mirror view is not available in this build yet. The layout above follows the
-              connected session; the native picture lands with the bridge lane.
-            </AppText>
-          </View>
+          <InactiveMirrorPanel
+            loading={session.loading}
+            error={fatalError ? session.error : null}
+            foreignMac={foreignMac}
+            closedReason={closedReason}
+            shareEnded={shareEnded}
+            shareEndedReason={
+              session.share?.phase === "ended" ? (session.share.reason ?? "ended") : null
+            }
+            topInset={insets.top}
+            onRetry={session.reload}
+            onExit={props.onClose}
+          />
         )}
       </View>
 
       {/* Posture observers take no touches. Restored in this file's scope so
-          the viewer works with or without the global metrics provider. */}
+          the viewer works with or without the global metrics provider. Today
+          the observer is still the null stub: live fold detection belongs to
+          the layout-infra lane (iOS .ios restore) and the native-controls
+          lane (Android horizontal feed). Source checks below do not prove
+          live posture. */}
       <View collapsable={false} pointerEvents="none" className="absolute inset-0">
         <NativeLayoutObserver onChange={setLocalMetrics} />
       </View>
+    </View>
+  );
+}
+
+function InactiveMirrorPanel(props: {
+  readonly loading: boolean;
+  readonly error: string | null;
+  readonly foreignMac: boolean;
+  readonly closedReason: string | null;
+  readonly shareEnded: boolean;
+  readonly shareEndedReason: string | null;
+  readonly topInset: number;
+  readonly onRetry: () => void;
+  readonly onExit: () => void;
+}) {
+  const title = props.loading
+    ? "Connecting to the mirror…"
+    : props.error !== null
+      ? props.error
+      : props.foreignMac
+        ? "This route opened a different Mac. Go back and open the right one."
+        : props.closedReason !== null
+          ? `The connection closed (${props.closedReason}).`
+          : props.shareEnded
+            ? `Sharing ended (${props.shareEndedReason ?? "ended"}).`
+            : "Waiting for the Mac to share…";
+  return (
+    <View
+      collapsable={false}
+      className="flex-1 items-center justify-center gap-4 px-8"
+      style={{ paddingTop: props.topInset }}
+    >
+      {props.loading ? (
+        <ActivityIndicator accessibilityLabel="Loading the mirror session" color="#ffffff" />
+      ) : null}
+      <AppText className="text-center text-sm text-white/70">{title}</AppText>
+      {props.loading || props.foreignMac ? null : (
+        <View className="flex-row gap-3">
+          {props.error !== null ? (
+            <Button label="Retry" icon="arrow.clockwise" onPress={props.onRetry} />
+          ) : null}
+          <Button label="Back" icon="chevron.left" tone="secondary" onPress={props.onExit} />
+        </View>
+      )}
+      {props.foreignMac ? (
+        <Button label="Back" icon="chevron.left" tone="secondary" onPress={props.onExit} />
+      ) : null}
     </View>
   );
 }

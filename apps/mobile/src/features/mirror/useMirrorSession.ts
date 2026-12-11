@@ -1,17 +1,25 @@
 /**
- * Subscribes the Mirror route to the existing connected session (§4.1–§4.3).
+ * Subscribes the Mirror route to the existing connected session (§4.1–§4.3),
+ * round 2/3: subscribe-before-read with stale/rejected getter protection.
  *
- * Every module event has a matching getter, so a screen that mounts late
- * reads the current value on mount and then follows events. This hook owns
- * no connection of its own: connect, pairing and discovery stay with the
- * sibling product lane. It only mirrors what the contract already exposes.
+ * Ordering: listeners install first, then each getter is read on its own —
+ * one rejected getter no longer skips the subscriptions, and a stop, close
+ * or replacement landing between a getter and its subscription is caught by
+ * the event and wins over the stale getter value.
  *
- * No fake APIs: Spaces, input-mode and key send are absent from `Sources`,
- * so the UI omits them (backlog note in the design receipt) instead of
- * inventing data.
+ * Ownership: every mutating action re-checks the live connection before each
+ * native call and fails closed on mismatch, so a confirmation opened for Mac
+ * A can never stop or disconnect Mac B — including when B replaces A between
+ * the two awaited commands of Disconnect. Pending actions invalidate when
+ * the connection identity or actionability changes. The module exposes no
+ * native generation, so this is best-effort JS gating, not atomicity: true
+ * ownership belongs to the native side (integration dependency).
+ *
+ * No fake APIs: Spaces, input-mode and key send stay absent from `Sources`
+ * and from this hook.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   getAppShareMirror,
@@ -21,6 +29,10 @@ import {
   type Sources,
   type WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
+import {
+  isConnectionActionable,
+  shouldInvalidatePending,
+} from "./mirrorGuards.ts";
 
 export type MirrorSessionSnapshot = {
   readonly connection: ConnectionState | null;
@@ -32,15 +44,26 @@ export type MirrorSessionSnapshot = {
   readonly unavailableNotice: string | null;
 };
 
+/** The empty snapshot matches the contract shape (§4.3, incl. canControl). */
 const emptySources: Sources = {
-  screen: { offered: false, displays: [] },
+  screen: { offered: false, displays: [], canControl: false },
   window: { offered: false },
   siblings: [],
 };
 
+export type MirrorActionResult =
+  | { readonly ok: true; readonly confirmed: ShareState | null }
+  | { readonly ok: false; readonly message: string };
+
 function toMessage(value: unknown): string {
   if (isMirrorError(value)) return value.message;
   return value instanceof Error ? value.message : "Something went wrong.";
+}
+
+function unavailableLine(sources: Sources): string | null {
+  if (sources.unavailable === "macLocked") return "Mac is locked";
+  if (sources.unavailable === "otherUserOnScreen") return "Another user is on screen";
+  return null;
 }
 
 export function useMirrorSession(macId: string) {
@@ -52,80 +75,158 @@ export function useMirrorSession(macId: string) {
     error: null,
     unavailableNotice: null,
   });
+  const [acting, setActing] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const genRef = useRef(0);
 
   useEffect(() => {
     let alive = true;
-    let listeners: Array<{ remove: () => void }> = [];
-    (async () => {
-      try {
-        const api = getAppShareMirror();
-        const [connection, sources, share] = await Promise.all([
-          api.getConnectionState(),
-          api.getSources(),
-          api.getShareState(),
-        ]);
+    genRef.current += 1;
+    const connRef: { current: ConnectionState | null } = { current: null };
+    // Channels that received an event after subscribing; stale getter values
+    // for those channels are dropped in favour of the event state.
+    const eventSeen = { connection: false, sources: false, share: false };
+    let api: ReturnType<typeof getAppShareMirror>;
+    try {
+      api = getAppShareMirror();
+    } catch (value) {
+      setSnapshot((prev) => ({ ...prev, loading: false, error: toMessage(value) }));
+      return;
+    }
+    const listeners = [
+      api.addListener("onConnectionStateChanged", (connection) => {
         if (!alive) return;
-        setSnapshot({
-          connection,
+        eventSeen.connection = true;
+        if (shouldInvalidatePending(connRef.current, connection, macId)) genRef.current += 1;
+        connRef.current = connection;
+        setSnapshot((prev) => ({ ...prev, connection }));
+      }),
+      api.addListener("onSourcesChanged", (sources) => {
+        if (!alive) return;
+        eventSeen.sources = true;
+        setSnapshot((prev) => ({
+          ...prev,
           sources,
-          share,
-          loading: false,
-          error: null,
           unavailableNotice: unavailableLine(sources),
-        });
-        listeners = [
-          api.addListener("onConnectionStateChanged", (connection) => {
-            if (alive) {
-              setSnapshot((prev) => ({ ...prev, connection }));
-            }
-          }),
-          api.addListener("onSourcesChanged", (sources) => {
-            if (alive) {
-              setSnapshot((prev) => ({
-                ...prev,
-                sources,
-                unavailableNotice: unavailableLine(sources),
-              }));
-            }
-          }),
-          api.addListener("onShareStateChanged", (share) => {
-            if (alive) {
-              setSnapshot((prev) => ({ ...prev, share }));
-            }
-          }),
-        ];
-      } catch (value) {
-        if (alive) {
-          setSnapshot((prev) => ({ ...prev, loading: false, error: toMessage(value) }));
-        }
-      }
+        }));
+      }),
+      api.addListener("onShareStateChanged", (share) => {
+        if (!alive) return;
+        eventSeen.share = true;
+        setSnapshot((prev) => ({ ...prev, share }));
+      }),
+    ];
+    // Each getter stands alone: one rejection must not skip the others.
+    void (async () => {
+      const [connection, sources, share] = await Promise.all([
+        api.getConnectionState().catch(() => null),
+        api.getSources().catch(() => null),
+        api.getShareState().catch(() => null),
+      ]);
+      if (!alive) return;
+      setSnapshot((prev) => {
+        const nextConnection =
+          eventSeen.connection || connection === null ? prev.connection : connection;
+        const nextSources = eventSeen.sources || sources === null ? prev.sources : sources;
+        const nextShare = eventSeen.share || share === null ? prev.share : share;
+        const failed = connection === null || sources === null || share === null;
+        if (nextConnection !== null) connRef.current = nextConnection;
+        return {
+          connection: nextConnection,
+          sources: nextSources,
+          share: nextShare,
+          loading: false,
+          error: failed ? "Could not load the session. Some controls may be stale." : null,
+          unavailableNotice: nextSources ? unavailableLine(nextSources) : null,
+        };
+      });
     })();
     return () => {
       alive = false;
       for (const listener of listeners) listener.remove();
     };
-  }, [macId]);
+  }, [macId, retry]);
 
-  const shareScreen = useCallback(async (displayId?: string) => {
-    try {
-      await getAppShareMirror().shareScreen(displayId ? { displayId } : undefined);
+  const reload = useCallback(() => {
+    setSnapshot((prev) => ({ ...prev, loading: true, error: null }));
+    setRetry((value) => value + 1);
+  }, []);
+
+  /** Fail closed: verify this route still owns the live connection. */
+  const checkOwnership = useCallback(
+    async (token: { readonly macId: string; readonly gen: number }): Promise<string | null> => {
+      if (genRef.current !== token.gen) {
+        return "The connection changed. Nothing was sent.";
+      }
+      let current: ConnectionState;
+      try {
+        current = await getAppShareMirror().getConnectionState();
+      } catch {
+        return "Could not confirm the connection. Nothing was sent.";
+      }
+      if (!isConnectionActionable(current, token.macId)) {
+        return "This Mac is no longer connected. Nothing was sent.";
+      }
       return null;
-    } catch (value) {
-      return toMessage(value);
+    },
+    [],
+  );
+
+  const runAction = useCallback(
+    async (work: (token: { macId: string; gen: number }) => Promise<ShareState | null>) => {
+      const token = { macId, gen: genRef.current };
+      const blocked = await checkOwnership(token);
+      if (blocked !== null) return { ok: false as const, message: blocked };
+      setActing(true);
+      try {
+        const confirmed = await work(token);
+        return { ok: true as const, confirmed };
+      } catch (value) {
+        return { ok: false as const, message: toMessage(value) };
+      } finally {
+        setActing(false);
+      }
+    },
+    [checkOwnership, macId],
+  );
+
+  const confirmShare = useCallback(async (): Promise<ShareState | null> => {
+    try {
+      return await getAppShareMirror().getShareState();
+    } catch {
+      return null;
     }
   }, []);
 
-  const shareWindowId = useCallback(async (windowId: number) => {
-    try {
-      await getAppShareMirror().shareWindowId({ windowId });
-      return null;
-    } catch (value) {
-      return toMessage(value);
-    }
-  }, []);
+  const shareScreen = useCallback(
+    (displayId?: string): Promise<MirrorActionResult> =>
+      runAction(async () => {
+        await getAppShareMirror().shareScreen(displayId ? { displayId } : undefined);
+        return confirmShare();
+      }),
+    [confirmShare, runAction],
+  );
+
+  const shareWindowId = useCallback(
+    (windowId: number): Promise<MirrorActionResult> =>
+      runAction(async () => {
+        await getAppShareMirror().shareWindowId({ windowId });
+        return confirmShare();
+      }),
+    [confirmShare, runAction],
+  );
+
+  const shareWindowChoice = useCallback(
+    (opts: { offerId: string; choiceId: string }): Promise<MirrorActionResult> =>
+      runAction(async () => {
+        await getAppShareMirror().shareWindowChoice(opts);
+        return confirmShare();
+      }),
+    [confirmShare, runAction],
+  );
 
   const requestWindowChoices = useCallback(
-    async (opts?: { catalog?: "running" | "installed"; query?: string; page?: number }) => {
+    async (opts?: { catalog?: "running" | "installed"; page?: number }) => {
       const fallback: WindowOffer = {
         offerId: "",
         phase: "denied",
@@ -143,24 +244,44 @@ export function useMirrorSession(macId: string) {
     [],
   );
 
-  /** Disconnect first stops the share, then closes the connection. */
-  const stopAndDisconnect = useCallback(async () => {
+  /**
+   * Disconnect fails closed: ownership is verified before `stopSharing`,
+   * and re-verified before `disconnect`, so Mac B is never stopped or
+   * disconnected by Mac A's stale confirmation. A rejected stop skips
+   * disconnect and leaves the explicit Disconnect usable for a retry.
+   */
+  const stopAndDisconnect = useCallback(async (): Promise<string | null> => {
+    const token = { macId, gen: genRef.current };
+    const blocked = await checkOwnership(token);
+    if (blocked !== null) return blocked;
+    setActing(true);
     try {
-      const api = getAppShareMirror();
-      await api.stopSharing();
-      await api.disconnect();
+      try {
+        await getAppShareMirror().stopSharing();
+      } catch (value) {
+        return toMessage(value);
+      }
+      const reblocked = await checkOwnership(token);
+      if (reblocked !== null) return reblocked;
+      await getAppShareMirror().disconnect();
       return null;
     } catch (value) {
       return toMessage(value);
+    } finally {
+      setActing(false);
     }
-  }, []);
+  }, [checkOwnership, macId]);
 
   const sources = snapshot.sources ?? emptySources;
-  return { ...snapshot, sources, shareScreen, shareWindowId, requestWindowChoices, stopAndDisconnect };
-}
-
-function unavailableLine(sources: Sources): string | null {
-  if (sources.unavailable === "macLocked") return "Mac is locked";
-  if (sources.unavailable === "otherUserOnScreen") return "Another user is on screen";
-  return null;
+  return {
+    ...snapshot,
+    sources,
+    acting,
+    reload,
+    shareScreen,
+    shareWindowId,
+    shareWindowChoice,
+    requestWindowChoices,
+    stopAndDisconnect,
+  };
 }

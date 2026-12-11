@@ -26,7 +26,10 @@ export function RootStack() {
       <Stack.Screen
         name="Mirror"
         component={MirrorRouteScreen}
-        options={{ orientation: "all" }}
+        // The left edge belongs to the Mac's one-finger drags: no system
+        // swipe-back here. Leaving still passes the Disconnect confirmation
+        // via beforeRemove while the route owns a live session.
+        options={{ orientation: "all", gestureEnabled: false }}
       />
       <Stack.Screen name="SettingsAppearance" component={SettingsAppearanceRouteScreen} />
     </Stack.Navigator>

@@ -57,6 +57,12 @@ export type MirrorLayout = {
     /** Offset from the bottom edge (floating) or top of the deck (docked). */
     readonly bottom: number;
     readonly labels: boolean;
+    /**
+     * Book posture only: which side of the crease the floating capsule and
+     * handle live on, derived from the hinge centre against the window
+     * centre — never from the safe-area x, which a landscape cutout skews.
+     */
+    readonly side: "left" | "right" | null;
   };
   readonly popoverBounds: MirrorRect;
 };
@@ -107,11 +113,16 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
     const hinge = input.hinge as MirrorHinge;
     const creaseLeft = hinge.rect.x - MIRROR_HINGE_CLEARANCE;
     const creaseRight = hinge.rect.x + hinge.rect.width + MIRROR_HINGE_CLEARANCE;
-    // Wholly to the wider side so no button sits on the crease.
+    // Wholly to the wider side so no button sits on the crease. The side
+    // comes from the hinge centre against the window centre: a landscape
+    // cutout can push the safe-area x past 16 and must not flip the side.
+    const hingeCentre = hinge.rect.x + hinge.rect.width / 2;
+    const side: "left" | "right" = hingeCentre >= w / 2 ? "left" : "right";
     const leftWidth = clampNonNegative(creaseLeft - left);
     const rightWidth = clampNonNegative(w - right - creaseRight);
-    const side: MirrorRect =
-      leftWidth >= rightWidth
+    const sideWidth = side === "left" ? leftWidth : rightWidth;
+    const sideRect: MirrorRect =
+      side === "left"
         ? { x: left, y: top, width: leftWidth, height: clampNonNegative(h - top - bottom) }
         : {
             x: creaseRight,
@@ -125,11 +136,12 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
       deckRect: null,
       capsule: {
         mode: "floating",
-        maxWidth: clampNonNegative(Math.min(side.width - 32, maxWidth)),
+        maxWidth: clampNonNegative(Math.min(sideWidth - 32, maxWidth)),
         bottom: Math.max(bottom, 12) + 12 + Math.max(0, input.keyboardHeight),
         labels,
+        side,
       },
-      popoverBounds: side,
+      popoverBounds: sideRect,
     };
   }
 
@@ -156,7 +168,7 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
       posture: "laptop",
       pictureRect,
       deckRect,
-      capsule: { mode: "docked", maxWidth, bottom: 0, labels },
+      capsule: { mode: "docked", maxWidth, bottom: 0, labels, side: null },
       popoverBounds: deckRect,
     };
   }
@@ -170,6 +182,7 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
       maxWidth,
       bottom: Math.max(bottom, 12) + 12 + Math.max(0, input.keyboardHeight),
       labels,
+      side: null,
     },
     popoverBounds: safeRect,
   };
