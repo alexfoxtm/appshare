@@ -391,9 +391,22 @@ object LanDiscoverySeam {
     if ('.' in body) {
       val lastColon = body.lastIndexOf(':')
       if (lastColon <= 0) return null
-      v4tail = parseIPv4(body.substring(lastColon + 1)) ?: return null
-      body = body.substring(0, lastColon)
+      val tail = body.substring(lastColon + 1)
+      // The dotted part must be the whole tail (no ':' inside; parseIPv4
+      // enforces ASCII digits and dots only).
+      if (!tail.contains('.')) return null
+      v4tail = parseIPv4(tail) ?: return null
+      // Keep a "::" separator intact: "fd00::192.0.2.1" strips to "fd00::"
+      // (head ["fd00"]), while "fd00:::192.0.2.1" leaves "fd00:::" and is
+      // rejected below by the strict empty-piece rule (R2: valid dotted
+      // tails no longer collapse, malformed triple-colon tails no longer
+      // normalize).
+      body = if (body.substring(0, lastColon).endsWith(':')) body.substring(0, lastColon + 1)
+        else body.substring(0, lastColon)
       if (body.endsWith(':') && !body.endsWith("::")) return null
+      // No dots may remain in the hex part: the dotted form owns the last
+      // 32 bits only (whole-string validation).
+      if ('.' in body) return null
     }
     if (!body.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' }) return null
     if (body.isEmpty() || body == ":") return null

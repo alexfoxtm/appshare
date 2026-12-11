@@ -1,21 +1,27 @@
 package expo.modules.appsharenetwork
 
 /**
- * AppShare 0.7 native LAN browse/resolve seam, R1/3: bounded, cancelable,
+ * AppShare 0.7 native LAN browse/resolve seam, R2/3: bounded, cancelable,
  * inert adapter over the platform NSD callbacks.
  *
  * No live NSD browsing, resolving, sockets, dialing, or route activation on
  * this machine. This file is pure Kotlin over caller-supplied synthetic
- * events; the future live layer will feed it from NsdManager and must keep
- * every check below. Pins, fingerprints, and recognition keys never cross to
- * JS; TXT/name/address prove nothing until the later verified pin/ALPN/hello
- * dial re-reads the saved record, pins its fingerprint on ALPN appshare/1,
- * and sends kind 23 hello first (viewerModes 1, no mirrorAutomaticControl).
+ * events; the thin platform adapter (AndroidLanBrowse.kt) feeds it from
+ * NsdManager and must keep every check below. Pins, fingerprints, and
+ * recognition keys never cross to JS; TXT/name/address prove nothing until
+ * the later verified pin/ALPN/hello dial re-reads the exact saved record,
+ * pins its fingerprint on ALPN appshare/1, binds the socket to the observed
+ * network, proves on-link egress, and sends kind 23 hello first
+ * (viewerModes 1, no mirrorAutomaticControl). Trust/pin checks below are
+ * the downstream seam's duty (pinned LAN TLS writer: LanAuthenticatedSession
+ * / AndroidLanSession take LANMatchedCandidate plus the exact PairedMac with
+ * readSaved() recheck); this file only produces inert candidate evidence and
+ * never converts labels to authority.
  *
  * Ported boundaries from the pinned host 612a9efd (Apache-2.0):
- * - vendor/sill-android/.../Discovery.kt: SERVICE_TYPE "_appshare._tcp" braid
- *   — browse generation, found/lost, single resolve slot on older APIs,
- *   FAILURE_ALREADY_ACTIVE retry, address pick (IPv4 first, then
+ * - vendor/sill-android/.../Discovery.kt: SERVICE_TYPE "_appshare._tcp"
+ *   braid — browse generation, found/lost, single resolve slot on older
+ *   APIs, FAILURE_ALREADY_ACTIVE retry, address pick (IPv4 first, then
  *   non-link-local IPv6, then link-local with scoped interface), decimal
  *   TXT-escape unescape, door/tag read.
  * - vendor/sill/Sources/.../RemoteConnector.swift BonjourRoute + resolve():
@@ -42,6 +48,11 @@ package expo.modules.appsharenetwork
  *   identical wire keys; case-variant r/R pairs stay visible and reject.
  *   First-wins on the wire per RFC 6763 6.4; the seam never assumes which
  *   copy survived.
+ * - Raw TXT provenance: txtEntries == null means the platform exposed no
+ *   raw record (unavailable: the lossy txtMap fallback applies).
+ *   txtEntries == [] means the platform delivered an authoritative empty
+ *   record (no TXT bytes at all: reads plain door, never a candidate — the
+ *   map beside it is ignored). The two states are distinct and tested.
  *
  * API floor / wait / tag limits (real platform behavior, offline here):
  * - Android floor: discoverServices + ResolveListener since API 16;
@@ -49,7 +60,8 @@ package expo.modules.appsharenetwork
  *   API 34. Below 34 there is one resolve slot: the bridge serializes
  *   resolves, and FAILURE_ALREADY_ACTIVE retries once after 250 ms. The
  *   minSdk of this module pins the floor; the pure-JVM lane here compiles
- *   without android.net.nsd on purpose.
+ *   without android.net.nsd on purpose (see AndroidLanBrowse.kt, which is
+ *   typechecked against android-36 stubs and never runs on the JVM).
  * - Apple floor: Network.framework NWBrowser/NWConnection needs iOS 12+;
  *   this pod targets iOS 17. The reference resolve path uses DNSServiceResolve
  *   + DNSServiceGetAddrInfo with ForceMulticast on the advertising interface
@@ -61,14 +73,16 @@ package expo.modules.appsharenetwork
  *   seam requires the observed interface name (non-empty) and binds the zone
  *   to it; an absent zone is materialized from the observed interface. No
  *   stand-in interface is ever chosen: a missing/unknown interface rejects
- *   the endpoint. On-link egress is still unproven here — the future dial
- *   must bind the socket to the reporting interface/network
- *   (Android: Network.bindSocket / requiredInterface; Apple: NWInterface
- *   + bound NWConnection) and verify the path before reporting "nearby".
+ *   the endpoint, and the production adapter reports the row unavailable
+ *   when it cannot prove scope. On-link egress is still unproven here — the
+ *   downstream dial binds the socket to the observed network/interface and
+ *   verifies the path before reporting "nearby".
  *
- * Ownership: this file + LanDiscoverySeam (+ tests) only. No edits to
- * NetworkRuntime, SessionDialer, paired storage, Mirror socket, JS, or app
- * config. Result types are native-only (never returned to JS).
+ * Ownership: this file + AndroidLanBrowse.kt + LanDiscoverySeam (+ tests)
+ * only. No edits to NetworkRuntime, SessionDialer, paired storage, Mirror
+ * socket, the pinned TLS writer's files, JS, or app config. Result types are
+ * native-only (never returned to JS). Callbacks must be serialized by the
+ * caller (single executor/queue); the session itself is not thread-safe.
  */
 
 /** Observed interface/network identity. Empty name or unknown kind rejects. */
@@ -76,8 +90,9 @@ data class LanInterfaceIdentity(
   val name: String,
   /** "wifi" or "wiredEthernet" — the only kinds that can carry a LAN route. */
   val kind: String,
-  /** Android Network handle / iOS if_index when the caller knows it; proof only. */
+  /** Android Network handle (see AndroidLanBrowse) when the caller knows it. */
   val networkId: Long? = null,
+  /** OS interface index (if_nametoindex / NetworkInterface.getIndex()). */
   val interfaceIndex: Int? = null,
 )
 
@@ -88,17 +103,33 @@ data class LanTxtEntry(
   val value: String,
 )
 
-/** A resolved numeric endpoint with its observed interface (no trust yet). */
+/**
+ * A resolved numeric endpoint with its observed interface (no trust yet).
+ * serviceType/domain are the OBSERVED advertised values, checked verbatim —
+ * never defaulted by the caller. found-only rows carry an empty hostLiteral
+ * and port 0 with resolveId 0; they stay pending until a resolve refreshes
+ * them and never normalize.
+ */
 data class LanResolvedEndpoint(
   val serviceName: String,
+  val serviceType: String = LanBrowseSeam.SERVICE_TYPE,
+  val domain: String = "local.",
   /** Numeric literal, no brackets; link-local keeps "%iface" after normalize. */
   val hostLiteral: String,
   val port: Int,
   val iface: LanInterfaceIdentity,
-  val txtEntries: List<LanTxtEntry> = emptyList(),
-  /** Lossy platform Map path (attributes dictionary). Kept for compat; the
-   *  raw entry list above is authoritative when both are present. */
+  /**
+   * Raw TXT entries (case preserved, occurrence-counted), or null when the
+   * platform exposed no raw record. An empty list is an authoritative empty
+   * record, NOT a fallback to txtMap.
+   */
+  val txtEntries: List<LanTxtEntry>? = null,
+  /** Lossy platform Map path (attributes dictionary); used only when
+   *  txtEntries == null. */
   val txtMap: Map<String, String> = emptyMap(),
+  /** Per-service/interface resolve token, assigned by the session's driver:
+   *  0 for found-only rows, strictly increasing per key afterwards. */
+  val resolveId: Long = 0,
 )
 
 /** A normalized browse hit: canonical hint + observed interface + TXT hint. */
@@ -113,28 +144,15 @@ data class LanBrowseHit(
   val tag: String,
 )
 
-/** Minimal native-only target for the later saved-pin recheck + bound dial.
- *  No pin, no key, no fallback: plain doors, names, and embedded peer IDs
- *  never validate here. */
-data class LanBoundDialTarget(
-  val macID: String,
-  val nodeID: String?,
-  val name: String,
-  val serviceName: String,
-  val hostHint: String,
-  val port: Int,
-  val interfaceName: String,
-  val interfaceKind: String,
-  val door: LanDoor,
-  /** Preserved local route marker: the future dial binds to interfaceName
-   *  and proves on-link egress; it never falls back to plain/name/embedded. */
-  val route: String = "local",
-)
-
 object LanBrowseSeam {
   const val SERVICE_TYPE = LanDiscoverySeam.SERVICE_TYPE
   const val SESSION_ALPN = LanDiscoverySeam.SESSION_ALPN
   const val MAX_ENDPOINTS = LanDiscoverySeam.MAX_CANDIDATES
+
+  /** Ingress bound: at most this many pending rows are retained; the oldest
+   *  key is evicted first. Invalid rows count: bounding runs at ingress,
+   *  before normalization. */
+  const val MAX_PENDING = 64
 
   /** Resolve batch budget the reference dial honors (RemoteDialPolicy). */
   const val RESOLVE_TIMEOUT_SECONDS = 3.0
@@ -148,7 +166,8 @@ object LanBrowseSeam {
 
   /** Door over a raw entry list: preserves occurrence counts, so a case-
    *  variant p/P pair rejects even when the platform Map would keep both
-   *  keys visible. NUL in any key/value rejects. */
+   *  keys visible. NUL in any key/value rejects. An empty list is an
+   *  authoritative empty record and reads plain (never a candidate). */
   fun doorFromEntries(entries: List<LanTxtEntry>): LanDoor? {
     if (entries.any { LanDiscoverySeam.hasNul(it.key) || LanDiscoverySeam.hasNul(it.value) }) return null
     val values = entries.filter { it.key.lowercase() == "p" }.map { it.value }
@@ -165,28 +184,36 @@ object LanBrowseSeam {
     return values[0]
   }
 
-  /** Effective door/tag: raw entries win when present (occurrence-count
-   *  path); otherwise the lossy Map path. Documents which ingress applied. */
+  /**
+   * Effective door/tag: the raw entry list wins whenever the platform
+   * exposed it (even when empty); the lossy Map applies only when raw TXT
+   * is unavailable (null). The two states are distinct by construction.
+   */
   fun doorFor(endpoint: LanResolvedEndpoint): LanDoor? =
-    if (endpoint.txtEntries.isNotEmpty()) doorFromEntries(endpoint.txtEntries)
-    else LanDiscoverySeam.door(endpoint.txtMap)
+    endpoint.txtEntries?.let { doorFromEntries(it) }
+      ?: LanDiscoverySeam.door(endpoint.txtMap)
 
   fun tagFor(endpoint: LanResolvedEndpoint): String? =
-    if (endpoint.txtEntries.isNotEmpty()) tagFromEntries(endpoint.txtEntries)
-    else LanDiscoverySeam.tag(endpoint.txtMap)
+    endpoint.txtEntries?.let { tagFromEntries(it) }
+      ?: LanDiscoverySeam.tag(endpoint.txtMap)
 
   /**
    * Numeric address pick from one resolved service, mirroring Discovery.kt:
    * IPv4 first, then non-link-local IPv6, then link-local IPv6 with its
-   * scoped interface. Names never pass; resolution never runs. Returns the
-   * literal to feed normalize (link-local keeps/adds "%iface" there).
+   * scoped interface. Names, NUL-bearing strings and unparseable literals
+   * never win; resolution never runs. Fail-closed: a leading VPN/public
+   * literal is skipped only by normalizeFirst below (this pick is
+   * order-only; prefer normalizeFirst for the eligible pick).
    */
   fun pickNumericHost(candidates: List<String>): String? {
     for (raw in candidates) {
+      if (LanDiscoverySeam.hasNul(raw)) continue
       val bare = raw.substringBefore("%")
+      if (LanDiscoverySeam.hasNul(bare)) continue
       if (LanDiscoverySeam.parseIPv4(bare) != null) return raw
     }
     for (raw in candidates) {
+      if (LanDiscoverySeam.hasNul(raw)) continue
       val bare = raw.substringBefore("%")
       if (!bare.contains(":")) continue
       val parsed = LanDiscoverySeam.parseIPv6Strict(bare) ?: continue
@@ -194,6 +221,7 @@ object LanBrowseSeam {
       if (!link) return raw
     }
     for (raw in candidates) {
+      if (LanDiscoverySeam.hasNul(raw)) continue
       val bare = raw.substringBefore("%")
       if (!bare.contains(":")) continue
       if (LanDiscoverySeam.parseIPv6Strict(bare) != null) return raw
@@ -201,21 +229,74 @@ object LanBrowseSeam {
     return null
   }
 
-  /** Normalize one resolved endpoint: exact service/domain, numeric literal,
-   *  observed wifi/wired interface (no stand-in), valid port, non-plain door,
-   *  single tag. Returns the inert browse hit; matching to saved records
-   *  stays in LanDiscoverySeam.select / matchSaved. */
-  fun normalizeEndpoint(
-    endpoint: LanResolvedEndpoint,
-    serviceType: String = SERVICE_TYPE,
-    domain: String = "local.",
-  ): LanBrowseHit? {
+  /**
+   * Eligible pick: same preference order as pickNumericHost, but only a
+   * candidate that fully normalizes on the observed interface wins, so a
+   * leading VPN/public literal cannot mask a usable ULA behind it. Returns
+   * the winning endpoint (hostLiteral set) with its normalized hit, or null
+   * when nothing is eligible.
+   */
+  fun normalizeFirst(
+    hosts: List<String>,
+    base: LanResolvedEndpoint,
+  ): Pair<LanResolvedEndpoint, LanBrowseHit>? {
+    val v4 = ArrayList<String>()
+    val v6 = ArrayList<String>()
+    val ll = ArrayList<String>()
+    for (raw in hosts) {
+      if (LanDiscoverySeam.hasNul(raw)) continue
+      val bare = raw.substringBefore("%")
+      if (LanDiscoverySeam.parseIPv4(bare) != null) { v4.add(raw); continue }
+      if (!bare.contains(":")) continue
+      val parsed = LanDiscoverySeam.parseIPv6Strict(bare) ?: continue
+      val link = parsed.size == 16 && parsed[0] == 0xfe.toByte() && (parsed[1].toInt() and 0xC0) == 0x80
+      if (link) ll.add(raw) else v6.add(raw)
+    }
+    for (raw in v4 + v6 + ll) {
+      val test = base.copy(hostLiteral = raw)
+      val hit = normalizeEndpoint(test) ?: continue
+      return test to hit
+    }
+    return null
+  }
+
+  /**
+   * DNS-SD decimal escapes ("\\032" for a space), which some NsdManager
+   * versions pass through (612a9efd Discovery.kt unescape, display only:
+   * matching keys on the raw name).
+   */
+  fun unescapeServiceName(name: String): String {
+    if ('\\' !in name) return name
+    val bytes = java.io.ByteArrayOutputStream()
+    var i = 0
+    while (i < name.length) {
+      val c = name[i]
+      if (c == '\\' && i + 3 < name.length && name.substring(i + 1, i + 4).all { it in '0'..'9' }) {
+        bytes.write(name.substring(i + 1, i + 4).toInt()); i += 4
+      } else if (c == '\\' && i + 1 < name.length) {
+        bytes.write(name[i + 1].toString().toByteArray()); i += 2
+      } else { bytes.write(c.toString().toByteArray()); i++ }
+    }
+    return String(bytes.toByteArray(), Charsets.UTF_8)
+  }
+
+  /**
+   * Normalize one resolved endpoint: the OBSERVED service type/domain must
+   * match exactly (serviceType verbatim, domain local./local
+   * case-insensitive), plus a numeric literal, an observed wifi/wired
+   * interface (no stand-in), a valid port, a non-plain door and a single
+   * tag. Returns the inert browse hit; matching to saved records stays in
+   * LanDiscoverySeam.matchSaved / snapshotPairedCandidates.
+   */
+  fun normalizeEndpoint(endpoint: LanResolvedEndpoint): LanBrowseHit? {
     if (LanDiscoverySeam.hasNul(endpoint.serviceName) ||
+      LanDiscoverySeam.hasNul(endpoint.serviceType) ||
+      LanDiscoverySeam.hasNul(endpoint.domain) ||
       LanDiscoverySeam.hasNul(endpoint.hostLiteral) ||
       LanDiscoverySeam.hasNul(endpoint.iface.name)) return null
     if (endpoint.serviceName.isEmpty()) return null
-    if (serviceType != SERVICE_TYPE) return null
-    val d = domain.lowercase()
+    if (endpoint.serviceType != SERVICE_TYPE) return null
+    val d = endpoint.domain.lowercase()
     if (d != "local." && d != "local") return null
     if (!isWifiOrWired(endpoint.iface.kind) || endpoint.iface.name.isEmpty()) return null
     if (endpoint.port !in 1..65535) return null
@@ -237,47 +318,75 @@ object LanBrowseSeam {
     )
   }
 
-  /** Bind one browse hit to exactly one complete saved record. Re-reads the
-   *  saved list at dial time (caller passes the current store snapshot);
-   *  the advertisement never supplies the pin. Null on zero/ambiguous
-   *  matches, damaged records, or blank names. */
-  fun bindToSaved(hit: LanBrowseHit, saved: List<sill.protocol.PairedMac>): LanBoundDialTarget? {
-    val match = LanDiscoverySeam.matchSaved(hit.tag, saved) ?: return null
-    return LanBoundDialTarget(
-      macID = match.macID,
-      nodeID = match.nodeID,
-      name = match.name,
-      serviceName = hit.serviceName,
-      hostHint = hit.hostHint,
-      port = hit.port,
-      interfaceName = hit.interfaceName,
-      interfaceKind = hit.interfaceKind,
-      door = hit.door,
-    )
-  }
-
   /**
    * Bounded, cancelable browse session over synthetic events. No NSD calls:
-   * the future live layer feeds found/lost/resolved and honors close().
-   * Generation retires stale callbacks; close() drops everything after it.
-   * At most MAX_ENDPOINTS normalized hits are kept; repeats collapse on the
-   * canonical dial key (serviceName stays presentation-only).
+   * the thin platform adapter (AndroidLanBrowse) feeds found/lost/resolved
+   * and honors close()/onNetworkLoss(). All callbacks must be serialized by
+   * the caller (single executor); the session itself is not thread-safe.
+   *
+   * - Generation + active fence: events carry the generation returned by
+   *   start(); generation 0 and any stale generation are rejected, as is
+   *   everything after close()/onNetworkLoss() until the next start().
+   * - Keys are per service/interface (serviceName + interfaceName): one Mac
+   *   seen on Wi-Fi and wired is two rows, and losing one never removes the
+   *   survivor (R1 keyed by name alone and could do both).
+   * - Lost-service tombstones: onLost records a tombstone per key and drops
+   *   the row plus its pending resolve. A delayed resolve for a tombstoned
+   *   key in the same generation is rejected (found → lost → late resolve
+   *   no longer resurrects the row). A fresh onFound for the key clears the
+   *   tombstone (re-announce wins).
+   * - Resolve IDs: onResolved requires resolveId > 0 and strictly greater
+   *   than the last accepted resolve for that key; stale/duplicate resolves
+   *   are rejected.
+   * - Ingress bound: at most MAX_PENDING rows are retained; the oldest key
+   *   is evicted first, before normalization (invalid rows count).
+   * - close()/cancel() and onNetworkLoss() retire everything: rows,
+   *   tombstones, pending resolves and resolve IDs are cleared and the
+   *   session goes inactive. The live adapter stops platform listeners and
+   *   deadlines alongside and must re-browse (start()) to resume. Carry the
+   *   same ownership through dial cancellation downstream.
+   * - snapshotHits() is diagnostics only (normalized, deduped, bounded — no
+   *   saved match). Dial evidence comes from snapshotPairedCandidates(),
+   *   which matches each normalized row against exactly one complete saved
+   *   record BEFORE dedup and the 16 paired cap, in deterministic insertion
+   *   order (LinkedHashMap). Unmatched rows (junk tags) can never displace
+   *   the valid Mac.
    */
   class BrowseSession(val maxEndpoints: Int = MAX_ENDPOINTS) {
     private var generation: Int = 0
+    private var active: Boolean = false
     private var closed: Boolean = false
     private val endpoints = LinkedHashMap<String, LanResolvedEndpoint>()
-    private val seenKeys = HashSet<String>()
+    private val tombstones = HashSet<String>()
+    private val pendingResolves = HashSet<String>()
+    private val lastResolveId = HashMap<String, Long>()
 
     fun generation(): Int = generation
 
+    fun isActive(): Boolean = active && !closed
+
     fun isClosed(): Boolean = closed
+
+    private fun keyOf(serviceName: String, interfaceName: String): String =
+      "$serviceName\u001F$interfaceName"
+
+    private fun boundIngress(key: String) {
+      if (endpoints.containsKey(key)) return
+      while (endpoints.size >= MAX_PENDING) {
+        val oldest = endpoints.keys.firstOrNull() ?: break
+        endpoints.remove(oldest)
+        pendingResolves.remove(oldest)
+      }
+    }
 
     /** Start (or restart) browsing: retires prior callbacks, clears state. */
     fun start(): Int {
       generation++
       endpoints.clear()
-      seenKeys.clear()
+      tombstones.clear()
+      pendingResolves.clear()
+      lastResolveId.clear()
+      active = true
       closed = false
       return generation
     }
@@ -287,43 +396,109 @@ object LanBrowseSeam {
 
     /** Stop discovery. Later callbacks for any generation do nothing. */
     fun close() {
+      active = false
       closed = true
       endpoints.clear()
-      seenKeys.clear()
+      tombstones.clear()
+      pendingResolves.clear()
+      lastResolveId.clear()
     }
 
     fun cancel() = close()
 
+    /** Network loss/change: cancel all pending, drop rows and resolve IDs.
+     *  The live adapter stops platform listeners/deadlines alongside; a new
+     *  start() is required to resume. */
+    fun onNetworkLoss() = close()
+
     fun onFound(gen: Int, endpoint: LanResolvedEndpoint): Boolean {
-      if (closed || gen != generation) return false
-      if (endpoint.serviceName.isEmpty()) return false
-      endpoints[endpoint.serviceName] = endpoint
+      if (!isActive() || gen != generation) return false
+      if (endpoint.serviceName.isEmpty() || endpoint.iface.name.isEmpty()) return false
+      val key = keyOf(endpoint.serviceName, endpoint.iface.name)
+      boundIngress(key)
+      tombstones.remove(key)
+      endpoints[key] = endpoint.copy(resolveId = 0)
+      pendingResolves.add(key)
       return true
     }
 
-    fun onLost(gen: Int, serviceName: String): Boolean {
-      if (closed || gen != generation) return false
-      return endpoints.remove(serviceName) != null
+    fun onLost(gen: Int, serviceName: String, interfaceName: String): Boolean {
+      if (!isActive() || gen != generation) return false
+      if (serviceName.isEmpty() || interfaceName.isEmpty()) return false
+      val key = keyOf(serviceName, interfaceName)
+      endpoints.remove(key)
+      pendingResolves.remove(key)
+      lastResolveId.remove(key)
+      // Tombstone even an unknown row: a late resolve for it must still die.
+      tombstones.add(key)
+      return true
     }
 
     fun onResolved(gen: Int, endpoint: LanResolvedEndpoint): Boolean {
-      if (closed || gen != generation) return false
-      if (endpoint.serviceName.isEmpty()) return false
-      endpoints[endpoint.serviceName] = endpoint
+      if (!isActive() || gen != generation) return false
+      if (endpoint.serviceName.isEmpty() || endpoint.iface.name.isEmpty()) return false
+      if (endpoint.resolveId <= 0) return false
+      val key = keyOf(endpoint.serviceName, endpoint.iface.name)
+      if (key in tombstones) return false
+      val last = lastResolveId[key] ?: 0
+      if (endpoint.resolveId <= last) return false
+      boundIngress(key)
+      endpoints[key] = endpoint
+      lastResolveId[key] = endpoint.resolveId
+      pendingResolves.remove(key)
       return true
     }
 
-    /** Current normalized hits, bounded, deduped on canonical dial key. */
+    /** Current normalized hits (diagnostics only: no saved match). Bounded,
+     *  deduped on the canonical dial key, deterministic insertion order. */
     fun snapshotHits(): List<LanBrowseHit> {
-      if (closed) return emptyList()
+      if (!isActive()) return emptyList()
       val out = ArrayList<LanBrowseHit>()
-      seenKeys.clear()
+      val seen = HashSet<String>()
       for (endpoint in endpoints.values) {
         if (out.size >= maxEndpoints) break
         val hit = normalizeEndpoint(endpoint) ?: continue
         val key = "${hit.hostHint.lowercase()}|${hit.port}|${hit.interfaceName}"
-        if (!seenKeys.add(key)) continue
+        if (!seen.add(key)) continue
         out.add(hit)
+      }
+      return out
+    }
+
+    /**
+     * Dial evidence: each normalized row is matched against exactly one
+     * complete saved record (LanDiscoverySeam.matchSaved) BEFORE dedup and
+     * the 16 paired cap, in deterministic insertion order. Returns the
+     * matched LANMatchedCandidate rows; the caller pairs each with its
+     * exact saved PairedMac and lets the downstream TLS opener recheck
+     * readSaved() + peer/macID + validity + on-link egress at open. No pin
+     * is carried here.
+     */
+    fun snapshotPairedCandidates(saved: List<sill.protocol.PairedMac>): List<LanMatchedCandidate> {
+      if (!isActive()) return emptyList()
+      val out = ArrayList<LanMatchedCandidate>()
+      val seen = HashSet<String>()
+      for (endpoint in endpoints.values) {
+        if (out.size >= maxEndpoints) break
+        val hit = normalizeEndpoint(endpoint) ?: continue
+        val match = LanDiscoverySeam.matchSaved(hit.tag, saved) ?: continue
+        val candidate = LanMatchedCandidate(
+          nodeID = match.nodeID,
+          macID = match.macID,
+          name = match.name,
+          serviceName = endpoint.serviceName,
+          hostHint = hit.hostHint,
+          port = endpoint.port,
+          interfaceName = endpoint.iface.name,
+          door = hit.door,
+        )
+        val key = listOf(
+          candidate.nodeID ?: "", candidate.macID,
+          candidate.hostHint.lowercase(), candidate.port.toString(),
+          candidate.interfaceName,
+        ).joinToString("|")
+        if (!seen.add(key)) continue
+        out.add(candidate)
       }
       return out
     }

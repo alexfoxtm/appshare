@@ -1,16 +1,21 @@
 import Foundation
 
-// AppShare 0.7 native LAN browse/resolve seam, R1/3: bounded, cancelable,
+// AppShare 0.7 native LAN browse/resolve seam, R2/3: bounded, cancelable,
 // inert adapter over the platform Bonjour callbacks.
 //
 // No live browse, resolve, dial, or route activation on this machine. Every
-// entry point is pure over caller-supplied synthetic events; the future live
-// layer feeds it from NWBrowser/DNSService and must keep every check below.
-// Pins, fingerprints, and recognition keys never cross to JS; TXT, names,
-// and addresses prove nothing until the later verified pin/ALPN/hello dial
-// re-reads the saved record, pins its fingerprint on ALPN appshare/1, binds
-// the socket to the reporting interface, and sends kind 23 hello first
-// (viewerModes 1, no mirrorAutomaticControl).
+// entry point is pure over caller-supplied synthetic events; the thin
+// platform adapter (LANBrowseAdapter.swift) feeds it from NWBrowser/DNSService
+// and must keep every check below. Pins, fingerprints, and recognition keys
+// never cross to JS; TXT, names, and addresses prove nothing until the later
+// verified pin/ALPN/hello dial re-reads the exact saved record, pins its
+// fingerprint on ALPN appshare/1, binds the socket to the reporting
+// interface, proves on-link egress, and sends kind 23 hello first
+// (viewerModes 1, no mirrorAutomaticControl). Trust/pin checks below are the
+// downstream seam's duty (pinned LAN TLS writer: LANSessionOpener takes a
+// LANMatchedCandidate plus the exact PairedMac with a readSaved() recheck);
+// this file only produces inert candidate evidence and never converts labels
+// to authority.
 //
 // Ported boundaries from the pinned host 612a9efd (Apache-2.0):
 // - vendor/sill/Sources/StreamProtocol/RemoteConnector.swift BonjourRoute +
@@ -35,8 +40,14 @@ import Foundation
 //   so the seam still rejects the row as ambiguous. The live layer MUST NOT
 //   pre-fold TXT keys case-insensitively: that would hide the r/R ambiguity
 //   the selector rejects. Keep occurrence counts where the resolving API
-//   exposes them and reject ambiguity where detectable.
+//   exposes them (DNSService TXT wire bytes in LANBrowseAdapter) and reject
+//   ambiguity where detectable.
 // - Android NsdManager attributes have the same shape; see LanBrowseSeam.kt.
+// - Raw TXT provenance: txtEntries == nil means the platform exposed no raw
+//   record (unavailable: the lossy txtMap fallback applies). txtEntries == []
+//   means the platform delivered an authoritative empty record (no TXT bytes
+//   at all: reads plain door, never a candidate — the map beside it is
+//   ignored). The two states are distinct and tested.
 //
 // API floor / wait / tag limits (real platform behavior, offline here):
 // - Apple floor: Network.framework NWBrowser/NWConnection (iOS 12+); this
@@ -53,11 +64,14 @@ import Foundation
 //   requires the observed interface name (non-empty) and binds the zone to
 //   it; an absent zone is materialized from the observed interface. No
 //   stand-in interface is ever chosen: a missing/unknown interface rejects
-//   the endpoint. On-link egress is still unproven here.
+//   the endpoint, and the production adapter reports the row unavailable
+//   when it cannot prove scope. On-link egress is still unproven here.
 //
-// Ownership: this file + LANDiscoverySeam (+ proof) only. No edits to the
-// pairing presenter, Mirror socket, session dialer, JS, or app config.
-// Result types are native-only (never returned to JS).
+// Ownership: this file + LANBrowseAdapter.swift + LANDiscoverySeam (+ proof)
+// only. No edits to the pairing presenter, Mirror socket, session dialer,
+// the TLS writer's files, JS, or app config. Result types are native-only
+// (never returned to JS). Callbacks must be serialized by the caller
+// (single queue); the session itself is not thread-safe.
 
 /// Observed interface/network identity. Empty name or unknown kind rejects.
 struct LANInterfaceIdentity: Equatable {
@@ -80,21 +94,33 @@ struct LANTXTEntry: Equatable {
 }
 
 /// A resolved numeric endpoint with its observed interface (no trust yet).
+/// serviceType/domain are the OBSERVED advertised values, checked verbatim —
+/// never defaulted by the caller. Found-only rows carry an empty hostLiteral
+/// and port 0 with resolveId 0; they stay pending until a resolve refreshes
+/// them and never normalize.
 struct LANResolvedEndpoint: Equatable {
     var serviceName: String
+    var serviceType: String
+    var domain: String
     /// Numeric literal, no brackets; link-local keeps "%iface" after normalize.
     var hostLiteral: String
     var port: Int
     var iface: LANInterfaceIdentity
-    var txtEntries: [LANTXTEntry]
-    /// Lossy platform dictionary path. The raw entry list above is
-    /// authoritative when non-empty.
+    /// Raw TXT entries (case preserved, occurrence-counted), or nil when the
+    /// platform exposed no raw record. An empty array is an authoritative
+    /// empty record, NOT a fallback to txtMap.
+    var txtEntries: [LANTXTEntry]?
+    /// Lossy platform dictionary path; used only when txtEntries == nil.
     var txtMap: [String: String]
-    init(serviceName: String, hostLiteral: String, port: Int, iface: LANInterfaceIdentity,
-         txtEntries: [LANTXTEntry] = [], txtMap: [String: String] = [:]) {
-        self.serviceName = serviceName; self.hostLiteral = hostLiteral
-        self.port = port; self.iface = iface
-        self.txtEntries = txtEntries; self.txtMap = txtMap
+    /// Per-service/interface resolve token, assigned by the session's
+    /// driver: 0 for found-only rows, strictly increasing per key after.
+    var resolveId: Int64
+    init(serviceName: String, serviceType: String = LANBrowseSeam.serviceType, domain: String = "local.",
+         hostLiteral: String, port: Int, iface: LANInterfaceIdentity,
+         txtEntries: [LANTXTEntry]? = nil, txtMap: [String: String] = [:], resolveId: Int64 = 0) {
+        self.serviceName = serviceName; self.serviceType = serviceType; self.domain = domain
+        self.hostLiteral = hostLiteral; self.port = port; self.iface = iface
+        self.txtEntries = txtEntries; self.txtMap = txtMap; self.resolveId = resolveId
     }
 }
 
@@ -110,28 +136,14 @@ struct LANBrowseHit: Equatable {
     var tag: String
 }
 
-/// Minimal native-only target for the later saved-pin recheck + bound dial.
-/// No pin, no key, no fallback: plain doors, names, and embedded peer IDs
-/// never validate here.
-struct LANBoundDialTarget: Equatable {
-    var macID: String
-    var peer: String
-    var name: String
-    var serviceName: String
-    var hostHint: String
-    var port: Int
-    var interfaceName: String
-    var interfaceKind: String
-    var door: LANDoor
-    /// Preserved local route marker: the future dial binds to interfaceName
-    /// and proves on-link egress; it never falls back to plain/name/embedded.
-    var route: String
-}
-
 enum LANBrowseSeam {
     static let serviceType = LANDiscoverySeam.serviceType
     static let sessionALPN = LANDiscoverySeam.sessionALPN
     static let maxEndpoints = LANDiscoverySeam.maxCandidates
+    /// Ingress bound: at most this many pending rows are retained; the oldest
+    /// key is evicted first. Invalid rows count: bounding runs at ingress,
+    /// before normalization.
+    static let maxPending = 64
     /// Resolve batch budget the reference dial honors (RemoteDialPolicy).
     static let resolveTimeoutSeconds = 3.0
     /// Whole-dial budget the reference dial honors.
@@ -145,13 +157,16 @@ enum LANBrowseSeam {
     /// Unknown kinds (cellular, loopback, other) return nil and reject.
     /// The live layer passes NWInterface.type raw values ("wifi",
     /// "wiredEthernet") through here; anything else is not a LAN route.
+    /// The OS NWInterface object itself — not this string — is the proof the
+    /// downstream opener binds (requiredInterface + index recheck).
     static func interfaceKind(forNWType typeName: String) -> String? {
         isWifiOrWired(typeName) ? typeName : nil
     }
 
     /// Door over a raw entry list: preserves occurrence counts, so a
     /// case-variant p/P pair rejects even when a Map would keep both keys
-    /// visible. NUL in any key/value rejects.
+    /// visible. NUL in any key/value rejects. An empty list is an
+    /// authoritative empty record and reads plain (never a candidate).
     static func door(from entries: [LANTXTEntry]) -> LANDoor? {
         guard !entries.contains(where: { LANDiscoverySeam.hasNUL($0.key) || LANDiscoverySeam.hasNUL($0.value) }) else { return nil }
         let values = entries.filter { $0.key.lowercased() == "p" }.map { $0.value }
@@ -168,25 +183,31 @@ enum LANBrowseSeam {
         return values[0]
     }
 
-    /// Effective door/tag: raw entries win when present (occurrence-count
-    /// path); otherwise the lossy Map path.
+    /// Effective door/tag: the raw entry list wins whenever the platform
+    /// exposed it (even when empty); the lossy Map applies only when raw TXT
+    /// is unavailable (nil). The two states are distinct by construction.
     static func door(for endpoint: LANResolvedEndpoint) -> LANDoor? {
-        endpoint.txtEntries.isEmpty ? LANDiscoverySeam.door(endpoint.txtMap) : door(from: endpoint.txtEntries)
+        endpoint.txtEntries.map { door(from: $0) } ?? LANDiscoverySeam.door(endpoint.txtMap)
     }
 
     static func tag(for endpoint: LANResolvedEndpoint) -> String? {
-        endpoint.txtEntries.isEmpty ? LANDiscoverySeam.tag(endpoint.txtMap) : tag(from: endpoint.txtEntries)
+        endpoint.txtEntries.map { tag(from: $0) } ?? LANDiscoverySeam.tag(endpoint.txtMap)
     }
 
     /// Numeric address pick from one resolved service: IPv4 first, then
-    /// non-link-local IPv6, then link-local IPv6 with its scope. Names never
-    /// pass; resolution never runs. Returns the literal to feed normalize.
+    /// non-link-local IPv6, then link-local IPv6 with its scope. NUL-bearing
+    /// strings never win; names never pass; resolution never runs.
+    /// Fail-closed order-only pick: prefer normalizeFirst for the eligible
+    /// pick so a leading VPN/public literal cannot mask a usable address.
     static func pickNumericHost(_ candidates: [String]) -> String? {
         for raw in candidates {
+            guard !LANDiscoverySeam.hasNUL(raw) else { continue }
             let bare = String(raw.split(separator: "%", maxSplits: 1).first ?? Substring(raw))
+            guard !LANDiscoverySeam.hasNUL(bare) else { continue }
             if LANDiscoverySeam.parseIPv4(bare) != nil { return raw }
         }
         for raw in candidates {
+            guard !LANDiscoverySeam.hasNUL(raw) else { continue }
             let bare = String(raw.split(separator: "%", maxSplits: 1).first ?? Substring(raw))
             guard bare.contains(":") else { continue }
             var addr = in6_addr()
@@ -195,6 +216,7 @@ enum LANBrowseSeam {
             return raw
         }
         for raw in candidates {
+            guard !LANDiscoverySeam.hasNUL(raw) else { continue }
             let bare = String(raw.split(separator: "%", maxSplits: 1).first ?? Substring(raw))
             guard bare.contains(":") else { continue }
             var addr = in6_addr()
@@ -204,19 +226,80 @@ enum LANBrowseSeam {
         return nil
     }
 
-    /// Normalize one resolved endpoint: exact service/domain, numeric
-    /// literal, observed wifi/wired interface (no stand-in), valid port,
-    /// non-plain door, single tag. Returns the inert browse hit; matching to
-    /// saved records stays in LANDiscoverySeam.matchSaved.
-    static func normalizeEndpoint(_ endpoint: LANResolvedEndpoint,
-                                  expectedServiceType: String = serviceType,
-                                  domain: String = "local.") -> LANBrowseHit? {
+    /// Eligible pick: same preference order as pickNumericHost, but only a
+    /// candidate that fully normalizes on the observed interface wins, so a
+    /// leading VPN/public literal cannot mask a usable ULA behind it.
+    /// Returns the winning endpoint (hostLiteral set) with its normalized
+    /// hit, or nil when nothing is eligible.
+    static func normalizeFirst(_ hosts: [String], base: LANResolvedEndpoint) -> (LANResolvedEndpoint, LANBrowseHit)? {
+        var v4: [String] = []
+        var v6: [String] = []
+        var ll: [String] = []
+        for raw in hosts {
+            guard !LANDiscoverySeam.hasNUL(raw) else { continue }
+            let bare = String(raw.split(separator: "%", maxSplits: 1).first ?? Substring(raw))
+            if LANDiscoverySeam.parseIPv4(bare) != nil { v4.append(raw); continue }
+            guard bare.contains(":") else { continue }
+            var addr = in6_addr()
+            guard bare.withCString({ inet_pton(AF_INET6, $0, &addr) }) == 1 else { continue }
+            if LANDiscoverySeam.isLinkLocalIPv6(addr) { ll.append(raw) } else { v6.append(raw) }
+        }
+        for raw in v4 + v6 + ll {
+            var candidate = base
+            candidate.hostLiteral = raw
+            if let hit = normalizeEndpoint(candidate) { return (candidate, hit) }
+        }
+        return nil
+    }
+
+    /// DNS-SD decimal escapes ("\032" for a space), which some stacks pass
+    /// through (612a9efd Discovery.kt unescape, display only: matching keys
+    /// on the raw name).
+    static func unescapeServiceName(_ name: String) -> String {
+        guard name.contains("\\") else { return name }
+        var bytes: [UInt8] = []
+        var i = name.startIndex
+        while i < name.endIndex {
+            let c = name[i]
+            if c == "\\" {
+                // Three decimal digits: the escaped byte (low 8 bits, as the
+                // reference ByteArrayOutputStream.write(int) keeps).
+                let rest = name[name.index(after: i)...]
+                let three = String(rest.prefix(3))
+                if three.count == 3, three.allSatisfy({ $0.isNumber }),
+                   let n = Int(three) {
+                    bytes.append(UInt8(n & 0xFF))
+                    i = name.index(i, offsetBy: 4, limitedBy: name.endIndex) ?? name.endIndex
+                    continue
+                }
+                let next = name.index(after: i)
+                if next < name.endIndex {
+                    bytes.append(contentsOf: String(name[next]).utf8)
+                    i = name.index(after: next)
+                    continue
+                }
+            }
+            bytes.append(contentsOf: String(c).utf8)
+            i = name.index(after: i)
+        }
+        return String(bytes: bytes, encoding: .utf8) ?? name
+    }
+
+    /// Normalize one resolved endpoint: the OBSERVED service type/domain must
+    /// match exactly (serviceType verbatim, domain local./local
+    /// case-insensitive), plus a numeric literal, an observed wifi/wired
+    /// interface (no stand-in), a valid port, a non-plain door and a single
+    /// tag. Returns the inert browse hit; matching to saved records stays in
+    /// LANDiscoverySeam.matchSaved / snapshotPairedCandidates.
+    static func normalizeEndpoint(_ endpoint: LANResolvedEndpoint) -> LANBrowseHit? {
         guard !LANDiscoverySeam.hasNUL(endpoint.serviceName),
+              !LANDiscoverySeam.hasNUL(endpoint.serviceType),
+              !LANDiscoverySeam.hasNUL(endpoint.domain),
               !LANDiscoverySeam.hasNUL(endpoint.hostLiteral),
               !LANDiscoverySeam.hasNUL(endpoint.iface.name) else { return nil }
         guard !endpoint.serviceName.isEmpty else { return nil }
-        guard expectedServiceType == serviceType else { return nil }
-        let d = domain.lowercased()
+        guard endpoint.serviceType == serviceType else { return nil }
+        let d = endpoint.domain.lowercased()
         guard d == "local." || d == "local" else { return nil }
         guard isWifiOrWired(endpoint.iface.kind), !endpoint.iface.name.isEmpty else { return nil }
         guard (1...65535).contains(endpoint.port), !endpoint.hostLiteral.isEmpty else { return nil }
@@ -230,37 +313,68 @@ enum LANBrowseSeam {
                             interfaceKind: endpoint.iface.kind, door: doorValue, tag: tagValue)
     }
 
-    /// Bind one browse hit to exactly one complete saved record. The caller
-    /// passes the current store snapshot at dial time; the advertisement
-    /// never supplies the pin. Null on zero/ambiguous matches, damaged
-    /// records, or blank names.
-    static func bindToSaved(_ hit: LANBrowseHit, saved: [PairedMac]) -> LANBoundDialTarget? {
-        guard let match = LANDiscoverySeam.matchSaved(tag: hit.tag, in: saved) else { return nil }
-        return LANBoundDialTarget(macID: match.macID, peer: match.peer, name: match.name,
-                                  serviceName: hit.serviceName, hostHint: hit.hostHint,
-                                  port: hit.port, interfaceName: hit.interfaceName,
-                                  interfaceKind: hit.interfaceKind, door: hit.door, route: "local")
-    }
-
     /// Bounded, cancelable browse session over synthetic events. No
-    /// NWBrowser calls: the future live layer feeds found/lost/resolved and
-    /// honors close(). Generation retires stale callbacks; close() drops
-    /// everything after it. At most maxEndpoints normalized hits are kept;
-    /// repeats collapse on the canonical dial key (serviceName stays
-    /// presentation-only).
+    /// NWBrowser calls: the thin platform adapter (LANBrowseAdapter) feeds
+    /// found/lost/resolved and honors close()/onNetworkLoss(). All callbacks
+    /// must be serialized by the caller (single queue); the session itself is
+    /// not thread-safe.
+    ///
+    /// - Generation + active fence: events carry the generation returned by
+    ///   start(); generation 0 and any stale generation are rejected, as is
+    ///   everything after close()/onNetworkLoss() until the next start().
+    /// - Keys are per service/interface: one Mac seen on Wi-Fi and wired is
+    ///   two rows, and losing one never removes the survivor.
+    /// - Lost-service tombstones: onLost records a tombstone per key and
+    ///   drops the row plus its pending resolve. A delayed resolve for a
+    ///   tombstoned key in the same generation is rejected. A fresh onFound
+    ///   for the key clears the tombstone.
+    /// - Resolve IDs: onResolved requires resolveId > 0 and strictly greater
+    ///   than the last accepted resolve for that key.
+    /// - Ingress bound: at most maxPending rows are retained; the oldest key
+    ///   is evicted first, before normalization.
+    /// - snapshotHits() is diagnostics only. Dial evidence comes from
+    ///   snapshotPairedCandidates(), which matches each normalized row
+    ///   against exactly one complete saved record BEFORE dedup and the 16
+    ///   paired cap, in deterministic insertion order.
     final class BrowseSession {
         let maxEndpoints: Int
         private(set) var generation = 0
+        private var active = false
         private(set) var closed = false
+        /// Insertion-ordered keys (Dictionary alone has no stable order).
+        private var order: [String] = []
         private var endpoints: [String: LANResolvedEndpoint] = [:]
+        private var tombstones = Set<String>()
+        private var pendingResolves = Set<String>()
+        private var lastResolveId: [String: Int64] = [:]
 
         init(maxEndpoints: Int = LANBrowseSeam.maxEndpoints) { self.maxEndpoints = maxEndpoints }
+
+        private func key(serviceName: String, interfaceName: String) -> String {
+            serviceName + "\u{1F}" + interfaceName
+        }
+
+        private func isActive() -> Bool { active && !closed }
+
+        private func boundIngress(key: String) {
+            guard endpoints[key] == nil else { return }
+            while endpoints.count >= LANBrowseSeam.maxPending, let oldest = order.first {
+                order.removeFirst()
+                endpoints.removeValue(forKey: oldest)
+                pendingResolves.remove(oldest)
+            }
+        }
 
         /// Start (or restart) browsing: retires prior callbacks, clears state.
         @discardableResult
         func start() -> Int {
             generation += 1
+            order.removeAll()
             endpoints.removeAll()
+            tombstones.removeAll()
+            pendingResolves.removeAll()
+            lastResolveId.removeAll()
+            active = true
             closed = false
             return generation
         }
@@ -271,43 +385,105 @@ enum LANBrowseSeam {
 
         /// Stop discovery. Later callbacks for any generation do nothing.
         func close() {
+            active = false
             closed = true
+            order.removeAll()
             endpoints.removeAll()
+            tombstones.removeAll()
+            pendingResolves.removeAll()
+            lastResolveId.removeAll()
         }
 
         func cancel() { close() }
 
+        /// Network loss/change: cancel all pending, drop rows and resolve
+        /// IDs. The live adapter stops platform listeners/deadlines
+        /// alongside; a new start() is required to resume.
+        func onNetworkLoss() { close() }
+
         @discardableResult
         func onFound(generation gen: Int, endpoint: LANResolvedEndpoint) -> Bool {
-            guard !closed, gen == generation, !endpoint.serviceName.isEmpty else { return false }
-            endpoints[endpoint.serviceName] = endpoint
+            guard isActive(), gen == generation, !endpoint.serviceName.isEmpty,
+                  !endpoint.iface.name.isEmpty else { return false }
+            let key = key(serviceName: endpoint.serviceName, interfaceName: endpoint.iface.name)
+            boundIngress(key: key)
+            tombstones.remove(key)
+            var found = endpoint
+            found.resolveId = 0
+            if endpoints[key] == nil { order.append(key) }
+            endpoints[key] = found
+            pendingResolves.insert(key)
             return true
         }
 
         @discardableResult
-        func onLost(generation gen: Int, serviceName: String) -> Bool {
-            guard !closed, gen == generation else { return false }
-            return endpoints.removeValue(forKey: serviceName) != nil
+        func onLost(generation gen: Int, serviceName: String, interfaceName: String) -> Bool {
+            guard isActive(), gen == generation, !serviceName.isEmpty,
+                  !interfaceName.isEmpty else { return false }
+            let key = key(serviceName: serviceName, interfaceName: interfaceName)
+            order.removeAll { $0 == key }
+            endpoints.removeValue(forKey: key)
+            pendingResolves.remove(key)
+            lastResolveId.removeValue(forKey: key)
+            // Tombstone even an unknown row: a late resolve for it must die.
+            tombstones.insert(key)
+            return true
         }
 
         @discardableResult
         func onResolved(generation gen: Int, endpoint: LANResolvedEndpoint) -> Bool {
-            guard !closed, gen == generation, !endpoint.serviceName.isEmpty else { return false }
-            endpoints[endpoint.serviceName] = endpoint
+            guard isActive(), gen == generation, !endpoint.serviceName.isEmpty,
+                  !endpoint.iface.name.isEmpty, endpoint.resolveId > 0 else { return false }
+            let key = key(serviceName: endpoint.serviceName, interfaceName: endpoint.iface.name)
+            guard !tombstones.contains(key) else { return false }
+            guard endpoint.resolveId > (lastResolveId[key] ?? 0) else { return false }
+            boundIngress(key: key)
+            if endpoints[key] == nil { order.append(key) }
+            endpoints[key] = endpoint
+            lastResolveId[key] = endpoint.resolveId
+            pendingResolves.remove(key)
             return true
         }
 
-        /// Current normalized hits, bounded, deduped on canonical dial key.
+        /// Current normalized hits (diagnostics only: no saved match).
+        /// Bounded, deduped on the canonical dial key, deterministic order.
         func snapshotHits() -> [LANBrowseHit] {
-            guard !closed else { return [] }
+            guard isActive() else { return [] }
             var out: [LANBrowseHit] = []
             var seen = Set<String>()
-            for endpoint in endpoints.values {
+            for key in order {
                 guard out.count < maxEndpoints else { break }
-                guard let hit = normalizeEndpoint(endpoint) else { continue }
-                let key = "\(hit.hostHint.lowercased())|\(hit.port)|\(hit.interfaceName)"
-                guard seen.insert(key).inserted else { continue }
+                guard let endpoint = endpoints[key],
+                      let hit = LANBrowseSeam.normalizeEndpoint(endpoint) else { continue }
+                let dkey = "\(hit.hostHint.lowercased())|\(hit.port)|\(hit.interfaceName)"
+                guard seen.insert(dkey).inserted else { continue }
                 out.append(hit)
+            }
+            return out
+        }
+
+        /// Dial evidence: each normalized row is matched against exactly one
+        /// complete saved record (LANDiscoverySeam.matchSaved) BEFORE dedup
+        /// and the 16 paired cap, in deterministic insertion order. The
+        /// caller pairs each candidate with its exact saved PairedMac and
+        /// lets the downstream TLS opener recheck readSaved() + peer/macID +
+        /// validity + on-link egress at open. No pin is carried here.
+        func snapshotPairedCandidates(saved: [PairedMac]) -> [LANMatchedCandidate] {
+            guard isActive() else { return [] }
+            var out: [LANMatchedCandidate] = []
+            var seen = Set<String>()
+            for key in order {
+                guard out.count < maxEndpoints else { break }
+                guard let endpoint = endpoints[key],
+                      let hit = LANBrowseSeam.normalizeEndpoint(endpoint),
+                      let match = LANDiscoverySeam.matchSaved(tag: hit.tag, in: saved) else { continue }
+                let candidate = LANMatchedCandidate(peer: match.peer, macID: match.macID, name: match.name,
+                                                    serviceName: endpoint.serviceName, hostHint: hit.hostHint,
+                                                    port: endpoint.port, interfaceName: endpoint.iface.name,
+                                                    door: hit.door)
+                let dkey = "\(match.peer)|\(candidate.hostHint.lowercased())|\(candidate.port)|\(candidate.interfaceName)"
+                guard seen.insert(dkey).inserted else { continue }
+                out.append(candidate)
             }
             return out
         }
