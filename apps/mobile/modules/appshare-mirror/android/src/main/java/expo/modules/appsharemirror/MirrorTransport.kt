@@ -72,8 +72,15 @@ fun mirrorViewportMessage(
  */
 data class MirrorWindowList(
   val viewerModes: MirrorViewerModeState?,
+  /** The Mac shows a placeholder, not its windows; no share can start. */
   val locked: Boolean?,
+  /** With [locked]: another user's session owns the Mac's console. */
   val offConsole: Boolean?,
+  /**
+   * The host chose the one window. A list with this and no viewer modes is
+   * not a legacy host: kind 6 needs the recipient's current grant.
+   */
+  val scopedWindow: Boolean?,
 )
 
 /** The host's `ViewerModes.State`: one offer generation and what it offers. */
@@ -99,7 +106,11 @@ data class MirrorMirrorGrant(
 ) {
   data class Display(val id: String, val name: String, val role: String?)
 
-  /** The host's own validity rule (`ViewerMirrorState.valid`). */
+  /**
+   * The host's own validity rule (`ViewerMirrorState.valid`). The host also
+   * checks `workspaces`, which this subtree does not decode (review L3): a
+   * drift risk only, since the host never emits an invalid one.
+   */
   val valid: Boolean
     get() {
       val ids = displays.map { it.id }
@@ -128,32 +139,53 @@ data class MirrorMirrorGrant(
   }
 }
 
-/** Parses a kind 2 payload. Null when it is not the host's JSON. */
+/**
+ * Parses a kind 2 payload. Null when it is not the host's JSON.
+ *
+ * Strict like Swift's `Decodable`: a key that is present with the wrong type
+ * rejects the whole list, rather than reading as absent and letting the
+ * caller fall back to legacy. `org.json`'s `getString`/`getBoolean` coerce, so
+ * the value is type-checked first.
+ */
 fun parseMirrorWindowList(payload: ByteArray): MirrorWindowList? = try {
   val root = JSONObject(String(payload, Charsets.UTF_8))
   MirrorWindowList(
-    viewerModes = root.optJSONObject("viewerModes")?.let(::parseMirrorViewerModeState),
-    locked = root.booleanOrNull("locked"),
-    offConsole = root.booleanOrNull("offConsole"),
+    viewerModes = root.strictObjectOrNull("viewerModes")?.let(::parseMirrorViewerModeState),
+    locked = root.strictBooleanOrNull("locked"),
+    offConsole = root.strictBooleanOrNull("offConsole"),
+    scopedWindow = root.strictBooleanOrNull("scopedWindow"),
   )
 } catch (_: Exception) {
   null
 }
 
-private fun JSONObject.stringOrNull(key: String): String? =
-  if (has(key) && !isNull(key)) getString(key) else null
+private fun JSONObject.strictString(key: String): String {
+  return get(key) as? String ?: throw IllegalArgumentException("not a string: $key")
+}
 
-private fun JSONObject.booleanOrNull(key: String): Boolean? =
-  if (has(key) && !isNull(key)) getBoolean(key) else null
+private fun JSONObject.strictStringOrNull(key: String): String? {
+  if (!has(key) || isNull(key)) return null
+  return strictString(key)
+}
+
+private fun JSONObject.strictBooleanOrNull(key: String): Boolean? {
+  if (!has(key) || isNull(key)) return null
+  return get(key) as? Boolean ?: throw IllegalArgumentException("not a boolean: $key")
+}
+
+private fun JSONObject.strictObjectOrNull(key: String): JSONObject? {
+  if (!has(key) || isNull(key)) return null
+  return get(key) as? JSONObject ?: throw IllegalArgumentException("not an object: $key")
+}
 
 private fun parseMirrorViewerModeState(obj: JSONObject): MirrorViewerModeState {
   val offered = obj.getJSONArray("offered")
   return MirrorViewerModeState(
-    generation = obj.getString("generation"),
-    offered = List(offered.length()) { offered.getString(it) },
-    active = obj.stringOrNull("active"),
-    note = obj.stringOrNull("note"),
-    mirror = obj.optJSONObject("mirror")?.let(::parseMirrorMirrorGrant),
+    generation = obj.strictString("generation"),
+    offered = List(offered.length()) { index -> offered.get(index) as? String ?: throw IllegalArgumentException("mode") },
+    active = obj.strictStringOrNull("active"),
+    note = obj.strictStringOrNull("note"),
+    mirror = obj.strictObjectOrNull("mirror")?.let(::parseMirrorMirrorGrant),
   )
 }
 
@@ -161,19 +193,20 @@ private fun parseMirrorMirrorGrant(obj: JSONObject): MirrorMirrorGrant {
   val displays = obj.getJSONArray("displays")
   return MirrorMirrorGrant(
     displays = List(displays.length()) { index ->
-      val display = displays.getJSONObject(index)
+      val display = displays.get(index) as? JSONObject ?: throw IllegalArgumentException("display")
       MirrorMirrorGrant.Display(
-        id = display.getString("id"),
-        name = display.getString("name"),
-        role = display.stringOrNull("role"),
+        id = display.strictString("id"),
+        name = display.strictString("name"),
+        role = display.strictStringOrNull("role"),
       )
     },
-    display = obj.getString("display"),
-    canControl = obj.getBoolean("canControl"),
-    controlScope = obj.stringOrNull("controlScope"),
-    inputPaused = obj.booleanOrNull("inputPaused"),
-    pictureScope = obj.stringOrNull("pictureScope"),
-    automaticControl = obj.booleanOrNull("automaticControl"),
+    display = obj.strictString("display"),
+    canControl = obj.strictBooleanOrNull("canControl")
+      ?: throw IllegalArgumentException("canControl"),
+    controlScope = obj.strictStringOrNull("controlScope"),
+    inputPaused = obj.strictBooleanOrNull("inputPaused"),
+    pictureScope = obj.strictStringOrNull("pictureScope"),
+    automaticControl = obj.strictBooleanOrNull("automaticControl"),
   )
 }
 
@@ -205,14 +238,67 @@ fun mirrorViewerModeRequest(
   if (!modes.offersMirror || !MirrorMirrorGrant.isLowercaseUUID(modes.generation)) return null
   val mirror = modes.mirror
   if (mirror == null) {
+    // A mode switch before any Mirror grant: no display to name, and the
+    // host cannot give Control without one. An explicit view-only is kept;
+    // null alone lets the host's automatic Control decide
+    // (`HostViewerModeSession.begin`).
     if (displayId != null || control == true) return null
-    return MirrorViewerModeRequest(modes.generation, "mirror", null, null)
+    return MirrorViewerModeRequest(modes.generation, "mirror", null, control)
   }
   if (!mirror.valid) return null
   val display = displayId ?: mirror.display
   if (mirror.displays.none { it.id == display }) return null
-  if (control == true && !mirror.canControl) return null
+  // One rule with what `getSources` publishes: Control needs the grant
+  // and unpaused input.
+  if (control == true && (!mirror.canControl || mirror.inputPaused == true)) return null
   return MirrorViewerModeRequest(modes.generation, "mirror", display, control)
+}
+
+/**
+ * What one kind 2 lets this connection do, by a single rule for what
+ * `getSources` publishes and what `shareScreen`/`stopSharing` send.
+ */
+data class MirrorEligibility(
+  val share: Share = Share.NONE,
+  val displayId: String? = null,
+  val displays: List<MirrorMirrorGrant.Display> = emptyList(),
+  val canControl: Boolean = false,
+  val inputPaused: Boolean = false,
+  val windowOffered: Boolean = false,
+) {
+  enum class Share { NONE, LEGACY_DESKTOP, VIEWER_MODE }
+}
+
+/**
+ * The one eligibility rule. A locked or off-console Mac offers nothing. A
+ * viewer-mode list offers Mirror only with a current generation and a valid
+ * Mirror grant. A list with no viewer modes is legacy only when it is not
+ * scoped: a scoped list without them is locked, remote or unpaired, and its
+ * kind 6 needs the recipient's current grant.
+ */
+fun mirrorEligibility(list: MirrorWindowList): MirrorEligibility {
+  if (list.locked == true || list.offConsole == true) return MirrorEligibility()
+  val modes = list.viewerModes
+  if (modes == null) {
+    return if (list.scopedWindow == true) {
+      MirrorEligibility()
+    } else {
+      MirrorEligibility(share = MirrorEligibility.Share.LEGACY_DESKTOP)
+    }
+  }
+  if (!modes.offersMirror || !MirrorMirrorGrant.isLowercaseUUID(modes.generation)) {
+    return MirrorEligibility()
+  }
+  val mirror = modes.mirror
+  if (mirror != null && !mirror.valid) return MirrorEligibility()
+  return MirrorEligibility(
+    share = MirrorEligibility.Share.VIEWER_MODE,
+    displayId = mirror?.display,
+    displays = mirror?.displays ?: emptyList(),
+    canControl = mirror?.canControl == true && mirror?.inputPaused != true,
+    inputPaused = mirror?.inputPaused == true,
+    windowOffered = "windows" in modes.offered,
+  )
 }
 
 /** The host's `Source` (kind 6), in the JSON the Kotlin protocol writes. */

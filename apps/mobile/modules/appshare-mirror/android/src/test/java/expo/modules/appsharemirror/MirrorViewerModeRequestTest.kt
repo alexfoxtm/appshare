@@ -35,13 +35,20 @@ class MirrorViewerModeRequestTest {
 
   private fun list(
     offersMirror: Boolean = true,
-    generation: String = generation,
+    offerGeneration: String = generation,
     mirror: MirrorMirrorGrant? = grant(),
     locked: Boolean? = false,
   ) = MirrorWindowList(
-    viewerModes = MirrorViewerModeState(generation, listOf("mirror", "windows"), "mirror", null, mirror),
+    viewerModes = MirrorViewerModeState(
+      offerGeneration,
+      if (offersMirror) listOf("mirror", "windows") else listOf("windows"),
+      "mirror",
+      null,
+      mirror,
+    ),
     locked = locked,
     offConsole = null,
+    scopedWindow = null,
   )
 
   @Test
@@ -80,7 +87,7 @@ class MirrorViewerModeRequestTest {
 
   @Test
   fun refusesAMalformedGeneration() {
-    assertNull(mirrorViewerModeRequest(list(generation = "not-a-uuid"), null, null))
+    assertNull(mirrorViewerModeRequest(list(offerGeneration = "not-a-uuid"), null, null))
   }
 
   @Test
@@ -110,5 +117,81 @@ class MirrorViewerModeRequestTest {
     assertNull(request?.control)
     assertNull(mirrorViewerModeRequest(list(mirror = null), displayA, null))
     assertNull(mirrorViewerModeRequest(list(mirror = null), null, true))
+  }
+
+  @Test
+  fun refusesControlWhileInputIsPaused() {
+    assertNull(mirrorViewerModeRequest(list(mirror = grant(inputPaused = true)), null, true))
+    // Turning Control off is always allowed.
+    assertEquals(false, mirrorViewerModeRequest(list(mirror = grant(inputPaused = true)), null, false)?.control)
+  }
+
+  @Test
+  fun explicitViewOnlySurvivesTheFirstRequest() {
+    // The host's automatic Control applies only when the field is omitted.
+    val noGrant = mirrorViewerModeRequest(list(mirror = null), null, false)
+    assertEquals(false, noGrant?.control)
+    val viewOnly = mirrorViewerModeRequest(list(mirror = grant(canControl = false, control = null)), null, false)
+    assertEquals(false, viewOnly?.control)
+  }
+
+  @Test
+  fun parsesTheHostsMirrorList() {
+    val json = """
+      {"macName":"Studio","windows":[],"active":{"desktop":{}},
+       "viewerModes":{"generation":"$generation","offered":["mirror","windows"],
+       "active":"mirror","mirror":{"displays":[
+       {"id":"$displayA","name":"Built-in"},
+       {"id":"$displayB","name":"Studio Display","role":"screen"}],
+       "display":"$displayA","canControl":true,"controlScope":"$controlScope",
+       "pictureScope":"$pictureScope","inputPaused":false}},
+       "scopedWindow":true,"locked":false}
+    """
+    val list = parseMirrorWindowList(json.toByteArray())
+    assertEquals(generation, list?.viewerModes?.generation)
+    assertEquals(displayA, list?.viewerModes?.mirror?.display)
+    assertEquals(2, list?.viewerModes?.mirror?.displays?.size)
+    assertEquals(true, list?.scopedWindow)
+    assertEquals(true, list?.viewerModes?.mirror?.valid)
+  }
+
+  @Test
+  fun rejectsAViewerModesOfTheWrongType() {
+    // Present but not an object: a rejected list, never "absent" (legacy).
+    assertNull(parseMirrorWindowList("""{"viewerModes":"legacy"}""".toByteArray()))
+    assertNull(parseMirrorWindowList("""{"viewerModes":{"generation":1}}""".toByteArray()))
+  }
+
+  @Test
+  fun eligibilityIsOneRuleForSourcesAndWrites() {
+    assertEquals(
+      MirrorEligibility.Share.VIEWER_MODE,
+      mirrorEligibility(list()).share,
+    )
+    assertEquals(
+      MirrorEligibility.Share.LEGACY_DESKTOP,
+      mirrorEligibility(MirrorWindowList(null, null, null, null)).share,
+    )
+    // A scoped list without viewer modes is not legacy.
+    assertEquals(
+      MirrorEligibility.Share.NONE,
+      mirrorEligibility(MirrorWindowList(null, null, null, true)).share,
+    )
+    assertEquals(
+      MirrorEligibility.Share.NONE,
+      mirrorEligibility(list(locked = true)).share,
+    )
+    assertEquals(
+      MirrorEligibility.Share.NONE,
+      mirrorEligibility(MirrorWindowList(null, null, true, null)).share,
+    )
+    assertEquals(
+      MirrorEligibility.Share.NONE,
+      mirrorEligibility(list(offersMirror = false)).share,
+    )
+    assertEquals(
+      MirrorEligibility.Share.NONE,
+      mirrorEligibility(list(mirror = grant(display = "66666666-6666-4666-8666-666666666666"))).share,
+    )
   }
 }
