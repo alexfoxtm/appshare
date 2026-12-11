@@ -1,6 +1,7 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import {
   AppShareRpcSession,
+  Connection,
   PrimaryConnectionTarget,
   RpcSessionFactory,
   type PreparedConnection,
@@ -68,8 +69,8 @@ vi.mock("expo", () => ({
 }));
 
 vi.mock("../lib/runtime", async () => {
-  const NativeWebSocket = await import("../native/nativeWebSocket");
-  return { layer: NativeWebSocket.layer };
+  const Layer = await import("effect/Layer");
+  return { layer: Layer.empty };
 });
 
 vi.mock("./platform", async () => {
@@ -80,6 +81,21 @@ vi.mock("./platform", async () => {
 vi.mock("./background-activity", async () => {
   const Layer = await import("effect/Layer");
   return { layerObserver: Layer.empty, layerReporter: Layer.empty };
+});
+
+// The runtime's transport choice is the thing under test: record which
+// connection layer it builds instead of letting a switch back to the upstream
+// WebSocket path go unnoticed.
+vi.mock("@t3tools/client-runtime/connection", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@t3tools/client-runtime/connection")>();
+  return {
+    ...actual,
+    Connection: {
+      ...actual.Connection,
+      layerWithAppShare: vi.fn(actual.Connection.layerWithAppShare),
+      layerWithOptions: vi.fn(actual.Connection.layerWithOptions),
+    },
+  };
 });
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
@@ -107,6 +123,13 @@ const PREPARED: PreparedConnection = {
 };
 
 describe("mobile connection runtime", () => {
+  it.effect("selects the AppShare connection layer", () =>
+    Effect.gen(function* () {
+      expect(Connection.layerWithAppShare).toHaveBeenCalledTimes(1);
+      expect(Connection.layerWithOptions).not.toHaveBeenCalled();
+    }),
+  );
+
   it.effect("opens through AppShare and never constructs the production WebSocket", () => {
     let webSockets = 0;
     const original = globalThis.WebSocket;
@@ -117,7 +140,10 @@ describe("mobile connection runtime", () => {
       }
     } as unknown as typeof WebSocket;
     return Effect.gen(function* () {
-      const factory = yield* RpcSessionFactory.pipe(Effect.provide(AppShareRpcSession.layer), Effect.provide(layerAppShare));
+      const factory = yield* RpcSessionFactory.pipe(
+        Effect.provide(AppShareRpcSession.layer),
+        Effect.provide(layerAppShare),
+      );
       const scope = yield* Scope.make();
       const session = yield* factory.connect(PREPARED).pipe(Scope.provide(scope));
       yield* session.probe;

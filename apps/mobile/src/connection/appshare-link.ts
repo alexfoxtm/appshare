@@ -39,10 +39,14 @@ export function appShareLink(): AppShareConnection.AppShareNativeSession | undef
   // One listener retains a terminal event even when no subscription (and no
   // onClosed listener) existed when the transport ended.
   const ended = new Set<string>();
+  const released = new Set<string>();
   const waiting = new Map<string, Set<() => void>>();
   native.addListener("onEvent", (event) => {
     if (event.subscription !== SESSION_TERMINAL) return;
     if (!event.event.includes("session-closed")) return;
+    // A delayed event for a session that was already released must not
+    // recreate a retained entry.
+    if (released.has(event.session)) return;
     ended.add(event.session);
     const listeners = waiting.get(event.session);
     waiting.delete(event.session);
@@ -67,6 +71,7 @@ export function appShareLink(): AppShareConnection.AppShareNativeSession | undef
       };
     },
     onClosed: (session, listener) => {
+      if (released.has(session)) return () => {};
       if (ended.has(session)) {
         listener();
         return () => {};
@@ -76,10 +81,13 @@ export function appShareLink(): AppShareConnection.AppShareNativeSession | undef
       waiting.set(session, listeners);
       return () => {
         listeners.delete(listener);
+        if (listeners.size === 0) waiting.delete(session);
       };
     },
     close: (session) => {
+      released.add(session);
       ended.delete(session);
+      waiting.delete(session);
       return native.close(session);
     },
   };

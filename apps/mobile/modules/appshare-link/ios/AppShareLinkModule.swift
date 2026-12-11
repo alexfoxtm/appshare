@@ -26,7 +26,7 @@ private final class LinkSessions {
               let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let peer = body["peer"] as? String,
               let port = body["port"] as? Int, port > 0, port <= 65_535,
-              let handle = body["handle"] as? String,
+              body["handle"] is String,
               let proofValues = body["proof"] as? [Int], proofValues.count == 32,
               proofValues.allSatisfy({ $0 >= 0 && $0 <= 255 }),
               let appId = body["appId"] as? String,
@@ -64,7 +64,6 @@ private final class LinkSessions {
                     "session": sessionId,
                     "macKey": record.fingerprint,
                     "port": port,
-                    "handle": handle,
                 ]))
                 // Published first, so an immediate EOF reaches this handle.
                 transport.start()

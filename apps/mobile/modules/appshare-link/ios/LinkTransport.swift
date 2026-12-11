@@ -369,8 +369,12 @@ final class LinkTransport {
         return LinkTransport(connection: connection, queue: queue, onFrame: onFrame, onEnd: onEnd)
     }
 
+    // errSSLNetworkTimeout: the TLS stack gave up waiting on the peer.
+    private static let networkTimeoutStatus: OSStatus = -9853
+
     private static func isTimeout(_ error: NWError) -> Bool {
         if case .posix(let code) = error, code == .ETIMEDOUT { return true }
+        if case .tls(let status) = error, status == networkTimeoutStatus { return true }
         return String(describing: error).lowercased().contains("timed out")
     }
 

@@ -31,12 +31,11 @@ private class LinkSessions(
     }
     val peer = json.optString("peer")
     val port = json.optInt("port", -1)
-    val handle = json.optString("handle")
     val appId = json.optString("appId")
     val macKey = json.optString("macKey")
     val proofArray: JSONArray? = json.optJSONArray("proof")
     if (
-      peer.isEmpty() || port !in 1..65535 || handle.isEmpty() || appId.isEmpty() ||
+      peer.isEmpty() || port !in 1..65535 || json.optString("handle").isEmpty() || appId.isEmpty() ||
       macKey.isEmpty() || proofArray == null || proofArray.length() != 32
     ) {
       promise.resolve(envelope(false, "invalid-request"))
@@ -86,7 +85,6 @@ private class LinkSessions(
             "session" to sessionId,
             "macKey" to record.fingerprint,
             "port" to port,
-            "handle" to handle,
           ),
         ),
       )
