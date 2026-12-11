@@ -138,10 +138,81 @@ enum PairedMacs {
         }
     }
 
-    private static let publication = Publication()
+    enum HomeOwner: Sendable {
+        case saved(Authorization)
+        case unavailable
+        case identityUnavailable
+    }
+
+    /// All native modules share one store. A mutation always reads the latest
+    /// persisted list while holding this boundary.
+    final class Store: @unchecked Sendable {
+        let boundary = DispatchQueue(label: "dev.appshare.network-boundary")
+        private let read: @Sendable () -> String?
+        private let write: @Sendable (String) -> Void
+        private let publication = Publication()
+        private var didReconcileRestore = false
+
+        init(read: @escaping @Sendable () -> String?, write: @escaping @Sendable (String) -> Void) {
+            self.read = read
+            self.write = write
+        }
+
+        func loadLocked(identityKnownMissing: () -> Bool) -> [PairedMac] {
+            dispatchPrecondition(condition: .onQueue(boundary))
+            let records = PairedMacs.decode(read())
+            guard !didReconcileRestore else { return records }
+            didReconcileRestore = true
+            let reconciled = !records.isEmpty && identityKnownMissing() ? [] : records
+            persistLocked(reconciled)
+            return reconciled
+        }
+
+        func persistLocked(_ records: [PairedMac]) {
+            dispatchPrecondition(condition: .onQueue(boundary))
+            let persisted = PairedMacs.encode(records)
+            // Revocation and any capture-owned abort submissions precede the write.
+            publication.publish(PairedMacs.decode(persisted), text: persisted)
+            write(persisted)
+        }
+
+        func captureAuthorizations() -> [Authorization] {
+            publication.capture(persistedText: read)
+        }
+
+        func homeOwner(macId: String, identityKnownMissing: @escaping @Sendable () -> Bool) async -> HomeOwner {
+            await withCheckedContinuation { continuation in
+                boundary.async { [self] in
+                    guard let persisted = read() else {
+                        continuation.resume(returning: .unavailable)
+                        return
+                    }
+                    let records = PairedMacs.decode(persisted)
+                    guard records.filter({ $0.macID == macId }).count == 1 else {
+                        continuation.resume(returning: .unavailable)
+                        return
+                    }
+                    guard !identityKnownMissing() else {
+                        continuation.resume(returning: .identityUnavailable)
+                        return
+                    }
+                    // Publish the filtered records against the exact stored bytes.
+                    // This does not repair the store or create a key.
+                    publication.publish(records, text: persisted)
+                    let captured = captureAuthorizations().filter { $0.record.macID == macId && $0.isCurrent }
+                    let owner: HomeOwner = captured.count == 1 ? .saved(captured[0]) : .unavailable
+                    continuation.resume(returning: owner)
+                }
+            }
+        }
+    }
+
+    static let store = Store(
+        read: { UserDefaults.standard.string(forKey: storageKey) },
+        write: { UserDefaults.standard.set($0, forKey: storageKey) })
 
     static func captureAuthorizations() -> [Authorization] {
-        publication.capture { UserDefaults.standard.string(forKey: storageKey) }
+        store.captureAuthorizations()
     }
 
     // MARK: - List codec
@@ -166,14 +237,8 @@ enum PairedMacs {
     static func encode(_ list: [PairedMac]) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        guard let data = try? encoder.encode(list), let text = String(data: data, encoding: .utf8) else {
-            publication.publish([], text: "[]")
-            return "[]"
-        }
-        // The serialized native store calls encode only at its write
-        // boundary. Invalidate before the new value can be persisted.
-        publication.publish(list.filter { isValid($0) }, text: text)
-        return text
+        guard let data = try? encoder.encode(list) else { return "[]" }
+        return String(decoding: data, as: UTF8.self)
     }
 
     // MARK: - Verified save

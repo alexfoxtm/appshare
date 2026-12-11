@@ -80,8 +80,13 @@ final class MirrorSession {
     var sent = false
   }
 
-  private let epoch = OSAllocatedUnfairLock(initialState: 0)
-  private var connectEpoch: Int { epoch.withLock { $0 } }
+  private struct ConnectionOwner {
+    var epoch = 0
+    var admission: MirrorModuleLifecycle.Admission?
+  }
+
+  private let connectionOwner = OSAllocatedUnfairLock(initialState: ConnectionOwner())
+  private var connectEpoch: Int { connectionOwner.withLock { $0.epoch } }
   private let viewOnly: Bool
   private var closing = false
   private var link: (any MirrorLink)?
@@ -105,15 +110,22 @@ final class MirrorSession {
   }
 
   nonisolated func isCurrent(owner: Int) -> Bool {
-    epoch.withLock { $0 == owner }
+    connectionOwner.withLock { $0.epoch == owner && $0.admission?.failure == nil }
   }
 
   @discardableResult
-  private func advanceEpoch() -> Int {
-    epoch.withLock { value in
-      value += 1
-      return value
+  private func advanceEpoch(admission: MirrorModuleLifecycle.Admission? = nil) -> Int {
+    connectionOwner.withLock { owner in
+      owner.epoch += 1
+      owner.admission = admission
+      return owner.epoch
     }
+  }
+
+  func retireEndedAdmission() {
+    let owner = connectionOwner.withLock { $0 }
+    guard let failure = owner.admission?.failure else { return }
+    closeConnection(expectedEpoch: owner.epoch, reason: failure.connectionReason, message: failure.message, error: failure)
   }
 
   // One owner for this session's lifetime, including all connection epochs.
@@ -123,53 +135,57 @@ final class MirrorSession {
     return true
   }
 
-  func connect(macId: String, macName: String) async throws -> [String: String] {
+  func connect(macId: String, macName: String, admission: MirrorModuleLifecycle.Admission? = nil)
+    async throws -> [String: String]
+  {
     guard let transport else { throw MirrorModuleError.notConnected }
-    let owner = advanceEpoch()
+    if let failure = admission?.failure { throw failure }
+    let owner = advanceEpoch(admission: admission)
     closing = false
     _ = retireConnection(error: .cancelled)
     connection = .connecting(macId: macId)
     let previous = transportTurn
     let turn = Task { @MainActor in
       _ = await previous?.value
-      return await self.open(transport, owner: owner, macId: macId, macName: macName)
+      return await self.open(transport, owner: owner, admission: admission, macId: macId, macName: macName)
     }
     transportTurn = turn
     return try await turn.value.get()
   }
 
   private func open(
-    _ transport: any MirrorTransport, owner: Int, macId: String, macName: String
+    _ transport: any MirrorTransport, owner: Int, admission: MirrorModuleLifecycle.Admission?, macId: String, macName: String
   ) async -> Result<[String: String], MirrorModuleError> {
-    guard connectEpoch == owner else { return .failure(.superseded) }
+    guard connectEpoch == owner else { return .failure(admission?.failure ?? .superseded) }
     do {
+      if let failure = admission?.failure { throw failure }
       let opened = try await transport.open(
         macId: macId, owner: owner,
         onMessage: { [weak self] inbound in
-          guard inbound.owner == owner else { return }
+          guard inbound.owner == owner, admission?.failure == nil else { return }
           self?.receive(inbound)
         },
         onClose: { [weak self] goodbye in
-          _ = self?.closeConnection(expectedEpoch: owner, reason: "networkLost", message: goodbye.message)
+          if let failure = admission?.failure {
+            self?.closeConnection(
+              expectedEpoch: owner, reason: failure.connectionReason, message: failure.message, error: failure)
+          } else {
+            self?.closeConnection(expectedEpoch: owner, reason: "networkLost", message: goodbye.message)
+          }
         })
-      guard connectEpoch == owner else {
+      guard isCurrent(owner: owner) else {
         await opened.close()
-        return .failure(.superseded)
+        throw admission?.failure ?? MirrorModuleError.superseded
       }
       link = opened
       connection = .connected(macId: macId, macName: macName, route: "nearby")
       return .success(["macId": macId, "macName": macName])
     } catch {
-      guard connectEpoch == owner else { return .failure(.superseded) }
+      guard connectEpoch == owner else { return .failure(admission?.failure ?? .superseded) }
+      let failure = admission?.failure ?? MirrorModuleError.connectFailure(error)
       advanceEpoch()
-      _ = retireConnection(error: .timeout)
-      let failure = error as? MirrorModuleError ?? .timeout
-      switch failure {
-      case .homeRouteUnavailable, .homeRouteAmbiguous:
-        connection = .closed(macId: macId, reason: "refused", message: failure.message, willRetry: false)
-      default:
-        connection = .closed(macId: macId, reason: "timeout", message: nil, willRetry: false)
-      }
+      _ = retireConnection(error: failure)
+      connection = .closed(macId: macId, reason: failure.connectionReason, message: failure.message, willRetry: false)
       return .failure(failure)
     }
   }
@@ -230,7 +246,7 @@ final class MirrorSession {
   }
 
   private func receive(_ inbound: MirrorInbound) {
-    guard inbound.kind == .windowList, connectEpoch == inbound.owner else { return }
+    guard inbound.kind == .windowList, isCurrent(owner: inbound.owner) else { return }
     let list = try? JSONDecoder().decode(MirrorWindowList.self, from: inbound.payload)
     let eligibility = list.map(mirrorEligibility) ?? MirrorEligibility()
     guard let modes = list?.viewerModes, eligibility.share == .viewerMode else {
@@ -246,7 +262,7 @@ final class MirrorSession {
     windowList = list
     if modes.generation != reservedGeneration { reservedGeneration = nil }
     applyHostState(modes, owner: inbound.owner)
-    guard connectEpoch == inbound.owner else { return }
+    guard isCurrent(owner: inbound.owner) else { return }
     sources = Sources(
       screenOffered: true, displayId: eligibility.displayId, displays: eligibility.displays,
       canControl: !viewOnly && eligibility.canControl, inputPaused: !viewOnly && eligibility.inputPaused)
@@ -310,6 +326,7 @@ final class MirrorSession {
 
   func shareScreen(displayId: String?, control: Bool? = nil) async throws {
     try await performShareOperation { id, continuation in
+      if let failure = connectionOwner.withLock({ $0.admission?.failure }) { throw failure }
       guard !viewOnly || control != true else { throw MirrorModuleError.notOffered }
       guard link != nil else { throw MirrorModuleError.notConnected }
       guard pendingShare?.grant == nil else { throw MirrorModuleError.notOffered }
@@ -442,10 +459,10 @@ final class MirrorSession {
     let previous = wireTurn
     wireTurn = Task { @MainActor [weak self] in
       await previous?.value
-      guard let self, self.connectEpoch == owner, self.link === owned, authorize(self, false) else { return }
+      guard let self, self.isCurrent(owner: owner), self.link === owned, authorize(self, false) else { return }
       do {
         try await owned.send(kind: kind, payload: payload) { [weak self] in
-          guard let self, self.connectEpoch == owner, self.link === owned else { return false }
+          guard let self, self.isCurrent(owner: owner), self.link === owned else { return false }
           return authorize(self, true)
         }
       } catch {
@@ -463,7 +480,7 @@ final class MirrorSession {
   /// The adapter may tag new media only with a grant from this owner; the
   /// surface acknowledges that exact tag after accepting a decoded pixel.
   func pictureGrant(owner: Int) -> PictureGrant? {
-    guard owner == connectEpoch, link != nil,
+    guard isCurrent(owner: owner), link != nil,
       let modes = windowList?.viewerModes, modes.active == "mirror",
       let scope = modes.mirror?.pictureScope
     else { return nil }
@@ -534,12 +551,41 @@ enum MirrorModuleError: Error {
   case macOffline
   case homeRouteUnavailable
   case homeRouteAmbiguous
+  case homeIdentityUnavailable
+  case homePinMismatch
+  case homeProtocolMismatch
+  case connectionFailed
+  case appBackgrounded
+  case moduleInactive
+  case moduleReplaced
+  case moduleDestroyed
   case notOffered
   case offerExpired
   case noPicture
   case superseded
   case cancelled
   case timeout
+
+  static func connectFailure(_ error: Error) -> MirrorModuleError {
+    if let failure = error as? MirrorModuleError { return failure }
+    if error is CancellationError { return .cancelled }
+    switch error as? MirrorLiveTransportError {
+    case .timeout: return .timeout
+    case .unauthorized: return .homeRouteUnavailable
+    default: return .connectionFailed
+    }
+  }
+
+  var connectionReason: String {
+    switch self {
+    case .appBackgrounded, .moduleInactive, .moduleReplaced, .moduleDestroyed, .cancelled, .timeout:
+      return code
+    case .connectionFailed, .macOffline:
+      return "networkLost"
+    default:
+      return "refused"
+    }
+  }
 
   var code: String {
     switch self {
@@ -548,6 +594,14 @@ enum MirrorModuleError: Error {
     case .macOffline: return "macOffline"
     case .homeRouteUnavailable: return "homeRouteUnavailable"
     case .homeRouteAmbiguous: return "homeRouteAmbiguous"
+    case .homeIdentityUnavailable: return "homeIdentityUnavailable"
+    case .homePinMismatch: return "homePinMismatch"
+    case .homeProtocolMismatch: return "homeProtocolMismatch"
+    case .connectionFailed: return "connectionFailed"
+    case .appBackgrounded: return "appBackgrounded"
+    case .moduleInactive: return "moduleInactive"
+    case .moduleReplaced: return "moduleReplaced"
+    case .moduleDestroyed: return "moduleDestroyed"
     case .notOffered: return "notOffered"
     case .offerExpired: return "offerExpired"
     case .noPicture: return "noPicture"
@@ -564,6 +618,14 @@ enum MirrorModuleError: Error {
     case .macOffline: return "This Mac is offline."
     case .homeRouteUnavailable: return "This saved Mac isn’t available on your local network."
     case .homeRouteAmbiguous: return "More than one local route was found for this Mac."
+    case .homeIdentityUnavailable: return "This device’s pairing identity is unavailable."
+    case .homePinMismatch: return "The Mac’s identity does not match the saved pairing."
+    case .homeProtocolMismatch: return "The Mac did not negotiate the expected AppShare protocol."
+    case .connectionFailed: return "The connection to this Mac failed."
+    case .appBackgrounded: return "Mirror closes when the app goes to the background."
+    case .moduleInactive: return "Mirror is unavailable in this app session."
+    case .moduleReplaced: return "Mirror restarted in the app."
+    case .moduleDestroyed: return "This app session ended."
     case .notOffered: return "This Mac is not offering that."
     case .offerExpired: return "That list is no longer live."
     case .noPicture: return "There is no picture to zoom."

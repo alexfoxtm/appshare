@@ -48,10 +48,20 @@ final class MirrorHomeBinding {
       }
       return MirrorAuthenticatedConnection(
         connection: connection, isCurrent: { opened.session.connectionIfCurrent() != nil }, close: { opened.close() })
-    } catch HomeMirrorRouteError.unavailable {
-      throw MirrorModuleError.homeRouteUnavailable
-    } catch HomeMirrorRouteError.ambiguous {
-      throw MirrorModuleError.homeRouteAmbiguous
+    } catch let error as HomeMirrorRouteError {
+      throw failure(error)
+    }
+  }
+
+  static func failure(_ error: HomeMirrorRouteError) -> MirrorModuleError {
+    switch error {
+    case .unavailable: return .homeRouteUnavailable
+    case .ambiguous: return .homeRouteAmbiguous
+    case .identityUnavailable: return .homeIdentityUnavailable
+    case .pinMismatch: return .homePinMismatch
+    case .protocolMismatch: return .homeProtocolMismatch
+    case .connectionFailed: return .connectionFailed
+    case .timeout: return .timeout
     }
   }
 

@@ -2,7 +2,7 @@ import Foundation
 import os
 
 public enum HomeMirrorRouteError: Error {
-    case unavailable, ambiguous
+    case unavailable, ambiguous, identityUnavailable, pinMismatch, protocolMismatch, connectionFailed, timeout
 }
 
 protocol HomeMirrorObservation {
@@ -52,11 +52,17 @@ public final class HomeMirrorRoute: @unchecked Sendable {
         async throws -> HomeMirrorConnection
     {
         try Task.checkCancellation()
-        guard isCurrent(), let saved = await AppShareNetworkModule.savedHomeOwner(macId: macId),
-              isCurrent(), saved.isCurrent, ContinuousClock.now < deadline else {
-            throw HomeMirrorRouteError.unavailable
-        }
+        guard isCurrent() else { throw CancellationError() }
+        let owner = await PairedMacs.store.homeOwner(macId: macId, identityKnownMissing: { DeviceIdentity.knownMissing() })
         try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
+        guard ContinuousClock.now < deadline else { throw HomeMirrorRouteError.timeout }
+        let saved: PairedMacs.Authorization
+        switch owner {
+        case .saved(let value): saved = value
+        case .unavailable: throw HomeMirrorRouteError.unavailable
+        case .identityUnavailable: throw HomeMirrorRouteError.identityUnavailable
+        }
         let use = UUID()
         let source = acquire(use)
         let keep: @Sendable () -> Bool = { isCurrent() && saved.isCurrent }
@@ -74,8 +80,9 @@ public final class HomeMirrorRoute: @unchecked Sendable {
                     do {
                         let current = await source.routeLeases()
                         try Task.checkCancellation()
-                        guard keep(), ContinuousClock.now < deadline,
-                              try Self.exactLease(current, for: saved) === lease else {
+                        guard isCurrent() else { throw CancellationError() }
+                        guard ContinuousClock.now < deadline else { throw HomeMirrorRouteError.timeout }
+                        guard keep(), try Self.exactLease(current, for: saved) === lease else {
                             throw HomeMirrorRouteError.unavailable
                         }
                         return HomeMirrorConnection(session: session, releaseBrowser: { self.release(use) })
@@ -87,10 +94,27 @@ public final class HomeMirrorRoute: @unchecked Sendable {
                 try await Task.sleep(until: min(browseDeadline, ContinuousClock.now.advanced(by: .milliseconds(150))),
                                      clock: .continuous)
             }
+            try Task.checkCancellation()
+            guard isCurrent() else { throw CancellationError() }
+            guard ContinuousClock.now < deadline else { throw HomeMirrorRouteError.timeout }
             throw HomeMirrorRouteError.unavailable
+        } catch let error as LANSessionOpenError {
+            release(use)
+            throw Self.openFailure(error)
         } catch {
             release(use)
             throw error
+        }
+    }
+
+    static func openFailure(_ error: LANSessionOpenError) -> HomeMirrorRouteError {
+        switch error {
+        case .stale, .noPath: return .unavailable
+        case .identityUnavailable: return .identityUnavailable
+        case .timeout: return .timeout
+        case .pinMismatch: return .pinMismatch
+        case .alpnMismatch: return .protocolMismatch
+        case .transport: return .connectionFailed
         }
     }
 

@@ -1,4 +1,5 @@
 import ExpoModulesCore
+import UIKit
 
 /// `AppShareMirror`: functions and events for Macs, the connection and what
 /// is shared (§4.1–§4.3). Every call returns a Promise; a rejection carries
@@ -8,12 +9,13 @@ import ExpoModulesCore
 /// Session calls run on the main actor (see `MirrorSession`): the session
 /// calls the view from there, and the view reads the session state there too.
 public final class AppShareMirrorModule: Module {
+  private static let lifecycle = MirrorModuleLifecycle()
   private let ownerID = UUID()
   @MainActor private var session: MirrorSession { MirrorSessionStore.shared.session }
 
   @MainActor private var ownsSession: Bool {
     let store = MirrorSessionStore.shared
-    return store.home == nil || store.moduleOwner == ownerID
+    return store.home == nil || (store.moduleOwner == ownerID && Self.lifecycle.isOwner(ownerID))
   }
 
   public func definition() -> ModuleDefinition {
@@ -45,17 +47,25 @@ public final class AppShareMirrorModule: Module {
     // MARK: - Connect (§4.2)
 
     AsyncFunction("connect") { (macId: String, promise: Promise) in
-      // The saved name for this Mac resolves here (round 3); today the id
-      // stands in so the state machine is testable without the store.
+      let requested = Self.lifecycle.admission(for: self.ownerID)
       Task { @MainActor in
         do {
-          guard self.ownsSession else { throw MirrorModuleError.cancelled }
-          let result = try await self.session.connect(macId: macId, macName: macId)
+          let store = MirrorSessionStore.shared
+          let admission: MirrorModuleLifecycle.Admission?
+          if store.home != nil {
+            let ticket = try requested.get()
+            if let failure = ticket.failure { throw failure }
+            guard store.moduleOwner == self.ownerID else { throw MirrorModuleError.moduleInactive }
+            if UIApplication.shared.applicationState == .background { throw MirrorModuleError.appBackgrounded }
+            admission = ticket
+          } else {
+            admission = nil
+          }
+          let result = try await store.session.connect(macId: macId, macName: macId, admission: admission)
           promise.resolve(result)
-        } catch let error as MirrorModuleError {
-          promise.reject(error.code, error.message)
         } catch {
-          promise.reject("timeout", MirrorModuleError.timeout.message)
+          let failure = MirrorModuleError.connectFailure(error)
+          promise.reject(failure.code, failure.message)
         }
       }
     }
@@ -207,14 +217,19 @@ public final class AppShareMirrorModule: Module {
     }
 
     OnCreate { [weak self] in
-      // The observer properties are main-actor isolated: install them there.
+      guard let self else { return }
+      let owner = self.ownerID
+      Self.lifecycle.activate(owner)
       Task { @MainActor [weak self] in
-        guard let self else { return }
+        guard let self, Self.lifecycle.isOwner(owner) else { return }
         let store = MirrorSessionStore.shared
-        let replacing = store.home != nil && store.moduleOwner != nil && store.moduleOwner != self.ownerID
-        store.moduleOwner = self.ownerID
-        if replacing { await store.session.disconnect() }
-        guard store.moduleOwner == self.ownerID else { return }
+        if store.home != nil {
+          let state = UIApplication.shared.applicationState
+          if state == .background { Self.lifecycle.enterBackground(owner) }
+          if state == .active { Self.lifecycle.enterForeground(owner) }
+          store.session.retireEndedAdmission()
+        }
+        store.moduleOwner = owner
         store.session.onConnection = { [weak self] state in self?.sendConnection(state) }
         store.session.onShare = { [weak self] state in self?.sendShare(state) }
         store.session.onSources = { [weak self] state in self?.sendSources(state) }
@@ -223,21 +238,27 @@ public final class AppShareMirrorModule: Module {
 
     OnDestroy {
       let owner = self.ownerID
+      Self.lifecycle.destroy(owner)
       Task { @MainActor in
         let store = MirrorSessionStore.shared
         guard store.moduleOwner == owner else { return }
         store.moduleOwner = nil
-        if store.home != nil { await store.session.disconnect() }
+        if store.home != nil { store.session.retireEndedAdmission() }
       }
     }
 
     OnAppEntersBackground {
       let owner = self.ownerID
+      Self.lifecycle.enterBackground(owner)
       Task { @MainActor in
         let store = MirrorSessionStore.shared
         guard store.home != nil, store.moduleOwner == owner else { return }
-        await store.session.disconnect()
+        store.session.retireEndedAdmission()
       }
+    }
+
+    OnAppEntersForeground {
+      Self.lifecycle.enterForeground(self.ownerID)
     }
   }
 
