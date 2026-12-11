@@ -353,6 +353,11 @@ extension AppShareNetworkModule: PairingBoundaryPort {
 
     func startPairingPresentation(options: [String: Any]?, promise: Promise) {
         guard let parsed = PairingPresentationSlot.admit(options, resolve: { promise.resolve($0) }) else { return }
+        // The non-secret mount token names the anchor instance; the numeric tag
+        // alone can name a replacement view. It is not part of the screen
+        // options and never carries QR content, digits or a route. Omitted
+        // tokens keep the older admission shape; this app always sends one.
+        let expectedMount = (options?["mountToken"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         DispatchQueue.main.async { [weak self] in
             guard let self else {
                 promise.resolve(NetworkPairing.safeError("cancelled"))
@@ -361,6 +366,12 @@ extension AppShareNetworkModule: PairingBoundaryPort {
             self.pairingPresentation.present(parsed, boundary: self, route: { tag in
                 guard let context = self.appContext,
                       let anchor = context.findView(withTag: tag, ofType: AppSharePairingAnchorView.self) else {
+                    return .unavailable
+                }
+                // A tag can name a replacement view before the first lookup.
+                // Reject it before any presentation; the original identity
+                // check stays in the registered closure below.
+                if let expectedMount, PairingAnchorMount.token(of: anchor) != expectedMount {
                     return .unavailable
                 }
                 return anchor.route(copy: parsed.copy) { [weak context, weak anchor] in

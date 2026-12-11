@@ -1,105 +1,172 @@
-import { readPairingAppLink } from "@t3tools/shared/remote";
-import { T, useGT } from "gt-react-native";
-import { useState } from "react";
-import { View } from "react-native";
+import { AppShareConnection } from "@t3tools/client-runtime/connection";
+import * as Cause from "effect/Cause";
+import * as Schema from "effect/Schema";
+import { AsyncResult } from "effect/reactivity";
+import { T, msg, useGT } from "gt-react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { findNodeHandle, View } from "react-native";
 
-import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
+import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { Sheet } from "../../components/ui/Sheet";
-import { useRemoteConnections } from "../../state/use-remote-environment-registry";
-import { buildPairingUrl, parsePairingUrl, readAppSharePairingOffer } from "./pairing";
+import { scanPairing } from "../../connection/onboarding";
+import { isAppSharePairingAvailable } from "../../connection/runtime";
+import { m } from "../../i18n/messages";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { PairingAnchor, isPairingAnchorTag, newMountToken } from "./PairingAnchor";
+import { appSharePairingErrorText } from "./pairing";
 
-/** Pairs this app with an environment from a pairing link, or an address and code. */
+const isAppShareError = Schema.is(AppShareConnection.AppShareError);
+
+/**
+ * Pairs this app with a Mac through the native scan screen. There is no text
+ * ingress: the QR payload, the comparison digits and the answer stay native,
+ * and JS only passes safe copy out and reads the canonical envelope in.
+ */
 export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
   const gt = useGT();
-  const { onConnectPress } = useRemoteConnections();
-  const [address, setAddress] = useState("");
-  const [code, setCode] = useState("");
-  const [busy, setBusy] = useState(false);
+  const scanAvailable = isAppSharePairingAvailable();
+  const scanPairingMutation = useAtomCommand(scanPairing, { reportFailure: false });
+  // This mount's identity, never reused. It keys the command and rides the
+  // anchor view, so a recycled Fabric tag cannot join or stand in for it.
+  const [mountToken] = useState(() => newMountToken());
+  const anchorRef = useRef<unknown>(null);
+  // A ref, not state: two presses in one frame must not both reach the command.
+  const scanningRef = useRef(false);
+  const mountedRef = useRef(true);
+  const [anchorTag, setAnchorTag] = useState<number | null>(null);
+  const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const submit = async () => {
-    // A `appshare://pair?pairingUrl=…` link wraps the real URL; parse only after unwrapping,
-    // or its query (which holds the target) would be cleared.
-    const entered = address.trim();
-    const unwrapped = readPairingAppLink(entered) ?? entered;
-    // An AppShare offer carries node, fingerprint and secret in its query. Pass it
-    // through intact instead of rebuilding it from host and code.
-    const appShareOffer = readAppSharePairingOffer(unwrapped);
-    const pairingUrl =
-      appShareOffer ??
-      (() => {
-        const parsed = parsePairingUrl(unwrapped);
-        return buildPairingUrl(parsed.host, code.trim() || parsed.code);
-      })();
-    if (!pairingUrl || busy) return;
-    setBusy(true);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps a ref in step with this mount's lifetime so a held native reply cannot dismiss a newer sheet
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // The tag comes from the mounted Fabric view, never from a guess. A view
+  // that unmounts or reports anything but a positive int32 disables Scan.
+  const readAnchorTag = useCallback((node: unknown) => {
+    const tag = node === null ? null : findNodeHandle(node as never);
+    setAnchorTag(isPairingAnchorTag(tag) ? tag : null);
+  }, []);
+
+  const scan = async () => {
+    if (scanningRef.current || anchorTag === null) return;
+    scanningRef.current = true;
+    // Captured once: a tag that is lost mid-flight must not be reused.
+    const anchorTagForCall = anchorTag;
+    setScanning(true);
     setError(null);
-    const outcome = await onConnectPress(pairingUrl);
-    setBusy(false);
-    setError(outcome.error);
-    if (outcome.ok) props.onClose();
+    try {
+      const result = await scanPairingMutation({
+        anchorTag: anchorTagForCall,
+        mountToken,
+        copy: {
+          screenTitle: gt`Pair a Mac`,
+          cancel: gt`Cancel`,
+          done: gt`Done`,
+          compareCaption: gt`Pair only if both screens show the same six digits. Accept here and on your Mac.`,
+          codesMatch: gt`Codes Match`,
+          dontMatch: gt`Don't Match`,
+          succeededBody: gt`This Mac is saved. You can close this screen.`,
+          failedBody: gt`Pairing didn't finish. Try again, or cancel.`,
+        },
+      });
+      // A completion that arrives after this sheet unmounted must not close
+      // a newer sheet that the parent may have opened.
+      if (!mountedRef.current) return;
+      if (AsyncResult.isSuccess(result)) {
+        if (result.value._tag === "registered") {
+          props.onClose();
+        } else if (result.value._tag === "not-added") {
+          setError(
+            m(
+              msg`Your Mac is saved on this device but wasn't added. Ask your Mac for a new code and scan again.`,
+            ),
+          );
+        } else if (result.value._tag === "skipped") {
+          setError(
+            m(
+              msg`Your Mac is saved, but this connection is managed by the platform and wasn't added here.`,
+            ),
+          );
+        } else {
+          setError(
+            m(
+              msg`Your Mac is saved and listed here, but setup didn't finish. Check Connections, then ask your Mac for a new code and scan again.`,
+            ),
+          );
+        }
+        return;
+      }
+      // An interrupt settles nothing: the native screen may still be up.
+      if (Cause.hasInterruptsOnly(result.cause)) return;
+      const cause = Cause.squash(result.cause);
+      if (isAppShareError(cause)) {
+        const text = appSharePairingErrorText(cause.code);
+        if (text !== null) setError(text);
+        return;
+      }
+      setError(m(msg("Pairing didn't finish. Try again.")));
+    } finally {
+      scanningRef.current = false;
+      setScanning(false);
+    }
   };
 
-  const canSubmit = address.trim().length > 0 && !busy;
-
   return (
-    <Sheet title={gt`Add environment`} onClose={props.onClose} dismissDisabled={busy}>
+    <Sheet title={gt`Add environment`} onClose={props.onClose} dismissDisabled={scanning}>
       <View collapsable={false} className="gap-5 bg-sheet-solid p-5">
-        <Text className="text-sm leading-5 text-foreground-muted">
-          <T>
-            Paste the pairing link from the machine you want to reach, or enter its address and
-            the code it shows.
-          </T>
-        </Text>
-        <View collapsable={false} className="gap-2">
-          <Text className="text-sm font-t3-medium text-foreground-muted">
-            <T>Address or pairing link</T>
-          </Text>
-          <AppTextInput
-            accessibilityLabel={gt`Address or pairing link`}
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
-            onChangeText={(next) => {
-              setAddress(next);
-              setError(null);
+        {PairingAnchor === null ? null : (
+          <PairingAnchor
+            collapsable={false}
+            onLayout={() => readAnchorTag(anchorRef.current)}
+            pointerEvents="none"
+            ref={(node) => {
+              anchorRef.current = node;
+              readAnchorTag(node);
             }}
-            placeholder={gt`machine.example or https://machine.example#token=…`}
-            value={address}
+            style={{ position: "absolute", width: 1, height: 1 }}
+            testID={mountToken}
           />
-        </View>
-        <View collapsable={false} className="gap-2">
-          <Text className="text-sm font-t3-medium text-foreground-muted">
-            <T>Code</T>
+        )}
+        {scanAvailable && (scanning || anchorTag !== null) ? (
+          <View collapsable={false} className="gap-2">
+            <Button
+              disabled={scanning}
+              fullWidth
+              icon="qrcode.viewfinder"
+              label={scanning ? gt`Opening scanner` : gt`Scan your Mac's code`}
+              loading={scanning}
+              onPress={() => {
+                void scan();
+              }}
+              tone="primary"
+            />
+            <Text className="text-sm leading-5 text-foreground-muted">
+              <T>
+                Pair with the code on your Mac's screen. The code stays in the scanner and never
+                enters the app.
+              </T>
+            </Text>
+          </View>
+        ) : (
+          <Text className="text-sm leading-5 text-foreground-muted">
+            {scanAvailable ? (
+              <T>The scanner isn't ready.</T>
+            ) : (
+              <T>Pairing isn't available in this build.</T>
+            )}
           </Text>
-          <AppTextInput
-            accessibilityLabel={gt`Pairing code`}
-            autoCapitalize="characters"
-            autoCorrect={false}
-            onChangeText={(next) => {
-              setCode(next);
-              setError(null);
-            }}
-            placeholder={gt`ABC123`}
-            value={code}
-          />
-        </View>
+        )}
         {error === null ? null : (
           <Text accessibilityLiveRegion="polite" className="text-sm text-danger-foreground">
             {error}
           </Text>
         )}
-        <Button
-          disabled={!canSubmit}
-          fullWidth
-          label={busy ? gt`Connecting` : gt`Connect`}
-          loading={busy}
-          onPress={() => {
-            void submit();
-          }}
-          tone="primary"
-        />
       </View>
     </Sheet>
   );

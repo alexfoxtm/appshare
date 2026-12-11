@@ -1,12 +1,9 @@
 import * as Dialog from "../components/ui/Dialog";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import { Discovery } from "@t3tools/client-runtime/relay";
 import type { EnvironmentId } from "@t3tools/contracts";
-import * as Cause from "effect/Cause";
 import { msg, type Msg } from "gt-react-native";
-import { AsyncResult, Atom } from "effect/reactivity";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { Atom } from "effect/reactivity";
 
 import { m } from "../i18n/messages";
 import { useConnectionController } from "../features/connection/useConnectionController";
@@ -24,18 +21,12 @@ import {
 } from "./remote-environment-projections";
 import { serverEnvironment } from "./server";
 import { relayEnvironmentDiscovery } from "./relay";
-import { connectPairingUrl as connectPairingUrlCommand } from "../connection/onboarding";
 
 const RELAY_REMOVAL_ACCOUNT_NOTE: Record<Discovery.RelayEnvironmentRegistration, string | Msg> = {
   registered: msg`It stays on your ${{ connect: "relay" }} account and keeps its host space. Deregister it under ${{ account: "AppShare account" }} → ${{ connect: "relay" }} to free it.`,
   unregistered: msg`It's no longer on your ${{ connect: "relay" }} account.`,
   unknown: msg`This doesn't change your ${{ connect: "relay" }} account. To deregister it there, use ${{ account: "AppShare account" }} → ${{ connect: "relay" }}.`,
 };
-
-const connectionPairingUrlAtom = Atom.make("").pipe(
-  Atom.keepAlive,
-  Atom.withLabel("mobile:connection-pairing-url"),
-);
 
 const pendingConnectionErrorAtom = Atom.make<string | null>(null).pipe(
   Atom.keepAlive,
@@ -44,41 +35,6 @@ const pendingConnectionErrorAtom = Atom.make<string | null>(null).pipe(
 
 export function setPendingConnectionError(message: string | null): void {
   appAtomRegistry.set(pendingConnectionErrorAtom, message);
-}
-
-export interface PairingOutcome {
-  readonly ok: boolean;
-  /** Shown beside the pairing form; null when the failure got its own dialog. */
-  readonly error: string | null;
-}
-
-/** Pairs with the environment behind a pairing link and saves it. */
-export async function pairEnvironment(
-  pairingUrl: string,
-  expectedEnvironmentId?: EnvironmentId,
-): Promise<PairingOutcome> {
-  const result = await runAtomCommand(
-    appAtomRegistry,
-    connectPairingUrlCommand,
-    { pairingUrl, ...(expectedEnvironmentId === undefined ? {} : { expectedEnvironmentId }) },
-    { reportFailure: false },
-  );
-  if (AsyncResult.isSuccess(result)) {
-    appAtomRegistry.set(connectionPairingUrlAtom, "");
-    return { ok: true, error: null };
-  }
-  const error = Cause.squash(result.cause);
-  const message = errorDisplayMessage(error, m) ?? m(msg("Failed to pair with the environment."));
-  if (
-    error !== null &&
-    typeof error === "object" &&
-    "reason" in error &&
-    error.reason === "unsupported"
-  ) {
-    Dialog.alert(m(msg("Client not supported")), message);
-    return { ok: false, error: null };
-  }
-  return { ok: false, error: message };
 }
 
 const remoteEnvironmentProjections = createRemoteEnvironmentProjectionAtoms({
@@ -166,15 +122,7 @@ export function useRemoteConnectionStatus() {
 
 export function useRemoteConnections() {
   const controller = useConnectionController();
-  const connectionPairingUrl = useAtomValue(connectionPairingUrlAtom);
   const { connectedEnvironments, connectionError, connectionState } = useRemoteConnectionStatus();
-
-  const onChangeConnectionPairingUrl = (pairingUrl: string) => {
-    appAtomRegistry.set(connectionPairingUrlAtom, pairingUrl);
-  };
-
-  const onConnectPress = (pairingUrl?: string, expectedEnvironmentId?: EnvironmentId) =>
-    pairEnvironment(pairingUrl ?? connectionPairingUrl, expectedEnvironmentId);
 
   const onReconnectEnvironment = useRetryEnvironment();
   const onSetEnvironmentEnabled = (environmentId: EnvironmentId, enabled: boolean) =>
@@ -209,7 +157,7 @@ export function useRemoteConnections() {
       Dialog.alert(
         m(msg("Remove from this device?")),
         `${m(
-          msg`Forget ${{ name: environment.environmentLabel }} and its cached threads on this device.`,
+          msg`Remove ${{ name: environment.environmentLabel }} from this app and delete its cached threads on this device.`,
         )}\n\n${m(RELAY_REMOVAL_ACCOUNT_NOTE[registration])}`,
         [cancel, remove],
       );
@@ -218,20 +166,17 @@ export function useRemoteConnections() {
     Dialog.alert(
       m(msg("Remove from this device?")),
       m(
-        msg`Forget ${{ name: environment.environmentLabel }} and its cached threads on this device. Switch it off instead to keep it saved.`,
+        msg`Remove ${{ name: environment.environmentLabel }} from this app and delete its cached threads on this device. This doesn't delete anything on the machine it runs on. Switch it off instead to keep it saved.`,
       ),
       [{ text: m(msg("Cancel")), style: "cancel" }, remove],
     );
   };
 
   return {
-    connectionPairingUrl,
     connectionState,
     connectionError,
     connectedEnvironments,
     connectedEnvironmentCount: connectedEnvironments.length,
-    onChangeConnectionPairingUrl,
-    onConnectPress,
     onReconnectEnvironment,
     onSetEnvironmentEnabled,
     onSetEnvironmentPinned,
