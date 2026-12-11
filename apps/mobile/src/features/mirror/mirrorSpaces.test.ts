@@ -1,7 +1,8 @@
 /**
  * Off-device fixture for the Mirror Spaces model: current, expired and
- * absent offers, malformed host data, the immutable tap capture, the
- * untouched-authorization confirmation and the narrow/wide strip.
+ * absent offers, malformed host data, the ownership-bound tap snapshot, the
+ * admission-versus-switch split, the pane-width shortcut check and the
+ * narrow/wide strip.
  *
  * Keyboard and safe-area behaviour is the incumbent popover's and sheet's
  * (the popover clamps above the keyboard-aware capsule anchor and pads by
@@ -16,16 +17,20 @@ import {
   MIRROR_SPACES_MAX,
   canOfferSpaces,
   captureSpace,
-  confirmSpace,
   isLowercaseUUID,
   isSpaceId,
+  isSpaceOwnership,
+  isSpaceSwitched,
+  requestSpace,
   spaceNumber,
   spacesRowLayout,
+  spacesShortcutFits,
   validSpaces,
+  type MirrorSpaceAdmission,
 } from "./mirrorSpaces.ts";
 
 const REVISION = "6f1c2a5e-9b3d-4c8a-8f2e-1d4b6a8c0e2f";
-const NEXT_REVISION = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+const OWNERSHIP = "own-6f1c2a5e";
 
 function offer(overrides: Partial<Spaces> = {}): Spaces {
   return { revision: REVISION, current: "2", ids: ["1", "2", "3"], ...overrides };
@@ -56,6 +61,13 @@ describe("validSpaces", () => {
     ).toBeNull();
     expect(validSpaces(offer({ ids: ["1", "2", "2"] }))).toBeNull();
     expect(validSpaces(offer({ current: "9" }))).toBeNull();
+  });
+
+  test("rejects a sparse list instead of skipping its hole", () => {
+    const holes = new Array<string>(3);
+    holes[0] = "2";
+    holes[2] = "1";
+    expect(validSpaces(offer({ ids: holes, current: "2" }))).toBeNull();
   });
 
   test("accepts the 32-desktop bound", () => {
@@ -92,7 +104,7 @@ describe("validSpaces", () => {
   });
 });
 
-describe("id and revision predicates", () => {
+describe("id, revision and ownership predicates", () => {
   test("isSpaceId is canonical positive UInt64 text only", () => {
     expect(isSpaceId("1")).toBe(true);
     expect(isSpaceId("18446744073709551615")).toBe(true);
@@ -107,14 +119,23 @@ describe("id and revision predicates", () => {
     expect(isLowercaseUUID(REVISION.toUpperCase())).toBe(false);
     expect(isLowercaseUUID("00000000-0000-0000-0000-000000000000")).toBe(true);
   });
+
+  test("isSpaceOwnership accepts only a bounded non-empty opaque string", () => {
+    expect(isSpaceOwnership(OWNERSHIP)).toBe(true);
+    expect(isSpaceOwnership("")).toBe(false);
+    expect(isSpaceOwnership("x".repeat(129))).toBe(false);
+    expect(isSpaceOwnership(7)).toBe(false);
+  });
 });
 
 describe("canOfferSpaces", () => {
-  test("needs both the native capability and a valid offer", () => {
+  test("needs the native capability and a valid offer with somewhere to go", () => {
     expect(canOfferSpaces(offer(), true)).toBe(true);
+    // A one-desktop offer is valid but has no choice, so no chooser.
+    expect(canOfferSpaces(offer({ ids: ["2"] }), true)).toBe(false);
   });
 
-  test("hides without capability, without an offer, or with a stale offer", () => {
+  test("hides without capability, without an offer, or with an invalid offer", () => {
     expect(canOfferSpaces(offer(), false)).toBe(false);
     expect(canOfferSpaces(offer(), undefined)).toBe(false);
     expect(canOfferSpaces(undefined, true)).toBe(false);
@@ -123,50 +144,46 @@ describe("canOfferSpaces", () => {
 });
 
 describe("captureSpace", () => {
-  test("captures the displayed revision, current desktop and chosen desktop", () => {
-    const captured = captureSpace(offer(), "3");
-    expect(captured).toEqual({ revision: REVISION, current: "2", space: "3" });
+  test("captures the displayed offer, desktop and opaque ownership", () => {
+    const captured = captureSpace(offer(), "3", OWNERSHIP);
+    expect(captured).toEqual({
+      ownership: OWNERSHIP,
+      revision: REVISION,
+      current: "2",
+      space: "3",
+    });
     expect(Object.isFrozen(captured)).toBe(true);
   });
 
-  test("refuses the current desktop, an unlisted id or an invalid offer", () => {
-    expect(captureSpace(offer(), "2")).toBeNull();
-    expect(captureSpace(offer(), "9")).toBeNull();
-    expect(captureSpace(undefined, "3")).toBeNull();
+  test("refuses the current desktop, an unlisted id, bad ownership or an invalid offer", () => {
+    expect(captureSpace(offer(), "2", OWNERSHIP)).toBeNull();
+    expect(captureSpace(offer(), "9", OWNERSHIP)).toBeNull();
+    expect(captureSpace(offer(), "3", undefined)).toBeNull();
+    expect(captureSpace(offer(), "3", "")).toBeNull();
+    expect(captureSpace(offer(), "3", "x".repeat(129))).toBeNull();
+    expect(captureSpace(undefined, "3", OWNERSHIP)).toBeNull();
   });
 });
 
-describe("confirmSpace", () => {
-  test("hands off the narrow selection once authorization is unchanged", () => {
-    const selection = confirmSpace(captureSpace(offer(), "3")!, offer(), true);
-    expect(selection).toEqual({ kind: "selectSpace", revision: REVISION, space: "3" });
-    expect(Object.isFrozen(selection)).toBe(true);
+describe("requestSpace and admission", () => {
+  test("hands off exactly kind, ownership, revision and space", () => {
+    const request = requestSpace(captureSpace(offer(), "3", OWNERSHIP)!);
+    expect(request).toEqual({
+      kind: "selectSpace",
+      ownership: OWNERSHIP,
+      revision: REVISION,
+      space: "3",
+    });
+    expect(Object.keys(request).sort()).toEqual(["kind", "ownership", "revision", "space"]);
+    expect(Object.isFrozen(request)).toBe(true);
   });
 
-  test("carries no grant scope or display", () => {
-    const selection = confirmSpace(captureSpace(offer(), "3")!, offer(), true);
-    expect(Object.keys(selection ?? {}).sort()).toEqual(["kind", "revision", "space"]);
-  });
-
-  test("expires when the host publishes another revision", () => {
-    expect(
-      confirmSpace(captureSpace(offer(), "3")!, offer({ revision: NEXT_REVISION }), true),
-    ).toBeNull();
-  });
-
-  test("expires when the shown desktop moved, even inside one revision", () => {
-    expect(confirmSpace(captureSpace(offer(), "3")!, offer({ current: "1" }), true)).toBeNull();
-  });
-
-  test("expires when the chosen desktop became current or left the offer", () => {
-    expect(confirmSpace(captureSpace(offer(), "3")!, offer({ current: "3" }), true)).toBeNull();
-    expect(confirmSpace(captureSpace(offer(), "3")!, offer({ ids: ["2", "1"] }), true)).toBeNull();
-  });
-
-  test("fails closed when the capability or the live offer is gone", () => {
-    expect(confirmSpace(captureSpace(offer(), "3")!, offer(), false)).toBeNull();
-    expect(confirmSpace(captureSpace(offer(), "3")!, offer(), undefined)).toBeNull();
-    expect(confirmSpace(captureSpace(offer(), "3")!, undefined, true)).toBeNull();
+  test("a sent admission is not a switch: only a later offer moves current", () => {
+    const request = requestSpace(captureSpace(offer(), "3", OWNERSHIP)!);
+    const admission: MirrorSpaceAdmission = { outcome: "sent" };
+    expect(admission.outcome).toBe("sent");
+    expect(isSpaceSwitched(offer(), request.space)).toBe(false);
+    expect(isSpaceSwitched(offer({ current: "3" }), request.space)).toBe(true);
   });
 });
 
@@ -185,8 +202,9 @@ describe("spaceNumber", () => {
 
 describe("spacesRowLayout", () => {
   test("narrow phone widths scroll instead of clipping or widening", () => {
-    expect(spacesRowLayout({ availableWidth: 288, count: 8 }).scrolls).toBe(true);
-    expect(spacesRowLayout({ availableWidth: 288, count: 8 }).contentWidth).toBe(8 * 44 + 7 * 8);
+    const layout = spacesRowLayout({ availableWidth: 288, count: 8 });
+    expect(layout.scrolls).toBe(true);
+    expect(layout.contentWidth).toBe(8 * 44 + 7 * 8 + 2 * 8);
   });
 
   test("a wide tablet fits the strip", () => {
@@ -199,12 +217,64 @@ describe("spacesRowLayout", () => {
 
   test("degenerate widths clamp", () => {
     expect(spacesRowLayout({ availableWidth: Number.NaN, count: 2 })).toEqual({
-      contentWidth: 96,
+      contentWidth: 112,
       scrolls: true,
     });
     expect(spacesRowLayout({ availableWidth: 288, count: 0 })).toEqual({
       contentWidth: 0,
       scrolls: false,
     });
+  });
+});
+
+describe("spacesShortcutFits", () => {
+  test("fits where the owning pane proves room for the extra control", () => {
+    // Tabletop deck and wide floating capsule.
+    expect(
+      spacesShortcutFits({
+        availableWidth: 560,
+        labels: true,
+        fitAvailable: true,
+        spaceCount: 4,
+      }),
+    ).toBe(true);
+    expect(
+      spacesShortcutFits({
+        availableWidth: 560,
+        labels: false,
+        fitAvailable: false,
+        spaceCount: 4,
+      }),
+    ).toBe(true);
+  });
+
+  test("stays out of a book side or compact capsule that would crowd Disconnect", () => {
+    // Book posture: one unfolded half, even though the window is wide.
+    expect(
+      spacesShortcutFits({
+        availableWidth: 300,
+        labels: true,
+        fitAvailable: true,
+        spaceCount: 4,
+      }),
+    ).toBe(false);
+    // Compact phone with Fit on the bar.
+    expect(
+      spacesShortcutFits({
+        availableWidth: 343,
+        labels: false,
+        fitAvailable: true,
+        spaceCount: 4,
+      }),
+    ).toBe(false);
+    // A one-desktop offer has nothing to choose.
+    expect(
+      spacesShortcutFits({
+        availableWidth: 560,
+        labels: true,
+        fitAvailable: false,
+        spaceCount: 1,
+      }),
+    ).toBe(false);
   });
 });

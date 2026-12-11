@@ -1,17 +1,7 @@
 /**
- * Mirror Spaces: validate the host's offer, capture what the sheet showed,
- * and hand one selection back to the native owner (round 1/3).
- *
- * The offer is native state, never invented here: `revision` is the host's
- * opaque lowercase-UUID generation for one published order, `current` is the
- * desktop shown now, and `ids` are Mission Control's order. Every id stays a
- * decimal string, because a UInt64 does not fit a JS number exactly; nothing
- * in this file parses an id as a number.
- *
- * Scope stays native. A selection carries only the revision it was displayed
- * with and the chosen id. The later owner-bound kind-28 `selectSpace` call
- * resolves the control grant itself, so no grant token is exposed, accepted
- * or stored here.
+ * Mirror Spaces: validate the host offer, snapshot a choice, shape the
+ * native-owned request. Ids stay decimal strings, never JS numbers; scope
+ * never enters JS.
  */
 
 import type { Spaces } from "../../../modules/appshare-mirror/src/index.ts";
@@ -22,6 +12,11 @@ export const MIRROR_SPACES_MAX = 32;
 /** One row's chip: the iOS 44 pt minimum; Android scales through its own sizing. */
 export const MIRROR_SPACE_CHIP_MIN_WIDTH = 44;
 export const MIRROR_SPACE_CHIP_GAP = 8;
+/** Horizontal content padding of the strip. */
+export const MIRROR_SPACES_ROW_PADDING = 8;
+
+/** Bound of the opaque ownership identity, in UTF-16 units. */
+export const MIRROR_SPACE_OWNERSHIP_MAX = 128;
 
 const MAX_UINT64 = "18446744073709551615";
 const LOWER_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -42,92 +37,114 @@ export function isSpaceId(value: unknown): value is string {
 }
 
 /**
- * The offer when it is whole and current, else null. Mirrors the host's
- * `Spaces.valid`: lowercase-UUID revision, 1..32 ordered unique ids, every id
- * canonical, and `current` among them. The returned copy is detached from the
- * caller's array so a later native update cannot rewrite what was displayed.
+ * Opaque native identity for one attachment (session, display, grant); JS
+ * carries it and never parses it as the grant.
+ */
+export function isSpaceOwnership(value: unknown): value is string {
+  return (
+    typeof value === "string" && value.length > 0 && value.length <= MIRROR_SPACE_OWNERSHIP_MAX
+  );
+}
+
+/**
+ * The host offer when whole and current, else null (same rule as
+ * `Spaces.valid`); the copy is dense and detached from the native array.
  */
 export function validSpaces(spaces: Spaces | null | undefined): Spaces | null {
   if (spaces == null) return null;
   const { revision, current, ids } = spaces;
   if (!isLowercaseUUID(revision)) return null;
   if (!Array.isArray(ids) || ids.length === 0 || ids.length > MIRROR_SPACES_MAX) return null;
-  if (!ids.every(isSpaceId)) return null;
-  if (new Set(ids).size !== ids.length) return null;
-  if (typeof current !== "string" || !ids.includes(current)) return null;
-  return { revision, current, ids: [...ids] };
+  const ordered = Array.from(ids);
+  if (!ordered.every(isSpaceId)) return null;
+  if (new Set(ordered).size !== ordered.length) return null;
+  if (typeof current !== "string" || !ordered.includes(current)) return null;
+  return { revision, current, ids: ordered };
 }
 
 /**
- * Whether the compact affordance may appear at all: a real native capability
- * plus a valid current offer. A missing capability or offer hides it; it is
- * never shown disabled and never filled with a guess.
+ * Whether the compact chooser may appear: native capability plus a valid
+ * offer with at least two desktops. Never shown disabled or guessed.
  */
 export function canOfferSpaces(
   spaces: Spaces | null | undefined,
   canSelect: boolean | undefined,
 ): boolean {
-  return canSelect === true && validSpaces(spaces) !== null;
+  if (canSelect !== true) return false;
+  const offer = validSpaces(spaces);
+  return offer !== null && offer.ids.length >= 2;
 }
 
 /**
- * The immutable values a tap displayed: the offer's revision and current
- * desktop, and the desktop chosen. Kept private to the confirmation; the
- * handoff below drops `current`.
+ * The immutable values a tap displayed: the native ownership identity, the
+ * offer's revision and current desktop, and the desktop chosen.
  */
-export type MirrorSpaceCapture = {
+export type MirrorSpaceSnapshot = {
+  readonly ownership: string;
   readonly revision: string;
   readonly current: string;
   readonly space: string;
 };
 
 /**
- * What a later owner-bound native call receives: the gesture and the exact
- * revision it was displayed with. No scope, no display, no success claim.
- */
-export type MirrorSpaceSelection = {
-  readonly kind: "selectSpace";
-  readonly revision: string;
-  readonly space: string;
-};
-
-/**
- * Capture the displayed revision and space at tap time. Null when the row
- * could not act: an invalid offer, an id that is not listed, or the desktop
- * already shown. The capture is frozen so nothing after the tap can rewrite
- * what the person saw.
+ * Capture what the row displayed at tap time. Null when it could not act: an
+ * invalid offer, no ownership identity, an id that is not listed, or the
+ * desktop already shown. The snapshot is frozen so nothing after the tap can
+ * rewrite what the person saw.
  */
 export function captureSpace(
   spaces: Spaces | null | undefined,
   space: string,
-): MirrorSpaceCapture | null {
+  ownership: string | undefined,
+): MirrorSpaceSnapshot | null {
   const offer = validSpaces(spaces);
   if (offer === null || !offer.ids.includes(space) || space === offer.current) return null;
-  return Object.freeze({ revision: offer.revision, current: offer.current, space });
+  if (!isSpaceOwnership(ownership)) return null;
+  return Object.freeze({
+    ownership,
+    revision: offer.revision,
+    current: offer.current,
+    space,
+  });
 }
 
 /**
- * Confirm at handoff time: the capability is still current and interactive,
- * and the host's authorization is untouched since the capture (same revision,
- * same current desktop, the chosen desktop still listed and still not shown).
- * Returns the narrow selection to hand native, or null; it never reports
- * success on its own.
+ * The downstream intent: native ownership plus the seen revision and
+ * desktop. Only the native owner authorizes admission.
  */
-export function confirmSpace(
-  captured: MirrorSpaceCapture,
-  live: Spaces | null | undefined,
-  canSelect: boolean | undefined,
-): MirrorSpaceSelection | null {
-  if (canSelect !== true) return null;
-  const offer = validSpaces(live);
-  if (offer === null) return null;
-  if (offer.revision !== captured.revision || offer.current !== captured.current) return null;
-  if (captured.space === offer.current || !offer.ids.includes(captured.space)) return null;
+export type MirrorSpaceRequest = {
+  readonly kind: "selectSpace";
+  readonly ownership: string;
+  readonly revision: string;
+  readonly space: string;
+};
+
+/** Shape the frozen request from a captured snapshot. */
+export function requestSpace(snapshot: MirrorSpaceSnapshot): MirrorSpaceRequest {
   return Object.freeze({
     kind: "selectSpace",
-    revision: captured.revision,
-    space: captured.space,
+    ownership: snapshot.ownership,
+    revision: snapshot.revision,
+    space: snapshot.space,
   });
+}
+
+/**
+ * The owner's answer: sent, stale or unavailable. None means switched;
+ * a switch is only a later host offer.
+ */
+export type MirrorSpaceAdmission =
+  | { readonly outcome: "sent" }
+  | { readonly outcome: "stale" }
+  | { readonly outcome: "unavailable" };
+
+/**
+ * A switch is visible only in a later host offer whose current desktop is the
+ * requested one. Admission is deliberately not an input here.
+ */
+export function isSpaceSwitched(spaces: Spaces | null | undefined, space: string): boolean {
+  const offer = validSpaces(spaces);
+  return offer !== null && offer.current === space && offer.ids.includes(space);
 }
 
 /** 1-based desktop number for a label, from Mission Control's order only. */
@@ -137,19 +154,60 @@ export function spaceNumber(spaces: Spaces | null | undefined, space: string): n
   return index < 0 ? null : index + 1;
 }
 
-/**
- * Horizontal row metrics. A narrow window scrolls the row instead of
- * clipping a chip or widening the popover; a wide one fits every chip.
- * Keyboard and safe-area insets belong to the incumbent popover and sheet,
- * so this row adds no inset of its own.
- */
+/** Strip metrics: narrow widths scroll, wide fit; padding included, no insets. */
 export function spacesRowLayout(input: {
   readonly availableWidth: number;
   readonly count: number;
 }): { readonly contentWidth: number; readonly scrolls: boolean } {
   const count = Math.max(0, Math.min(MIRROR_SPACES_MAX, Math.trunc(input.count)));
   const contentWidth =
-    count === 0 ? 0 : count * MIRROR_SPACE_CHIP_MIN_WIDTH + (count - 1) * MIRROR_SPACE_CHIP_GAP;
+    count === 0
+      ? 0
+      : count * MIRROR_SPACE_CHIP_MIN_WIDTH +
+        (count - 1) * MIRROR_SPACE_CHIP_GAP +
+        2 * MIRROR_SPACES_ROW_PADDING;
   const width = Number.isFinite(input.availableWidth) ? Math.max(0, input.availableWidth) : 0;
   return { contentWidth, scrolls: contentWidth > width };
+}
+
+/**
+ * Conservative minimum widths of the capsule's parts at the default type
+ * scale, in layout units. The Display name can shrink, but it is reserved at
+ * its upper bound; Disconnect is counted at its full word.
+ */
+const CAPSULE_SIDE_PADDING = 24;
+const CAPSULE_GAP = 8;
+const CAPSULE_DISPLAY_CHIP = 72;
+const CAPSULE_DISPLAY_NAME = 96;
+const CAPSULE_FIT_CHIP = 56;
+const CAPSULE_DIVIDER = 1;
+const CAPSULE_DISCONNECT_CHIP = 124;
+const CAPSULE_DISCONNECT_LEAD = 8;
+export const MIRROR_SPACES_SHORTCUT_WIDTH = 44;
+
+/**
+ * Whether the shortcut provably fits the capsule's own pane width beside
+ * Display, Fit and Disconnect; a one-desktop offer never qualifies.
+ */
+export function spacesShortcutFits(input: {
+  /** The capsule's own pane width: book side, tabletop deck or floating cap. */
+  readonly availableWidth: number;
+  readonly labels: boolean;
+  readonly fitAvailable: boolean;
+  readonly spaceCount: number;
+}): boolean {
+  if (input.spaceCount < 2) return false;
+  const controls = input.fitAvailable ? 5 : 4; // display, spaces, [fit], divider, disconnect
+  const required =
+    CAPSULE_SIDE_PADDING +
+    CAPSULE_DISPLAY_CHIP +
+    (input.labels ? CAPSULE_DISPLAY_NAME : 0) +
+    MIRROR_SPACES_SHORTCUT_WIDTH +
+    (input.fitAvailable ? CAPSULE_FIT_CHIP : 0) +
+    CAPSULE_DIVIDER +
+    CAPSULE_DISCONNECT_CHIP +
+    CAPSULE_DISCONNECT_LEAD +
+    (controls - 1) * CAPSULE_GAP;
+  const width = Number.isFinite(input.availableWidth) ? input.availableWidth : 0;
+  return width >= required;
 }

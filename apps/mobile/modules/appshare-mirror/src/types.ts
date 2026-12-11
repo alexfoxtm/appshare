@@ -102,6 +102,12 @@ export type Sources = {
      * Spaces. Absent from a native build without the selection path.
      */
     canSelectSpaces?: boolean;
+    /**
+     * Opaque identity native mints for this Mirror attachment. It stands for
+     * the originating session, display, attachment and grant; JS only carries
+     * it and never sees the raw grant. Bounded to 128 units.
+     */
+    spacesOwnership?: string;
   };
   window: { offered: boolean; offer?: WindowOffer };
   siblings: Array<{ windowId: number; app: string; title: string }>;

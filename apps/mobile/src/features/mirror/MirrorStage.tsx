@@ -58,7 +58,12 @@ import {
 } from "./MirrorControlCapsule";
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
 import { deriveMirrorLayout } from "./mirrorLayout.ts";
-import { validSpaces, type MirrorSpaceSelection } from "./mirrorSpaces.ts";
+import {
+  isSpaceOwnership,
+  spacesShortcutFits,
+  validSpaces,
+  type MirrorSpaceRequest,
+} from "./mirrorSpaces.ts";
 import { useMirrorPosture } from "./useMirrorPosture";
 import { useMirrorSession } from "./useMirrorSession";
 
@@ -83,9 +88,11 @@ export function MirrorStage(props: {
   readonly onClose: () => void;
   /**
    * Owner-bound Spaces handoff. Absent in this lane: no native input is
-   * enabled, so the Spaces row stays hidden even when a host offers desktops.
+   * enabled, so the Spaces affordance stays hidden even when a host offers
+   * desktops. The native owner admits the request; this callback only hands
+   * it over.
    */
-  readonly onSelectSpace?: (selection: MirrorSpaceSelection) => void;
+  readonly onSelectSpace?: (request: MirrorSpaceRequest) => void;
 }) {
   const { width, height, fontScale } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -369,14 +376,25 @@ export function MirrorStage(props: {
   // targets; the design's "More" overflow stays a later round.
   const showLabels = layout.capsule.labels && fontScale < 1.5;
 
-  // The capsule shortcut is a wide-layout convenience only: a real native
-  // capability, a valid current offer and a receiver. Narrow screens keep the
-  // same row in the display sheet without losing room for the other controls.
+  // The capsule shortcut is a convenience only: a real native capability, a
+  // valid multi-desktop offer, an opaque ownership identity, a receiver, and
+  // proof from this pane's own width that the extra control does not crowd
+  // Disconnect, Display or Fit. The sheet keeps Spaces on every screen.
   const spacesOffer = validSpaces(session.sources.screen.spaces);
+  const spacesOwnership = session.sources.screen.spacesOwnership;
   const canSelectSpaces =
-    session.sources.screen.canSelectSpaces === true && props.onSelectSpace !== undefined;
+    session.sources.screen.canSelectSpaces === true &&
+    props.onSelectSpace !== undefined &&
+    isSpaceOwnership(spacesOwnership);
   const capsuleSpaces =
-    showLabels && spacesOffer !== null && canSelectSpaces
+    canSelectSpaces &&
+    spacesOffer !== null &&
+    spacesShortcutFits({
+      availableWidth: layout.capsule.maxWidth,
+      labels: showLabels,
+      fitAvailable: showFit,
+      spaceCount: spacesOffer.ids.length,
+    })
       ? {
           current: spacesOffer.ids.indexOf(spacesOffer.current) + 1,
           count: spacesOffer.ids.length,
@@ -551,6 +569,7 @@ export function MirrorStage(props: {
               canSelectSpaces={
                 canSelectSpaces && !session.acting && !session.disconnecting
               }
+              spacesOwnership={spacesOwnership}
               onSelectSpace={props.onSelectSpace}
               onShareScreen={(displayId) => {
                 if (session.acting || session.disconnecting) return;
