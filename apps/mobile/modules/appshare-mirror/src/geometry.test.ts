@@ -23,7 +23,7 @@ import {
   settleZoom,
   visibleFraction,
 } from "./geometry.ts";
-import type { Size } from "./types.ts";
+import type { Size, Viewport } from "./types.ts";
 import {
   applyAttachedFrame,
   applyFirstFrame,
@@ -325,6 +325,55 @@ describe("behaviour checks (pure)", () => {
     expect(view.isFit).toBe(false);
     // ... and the mount delivers the viewport once, then the ready event.
     expect(mountEvents(applied!)).toEqual(["viewportChange", "pictureReady"]);
+  });
+
+  test("native mount sequence: empty, then one ready viewport at 1.01, then picture ready", () => {
+    // The 1010×1000 screen in a 1000×1000 pane, mounted before layout.
+    // Drives the pure state in native order: mount emits, the cached frame
+    // waits for bounds, the first real layout consumes it exactly once.
+    type Logged = { kind: "viewport" | "pictureReady"; viewport?: Viewport };
+    const log: Logged[] = [];
+    const nearSquarePane = { width: 1000, height: 1000 };
+    const picture = { width: 1010, height: 1000 };
+
+    // Mount with a 0×0 pane: the initial delivery is the empty viewport, once.
+    let state = initialMirrorViewState({ width: 0, height: 0 }, { startAt: "cover" });
+    log.push({ kind: "viewport", viewport: viewportOf(state) });
+    expect(log[0].viewport!.pictureReady).toBe(false);
+
+    // The frame arrives before the first real layout: deferred, no events.
+    expect(applyAttachedFrame(state, picture, "screen")).toBeNull();
+    expect(log.length).toBe(1);
+
+    // The first real layout consumes the pending frame: one ready viewport,
+    // then the picture event. No second viewport.
+    state = { ...state, pane: { ...nearSquarePane } };
+    const applied = applyAttachedFrame(state, picture, "screen");
+    expect(applied).not.toBeNull();
+    const ready = viewportOf(applied!);
+    log.push({ kind: "viewport", viewport: ready });
+    log.push({ kind: "pictureReady" });
+
+    expect(log.map((e) => e.kind)).toEqual(["viewport", "viewport", "pictureReady"]);
+    expect(ready.pictureReady).toBe(true);
+    expect(ready.zoom).toBe(ready.coverZoom);
+    expect(round4(ready.zoom)).toBe(1.01);
+    expect(ready.isCover).toBe(true);
+    expect(ready.isFit).toBe(false);
+
+    // A replacement frame that arrives while the pane is zero is consumed by
+    // the next real layout, not skipped forever.
+    const resized = { width: 1010, height: 990 };
+    const zeroed = { ...applied!, pane: { width: 0, height: 0 } };
+    expect(applyAttachedFrame(zeroed, resized, "screen")).toBeNull();
+    const relaid = { ...zeroed, pane: { ...nearSquarePane } };
+    const reapplied = applyAttachedFrame(relaid, resized, "screen");
+    expect(reapplied).not.toBeNull();
+    log.push({ kind: "viewport", viewport: viewportOf(reapplied!) });
+    log.push({ kind: "pictureReady" });
+    expect(log.map((e) => e.kind)).toEqual([
+      "viewport", "viewport", "pictureReady", "viewport", "pictureReady",
+    ]);
   });
 
   test("13: a mounting view gets the current viewport, then the picture when one is drawn", () => {

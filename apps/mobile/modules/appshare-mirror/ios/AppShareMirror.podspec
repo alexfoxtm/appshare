@@ -4,6 +4,7 @@ Pod::Spec.new do |s|
   s.summary        = 'Shared-window mirror module: one contract for iPhone and iPad.'
   s.description    = 'Draws the shared Mac picture and owns the pinch zoom. No marketing version.'
   s.author         = 'AppShare'
+  s.homepage       = 'https://appshare.invalid'
   s.platforms      = {
     :ios => '18.0',
   }

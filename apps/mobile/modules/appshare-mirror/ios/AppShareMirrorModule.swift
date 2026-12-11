@@ -20,26 +20,28 @@ public final class AppShareMirrorModule: Module {
     // MARK: - Choose a Mac (§4.1)
 
     AsyncFunction("startDiscovery") {
-      // Round 2: nearby browsing and the Network peer list land with the
-      // transport. Safe to call twice.
+      // Nearby browsing and the Network peer list land with the transport
+      // in a later round. Safe to call twice.
     }
 
     AsyncFunction("stopDiscovery") { }
 
     AsyncFunction("getMacs") { () -> [[String: Any]] in
-      [] // Saved Macs first, then found Macs, each Mac once (round 2).
+      [] // Saved Macs first, then found Macs, each Mac once (round 3).
     }
+
+    // The session observer below is the sole publisher of transitions: these
+    // calls only resolve or reject. The matching getters serve late screens.
 
     // MARK: - Connect (§4.2)
 
     AsyncFunction("connect") { (macId: String, promise: Promise) in
-      // The saved name for this Mac resolves here (round 2); today the id
+      // The saved name for this Mac resolves here (round 3); today the id
       // stands in so the state machine is testable without the store.
       Task {
         do {
           let result = try await self.session.connect(macId: macId, macName: macId)
           promise.resolve(result)
-          self.sendConnection()
         } catch let error as MirrorModuleError {
           promise.reject(error.code, error.message)
         } catch {
@@ -51,7 +53,6 @@ public final class AppShareMirrorModule: Module {
     AsyncFunction("disconnect") { (promise: Promise) in
       Task {
         await self.session.disconnect()
-        self.sendConnection()
         promise.resolve()
       }
     }
@@ -71,7 +72,6 @@ public final class AppShareMirrorModule: Module {
         do {
           let displayId = options?["displayId"] as? String
           try await self.session.shareScreen(displayId: displayId)
-          self.sendShare()
           promise.resolve()
         } catch let error as MirrorModuleError {
           promise.reject(error.code, error.message)
@@ -99,7 +99,6 @@ public final class AppShareMirrorModule: Module {
             return
           }
           try await self.session.shareWindow(offerId: offerId, choiceId: choiceId)
-          self.sendShare()
           promise.resolve()
         } catch let error as MirrorModuleError {
           promise.reject(error.code, error.message)
@@ -117,7 +116,6 @@ public final class AppShareMirrorModule: Module {
             return
           }
           try await self.session.shareWindowId(windowId)
-          self.sendShare()
           promise.resolve()
         } catch let error as MirrorModuleError {
           promise.reject(error.code, error.message)
@@ -130,7 +128,6 @@ public final class AppShareMirrorModule: Module {
     AsyncFunction("stopSharing") { (promise: Promise) in
       Task {
         await self.session.stopSharing()
-        self.sendShare()
         promise.resolve()
       }
     }

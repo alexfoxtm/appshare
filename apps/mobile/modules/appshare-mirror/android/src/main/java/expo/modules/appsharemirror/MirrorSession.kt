@@ -5,6 +5,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 
 /**
@@ -92,6 +94,13 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
   private var connectEpoch = 0
   private var shareGeneration = 0
 
+  /**
+   * Serializes waiter completion and invalidation (§4.3). Every take,
+   * install and clear of the pending share holds this mutex, so a frame, a
+   * stop and a replacement cannot interleave.
+   */
+  private val shareMutex = Mutex()
+
   /** The share request waiting on its first drawn frame (§4.3). */
   private var pendingShare: CompletableDeferred<Unit>? = null
   private var pendingShareGeneration = 0
@@ -121,9 +130,9 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
 
   suspend fun disconnect() {
     connectEpoch += 1
-    decoder.onFirstFrame = null
-    decoder.onPictureSizeChanged = null
-    failPendingShare(MirrorModuleError("cancelled", "Cancelled."))
+    // Invalidate the generation, the cache and the view before teardown I/O,
+    // so nothing that lands during the close can resurrect the old share.
+    invalidateShare(MirrorModuleError("cancelled", "Cancelled."))
     transport?.close()
     when (val current = connection) {
       is Connection.Connected -> connection = Connection.Closed(
@@ -137,9 +146,6 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
       )
       else -> Unit
     }
-    share = Share.None
-    lastFrame = null
-    onShareEnded?.invoke()
   }
 
   // MARK: - Sharing (§4.3)
@@ -149,24 +155,36 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
       throw MirrorModuleError("notConnected", "Not connected to this Mac.")
     }
     val transport = requireTransport()
-    // A replacement share invalidates the cached frame and supersedes the
-    // previous pending request: the old picture is never replayed.
-    shareGeneration += 1
-    val generation = shareGeneration
-    failPendingShare(MirrorModuleError("superseded", "A newer share took its place."))
-    lastFrame = null
-    onShareEnded?.invoke()
-    share = Share.Starting(target)
-    // The decoder callbacks capture this generation; callbacks from an
-    // earlier share are discarded when they arrive.
-    decoder.onFirstFrame = { size -> didDrawFirstFrame(size, generation) }
-    decoder.onPictureSizeChanged = { size -> didChangePictureSize(size, generation) }
-    send(transport)
-    // Resolves on the first drawn frame of this share. Cancelled by a stop,
-    // a disconnect, or a replacement share.
+    // The waiter is registered before the send, in the same critical
+    // section that opens the generation: a frame that arrives inside the
+    // send still finds its waiter. A late send never touches the waiter's
+    // slot again — completion and invalidation both take it under the mutex.
     val deferred = CompletableDeferred<Unit>()
-    pendingShare = deferred
-    pendingShareGeneration = generation
+    val generation = shareMutex.withLock {
+      shareGeneration += 1
+      val generation = shareGeneration
+      pendingShare?.completeExceptionally(
+        MirrorModuleError("superseded", "A newer share took its place."),
+      )
+      pendingShare = deferred
+      pendingShareGeneration = generation
+      lastFrame = null
+      share = Share.Starting(target)
+      // The decoder callbacks capture this generation; callbacks from an
+      // earlier share are discarded when they arrive.
+      decoder.onFirstFrame = { size -> scope.launch { didDrawFirstFrame(size, generation) } }
+      decoder.onPictureSizeChanged = { size -> scope.launch { didChangePictureSize(size, generation) } }
+      generation
+    }
+    onShareEnded?.invoke()
+    try {
+      send(transport)
+    } catch (error: Exception) {
+      // The send failed: reject that same waiter, unless a replacement
+      // already took the slot.
+      failPending(matching = generation, error = MirrorModuleError("timeout", "The Mac did not answer in time."))
+      throw error
+    }
     deferred.await()
   }
 
@@ -185,56 +203,88 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
   }
 
   suspend fun stopSharing() {
+    // Invalidate the generation, the cache and the view before teardown I/O.
+    invalidateShare(MirrorModuleError("cancelled", "Cancelled."))
     transport?.send(MirrorWireKind.SELECT_SOURCE, null)
-    decoder.onFirstFrame = null
-    decoder.onPictureSizeChanged = null
-    failPendingShare(MirrorModuleError("cancelled", "Cancelled."))
-    share = Share.None
-    lastFrame = null
+  }
+
+  /**
+   * Drops the waiter, the decoder callbacks, the cached frame and the share
+   * state, and tells the view to clear. The transport I/O that follows
+   * cannot resurrect them. Under the same mutex: a replacement share cannot
+   * slip between the invalidation and the stand-down.
+   */
+  private suspend fun invalidateShare(error: MirrorModuleError) {
+    val pending = shareMutex.withLock {
+      shareGeneration += 1
+      decoder.onFirstFrame = null
+      decoder.onPictureSizeChanged = null
+      val pending = pendingShare
+      pendingShare = null
+      lastFrame = null
+      share = Share.None
+      pending
+    }
+    pending?.completeExceptionally(error)
     onShareEnded?.invoke()
   }
 
-  private fun failPendingShare(error: MirrorModuleError) {
-    val pending = pendingShare ?: return
-    pendingShare = null
-    pending.completeExceptionally(error)
+  /**
+   * Rejects the waiter only when it is still this generation's: a late send
+   * failure never touches its replacement's slot.
+   */
+  private suspend fun failPending(matching: Int, error: MirrorModuleError) {
+    val pending = shareMutex.withLock {
+      if (pendingShareGeneration != matching) return@withLock null
+      val pending = pendingShare
+      pendingShare = null
+      pending
+    }
+    pending?.completeExceptionally(error)
   }
 
-  private fun didDrawFirstFrame(size: MirrorGeometry.Size, generation: Int) {
+  private suspend fun didDrawFirstFrame(size: MirrorGeometry.Size, generation: Int) {
     // Only the current generation completes its share; earlier shares were
-    // stopped, disconnected or replaced.
-    if (generation != shareGeneration) return
-    val starting = share as? Share.Starting ?: return
-    val target = if (starting.target == "window") ShareTarget.WINDOW else ShareTarget.SCREEN
-    val id = frameId++
-    lastFrame = Triple(id, size, target)
-    // The share state moves with the picture; emitted once via the setter.
-    // Window labels come from the offer decode in round 2.
-    share = if (starting.target == "window") {
-      Share.SharingWindow("", "", size)
-    } else {
-      Share.SharingScreen(size)
-    }
-    val deferred = if (pendingShareGeneration == generation) pendingShare else null
-    pendingShare = null
+    // stopped, disconnected or replaced. The waiter is taken under the same
+    // mutex that installs and invalidates it.
+    val completed = shareMutex.withLock {
+      if (generation != shareGeneration) return@withLock null
+      val starting = share as? Share.Starting ?: return@withLock null
+      val target = if (starting.target == "window") ShareTarget.WINDOW else ShareTarget.SCREEN
+      val id = frameId++
+      lastFrame = Triple(id, size, target)
+      // The share state moves with the picture; emitted once via the setter.
+      // Window labels come from the offer decode in a later round.
+      share = if (starting.target == "window") {
+        Share.SharingWindow("", "", size)
+      } else {
+        Share.SharingScreen(size)
+      }
+      val deferred = if (pendingShareGeneration == generation) pendingShare else null
+      pendingShare = null
+      Triple(id, target, deferred)
+    } ?: return
     // Queued behind the state change: the view revalidates the id against
     // the live frame, so a queued event from an ended share is discarded.
-    scope.launch { onFirstFrame?.invoke(id, size, target) }
-    deferred?.complete(Unit)
+    scope.launch { onFirstFrame?.invoke(completed.first, size, completed.second) }
+    completed.third?.complete(Unit)
   }
 
-  private fun didChangePictureSize(size: MirrorGeometry.Size, generation: Int) {
+  private suspend fun didChangePictureSize(size: MirrorGeometry.Size, generation: Int) {
     // A later frame of the same share changed size: publish the new share
     // size and apply §5.5 through the view, without replaying readiness.
-    if (generation != shareGeneration) return
-    share = when (val current = share) {
-      is Share.SharingScreen -> Share.SharingScreen(size)
-      is Share.SharingWindow -> Share.SharingWindow(current.app, current.title, size)
-      else -> return
-    }
-    val last = lastFrame ?: return
-    lastFrame = Triple(last.first, size, last.third)
-    scope.launch { onPictureSizeChanged?.invoke(last.first, size) }
+    val updated = shareMutex.withLock {
+      if (generation != shareGeneration) return@withLock null
+      share = when (val current = share) {
+        is Share.SharingScreen -> Share.SharingScreen(size)
+        is Share.SharingWindow -> Share.SharingWindow(current.app, current.title, size)
+        else -> return@withLock null
+      }
+      val last = lastFrame ?: return@withLock null
+      lastFrame = Triple(last.first, size, last.third)
+      last.first
+    } ?: return
+    scope.launch { onPictureSizeChanged?.invoke(updated, size) }
   }
 
   // MARK: - Pane changes (§5.5, §6)

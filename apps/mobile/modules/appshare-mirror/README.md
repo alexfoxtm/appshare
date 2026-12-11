@@ -40,11 +40,11 @@ ios/
 android/                 the same contract in Kotlin (mirrors ios/ file for file)
 ```
 
-## Seams (round 2 state)
+## Seams (round 3 state)
 
 - **Transport** (`MirrorTransport`): the socket, hello-first, pairing store,
   Network peer list, window-list decoding and the kind 216-vs-6 choice land
-  in round 3. The kinds are fixed here (§7.1); no second wire protocol.
+  in a later round. The kinds are fixed here (§7.1); no second wire protocol.
   `connect` and every share call require the transport: with none, they
   reject instead of reporting a phantom connection.
 - **Share completion**: a share request resolves on the first drawn frame of
@@ -52,37 +52,44 @@ android/                 the same contract in Kotlin (mirrors ios/ file for file
   A stop, disconnect or replacement share rejects the pending request; stale
   decoder callbacks are discarded by share generation, and the view
   revalidates the frame id before applying.
-- **HEVC decoder** (`MirrorFrameDecoder`): not in this repo. Round 2 ships
+- **HEVC decoder** (`MirrorFrameDecoder`): not in this repo. Round 3 ships
   `UnavailableFrameDecoder` — no picture, empty viewport, commands resolve
   against it — plus the `onPictureSizeChanged` path: a same-share resize
   applies §5.5 to the current zoom and pan and republishes the new share
   size with no readiness replay. When a decoder lands, `decode` feeds kinds
   0/1, `onFirstFrame` fires once per share, and an interrupted picture sends
   kind 44 (≤1/s) until the keyframe comes.
-- **Input** (`MirrorInput`, kind 8): down / drag / up (a tap is down + up),
-  0.5 s hold, and scroll deltas in picture pixels — every position mapped
-  back through the zoom and pan first. Round 3 binds the exact `InputEvent`
-  keys when the transport decodes the live host list.
+- **Input** (`MirrorInput`, kind 8): the host's `InputEvent` pointer and
+  scroll cases, with positions and deltas normalized to frame fractions —
+  down is `leftDown`, a drag is `move`, up is `leftUp`, a tap is down + up,
+  a hold sends nothing new while the down stays held; a two-finger scroll
+  is `scroll` with fractional location and natural-sign deltas. Round 3
+  verified this encoding against the host decoder.
 - **Discovery/sources UI data**: `getMacs`/`getSources` return empty
   shapes until the transport decodes the window list. The state machines,
   payloads and events are real.
 
 ## Mount delivery (§4.4, check 13)
 
-The view emits `onViewportChange` once when it mounts onto real bounds. When
-a frame of the current share is already drawn it then emits `onPictureReady`
-— with no new frame needed, guarded by the frame id so a re-attach never
-replays. The session keeps the live share's first frame for this. Attaching
-before the first layout applies nothing: a cover computed on a 0×0 pane
-would be 1, and the fit-first rule would keep it. `getViewport()` agrees
-with the mounted event; with no share the viewport is the empty one and
-there is no picture event.
+Each layout pass emits exactly once: a pending current frame is consumed
+first (the ready viewport, then the picture event), otherwise a single
+viewport goes out when the pane changed or the initial delivery is still
+due. The mount therefore emits the empty viewport once; the first real
+layout with a cached frame emits one ready viewport, then picture ready —
+with no new frame needed, guarded by the frame id so a re-attach never
+replays, and a replacement frame that arrives while the pane is zero is
+consumed by the next real layout instead of skipped. The session keeps the
+live share's first frame for this. Attaching before the first layout
+applies nothing: a cover computed on a 0×0 pane would be 1, and the
+fit-first rule would keep it. `getViewport()` agrees with the mounted
+event; with no share the viewport is the empty one and there is no picture
+event. Pinch moves coalesce to 30 Hz with a trailing delivery of the
+latest state; classification and settle stay immediate.
 
 ## Later rounds
 
-- Round 2: transport (TLS, hello 23, kinds 2/16/18 in, window-list decode,
+- Round 4: transport (TLS, hello 23, kinds 2/16/18 in, window-list decode,
   viewer-mode request 216 vs source 6, goodbye/reconnect mapping), pairing
-  store, Network peers.
-- Round 3: HEVC decoder behind `MirrorFrameDecoder`, keyframe recovery,
-  the Fit button (one RN component; label "Fit", touch target ≥44pt/48dp —
-  text only, no copied glyph or icon), wire-capture checks 5–6.
+  store, Network peers; HEVC decoder behind `MirrorFrameDecoder`, keyframe
+  recovery; the Fit button (one RN component; label "Fit", touch target
+  ≥44pt/48dp — text only, no copied glyph or icon); wire-capture checks 5–6.

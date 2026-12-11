@@ -134,10 +134,28 @@ export type AppShareMirrorApi = AppShareMirrorModule & {
   shareWindow: (opts: ShareWindowOptions) => Promise<void>;
 };
 
-function createAppShareMirror(): AppShareMirrorApi {
+function bindAppShareMirror(): AppShareMirrorApi {
+  // Forwarded on the native receiver: spreading the module into a plain
+  // object would drop the emitter prototype's `addListener`.
   const native = getAppShareMirror();
   return {
-    ...native,
+    startDiscovery: () => native.startDiscovery(),
+    stopDiscovery: () => native.stopDiscovery(),
+    getMacs: () => native.getMacs(),
+    connect: (macId) => native.connect(macId),
+    disconnect: () => native.disconnect(),
+    getConnectionState: () => native.getConnectionState(),
+    getSources: () => native.getSources(),
+    shareScreen: (opts) => native.shareScreen(opts),
+    requestWindowChoices: (opts) => native.requestWindowChoices(opts),
+    shareWindowChoice: (opts) => native.shareWindowChoice(opts),
+    shareWindowId: (opts) => native.shareWindowId(opts),
+    stopSharing: () => native.stopSharing(),
+    getShareState: () => native.getShareState(),
+    addListener: <E extends keyof MirrorNativeEvents>(
+      eventName: E,
+      listener: (event: Parameters<MirrorNativeEvents[E]>[0]["nativeEvent"]) => void,
+    ) => native.addListener(eventName, listener),
     shareWindow: (opts) =>
       "windowId" in opts
         ? native.shareWindowId({ windowId: opts.windowId })
@@ -145,7 +163,7 @@ function createAppShareMirror(): AppShareMirrorApi {
   };
 }
 
-export const AppShareMirror: AppShareMirrorApi = createAppShareMirror();
+export const AppShareMirror: AppShareMirrorApi = bindAppShareMirror();
 
 /** The documented view value: the native view that draws the picture (§4.4). */
 export const AppShareMirrorView: ComponentType<AppShareMirrorViewProps> = getAppShareMirrorView();

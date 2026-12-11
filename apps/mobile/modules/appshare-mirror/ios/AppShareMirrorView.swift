@@ -47,9 +47,13 @@ final class AppShareMirrorView: ExpoView {
   private var lastMidpoint: MirrorGeometry.Point = .zero
   private var lastSpacing: Double = 0
   private var lastMoveEmit: CFAbsoluteTime = 0
+  private var trailingTimer: Timer?
   private var holdTimer: Timer?
   private var holdFired = false
   private var downPoint = MirrorGeometry.Point.zero
+  private var lastPointerPoint = MirrorGeometry.Point.zero
+  /// A pointer down was sent for the current stroke and needs its release.
+  private var pointerDownSent = false
 
   private enum StrokeMode { case none, pointer, pinch, scroll, cancelled }
 
@@ -77,6 +81,11 @@ final class AppShareMirrorView: ExpoView {
       self?.applyPictureSizeChanged(id: id, size: size)
     }
     session.onShareEnded = { [weak self] in self?.clearPicture() }
+    // A re-attach with unchanged bounds runs no layout: consume here what
+    // the layout pass would, emitting at most once.
+    if pane.width > 0, pane.height > 0 {
+      deliverForLayout(paneChanged: false)
+    }
   }
 
   func detach() {
@@ -94,8 +103,10 @@ final class AppShareMirrorView: ExpoView {
 
   private func applyFirstFrame(id: Int, size: MirrorGeometry.Size, target: ShareTarget) {
     // Discarded when the share ended or was replaced while this callback was
-    // queued: the session no longer holds this frame.
+    // queued, or when the view is not attached: the session no longer holds
+    // this frame, or nobody can see it.
     guard session.lastFrame?.id == id else { return }
+    guard window != nil else { return }
     guard MirrorGeometry.isDrawable(pane: pane, picture: size) else { return }
     appliedFrameId = id
     self.picture = size
@@ -133,6 +144,7 @@ final class AppShareMirrorView: ExpoView {
     activeTouches.removeAll()
     strokeMode = .none
     cancelHoldTimer()
+    cancelTrailingDelivery()
     sendViewportChange()
   }
 
@@ -194,13 +206,30 @@ final class AppShareMirrorView: ExpoView {
     onViewportChange(currentViewport())
   }
 
-  /// Intermediate pinch moves go out at most 30 times a second (§4.4).
-  /// Classification and settle events stay immediate.
+  /// Intermediate pinch moves go out at most 30 times a second (§4.4),
+  /// with one trailing delivery of the latest state so the newest move is
+  /// never dropped. Classification and settle events stay immediate.
   private func sendViewportChangeThrottled() {
     let now = CFAbsoluteTimeGetCurrent()
-    guard now - lastMoveEmit >= 1.0 / 30.0 else { return }
-    lastMoveEmit = now
-    sendViewportChange()
+    if now - lastMoveEmit >= 1.0 / 30.0 {
+      lastMoveEmit = now
+      cancelTrailingDelivery()
+      sendViewportChange()
+      return
+    }
+    guard trailingTimer == nil else { return }
+    let delay = max(0, 1.0 / 30.0 - (now - lastMoveEmit))
+    trailingTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+      guard let self else { return }
+      self.trailingTimer = nil
+      self.lastMoveEmit = CFAbsoluteTimeGetCurrent()
+      self.sendViewportChange()
+    }
+  }
+
+  private func cancelTrailingDelivery() {
+    trailingTimer?.invalidate()
+    trailingTimer = nil
   }
 
   // MARK: - Commands
@@ -247,46 +276,48 @@ final class AppShareMirrorView: ExpoView {
   override func layoutSubviews() {
     super.layoutSubviews()
     let next = MirrorGeometry.Size(width: Double(bounds.width), height: Double(bounds.height))
-    if next != pane {
-      paneDidChange(next)
+    let paneChanged = next != pane
+    if paneChanged {
+      updatePane(next)
     }
-    maybeDeliverInitial()
-  }
-
-  /// The initial delivery, once and in order: the viewport, then the picture
-  /// event when a frame of the current share is already drawn — with no new
-  /// frame needed. Waits for real bounds: a cached frame applied to a 0×0
-  /// pane would compute a cover of 1, and the fit-first rule would keep it.
-  private func maybeDeliverInitial() {
-    guard !didDeliverInitial else { return }
-    guard pane.width > 0, pane.height > 0 else { return }
-    didDeliverInitial = true
-    if let last = session.lastFrame, last.id != appliedFrameId {
-      applyFirstFrame(id: last.id, size: last.size, target: last.target)
-    } else {
-      sendViewportChange()
+    deliverForLayout(paneChanged: paneChanged)
+    if paneChanged {
+      // A pane change sends the Mac its new size and nothing else (§6).
+      session.paneDidChange(next, fps: preferredFPS, localCursor: true)
     }
   }
 
-  private func paneDidChange(_ next: MirrorGeometry.Size) {
+  /// §5.5 state update without emission: the layout pass emits exactly once
+  /// below, after consuming any pending frame.
+  private func updatePane(_ next: MirrorGeometry.Size) {
     let oldCover = picture.map { MirrorGeometry.coverZoom(pane: pane, picture: $0) }
     let oldPane = pane
     pane = next
     guard let picture, MirrorGeometry.isDrawable(pane: next, picture: picture) else {
-      // No drawable picture: keep the zoom and pan untouched. A pane change
-      // still goes out when connected (§6); the composer drops empty panes.
-      if picture == nil {
-        session.paneDidChange(next, fps: preferredFPS, localCursor: true)
-      }
-      sendViewportChange()
+      // No drawable picture: keep the zoom and pan untouched.
       return
     }
     let resolved = resolveGeometry(pane: next, picture: picture, oldCover: oldCover, oldPane: oldPane)
     zoom = resolved.zoom
     pan = resolved.pan
-    sendViewportChange()
-    // A pane change sends the Mac its new size and nothing else (§6).
-    session.paneDidChange(next, fps: preferredFPS, localCursor: true)
+  }
+
+  /// One emission per layout pass. A pending current frame is consumed first
+  /// (viewport, then the picture event); otherwise a single viewport goes
+  /// out when the pane changed or the initial delivery is still due. An
+  /// empty mount emits one empty viewport; the first real layout with a
+  /// cached frame emits one ready viewport, then picture ready.
+  private func deliverForLayout(paneChanged: Bool) {
+    if let last = session.lastFrame,
+      last.id != appliedFrameId,
+      MirrorGeometry.isDrawable(pane: pane, picture: last.size)
+    {
+      didDeliverInitial = true
+      applyFirstFrame(id: last.id, size: last.size, target: last.target)
+    } else if paneChanged || !didDeliverInitial {
+      didDeliverInitial = true
+      sendViewportChange()
+    }
   }
 
   /// §5.5 for a new pane, a new picture, or both. Fit first: a view at zoom
@@ -347,11 +378,16 @@ final class AppShareMirrorView: ExpoView {
       if let touch = touches.first {
         beginPointer(at: point(touch))
       }
-    case 2 where strokeMode == .pinch:
-      // The second finger came back down mid-pinch: re-baseline the spacing
-      // and midpoint. The stroke stays classified; no new began event.
+    case 2 where strokeMode == .pinch || strokeMode == .scroll:
+      // A finger came back down mid-stroke: re-baseline the spacing and
+      // midpoint. The stroke stays classified; no new began event.
       rebaselineTwoFinger()
     case 2:
+      // A second finger takes over: balance the pointer already sent, then
+      // the stroke is undecided until the first move.
+      if pointerDownSent {
+        endPointer(at: lastPointerPoint)
+      }
       strokeMode = .none // decided on the first move
       strokeStart = Stroke(zoom: zoom, pan: pan)
       rebaselineTwoFinger()
@@ -396,8 +432,11 @@ final class AppShareMirrorView: ExpoView {
   }
 
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+    // System cancellation takes over: balance a pointer already sent.
+    if pointerDownSent, let touch = activeTouches.keys.first {
+      endPointer(at: point(touch))
+    }
     for touch in touches { activeTouches.removeValue(forKey: touch) }
-    // A system cancel sends no up: the stroke ends without landing a tap.
     liftTransition(lifted: nil)
   }
 
@@ -467,41 +506,32 @@ final class AppShareMirrorView: ExpoView {
       endStroke()
       return
     }
-    if activeTouches.count == 1 {
-      switch strokeMode {
-      case .pinch:
-        // The stroke stays classified until the last finger lifts, then
-        // settles once. No reset here: at 1.01 a one-finger lift must not
-        // return the zoom to 1.
-        break
-      case .scroll, .none:
-        endStroke()
-        strokeMode = .pointer
-        strokeStart = Stroke(zoom: zoom, pan: pan)
-        if let touch = activeTouches.keys.first {
-          beginPointer(at: point(touch))
-        }
-      case .pointer, .cancelled:
-        break
-      }
-    }
+    // Otherwise the stroke stays classified until the last lift: no settle,
+    // no reclassification, and no pointer for the finger left down. A scroll
+    // is not a pointer; at 1.01 a one-finger lift must not reset zoom to 1.
   }
 
   /// Three fingers cancel the pinch, put the zoom back where the stroke
-  /// found it, and latch until every finger lifts (§5.4).
+  /// found it, and latch until every finger lifts (§5.4). Finger identities
+  /// are retained: the latch holds with fingers still down, and the next
+  /// lift never ends a stroke that is not over.
   private func cancelStroke() {
+    if pointerDownSent {
+      endPointer(at: lastPointerPoint)
+    }
     zoom = strokeStart.zoom
     pan = strokeStart.pan
     gesture = "idle"
     strokeMode = .cancelled
-    activeTouches.removeAll()
     cancelHoldTimer()
+    cancelTrailingDelivery()
     sendViewportChange()
   }
 
   private func endStroke() {
     let mode = strokeMode
     strokeMode = .none
+    cancelTrailingDelivery()
     guard mode == .pinch else {
       if gesture != "idle" {
         gesture = "idle"
@@ -533,7 +563,8 @@ final class AppShareMirrorView: ExpoView {
     return MirrorGeometry.Point(x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2)
   }
 
-  // MARK: - Input (mapped back through zoom and pan; the caller converts nothing)
+  // MARK: - Input (mapped back through zoom and pan, then normalized to
+  // frame fractions; the caller converts nothing)
 
   private func picturePixel(_ point: MirrorGeometry.Point) -> MirrorGeometry.Point? {
     guard let picture else { return nil }
@@ -549,50 +580,61 @@ final class AppShareMirrorView: ExpoView {
     )
   }
 
-  /// Positions in picture pixels per dp: the inverse picture transform for
-  /// position-free deltas such as scroll.
-  private func picturePerPoint() -> Double? {
-    guard let picture else { return nil }
-    let fit = MirrorGeometry.fitScale(pane: pane, picture: picture)
-    guard fit > 0, zoom > 0 else { return nil }
-    return 1 / (fit * zoom)
+  /// The point as fractions of the streamed frame (0…1), as the host's
+  /// `InputEvent` decodes it.
+  private func fractionalPixel(_ point: MirrorGeometry.Point) -> MirrorGeometry.Point? {
+    guard let pixel = picturePixel(point), let picture else { return nil }
+    guard picture.width > 0, picture.height > 0 else { return nil }
+    return MirrorGeometry.Point(x: pixel.x / picture.width, y: pixel.y / picture.height)
   }
 
   private func beginPointer(at point: MirrorGeometry.Point) {
     downPoint = point
+    lastPointerPoint = point
     holdFired = false
     cancelHoldTimer()
-    guard let pixel = picturePixel(point) else { return }
-    session.sendInput(MirrorInput.pointer(phase: "down", x: pixel.x, y: pixel.y).payload())
+    guard let frac = fractionalPixel(point) else { return }
+    pointerDownSent = true
+    session.sendInput(MirrorInput.pointer(action: "leftDown", x: frac.x, y: frac.y).payload())
     holdTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
-      guard let self, strokeMode == .pointer, !holdFired else { return }
+      guard let self, strokeMode == .pointer, pointerDownSent, !holdFired else { return }
       holdFired = true
-      if let pixel = self.picturePixel(point) {
-        self.session.sendInput(MirrorInput.pointer(phase: "hold", x: pixel.x, y: pixel.y).payload())
-      }
+      // Local only: the down stays held on the Mac; no wire message.
     }
   }
 
   private func movePointer(at point: MirrorGeometry.Point) {
+    guard pointerDownSent else { return }
+    lastPointerPoint = point
     guard
       hypot(point.x - downPoint.x, point.y - downPoint.y) > 8 || holdFired
     else { return }
     cancelHoldTimer()
-    guard let pixel = picturePixel(point) else { return }
-    session.sendInput(MirrorInput.pointer(phase: "drag", x: pixel.x, y: pixel.y).payload())
+    guard let frac = fractionalPixel(point) else { return }
+    session.sendInput(MirrorInput.pointer(action: "move", x: frac.x, y: frac.y).payload())
   }
 
   private func endPointer(at point: MirrorGeometry.Point) {
     cancelHoldTimer()
-    if let pixel = picturePixel(point) {
-      session.sendInput(MirrorInput.pointer(phase: "up", x: pixel.x, y: pixel.y).payload())
-    }
+    guard pointerDownSent else { return }
+    pointerDownSent = false
+    guard let frac = fractionalPixel(point) else { return }
+    session.sendInput(MirrorInput.pointer(action: "leftUp", x: frac.x, y: frac.y).payload())
   }
 
   private func sendScroll(from: MirrorGeometry.Point, to: MirrorGeometry.Point) {
-    guard let scale = picturePerPoint() else { return }
+    guard
+      let fromPixel = picturePixel(from),
+      let toPixel = picturePixel(to),
+      let picture, picture.width > 0, picture.height > 0
+    else { return }
+    // Natural sign: the content follows the fingers, in frame fractions.
     session.sendInput(MirrorInput.scroll(
-      dx: (to.x - from.x) * scale, dy: (to.y - from.y) * scale).payload())
+      x: (fromPixel.x + toPixel.x) / 2 / picture.width,
+      y: (fromPixel.y + toPixel.y) / 2 / picture.height,
+      dx: (toPixel.x - fromPixel.x) / picture.width,
+      dy: (toPixel.y - fromPixel.y) / picture.height
+    ).payload())
   }
 
   private func cancelHoldTimer() {

@@ -57,6 +57,10 @@ final class MirrorSession {
   private var connectEpoch = 0
   private var shareGeneration = 0
   private var frameId = 0
+  /// Serializes waiter completion and invalidation (§4.3). Every take,
+  /// install and clear of the pending share happens under this lock, so a
+  /// frame, a stop and a replacement cannot interleave.
+  private let shareLock = NSLock()
   /// The share request waiting on its first drawn frame (§4.3).
   private var pendingShare: CheckedContinuation<Void, Error>?
   private var pendingShareGeneration = 0
@@ -93,9 +97,9 @@ final class MirrorSession {
 
   func disconnect() async {
     connectEpoch += 1
-    decoder.onFirstFrame = nil
-    decoder.onPictureSizeChanged = nil
-    failPendingShare(MirrorModuleError.cancelled)
+    // Invalidate the generation, the cache and the view before teardown I/O,
+    // so nothing that lands during the close can resurrect the old share.
+    invalidateShare(MirrorModuleError.cancelled)
     await transport?.close()
     if case let .connected(macId, _, _) = connection {
       connection = .closed(macId: macId, reason: "userDisconnected", message: nil, willRetry: false)
@@ -104,9 +108,6 @@ final class MirrorSession {
     } else if case let .reconnecting(macId, _) = connection {
       connection = .closed(macId: macId, reason: "userDisconnected", message: nil, willRetry: false)
     }
-    share = .none
-    lastFrame = nil
-    onShareEnded?()
   }
 
   // MARK: - Sharing (§4.3)
@@ -114,28 +115,39 @@ final class MirrorSession {
   private func beginShare(target: String, send: @escaping (MirrorTransport) async throws -> Void) async throws {
     guard case .connected = connection else { throw MirrorModuleError.notConnected }
     let transport = try requireTransport()
-    // A replacement share invalidates the cached frame and supersedes the
-    // previous pending request: the old picture is never replayed.
-    shareGeneration += 1
-    let generation = shareGeneration
-    failPendingShare(MirrorModuleError.superseded)
-    lastFrame = nil
-    onShareEnded?()
-    share = .starting(target: target)
-    // The decoder callbacks capture this generation; callbacks from an
-    // earlier share are discarded when they arrive.
-    decoder.onFirstFrame = { [weak self] size in
-      self?.didDrawFirstFrame(size, generation: generation)
-    }
-    decoder.onPictureSizeChanged = { [weak self] size in
-      self?.didChangePictureSize(size, generation: generation)
-    }
-    try await send(transport)
-    // Resolves on the first drawn frame of this share. Cancelled by a stop,
-    // a disconnect, or a replacement share.
+    // The waiter is registered before the send, in the same critical
+    // section that opens the generation: a frame that arrives inside the
+    // send still finds its waiter. A late send never touches the waiter's
+    // slot again — completion and invalidation both take it under the lock.
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      shareLock.lock()
+      shareGeneration += 1
+      let generation = shareGeneration
+      let superseded = pendingShare
       pendingShare = continuation
       pendingShareGeneration = generation
+      lastFrame = nil
+      share = .starting(target: target)
+      // The decoder callbacks capture this generation; callbacks from an
+      // earlier share are discarded when they arrive.
+      decoder.onFirstFrame = { [weak self] size in
+        self?.didDrawFirstFrame(size, generation: generation)
+      }
+      decoder.onPictureSizeChanged = { [weak self] size in
+        self?.didChangePictureSize(size, generation: generation)
+      }
+      shareLock.unlock()
+      superseded?.resume(throwing: MirrorModuleError.superseded)
+      onShareEnded?()
+      Task {
+        do {
+          try await send(transport)
+        } catch {
+          // The send failed: reject that same waiter, unless a replacement
+          // already took the slot.
+          failPending(matching: generation, error: MirrorModuleError.timeout)
+        }
+      }
     }
   }
 
@@ -160,58 +172,94 @@ final class MirrorSession {
   }
 
   func stopSharing() async {
+    // Invalidate the generation, the cache and the view before teardown I/O.
+    invalidateShare(MirrorModuleError.cancelled)
     if let transport = transport {
       try? await transport.send(kind: .selectSource, payload: nil)
     }
+  }
+
+  /// Drops the waiter, the decoder callbacks, the cached frame and the
+  /// share state, and tells the view to clear. The transport I/O that
+  /// follows cannot resurrect them.
+  private func invalidateShare(_ error: Error) {
+    shareLock.lock()
+    shareGeneration += 1
     decoder.onFirstFrame = nil
     decoder.onPictureSizeChanged = nil
-    failPendingShare(MirrorModuleError.cancelled)
-    share = .none
+    let pending = pendingShare
+    pendingShare = nil
     lastFrame = nil
+    // Under the same lock: a replacement share cannot slip between the
+    // invalidation and the stand-down.
+    share = .none
+    shareLock.unlock()
+    pending?.resume(throwing: error)
     onShareEnded?()
   }
 
-  private func failPendingShare(_ error: Error) {
-    guard let pending = pendingShare else { return }
+  /// Rejects the waiter only when it is still this generation's: a late
+  /// send failure never touches its replacement's slot.
+  private func failPending(matching generation: Int, error: Error) {
+    shareLock.lock()
+    guard pendingShareGeneration == generation, let pending = pendingShare else {
+      shareLock.unlock()
+      return
+    }
     pendingShare = nil
+    shareLock.unlock()
     pending.resume(throwing: error)
   }
 
   private func didDrawFirstFrame(_ size: MirrorGeometry.Size, generation: Int) {
     // Only the current generation completes its share; earlier shares were
-    // stopped, disconnected or replaced.
-    guard generation == shareGeneration, case let .starting(target) = share else { return }
+    // stopped, disconnected or replaced. The waiter is taken under the same
+    // lock that installs and invalidates it.
+    shareLock.lock()
+    guard generation == shareGeneration, case let .starting(target) = share else {
+      shareLock.unlock()
+      return
+    }
     let viewTarget: AppShareMirrorView.ShareTarget = target == "window" ? .window : .screen
     let id = frameId
     frameId += 1
     lastFrame = (id, size, viewTarget)
     // The share state moves with the picture; emitted once via didSet.
-    // Window labels come from the offer decode in round 2.
+    // Window labels come from the offer decode in a later round.
     share = target == "window"
       ? .sharingWindow(app: "", title: "", picture: size)
       : .sharingScreen(picture: size)
+    let pending = pendingShareGeneration == generation ? pendingShare : nil
+    pendingShare = nil
+    shareLock.unlock()
     onFirstFrame?(id, size, viewTarget)
-    if pendingShareGeneration == generation, let pending = pendingShare {
-      pendingShare = nil
-      pending.resume()
-    }
+    pending?.resume()
   }
 
   private func didChangePictureSize(_ size: MirrorGeometry.Size, generation: Int) {
     // A later frame of the same share changed size: apply §5.5 through the
     // view, publish the new share size, and never replay readiness.
-    guard generation == shareGeneration else { return }
+    shareLock.lock()
+    guard generation == shareGeneration else {
+      shareLock.unlock()
+      return
+    }
     switch share {
     case .sharingScreen:
       share = .sharingScreen(picture: size)
     case let .sharingWindow(app, title, _):
       share = .sharingWindow(app: app, title: title, picture: size)
     default:
+      shareLock.unlock()
       return
     }
+    let id = lastFrame?.id
     if let last = lastFrame {
       lastFrame = (last.id, size, last.target)
-      onPictureSizeChanged?(last.id, size)
+    }
+    shareLock.unlock()
+    if let id {
+      onPictureSizeChanged?(id, size)
     }
   }
 

@@ -73,27 +73,49 @@ func mirrorViewportMessage(
   )
 }
 
-/// A touch aimed at the Mac, in the host input representation (kind 8).
-/// Positions are picture pixels: every touch is mapped back through the zoom
-/// and pan before it is built, so the caller converts nothing. Round 2 binds
-/// these fields to `InputEvent`'s exact coding keys when the transport
-/// decodes the live host list; the shape — phases plus picture-pixel
-/// positions — is fixed here.
-enum MirrorInput {
-  /// One finger: `down`, `drag`, `up` (a tap is down + up with no drag), `hold`.
-  case pointer(phase: String, x: Double, y: Double)
-  /// Two-finger scroll, in picture pixels per the inverse picture transform.
-  case scroll(dx: Double, dy: Double)
+/// A touch aimed at the Mac, encoded as the host's `InputEvent` (kind 8).
+/// Positions and deltas are fractions of the streamed frame (0…1), so the
+/// host maps them onto the source wherever the Mac window sits (`Input.swift`).
+/// The JSON matches the host decoder exactly: `{"pointer":{"_0":action,…}}`
+/// and `{"scroll":{"x":…,"y":…,"dx":…,"dy":…}}`. A tap is leftDown + leftUp;
+/// a hold sends nothing new — the down stays held. A later round binds the
+/// offer-driven cases (text, key, gestures); pointer and scroll are fixed.
+enum MirrorInput: Encodable {
+  case pointer(action: String, x: Double, y: Double)
+  case scroll(x: Double, y: Double, dx: Double, dy: Double)
+
+  private enum CaseKey: String, CodingKey {
+    case pointer, scroll
+  }
+
+  private enum PointerKey: String, CodingKey {
+    case action = "_0"
+    case x, y
+  }
+
+  private enum ScrollKey: String, CodingKey {
+    case x, y, dx, dy
+  }
+
+  func encode(to encoder: Encoder) throws {
+    var outer = encoder.container(keyedBy: CaseKey.self)
+    switch self {
+    case let .pointer(action, x, y):
+      var inner = outer.nestedContainer(keyedBy: PointerKey.self, forKey: .pointer)
+      try inner.encode(action, forKey: .action)
+      try inner.encode(x, forKey: .x)
+      try inner.encode(y, forKey: .y)
+    case let .scroll(x, y, dx, dy):
+      var inner = outer.nestedContainer(keyedBy: ScrollKey.self, forKey: .scroll)
+      try inner.encode(x, forKey: .x)
+      try inner.encode(y, forKey: .y)
+      try inner.encode(dx, forKey: .dx)
+      try inner.encode(dy, forKey: .dy)
+    }
+  }
 
   func payload() -> Data? {
-    let object: [String: Any]
-    switch self {
-    case let .pointer(phase, x, y):
-      object = ["phase": phase, "x": x, "y": y]
-    case let .scroll(dx, dy):
-      object = ["phase": "scroll", "dx": dx, "dy": dy]
-    }
-    return try? JSONSerialization.data(withJSONObject: object)
+    try? JSONEncoder().encode(self)
   }
 }
 

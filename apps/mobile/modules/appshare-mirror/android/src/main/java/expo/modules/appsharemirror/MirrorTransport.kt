@@ -65,33 +65,29 @@ fun mirrorViewportMessage(
 }
 
 /**
- * A touch aimed at the Mac, in the host input representation (kind 8).
- * Positions are picture pixels: every touch is mapped back through the zoom
- * and pan before it is built, so the caller converts nothing. Round 2 binds
- * these fields to `InputEvent`'s exact keys when the transport decodes the
- * live host list; the shape — phases plus picture-pixel positions — is fixed
- * here.
+ * A touch aimed at the Mac, encoded as the host's `InputEvent` (kind 8).
+ * Positions and deltas are fractions of the streamed frame (0…1), so the
+ * host maps them onto the source wherever the Mac window sits (`Input.swift`).
+ * The JSON matches the host decoder exactly: `{"pointer":{"_0":action,…}}`
+ * and `{"scroll":{"x":…,"y":…,"dx":…,"dy":…}}`. A tap is leftDown + leftUp;
+ * a hold sends nothing new — the down stays held. A later round binds the
+ * offer-driven cases (text, key, gestures); pointer and scroll are fixed.
  */
 sealed interface MirrorInput {
-  /** One finger: `down`, `drag`, `up` (a tap is down + up), `hold`. */
-  data class Pointer(val phase: String, val x: Double, val y: Double) : MirrorInput
-
-  /** Two-finger scroll, in picture pixels per the inverse picture transform. */
-  data class Scroll(val dx: Double, val dy: Double) : MirrorInput
+  data class Pointer(val action: String, val x: Double, val y: Double) : MirrorInput
+  data class Scroll(val x: Double, val y: Double, val dx: Double, val dy: Double) : MirrorInput
 
   fun payload(): ByteArray {
     val json = JSONObject()
     when (this) {
-      is Pointer -> {
-        json.put("phase", phase)
-        json.put("x", x)
-        json.put("y", y)
-      }
-      is Scroll -> {
-        json.put("phase", "scroll")
-        json.put("dx", dx)
-        json.put("dy", dy)
-      }
+      is Pointer -> json.put(
+        "pointer",
+        JSONObject().put("_0", action).put("x", x).put("y", y),
+      )
+      is Scroll -> json.put(
+        "scroll",
+        JSONObject().put("x", x).put("y", y).put("dx", dx).put("dy", dy),
+      )
     }
     return json.toString().toByteArray()
   }

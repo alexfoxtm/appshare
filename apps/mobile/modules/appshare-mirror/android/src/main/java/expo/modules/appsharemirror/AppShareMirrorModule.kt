@@ -27,8 +27,8 @@ class AppShareMirrorModule : Module() {
     // MARK: - Choose a Mac (§4.1)
 
     AsyncFunction("startDiscovery") {
-      // Round 2: nearby browsing and the Network peer list land with the
-      // transport. Safe to call twice.
+      // Nearby browsing and the Network peer list land with the transport
+      // in a later round. Safe to call twice.
     }
 
     AsyncFunction("stopDiscovery") { }
@@ -37,21 +37,21 @@ class AppShareMirrorModule : Module() {
 
     // MARK: - Connect (§4.2)
 
+    // The session observer below is the sole publisher of transitions: these
+    // calls only resolve or reject. The matching getters serve late screens.
+
     AsyncFunction("connect") Coroutine { macId: String ->
       try {
-        // The saved name for this Mac resolves here (round 2); today the id
+        // The saved name for this Mac resolves here (round 3); today the id
         // stands in so the state machine is testable without the store.
-        val result = session.connect(macId, macId)
-        sendEvent("onConnectionStateChanged", connectionPayload())
-        result
+        session.connect(macId, macId)
       } catch (error: MirrorModuleError) {
-        throw CodedException(error.code, error)
+        throw CodedException(error.code, error.message, error)
       }
     }
 
-    AsyncFunction("disconnect") Coroutine {
+    AsyncFunction("disconnect") Coroutine { ->
       session.disconnect()
-      sendEvent("onConnectionStateChanged", connectionPayload())
     }
 
     AsyncFunction("getConnectionState") { connectionPayload() }
@@ -63,9 +63,8 @@ class AppShareMirrorModule : Module() {
     AsyncFunction("shareScreen") Coroutine { options: Map<String, Any?>? ->
       try {
         session.shareScreen(options?.get("displayId") as? String)
-        sendEvent("onShareStateChanged", sharePayload())
       } catch (error: MirrorModuleError) {
-        throw CodedException(error.code, error)
+        throw CodedException(error.code, error.message, error)
       }
     }
 
@@ -85,12 +84,11 @@ class AppShareMirrorModule : Module() {
         val offerId = options["offerId"] as? String
         val choiceId = options["choiceId"] as? String
         if (offerId == null || choiceId == null) {
-          throw CodedException("offerExpired", Exception("That list is no longer live."))
+          throw CodedException("offerExpired", "That list is no longer live.", null)
         }
         session.shareWindow(offerId, choiceId)
-        sendEvent("onShareStateChanged", sharePayload())
       } catch (error: MirrorModuleError) {
-        throw CodedException(error.code, error)
+        throw CodedException(error.code, error.message, error)
       }
     }
 
@@ -98,18 +96,16 @@ class AppShareMirrorModule : Module() {
       try {
         val windowId = (options["windowId"] as? Number)?.toInt()
         if (windowId == null) {
-          throw CodedException("notOffered", Exception("Not connected to this Mac."))
+          throw CodedException("notOffered", "Not connected to this Mac.", null)
         }
         session.shareWindowId(windowId)
-        sendEvent("onShareStateChanged", sharePayload())
       } catch (error: MirrorModuleError) {
-        throw CodedException(error.code, error)
+        throw CodedException(error.code, error.message, error)
       }
     }
 
-    AsyncFunction("stopSharing") Coroutine {
+    AsyncFunction("stopSharing") Coroutine { ->
       session.stopSharing()
-      sendEvent("onShareStateChanged", sharePayload())
     }
 
     AsyncFunction("getShareState") { sharePayload() }
