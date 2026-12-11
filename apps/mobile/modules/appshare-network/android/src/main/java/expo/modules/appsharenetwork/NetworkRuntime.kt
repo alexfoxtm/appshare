@@ -9,6 +9,7 @@ import sill.protocol.AccountSnapshot
 import sill.protocol.EmbeddedController
 import sill.protocol.Json
 import sill.protocol.NetBridge
+import sill.protocol.NetError
 import sill.protocol.NetStatus
 import sill.protocol.NodeLinks
 import sill.protocol.OfficialLogin
@@ -122,18 +123,6 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
 
   // MARK: - Native scanner / confirmation interface (never JavaScript)
 
-  /**
-   * Starts one redemption from an already parsed, natively scanned invite.
-   * [selectedPeer] is the Mac the person chose in the native screen; a
-   * different node in the code is refused, as is an expired held offer.
-   * Consent is the caller's UI: this seam is only reachable from native code
-   * after the person confirmed.
-   */
-  fun startNativePairing(invite: NetworkPairInvite, selectedPeer: String): Boolean {
-    val label = store.find(selectedPeer)?.name ?: selectedPeer
-    return coordinator.start(invite, selectedPeer, label)
-  }
-
   /** Codes Match for the displayed attempt; true only once the decision is recorded. */
   fun acceptComparison(attemptId: Long): Boolean = coordinator.accept(attemptId)
 
@@ -155,15 +144,19 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
     return Json.write(call(op!!))
   }
 
-  fun getMacsJson(): String = Json.write(
-    store.list().map { mac ->
-      linkedMapOf<String, Any?>(
-        "peer" to mac.nodeID,
-        "macId" to mac.macID,
-        "name" to mac.name,
-      )
-    },
-  )
+  fun getMacsJson(): String = try {
+    Json.write(
+      store.list().map { mac ->
+        linkedMapOf<String, Any?>(
+          "peer" to mac.nodeID,
+          "macId" to mac.macID,
+          "name" to mac.name,
+        )
+      },
+    )
+  } catch (error: StorageUnreadable) {
+    Json.write(PairingCodes.failureMap(PairingCodes.failure(error)))
+  }
 
   fun pairingStateJson(): String = Json.write(coordinator.snapshot().toMap())
 
@@ -178,7 +171,11 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
   }
 
   /** Mirror's native seam: pinned session to [peer], released exactly once by the caller. */
-  fun dialSession(peer: String): DialedSession = dialer.dial(peer)
+  fun dialSession(peer: String): DialedSession = try {
+    dialer.dial(peer)
+  } catch (error: StorageUnreadable) {
+    throw NetError(PairingCodes.failure(error))
+  }
 
   private fun call(op: String): Map<String, Any?> = when (op) {
     "start" -> {
@@ -262,11 +259,32 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
     @Volatile
     private var instance: NetworkRuntime? = null
 
+    /** Throws [NetError] with `unsupported-os` before accessing runtime dependencies. */
     fun get(context: Context): NetworkRuntime {
+      AndroidSupport.requireSupported(Build.VERSION.SDK_INT)
       instance?.let { return it }
       return synchronized(this) {
         instance ?: NetworkRuntime(context.applicationContext).also { instance = it }
       }
+    }
+
+    /**
+     * Takes ownership of the scanned invite after native consent. Returns false
+     * for an expired or misaddressed invite. Throws [NetError] with
+     * `unsupported-os` or `storage` if admission is unavailable.
+     */
+    fun startNativePairing(context: Context, invite: NetworkPairInvite, selectedPeer: String): Boolean {
+      val runtime: NetworkRuntime
+      val label: String?
+      try {
+        runtime = get(context)
+        label = runtime.store.find(selectedPeer)?.name
+      } catch (error: Throwable) {
+        invite.close()
+        if (error is StorageUnreadable) throw NetError(PairingCodes.failure(error))
+        throw error
+      }
+      return runtime.coordinator.start(invite, selectedPeer, label)
     }
   }
 }

@@ -1,5 +1,7 @@
 package expo.modules.appsharenetwork
 
+import sill.protocol.NetError
+
 /**
  * Android API floor for the network bridge.
  *
@@ -12,12 +14,17 @@ package expo.modules.appsharenetwork
  */
 object AndroidSupport {
   const val MIN_SDK = 30
+  private const val UNSUPPORTED_OS = "unsupported-os"
 
   fun isSupported(sdk: Int): Boolean = sdk >= MIN_SDK
 
+  fun requireSupported(sdk: Int) {
+    if (!isSupported(sdk)) throw NetError(UNSUPPORTED_OS)
+  }
+
   fun unsupportedReply(): Map<String, Any?> =
-    linkedMapOf("ok" to false, "error" to "unsupported-os")
+    linkedMapOf("ok" to false, "error" to UNSUPPORTED_OS)
 
   fun unsupportedPairingState(): Map<String, Any?> =
-    linkedMapOf("phase" to "idle", "error" to "unsupported-os")
+    linkedMapOf("phase" to "idle", "error" to UNSUPPORTED_OS)
 }

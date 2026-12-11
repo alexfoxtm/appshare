@@ -6,7 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import sill.protocol.B64u
+import sill.protocol.Json
 import sill.protocol.MacId
 import sill.protocol.PairedMac
 import java.io.IOException
@@ -56,6 +56,9 @@ class PairedMacsTest {
     store.save(mac(nodeID = null))
     assertNull(store.find("node-1"))
     assertEquals(macID, store.list().single().macID)
+    val legacy = mac().toJson() - "nodeID"
+    val legacyStore = PairedMacs(MapStore(mapOf(PairedMacs.KEY to Json.write(listOf(legacy)))))
+    assertNull(legacyStore.list().single().nodeID)
   }
 
   @Test
@@ -95,6 +98,19 @@ class PairedMacsTest {
     // Only an explicit reset clears it.
     assertTrue(store.forgetAll())
     assertTrue(store.list().isEmpty())
+  }
+
+  @Test
+  fun aMalformedStoredNodeCannotDiscardTheSavedPin() {
+    val prefs = MapStore()
+    val store = PairedMacs(prefs)
+    for (invalid in listOf("", "has space", 123, false, listOf("node-1"))) {
+      val damaged = Json.write(listOf(mac().toJson() + ("nodeID" to invalid)))
+      prefs.values[PairedMacs.KEY] = damaged
+      assertThrows(StorageUnreadable::class.java) { store.list() }
+      assertThrows(StorageUnreadable::class.java) { store.save(mac(fp = ByteArray(32) { 9 })) }
+      assertEquals(damaged, prefs.values[PairedMacs.KEY])
+    }
   }
 
   @Test
