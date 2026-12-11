@@ -17,6 +17,24 @@ import sill.protocol.RecognitionTag
  * the service-name unescape.
  */
 class LanBrowseSeamTest {
+  @Test fun registrationReplacementIgnoresLateCallbacksAndHoldsRetiringSlot() {
+    assertTrue(!AndroidLanBrowse.supportsAttribution(33))
+    assertTrue(AndroidLanBrowse.supportsAttribution(34))
+    val registrations = LanNsdRegistrations<Any>(2)
+    val old = Any()
+    val replacement = Any()
+    registrations.add("Mac", old)
+    assertTrue(registrations.retire("Mac") === old)
+    registrations.add("Mac", replacement)
+    assertTrue(!registrations.hasCapacity)
+    assertTrue(!registrations.owns("Mac", old))
+    registrations.finish("Mac", old)
+    assertTrue(registrations.owns("Mac", replacement))
+    registrations.finishRetiring(old)
+    assertTrue(registrations.hasCapacity)
+    assertTrue(registrations.owns("Mac", replacement))
+  }
+
   private val pinA = ByteArray(32) { (it + 1).toByte() }
   private val keyA = ByteArray(32) { 0xA5.toByte() }
   private val macA = PairedMac(

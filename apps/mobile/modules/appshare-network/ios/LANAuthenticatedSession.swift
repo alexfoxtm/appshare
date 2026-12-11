@@ -10,6 +10,7 @@ public final class LANAuthenticatedSession: @unchecked Sendable {
     private let lock = NSLock()
     private var ready = false
     private var closed = false
+    private var unobserve: (@Sendable () -> Void)?
 
     fileprivate init(connection: NWConnection, authorizedPath: @escaping @Sendable (NWPath?) -> Bool) {
         self.connection = connection
@@ -24,12 +25,26 @@ public final class LANAuthenticatedSession: @unchecked Sendable {
     }
 
     public func close() {
-        let first = lock.withLock {
-            guard !closed else { return false }
+        let (first, cleanup) = lock.withLock { () -> (Bool, (@Sendable () -> Void)?) in
+            guard !closed else { return (false, nil) }
             closed = true
+            let cleanup = unobserve
+            unobserve = nil
+            return (true, cleanup)
+        }
+        cleanup?()
+        if first { connection.cancel() }
+    }
+
+    fileprivate func watch(_ lease: LANRouteLease) -> Bool {
+        guard let cleanup = lease.observeRevocation({ [weak self] in self?.close() }) else { return false }
+        let attached = lock.withLock {
+            guard !closed else { return false }
+            unobserve = cleanup
             return true
         }
-        if first { connection.cancel() }
+        if !attached { cleanup() }
+        return attached
     }
 
     deinit { close() }
@@ -56,29 +71,29 @@ enum LANSessionOpenError: Error {
 enum LANSessionOpener {
     private static let queue = DispatchQueue(label: "dev.appshare.lan-session", attributes: .concurrent)
 
-    /// The owner supplies the exact saved record selected with the advertisement,
-    /// a current native store read, and an observation/authorization generation
-    /// check (including forget, reset and replacement). The key loader reads only.
+    /// The browser attests the route. The caller supplies only store access,
+    /// authorization, and the read-only identity loader.
     static func open(
-        candidate: LANMatchedCandidate,
-        observedInterface: NWInterface,
-        saved: PairedMac,
+        lease: LANRouteLease,
         readSaved: @escaping @Sendable () -> PairedMac?,
         isCurrent: @escaping @Sendable () -> Bool,
         identityIfPresent: @escaping @Sendable () -> RemoteIdentity?
     ) async throws -> LANAuthenticatedSession {
+        let candidate = lease.candidate
+        let saved = lease.saved
         let deadline = DispatchTime.now() + .seconds(PairingWire.dialTimeout)
         guard candidate.peer == saved.peer, candidate.macID == saved.macID,
               PairedMacs.isValid(saved), let pin = Base64URL.decode(saved.fingerprint) else {
             throw LANSessionOpenError.stale
         }
-        let selected = (saved.peer, saved.macID, saved.fingerprint, saved.recognitionKey, saved.name)
         let ownerIsCurrent: @Sendable () -> Bool = {
-            guard isCurrent(), let current = readSaved() else { return false }
-            return (current.peer, current.macID, current.fingerprint, current.recognitionKey, current.name) == selected
-                && isCurrent()
+            lease.isCurrent && isCurrent() && readSaved() == lease.saved && isCurrent() && lease.isCurrent
         }
         let pending = LANPendingOpen(deadline: deadline)
+        guard lease.isCurrent, let unobserve = lease.observeRevocation({ [weak pending] in
+            pending?.fail(LANSessionOpenError.stale)
+        }) else { throw LANSessionOpenError.stale }
+        defer { unobserve() }
         let session = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { next in
                 pending.install(next)
@@ -91,7 +106,7 @@ enum LANSessionOpener {
                         pending.fail(LANSessionOpenError.stale)
                         return
                     }
-                    guard let route = LANBoundRoute(candidate, interface: observedInterface) else {
+                    guard let route = LANBoundRoute(lease) else {
                         pending.fail(LANSessionOpenError.noPath)
                         return
                     }
@@ -103,7 +118,7 @@ enum LANSessionOpener {
                         pending.fail(LANSessionOpenError.stale)
                         return
                     }
-                    start(route: route, pin: pin, identity: identity, ownerIsCurrent: ownerIsCurrent, pending: pending)
+                    start(route: route, lease: lease, pin: pin, identity: identity, ownerIsCurrent: ownerIsCurrent, pending: pending)
                 }
             }
         } onCancel: {
@@ -114,7 +129,7 @@ enum LANSessionOpener {
         return session
     }
 
-    private static func start(route: LANBoundRoute, pin: Data, identity: RemoteIdentity,
+    private static func start(route: LANBoundRoute, lease: LANRouteLease, pin: Data, identity: RemoteIdentity,
                               ownerIsCurrent: @escaping @Sendable () -> Bool, pending: LANPendingOpen) {
         let eventQueue = DispatchQueue(label: "dev.appshare.lan-session.events")
         let verification = Verification()
@@ -158,18 +173,30 @@ enum LANSessionOpener {
                 }
                 pending.succeed(session)
             case .waiting, .failed:
-                let error: LANSessionOpenError = verification.presented != nil && !verification.matched
-                    ? .pinMismatch : .transport
+                let error: LANSessionOpenError
+                if !lease.isCurrent {
+                    error = .stale
+                } else {
+                    error = verification.presented != nil && !verification.matched ? .pinMismatch : .transport
+                }
                 pending?.fail(error)
                 session.close()
             case .cancelled:
-                pending?.fail(CancellationError())
+                if lease.isCurrent {
+                    pending?.fail(CancellationError())
+                } else {
+                    pending?.fail(LANSessionOpenError.stale)
+                }
                 session.close()
             default:
                 break
             }
         }
         guard pending.attach(session) else { session.close(); return }
+        guard session.watch(lease), pending.isOpen, ownerIsCurrent(), route.isCurrent else {
+            pending.fail(LANSessionOpenError.stale)
+            return
+        }
         session.start(on: eventQueue)
     }
 }
@@ -234,8 +261,11 @@ private struct LANBoundRoute {
     private let destination: Data
     private let sources: Set<Source>
 
-    init?(_ candidate: LANMatchedCandidate, interface: NWInterface) {
+    init?(_ lease: LANRouteLease) {
+        let candidate = lease.candidate
+        let interface = lease.interface
         guard interface.type == .wifi || interface.type == .wiredEthernet,
+              interface.index == lease.interfaceIndex, candidate.interfaceIndex == lease.interfaceIndex,
               candidate.interfaceName == interface.name, candidate.door != .plain,
               !candidate.hostHint.utf8.contains(0),
               let port = UInt16(exactly: candidate.port), port > 0,
