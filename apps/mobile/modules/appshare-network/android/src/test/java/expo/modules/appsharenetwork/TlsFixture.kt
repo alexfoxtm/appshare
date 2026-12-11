@@ -68,7 +68,7 @@ fun runningStatus(node: String, name: String = "Fixture Mac"): NetStatus =
   NetStatus("running", null, null, null, listOf(NetPeer(node, name, true)), null, false)
 
 /**
- * A loopback TLS door that reads the bridge preamble (32 proof bytes) and
+ * A loopback TLS door that can read the bridge preamble (32 proof bytes) and
  * then behaves like the Mac's door: P-256 on both ends, the client's key
  * checked, the phone as the only accepted client. Test keys only.
  */
@@ -76,6 +76,7 @@ class TlsFixture(
   val mac: DeviceIdentity,
   val phone: DeviceIdentity,
   private val alpn: String?,
+  private val bridgePreamble: Boolean = true,
 ) : AutoCloseable {
   private val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
   private val pool: ExecutorService = Executors.newSingleThreadExecutor()
@@ -88,7 +89,7 @@ class TlsFixture(
     CompletableFuture.supplyAsync({
       server.accept().use { raw ->
         raw.soTimeout = 120_000
-        raw.getInputStream().readNBytes(32)
+        if (bridgePreamble) raw.getInputStream().readNBytes(32)
         val socket = context.socketFactory.createSocket(raw, "appshare", server.localPort, true) as SSLSocket
         socket.use {
           it.useClientMode = false
