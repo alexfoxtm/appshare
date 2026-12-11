@@ -52,7 +52,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var lastDrawable: LastDrawable? = null
 
   private var didDeliverInitial = false
-  private var appliedFrameId = -1
+  private var pendingFrame: Triple<Int, MirrorGeometry.Size, MirrorSession.ShareTarget>? = null
   private var surfaceController: MirrorSurfaceController? = null
   private var strokeMode = StrokeMode.NONE
   private var strokeZoom = MirrorGeometry.MIN_ZOOM
@@ -89,7 +89,14 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     // still be 0×0, and a cover computed now would stick at 1 under the
     // fit-first rule. The first real layout delivers once, in order.
     session.onFirstFrame = { id, size, target ->
-      if (pane.width > 0 && pane.height > 0) applyFirstFrame(id, size, target)
+      if (pane.width > 0 && pane.height > 0) {
+        pendingFrame = null
+        applyFirstFrame(id, size, target)
+      } else {
+        // Remember only this view's own frame, never session.lastFrame: a
+        // replacement view must not replay an old Surface's picture.
+        pendingFrame = Triple(id, size, target)
+      }
     }
     session.onPictureSizeChanged = { id, size -> applyPictureSizeChanged(id, size) }
     session.onShareEnded = { clearPicture() }
@@ -100,6 +107,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   fun detach() {
+    // pendingFrame is kept: it belongs to this view instance and
+    // applyFirstFrame revalidates it against the live share on re-attach.
     session.onFirstFrame = null
     session.onPictureSizeChanged = null
     session.onShareEnded = null
@@ -136,7 +145,6 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (session.lastFrame?.first != id) return
     if (!isAttachedToWindow) return
     if (!MirrorGeometry.isDrawable(pane, size)) return
-    appliedFrameId = id
     picture = size
     this.target = target
     // A window share always starts at fit and ignores `startAt`; a screen
@@ -192,6 +200,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     // The release goes first: a stop or disconnect with a finger down sends
     // one leftUp at the cached point before the view clears.
     releasePointer(null, null)
+    pendingFrame = null
     picture = null
     zoom = MirrorGeometry.MIN_ZOOM
     pan = MirrorGeometry.Point.ZERO
@@ -385,10 +394,11 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    * when the pane changed or the initial delivery is still due.
    */
   private fun deliverForLayout(paneChanged: Boolean) {
-    val last = session.lastFrame
-    if (last != null && last.first != appliedFrameId && MirrorGeometry.isDrawable(pane, last.second)) {
+    val pending = pendingFrame
+    if (pending != null && MirrorGeometry.isDrawable(pane, pending.second)) {
+      pendingFrame = null
       didDeliverInitial = true
-      applyFirstFrame(last.first, last.second, last.third)
+      applyFirstFrame(pending.first, pending.second, pending.third)
     } else if (paneChanged || !didDeliverInitial) {
       didDeliverInitial = true
       sendViewportChange()

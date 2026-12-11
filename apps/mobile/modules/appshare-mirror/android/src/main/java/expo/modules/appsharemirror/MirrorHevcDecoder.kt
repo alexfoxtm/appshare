@@ -72,7 +72,7 @@ sealed class MirrorDecoderError {
  */
 class MirrorHevcDecoder(
   private val main: Handler = Handler(Looper.getMainLooper()),
-) : MirrorFrameDecoder, MirrorSurfaceSink<Surface> {
+) : MirrorFrameDecoder, MirrorSurfaceSink<Surface>, MirrorSink {
   private val lock = Any()
   private val tokens = OwnerTokens()
   private val driver = DriverLane()
@@ -107,11 +107,11 @@ class MirrorHevcDecoder(
    * backing off 2 s to 32 s while the picture stays interrupted.
    */
   @Volatile
-  var onKeyframeRequest: (() -> Unit)? = null
+  override var onKeyframeRequest: (() -> Unit)? = null
 
   /** Terminal failure for this owner. Delivered once, on [main]. */
   @Volatile
-  var onTerminalError: ((MirrorDecoderError) -> Unit)? = null
+  override var onTerminalError: ((MirrorDecoderError) -> Unit)? = null
 
   @Volatile
   var decoderName: String? = null
@@ -122,6 +122,8 @@ class MirrorHevcDecoder(
     val codec: MediaCodec,
     val share: Any,
     val surfaceToken: Any,
+    /** The Surface this codec may still hold until its release proves otherwise. */
+    val surface: Surface?,
   ) {
     val feed = FeedQueue(MAX_QUEUED, MAX_QUEUED_BYTES)
     val recovery = RecoveryPolicy()
@@ -195,7 +197,7 @@ class MirrorHevcDecoder(
     if (!tokens.isSurface(attachment)) return false
     tokens.detachSurface(attachment)
     surface = null
-    retireLocked(clearSets = false, completion = onDetached)
+    retireLocked(clearSets = false, completion = onDetached, fence = attachment)
   }
 
   /** Convenience for callers that do not need the detach completion. */
@@ -211,7 +213,7 @@ class MirrorHevcDecoder(
     ended = true
     tokens.clear()
     surface = null
-    val scheduled = retireLocked(clearSets = true, completion = onReleased)
+    val scheduled = retireLocked(clearSets = true, completion = onReleased, decoderWide = true)
     onFirstFrame = null
     onPictureSizeChanged = null
     onKeyframeRequest = null
@@ -231,12 +233,16 @@ class MirrorHevcDecoder(
    * NAL may be recognized (it never promotes a delta). Returns true when the
    * payload was applied or admitted, never that a frame was drawn.
    */
-  fun submit(share: Any, kind: MirrorWireKind, payload: ByteArray, keyframe: Boolean? = null): Boolean =
+  override fun submit(share: Any, kind: MirrorWireKind, payload: ByteArray, keyframe: Boolean?): Boolean =
     when (kind) {
       MirrorWireKind.PARAMETER_SETS -> applyParameterSets(share, payload)
       MirrorWireKind.FRAME -> submitAccessUnit(share, payload, keyframe)
       else -> false
     }
+
+  /** Convenience for callers without the wire header flag. */
+  fun submit(share: Any, kind: MirrorWireKind, payload: ByteArray): Boolean =
+    submit(share, kind, payload, null)
 
   /**
    * One whole wire message with its 14-byte header: the authoritative
@@ -329,15 +335,25 @@ class MirrorHevcDecoder(
   private fun requestReleaseLocked(
     target: CodecOwner?,
     completion: ((Boolean) -> Unit)?,
+    fence: Any? = null,
+    decoderWide: Boolean = false,
   ): Boolean {
     if (target == null) {
       if (completion == null) return !driver.isShutdown()
-      // Nothing is installed, but an earlier borrower may have failed to
-      // release a Surface. The driver is serial, so this reads every release
-      // outcome recorded before this fence.
-      return driver.execute { main.post { completion(!releaseFailures.any()) } }
+      // Nothing is installed for this attachment, but an earlier borrower may
+      // have failed to release its Surface. The driver is serial, so this reads
+      // every outcome recorded before this fence: one attachment for a detach,
+      // all of them for a decoder-wide shutdown.
+      return driver.execute {
+        val clean = when {
+          decoderWide -> !releaseFailures.any()
+          fence != null -> !releaseFailures.failed(fence)
+          else -> !releaseFailures.any()
+        }
+        main.post { completion(clean) }
+      }
     }
-    return driver.execute { releaseOnDriver(target, completion) }
+    return driver.execute { releaseOnDriver(target, completion, decoderWide) }
   }
 
   private fun configureOnDriver(ticket: Int) {
@@ -376,7 +392,7 @@ class MirrorHevcDecoder(
           } catch (error: Exception) {
             // A refused candidate that cannot be released may still hold the
             // Surface: the attachment's later detach must not report success.
-            releaseFailures.record(snapshot.attachment)
+            releaseFailures.record(snapshot.attachment, failed, snapshot.surface)
             throw error
           }
         },
@@ -406,7 +422,7 @@ class MirrorHevcDecoder(
         stale = true
       } else {
         val gen = ++generation
-        val created = CodecOwner(gen, codec, snapshot.share, snapshot.attachment)
+        val created = CodecOwner(gen, codec, snapshot.share, snapshot.attachment, snapshot.surface)
         owner = created
         decoderName = openedName
         outputSize = null
@@ -422,7 +438,7 @@ class MirrorHevcDecoder(
       runCatching { codec.stop() }.onFailure { Log.w(TAG, "stale stop: $it") }
       runCatching { codec.release() }.onFailure {
         Log.w(TAG, "stale release: $it")
-        releaseFailures.record(snapshot.attachment)
+        releaseFailures.record(snapshot.attachment, codec, snapshot.surface)
       }
       return
     }
@@ -435,7 +451,11 @@ class MirrorHevcDecoder(
     }
   }
 
-  private fun releaseOnDriver(target: CodecOwner, completion: ((Boolean) -> Unit)?) {
+  private fun releaseOnDriver(
+    target: CodecOwner,
+    completion: ((Boolean) -> Unit)?,
+    decoderWide: Boolean,
+  ) {
     // Wait for any in-flight render submission before the codec (and with it
     // the Surface reference) is torn down. The drain never holds the shared
     // lock while taking this one.
@@ -447,17 +467,20 @@ class MirrorHevcDecoder(
       if (releaseError != null) Log.w(TAG, "release: $releaseError")
       val clean = releaseError == null
       if (completion != null) {
-        // The final fence for this attachment: an earlier borrower whose
-        // release failed means the Surface may still be referenced.
-        val priorFailure = releaseFailures.consume(target.surfaceToken)
-        released = clean && !priorFailure
-        // A false completion means the caller keeps the Surface; the
-        // unresolved failure must survive for the next fence to see it.
-        if (!released) releaseFailures.record(target.surfaceToken)
+        // The final fence: per attachment for a detach, decoder-wide for
+        // shutdown. A false result leaves the record in place for the next
+        // fence and keeps the codec and Surface alive.
+        released = releaseFailures.settle(
+          token = target.surfaceToken,
+          codec = target.codec,
+          surface = target.surface,
+          clean = clean,
+          decoderWide = decoderWide,
+        )
       } else if (!clean) {
         // No completion was asked for (a share ended, a codec was replaced):
         // remember the failure for the attachment's eventual detach.
-        releaseFailures.record(target.surfaceToken)
+        releaseFailures.record(target.surfaceToken, target.codec, target.surface)
       }
     }
     if (completion != null) main.post { completion(released) }
@@ -466,9 +489,16 @@ class MirrorHevcDecoder(
   /**
    * Retires the installed codec: fences the driver, revokes the owner, wakes
    * its feeder and hands stop/release to the driver. The Surface is untouched.
-   * Returns whether the release work (and its completion) was scheduled.
+   * [fence] scopes a detach completion to one Surface attachment; a
+   * decoder-wide shutdown passes [decoderWide] instead. Returns whether the
+   * release work (and its completion) was scheduled.
    */
-  private fun retireLocked(clearSets: Boolean, completion: ((Boolean) -> Unit)?): Boolean {
+  private fun retireLocked(
+    clearSets: Boolean,
+    completion: ((Boolean) -> Unit)?,
+    fence: Any? = null,
+    decoderWide: Boolean = false,
+  ): Boolean {
     driverTicket++
     generation++
     tokens.bumpEpoch()
@@ -487,7 +517,7 @@ class MirrorHevcDecoder(
       sets = null
       spsSize = null
     }
-    return requestReleaseLocked(old, completion)
+    return requestReleaseLocked(old, completion, fence, decoderWide)
   }
 
   /** HEVC decoders, hardware first, those that accept the size before the rest. */
@@ -1265,26 +1295,88 @@ internal fun validatedOutputSize(
 /**
  * Codec release failures keyed by Surface attachment, kept until that
  * attachment's final detach fence. A failed release means the codec may still
- * reference the Surface, so a later detach must not report success. Bounded:
- * an old failure beyond the cap is already past any fence this module sees.
+ * reference the Surface, so a later detach must not report success. Every
+ * failed borrower's actual codec and Surface is kept alive (a token alone
+ * would let them be collected while the native codec still holds the
+ * Surface), and the record is session-owned: a discarded view cannot drop it.
+ *
+ * Bounded: at the cap the oldest attachment is dropped and [saturated] stays
+ * set, so every later fence reports failure instead of inventing a success.
+ * An attachment fence reads only its own record; a decoder-wide shutdown
+ * reads all of them.
  */
 internal class ReleaseLedger(private val capacity: Int = 16) {
-  private val failures = LinkedHashMap<Any, Unit>()
+  class Borrower(val codec: Any?, val surface: Any?)
+
+  private val failures = LinkedHashMap<Any, MutableList<Borrower>>()
+  private var saturated = false
 
   @Synchronized
-  fun record(token: Any) {
-    failures.remove(token)
-    failures[token] = Unit
-    while (failures.size > capacity) failures.remove(failures.keys.first())
+  fun record(token: Any, codec: Any?, surface: Any?) {
+    val borrowers = failures.getOrPut(token) { mutableListOf() }
+    borrowers += Borrower(codec, surface)
+    if (borrowers.size > MAX_BORROWERS) {
+      borrowers.removeAt(0)
+      saturated = true
+    }
+    while (failures.size > capacity) {
+      failures.remove(failures.keys.first())
+      // A dropped record can never produce a true fence again.
+      saturated = true
+    }
   }
 
-  /** Removes [token] and reports whether an unresolved release failure had it. */
+  /** True when [token] still has an unresolved release failure. */
   @Synchronized
-  fun consume(token: Any): Boolean = failures.remove(token) != null
+  fun failed(token: Any): Boolean = saturated || failures.containsKey(token)
 
   /** True while any attachment still has an unresolved release failure. */
   @Synchronized
-  fun any(): Boolean = failures.isNotEmpty()
+  fun any(): Boolean = saturated || failures.isNotEmpty()
+
+  /** Removes [token] and reports whether an unresolved release failure had it. */
+  @Synchronized
+  fun consume(token: Any): Boolean = failures.remove(token) != null || saturated
+
+  /**
+   * One final fence. True only when this release was clean and no borrower of
+   * this attachment is unresolved; [decoderWide] also requires every other
+   * attachment to be clean. A false result keeps every unresolved borrower, so
+   * the next fence cannot report a success over it.
+   */
+  @Synchronized
+  fun settle(
+    token: Any,
+    codec: Any?,
+    surface: Any?,
+    clean: Boolean,
+    decoderWide: Boolean,
+  ): Boolean {
+    val prior = failures[token]
+    val elsewhere = decoderWide && (saturated || failures.keys.any { it !== token })
+    // After a saturated ledger no fence can prove the whole chain clean.
+    val released = clean && prior == null && !elsewhere && !saturated
+    if (!clean) {
+      if (prior != null) {
+        prior += Borrower(codec, surface)
+        if (prior.size > MAX_BORROWERS) {
+          prior.removeAt(0)
+          saturated = true
+        }
+      } else {
+        record(token, codec, surface)
+      }
+    }
+    return released
+  }
+
+  /** Test/diagnostic: what is being kept alive for [token]. */
+  @Synchronized
+  fun retained(token: Any): List<Borrower>? = failures[token]?.toList()
+
+  private companion object {
+    const val MAX_BORROWERS = 8
+  }
 }
 
 /**
