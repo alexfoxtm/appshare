@@ -73,28 +73,42 @@ final class AppShareMirrorView: ExpoView {
   /// production path constructs, attaches or drives a surface. The handoff
   /// (`MirrorLiveHandoff.make`) owns the decoder/surface/sink triple; this
   /// view only hosts the surface layer and forwards grant-scoped attach and
-  /// revoke. No old picture is accepted after revoke: the surface policy
-  /// rejects non-current grants and non-newer sequences, and the layer
-  /// commit revalidates the owning token + grant on main.
+  /// revoke. No old picture is accepted after revoke: the surface driver
+  /// rejects non-current grants and non-newer sequences, the ACK fires only
+  /// from an actual layer assignment, and the commit revalidates the exact
+  /// attachment token + grant + sequence on main.
   private var liveSurface: MirrorPictureSurface?
+  private var liveGrant: MirrorPictureGrantTag?
 
   /// Future wiring: host the live surface for the traveling grant. Not
-  /// called by any production path today.
+  /// called by any production path today. Duplicate attach of the same
+  /// surface + grant is idempotent; replacing the surface revokes the old
+  /// one with its own grant first, so a retained removed surface can never
+  /// accept or ACK afterwards.
   func attachLiveSurface(_ surface: MirrorPictureSurface, grant: MirrorSession.PictureGrant) {
-    liveSurface?.removeFromSuperview()
+    let tag = MirrorPictureSurface.tag(grant)
+    if liveSurface === surface, liveGrant == tag { return }
+    if let old = liveSurface, let oldGrant = liveGrant {
+      _ = old.revoke(expected: oldGrant)
+      old.removeFromSuperview()
+    }
     liveSurface = surface
-    surface.attach(grant: grant)
+    liveGrant = tag
+    surface.attach(tag: tag)
     insertSubview(surface, at: 0)
     surface.frame = bounds
     surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
   }
 
-  /// Future wiring: revoke and unhost the live surface. Not called by any
-  /// production path today.
+  /// Future wiring: revoke (with the exact attached grant) and unhost the
+  /// live surface. A stale detach for an already-replaced surface is a
+  /// no-op. Not called by any production path today.
   func detachLiveSurface() {
-    liveSurface?.revoke()
-    liveSurface?.removeFromSuperview()
+    guard let surface = liveSurface, let grant = liveGrant else { return }
     liveSurface = nil
+    liveGrant = nil
+    _ = surface.revoke(expected: grant)
+    surface.removeFromSuperview()
   }
 
   private var session: MirrorSession {
@@ -138,6 +152,11 @@ final class AppShareMirrorView: ExpoView {
       session.onPictureSizeChanged = nil
       session.onShareEnded = nil
       session.onCapturePointerRelease = nil
+      // A view leaving the window must not keep a live picture that could
+      // accept or ACK afterwards: revoke the exact attached grant. This is
+      // the same stale-safe path as detachLiveSurface (expected-grant
+      // revoke), so a replacement that already landed is never cleared.
+      detachLiveSurface()
     }
   }
 
