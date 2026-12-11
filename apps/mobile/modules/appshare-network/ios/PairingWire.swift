@@ -46,6 +46,14 @@ public enum PairingWire {
     /// little longer than that.
     public static let comparisonReplyDeadline = 75.0
 
+    /// The one bounded `busy` backoff before the single fresh-dial retry.
+    /// Upstream (`StreamClient+Remote`) waits `max(0.2, min(retryAfter ?? 1,
+    /// 10))`: the hint when the host gives one, one second when it does not,
+    /// clamped to 0.2–10 s so a busy host is not hit twice in a row.
+    public static func busyBackoff(retryAfter: Double?) -> TimeInterval {
+        max(0.2, min(retryAfter ?? 1, 10))
+    }
+
     /// The protocol generation of the first public build, frozen with it.
     public static let wireVersion = 1
 }
@@ -190,15 +198,21 @@ struct PairResult: Codable, Sendable {
     var recognitionKey: String?
     /// Not ok: "code", "closed", "expired", "stopped", "busy" or "declined".
     var reason: String?
+    /// With "busy": seconds until the Mac takes another proof. Carried so
+    /// the one bounded retry waits the hinted delay instead of hitting the
+    /// same busy window again (upstream clamps it to 0.2–10 s).
+    var retryAfter: Double?
     /// ok, after a kind 19 with `compare`: true once the Mac's person and the
     /// device's both accepted the comparison's six digits. Only then does the
     /// Mac trust the device's key.
     var compared: Bool?
 
     init(ok: Bool, proof: String? = nil, macID: String? = nil, name: String? = nil,
-         recognitionKey: String? = nil, reason: String? = nil, compared: Bool? = nil) {
+         recognitionKey: String? = nil, reason: String? = nil, compared: Bool? = nil,
+         retryAfter: Double? = nil) {
         self.ok = ok; self.proof = proof; self.macID = macID; self.name = name
         self.recognitionKey = recognitionKey; self.reason = reason; self.compared = compared
+        self.retryAfter = retryAfter
     }
 
     static let declined = "declined"

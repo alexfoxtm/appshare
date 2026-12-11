@@ -340,16 +340,46 @@ public enum SessionDialer {
     /// then TLS pinned to the link key with this device's identity. The key
     /// is created here (`loadOrCreate`) only after the bridge is held, just
     /// before TLS — never on a failed lookup. The whole-open bound starts
-    /// before the engine dial.
+    /// before the engine dial, and the engine dial itself is raced against
+    /// task cancellation and that bound: a bridge that arrives late (after
+    /// cancel or timeout won) is closed exactly once by the waiter, never
+    /// used. `isLive` gates key creation: a superseded attempt (reset,
+    /// forget, or a newer start) reclaims the bridge and never mints a key.
     static func openPairingChannel(link: EmbeddedPairLink,
                                    queue: DispatchQueue,
-                                   timeout: TimeInterval = PairingWire.wholeDial) async throws -> NWPairingChannel {
+                                   timeout: TimeInterval = PairingWire.wholeDial,
+                                   isLive: @escaping () -> Bool = { true }) async throws -> NWPairingChannel {
         let started = Date()
-        guard let bridge = await withCheckedContinuation({ (next: CheckedContinuation<NetworkEngine.Bridge?, Never>) in
-            NetworkEngine.queue.async { next.resume(returning: NetworkEngine.dial(peerID: link.node)) }
-        }) else { throw DialError.bridgeUnavailable }
-        // Pre-TLS-start cancellation: reclaim the bridge and never mint a key.
+        let waiter = BridgeWaiter()
+        let winner: BridgeResult = await withTaskCancellationHandler(operation: {
+            await withCheckedContinuation { (next: CheckedContinuation<BridgeResult, Never>) in
+                waiter.set(next)
+                NetworkEngine.queue.async {
+                    waiter.settle(.engine(NetworkEngine.dial(peerID: link.node)))
+                }
+                queue.asyncAfter(deadline: .now() + timeout) {
+                    waiter.settle(.timeout)
+                }
+            }
+        }, onCancel: {
+            waiter.cancel()
+        })
+        let bridge: NetworkEngine.Bridge
+        switch winner {
+        case .engine(let dialed):
+            guard let dialed else { throw DialError.bridgeUnavailable }
+            bridge = dialed
+        case .timeout:
+            throw DialError.timeout
+        case .cancelled:
+            throw DialError.cancelled
+        }
+        // Pre-TLS-start ownership: a cancelled or superseded attempt, or an
+        // exhausted bound, reclaims the bridge and never mints a key.
         if Task.isCancelled { bridge.close(); throw DialError.cancelled }
+        if !isLive() { bridge.close(); throw DialError.cancelled }
+        let remaining = timeout - Date().timeIntervalSince(started)
+        guard remaining > 0 else { bridge.close(); throw DialError.timeout }
         let identity: RemoteIdentity
         do {
             identity = try DeviceIdentity.loadOrCreate()
@@ -357,8 +387,6 @@ public enum SessionDialer {
             bridge.close()
             throw DialError.identityUnavailable
         }
-        let remaining = timeout - Date().timeIntervalSince(started)
-        guard remaining > 0 else { bridge.close(); throw DialError.timeout }
         return try await NWPairingChannel.open(bridge: bridge, pin: link.fingerprint,
                                                identity: identity, queue: queue, timeout: remaining)
     }
@@ -496,6 +524,75 @@ public enum SessionDialer {
 
 // MARK: - Settlement and connection holders (lock-guarded: any queue is safe)
 
+/// One bridge-dial race outcome: the engine's answer, the whole-open
+/// deadline, or task cancellation. Exactly one wins; a late engine bridge
+/// is reclaimed by the waiter, never handed out.
+enum BridgeResult {
+    case engine(NetworkEngine.Bridge?)
+    case timeout
+    case cancelled
+}
+
+/// Once-only settlement for one bridge wait. Cancellation, the deadline and
+/// the engine answer race; a late engine bridge is closed here, so it can
+/// never leak past the attempt that waited for it.
+final class BridgeWaiter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<BridgeResult, Never>?
+    private var outcome: BridgeResult?
+
+    /// Installs the waiter. If the race already settled (cancel won before
+    /// the wait began), resumes at once with that outcome instead of
+    /// suspending with no one to settle it.
+    func set(_ next: CheckedContinuation<BridgeResult, Never>) {
+        let done: BridgeResult? = lock.withLock {
+            if let outcome { return outcome }
+            continuation = next
+            return nil
+        }
+        if let done { next.resume(returning: done) }
+    }
+
+    func settle(_ result: BridgeResult) {
+        let next: CheckedContinuation<BridgeResult, Never>? = lock.withLock {
+            guard outcome == nil else { return nil }
+            outcome = result
+            let next = continuation
+            continuation = nil
+            return next
+        }
+        if let next {
+            next.resume(returning: result)
+            return
+        }
+        // A late engine bridge is reclaimed exactly once, here.
+        if case .engine(let bridge?) = result { bridge.close() }
+    }
+
+    func cancel() { settle(.cancelled) }
+}
+
+/// Holds one TLS wait's settler for the cancellation handler: settlement is
+/// lock-guarded and once-only, so cancel, timeout and ready cannot resume
+/// the same continuation twice.
+final class WaiterBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var settler: Settler<Void>?
+
+    func set(_ next: Settler<Void>) {
+        lock.withLock { settler = next }
+    }
+
+    func cancel() {
+        let pending: Settler<Void>? = lock.withLock {
+            let pending = settler
+            settler = nil
+            return pending
+        }
+        _ = pending?.settle(.failure(DialError.cancelled))
+    }
+}
+
 /// Lock-guarded once-only settlement for one attempt.
 final class Settler<T>: @unchecked Sendable {
     private let lock = NSLock()
@@ -595,9 +692,11 @@ final class Verification: @unchecked Sendable {
 
 /// The NW pairing channel: pinned `appshare-pair/1` to the link key, kind 19
 /// out and kind 20 back, then close. Conforms to `PairingChannel` for
-/// `NetworkPairing.run`. Reads are deadline-raced against the connection:
-/// a read that outlives its deadline cancels the connection (the exchange
-/// closes the channel on timeout anyway), so no continuation leaks.
+/// `NetworkPairing.run`. Reads are deadline-raced against the connection
+/// and carry a cancellation handler that cancels it: a read that outlives
+/// its deadline, or the attempt's cancellation or close, completes the
+/// receive, so no continuation leaks and the exchange join always reclaims
+/// the held read.
 final class NWPairingChannel: PairingChannel, @unchecked Sendable {
     enum ChannelError: Error {
         case timeout
@@ -659,40 +758,56 @@ final class NWPairingChannel: PairingChannel, @unchecked Sendable {
     }
 
     private func waitReady(deadline: TimeInterval, verification: Verification) async throws {
-        try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void, Error>) in
-            if Task.isCancelled {
-                next.resume(throwing: DialError.cancelled)
-                return
-            }
-            let settler = Settler<Void>(next: next, attempt: 0)
-            connection.stateUpdateHandler = { [weak self] state in
-                guard let self else { return }
-                switch state {
-                case .ready:
-                    guard verification.matched, verification.presented != nil else {
-                        settler.settle(.failure(verification.presented == nil ? DialError.tlsFailed : DialError.identityMismatch))
+        // Cancellation that lands during the TLS wait settles here and
+        // cancels the connection: the wait can never strand the attempt, and
+        // a session handed to an already-cancelled caller is still released
+        // by the caller (see `dialBridge`).
+        let box = WaiterBox()
+        do {
+            try await withTaskCancellationHandler(operation: {
+                try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void, Error>) in
+                    if Task.isCancelled {
+                        next.resume(throwing: DialError.cancelled)
                         return
                     }
-                    guard SessionDialer.negotiatedALPN(connection) == PairingWire.pairingALPN else {
-                        settler.settle(.failure(DialError.alpnMismatch))
-                        return
+                    let settler = Settler<Void>(next: next, attempt: 0)
+                    box.set(settler)
+                    connection.stateUpdateHandler = { [weak self] state in
+                        guard let self else { return }
+                        switch state {
+                        case .ready:
+                            guard verification.matched, verification.presented != nil else {
+                                settler.settle(.failure(verification.presented == nil ? DialError.tlsFailed : DialError.identityMismatch))
+                                return
+                            }
+                            guard SessionDialer.negotiatedALPN(connection) == PairingWire.pairingALPN else {
+                                settler.settle(.failure(DialError.alpnMismatch))
+                                return
+                            }
+                            _ = self
+                            settler.settle(.success(()))
+                        case .waiting(let error):
+                            if case .tls = error { settler.settle(.failure(DialError.tlsFailed)) }
+                        case .failed(let error):
+                            settler.settle(.failure(error))
+                        case .cancelled:
+                            settler.settle(.failure(DialError.cancelled))
+                        default:
+                            break
+                        }
                     }
-                    _ = self
-                    settler.settle(.success(()))
-                case .waiting(let error):
-                    if case .tls = error { settler.settle(.failure(DialError.tlsFailed)) }
-                case .failed(let error):
-                    settler.settle(.failure(error))
-                case .cancelled:
-                    settler.settle(.failure(DialError.cancelled))
-                default:
-                    break
+                    queue.asyncAfter(deadline: .now() + deadline) { [weak self] in
+                        if settler.settleTimeout(DialError.timeout) { self?.connection.cancel() }
+                    }
+                    connection.start(queue: queue)
                 }
-            }
-            queue.asyncAfter(deadline: .now() + deadline) { [weak self] in
-                if settler.settleTimeout(DialError.timeout) { self?.connection.cancel() }
-            }
-            connection.start(queue: queue)
+            }, onCancel: {
+                box.cancel()
+                connection.cancel()
+            })
+        } catch {
+            connection.cancel()
+            throw error
         }
     }
 
@@ -737,13 +852,20 @@ final class NWPairingChannel: PairingChannel, @unchecked Sendable {
     private func receiveExactly(_ count: Int, deadline: TimeInterval) async throws -> Data {
         try await withThrowingTaskGroup(of: Data.self) { group in
             group.addTask {
-                try await withCheckedThrowingContinuation { (next: CheckedContinuation<Data, Error>) in
-                    self.connection.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, error in
-                        if let error { next.resume(throwing: ChannelError.transport(error)) }
-                        else if let data, data.count == count { next.resume(returning: data) }
-                        else { next.resume(throwing: ChannelError.malformed) }
+                // Cancellation cancels the connection, which completes the
+                // receive: a held read can never outlive the deadline or a
+                // local decline, so the group join always reclaims it.
+                try await withTaskCancellationHandler(operation: {
+                    try await withCheckedThrowingContinuation { (next: CheckedContinuation<Data, Error>) in
+                        self.connection.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, error in
+                            if let error { next.resume(throwing: ChannelError.transport(error)) }
+                            else if let data, data.count == count { next.resume(returning: data) }
+                            else { next.resume(throwing: ChannelError.malformed) }
+                        }
                     }
-                }
+                }, onCancel: {
+                    self.connection.cancel()
+                })
             }
             group.addTask {
                 try await Task.sleep(nanoseconds: UInt64(deadline * 1_000_000_000))

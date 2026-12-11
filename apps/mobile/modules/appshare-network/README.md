@@ -73,7 +73,10 @@ Expo surface (all safe; no raw secrets, tokens or URLs cross):
   stable IDs only.
 - `pairingState() -> String`: `{phase, code?, mac?, error?}` for the native
   compare card. `code` is the six-digit comparison (shown openly on the Mac
-  too); it is UI text, not a secret.
+  too); it is UI text, not a secret. The single-use prompt ID the card
+  answers with is native-only (`PairingCoordinator.currentPrompt()` /
+  `answer(prompt:accepted:)`): it never crosses the Expo boundary, and a
+  stale ID answers nothing.
 - `acceptComparison()`, `declineComparison()`, `cancelPairing()`: the
   person's answer and cancellation. Booleans only; late answers are dropped.
 - `forgetPairing(peer:)`, `resetPairings()`: record removal (reset also
@@ -104,9 +107,9 @@ Swift-only cross-pod API (verified from a distinct importing module — see
   saved fingerprint with the existing device identity (never mints a key).
   Returns `SessionDialerSession`.
 - `SessionDialerSession` — `connection` (for the mirror frame loop),
-  `sendHello(_:)` (kind 23 first — enforced: any other first frame throws
-  `helloRequired`), `sendFrame(kind:payload:)`, exact-once `release()`
-  (closes the bridge and cancels the connection).
+  `sendHello(_:)` (kind 23 first — hello-first is enforced on the `sendFrame`
+  path: any other first frame throws `helloRequired`), `sendFrame(kind:payload:)`,
+  exact-once `release()` (closes the bridge and cancels the connection).
 - `DialError` — `notPaired`, `bridgeUnavailable`, `identityUnavailable`,
   `tlsFailed`, `identityMismatch`, `alpnMismatch`, `timeout`, `cancelled`,
   `helloRequired`.
@@ -131,7 +134,13 @@ unavailable in JS rather than succeeding falsely.
   reply or login URL. Cancellation is verified to resume and reclaim
   suspended work (bridge, receive, decision) without a user tap, including a
   cancel that lands before TLS starts; a session handed to a cancelled caller
-  is released, never kept.
+  is released, never kept. One absolute deadline covers open, the first send
+  and the race, and the owned channel closes before the group join on
+  decline, failure and the deadline; a compare-answer send failure keeps the
+  held read (no second read) and the one bounded `busy` retry waits the
+  hinted backoff (`PairingWire.busyBackoff`, 0.2–10 s) before a fresh dial.
+  Key creation is gated on the attempt still being current, and a same-peer
+  forget cancels the live attempt.
 
 ## Keychain continuity (exact inputs; no root config change in this lane)
 
@@ -198,7 +207,11 @@ the 4097 B bound, HMAC proofs and comparison digits, the full exchange
 retry bound, pre-TLS-start cancellation, never-answer deadline,
 cancel/reset races, safe late results), in-memory key→certificate identity,
 and coordinator lifecycle (atomic install+publish, cancellable decision,
+single-use prompt ID with stale-answer rejection, atomic start,
 generation fence). Expo/Security/Network-backed live paths (live bridge
 dial, TLS handshake, Keychain I/O) are structured but unexecuted offline.
 See `~/orca/tmp/appshare-mobile-070/network-apple/proof/` (`harness.swift`,
-`consumer.swift`, `fixtures/`, `output.log`) and `round-3-receipt.md`.
+`consumer.swift`, `fixtures/`, `output.log`) and `round-3-receipt.md`. The
+T1 lifecycle proof (consumptive non-cooperative loopback, stale
+attempt/reset fencing) lives under
+`~/orca/tmp/appshare-mobile-070/apple-pairing-activation/lifecycle/proof/`.

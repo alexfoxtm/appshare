@@ -17,8 +17,12 @@ import UIKit
 //   the Mac name, a safe error). No secrets, tokens, URLs or key material.
 // - `acceptComparison()`, `declineComparison()`, `cancelPairing()`: the
 //   person's answer and cancellation. Booleans only; late answers are dropped.
+//   The native screen answers through the single-use prompt ID instead
+//   (`currentPrompt()` / `answer(prompt:accepted:)`); the prompt ID never
+//   crosses this boundary.
 // - `forgetPairing(peer:)`, `resetPairings()`: record removal (reset also
-//   forgets the device key and cancels any attempt).
+//   forgets the device key and cancels any attempt). A forget naming the
+//   live attempt's peer cancels it first: a forget beats an in-flight pair.
 //
 // QR intake is native-only: there is deliberately no function taking a
 // pairing URL. The future native scanner passes a parsed `EmbeddedPairLink`
@@ -32,7 +36,10 @@ import UIKit
 // forget, reset, load) and every UI-success publication runs on `boundary`,
 // fenced by the coordinator generation. A cancel/reset/forget that lands
 // before the fence drops the stale outcome: no save, no success card.
-// Lock order is always boundary → coordinator, never the reverse.
+// `startNativePairing` also runs its cancel-old, generation bump, store
+// snapshot and label read here, and the pairing open gates key creation on
+// the attempt still being current. Lock order is always
+// boundary → coordinator → DeviceIdentity, never the reverse.
 //
 // Secrets stay native: identity, dial/close tokens and the raw QR secret
 // never cross this boundary. This file is a thin adapter; all logic lives in
@@ -90,6 +97,12 @@ public final class AppShareNetworkModule: Module {
                 var list = self.loadLocked()
                 list.removeAll(where: { $0.peer == peer })
                 self.persistLocked(list)
+                // A forget beats an in-flight pair to the same Mac: if the
+                // live attempt targets this peer, cancel it so it can neither
+                // save nor flip the card after the forget.
+                if self.coordinator.livePeer == peer {
+                    self.coordinator.cancel()
+                }
             }
             return "{\"ok\":true}"
         }
@@ -98,8 +111,12 @@ public final class AppShareNetworkModule: Module {
             self.boundary.sync {
                 self.persistLocked(PairedMacs.reset())
                 self.coordinator.cancel()
+                // Inside the same boundary: a start that lands after this
+                // point snapshots the cleared store, and key creation is
+                // gated on the attempt still being current, so the forgotten
+                // key can never serve a new attempt.
+                DeviceIdentity.forget()
             }
-            DeviceIdentity.forget()
             return "{\"ok\":true}"
         }
     }
@@ -163,29 +180,47 @@ public final class AppShareNetworkModule: Module {
     /// scanner entry point: currently nothing calls it, so pairing cannot
     /// start and the card stays `idle`. The secret is wiped in `defer`;
     /// only a verified + accepted outcome reaches `handleVerified`, which
-    /// saves under the single boundary.
+    /// saves under the single boundary. The whole start (cancel-old,
+    /// generation bump, store snapshot, label read) runs on the boundary,
+    /// and the pairing open refuses to mint a key for a superseded attempt.
     func startNativePairing(link: EmbeddedPairLink, selectedPeer: String?) {
         var mutableLink = link
         defer { EmbeddedPairLink.wipe(&mutableLink.secret) }
-        let label = boundary.sync { self.labelLocked(for: link.node, selected: selectedPeer) }
-        coordinator.start(link: mutableLink, selectedPeer: selectedPeer, existing: loadMacs(),
-                          environmentID: { "appshare-\($0)" },
-                          deviceName: UIDevice.current.name,
-                          deviceModel: Self.deviceModel(),
-                          macLabel: label,
-                          open: { link in
-                              do {
-                                  return try await SessionDialer.openPairingChannel(
-                                      link: link, queue: NetworkEngine.queue)
-                              } catch is CancellationError {
-                                  throw CancellationError()
-                              } catch {
-                                  return nil
-                              }
-                          },
-                          onVerified: { [weak self] result, attempt in
-                              self?.handleVerified(result, attempt: attempt)
-                          })
+        boundary.sync {
+            let label = self.labelLocked(for: mutableLink.node, selected: selectedPeer)
+            let existing = self.loadLocked()
+            self.coordinator.start(link: mutableLink, selectedPeer: selectedPeer, existing: existing,
+                                   environmentID: { "appshare-\($0)" },
+                                   deviceName: UIDevice.current.name,
+                                   deviceModel: Self.deviceModel(),
+                                   macLabel: label,
+                                   open: { link, attempt in
+                                       do {
+                                           return try await SessionDialer.openPairingChannel(
+                                               link: link, queue: NetworkEngine.queue,
+                                               isLive: { [weak self] in
+                                                   guard let self else { return false }
+                                                   return self.boundary.sync {
+                                                       self.coordinator.isCurrent(attempt)
+                                                   }
+                                               })
+                                       } catch is CancellationError {
+                                           throw CancellationError()
+                                       } catch let error as DialError {
+                                           // Typed failures keep their codes
+                                           // (`timeout`, `cancelled`,
+                                           // `bridge-unavailable`,
+                                           // `identity-unavailable`) instead
+                                           // of collapsing to `not-paired`.
+                                           throw error
+                                       } catch {
+                                           return nil
+                                       }
+                                   },
+                                   onVerified: { [weak self] result, attempt in
+                                       self?.handleVerified(result, attempt: attempt)
+                                   })
+        }
     }
 
     /// The card label for a peer: the saved name when known, else the
