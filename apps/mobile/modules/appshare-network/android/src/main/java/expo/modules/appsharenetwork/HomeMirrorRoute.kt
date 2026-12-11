@@ -5,6 +5,8 @@ import android.net.nsd.NsdManager
 import android.os.Build
 import android.os.Handler
 import expo.modules.appsharenetwork.HomeMirrorRoute.OpenError.Reason
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import sill.protocol.DeviceIdentity
 import sill.protocol.PairedMac
 import java.io.IOException
@@ -24,7 +26,7 @@ class HomeMirrorRoute internal constructor(
   private val nowNanos: () -> Long = System::nanoTime,
 ) {
   /** The caller supplies the runtime's own store and an identity reader that never creates keys. */
-  constructor(
+  internal constructor(
     connectivity: ConnectivityManager,
     nsd: NsdManager,
     handler: Handler,
@@ -93,7 +95,7 @@ class HomeMirrorRoute internal constructor(
 
   /**
    * Capture the published saved owner at connect initiation, before dispatching [Ticket.open].
-   * This reads memory only. The caller must first load saved Macs on I/O using the same store.
+   * This reads memory only. Native composition prepares the shared store before installing the route.
    * Pass the original monotonic deadline and a fast connection-owner check that outlives the dial.
    */
   fun captureTicket(macId: String, deadlineNanos: Long, isCurrent: () -> Boolean): Ticket {
@@ -314,24 +316,31 @@ class HomeMirrorRoute internal constructor(
     }
   }
 
-  private companion object {
-    fun checkOwner(isCurrent: () -> Boolean): Boolean = try {
+  companion object {
+    internal suspend fun prepare(sdk: Int, create: () -> HomeMirrorRoute?): HomeMirrorRoute? {
+      if (!AndroidLanBrowse.supportsAttribution(sdk)) return null
+      return withContext(Dispatchers.IO) {
+        create()?.also { it.store.refreshAuthorizations() }
+      }
+    }
+
+    private fun checkOwner(isCurrent: () -> Boolean): Boolean = try {
       isCurrent()
     } catch (_: Exception) {
       throw OpenError(Reason.UNAVAILABLE)
     }
 
-    val BROWSE_WINDOW_NANOS = TimeUnit.SECONDS.toNanos(5)
-    val SNAPSHOT_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(250)
+    private val BROWSE_WINDOW_NANOS = TimeUnit.SECONDS.toNanos(5)
+    private val SNAPSHOT_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(250)
     // The pinned opener has its own timer. Its abort must not delay the Mirror deadline.
-    val timer = ScheduledThreadPoolExecutor(1) { task ->
+    private val timer = ScheduledThreadPoolExecutor(1) { task ->
       Thread(task, "appshare-home-route-deadline").apply { isDaemon = true }
     }.apply { removeOnCancelPolicy = true }
-    val homeDeadline = DeadlineScheduler { millis, task ->
+    private val homeDeadline = DeadlineScheduler { millis, task ->
       val scheduled = timer.schedule(Runnable(task), millis, TimeUnit.MILLISECONDS)
       AutoCloseable { scheduled.cancel(false) }
     }
-    val abortExecutor = Executors.newCachedThreadPool { task ->
+    private val abortExecutor = Executors.newCachedThreadPool { task ->
       Thread(task, "appshare-home-route-abort").apply { isDaemon = true }
     }
   }

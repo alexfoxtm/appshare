@@ -1,7 +1,11 @@
 package expo.modules.appsharenetwork
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.nsd.NsdManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import java.io.File
 import java.nio.file.Files
@@ -316,6 +320,18 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
         instance ?: NetworkRuntime(context.applicationContext).also { instance = it }
       }
     }
+
+    /** Prepare the native Home source before installing it in Mirror's session store. */
+    suspend fun prepareHomeMirrorRoute(context: Context): HomeMirrorRoute? =
+      HomeMirrorRoute.prepare(Build.VERSION.SDK_INT) {
+        val runtime = get(context)
+        val connectivity = runtime.app.getSystemService(ConnectivityManager::class.java)
+          ?: return@prepare null
+        val nsd = runtime.app.getSystemService(NsdManager::class.java) ?: return@prepare null
+        HomeMirrorRoute(
+          connectivity, nsd, Handler(Looper.getMainLooper()), runtime.store, runtime.keys::identityIfPresent,
+        )
+      }
 
     /**
      * Takes ownership of the scanned invite after native consent. Returns false

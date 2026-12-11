@@ -2,6 +2,7 @@ package expo.modules.appsharenetwork
 
 import expo.modules.appsharenetwork.HomeMirrorRoute.OpenError
 import expo.modules.appsharenetwork.HomeMirrorRoute.OpenError.Reason
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -9,6 +10,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import sill.protocol.Json
 import sill.protocol.MacId
 import sill.protocol.PairedMac
 import java.util.concurrent.CompletableFuture
@@ -29,6 +31,38 @@ class HomeMirrorRouteTest {
   private val deadline = SECONDS.toNanos(8)
   private val timer = ManualDeadline()
   @Volatile private var now = 0L
+
+  @Test
+  fun preparationBelowApi34DoesNotResolveTheRuntime() = runBlocking {
+    assertNull(HomeMirrorRoute.prepare(33) { error("unsupported preparation resolved the runtime") })
+  }
+
+  @Test
+  fun preparationLoadsTheOwnedStoreOnIoBeforeMemoryOnlyCapture() = runBlocking {
+    val caller = Thread.currentThread()
+    val disk = MapStore(mapOf(PairedMacs.KEY to Json.write(listOf(mac.toJson()))))
+    var reads = 0
+    var readOn: Thread? = null
+    val owned = PairedMacs(object : KeyValueStore by disk {
+      override fun getString(key: String): String? {
+        reads += 1
+        readOn = Thread.currentThread()
+        return disk.getString(key)
+      }
+    })
+    val prepared = checkNotNull(HomeMirrorRoute.prepare(34) {
+      assertTrue(owned.currentAuthorizations().isEmpty())
+      HomeMirrorRoute(owned, { true }, { error("preparation or stale ticket started discovery") }, timer, { now })
+    })
+    assertTrue(readOn != null && readOn !== caller)
+    val ticket = prepared.captureTicket(mac.macID, deadline) { true }
+    assertEquals(1, reads)
+
+    assertTrue(owned.forgetAll())
+    owned.save(mac)
+    assertFailure(Reason.UNAVAILABLE, ticket::open)
+    prepared.captureTicket(mac.macID, deadline) { true }.close()
+  }
 
   @Test
   fun coldBrowseTransfersTheExactSessionUntilLinkDisposal() {
