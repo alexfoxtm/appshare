@@ -206,13 +206,20 @@ private final class LinkSessions {
         for promise in waiting.values {
             promise.resolve(envelope(ok: false, error: "session-closed"))
         }
-        for subscription in entry?.subscriptions.values ?? [] {
+        let subscriptions = entry.map { Array($0.subscriptions.values) } ?? []
+        for subscription in subscriptions {
             emit("onEvent", [
                 "session": session,
                 "subscription": subscription,
                 "event": "{\"ok\":false,\"error\":\"session-closed\",\"end\":true}",
             ])
         }
+        // Session-level terminal signal, even with no subscription.
+        emit("onEvent", [
+            "session": session,
+            "subscription": "",
+            "event": "{\"ok\":false,\"error\":\"session-closed\",\"end\":true}",
+        ])
     }
 
     private func envelope(ok: Bool, error: String? = nil, extra: [String: Any] = [:]) -> String {

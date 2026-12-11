@@ -109,6 +109,8 @@ export interface AppShareNativeSession {
     listener: (event: string) => void,
   ) => () => void;
   readonly close: (session: string) => Promise<string>;
+  /** Session-level terminal signal, including EOF with no subscription. */
+  readonly onClosed?: (session: string, listener: () => void) => () => void;
 }
 
 /** AppShare pairing: QR/pairing link redemptions return the Mac's stable identity. */
@@ -198,6 +200,26 @@ function decodeRaw(raw: string): Raw | null {
     return parsed._tag === "None" ? null : parsed.value;
   } catch {
     return null;
+  }
+}
+
+const SuccessEnvelope = Schema.Struct({
+  ok: Schema.Literal(true),
+  session: Schema.String,
+  macKey: Schema.String,
+  port: Schema.Number,
+});
+
+/** A success must be exactly the fields the transport promises, not merely the ones we read. */
+function isCompleteSuccess(raw: string): boolean {
+  try {
+    return (
+      Schema.decodeUnknownOption(SuccessEnvelope, { onExcessProperty: "error" })(
+        JSON.parse(raw),
+      )._tag === "Some"
+    );
+  } catch {
+    return false;
   }
 }
 
@@ -480,20 +502,37 @@ export const makeSessionService = (
             ).pipe(Effect.onInterrupt(() => Effect.sync(cancelOwner))),
           );
           const envelope = decodeRaw(raw);
-          if (envelope === null || !envelope.ok || envelope.session === undefined) {
+          if (envelope === null) {
             return yield* new AppShareError({
               op: "openSession",
               code: "invalid-reply",
+              detail: "AppShare sent an unreadable open reply.",
+            });
+          }
+          if (!envelope.ok) {
+            // A well-formed refusal keeps its safe code: not-paired, identity-*, alpn-refused.
+            const code = fieldOf(raw, "error");
+            return yield* new AppShareError({
+              op: "openSession",
+              code: typeof code === "string" ? code : "request-failed",
               detail: "AppShare could not open a session to this Mac.",
             });
           }
+          if (envelope.session === undefined) {
+            return yield* new AppShareError({
+              op: "openSession",
+              code: "invalid-reply",
+              detail: "AppShare did not return a session id.",
+            });
+          }
+          const opened = envelope.session;
           // The release is registered before the id is handed out.
-          yield* Effect.addFinalizer(() => closeSession(envelope.session));
+          yield* Effect.addFinalizer(() => closeSession(opened));
           owner.id = undefined;
           const macKey = fieldOf(raw, "macKey");
           const port = fieldOf(raw, "port");
           if (typeof macKey !== "string") {
-            yield* closeSession(envelope.session);
+            yield* closeSession(opened);
             return yield* new AppShareError({
               op: "openSession",
               code: "identity-unverified",
@@ -501,7 +540,7 @@ export const makeSessionService = (
             });
           }
           if (macKey !== details.macKey) {
-            yield* closeSession(envelope.session);
+            yield* closeSession(opened);
             return yield* new AppShareError({
               op: "openSession",
               code: "identity-mismatch",
@@ -509,14 +548,38 @@ export const makeSessionService = (
             });
           }
           if (port !== details.port) {
-            yield* closeSession(envelope.session);
+            yield* closeSession(opened);
             return yield* new AppShareError({
               op: "openSession",
               code: "invalid-reply",
               detail: "The AppShare session answered for another bridge port.",
             });
           }
-          return envelope.session;
+          if (!isCompleteSuccess(raw)) {
+            yield* closeSession(opened);
+            return yield* new AppShareError({
+              op: "openSession",
+              code: "invalid-reply",
+              detail: "The AppShare session reply had fields the transport does not accept.",
+            });
+          }
+          const onClosed = native.onClosed;
+          if (onClosed !== undefined) {
+            const unsubscribe = onClosed(opened, () => {
+              Deferred.doneUnsafe(
+                closed,
+                Effect.fail(
+                  new AppShareError({
+                    op: "sessionEvent",
+                    code: "session-closed",
+                    detail: "The AppShare session closed.",
+                  }),
+                ),
+              );
+            });
+            yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+          }
+          return opened;
         }),
       );
       const request = (method: string, payload?: unknown) =>

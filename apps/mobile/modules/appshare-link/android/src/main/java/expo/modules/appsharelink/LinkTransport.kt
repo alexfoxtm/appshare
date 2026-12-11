@@ -100,12 +100,15 @@ class LinkTransport private constructor(
       val raw = Socket()
       val deadline = System.nanoTime() + HANDSHAKE_MS * 1_000_000L
       fun remaining(): Int = (((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1)).toInt()
+      val finished = java.util.concurrent.atomic.AtomicBoolean(false)
       val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
       val watchdog = Thread {
         try {
           Thread.sleep(remaining().toLong())
-          timedOut.set(true)
-          raw.close()
+          if (finished.compareAndSet(false, true)) {
+            timedOut.set(true)
+            raw.close()
+          }
         } catch (_: Exception) {
         }
       }
@@ -139,10 +142,7 @@ class LinkTransport private constructor(
           if (isNoAlpn(error)) throw AlpnRefused(null)
           if (trust.unverified || isMissingCertificate(error)) throw IdentityUnverified()
           throw error
-        } finally {
-          watchdog.interrupt()
         }
-        if (timedOut.get()) throw java.net.SocketTimeoutException("open timed out")
         trust.refused?.let {
           socket.close()
           throw PinRefused(it)
@@ -156,6 +156,11 @@ class LinkTransport private constructor(
           socket.close()
           throw AlpnRefused(negotiated)
         }
+        // One atomic winner: timeout, or transfer to the live session.
+        if (System.nanoTime() >= deadline || !finished.compareAndSet(false, true)) {
+          throw java.net.SocketTimeoutException("open timed out")
+        }
+        watchdog.interrupt()
         socket.soTimeout = 0
         return LinkTransport(socket, onFrame, onEnd)
       } catch (error: Exception) {
@@ -174,10 +179,20 @@ class LinkTransport private constructor(
       return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
     }
 
-    private fun isMissingCertificate(error: Exception): Boolean {
-      val text = "${error.message} ${error.cause?.message}"
-      return error is java.security.cert.CertificateException ||
-        text.contains("no certificate", ignoreCase = true)
+    private fun isMissingCertificate(error: Throwable?): Boolean {
+      var current = error
+      while (current != null) {
+        val message = current.message.orEmpty()
+        if (
+          message.contains("PEER_DID_NOT_RETURN_A_CERTIFICATE", ignoreCase = true) ||
+          message.contains("NO_CERTIFICATES_RETURNED", ignoreCase = true) ||
+          message.contains("no certificate", ignoreCase = true)
+        ) {
+          return true
+        }
+        current = current.cause
+      }
+      return false
     }
 
     private fun isNoAlpn(error: Exception): Boolean {

@@ -19,16 +19,37 @@ interface AppShareLinkModule {
   ): { remove(): void };
 }
 
+const SESSION_TERMINAL = "";
+
 let nextSubscription = 0;
+let cached: AppShareConnection.AppShareNativeSession | null | undefined;
 
 /**
  * The AppShare link transport. It is the only producer of session ids in
  * production; without the native module there is no session at all.
  */
 export function appShareLink(): AppShareConnection.AppShareNativeSession | undefined {
+  if (cached !== undefined) return cached ?? undefined;
   const native = requireOptionalNativeModule<AppShareLinkModule>("AppShareLink");
-  if (native === null) return undefined;
-  return {
+  if (native === null) {
+    cached = null;
+    return undefined;
+  }
+
+  // One listener retains a terminal event even when no subscription (and no
+  // onClosed listener) existed when the transport ended.
+  const ended = new Set<string>();
+  const waiting = new Map<string, Set<() => void>>();
+  native.addListener("onEvent", (event) => {
+    if (event.subscription !== SESSION_TERMINAL) return;
+    if (!event.event.includes("session-closed")) return;
+    ended.add(event.session);
+    const listeners = waiting.get(event.session);
+    waiting.delete(event.session);
+    for (const listener of listeners ?? []) listener();
+  });
+
+  cached = {
     open: (request) => native.open(request),
     request: (session, request) => native.request(session, request),
     subscribe: (session, request, listener) => {
@@ -45,6 +66,22 @@ export function appShareLink(): AppShareConnection.AppShareNativeSession | undef
         native.unsubscribe(session, subscription);
       };
     },
-    close: (session) => native.close(session),
+    onClosed: (session, listener) => {
+      if (ended.has(session)) {
+        listener();
+        return () => {};
+      }
+      const listeners = waiting.get(session) ?? new Set<() => void>();
+      listeners.add(listener);
+      waiting.set(session, listeners);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    close: (session) => {
+      ended.delete(session);
+      return native.close(session);
+    },
   };
+  return cached;
 }

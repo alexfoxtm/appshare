@@ -56,38 +56,47 @@ enum LinkFingerprint {
     }
 }
 
-/// The verify block's decision, kept where the open can read it after the
-/// handshake fails. A verify block that returns false is not itself an error.
+/// The verify block's explicit outcome, kept where the open can read it after
+/// the handshake fails. A TLS abort before verification is not an identity failure.
 final class LinkVerification {
-    private let lock = NSLock()
-    private var presentedValue: String?
-    private var matchedValue = false
-
-    func record(presented: String?) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let presented else { return }
-        presentedValue = presented
-        matchedValue = false
+    enum Outcome {
+        case notRun
+        case noCertificate
+        case mismatch(String)
+        case match(String)
     }
 
-    func recordMatch(presented: String) {
+    private let lock = NSLock()
+    private var value: Outcome = .notRun
+
+    func recordNoCertificate() {
+        lock.lock()
+        value = .noCertificate
+        lock.unlock()
+    }
+
+    func record(presented: String, matched: Bool) {
+        lock.lock()
+        value = matched ? .match(presented) : .mismatch(presented)
+        lock.unlock()
+    }
+
+    var outcome: Outcome {
         lock.lock()
         defer { lock.unlock() }
-        presentedValue = presented
-        matchedValue = true
+        return value
     }
 
     var presented: String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return presentedValue
+        switch outcome {
+        case .match(let presented), .mismatch(let presented): return presented
+        default: return nil
+        }
     }
 
     var matched: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return matchedValue
+        if case .match = outcome { return true }
+        return false
     }
 }
 
@@ -115,17 +124,13 @@ enum LinkTLS {
             guard let leaf = peerLeaf(metadata),
                   let fingerprint = LinkFingerprint.of(leaf)
             else {
-                verification.record(presented: nil)
+                verification.recordNoCertificate()
                 complete(false)
                 return
             }
-            if LinkConstantTime.equal(fingerprint, expectedFingerprint) {
-                verification.recordMatch(presented: fingerprint)
-                complete(true)
-            } else {
-                verification.record(presented: fingerprint)
-                complete(false)
-            }
+            let matched = LinkConstantTime.equal(fingerprint, expectedFingerprint)
+            verification.record(presented: fingerprint, matched: matched)
+            complete(matched)
         }, queue)
         return options
     }
@@ -160,9 +165,10 @@ final class ProofToken {
         self.bytes = bytes
     }
 
-    func consume() -> Data {
+    /// Transfers the one backing store: the token drops its reference before
+    /// any byte is mutated, so the caller owns the original buffer.
+    func take() -> Data {
         let value = bytes
-        bytes.resetBytes(in: 0..<bytes.count)
         bytes = Data()
         return value
     }
@@ -206,7 +212,7 @@ final class ProofFramer: NWProtocolFramerImplementation {
                 framer.markFailed(error: .posix(.EPROTO))
                 return
             }
-            var proof = token.consume()
+            var proof = token.take()
             guard proof.count == 32 else {
                 framer.markFailed(error: .posix(.EINVAL))
                 return
@@ -336,7 +342,7 @@ final class LinkTransport {
                 }
             case .waiting(let error):
                 // A pin mismatch arrives as waiting(-9808); a no-overlap ALPN as -9838.
-                if isTerminalTLS(error) {
+                if isTerminal(error) {
                     connection.cancel()
                     gate.settle(.failure(classify(error, verification)))
                 }
@@ -363,20 +369,26 @@ final class LinkTransport {
         return LinkTransport(connection: connection, queue: queue, onFrame: onFrame, onEnd: onEnd)
     }
 
-    private static func isTerminalTLS(_ error: NWError) -> Bool {
+    private static func isTimeout(_ error: NWError) -> Bool {
+        if case .posix(let code) = error, code == .ETIMEDOUT { return true }
+        return String(describing: error).lowercased().contains("timed out")
+    }
+
+    private static func isTerminal(_ error: NWError) -> Bool {
+        if isTimeout(error) { return true }
         if case .tls = error { return true }
         return false
     }
 
     private static func classify(_ error: NWError, _ verification: LinkVerification) -> LinkError {
-        if case .tls(let status) = error {
-            if status == -9838 { return .alpnRefused }
-            if let _ = verification.presented {
-                return verification.matched ? .tlsFailed : .identityMismatch
-            }
-            return .identityUnverified
+        if isTimeout(error) { return .timeout }
+        guard case .tls(let status) = error else { return .bridgeRefused }
+        if status == -9838 { return .alpnRefused }
+        switch verification.outcome {
+        case .mismatch: return .identityMismatch
+        case .noCertificate: return .identityUnverified
+        case .match, .notRun: return .tlsFailed
         }
-        return .bridgeRefused
     }
 
     /// Starts the reader after open success is published. The owner installs the

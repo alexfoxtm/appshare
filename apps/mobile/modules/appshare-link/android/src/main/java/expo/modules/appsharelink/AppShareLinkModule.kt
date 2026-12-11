@@ -147,6 +147,13 @@ private class LinkSessions(
       synchronized(lock) {
         sessions[session]?.subscriptions?.remove(id)
       }
+      emit(
+        mapOf(
+          "session" to session,
+          "subscription" to subscription,
+          "event" to "{\"ok\":false,\"error\":\"session-closed\",\"end\":true}",
+        ),
+      )
     }
   }
 
@@ -271,6 +278,13 @@ private class LinkSessions(
         ),
       )
     }
+    emit(
+      mapOf(
+        "session" to session,
+        "subscription" to "",
+        "event" to "{\"ok\":false,\"error\":\"session-closed\",\"end\":true}",
+      ),
+    )
   }
 
   private fun envelope(ok: Boolean, error: String? = null, extra: Map<String, Any?> = emptyMap()): String {

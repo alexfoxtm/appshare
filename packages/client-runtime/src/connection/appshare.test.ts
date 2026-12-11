@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as AppShare from "./appshare.ts";
@@ -281,7 +282,8 @@ describe("AppShare connection seam", () => {
   it.effect("closes a session id carried with a malformed extra field", () => {
     const closes: Array<string> = [];
     const native: AppShare.AppShareNativeSession = {
-      open: async () => JSON.stringify({ ok: true, session: "s1", error: 42 }),
+      open: async () =>
+        JSON.stringify({ ok: true, session: "s1", macKey: "key-1", port: 50123, error: 42 }),
       request: async () => JSON.stringify({ ok: true, reply: null }),
       subscribe: () => () => {},
       close: async (id) => {
@@ -305,50 +307,73 @@ describe("AppShare connection seam", () => {
         Effect.scoped,
         Effect.flip,
       );
-      expect(error.code).toBe("identity-unverified");
+      expect(error.code).toBe("invalid-reply");
       expect(closes).toEqual(["s1"]);
     });
   });
 
-  it.effect("completes a clean stream end and fails a transport loss", () => {
-    const make = (event: string): AppShare.AppShareNativeSession => ({
+  it.effect("completes a clean stream end", () => {
+    const native: AppShare.AppShareNativeSession = {
       open: async () =>
         JSON.stringify({ ok: true, session: "s1", macKey: "key-1", port: 50123 }),
       request: async () => JSON.stringify({ ok: true, reply: null }),
       subscribe: (_session, _request, listener) => {
-        listener(event);
+        listener(JSON.stringify({ ok: true, end: true }));
         return () => {};
       },
       close: async () => JSON.stringify({ ok: true }),
-    });
-    const details = {
-      peer: "mac-1",
-      port: 50123,
-      handle: "h1",
-      proof: "ab".repeat(32),
-      appId: "app-1",
-      macKey: "key-1",
     };
     return Effect.gen(function* () {
       const ended = yield* AppShare.AppShareSession.pipe(
-        Effect.provide(AppShare.layerSessionFromNative(make(JSON.stringify({ ok: true, end: true })))),
-        Effect.flatMap((sessions) => sessions.open(details)),
+        Effect.provide(AppShare.layerSessionFromNative(native)),
+        Effect.flatMap((sessions) =>
+          sessions.open({
+            peer: "mac-1",
+            port: 50123,
+            handle: "h1",
+            proof: "ab".repeat(32),
+            appId: "app-1",
+            macKey: "key-1",
+          }),
+        ),
         Effect.scoped,
       );
       expect(Array.from(yield* ended.subscribe("m").pipe(Stream.runCollect))).toEqual([]);
+    });
+  });
 
-      const lost = yield* AppShare.AppShareSession.pipe(
-        Effect.provide(
-          AppShare.layerSessionFromNative(
-            make(JSON.stringify({ ok: false, error: "session-closed", end: true })),
-          ),
+  it.effect("settles the published handle on EOF with no subscription", () => {
+    let closedListener: (() => void) | undefined;
+    const native: AppShare.AppShareNativeSession = {
+      open: async () =>
+        JSON.stringify({ ok: true, session: "s1", macKey: "key-1", port: 50123 }),
+      request: async () => JSON.stringify({ ok: true, reply: null }),
+      subscribe: () => () => {},
+      close: async () => JSON.stringify({ ok: true }),
+      onClosed: (_session, listener) => {
+        closedListener = listener;
+        return () => {};
+      },
+    };
+    return Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const handle = yield* AppShare.AppShareSession.pipe(
+        Effect.provide(AppShare.layerSessionFromNative(native)),
+        Effect.flatMap((sessions) =>
+          sessions.open({
+            peer: "mac-1",
+            port: 50123,
+            handle: "h1",
+            proof: "ab".repeat(32),
+            appId: "app-1",
+            macKey: "key-1",
+          }),
         ),
-        Effect.flatMap((sessions) => sessions.open(details)),
-        Effect.scoped,
+        Scope.provide(scope),
       );
-      const streamExit = yield* lost.subscribe("m").pipe(Stream.runDrain, Effect.exit);
-      expect(Exit.isFailure(streamExit)).toBe(true);
-      expect(Exit.isFailure(yield* lost.closed.pipe(Effect.exit))).toBe(true);
+      closedListener!();
+      expect(Exit.isFailure(yield* handle.closed.pipe(Effect.exit))).toBe(true);
+      yield* Scope.close(scope, Exit.void);
     });
   });
 
