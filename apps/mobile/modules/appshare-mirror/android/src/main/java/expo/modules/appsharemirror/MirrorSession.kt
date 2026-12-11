@@ -202,24 +202,27 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
       lastFrame = null
       share = Share.Starting(target)
       // The decoder callbacks capture this generation; callbacks from an
-      // earlier share are discarded when they arrive.
-      decoder.onFirstFrame = { size -> scope.launch { didDrawFirstFrame(size, generation) } }
-      decoder.onPictureSizeChanged = { size -> scope.launch { didChangePictureSize(size, generation) } }
+      // earlier share are discarded when they arrive. Both handlers enqueue
+      // on Dispatchers.Main — never Main.immediate — so they serialize in
+      // delivery order behind anything already queued.
+      decoder.onFirstFrame = { size -> scope.launch(Dispatchers.Main) { didDrawFirstFrame(size, generation) } }
+      decoder.onPictureSizeChanged = { size -> scope.launch(Dispatchers.Main) { didChangePictureSize(size, generation) } }
       generation
     }
     onShareEnded?.invoke()
     // The send owns one right: to fail the waiter of the generation it was
     // launched for. It never cancels the send and never rethrows what the
     // send threw: the waiter carries the outcome. The failure is enqueued
-    // on the same serial main dispatcher behind any first-frame callback
-    // already queued, so the two claims serialize in delivery order.
+    // on Dispatchers.Main behind any first-frame callback already queued,
+    // so the two claims serialize in delivery order. Main.immediate would
+    // let a failure that resumes on main overtake a queued callback.
     scope.launch(start = CoroutineStart.UNDISPATCHED) {
       try {
         send(transport)
       } catch (error: CancellationException) {
         throw error
       } catch (error: Throwable) {
-        scope.launch {
+        scope.launch(Dispatchers.Main) {
           failShare(generation, MirrorModuleError("timeout", "The Mac did not answer in time.", error))
         }
       }
