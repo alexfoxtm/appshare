@@ -155,4 +155,35 @@ describe("third-party license generation", () => {
     );
     expect(sill?.noticeText).toBe(sillFiles.join("\n\n---\n\n"));
   });
+
+  it("credits upstream Saffsanity Sill for the native mobile modules", async () => {
+    const manifest = await generateThirdPartyLicenseManifest({
+      configFile: new URL("../../third-party-licenses.config.json", import.meta.url),
+      packageManifests: [],
+      bundleName: "mobile",
+    });
+
+    const sill = manifest.entries.find((entry) => entry.name === "Sill (Saffsanity/sill)");
+    expect(sill?.license).toBe("Apache-2.0");
+    expect(sill?.bundles).toEqual(["android", "ios", "mobile"]);
+    expect(sill?.sourceUrl).toBe(
+      "https://github.com/Saffsanity/sill/tree/22ab5a3e36ca59cf08dcdc1587010a735ac87a28",
+    );
+
+    const upstreamSillDirectory = new URL(
+      "../../apps/mobile/modules/appshare-network/ios/third_party/sill/",
+      import.meta.url,
+    );
+    const [notice, license] = await Promise.all([
+      NodeFSP.readFile(new URL("NOTICE", upstreamSillDirectory), "utf8"),
+      NodeFSP.readFile(new URL("LICENSE", upstreamSillDirectory)),
+    ]);
+    expect(createHash("sha256").update(license).digest("hex")).toBe(
+      "b3acd21ec69ed33329e788519f2b9aaca40aad4b8dab1d922259efeabc991416",
+    );
+    expect(notice).toContain("Copyright 2026 Noah Saffer");
+    expect(sill?.noticeText).toBe(
+      [notice.trim(), license.toString("utf8").trim()].join("\n\n---\n\n"),
+    );
+  });
 });

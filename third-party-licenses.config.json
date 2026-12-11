@@ -264,6 +264,16 @@
         "apps/mobile/modules/appshare-network/android/third_party/sill/NOTICE",
         "apps/mobile/modules/appshare-network/android/third_party/sill/LICENSE"
       ]
+    },
+    {
+      "bundles": ["android", "ios", "mobile"],
+      "license": "Apache-2.0",
+      "name": "Sill (Saffsanity/sill)",
+      "noticeFiles": [
+        "apps/mobile/modules/appshare-network/ios/third_party/sill/NOTICE",
+        "apps/mobile/modules/appshare-network/ios/third_party/sill/LICENSE"
+      ],
+      "sourceUrl": "https://github.com/Saffsanity/sill/tree/22ab5a3e36ca59cf08dcdc1587010a735ac87a28"
     }
   ],
   "packageOverrides": [

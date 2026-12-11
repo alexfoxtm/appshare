@@ -1,0 +1,9 @@
+Sill
+Copyright 2026 Noah Saffer
+
+Portions of the AppShare mobile native modules (appshare-network, appshare-link
+and appshare-mirror) on iOS and Android are derived from Sill
+(https://github.com/Saffsanity/sill), the Mac app by Noah Saffer, or implement
+its wire protocol. They are licensed under the Apache License, Version 2.0; the
+license text is reproduced in LICENSE. The original copyright notices remain
+with their authors.
