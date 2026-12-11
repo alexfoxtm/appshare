@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -29,15 +30,19 @@ class AppSharePairingActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    val unavailable = try {
-      PairingActivityGate.error { applicationContext } != null
-    } catch (_: Exception) {
-      true
-    }
-    if (unavailable) return finish()
     val presentation = AppSharePairingPresentation.claim(
       intent.getStringExtra(AppSharePairingPresentation.SESSION), this,
     ) ?: return finish()
+    val gateError = try {
+      PairingActivityGate.error { applicationContext }
+    } catch (_: Exception) {
+      "pairing-unavailable"
+    }
+    if (gateError != null) {
+      presentation.session.close(gateError)
+      return
+    }
+    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     mounted = presentation
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() = presentation.session.close()
@@ -135,8 +140,8 @@ class AppSharePairingActivity : ComponentActivity() {
           "Pair only if both screens show the same six digits. Accept here and on your Mac.",
         ))
         text(next.digits, 36).gravity = Gravity.CENTER
-        button(copy("codesMatch", "Codes Match")) { mounted?.session?.answer(true) }
-        button(copy("dontMatch", "Don't Match")) { mounted?.session?.answer(false) }
+        button(copy("codesMatch", "Codes Match")) { mounted?.session?.answer(next.attempt, true) }
+        button(copy("dontMatch", "Don't Match")) { mounted?.session?.answer(next.attempt, false) }
       }
     }
     button(copy("cancel", "Cancel")) { mounted?.session?.close() }

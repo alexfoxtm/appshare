@@ -31,7 +31,7 @@ internal sealed interface PairingScanPrompt {
   data class Scan(val issue: String? = null) : PairingScanPrompt
   data class Consent(val macId: String) : PairingScanPrompt
   data object Waiting : PairingScanPrompt
-  data class Compare(val digits: String) : PairingScanPrompt
+  data class Compare(val attempt: Long, val digits: String) : PairingScanPrompt
 }
 
 internal interface PairingScanCamera {
@@ -123,9 +123,8 @@ internal class PairingScanSession(
     owner.start(scanned)
   }
 
-  fun answer(matches: Boolean) {
-    if (!canInteract() || prompt !is PairingScanPrompt.Compare) return
-    val id = attempt ?: return
+  fun answer(id: Long, matches: Boolean) {
+    if (!canInteract() || (prompt as? PairingScanPrompt.Compare)?.attempt != id || attempt != id) return
     matchesAnswer = matches
     show(PairingScanPrompt.Waiting)
     lease?.answer(id, matches)
@@ -142,7 +141,7 @@ internal class PairingScanSession(
       is PairingScanUpdate.Compare -> {
         if (!closing && attempt == update.attempt && matchesAnswer == null && prompt == PairingScanPrompt.Waiting) {
           if (!DIGITS.matches(update.digits)) close("refused")
-          else show(PairingScanPrompt.Compare(update.digits))
+          else show(PairingScanPrompt.Compare(update.attempt, update.digits))
         }
       }
       is PairingScanUpdate.Saved -> {
@@ -167,8 +166,8 @@ internal class PairingScanSession(
     // After start, wait for the provider's terminal result. A save that
     // already won its fence must still complete the original request.
     val owner = lease
-    if (requestedPeer == null || owner == null) finish(PairingScanPolicy.failure(reason))
     owner?.cancel()
+    if (requestedPeer == null || owner == null) finish(PairingScanPolicy.failure(reason))
   }
 
   private fun canInteract(): Boolean {

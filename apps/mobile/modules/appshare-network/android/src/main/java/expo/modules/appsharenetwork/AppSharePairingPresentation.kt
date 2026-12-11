@@ -59,20 +59,19 @@ internal object PairingActivityGate {
 }
 
 internal class AppSharePairingPresentation(
-  private val provider: () -> PairingScanProvider?,
+  private val provider: (Context) -> PairingScanProvider,
 ) {
   // Expo enters present on the main queue. Activity and view callbacks use the same queue.
   private val main = Handler(Looper.getMainLooper())
   @Volatile private var destroyed = false
 
-  fun available(context: () -> Context?): Boolean = gateError(context) == null && !destroyed && provider() != null
+  fun available(context: () -> Context?): Boolean = gateError(context) == null && !destroyed
 
   fun present(app: AppContext, raw: Any?, resolve: (String) -> Unit) {
     fun refuse(code: String) = resolve(PairingScanPolicy.failure(code))
 
     gateError { app.reactContext }?.let { return refuse(it) }
     if (destroyed) return refuse("pairing-unavailable")
-    val scanner = provider() ?: return refuse("pairing-unavailable")
     val options = PairingScanPolicy.options(raw) ?: return refuse("invalid-request")
     val tag = options.tag ?: return refuse("anchor-required")
     val token = options.mountToken ?: return refuse("anchor-unavailable")
@@ -89,6 +88,11 @@ internal class AppSharePairingPresentation(
     if (!anchor.belongsTo(caller, tag, token)) return refuse("anchor-unavailable")
     if (active != null) return refuse("busy")
 
+    val scanner = try {
+      provider(caller)
+    } catch (_: Exception) {
+      return refuse("pairing-unavailable")
+    }
     val mounted = Mounted(this, caller, lifecycle, anchor, tag, token, options, resolve)
     active = mounted
     mounted.launch(scanner)
@@ -125,6 +129,7 @@ internal class AppSharePairingPresentation(
     private val anchorRef = WeakReference(anchor)
     private var screen: AppSharePairingActivity? = null
     private var dismissed = false
+    private val launchTimeout = Runnable { session.close("timeout") }
     val id: String = UUID.randomUUID().toString()
     val session = PairingScanSession(
       options = options,
@@ -145,6 +150,7 @@ internal class AppSharePairingPresentation(
       if (dismissed) return
       try {
         caller.startActivity(Intent(caller, AppSharePairingActivity::class.java).putExtra(SESSION, id))
+        owner.main.postDelayed(launchTimeout, LAUNCH_TIMEOUT_MS)
       } catch (_: Exception) {
         session.close("not-presentable")
       }
@@ -156,6 +162,7 @@ internal class AppSharePairingPresentation(
         session.close()
         return false
       }
+      owner.main.removeCallbacks(launchTimeout)
       screen = activity
       return true
     }
@@ -174,6 +181,7 @@ internal class AppSharePairingPresentation(
 
     private fun dismiss() {
       dismissed = true
+      owner.main.removeCallbacks(launchTimeout)
       lifecycleRef.get()?.removeObserver(this)
       anchorRef.get()?.retireMount = null
       screen?.finish()
@@ -188,6 +196,7 @@ internal class AppSharePairingPresentation(
   }
 
   companion object {
+    private const val LAUNCH_TIMEOUT_MS = 10_000L
     internal const val SESSION = "expo.modules.appsharenetwork.PAIRING_SESSION"
     private var active: Mounted? = null
 

@@ -29,30 +29,37 @@ import sill.protocol.Json
  */
 class AppShareNetworkModule : Module() {
   private val main = Handler(Looper.getMainLooper())
-  private val pairing = AppSharePairingPresentation { NetworkRuntime.scannerProvider() }
-  private var networkRuntime: NetworkRuntime? = null
+  private val pairingOwner = Any()
+  private val pairing = AppSharePairingPresentation { context ->
+    NetworkRuntime.scannerProvider(pairingOwner, context)
+  }
+
+  @Volatile private var destroyed = false
 
   private fun supported(): Boolean = AndroidSupport.isSupported(Build.VERSION.SDK_INT)
 
   private fun network(): NetworkRuntime {
     if (!supported()) throw IllegalStateException("unsupported-os")
-    return networkRuntime ?: run {
-      val context = appContext.reactContext
-        ?: throw IllegalStateException("The Android context is unavailable.")
-      NetworkRuntime.get(context).also { network ->
-        network.onPairingState = { state ->
-          val observable = PairingScanPolicy.observable(state)
-          main.post { sendEvent("onPairingChanged", observable) }
-        }
-        networkRuntime = network
-      }
-    }
+    val context = appContext.reactContext
+      ?: throw IllegalStateException("The Android context is unavailable.")
+    return NetworkRuntime.get(context)
   }
 
   override fun definition() = ModuleDefinition {
     Name("AppShareNetwork")
 
     Events("onPairingChanged")
+
+    OnCreate {
+      if (supported()) NetworkRuntime.registerPairingModule(pairingOwner) { state ->
+        val observable = PairingScanPolicy.observable(state)
+        main.post {
+          if (!destroyed && NetworkRuntime.ownsPairingModule(pairingOwner)) {
+            sendEvent("onPairingChanged", observable)
+          }
+        }
+      }
+    }
 
     AsyncFunction("call").Coroutine { request: String ->
       if (!supported()) Json.write(AndroidSupport.unsupportedReply())
@@ -69,7 +76,9 @@ class AppShareNetworkModule : Module() {
       if (!supported()) Json.write(AndroidSupport.unsupportedPairingState()) else network().pairingStateJson()
     }
 
-    Function("isPairingAvailable") { pairing.available { appContext.reactContext } }
+    Function("isPairingAvailable") {
+      pairing.available { appContext.reactContext } && NetworkRuntime.ownsPairingModule(pairingOwner)
+    }
 
     AsyncFunction("scanAndPair") { options: Any?, promise: Promise ->
       pairing.present(appContext, options) { promise.resolve(it) }
@@ -86,8 +95,9 @@ class AppShareNetworkModule : Module() {
     }
 
     OnDestroy {
+      destroyed = true
+      if (supported()) NetworkRuntime.unregisterPairingModule(pairingOwner)
       pairing.destroy()
-      networkRuntime?.onPairingState = null
     }
   }
 }
