@@ -534,6 +534,7 @@ const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(function* (
     storedRemoteTokens,
     storedDisabled,
     storedPinned,
+    storedRemoved,
     disconnectedSshTargets,
     networkStatus,
     connectedRoutes,
@@ -1980,6 +1981,107 @@ describe("EnvironmentRegistry routes", () => {
           false,
         );
         expect(yield* Ref.get(harness.cacheClears)).toEqual([LAN_TARGET.environmentId]);
+      }).pipe(Effect.provide(harness.layer), Effect.scoped);
+    }),
+  );
+
+  it.effect("keeps a durable removal and its fence together when Remove is interrupted", () =>
+    Effect.gen(function* () {
+      const removalEntered = yield* Deferred.make<void>();
+      const releaseRemoval = yield* Deferred.make<void>();
+      const harness = yield* makeHarness([TARGET], [], [], {
+        beforeRegistrationRemove: () =>
+          Deferred.succeed(removalEntered, undefined).pipe(
+            Effect.andThen(Deferred.await(releaseRemoval)),
+            // An interruptible write would abort here; a masked one finishes.
+            Effect.onInterrupt(() => Deferred.succeed(releaseRemoval, undefined)),
+          ),
+      });
+      const registration = new BearerConnectionRegistration({
+        target: new BearerConnectionTarget({
+          environmentId: TARGET.environmentId,
+          label: TARGET.label,
+          connectionId: "bearer:environment-1",
+        }),
+        profile: new BearerConnectionProfile({
+          connectionId: "bearer:environment-1",
+          environmentId: TARGET.environmentId,
+          label: TARGET.label,
+          httpBaseUrl: TARGET.httpBaseUrl,
+          wsBaseUrl: TARGET.wsBaseUrl,
+        }),
+        credential: new BearerConnectionCredential({ token: "paired-mac" }),
+      });
+
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        const fence = yield* EnvironmentRegistry.EnvironmentRemovalFence;
+        // The scan is admitted before the native screen opens.
+        const admission = yield* fence.mark;
+        const removing = yield* Effect.forkChild(registry.remove(TARGET.environmentId));
+        yield* Deferred.await(removalEntered);
+        // The interrupt lands while the durable write is still outstanding.
+        const interrupting = yield* Effect.forkChild(Fiber.interrupt(removing));
+        // Let the interrupt reach the write before releasing it.
+        for (let turn = 0; turn < 10; turn += 1) yield* Effect.yieldNow;
+        yield* Deferred.succeed(releaseRemoval, undefined);
+        yield* Fiber.join(interrupting);
+
+        // The write and its fence both happened: interruption cannot split them.
+        expect(hasRoutes(yield* Ref.get(harness.storedTargets), TARGET.environmentId)).toBe(false);
+        expect((yield* Ref.get(harness.storedRemoved)).has(TARGET.environmentId)).toBe(true);
+        const error = yield* Effect.flip(fence.register(registration, { removalFence: admission }));
+        expect(error._tag).toBe("EnvironmentRemovedDuringRegistrationError");
+
+        // A scan admitted after the removal is a deliberate re-add.
+        const readmission = yield* fence.mark;
+        expect(yield* fence.register(registration, { removalFence: readmission })).toBe(true);
+        expect((yield* Ref.get(harness.storedRemoved)).has(TARGET.environmentId)).toBe(false);
+      }).pipe(Effect.provide(harness.layer), Effect.scoped);
+    }),
+  );
+
+  it.effect("does not fence a registration when the durable removal fails", () =>
+    Effect.gen(function* () {
+      let failRemoval = true;
+      const harness = yield* makeHarness([TARGET], [], [], {
+        beforeRegistrationRemove: () =>
+          failRemoval
+            ? Effect.fail(
+                new Persistence.ConnectionPersistenceError({
+                  operation: "remove-connection",
+                  message: "Storage unavailable",
+                }),
+              )
+            : Effect.void,
+      });
+      const registration = new BearerConnectionRegistration({
+        target: new BearerConnectionTarget({
+          environmentId: TARGET.environmentId,
+          label: TARGET.label,
+          connectionId: "bearer:environment-1",
+        }),
+        profile: new BearerConnectionProfile({
+          connectionId: "bearer:environment-1",
+          environmentId: TARGET.environmentId,
+          label: TARGET.label,
+          httpBaseUrl: TARGET.httpBaseUrl,
+          wsBaseUrl: TARGET.wsBaseUrl,
+        }),
+        credential: new BearerConnectionCredential({ token: "paired-mac" }),
+      });
+
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        const fence = yield* EnvironmentRegistry.EnvironmentRemovalFence;
+        const admission = yield* fence.mark;
+        const error = yield* Effect.flip(registry.remove(TARGET.environmentId));
+        expect(error._tag).toBe("ConnectionPersistenceError");
+        failRemoval = false;
+        // The entry survived the failed removal, so the same admission may still
+        // upsert it: no removal is claimed that did not persist.
+        expect(yield* fence.register(registration, { removalFence: admission })).toBe(true);
+        expect((yield* SubscriptionRef.get(registry.entries)).has(TARGET.environmentId)).toBe(true);
       }).pipe(Effect.provide(harness.layer), Effect.scoped);
     }),
   );

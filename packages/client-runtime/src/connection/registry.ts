@@ -97,12 +97,56 @@ export class PlatformEnvironmentRemovalError extends Schema.TaggedError<Platform
   }
 }
 
+/**
+ * A registration admitted before its environment was removed in this app. It is
+ * raised only by the removal-fenced registration, never by a generic writer.
+ */
+export class EnvironmentRemovedDuringRegistrationError extends Schema.TaggedError<EnvironmentRemovedDuringRegistrationError>()(
+  "EnvironmentRemovedDuringRegistrationError",
+  {
+    environmentId: EnvironmentId,
+  },
+) {
+  override get message(): string {
+    return `Environment ${this.environmentId} was removed after this registration was admitted.`;
+  }
+}
+
 interface RegistrationOptions {
   readonly knownAddressOnly?: boolean;
   readonly sshTunnelClaim?: string;
   readonly adopt?: number;
   readonly directPairing?: { readonly generation: number; readonly routeId: string };
 }
+
+/**
+ * Orders an admitted operation against catalog removals. The mark is taken when
+ * the operation is admitted (for an AppShare scan, before the native screen
+ * opens) and checked under the registry's per-environment lease, the same lock a
+ * removal holds. It is in memory only: a reload drops the mark together with the
+ * operation that took it.
+ */
+export class EnvironmentRemovalFence extends Context.Service<
+  EnvironmentRemovalFence,
+  {
+    /** A monotonic mark of catalog removals. */
+    readonly mark: Effect.Effect<number>;
+    /**
+     * Registers like `EnvironmentRegistry.register`, unless this environment was
+     * removed after `removalFence` was taken. Then nothing is written and
+     * `EnvironmentRemovedDuringRegistrationError` is reported.
+     */
+    readonly register: (
+      registration: ConnectionRegistration,
+      options: RegistrationOptions & { readonly removalFence: number },
+    ) => Effect.Effect<
+      boolean,
+      | Persistence.ConnectionPersistenceError
+      | ConnectionBlockedError
+      | EnvironmentRemovedDuringRegistrationError
+    >;
+  }
+>()("@t3tools/client-runtime/connection/registry/EnvironmentRemovalFence") {}
 
 export class EnvironmentRegistry extends Context.Service<
   EnvironmentRegistry,
@@ -237,8 +281,7 @@ interface EnvironmentServiceScope {
   readonly scope: Scope.Closeable;
 }
 
-/** @public */
-export const make = Effect.gen(function* () {
+const makeServices = Effect.gen(function* () {
   const registryScope = yield* Scope.Scope;
   const storage = yield* Persistence.ConnectionTargetStore;
   const registrations = yield* Persistence.ConnectionRegistrationStore;
@@ -598,9 +641,18 @@ export const make = Effect.gen(function* () {
   const relayGeneration = yield* Ref.make(0);
   const relayAdoptionLock = yield* Semaphore.make(1);
 
-  const register = Effect.fn("EnvironmentRegistry.register")(function* (
+  // One atomic record keeps the removal mark and each environment's last
+  // removal in step. It is in memory only, like the scan that reads it: a JS
+  // reload drops the mark and the scan continuation together.
+  const removalState = yield* Ref.make<{
+    readonly clock: number;
+    readonly removedAt: ReadonlyMap<EnvironmentId, number>;
+  }>({ clock: 0, removedAt: new Map<EnvironmentId, number>() });
+
+  const registerWith = Effect.fn("EnvironmentRegistry.register")(function* <E = never>(
     registration: ConnectionRegistration,
     options?: RegistrationOptions,
+    fence?: (environmentId: EnvironmentId) => Effect.Effect<void, E>,
   ) {
     const registered = connectionRegistrationCatalogEntry(registration);
     const environmentId = registered.target.environmentId;
@@ -612,6 +664,12 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         if ((yield* Ref.get(platformEnvironmentIds)).has(environmentId)) {
           return false;
+        }
+        // The same lease lock covers `removeLocked`, so an admission and the
+        // removal it compares are ordered for this environment. A failed durable
+        // removal leaves the entry in place and does not advance the mark.
+        if (fence !== undefined) {
+          yield* fence(environmentId);
         }
         if (options?.knownAddressOnly === true) {
           yield* assertKnownAddress(incoming);
@@ -671,6 +729,25 @@ export const make = Effect.gen(function* () {
       ? save
       : relayAdoptionLock.withPermits(1)(save);
   });
+
+  const register: EnvironmentRegistry["Service"]["register"] = (registration, options) =>
+    registerWith(registration, options);
+
+  const registerFenced: EnvironmentRemovalFence["Service"]["register"] = (
+    registration,
+    options,
+  ) => {
+    const { removalFence, ...registrationOptions } = options;
+    return registerWith(registration, registrationOptions, (environmentId) =>
+      Ref.get(removalState).pipe(
+        Effect.flatMap(({ removedAt }) =>
+          (removedAt.get(environmentId) ?? -1) > removalFence
+            ? Effect.fail(new EnvironmentRemovedDuringRegistrationError({ environmentId }))
+            : Effect.void,
+        ),
+      ),
+    );
+  };
 
   const replaceRoutesLocked = Effect.fn("EnvironmentRegistry.replaceRoutesLocked")(function* (
     previous: ConnectionCatalogEntry,
@@ -948,7 +1025,19 @@ export const make = Effect.gen(function* () {
     const entry = yield* getEntry(environmentId);
 
     yield* pullRequestRoutingPermissions.forget(environmentId);
-    yield* registrations.remove(environmentId);
+    // Once the durable removal starts, its continuation must publish the fence:
+    // an interruption between them would let a scan admitted before the removal
+    // write the Mac back. A true write failure still fails normally and
+    // publishes nothing, so no removal is claimed that did not persist.
+    yield* Effect.uninterruptible(
+      Effect.gen(function* () {
+        yield* registrations.remove(environmentId);
+        yield* Ref.update(removalState, (current) => {
+          const clock = current.clock + 1;
+          return { clock, removedAt: new Map(current.removedAt).set(environmentId, clock) };
+        });
+      }),
+    );
     yield* Ref.update(persistedEnvironmentIds, (current) => {
       const next = new Set(current);
       next.delete(environmentId);
@@ -1361,7 +1450,7 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  return EnvironmentRegistry.of({
+  const registry = EnvironmentRegistry.of({
     entries,
     networkStatus,
     start,
@@ -1384,6 +1473,23 @@ export const make = Effect.gen(function* () {
     runStream,
     followStream,
   });
+  const removalFence = EnvironmentRemovalFence.of({
+    mark: Ref.get(removalState).pipe(Effect.map((state) => state.clock)),
+    register: registerFenced,
+  });
+  return { registry, removalFence };
 });
 
-export const layer = Layer.effect(EnvironmentRegistry, make);
+/**
+ * The registry alone, for callers that do not need the removal fence.
+ * @public
+ */
+export const make = Effect.map(makeServices, ({ registry }) => registry);
+
+export const layer = Layer.effectContext(
+  Effect.map(makeServices, ({ registry, removalFence }) =>
+    Context.make(EnvironmentRegistry, registry).pipe(
+      Context.add(EnvironmentRemovalFence, removalFence),
+    ),
+  ),
+);

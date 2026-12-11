@@ -2,6 +2,7 @@ import {
   AppShareConnection,
   ConnectionBlockedError,
   ConnectionOnboarding,
+  EnvironmentRegistry,
 } from "@t3tools/client-runtime/connection";
 import {
   createAtomCommandScheduler,
@@ -53,13 +54,26 @@ export const scanPairing = createRuntimeCommand(connectionAtomRuntime, {
         hop: "device",
       });
     }
+    // Admission mark, taken before the native screen opens. A Remove while the
+    // screen is up advances this environment's mark, so the registration after
+    // the scan is refused instead of recreating the removed item. The mark lives
+    // with this flight, so the single-flight key and its callers are unchanged.
+    const fence = yield* Effect.serviceOption(EnvironmentRegistry.EnvironmentRemovalFence);
+    let removalFence: number | undefined;
+    if (Option.isSome(fence)) {
+      removalFence = yield* fence.value.mark;
+    }
     const paired = yield* appShare.value.scan({
       anchorTag: input.anchorTag,
       mountToken: input.mountToken,
       ...(input.selectedPeer === undefined ? {} : { selectedPeer: input.selectedPeer }),
       ...(input.copy === undefined ? {} : { copy: input.copy }),
     });
-    return yield* ConnectionOnboarding.registerAppSharePairing(paired, input.expectedEnvironmentId);
+    return yield* ConnectionOnboarding.registerAppSharePairing(
+      paired,
+      input.expectedEnvironmentId,
+      removalFence,
+    );
   }),
 });
 

@@ -5,7 +5,7 @@ import {
   EnvironmentRegistry,
 } from "@t3tools/client-runtime/connection";
 import type { ConnectionTarget } from "@t3tools/client-runtime/connection";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { provideAtomRuntime, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import * as Cause from "effect/Cause";
@@ -25,7 +25,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 
 import { scanPairing } from "./onboarding";
-import { layerConnection } from "./runtime";
+import { connectionAtomRuntime, layerConnection } from "./runtime";
 
 type Waiter = { readonly promise: Promise<void>; readonly resolve: () => void };
 
@@ -258,7 +258,7 @@ vi.mock("../lib/runtime", async () => {
     return Layer.mergeAll(
       Layer.succeed(Persistence.ConnectionTargetStore, targetStore),
       Layer.succeed(Persistence.ConnectionRegistrationStore, registrationStore),
-      Layer.mock(Persistence.EnvironmentCacheStore, {}),
+      Layer.mock(Persistence.EnvironmentCacheStore, { clear: () => Effect.void }),
       Layer.mock(ClientCapabilities.SshEnvironmentGateway, {}),
       Layer.mock(ClientCapabilities.ClientPresentation, { metadata: {} }),
       Layer.mock(ClientCapabilities.PrimaryEnvironmentAuth, {}),
@@ -703,5 +703,69 @@ describe("mobile connection runtime", () => {
         ).toEqual({ _tag: "not-added", environmentId: otherId });
         yield* Scope.close(scope, Exit.void);
       }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("fences a real scan admitted before its environment was removed", () =>
+    Effect.gen(function* () {
+      resetRecorded();
+      const atomRegistry = yield* Effect.acquireRelease(
+        Effect.sync(() => AtomRegistry.make()),
+        (registry) => Effect.sync(() => registry.dispose()),
+      );
+
+      yield* provideAtomRuntime(
+        atomRegistry,
+        connectionAtomRuntime,
+      )(
+        Effect.gen(function* () {
+          const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+
+          // The first scan saves the Mac normally.
+          expect(
+            yield* scanPairing.run(atomRegistry, {
+              anchorTag: 51,
+              mountToken: "mount-fence-first",
+            }),
+          ).toEqual({ _tag: "registered", environmentId: ENVIRONMENT_ID });
+          expect((yield* SubscriptionRef.get(registry.entries)).has(ENVIRONMENT_ID)).toBe(true);
+
+          // The second scan is admitted, then the saved environment is removed
+          // while its native screen is still open.
+          let releaseScan: ((reply: string) => void) | undefined;
+          shared.scanReplyFor = () =>
+            new Promise<string>((resolve) => {
+              releaseScan = resolve;
+            });
+          const scanning = yield* Effect.forkChild(
+            scanPairing.run(atomRegistry, {
+              anchorTag: 52,
+              mountToken: "mount-fence-second",
+            }),
+          );
+          yield* awaitCondition("second scan presented", () => releaseScan !== undefined);
+          yield* registry.remove(ENVIRONMENT_ID);
+          expect((yield* SubscriptionRef.get(registry.entries)).has(ENVIRONMENT_ID)).toBe(false);
+          releaseScan!(shared.scanReply);
+
+          // The scan was admitted before the removal, so its result is refused
+          // and reported as the existing not-added outcome.
+          expect(yield* Fiber.join(scanning)).toEqual({
+            _tag: "not-added",
+            environmentId: ENVIRONMENT_ID,
+          });
+          expect((yield* SubscriptionRef.get(registry.entries)).has(ENVIRONMENT_ID)).toBe(false);
+
+          // A scan admitted after the removal is a deliberate re-add.
+          shared.scanReplyFor = undefined;
+          expect(
+            yield* scanPairing.run(atomRegistry, {
+              anchorTag: 53,
+              mountToken: "mount-fence-third",
+            }),
+          ).toEqual({ _tag: "registered", environmentId: ENVIRONMENT_ID });
+          expect((yield* SubscriptionRef.get(registry.entries)).has(ENVIRONMENT_ID)).toBe(true);
+        }),
+      );
+    }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
   );
 });

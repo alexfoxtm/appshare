@@ -269,10 +269,17 @@ export type AppSharePairingSave =
  * the native scan screen returned. The route keeps an https URL only for
  * display; dial and preflight use the saved peer id. Native has already saved
  * the Mac when this runs, so a failure here never means the scan failed.
+ * `removalFence` is the removal mark taken when the scan was admitted: a
+ * removal after it refuses the catalog write and reports `not-added`, while a
+ * scan admitted after the removal may add it back.
  */
 export const registerAppSharePairing = Effect.fn(
   "clientRuntime.connection.onboarding.registerAppSharePairing",
-)(function* (paired: AppShare.AppSharePairingResult, expectedEnvironmentId?: EnvironmentId) {
+)(function* (
+  paired: AppShare.AppSharePairingResult,
+  expectedEnvironmentId?: EnvironmentId,
+  removalFence?: number,
+) {
   const environmentId = EnvironmentIdValue.make(paired.environmentId);
   if (expectedEnvironmentId !== undefined && expectedEnvironmentId !== environmentId) {
     return yield* differentMachineError(paired.peer);
@@ -294,13 +301,27 @@ export const registerAppSharePairing = Effect.fn(
     credential: new BearerConnectionCredential({ token: paired.appId }),
   });
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-  const saved = yield* registry.register(registration, { knownAddressOnly: false }).pipe(
+  const fence = yield* Effect.serviceOption(EnvironmentRegistry.EnvironmentRemovalFence);
+  const saved = yield* (
+    removalFence === undefined || Option.isNone(fence)
+      ? registry.register(registration, { knownAddressOnly: false })
+      : fence.value.register(registration, {
+          knownAddressOnly: false,
+          removalFence,
+        })
+  ).pipe(
     Effect.map((added) => (added ? ("added" as const) : ("existing" as const))),
+    // The removal won the lease and deleted the record; writing now would
+    // recreate what the person removed.
+    Effect.catchTags({
+      EnvironmentRemovedDuringRegistrationError: () => Effect.succeed("removed" as const),
+    }),
     Effect.orElseSucceed(() => "failed" as const),
   );
-  if (saved === "failed") {
-    // A failed upsert does not prove absence: a previous record can survive a
-    // failed overwrite or readback. Read the catalog instead of asserting.
+  if (saved === "failed" || saved === "removed") {
+    // Neither outcome proves absence: a failed upsert can leave a previous
+    // record, and a removal that failed after its durable write can leave the
+    // catalog entry until the next reconcile. Read the catalog instead.
     const survives = (yield* SubscriptionRef.get(registry.entries)).has(environmentId);
     return survives
       ? ({ _tag: "partial", environmentId } as const)
