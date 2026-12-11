@@ -299,34 +299,43 @@ enum MirrorInput: Encodable {
   }
 }
 
-/// One inbound message, tagged with the connection owner its socket was
-/// opened under. A provider that reuses one callback for an old socket still
-/// delivers the old owner, which the session drops.
+/// Read by the adapter from the wire header of this link.
 struct MirrorInbound {
-  var owner: Int
-  var kind: MirrorWireKind
-  var payload: Data
+  let owner: Int
+  let kind: MirrorWireKind
+  let payload: Data
+  let isKeyframe: Bool
+
+  init(owner: Int, kind: MirrorWireKind, payload: Data, isKeyframe: Bool = false) {
+    self.owner = owner
+    self.kind = kind
+    self.payload = payload
+    self.isKeyframe = isKeyframe
+  }
 }
 
-/// The transport seam: TLS to the Mac's pinned key, hello first (kind 23),
-/// then kinds 2, 16 and 18 in. Later rounds put the socket here; the module
-/// only speaks in `MirrorWireKind` and never in a second protocol.
-///
-/// The session relies on four things:
-/// - `open` returns or throws in bounded time.
-/// - An `open` that throws leaves no connection active.
-/// - `close` is safe to call when nothing is open, and twice in a row.
-/// - Every message carries the `owner` its connection was opened under, so
-///   a callback shared with a newer socket cannot pass old traffic as new.
-protocol MirrorTransport: AnyObject {
-  /// Open the session to the Mac under `owner`. The transport sends kind 23 first.
-  func open(macId: String, owner: Int) async throws
+/// One immutable connection handle. Closing it only revokes this socket.
+/// Recheck authorization at write admission, after any adapter-side wait
+/// and immediately before committing a packet. Call once per packet.
+/// A closed link rejects writes and close is idempotent.
+@MainActor
+protocol MirrorLink: AnyObject {
+  func send(
+    kind: MirrorWireKind, payload: Data?, authorize: @escaping @MainActor () -> Bool
+  ) async throws
   func close() async
-  /// One JSON message out. Kind 15 is refused: it never leaves this module.
-  func send(kind: MirrorWireKind, payload: Data?) async throws
-  /// Set by the module. Called on the main queue.
-  var onMessage: ((MirrorInbound) -> Void)? { get set }
-  var onClose: ((MirrorGoodbye) -> Void)? { get set }
+}
+
+@MainActor
+protocol MirrorTransport: AnyObject {
+  /// Authenticate and send hello first. Each bounded open binds its callbacks
+  /// to this socket and owner, in wire order. Success returns a new link.
+  /// A failed open cleans up its own socket.
+  func open(
+    macId: String, owner: Int,
+    onMessage: @escaping @MainActor (MirrorInbound) -> Void,
+    onClose: @escaping @MainActor (MirrorGoodbye) -> Void
+  ) async throws -> any MirrorLink
 }
 
 struct MirrorGoodbye {

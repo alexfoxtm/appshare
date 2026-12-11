@@ -1,0 +1,213 @@
+package expo.modules.appsharemirror
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MirrorOwnedLinkTest {
+  private val displayA = "22222222-2222-4222-8222-222222222222"
+  private val displayB = "33333333-3333-4333-8333-333333333333"
+  private val picture = "55555555-5555-4555-8555-555555555555"
+  private val size = MirrorGeometry.Size(1440.0, 900.0)
+  private val pane = MirrorGeometry.Size(700.0, 600.0)
+
+  private fun offer(revision: Int, active: Boolean = true, note: Boolean = false, control: Boolean = false): String {
+    val scope = if (control) "\"controlScope\":\"44444444-4444-4444-8444-444444444444\"," else ""
+    val grant = """
+      "active":"mirror",
+      "mirror":{"displays":[{"id":"$displayA","name":"Built-in"},{"id":"$displayB","name":"External"}],
+        "display":"$displayA","canControl":true,${scope}"pictureScope":"$picture"},
+    """.trimIndent()
+    val rejection = if (note) "\"note\":\"Rejected\"," else ""
+    return """
+      {"macName":"Fixture","windows":[],"viewerModes":{
+        ${if (active) grant else ""}$rejection
+        "generation":"11111111-1111-4111-8111-11111111111$revision","offered":["mirror"]}}
+    """.trimIndent()
+  }
+
+  private class FakeLink(
+    val owner: Int,
+    val receive: suspend (MirrorInbound) -> Unit,
+  ) : MirrorLink {
+    var writeHold: CompletableDeferred<Unit>? = null
+    var closeHold: CompletableDeferred<Unit>? = null
+    val writes = mutableListOf<Pair<MirrorWireKind, ByteArray?>>()
+    val attempts = mutableListOf<MirrorWireKind>()
+    var closeStarts = 0
+    var closes = 0
+
+    override suspend fun send(kind: MirrorWireKind, payload: ByteArray?, authorize: suspend () -> Boolean) {
+      attempts += kind
+      writeHold?.await()
+      val authorized = authorize()
+      if (authorized && closeStarts == 0) writes += kind to payload
+    }
+
+    override suspend fun close() {
+      closeStarts += 1
+      closeHold?.await()
+      currentCoroutineContext().ensureActive()
+      closes += 1
+    }
+
+    suspend fun list(json: String, owner: Int = this.owner) =
+      receive(MirrorInbound(owner, MirrorWireKind.WINDOW_LIST, json.toByteArray()))
+  }
+
+  private class FakeTransport : MirrorTransport {
+    val links = mutableListOf<FakeLink>()
+    var openHold: CompletableDeferred<Unit>? = null
+
+    override suspend fun open(
+      macId: String, owner: Int,
+      onMessage: suspend (MirrorInbound) -> Unit,
+      onClose: suspend (MirrorGoodbye) -> Unit,
+    ): MirrorLink = FakeLink(owner, onMessage).also {
+      links += it
+      openHold?.await()
+    }
+  }
+
+  private suspend fun connected(): Triple<MirrorSession, FakeTransport, FakeLink> {
+    val transport = FakeTransport()
+    val session = MirrorSession().also { it.transport = transport }
+    session.connect("A", "A")
+    return Triple(session, transport, transport.links.single())
+  }
+
+  @Test
+  fun mainPathPreservesPictureAndClosesOnlyTheRetiredLink() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val (session, transport, link) = connected()
+      link.list(offer(1, active = false))
+      val start = async { session.shareScreen(null) }
+      runCurrent()
+      val request = link.writes.single()
+      assertEquals(MirrorWireKind.VIEWER_MODE_REQUEST, request.first)
+      assertFalse(JSONObject(String(requireNotNull(request.second))).getBoolean("control"))
+      assertNull(session.pictureGrant(link.owner))
+      link.list(offer(2))
+      val grant = requireNotNull(session.pictureGrant(link.owner))
+      assertFalse(start.isCompleted)
+      session.surfaceAccepted(grant.copy(generation = grant.generation - 1), 1, size)
+      assertNull(session.lastFrame)
+      session.surfaceAccepted(grant, 1, size)
+      start.await()
+      val frame = session.lastFrame
+      assertEquals(MirrorSession.Share.SharingScreen(size), session.share)
+
+      val regrant = async { session.shareScreen(displayA, true) }
+      runCurrent()
+      link.list(offer(3, control = true))
+      regrant.await()
+      assertEquals(frame, session.lastFrame)
+      assertEquals(grant, session.pictureGrant(link.owner))
+
+      val change = async { runCatching { session.shareScreen(displayB) } }
+      runCurrent()
+      session.surfaceAccepted(grant, 2, pane)
+      link.list(offer(4, note = true, control = true))
+      assertEquals("notOffered", (change.await().exceptionOrNull() as MirrorModuleError).code)
+      assertEquals(frame, session.lastFrame)
+      assertEquals(grant, session.pictureGrant(link.owner))
+
+      val writeHold = CompletableDeferred<Unit>().also { link.writeHold = it }
+      session.paneDidChange(pane, 60, true)
+      runCurrent()
+      assertEquals(MirrorWireKind.VIEWPORT, link.attempts.last())
+      session.sendInput(byteArrayOf(1))
+      val closeHold = CompletableDeferred<Unit>().also { link.closeHold = it }
+      val stop = launch { session.stopSharing(link.owner) }
+      runCurrent()
+      assertEquals(1, link.closeStarts)
+      stop.cancel()
+      transport.openHold = CompletableDeferred()
+      val reconnect = async { session.connect("B", "B") }
+      runCurrent()
+      val replacement = transport.links[1]
+      link.list(offer(5))
+      replacement.list(offer(5), owner = link.owner)
+      assertFalse(session.sources.screenOffered)
+      closeHold.complete(Unit)
+      writeHold.complete(Unit)
+      runCurrent()
+      transport.openHold?.complete(Unit)
+      reconnect.await()
+      stop.join()
+      assertEquals(1, link.closes)
+      assertEquals(0, replacement.closes)
+      assertTrue(replacement.writes.isEmpty())
+      assertEquals(List(3) { MirrorWireKind.VIEWER_MODE_REQUEST },
+        link.writes.map { it.first })
+      assertEquals(MirrorSession.Connection.Connected("B", "B", "nearby"), session.connection)
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun failurePathDropsExpiredControlAndClosesCancellablySuspendedTimeout() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val (session, _, link) = connected()
+      link.list(offer(1, active = false))
+      val start = launch { session.shareScreen(null) }
+      runCurrent()
+      link.list(offer(2))
+      session.surfaceAccepted(requireNotNull(session.pictureGrant(link.owner)), 1, size)
+      start.join()
+
+      val writeHold = CompletableDeferred<Unit>().also { link.writeHold = it }
+      session.paneDidChange(pane, 60, true)
+      runCurrent()
+      assertEquals(MirrorWireKind.VIEWPORT, link.attempts.last())
+      val control = async { runCatching { session.shareScreen(displayA, true) } }
+      runCurrent()
+      advanceTimeBy(10_001)
+      runCurrent()
+      assertEquals("timeout", (control.await().exceptionOrNull() as MirrorModuleError).code)
+      writeHold.complete(Unit)
+      runCurrent()
+      assertEquals(1, link.writes.count { it.first == MirrorWireKind.VIEWER_MODE_REQUEST })
+      assertEquals(MirrorSession.Share.SharingScreen(size), session.share)
+      session.stopSharing(link.owner)
+
+      val (expiring, _, expiringLink) = connected()
+      val closeHold = CompletableDeferred<Unit>().also { expiringLink.closeHold = it }
+      expiringLink.list(offer(1, active = false))
+      val request = async { runCatching { expiring.shareScreen(null) } }
+      runCurrent()
+      advanceTimeBy(10_001)
+      runCurrent()
+      assertEquals("timeout", (request.await().exceptionOrNull() as MirrorModuleError).code)
+      assertEquals(1, expiringLink.closeStarts)
+      assertEquals(0, expiringLink.closes)
+      closeHold.complete(Unit)
+      runCurrent()
+      assertEquals(1, expiringLink.closes)
+      assertEquals(MirrorSession.Connection.Closed("A", "timeout", null, false), expiring.connection)
+      assertTrue(expiringLink.writes.none { it.first == MirrorWireKind.SELECT_SOURCE })
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+}
