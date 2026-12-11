@@ -30,6 +30,10 @@ public final class AppShareMirrorModule: Module {
 
     // MARK: - Choose a Mac (§4.1)
 
+    AsyncFunction("isHomeMirrorAvailable") { (promise: Promise) in
+      Task { @MainActor in promise.resolve(MirrorSessionStore.shared.home != nil) }
+    }
+
     AsyncFunction("startDiscovery") {
       // Nearby browsing and the Network peer list land with the transport
       // in a later round. Safe to call twice.
@@ -73,6 +77,54 @@ public final class AppShareMirrorModule: Module {
     AsyncFunction("disconnect") { (promise: Promise) in
       Task { @MainActor in
         if self.ownsSession { await self.session.disconnect() }
+        promise.resolve()
+      }
+    }
+
+    AsyncFunction("prepareRoute") { (macId: String, promise: Promise) in
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          let admission = try self.routeAdmission(requested)
+          promise.resolve(try self.session.prepareRoute(macId: macId, admission: admission))
+        } catch {
+          let failure = MirrorModuleError.connectFailure(error)
+          promise.reject(failure.code, failure.message)
+        }
+      }
+    }
+
+    AsyncFunction("connectRoute") { (macId: String, attempt: String, promise: Promise) in
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          let admission = try self.routeAdmission(requested)
+          let result = try await self.session.connectRoute(macId: macId, attempt: attempt, admission: admission)
+          promise.resolve(result)
+        } catch {
+          let failure = MirrorModuleError.connectFailure(error)
+          promise.reject(failure.code, failure.message)
+        }
+      }
+    }
+
+    AsyncFunction("releaseRoute") { (attempt: String, promise: Promise) in
+      Task { @MainActor in
+        if self.ownsSession { await self.session.releaseRoute(attempt) }
+        promise.resolve()
+      }
+    }
+
+    AsyncFunction("disconnectRoute") { (token: String, promise: Promise) in
+      Task { @MainActor in
+        if self.ownsSession { await self.session.disconnectRoute(token) }
+        promise.resolve()
+      }
+    }
+
+    AsyncFunction("stopSharingRoute") { (token: String, promise: Promise) in
+      Task { @MainActor in
+        if self.ownsSession { await self.session.stopSharingRoute(token) }
         promise.resolve()
       }
     }
@@ -262,6 +314,17 @@ public final class AppShareMirrorModule: Module {
     }
   }
 
+  @MainActor
+  private func routeAdmission(_ requested: Result<MirrorModuleLifecycle.Admission, MirrorModuleError>)
+    throws -> MirrorModuleLifecycle.Admission
+  {
+    let admission = try requested.get()
+    if let failure = admission.failure { throw failure }
+    guard MirrorSessionStore.shared.home != nil, ownsSession else { throw MirrorModuleError.notConnected }
+    guard UIApplication.shared.applicationState == .active else { throw MirrorModuleError.appBackgrounded }
+    return admission
+  }
+
   /// The public error code reaches JavaScript: the `code:` argument is
   /// what Expo 58 infers the rejection code from.
   private func mirrorError(_ error: MirrorModuleError) -> Exception {
@@ -270,23 +333,23 @@ public final class AppShareMirrorModule: Module {
 
   // MARK: - Payloads (the §3 shapes, invariant across devices)
 
-  /// Pure over the passed state: the observers hand the new value over, so
-  /// these never read the main-actor session off the main thread.
+  @MainActor
   private func connectionPayload(_ connection: MirrorSession.Connection) -> [String: Any] {
+    var payload: [String: Any]
     switch connection {
     case .idle: return ["phase": "idle"]
-    case let .connecting(macId): return ["phase": "connecting", "macId": macId]
+    case let .connecting(macId): payload = ["phase": "connecting", "macId": macId]
     case let .connected(macId, macName, route):
-      return ["phase": "connected", "macId": macId, "macName": macName, "route": route]
+      payload = ["phase": "connected", "macId": macId, "macName": macName, "route": route]
     case let .reconnecting(macId, attempt):
-      return ["phase": "reconnecting", "macId": macId, "attempt": attempt]
+      payload = ["phase": "reconnecting", "macId": macId, "attempt": attempt]
     case let .closed(macId, reason, message, willRetry):
-      var payload: [String: Any] = [
-        "phase": "closed", "macId": macId, "reason": reason, "willRetry": willRetry,
-      ]
+      payload = ["phase": "closed", "macId": macId, "reason": reason, "willRetry": willRetry]
       if let message { payload["message"] = message }
       return payload
     }
+    if let token = session.ownerToken { payload["owner"] = token }
+    return payload
   }
 
   private func sharePayload(_ share: MirrorSession.Share) -> [String: Any] {
@@ -322,6 +385,7 @@ public final class AppShareMirrorModule: Module {
     ]
   }
 
+  @MainActor
   private func sendConnection(_ state: MirrorSession.Connection) {
     sendEvent("onConnectionStateChanged", connectionPayload(state))
   }

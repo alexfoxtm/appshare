@@ -1,25 +1,7 @@
-/**
- * Subscribes the Mirror route to the existing connected session (§4.1–§4.3),
- * round 2/3: subscribe-before-read with stale/rejected getter protection.
- *
- * Ordering: listeners install first, then each getter is read on its own —
- * one rejected getter no longer skips the subscriptions, and a stop, close
- * or replacement landing between a getter and its subscription is caught by
- * the event and wins over the stale getter value.
- *
- * Ownership: every mutating action re-checks the live connection before each
- * native call and fails closed on mismatch, so a confirmation opened for Mac
- * A can never stop or disconnect Mac B — including when B replaces A between
- * the two awaited commands of Disconnect. Pending actions invalidate when
- * the connection identity or actionability changes. The module exposes no
- * native generation, so this is best-effort JS gating, not atomicity: true
- * ownership belongs to the native side (integration dependency).
- *
- * No fake APIs: input-mode and key send stay absent, and Spaces come only
- * from what native puts in `Sources` (this hook never invents an offer).
- */
+import { msg } from "gt-react-native";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { m } from "../../i18n/messages";
 
 import {
   getAppShareMirror,
@@ -29,10 +11,8 @@ import {
   type Sources,
   type WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
-import {
-  isConnectionActionable,
-  shouldInvalidatePending,
-} from "./mirrorGuards.ts";
+import { isConnectionActionable, shouldInvalidatePending } from "./mirrorGuards.ts";
+import { describeMirrorError } from "./mirrorCopy.ts";
 
 export type MirrorSessionSnapshot = {
   readonly connection: ConnectionState | null;
@@ -55,27 +35,35 @@ export type MirrorActionResult =
   | { readonly ok: true; readonly confirmed: ShareState | null }
   | { readonly ok: false; readonly message: string };
 
-/**
- * Ownership captured when an intent starts (e.g. when the Disconnect dialog
- * opens). Checked synchronously before the confirm acts, so an observed
- * replacement — including same-Mac reattachment, whose close event already
- * bumped the generation — fails closed instead of tearing down the new
- * connection.
- */
-export type MirrorActionToken = { readonly macId: string; readonly gen: number };
+export type MirrorActionToken = {
+  readonly macId: string;
+  readonly gen: number;
+  readonly owner: string | undefined;
+};
+
+function ownerOf(connection: ConnectionState | null): string | undefined {
+  return connection && "owner" in connection ? connection.owner : undefined;
+}
+
+function releaseAttempt(attempt: string): void {
+  void getAppShareMirror()
+    .releaseRoute(attempt)
+    .catch(() => {});
+}
 
 function toMessage(value: unknown): string {
-  if (isMirrorError(value)) return value.message;
-  return value instanceof Error ? value.message : "Something went wrong.";
+  // The code is a stable literal; the bridge message is never rendered.
+  if (isMirrorError(value)) return describeMirrorError(value.code);
+  return m(msg("Something went wrong."));
 }
 
 function unavailableLine(sources: Sources): string | null {
-  if (sources.unavailable === "macLocked") return "Mac is locked";
-  if (sources.unavailable === "otherUserOnScreen") return "Another user is on screen";
+  if (sources.unavailable === "macLocked") return m(msg("Mac is locked"));
+  if (sources.unavailable === "otherUserOnScreen") return m(msg("Another user is on screen"));
   return null;
 }
 
-export function useMirrorSession(macId: string) {
+export function useMirrorSession(macId: string, active = true, isRouteActive?: () => boolean) {
   const [snapshot, setSnapshot] = useState<MirrorSessionSnapshot>({
     connection: null,
     sources: null,
@@ -88,11 +76,51 @@ export function useMirrorSession(macId: string) {
   const [disconnecting, setDisconnecting] = useState(false);
   const [retry, setRetry] = useState(0);
   const genRef = useRef(0);
+  /** Latest connection seen by an event or a getter, across effect runs. */
+  const connectionRef = useRef<ConnectionState | null>(null);
+  const attemptRef = useRef<string | null>(null);
+  const activeRef = useRef(active);
+  const connectAttemptedRef = useRef(false);
+  const tryConnectRef = useRef<() => void>(() => {});
+  const mayAct = useCallback(
+    () => activeRef.current && (isRouteActive?.() ?? true),
+    [isRouteActive],
+  );
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes native route admission with focus
+  useLayoutEffect(() => {
+    activeRef.current = active;
+    if (active) {
+      tryConnectRef.current();
+      return;
+    }
+    genRef.current += 1;
+    const attempt = attemptRef.current;
+    const live = connectionRef.current;
+    if (attempt !== null && !(live?.phase === "connected" && live.owner === attempt)) {
+      attemptRef.current = null;
+      releaseAttempt(attempt);
+      setSnapshot((prev) => ({ ...prev, error: m(msg("Mirror paused. Try again to connect.")) }));
+    }
+  }, [active, macId]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases the exact native attempt on removal
+  useLayoutEffect(() => {
+    return () => {
+      activeRef.current = false;
+      genRef.current += 1;
+      const attempt = attemptRef.current;
+      attemptRef.current = null;
+      if (attempt !== null) releaseAttempt(attempt);
+    };
+  }, [macId]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the native session subscription in step while the route mounts
   useEffect(() => {
     let alive = true;
+    let snapshotReady = false;
     genRef.current += 1;
-    const connRef: { current: ConnectionState | null } = { current: null };
+    connectAttemptedRef.current = false;
     // Channels that received an event after subscribing; stale getter values
     // for those channels are dropped in favour of the event state.
     const eventSeen = { connection: false, sources: false, share: false };
@@ -107,8 +135,10 @@ export function useMirrorSession(macId: string) {
       api.addListener("onConnectionStateChanged", (connection) => {
         if (!alive) return;
         eventSeen.connection = true;
-        if (shouldInvalidatePending(connRef.current, connection, macId)) genRef.current += 1;
-        connRef.current = connection;
+        if (shouldInvalidatePending(connectionRef.current, connection, macId)) {
+          genRef.current += 1;
+        }
+        connectionRef.current = connection;
         setSnapshot((prev) => ({ ...prev, connection }));
       }),
       api.addListener("onSourcesChanged", (sources) => {
@@ -126,6 +156,46 @@ export function useMirrorSession(macId: string) {
         setSnapshot((prev) => ({ ...prev, share }));
       }),
     ];
+    const tryConnect = () => {
+      if (!alive || !snapshotReady || connectAttemptedRef.current || !mayAct()) return;
+      const current = connectionRef.current;
+      if (current === null) return;
+      connectAttemptedRef.current = true;
+      if (ownerOf(current) !== undefined) return;
+      const generation = genRef.current;
+      void (async () => {
+        let attempt: string | undefined;
+        try {
+          attempt = await api.prepareRoute(macId);
+          if (
+            !alive ||
+            generation !== genRef.current ||
+            !mayAct() ||
+            ownerOf(connectionRef.current)
+          ) {
+            releaseAttempt(attempt);
+            if (alive && connectionRef.current === current) {
+              setSnapshot((prev) => ({
+                ...prev,
+                error: m(msg("Mirror paused. Try again to connect.")),
+              }));
+            }
+            return;
+          }
+          attemptRef.current = attempt;
+          await api.connectRoute(macId, attempt);
+        } catch (error) {
+          if (!alive || !mayAct()) return;
+          if (attempt !== undefined && attemptRef.current !== attempt) return;
+          if (attempt !== undefined) attemptRef.current = null;
+          const latest = connectionRef.current;
+          if (latest !== current && (attempt === undefined || ownerOf(latest) !== attempt)) return;
+          if (attempt === undefined && genRef.current !== generation) return;
+          setSnapshot((prev) => ({ ...prev, error: toMessage(error) }));
+        }
+      })();
+    };
+    tryConnectRef.current = tryConnect;
     // Each getter stands alone: one rejection must not skip the others.
     void (async () => {
       const [connection, sources, share] = await Promise.all([
@@ -134,15 +204,17 @@ export function useMirrorSession(macId: string) {
         api.getShareState().catch(() => null),
       ]);
       if (!alive) return;
+      // Fresh only: a failed getter with no event never admits a connect from
+      // a value retained by an earlier run.
+      const nextConnection = eventSeen.connection ? connectionRef.current : connection;
+      if (nextConnection !== null) connectionRef.current = nextConnection;
+      snapshotReady = nextConnection !== null;
       setSnapshot((prev) => {
-        const nextConnection =
-          eventSeen.connection || connection === null ? prev.connection : connection;
         const nextSources = eventSeen.sources || sources === null ? prev.sources : sources;
         const nextShare = eventSeen.share || share === null ? prev.share : share;
         const failed = connection === null || sources === null || share === null;
-        if (nextConnection !== null) connRef.current = nextConnection;
         return {
-          connection: nextConnection,
+          connection: nextConnection ?? prev.connection,
           sources: nextSources,
           share: nextShare,
           loading: false,
@@ -150,30 +222,42 @@ export function useMirrorSession(macId: string) {
           unavailableNotice: nextSources ? unavailableLine(nextSources) : null,
         };
       });
+      tryConnect();
     })();
     return () => {
       alive = false;
       // Invalidate pending work synchronously at unmount: a check captured
       // before this cleanup must not act after the route is gone.
       genRef.current += 1;
+      tryConnectRef.current = () => {};
       for (const listener of listeners) listener.remove();
     };
-  }, [macId, retry]);
+  }, [macId, retry, mayAct]);
 
   const reload = useCallback(() => {
+    const live = connectionRef.current;
+    const attempt = attemptRef.current;
+    if (attempt !== null && !(live?.phase === "connected" && live.owner === attempt)) {
+      attemptRef.current = null;
+      releaseAttempt(attempt);
+    }
     setSnapshot((prev) => ({ ...prev, loading: true, error: null }));
     setRetry((value) => value + 1);
   }, []);
 
   /** Capture the current ownership for an intent that confirms later. */
   const captureToken = useCallback((): MirrorActionToken => {
-    return { macId, gen: genRef.current };
+    return { macId, gen: genRef.current, owner: ownerOf(connectionRef.current) };
   }, [macId]);
 
   /** Fail closed: verify this route still owns the live connection. */
   const checkOwnership = useCallback(
-    async (token: { readonly macId: string; readonly gen: number }): Promise<string | null> => {
-      if (genRef.current !== token.gen) {
+    async (token: MirrorActionToken): Promise<string | null> => {
+      if (
+        !mayAct() ||
+        genRef.current !== token.gen ||
+        ownerOf(connectionRef.current) !== token.owner
+      ) {
         return "The connection changed. Nothing was sent.";
       }
       let current: ConnectionState;
@@ -182,22 +266,30 @@ export function useMirrorSession(macId: string) {
       } catch {
         return "Could not confirm the connection. Nothing was sent.";
       }
-      if (!isConnectionActionable(current, token.macId)) {
+      if (!isConnectionActionable(current, token.macId) || token.owner === undefined) {
         return "This Mac is no longer connected. Nothing was sent.";
+      }
+      if (
+        !mayAct() ||
+        genRef.current !== token.gen ||
+        ownerOf(current) !== token.owner ||
+        ownerOf(connectionRef.current) !== token.owner
+      ) {
+        return "The connection changed. Nothing was sent.";
       }
       return null;
     },
-    [],
+    [mayAct],
   );
 
   const runAction = useCallback(
-    async (work: (token: { macId: string; gen: number }) => Promise<ShareState | null>) => {
-      const token = { macId, gen: genRef.current };
+    async (work: () => Promise<ShareState | null>) => {
+      const token = captureToken();
       const blocked = await checkOwnership(token);
       if (blocked !== null) return { ok: false as const, message: blocked };
       setActing(true);
       try {
-        const confirmed = await work(token);
+        const confirmed = await work();
         return { ok: true as const, confirmed };
       } catch (value) {
         return { ok: false as const, message: toMessage(value) };
@@ -205,7 +297,7 @@ export function useMirrorSession(macId: string) {
         setActing(false);
       }
     },
-    [checkOwnership, macId],
+    [captureToken, checkOwnership],
   );
 
   const confirmShare = useCallback(async (): Promise<ShareState | null> => {
@@ -262,36 +354,19 @@ export function useMirrorSession(macId: string) {
     [],
   );
 
-  /**
-   * Disconnect fails closed: the captured token is checked synchronously
-   * first (a replacement observed after the dialog opened aborts here,
-   * including same-Mac reattachment), then ownership is re-checked before
-   * `stopSharing`, and re-checked again before `disconnect`, so Mac B is
-   * never stopped or disconnected by Mac A's stale confirmation. Teardown
-   * stays out of the share-action lane: a pending first frame never blocks
-   * this path, and this path never blocks share switches. A rejected stop
-   * skips disconnect and leaves the explicit Disconnect usable for a retry.
-   */
   const stopAndDisconnect = useCallback(
-    async (token?: MirrorActionToken): Promise<string | null> => {
-      if (token !== undefined) {
-        if (token.macId !== macId || token.gen !== genRef.current) {
-          return "The connection changed. Nothing was sent.";
-        }
-      }
-      const live = { macId, gen: genRef.current };
-      const blocked = await checkOwnership(live);
+    async (token = captureToken()): Promise<string | null> => {
+      if (token.macId !== macId) return "The connection changed. Nothing was sent.";
+      const blocked = await checkOwnership(token);
       if (blocked !== null) return blocked;
+      const { owner } = token;
+      if (owner === undefined) return "This Mac is no longer connected. Nothing was sent.";
       setDisconnecting(true);
       try {
-        try {
-          await getAppShareMirror().stopSharing();
-        } catch (value) {
-          return toMessage(value);
-        }
-        const reblocked = await checkOwnership(live);
-        if (reblocked !== null) return reblocked;
-        await getAppShareMirror().disconnect();
+        const api = getAppShareMirror();
+        await api.stopSharingRoute(owner);
+        // Stop may retire this connection. The same token fences the second call.
+        await api.disconnectRoute(owner);
         return null;
       } catch (value) {
         return toMessage(value);
@@ -299,7 +374,7 @@ export function useMirrorSession(macId: string) {
         setDisconnecting(false);
       }
     },
-    [checkOwnership, macId],
+    [captureToken, checkOwnership, macId],
   );
 
   const sources = snapshot.sources ?? emptySources;

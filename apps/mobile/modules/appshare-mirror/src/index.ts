@@ -4,22 +4,21 @@
  * the picture and takes touches (§4.4).
  *
  * One connection at a time. One mirror view attached to it at a time. The
- * same calls run on iPhone, iPad and Galaxy: the caller has no platform
- * branch. Sizes are layout units (points on iPhone/iPad, dp on Galaxy).
+ * legacy calls run on iPhone, iPad and Galaxy. The Home route checks the
+ * optional route capability before use. Native sizes are layout units.
  *
  * Every call returns a Promise; a rejected Promise carries a `MirrorError`.
  * Every module event has a matching `get…()` that returns the current value,
  * so a screen that mounts late never waits for an event.
  */
 
-import { createElement, useImperativeHandle, useRef } from "react";
+import { createElement, useImperativeHandle, useMemo, useRef } from "react";
 import type { ComponentType, Ref, RefObject } from "react";
 import type { NativeSyntheticEvent, ViewProps } from "react-native";
-import { requireNativeModule, requireNativeView } from "expo";
+import { requireNativeView, requireOptionalNativeModule } from "expo";
 
 import type {
   ConnectionState,
-  Display,
   Mac,
   MirrorError,
   ShareState,
@@ -62,8 +61,19 @@ export type AppShareMirrorModule = {
   startDiscovery: () => Promise<void>;
   stopDiscovery: () => Promise<void>;
   getMacs: () => Promise<Mac[]>;
+  /**
+   * Read-only configuration check for the Home Mirror entry. True only on a
+   * build where the native Home binding installed (its flag is on and the
+   * platform supports it); absent where the platform has no Home Mirror.
+   */
+  isHomeMirrorAvailable?: () => Promise<boolean>;
   connect: (macId: string) => Promise<{ macId: string; macName: string }>;
   disconnect: () => Promise<void>;
+  prepareRoute: (macId: string) => Promise<string>;
+  connectRoute: (macId: string, attempt: string) => Promise<{ macId: string; macName: string }>;
+  releaseRoute: (attempt: string) => Promise<void>;
+  stopSharingRoute: (owner: string) => Promise<void>;
+  disconnectRoute: (owner: string) => Promise<void>;
   getConnectionState: () => Promise<ConnectionState>;
   getSources: () => Promise<Sources>;
   shareScreen: (opts?: { displayId?: string; control?: boolean }) => Promise<void>;
@@ -82,43 +92,106 @@ export type AppShareMirrorModule = {
   ) => { remove: () => void };
 };
 
-let cachedNativeModule: AppShareMirrorModule | undefined;
+let cachedNativeModule: AppShareMirrorModule | null | undefined;
 
-function nativeModule(): AppShareMirrorModule {
-  cachedNativeModule ??= requireNativeModule<AppShareMirrorModule>("AppShareMirror");
+/**
+ * The Expo module, resolved at most once. Null when this build did not link
+ * it, so importing this file never throws and every call stays inert.
+ */
+function optionalNativeModule(): AppShareMirrorModule | null {
+  if (cachedNativeModule === undefined) {
+    cachedNativeModule =
+      requireOptionalNativeModule<AppShareMirrorModule>("AppShareMirror") ?? null;
+  }
   return cachedNativeModule;
+}
+
+/**
+ * Run one native method. A missing module or method rejects with the same
+ * normalized `{ code, message }` shape as a native failure instead of
+ * throwing a TypeError.
+ */
+function invoke<T>(name: keyof AppShareMirrorModule, args: unknown[] = []): Promise<T> {
+  const native = optionalNativeModule();
+  const method = native?.[name];
+  if (native === null || typeof method !== "function") {
+    return Promise.reject(
+      normalizeMirrorError({
+        code: "notConnected",
+        message: "The mirror module is not available.",
+      }),
+    );
+  }
+  return call(() => (method as (...values: unknown[]) => Promise<T>).apply(native, args));
 }
 
 let cachedModuleFacade: AppShareMirrorModule | undefined;
 
 /**
  * The native module with every promise rejection normalized to a bare
- * `{ code, message }` (see `normalizeMirrorError`). `addListener` stays
- * forwarded on the native receiver: spreading the module into a plain
- * object would drop the emitter prototype's `addListener`.
+ * `{ code, message }` (see `normalizeMirrorError`). Absent module or methods
+ * reject the same way; `addListener` is a no-op subscription when absent.
  */
 export function getAppShareMirror(): AppShareMirrorModule {
-  const native = nativeModule();
   cachedModuleFacade ??= {
-    startDiscovery: () => call(() => native.startDiscovery()),
-    stopDiscovery: () => call(() => native.stopDiscovery()),
-    getMacs: () => call(() => native.getMacs()),
-    connect: (macId) => call(() => native.connect(macId)),
-    disconnect: () => call(() => native.disconnect()),
-    getConnectionState: () => call(() => native.getConnectionState()),
-    getSources: () => call(() => native.getSources()),
-    shareScreen: (opts) => call(() => native.shareScreen(opts)),
-    requestWindowChoices: (opts) => call(() => native.requestWindowChoices(opts)),
-    shareWindowChoice: (opts) => call(() => native.shareWindowChoice(opts)),
-    shareWindowId: (opts) => call(() => native.shareWindowId(opts)),
-    stopSharing: () => call(() => native.stopSharing()),
-    getShareState: () => call(() => native.getShareState()),
+    startDiscovery: () => invoke("startDiscovery"),
+    stopDiscovery: () => invoke("stopDiscovery"),
+    getMacs: () => invoke("getMacs"),
+    isHomeMirrorAvailable: () => {
+      const native = optionalNativeModule();
+      if (typeof native?.isHomeMirrorAvailable !== "function") return Promise.resolve(false);
+      return call(() => native.isHomeMirrorAvailable!());
+    },
+    connect: (macId) => invoke("connect", [macId]),
+    disconnect: () => invoke("disconnect"),
+    prepareRoute: (macId) => invoke("prepareRoute", [macId]),
+    connectRoute: (macId, attempt) => invoke("connectRoute", [macId, attempt]),
+    releaseRoute: (attempt) => invoke("releaseRoute", [attempt]),
+    stopSharingRoute: (owner) => invoke("stopSharingRoute", [owner]),
+    disconnectRoute: (owner) => invoke("disconnectRoute", [owner]),
+    getConnectionState: () => invoke("getConnectionState"),
+    getSources: () => invoke("getSources"),
+    shareScreen: (opts) => invoke("shareScreen", [opts]),
+    requestWindowChoices: (opts) => invoke("requestWindowChoices", [opts]),
+    shareWindowChoice: (opts) => invoke("shareWindowChoice", [opts]),
+    shareWindowId: (opts) => invoke("shareWindowId", [opts]),
+    stopSharing: () => invoke("stopSharing"),
+    getShareState: () => invoke("getShareState"),
     addListener: <E extends keyof MirrorNativeEvents>(
       eventName: E,
       listener: (event: Parameters<MirrorNativeEvents[E]>[0]["nativeEvent"]) => void,
-    ) => native.addListener(eventName, listener),
+    ) => {
+      const native = optionalNativeModule();
+      if (native === null || typeof native.addListener !== "function") {
+        return { remove: () => {} };
+      }
+      return native.addListener(eventName, listener);
+    },
   };
   return cachedModuleFacade;
+}
+
+/**
+ * Whether this build has the native Home Mirror installed. False when the
+ * module or the function is absent, so the JS entry stays disabled by
+ * default and never queries status or saved Macs first.
+ */
+export async function isHomeMirrorAvailable(): Promise<boolean> {
+  try {
+    const native = optionalNativeModule();
+    const hasRoute = (
+      [
+        "prepareRoute",
+        "connectRoute",
+        "releaseRoute",
+        "stopSharingRoute",
+        "disconnectRoute",
+      ] as const
+    ).every((name) => typeof native?.[name] === "function");
+    return hasRoute && (await getAppShareMirror().isHomeMirrorAvailable?.()) === true;
+  } catch {
+    return false;
+  }
 }
 
 export type AppShareMirrorViewProps = ViewProps & {
@@ -144,14 +217,27 @@ export type AppShareMirrorViewProps = ViewProps & {
 export type AppShareMirrorViewHandle = {
   getViewport: () => Promise<Viewport>;
   fit: (opts?: { animated?: boolean }) => Promise<Viewport>;
-  setZoom: (zoom: number, opts?: { anchor?: { x: number; y: number }; animated?: boolean }) => Promise<Viewport>;
-  zoomBy: (factor: number, opts?: { anchor?: { x: number; y: number }; animated?: boolean }) => Promise<Viewport>;
+  setZoom: (
+    zoom: number,
+    opts?: { anchor?: { x: number; y: number }; animated?: boolean },
+  ) => Promise<Viewport>;
+  zoomBy: (
+    factor: number,
+    opts?: { anchor?: { x: number; y: number }; animated?: boolean },
+  ) => Promise<Viewport>;
 };
 
-let nativeMirrorView: ComponentType<AppShareMirrorViewProps> | undefined;
+let nativeMirrorView: ComponentType<AppShareMirrorViewProps> | null | undefined;
 
-function nativeView(): ComponentType<AppShareMirrorViewProps> {
-  nativeMirrorView ??= requireNativeView<AppShareMirrorViewProps>("AppShareMirror", "Mirror");
+/** The native view, or null when this build did not link it. */
+function optionalNativeView(): ComponentType<AppShareMirrorViewProps> | null {
+  if (nativeMirrorView === undefined) {
+    try {
+      nativeMirrorView = requireNativeView<AppShareMirrorViewProps>("AppShareMirror", "Mirror");
+    } catch {
+      nativeMirrorView = null;
+    }
+  }
   return nativeMirrorView;
 }
 
@@ -188,7 +274,9 @@ function AppShareMirrorViewWithCommands(props: AppShareMirrorViewProps) {
     }),
     [ref],
   );
-  return createElement(nativeView(), { ...rest, ref: innerRef });
+  const Native = useMemo(() => optionalNativeView(), []);
+  if (Native === null) return null;
+  return createElement(Native, { ...rest, ref: innerRef });
 }
 
 let cachedView: ComponentType<AppShareMirrorViewProps> | undefined;
@@ -198,9 +286,7 @@ export function getAppShareMirrorView(): ComponentType<AppShareMirrorViewProps> 
   return cachedView;
 }
 
-export type ShareWindowOptions =
-  | { offerId: string; choiceId: string }
-  | { windowId: number };
+export type ShareWindowOptions = { offerId: string; choiceId: string } | { windowId: number };
 
 /**
  * The documented module value: every call in §4.1–§4.3, the matching
@@ -212,33 +298,15 @@ export type AppShareMirrorApi = AppShareMirrorModule & {
 };
 
 function bindAppShareMirror(): AppShareMirrorApi {
-  // Single wrap: `native` here is the raw module, so each promise is
-  // normalized exactly once. `addListener` stays on the native receiver.
-  const native = nativeModule();
+  // One safe facade for both exports: the module is optional, every call is
+  // normalized exactly once, and `addListener` degrades to a no-op.
+  const api = getAppShareMirror();
   return {
-    startDiscovery: () => call(() => native.startDiscovery()),
-    stopDiscovery: () => call(() => native.stopDiscovery()),
-    getMacs: () => call(() => native.getMacs()),
-    connect: (macId) => call(() => native.connect(macId)),
-    disconnect: () => call(() => native.disconnect()),
-    getConnectionState: () => call(() => native.getConnectionState()),
-    getSources: () => call(() => native.getSources()),
-    shareScreen: (opts) => call(() => native.shareScreen(opts)),
-    requestWindowChoices: (opts) => call(() => native.requestWindowChoices(opts)),
-    shareWindowChoice: (opts) => call(() => native.shareWindowChoice(opts)),
-    shareWindowId: (opts) => call(() => native.shareWindowId(opts)),
-    stopSharing: () => call(() => native.stopSharing()),
-    getShareState: () => call(() => native.getShareState()),
-    addListener: <E extends keyof MirrorNativeEvents>(
-      eventName: E,
-      listener: (event: Parameters<MirrorNativeEvents[E]>[0]["nativeEvent"]) => void,
-    ) => native.addListener(eventName, listener),
+    ...api,
     shareWindow: (opts) =>
-      call(() =>
-        "windowId" in opts
-          ? native.shareWindowId({ windowId: opts.windowId })
-          : native.shareWindowChoice({ offerId: opts.offerId, choiceId: opts.choiceId }),
-      ),
+      "windowId" in opts
+        ? api.shareWindowId({ windowId: opts.windowId })
+        : api.shareWindowChoice({ offerId: opts.offerId, choiceId: opts.choiceId }),
   };
 }
 
@@ -254,7 +322,9 @@ export const AppShareMirrorView: ComponentType<AppShareMirrorViewProps> = getApp
  * already exposes these on its imperative ref; use this helper only for a
  * view handle obtained another way.
  */
-export function getAppShareMirrorViewCommands(view: AppShareMirrorViewHandle): AppShareMirrorViewHandle {
+export function getAppShareMirrorViewCommands(
+  view: AppShareMirrorViewHandle,
+): AppShareMirrorViewHandle {
   return {
     getViewport: () => call(() => view.getViewport()),
     fit: (opts) => call(() => view.fit(opts)),

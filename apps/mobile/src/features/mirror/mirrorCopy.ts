@@ -1,0 +1,79 @@
+/** Fixed local copy for Mirror state, keyed by the native reason and error
+ * literals. Bridge messages are never rendered; an unknown literal gets a
+ * neutral line. Resolved at call time so the screen's language applies. */
+
+import { msg } from "gt-react-native";
+
+import { m } from "../../i18n/messages";
+import type { CloseReason, MirrorError } from "../../../modules/appshare-mirror/src/index.ts";
+
+const closeReasonCopy: Record<CloseReason, () => string> = {
+  userDisconnected: () => m(msg("You disconnected.")),
+  macQuit: () => m(msg("The Mac stopped sharing.")),
+  macSleeping: () => m(msg("The Mac went to sleep.")),
+  macRestarting: () => m(msg("The Mac is restarting.")),
+  removed: () => m(msg("This Mac was removed.")),
+  pairingRequired: () => m(msg("Pair with this Mac again.")),
+  updateRequired: () => m(msg("Update AppShare to keep mirroring.")),
+  busy: () => m(msg("The Mac is busy.")),
+  networkLost: () => m(msg("Lost the connection to the Mac.")),
+  refused: () => m(msg("The Mac refused the connection.")),
+  timeout: () => m(msg("The Mac did not answer in time.")),
+  appBackgrounded: () => m(msg("Mirroring stopped when the app went to the background.")),
+  moduleInactive: () => m(msg("Mirror is unavailable in this app session.")),
+  moduleReplaced: () => m(msg("Mirror restarted in the app.")),
+  moduleDestroyed: () => m(msg("This app session ended.")),
+  cancelled: () => m(msg("Cancelled.")),
+};
+
+/** One line for a close reason; null stays null. */
+export function describeCloseReason(reason: string | null): string | null {
+  if (reason === null) return null;
+  return closeReasonCopy[reason as CloseReason]?.() ?? m(msg("The connection closed."));
+}
+
+const errorCopy: Partial<Record<MirrorError["code"], () => string>> = {
+  notConnected: () => m(msg("Not connected to this Mac.")),
+  pairingRequired: () => m(msg("Pair with this Mac first.")),
+  macOffline: () => m(msg("This Mac is offline.")),
+  networkSignedOut: () => m(msg("Sign in again to reach this Mac.")),
+  updateRequired: () => m(msg("Update AppShare to keep mirroring.")),
+  busy: () => m(msg("The Mac is busy.")),
+  timeout: () => m(msg("The Mac did not answer in time.")),
+  cancelled: () => m(msg("Cancelled.")),
+  notOffered: () => m(msg("The Mac is not offering a mirror right now.")),
+  offerExpired: () => m(msg("That list is no longer live.")),
+  denied: () => m(msg("The Mac did not allow this.")),
+  macLocked: () => m(msg("The Mac is locked.")),
+  noPicture: () => m(msg("There is no picture yet.")),
+  superseded: () => m(msg("A newer connection took its place.")),
+  homeRouteUnavailable: () => m(msg("This saved Mac isn’t available on your local network.")),
+  homeRouteAmbiguous: () => m(msg("More than one local route was found for this Mac.")),
+  homeIdentityUnavailable: () => m(msg("This device’s pairing identity is unavailable.")),
+  homePinMismatch: () => m(msg("The Mac’s identity does not match the saved pairing.")),
+  homeProtocolMismatch: () => m(msg("The Mac did not negotiate the expected AppShare protocol.")),
+  connectionFailed: () => m(msg("The connection to this Mac failed.")),
+  appBackgrounded: () => m(msg("Mirror closes when the app goes to the background.")),
+  moduleInactive: () => m(msg("Mirror is unavailable in this app session.")),
+  moduleReplaced: () => m(msg("Mirror restarted in the app.")),
+  moduleDestroyed: () => m(msg("This app session ended.")),
+};
+
+/** One line for a native error code, never its bridge message. */
+export function describeMirrorError(code: string): string {
+  return errorCopy[code as MirrorError["code"]]?.() ?? m(msg("Something went wrong."));
+}
+
+const shareEndReasonCopy: Record<string, () => string> = {
+  stopped: () => m(msg("Sharing stopped.")),
+  windowClosed: () => m(msg("The shared window closed.")),
+  macLocked: () => m(msg("The Mac locked.")),
+  revoked: () => m(msg("The Mac stopped sharing.")),
+  connectionClosed: () => m(msg("The connection closed.")),
+};
+
+/** One line for a share-end reason; null stays null. */
+export function describeShareEndReason(reason: string | null): string | null {
+  if (reason === null) return null;
+  return shareEndReasonCopy[reason]?.() ?? m(msg("Sharing ended."));
+}

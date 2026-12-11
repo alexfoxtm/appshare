@@ -83,11 +83,14 @@ final class MirrorSession {
   private struct ConnectionOwner {
     var epoch = 0
     var admission: MirrorModuleLifecycle.Admission?
+    var routeAttempt: String?
   }
 
   private let connectionOwner = OSAllocatedUnfairLock(initialState: ConnectionOwner())
   private var connectEpoch: Int { connectionOwner.withLock { $0.epoch } }
   private let viewOnly: Bool
+  private var routeSequence: UInt64 = 0
+  private var pendingRoute: (token: String, macId: String, admission: MirrorModuleLifecycle.Admission?)?
   private var closing = false
   private var link: (any MirrorLink)?
   private var transportTurn: Task<Result<[String: String], MirrorModuleError>, Never>?
@@ -113,11 +116,30 @@ final class MirrorSession {
     connectionOwner.withLock { $0.epoch == owner && $0.admission?.failure == nil }
   }
 
+  var ownerToken: String? {
+    guard hasLiveOwner else { return nil }
+    return connectionOwner.withLock { owner in
+      guard owner.admission?.failure == nil else { return nil }
+      return owner.routeAttempt ?? "legacy-\(owner.epoch)"
+    }
+  }
+
+  private var hasLiveOwner: Bool {
+    guard !closing else { return false }
+    switch connection {
+    case .connecting, .connected, .reconnecting: return true
+    case .idle, .closed: return false
+    }
+  }
+
   @discardableResult
-  private func advanceEpoch(admission: MirrorModuleLifecycle.Admission? = nil) -> Int {
+  private func advanceEpoch(
+    admission: MirrorModuleLifecycle.Admission? = nil, routeAttempt: String? = nil
+  ) -> Int {
     connectionOwner.withLock { owner in
       owner.epoch += 1
       owner.admission = admission
+      owner.routeAttempt = routeAttempt
       return owner.epoch
     }
   }
@@ -138,19 +160,68 @@ final class MirrorSession {
   func connect(macId: String, macName: String, admission: MirrorModuleLifecycle.Admission? = nil)
     async throws -> [String: String]
   {
+    let turn = try beginConnect(macId: macId, macName: macName, admission: admission, routeAttempt: nil)
+    return try await turn.value.get()
+  }
+
+  func prepareRoute(macId: String, admission: MirrorModuleLifecycle.Admission? = nil) throws -> String {
+    if let failure = admission?.failure { throw failure }
+    guard routeSequence < UInt64.max else { throw MirrorModuleError.cancelled }
+    routeSequence += 1
+    let token = "route-\(routeSequence)"
+    // Only this reservation can be admitted. Replacing or releasing it invalidates
+    // the old token permanently, even if its bridge call has yet to run.
+    pendingRoute = (token, macId, admission)
+    return token
+  }
+
+  func connectRoute(macId: String, attempt: String, admission: MirrorModuleLifecycle.Admission? = nil)
+    async throws -> [String: String]
+  {
+    guard let pendingRoute, pendingRoute.token == attempt,
+      pendingRoute.macId == macId, pendingRoute.admission === admission
+    else { throw MirrorModuleError.cancelled }
+    self.pendingRoute = nil
+    retireEndedAdmission()
+    guard !hasLiveOwner else { throw MirrorModuleError.superseded }
+    let turn = try beginConnect(macId: macId, macName: macId, admission: admission, routeAttempt: attempt)
+    return try await turn.value.get()
+  }
+
+  func releaseRoute(_ attempt: String) async {
+    if pendingRoute?.token == attempt { pendingRoute = nil }
+    guard connectionOwner.withLock({ $0.routeAttempt == attempt }) else { return }
+    await closeConnection(expectedEpoch: connectEpoch, reason: "userDisconnected")?.value
+  }
+
+  func disconnectRoute(_ token: String) async {
+    guard ownerToken == token else { return }
+    await closeConnection(expectedEpoch: connectEpoch, reason: "userDisconnected")?.value
+  }
+
+  func stopSharingRoute(_ token: String) async {
+    guard ownerToken == token, pendingShare != nil || runningPicture != nil else { return }
+    await closeConnection(expectedEpoch: connectEpoch, reason: "userDisconnected")?.value
+  }
+
+  private func beginConnect(
+    macId: String, macName: String, admission: MirrorModuleLifecycle.Admission?, routeAttempt: String?
+  ) throws -> Task<Result<[String: String], MirrorModuleError>, Never> {
     guard let transport else { throw MirrorModuleError.notConnected }
     if let failure = admission?.failure { throw failure }
-    let owner = advanceEpoch(admission: admission)
+    let owner = advanceEpoch(admission: admission, routeAttempt: routeAttempt)
     closing = false
     _ = retireConnection(error: .cancelled)
-    connection = .connecting(macId: macId)
+    let opening = Connection.connecting(macId: macId)
+    if connection == opening { onConnection?(opening) }
+    else { connection = opening }
     let previous = transportTurn
     let turn = Task { @MainActor in
       _ = await previous?.value
       return await self.open(transport, owner: owner, admission: admission, macId: macId, macName: macName)
     }
     transportTurn = turn
-    return try await turn.value.get()
+    return turn
   }
 
   private func open(

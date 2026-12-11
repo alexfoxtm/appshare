@@ -28,9 +28,15 @@ export type Mac = {
 
 export type ConnectionState =
   | { phase: "idle" }
-  | { phase: "connecting"; macId: MacId }
-  | { phase: "connected"; macId: MacId; macName: string; route: "nearby" | "network" | "address" }
-  | { phase: "reconnecting"; macId: MacId; attempt: number }
+  | { phase: "connecting"; macId: MacId; owner?: string }
+  | {
+      phase: "connected";
+      macId: MacId;
+      owner?: string;
+      macName: string;
+      route: "nearby" | "network" | "address";
+    }
+  | { phase: "reconnecting"; macId: MacId; owner?: string; attempt: number }
   | { phase: "closed"; macId: MacId; reason: CloseReason; message?: string; willRetry: boolean };
 
 export type CloseReason =
@@ -44,7 +50,13 @@ export type CloseReason =
   | "busy"
   | "networkLost"
   | "refused"
-  | "timeout";
+  | "timeout"
+  // The Apple Home lifecycle reasons (`MirrorModuleError.connectionReason`).
+  | "appBackgrounded"
+  | "moduleInactive"
+  | "moduleReplaced"
+  | "moduleDestroyed"
+  | "cancelled";
 
 export type Display = { id: string; name: string };
 
@@ -121,7 +133,10 @@ export type ShareState =
   | { phase: "sharing"; target: "screen"; displayId?: string; picture: Size }
   | { phase: "sharing"; target: "window"; app: string; title: string; picture: Size }
   | { phase: "switching" }
-  | { phase: "ended"; reason: "stopped" | "windowClosed" | "macLocked" | "revoked" | "connectionClosed" };
+  | {
+      phase: "ended";
+      reason: "stopped" | "windowClosed" | "macLocked" | "revoked" | "connectionClosed";
+    };
 
 export type Viewport = {
   /** A frame of the current share is drawn. */
@@ -169,8 +184,19 @@ export type MirrorError = {
     | "denied"
     | "macLocked"
     | "noPicture"
-    | "superseded";
-  /** Safe to show. */
+    | "superseded"
+    // The Apple Home route and lifecycle codes (`MirrorModuleError.code`).
+    | "homeRouteUnavailable"
+    | "homeRouteAmbiguous"
+    | "homeIdentityUnavailable"
+    | "homePinMismatch"
+    | "homeProtocolMismatch"
+    | "connectionFailed"
+    | "appBackgrounded"
+    | "moduleInactive"
+    | "moduleReplaced"
+    | "moduleDestroyed";
+  /** Safe to show; the UI prefers fixed local copy keyed by `code`. */
   message: string;
 };
 

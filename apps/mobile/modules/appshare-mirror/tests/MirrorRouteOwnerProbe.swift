@@ -1,0 +1,184 @@
+import Foundation
+
+@MainActor
+private final class RouteSignal {
+  private var fired = false
+  private var waiter: CheckedContinuation<Void, Never>?
+
+  func wait() async {
+    if !fired { await withCheckedContinuation { waiter = $0 } }
+  }
+
+  func fire() {
+    fired = true
+    waiter?.resume()
+    waiter = nil
+  }
+}
+
+@MainActor
+private final class RouteLink: MirrorLink {
+  let closing = RouteSignal()
+  let wrote = RouteSignal()
+  let owner: Int
+  let receive: (MirrorInbound) -> Void
+  var holdClose: RouteSignal?
+  var closes = 0
+
+  init(owner: Int, receive: @escaping (MirrorInbound) -> Void) {
+    self.owner = owner
+    self.receive = receive
+  }
+
+  func send(
+    kind: MirrorWireKind, payload: Data?, authorize: @escaping @MainActor () -> Bool
+  ) async throws {
+    if kind == .viewerModeRequest && authorize() { wrote.fire() }
+  }
+
+  func offerScreen() {
+    let offer = #"{"macName":"Fixture","windows":[],"viewerModes":{"generation":"11111111-1111-4111-8111-111111111111","offered":["mirror"]}}"#
+    receive(MirrorInbound(owner: owner, kind: .windowList, payload: Data(offer.utf8)))
+  }
+
+  func close() async {
+    closing.fire()
+    await holdClose?.wait()
+    closes += 1
+  }
+}
+
+@MainActor
+private final class RouteTransport: MirrorTransport {
+  var links: [RouteLink] = []
+  let opening = RouteSignal()
+  var holdOpen: RouteSignal?
+
+  func open(
+    macId: String, owner: Int,
+    onMessage: @escaping @MainActor (MirrorInbound) -> Void,
+    onClose: @escaping @MainActor (MirrorGoodbye) -> Void
+  ) async throws -> any MirrorLink {
+    let link = RouteLink(owner: owner, receive: onMessage)
+    links.append(link)
+    opening.fire()
+    await holdOpen?.wait()
+    return link
+  }
+}
+
+@main
+@MainActor
+struct MirrorRouteOwnerProbe {
+  private static var assertions = 0
+
+  private static func check(_ condition: Bool, _ label: String) {
+    assertions += 1
+    precondition(condition, label)
+  }
+
+  private static func mainPath() async throws {
+    let session = MirrorSession()
+    let transport = RouteTransport()
+    session.transport = transport
+    let first = try session.prepareRoute(macId: "A")
+    _ = try await session.connectRoute(macId: "A", attempt: first)
+    check(session.ownerToken == first, "A exposes its exact admitted owner")
+
+    let oldLink = transport.links[0]
+    let hold = RouteSignal()
+    oldLink.holdClose = hold
+    let close = Task { await session.disconnectRoute(first) }
+    await oldLink.closing.wait()
+    check(session.ownerToken == nil && oldLink.closes == 0, "A retires immediately and waits for its close")
+
+    let replacement = try session.prepareRoute(macId: "A")
+    _ = try await session.connectRoute(macId: "A", attempt: replacement)
+    let newLink = transport.links[1]
+    check(session.ownerToken == replacement && replacement != first, "Same-Mac replacement gets a new owner")
+
+    newLink.offerScreen()
+    let share = Task { try await session.shareScreen(displayId: nil) }
+    await newLink.wrote.wait()
+
+    await session.releaseRoute(first)
+    await session.stopSharingRoute(first)
+    await session.disconnectRoute(first)
+    hold.fire()
+    await close.value
+    check(oldLink.closes == 1 && newLink.closes == 0, "Old release, Stop and Disconnect affect only A")
+    check(session.ownerToken == replacement, "The held close cannot publish over a replacement")
+
+    await session.stopSharingRoute(replacement)
+    do {
+      try await share.value
+      preconditionFailure("Stop left a pending picture running")
+    } catch let failure as MirrorModuleError {
+      check(failure.code == "cancelled", "Current owner Stop settles its pending share")
+    }
+    await session.disconnectRoute(replacement)
+    check(session.ownerToken == nil && newLink.closes == 1, "Current owner closes exactly once")
+  }
+
+  private static func failurePath() async throws {
+    let session = MirrorSession()
+    let transport = RouteTransport()
+    session.transport = transport
+    let released = try session.prepareRoute(macId: "A")
+    await session.releaseRoute(released)
+    for _ in 0..<32 {
+      let newer = try session.prepareRoute(macId: "A")
+      await session.releaseRoute(newer)
+    }
+    for _ in 0..<2 {
+      do {
+        _ = try await session.connectRoute(macId: "A", attempt: released)
+        preconditionFailure("Released token was accepted")
+      } catch let failure as MirrorModuleError {
+        check(failure.code == "cancelled", "Released token cannot be revived or replayed")
+      }
+    }
+    check(transport.links.isEmpty, "Pre-admission release never opens a link")
+
+    let pending = try session.prepareRoute(macId: "A")
+    let hold = RouteSignal()
+    transport.holdOpen = hold
+    let opening = Task { try await session.connectRoute(macId: "A", attempt: pending) }
+    await transport.opening.wait()
+    let contender = try session.prepareRoute(macId: "A")
+    do {
+      _ = try await session.connectRoute(macId: "A", attempt: contender)
+      preconditionFailure("A second route replaced a live owner")
+    } catch let failure as MirrorModuleError {
+      check(failure.code == "superseded", "An opening owner excludes a competing route")
+    }
+    check(session.ownerToken == pending && transport.links.count == 1, "Live owner stays intact")
+    await session.releaseRoute(pending)
+    hold.fire()
+    do {
+      _ = try await opening.value
+      preconditionFailure("A released open finished successfully")
+    } catch let failure as MirrorModuleError {
+      check(failure.code == "superseded", "Late open cannot revive a released owner")
+    }
+    check(session.ownerToken == nil && transport.links[0].closes == 1, "Late opened link is closed once")
+  }
+
+  private static func run(
+    _ label: String, _ body: @MainActor () async throws -> Void
+  ) async throws {
+    let watchdog = Task.detached {
+      do { try await Task.sleep(for: .seconds(12)) } catch { return }
+      FileHandle.standardError.write(Data("Route owner probe timed out in \(label)\n".utf8))
+      exit(2)
+    }
+    defer { watchdog.cancel() }
+    try await body()
+  }
+
+  static func main() async throws {
+    try await run("replacement during held close", mainPath)
+    try await run("release and refusal", failurePath)
+    print("ROUTE OWNER PROBE: \(assertions) assertions passed in main and failure cases")
+  }
+}
