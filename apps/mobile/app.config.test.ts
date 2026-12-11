@@ -3,7 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { compileModsAsync, IOSConfig, withPlugins } from "expo/config-plugins";
+import { AndroidConfig, compileModsAsync, IOSConfig, withPlugins } from "expo/config-plugins";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 const require = NodeModule.createRequire(import.meta.url);
@@ -98,5 +98,47 @@ it("generates separate Bonjour inputs for Debug and Release with the Expo dev la
     );
   } finally {
     await NodeFSP.rm(projectRoot, { recursive: true, force: true });
+  }
+});
+
+it("keeps exp+appshare out of the production Android manifest only", async () => {
+  const plugin = "./plugins/withAndroidProductionDevClientScheme.cjs";
+  for (const [variant, expectedSchemes] of [
+    ["production", ["appshare"]],
+    ["development", ["appshare-dev", "exp+appshare"]],
+  ] as const) {
+    const config = await loadConfig(variant);
+    const configuredPlugin = (config.plugins ?? []).find(
+      (entry) => entry === plugin || (Array.isArray(entry) && entry[0] === plugin),
+    );
+    expect(Boolean(configuredPlugin)).toBe(variant === "production");
+
+    const projectRoot = await NodeFSP.mkdtemp(
+      NodePath.join(NodeOS.tmpdir(), "appshare-dev-client-scheme-"),
+    );
+    try {
+      NodeChildProcess.execFileSync("tar", [
+        "-xf",
+        require.resolve("expo/template.tgz"),
+        "--strip-components=1",
+        "-C",
+        projectRoot,
+        "package/android",
+      ]);
+      // Prebuild registers configured plugins first, expo-dev-client as an auto plugin after
+      // them and the built-in scheme plugin last; mods run in reverse registration order.
+      const patched = withPlugins({ ...config, plugins: [], _internal: { projectRoot } }, [
+        ...(configuredPlugin ? [require.resolve(plugin)] : []),
+        require.resolve("expo-dev-client/app.plugin"),
+        AndroidConfig.Scheme.withScheme,
+      ]);
+      await compileModsAsync(patched, { projectRoot, platforms: ["android"] });
+      const manifest = await AndroidConfig.Manifest.readAndroidManifestAsync(
+        NodePath.join(projectRoot, "android/app/src/main/AndroidManifest.xml"),
+      );
+      expect(AndroidConfig.Scheme.getSchemesFromManifest(manifest)).toEqual(expectedSchemes);
+    } finally {
+      await NodeFSP.rm(projectRoot, { recursive: true, force: true });
+    }
   }
 });

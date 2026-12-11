@@ -368,6 +368,8 @@ const config: ExpoConfig = {
     // Compile out the unused pedometer to avoid an iOS motion purpose string.
     ["expo-sensors", { motionPermission: false }],
     "./plugins/withAndroidNetworkSecurityConfig.cjs",
+    // expo-dev-client appends exp+appshare to the Android main activity; keep it out of production.
+    ...(APP_VARIANT === "production" ? ["./plugins/withAndroidProductionDevClientScheme.cjs"] : []),
     "./plugins/withAndroidGradleHeap.cjs",
     "./plugins/withAndroidInputBackground.cjs",
     "./plugins/withAndroidModernPopupMenu.cjs",
