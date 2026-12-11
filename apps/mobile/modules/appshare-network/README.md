@@ -71,9 +71,9 @@ Expo surface (all safe; no raw secrets, tokens or URLs cross):
   `claimIngress`/`unserve` return `not-allowed` without touching the engine.
 - `getMacs() -> String`: JSON array of `{peer, macId, name}`. Labels and
   stable IDs only.
-- `pairingState() -> String`: `{phase, code?, mac?, error?}` for the native
-  compare card. Diagnostics only. `code` is the six-digit comparison (shown
-  openly on the Mac too); it is UI text, not a secret.
+- `pairingState() -> String`: `{phase, error?}` for the native compare
+  card. Diagnostics only. Digits, label and prompt ID stay native and never
+  enter a JS-visible projection.
 - `forgetPairing(peer:)`, `resetPairings()`: record removal (reset also
   forgets the device key and cancels any attempt). A forget naming the
   live attempt's peer cancels it and settles its observer `cancelled`:
@@ -83,12 +83,15 @@ There is deliberately no JS answer or cancel path (both platforms use
 native-owned confirmation): the person's answer and dismissal are
 native-only, through the single-use prompt ID. The T2 scanner screen reads
 the live card and its answer ID atomically (`currentCard()`), answers once
-(`answerCard(prompt:accepted:)`), and dismisses bound to the originating
-attempt (`dismissCard(attempt:)`). A pairing started from a natively
-scanned link (`startNativePairing`) resolves once through an attempt-scoped
-observer with the safe envelope after the durable save, or a safe code
-(`cancelled` for a superseded, forgotten or reset attempt). No raw QR,
-secret, token or key material crosses; prompt authority stays native.
+(`answerCard(prompt:accepted:)`), dismisses bound to the originating
+attempt (`dismissCard(attempt:)`), and observes card and terminal pushes
+per attempt (`observeCard(for:onUpdate:)` / `unobserveCard(for:)`). A
+pairing started from a natively scanned link (`startNativePairing`)
+resolves once through an attempt-scoped observer with the safe envelope
+after the durable save, or a safe code (`cancelled` for a superseded,
+forgotten or reset attempt). No raw QR, secret, token or key material
+crosses; prompt authority stays native. Handlers run on the module
+boundary and must hop to the UI thread — never call back synchronously.
 
 QR intake is native-only: no Expo function takes a pairing URL. The future
 native scanner passes a parsed `EmbeddedPairLink` straight into
@@ -137,8 +140,9 @@ unavailable in JS rather than succeeding falsely.
   released in `defer`, with the secret zeroed before return. The bridge wipes
   its token copy on close. Session dials read the identity and never mint a
   key; pairing creates it only after holding a live bridge, just before TLS.
-- Pairing replies, `getMacs` and `pairingState` carry public IDs/labels (and
-  the openly displayed six digits) only. The module never logs a raw request,
+- Pairing replies and `getMacs` carry public IDs/labels only. The six
+  digits stay on the native card (and the open Mac screen); `pairingState`
+  carries phase and safe error only. The module never logs a raw request,
   reply or login URL. Cancellation is verified to resume and reclaim
   suspended work (bridge, receive, decision) without a user tap, including a
   cancel that lands before TLS starts; a session handed to a cancelled caller

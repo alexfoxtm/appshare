@@ -354,7 +354,6 @@ public enum SessionDialer {
     ///   timeout won) is closed exactly once by the waiter, never used.
     ///   Budgets derive from the monotonic clock across stages.
     static func openPairingChannel(link: EmbeddedPairLink,
-                                   queue: DispatchQueue,
                                    timeout: TimeInterval = PairingWire.wholeDial,
                                    mintIdentity: @escaping () throws -> RemoteIdentity = { try DeviceIdentity.loadOrCreate() }) async throws -> NWPairingChannel {
         let startedNanos = PairingClock.now()
@@ -402,7 +401,7 @@ public enum SessionDialer {
         let remaining = timeout - PairingClock.elapsed(since: startedNanos)
         guard remaining > 0 else { bridge.close(); throw DialError.timeout }
         return try await NWPairingChannel.open(bridge: bridge, pin: link.fingerprint,
-                                               identity: identity, queue: queue, timeout: remaining)
+                                               identity: identity, timeout: remaining)
     }
 
     // MARK: - TLS
@@ -579,7 +578,10 @@ final class BridgeWaiter: @unchecked Sendable {
             next.resume(returning: result)
             return
         }
-        // A late engine bridge is reclaimed exactly once, here.
+        // A late engine bridge is reclaimed exactly once, here. Only a
+        // non-resource outcome (cancel, timeout) can settle before `set`
+        // runs: the opener installs the waiter before dispatching the engine
+        // job and the timer, so a winning `.engine` always finds its waiter.
         if case .engine(let bridge?) = result { bridge.close() }
     }
 
@@ -731,6 +733,9 @@ final class NWPairingChannel: PairingChannel, @unchecked Sendable {
     let deviceFingerprint: Data
     private let connection: NWConnection
     private let bridge: NetworkEngine.Bridge
+    /// The channel's own serial queue for TLS state servicing and the
+    /// ready deadline. It is never the engine dial queue: an engine
+    /// operation parking that queue must not hold the TLS wait hostage.
     private let queue: DispatchQueue
     private let lock = NSLock()
     private var closed = false
@@ -747,13 +752,15 @@ final class NWPairingChannel: PairingChannel, @unchecked Sendable {
     /// Opens the channel: TLS `appshare-pair/1` pinned to `pin` with the
     /// certificate-backed identity, proof preamble first. Whole-open bounded
     /// by `timeout` (which started before the engine dial in
-    /// `openPairingChannel`).
+    /// `openPairingChannel`). State servicing and the ready deadline run on
+    /// a channel-owned queue, independent of the engine queue.
     static func open(bridge: NetworkEngine.Bridge, pin: Data, identity: RemoteIdentity,
-                     queue: DispatchQueue, timeout: TimeInterval) async throws -> NWPairingChannel {
+                     timeout: TimeInterval) async throws -> NWPairingChannel {
         let verification = Verification()
+        let channelQueue = DispatchQueue(label: "dev.appshare.pairing-tls")
         let tls = SessionDialer.tlsOptions(identity: identity, pin: pin,
                                            verification: verification,
-                                           alpn: PairingWire.pairingALPN, queue: queue)
+                                           alpn: PairingWire.pairingALPN, queue: channelQueue)
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.enableKeepalive = true
@@ -770,7 +777,7 @@ final class NWPairingChannel: PairingChannel, @unchecked Sendable {
         }
         let connection = NWConnection(host: NWEndpoint.Host("127.0.0.1"), port: endpointPort, using: parameters)
         let channel = NWPairingChannel(connection: connection, bridge: bridge,
-                                        tlsPin: pin, deviceFingerprint: identity.fingerprint, queue: queue)
+                                        tlsPin: pin, deviceFingerprint: identity.fingerprint, queue: channelQueue)
         do {
             try await channel.waitReady(deadline: timeout, verification: verification)
         } catch {

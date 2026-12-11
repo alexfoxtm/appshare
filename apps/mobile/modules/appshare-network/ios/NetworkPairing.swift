@@ -573,6 +573,11 @@ final class PairingCoordinator {
     /// carries the attempt, so a replacement cannot mix old digits with a
     /// new ID or dismiss a newer card.
     private var promptAttempt: Int?
+    /// Attempts whose terminal outcome already published. A retired attempt
+    /// keeps its generation (no bump), so dismissal must reject it
+    /// explicitly: a stale or late dismiss never clears a completed result.
+    /// Cleared by any revocation or new start; at most one entry is live.
+    private var retiredAttempts = Set<Int>()
     /// The peer the live attempt pairs with (`link.node`), for the same-peer
     /// forget rule. Set on start, cleared on cancel.
     private var currentPeer: String?
@@ -601,14 +606,22 @@ final class PairingCoordinator {
 
     /// Retires the live attempt's peer without bumping the generation: after
     /// a terminal outcome there is no live attempt, so a later forget of the
-    /// same Mac must not cancel a finished card. No-op unless `attempt` is
-    /// still current.
+    /// same Mac must not cancel a finished card. Retiring also marks the
+    /// attempt, so a stale dismissal is rejected instead of clearing the
+    /// completed result. No-op unless `attempt` is still current.
     func retirePeer(_ attempt: Int) {
         lock.withLock {
             guard attempt == generation else { return }
             currentPeer = nil
+            retiredAttempts.insert(attempt)
         }
     }
+
+    /// Sink for card appearance, invoked once per install outside the lock.
+    /// Set once by the owning module; never called under `lock`, and never
+    /// retained by the coordinator beyond the call. The module forwards to
+    /// the live attempt's observer only.
+    var cardSink: ((DisplayedCard) -> Void)?
 
     /// The card as the person sees it, with the ID that answers it: digits,
     /// label, single-use prompt and originating attempt, read atomically
@@ -663,8 +676,8 @@ final class PairingCoordinator {
     /// The person's answer to the six digits. Late answers (after cancel,
     /// completion, or supersede) find no continuation and are dropped.
     /// Single-use: the installed prompt is consumed, so a replay answers
-    /// nothing. Prefer `answer(prompt:accepted:)`; this answers whatever is
-    /// installed (the idle Expo surface only).
+    /// nothing. Legacy direct answer kept for the offline proof only;
+    /// production answers through `answer(prompt:accepted:)`.
     func answer(_ accepted: Bool) {
         let pending: CheckedContinuation<Bool, Never>? = lock.withLock {
             let pending = decision
@@ -710,13 +723,14 @@ final class PairingCoordinator {
     }
 
     /// Dismissal bound to the originating attempt: cancels only when
-    /// `attempt` is still live. A stale dismiss (an old card closed after
-    /// replacement or reset) reports false and changes nothing. The T2
+    /// `attempt` is still live and not retired. A stale dismiss (an old card
+    /// closed after replacement, reset or terminal completion) reports false
+    /// and changes nothing — it never clears a completed result. The T2
     /// screen dismisses with the attempt its card displayed.
     @discardableResult
     func cancelIfCurrent(_ attempt: Int) -> Bool {
         let displaced: (Task<Void, Never>?, CheckedContinuation<Bool, Never>?)? = lock.withLock {
-            guard attempt == generation else { return nil }
+            guard attempt == generation, !retiredAttempts.contains(attempt) else { return nil }
             return revokeLocked()
         }
         guard let displaced else { return false }
@@ -726,8 +740,9 @@ final class PairingCoordinator {
     }
 
     /// Revokes the live attempt under the caller's lock: bumps the
-    /// generation and takes the task, decision, prompt and peer out. The
-    /// caller resumes the displaced task and decision outside the lock.
+    /// generation, takes the task, decision, prompt and peer out, and clears
+    /// retired marks (a bump invalidates every older terminal). The caller
+    /// resumes the displaced task and decision outside the lock.
     /// Must be called with `lock` held.
     private func revokeLocked() -> (Task<Void, Never>?, CheckedContinuation<Bool, Never>?) {
         generation += 1
@@ -738,6 +753,7 @@ final class PairingCoordinator {
         promptID = nil
         promptAttempt = nil
         currentPeer = nil
+        retiredAttempts.removeAll()
         state = NetworkPairing.ViewState(phase: .idle, code: nil, mac: nil, error: nil)
         return (running, waiting)
     }
@@ -749,21 +765,30 @@ final class PairingCoordinator {
     /// asks, never installs (it resumes at once), and mid-suspension
     /// cancellation resumes `false` — so the end-to-end deadline and task
     /// cancellation both end the comparison without a tap and no suspended
-    /// child can wedge the exchange.
+    /// child can wedge the exchange. A successful install pushes the atomic
+    /// card to the sink outside the lock, once per install.
     private func decide(code: String, mac: String, attempt: Int) async -> Bool {
         let prompt = UInt64.random(in: UInt64.min...UInt64.max)
         return await withTaskCancellationHandler(operation: {
             await withCheckedContinuation { (next: CheckedContinuation<Bool, Never>) in
-                let install = lock.withLock { () -> Bool in
-                    if Task.isCancelled { return false }
-                    guard attempt == generation else { return false }
+                let card: DisplayedCard? = lock.withLock { () -> DisplayedCard? in
+                    if Task.isCancelled { return nil }
+                    guard attempt == generation else { return nil }
                     decision = next
                     promptID = prompt
                     promptAttempt = attempt
+                    retiredAttempts.remove(attempt)
                     state = NetworkPairing.ViewState(phase: .comparing, code: code, mac: mac, error: nil)
-                    return true
+                    return DisplayedCard(code: code, mac: mac, prompt: prompt, attempt: attempt)
                 }
-                if !install { next.resume(returning: false) }
+                if let card {
+                    // Outside the state lock: the sink must not call back
+                    // into the coordinator synchronously.
+                    let sink: ((DisplayedCard) -> Void)? = lock.withLock { cardSink }
+                    sink?(card)
+                } else {
+                    next.resume(returning: false)
+                }
             }
         }, onCancel: {
             _ = answer(prompt: prompt, accepted: false)
@@ -795,6 +820,7 @@ final class PairingCoordinator {
             decision = nil
             promptID = nil
             promptAttempt = nil
+            retiredAttempts.removeAll()
             generation += 1
             let attempt = generation
             currentPeer = link.node
