@@ -12,7 +12,7 @@ import kotlinx.coroutines.launch
 
 /**
  * `AppShareMirror`: functions and events for Macs, the connection and what
- * is shared (§4.1–§4.3). Every call returns a Promise; a rejection carries a
+ * is shared (§4.1–§4.3). Async calls return a Promise; a rejection carries a
  * `MirrorError` (`code` + a line safe to show). Every event has a matching
  * `get…()`, so a screen that mounts late never waits for an event.
  */
@@ -120,21 +120,27 @@ class AppShareMirrorModule : Module() {
       sourcesPayload()
     }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("shareRoute").Coroutine { token: String, selection: Map<String, Any?> ->
+    // Navigation blur must revoke the lease before returning to JavaScript.
+    Function("beginRouteFocus") { macId: String -> lifetime.beginRouteFocus(owner, macId) }
+    Function("endRouteFocus") { focusId: String -> lifetime.endRouteFocus(owner, focusId) }
+
+    AsyncFunction("shareRoute").Coroutine { token: String, focusId: String, selection: Map<String, Any?> ->
+      val focus = lifetime.routeFocus(owner, focusId)
       MirrorSessionStore.awaitHomeSettled()
+      if (!focus.isCurrent) throw MirrorModuleError("cancelled", "Cancelled.")
       ensureObservers()
       when (selection["target"]) {
-        "screen" -> session.shareScreenRoute(token, selection["displayId"] as? String)
+        "screen" -> session.shareScreenRoute(token, focus, selection["displayId"] as? String)
         "windowId" -> {
           val id = (selection["windowId"] as? Number)?.toDouble()
           if (id == null || id % 1.0 != 0.0) throw MirrorModuleError("notOffered", "This Mac is not offering that.")
-          session.rejectWindowShareRoute(token)
+          session.rejectWindowShareRoute(token, focus)
         }
         "windowChoice" -> {
           if (selection["offerId"] !is String || selection["choiceId"] !is String) {
             throw MirrorModuleError("offerExpired", "That list is no longer live.")
           }
-          session.rejectWindowShareRoute(token)
+          session.rejectWindowShareRoute(token, focus)
         }
         else -> throw MirrorModuleError("notOffered", "This Mac is not offering that.")
       }

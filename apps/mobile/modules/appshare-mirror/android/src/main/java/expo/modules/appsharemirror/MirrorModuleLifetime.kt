@@ -1,18 +1,43 @@
 package expo.modules.appsharemirror
 
 /** One foreground lifetime per current Expo module instance. */
-internal class MirrorModuleLifetime(private val retire: (Foreground) -> Unit) {
+internal class MirrorModuleLifetime(
+  private val retireFocus: (RouteFocus) -> Unit = {},
+  private val retire: (Foreground) -> Unit,
+) {
+  class RouteFocus(val id: String, val macId: String, val foreground: Foreground) {
+    val isCurrent: Boolean get() = foreground.submitIfCurrent(focus = this) { true }
+  }
+
   class Foreground {
     @Volatile var isCurrent = true
       private set
 
-    @Synchronized
-    fun revoke() { isCurrent = false }
+    private var routeFocus: RouteFocus? = null
 
     @Synchronized
-    fun submitIfCurrent(submit: () -> Boolean): Boolean = isCurrent && submit()
+    fun revoke() {
+      isCurrent = false
+      routeFocus = null
+    }
+
+    @Synchronized
+    fun replaceFocus(next: RouteFocus?, ending: String? = null): RouteFocus? {
+      if (ending != null && routeFocus?.id != ending) return null
+      val previous = routeFocus
+      routeFocus = next
+      return previous
+    }
+
+    @Synchronized
+    fun focus(id: String): RouteFocus? = routeFocus?.takeIf { it.id == id }
+
+    @Synchronized
+    fun submitIfCurrent(focus: RouteFocus? = null, submit: () -> Boolean): Boolean =
+      isCurrent && (focus == null || routeFocus === focus) && submit()
   }
 
+  private var focusSequence = 0L
   private var module: Any? = null
   private var foreground: Foreground? = null
 
@@ -46,6 +71,24 @@ internal class MirrorModuleLifetime(private val retire: (Foreground) -> Unit) {
   @Synchronized
   fun foreground(owner: Any): Foreground = foreground?.takeIf { module === owner }
     ?: throw MirrorModuleError("cancelled", "Mirror requires the app to be in the foreground.")
+
+  @Synchronized
+  fun beginRouteFocus(owner: Any, macId: String): String? {
+    val current = foreground?.takeIf { module === owner } ?: return null
+    if (focusSequence == Long.MAX_VALUE) return null
+    val focus = RouteFocus("focus-${++focusSequence}", macId, current)
+    current.replaceFocus(focus)?.let(retireFocus)
+    return focus.id
+  }
+
+  @Synchronized
+  fun endRouteFocus(owner: Any, id: String) {
+    if (module === owner) foreground?.replaceFocus(null, ending = id)?.let(retireFocus)
+  }
+
+  @Synchronized
+  fun routeFocus(owner: Any, id: String): RouteFocus =
+    foreground(owner).focus(id) ?: throw MirrorModuleError("cancelled", "Cancelled.")
 
   private fun retireForeground() {
     val previous = foreground ?: return

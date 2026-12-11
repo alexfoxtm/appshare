@@ -124,6 +124,8 @@ class MirrorSession internal constructor(
     pictureBinding = binding
   }
 
+  private data class RouteShare(val owner: String, val focus: MirrorModuleLifetime.RouteFocus)
+
   private class PendingShare(
     val id: UUID,
     val generation: Int,
@@ -131,6 +133,7 @@ class MirrorSession internal constructor(
     val deadline: Long,
     val deferred: CompletableDeferred<Unit>,
     val timeout: Job,
+    val focus: MirrorModuleLifetime.RouteFocus?,
     var sent: Boolean = false,
     var grant: PictureGrant? = null,
   )
@@ -142,6 +145,7 @@ class MirrorSession internal constructor(
     val deadline: Long,
     val deferred: CompletableDeferred<Unit>,
     val timeout: Job,
+    val focus: MirrorModuleLifetime.RouteFocus?,
     var sent: Boolean = false,
   )
 
@@ -299,7 +303,7 @@ class MirrorSession internal constructor(
           connectionState = connected
           true
         }
-        val current = foreground?.submitIfCurrent(publish) ?: publish()
+        val current = foreground?.submitIfCurrent(submit = publish) ?: publish()
         if (!current) {
           if (routeOwner == null) return@withLock error("superseded")
           val revoked = error("cancelled")
@@ -517,16 +521,29 @@ class MirrorSession internal constructor(
 
   suspend fun shareScreen(displayId: String?, control: Boolean? = null) = shareScreen(displayId, control, null)
 
-  internal suspend fun shareScreenRoute(owner: String, displayId: String?) = shareScreen(displayId, null, owner)
+  internal suspend fun shareScreenRoute(owner: String, focus: MirrorModuleLifetime.RouteFocus, displayId: String?) =
+    shareScreen(displayId, null, RouteShare(owner, focus))
 
-  internal suspend fun rejectWindowShareRoute(owner: String): Unit = shareMutex.withLock {
-    if (ownerToken != owner) throw error("superseded")
-    throw error("notOffered")
+  internal suspend fun rejectWindowShareRoute(owner: String, focus: MirrorModuleLifetime.RouteFocus): Unit =
+    shareMutex.withLock {
+      requireRouteShareLocked(RouteShare(owner, focus))
+      throw error("notOffered")
+    }
+
+  private fun requireRouteShareLocked(route: RouteShare) {
+    if (!route.focus.isCurrent) throw error("cancelled")
+    if (ownerToken != route.owner || foreground !== route.focus.foreground ||
+      (connection as? Connection.Connected)?.macId != route.focus.macId
+    ) throw error("superseded")
   }
 
-  private suspend fun shareScreen(displayId: String?, control: Boolean?, expectedOwner: String?) =
+  private suspend fun shareScreen(displayId: String?, control: Boolean?, route: RouteShare?) =
     performShareOperation { id, deferred ->
-      if (expectedOwner != null && ownerToken != expectedOwner) throw error("superseded")
+      route?.let {
+        requireRouteShareLocked(it)
+        settleRevokedRouteFocusLocked(pendingShare?.focus)
+        settleRevokedRouteFocusLocked(pendingRegrant?.focus)
+      }
       if (link == null) throw error("notConnected")
       val list = windowList?.takeIf { mirrorEligibility(it).share == MirrorEligibility.Share.VIEWER_MODE }
         ?: throw error("notOffered")
@@ -542,10 +559,10 @@ class MirrorSession internal constructor(
       ) {
         if (pendingShare != null || pendingRegrant != null) throw error("notOffered")
         reservedGeneration = request.generation
-        beginRegrantLocked(id, request, picture, deferred, admitted)
+        beginRegrantLocked(id, request, picture, deferred, admitted, route)
       } else {
         reservedGeneration = request.generation
-        beginShareLocked(id, request, deferred, admitted)
+        beginShareLocked(id, request, deferred, admitted, route)
       }
     }
 
@@ -580,9 +597,30 @@ class MirrorSession internal constructor(
     }
   }
 
+  internal suspend fun retireRouteFocus(focus: MirrorModuleLifetime.RouteFocus) {
+    shareMutex.withLock { retireRouteFocusLocked(focus) }
+  }
+
+  private fun retireRouteFocusLocked(focus: MirrorModuleLifetime.RouteFocus) {
+    val pending = pendingShare
+    if (pending != null && pending.focus === focus && !pending.sent) {
+      if (reservedGeneration == pending.request.generation) reservedGeneration = null
+      settleShareLocked(error("cancelled"))
+      publishPictureLocked()
+      if (runningPicture == null) share = Share.None else enqueueViewportLocked(replay = true)
+    }
+    val regrant = pendingRegrant
+    if (regrant != null && regrant.focus === focus && !regrant.sent) settleRegrantLocked(error("cancelled"))
+  }
+
+  // Blur can precede its Main cleanup, including when a writer rejects admission or a timer wakes.
+  private fun settleRevokedRouteFocusLocked(focus: MirrorModuleLifetime.RouteFocus?) {
+    if (focus != null && focus.foreground.isCurrent && !focus.isCurrent) retireRouteFocusLocked(focus)
+  }
+
   private fun beginShareLocked(
     id: UUID, request: MirrorViewerModeRequest, deferred: CompletableDeferred<Unit>,
-    admitted: MirrorModuleLifetime.Foreground?,
+    admitted: MirrorModuleLifetime.Foreground?, route: RouteShare?,
   ) {
     settleRegrantLocked(error("superseded"))
     settleShareLocked(error("superseded"))
@@ -593,16 +631,17 @@ class MirrorSession internal constructor(
       delay((deadline - nanoTime()).nanoseconds)
       withContext(NonCancellable) {
         shareMutex.withLock {
+          settleRevokedRouteFocusLocked(route?.focus)
           if (pendingShare?.id == id) {
             closeConnectionLocked(owner, "timeout", failure = error("timeout"))
           }
         }
       }
     }
-    pendingShare = PendingShare(id, shareGeneration, request, deadline, deferred, timeout)
+    pendingShare = PendingShare(id, shareGeneration, request, deadline, deferred, timeout, route?.focus)
     publishPictureLocked()
     if (runningPicture == null) share = Share.Starting("screen")
-    enqueueWriteLocked(MirrorWireKind.VIEWER_MODE_REQUEST, request.payload(), admitted, authorize = { committing ->
+    enqueueWriteLocked(MirrorWireKind.VIEWER_MODE_REQUEST, request.payload(), admitted, route, authorize = { committing ->
       val pending = pendingShare
       if (pending?.id != id || pending.sent || !beforeDeadline(pending.deadline) ||
         pending.request.generation != windowList?.viewerModes?.generation
@@ -610,30 +649,32 @@ class MirrorSession internal constructor(
       if (committing) pending.sent = true
       true
     }, onFailure = {
+      settleRevokedRouteFocusLocked(route?.focus)
       if (pendingShare?.id == id) closeConnectionLocked(owner, "timeout", failure = error("timeout"))
     })
   }
 
   private fun beginRegrantLocked(
     id: UUID, request: MirrorViewerModeRequest, picture: PictureGrant, deferred: CompletableDeferred<Unit>,
-    admitted: MirrorModuleLifetime.Foreground?,
+    admitted: MirrorModuleLifetime.Foreground?, route: RouteShare?,
   ) {
     val deadline = nanoTime() + DEADLINE_NANOS
     val timeout = scope.launch(Dispatchers.Main) {
       delay((deadline - nanoTime()).nanoseconds)
       shareMutex.withLock {
+        settleRevokedRouteFocusLocked(route?.focus)
         if (pendingRegrant?.id == id) settleRegrantLocked(error("timeout"))
       }
     }
-    pendingRegrant = PendingRegrant(id, request, picture, deadline, deferred, timeout)
-    enqueueWriteLocked(MirrorWireKind.VIEWER_MODE_REQUEST, request.payload(), admitted, authorize = { committing ->
+    pendingRegrant = PendingRegrant(id, request, picture, deadline, deferred, timeout, route?.focus)
+    enqueueWriteLocked(MirrorWireKind.VIEWER_MODE_REQUEST, request.payload(), admitted, route, authorize = { committing ->
       val pending = pendingRegrant
       if (pending?.id != id || pending.sent || pending.picture != runningPicture || !beforeDeadline(pending.deadline) ||
         pending.request.generation != windowList?.viewerModes?.generation
       ) return@enqueueWriteLocked false
       if (committing) pending.sent = true
       true
-    })
+    }, onFailure = { settleRevokedRouteFocusLocked(route?.focus) })
   }
 
   private fun settleShareLocked(failure: MirrorModuleError?) {
@@ -655,6 +696,7 @@ class MirrorSession internal constructor(
     kind: MirrorWireKind,
     payload: ByteArray?,
     admitted: MirrorModuleLifetime.Foreground? = null,
+    route: RouteShare? = null,
     authorize: (committing: Boolean) -> Boolean,
     onFailure: (() -> Unit)? = null,
   ) {
@@ -663,16 +705,26 @@ class MirrorSession internal constructor(
     val previous = wireTurn
     fun authorizeWrite(committing: Boolean): Boolean {
       if (connectEpoch != owner || link !== owned) return false
+      if (route != null) {
+        if (ownerToken != route.owner || foreground !== route.focus.foreground) return false
+        return route.focus.foreground.submitIfCurrent(route.focus) { authorize(committing) }
+      }
       if (admitted == null) return authorize(committing)
-      // Order write admission with foreground revocation. The socket write runs outside both locks.
       return foreground === admitted && admitted.submitIfCurrent { authorize(committing) }
     }
     wireTurn = scope.launch(Dispatchers.Main) {
       previous?.join()
-      if (!shareMutex.withLock { authorizeWrite(false) }) return@launch
+      val ready = shareMutex.withLock {
+        authorizeWrite(false).also { if (!it) settleRevokedRouteFocusLocked(route?.focus) }
+      }
+      if (!ready) return@launch
       try {
         owned.send(kind, payload) {
-          shareMutex.withLock { authorizeWrite(true) }
+          shareMutex.withLock {
+            // Commit against exact focus and foreground revocation here. The writer performs
+            // blocking socket I/O after this callback releases both locks.
+            authorizeWrite(true).also { if (!it) settleRevokedRouteFocusLocked(route?.focus) }
+          }
         }
       } catch (failure: Exception) {
         shareMutex.withLock { onFailure?.invoke() }
@@ -700,7 +752,7 @@ class MirrorSession internal constructor(
             val deadline = access.ingressDeadline
             (deadline == null || beforeDeadline(deadline)) && submit()
           }
-          admitted?.submitIfCurrent(submitBeforeDeadline) ?: submitBeforeDeadline()
+          admitted?.submitIfCurrent(submit = submitBeforeDeadline) ?: submitBeforeDeadline()
         }
       }
     }

@@ -226,12 +226,13 @@ class MirrorOwnedLinkTest {
         val module = Any()
         lifetime.create(module, resumed = true)
         val foreground = lifetime.foreground(module)
+        val focus = lifetime.routeFocus(module, requireNotNull(lifetime.beginRouteFocus(module, "A")))
         session.connect("A", "A", foreground)
         val owner = requireNotNull(session.ownerToken)
         val link = transport.links.single()
 
         link.list(offer(1, active = false))
-        val start = async { session.shareScreenRoute(owner, null) }
+        val start = async { session.shareScreenRoute(owner, focus, null) }
         runCurrent()
         val (kind, payload) = link.writes.single()
         assertEquals(MirrorWireKind.VIEWER_MODE_REQUEST, kind)
@@ -245,7 +246,7 @@ class MirrorOwnedLinkTest {
         runCurrent()
         assertEquals(MirrorWireKind.VIEWPORT, link.attempts.last())
         val display = if (revokeBeforePreviousWrite) displayB else displayA
-        val queued = async { runCatching { session.shareScreenRoute(owner, display) } }
+        val queued = async { runCatching { session.shareScreenRoute(owner, focus, display) } }
         runCurrent()
         assertFalse(queued.isCompleted)
         assertEquals(MirrorWireKind.VIEWPORT, link.attempts.last())
@@ -273,6 +274,111 @@ class MirrorOwnedLinkTest {
         assertEquals(1, link.closes)
         assertEquals("kind 216 writes before teardown, previous write held: $revokeBeforePreviousWrite",
           1, requestsBeforeTeardown)
+      }
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun routeBlurLetsACommittedViewOnlyShareFinish() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val transport = FakeTransport()
+      val session = MirrorSession().also { it.transport = transport }
+      val lifetime = MirrorModuleLifetime(retireFocus = { focus -> launch { session.retireRouteFocus(focus) } }) {}
+      val module = Any()
+      lifetime.create(module, resumed = true)
+      session.connect("A", "A", lifetime.foreground(module))
+      val owner = requireNotNull(session.ownerToken)
+      val link = transport.links.single()
+      link.list(offer(1, active = false))
+
+      val focusId = requireNotNull(lifetime.beginRouteFocus(module, "A"))
+      val focus = lifetime.routeFocus(module, focusId)
+      val sharing = async { session.shareScreenRoute(owner, focus, null) }
+      runCurrent()
+      val (kind, payload) = link.writes.single()
+      assertEquals(MirrorWireKind.VIEWER_MODE_REQUEST, kind)
+      assertFalse(JSONObject(String(requireNotNull(payload))).getBoolean("control"))
+
+      lifetime.endRouteFocus(module, focusId)
+      assertFalse(focus.isCurrent)
+      runCurrent()
+      assertFalse(sharing.isCompleted)
+      link.list(offer(2))
+      session.surfaceAccepted(requireNotNull(session.pictureGrant(link.owner)), 1, size)
+      sharing.await()
+      assertEquals(MirrorSession.Share.SharingScreen(size), session.share)
+      assertEquals(owner, session.ownerToken)
+      assertEquals(0, link.closeStarts)
+      session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun staleRouteFocusCannotWriteBeforeOrAfterReachingTheHeldWriter() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      for (display in listOf(displayA, displayB)) {
+        val transport = FakeTransport()
+        val session = MirrorSession().also { it.transport = transport }
+        val retired = mutableListOf<MirrorModuleLifetime.RouteFocus>()
+        val lifetime = MirrorModuleLifetime(retireFocus = { retired += it }) {}
+        val module = Any()
+        lifetime.create(module, resumed = true)
+        session.connect("A", "A", lifetime.foreground(module))
+        val owner = requireNotNull(session.ownerToken)
+        val link = transport.links.single()
+        link.list(offer(1, active = false))
+        val start = async { session.shareScreen(null) }
+        runCurrent()
+        link.list(offer(2))
+        session.surfaceAccepted(requireNotNull(session.pictureGrant(link.owner)), 1, size)
+        start.await()
+        val previous = CompletableDeferred<Unit>().also { link.writeHold = it }
+        session.paneDidChange(pane, 60, true)
+        runCurrent()
+        assertEquals(MirrorWireKind.VIEWPORT, link.attempts.last())
+
+        val focusId = requireNotNull(lifetime.beginRouteFocus(module, "A"))
+        val focus = lifetime.routeFocus(module, focusId)
+        val queued = async { runCatching { session.shareScreenRoute(owner, focus, display) } }
+        runCurrent()
+        assertFalse(queued.isCompleted)
+        val finalAdmission = CompletableDeferred<Unit>()
+        link.writeHold = finalAdmission
+        if (display == displayA) {
+          previous.complete(Unit)
+          runCurrent()
+          assertEquals(MirrorWireKind.VIEWER_MODE_REQUEST, link.attempts.last())
+        }
+        lifetime.endRouteFocus(module, focusId)
+        val newId = requireNotNull(lifetime.beginRouteFocus(module, "A"))
+        val newFocus = lifetime.routeFocus(module, newId)
+        lifetime.endRouteFocus(module, focusId)
+        assertTrue(focusId != newId)
+        assertFalse(focus.isCurrent)
+        assertTrue(newFocus.isCurrent)
+
+        previous.complete(Unit)
+        finalAdmission.complete(Unit)
+        runCurrent()
+        assertEquals("cancelled", (queued.await().exceptionOrNull() as MirrorModuleError).code)
+        assertEquals(1, link.writes.count { it.first == MirrorWireKind.VIEWER_MODE_REQUEST })
+        assertEquals(MirrorSession.Share.SharingScreen(size), session.share)
+
+        val retry = async { session.shareScreenRoute(owner, newFocus, displayA) }
+        runCurrent()
+        assertEquals(2, link.writes.count { it.first == MirrorWireKind.VIEWER_MODE_REQUEST })
+        session.retireRouteFocus(retired.single())
+        link.list(offer(3))
+        retry.await()
+        assertEquals(owner, session.ownerToken)
+        assertEquals(0, link.closeStarts)
+        session.disconnect()
       }
     } finally {
       Dispatchers.resetMain()

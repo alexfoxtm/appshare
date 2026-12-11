@@ -58,7 +58,11 @@ class MirrorHomeBindingTest {
         claim.decline()
         val session = registry.get { makeSession(source = requireNotNull(it)) }
         assertSame(session, registry.get { error("session already created") })
-        val foreground = MirrorModuleLifetime.Foreground()
+        val lifetime = MirrorModuleLifetime {}
+        val module = Any()
+        lifetime.create(module, resumed = true)
+        val foreground = lifetime.foreground(module)
+        val focus = lifetime.routeFocus(module, requireNotNull(lifetime.beginRouteFocus(module, "first")))
         val openingOwners = ArrayList<String?>()
         session.onConnection = {
           if (it is MirrorSession.Connection.Connecting) openingOwners += session.ownerToken
@@ -75,8 +79,8 @@ class MirrorHomeBindingTest {
         val contender = session.prepareRoute("second", foreground)
         expectError("superseded") { session.connectRoute("second", contender, foreground) }
         expectError("cancelled") { session.connectRoute("second", contender, foreground) }
-        expectError("superseded") { session.shareScreenRoute(contender, null) }
-        expectError("notOffered") { session.rejectWindowShareRoute(first) }
+        expectError("superseded") { session.shareScreenRoute(contender, focus, null) }
+        expectError("notOffered") { session.rejectWindowShareRoute(first, focus) }
         assertEquals(listOf("first"), captured.map { it.first })
 
         val offered = CompletableDeferred<Unit>()
@@ -88,7 +92,7 @@ class MirrorHomeBindingTest {
         }
         firstPeer.list(granted = true)
         offered.await()
-        val sharing = async { runCatching { session.shareScreenRoute(first, null) } }
+        val sharing = async { runCatching { session.shareScreenRoute(first, focus, null) } }
         assertFalse(withContext(Dispatchers.IO) { firstPeer.read(216) }.getBoolean("control"))
         session.stopSharingRoute(contender)
         session.disconnectRoute(contender)
