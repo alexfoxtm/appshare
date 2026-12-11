@@ -235,23 +235,31 @@ final class ScriptedModal: PairingHostPort {
     let controller: FakeController
     let events: PairingHostEvents
     let acceptsPresent: Bool
+    let isAnchorCurrent: @MainActor () -> Bool
+    var isMountedInCallerWindow = false
     private(set) var isDetached = true
     private(set) var dismissals = 0
 
     init(_ model: AppSharePairingScannerModel, _ controller: FakeController,
-         _ events: PairingHostEvents, acceptsPresent: Bool) {
+         _ events: PairingHostEvents, acceptsPresent: Bool, isAnchorCurrent: @escaping @MainActor () -> Bool) {
         self.model = model
         self.controller = controller
         self.events = events
         self.acceptsPresent = acceptsPresent
+        self.isAnchorCurrent = isAnchorCurrent
     }
+
+    var hasCallerOwnership: Bool { isMountedInCallerWindow && isAnchorCurrent() }
 
     func present() { isDetached = !acceptsPresent }
     func dismiss() { dismissals += 1 } // No completion, even if dismiss was accepted.
 
+    func attach() { isDetached = false }
+
     func appear(inCallerWindow: Bool = true) {
+        isMountedInCallerWindow = inCallerWindow
         model.present()
-        events.appeared(inCallerWindow)
+        events.appeared()
     }
 
     func done() {
@@ -308,7 +316,7 @@ final class ScriptedBoundary: PairingBoundaryPort {
 
 @MainActor
 final class PresentationFixture {
-    let slot = PairingPresentationSlot()
+    let slot: PairingPresentationSlot
     let boundary = ScriptedBoundary()
     var anchors: [Int: (FakeWindow, FakeController)] = [:]
     var lookups: [Int] = []
@@ -316,6 +324,10 @@ final class PresentationFixture {
     var replies: [String] = []
     var acceptsPresent = true
     var onReply: ((String) -> Void)?
+
+    init(slot: PairingPresentationSlot? = nil) {
+        self.slot = slot ?? PairingPresentationSlot()
+    }
 
     func open(_ tag: Int) {
         call(["anchorTag": Double(tag), "selectedPeer": "mac-mini-7"])
@@ -334,7 +346,10 @@ final class PresentationFixture {
                 return .notPresentable
             }
             return .ready { [unowned self] model, events in
-                let modal = ScriptedModal(model, presenter, events, acceptsPresent: acceptsPresent)
+                let modal = ScriptedModal(model, presenter, events, acceptsPresent: acceptsPresent) { [weak self] in
+                    guard let (currentWindow, currentAnchor) = self?.anchors[tag] else { return false }
+                    return currentWindow === window && currentAnchor === initial
+                }
                 modals.append(modal)
                 return modal
             }
@@ -391,17 +406,34 @@ func provePresenter() async {
     check("unavailable-and-unpresentable-allocate-no-lease", f.modals.isEmpty && f.slot.activePairing == nil
           && f.replies == [NetworkPairing.safeError("anchor-unavailable"), NetworkPairing.safeError("not-presentable"),
                            NetworkPairing.safeError("not-presentable")])
+    let (probes, probe) = AsyncStream<Void>.makeStream()
+    let refused = PresentationFixture(slot: PairingPresentationSlot(waitForAttachmentCheck: {
+        var iterator = probes.makeAsyncIterator()
+        guard await iterator.next() != nil else { throw CancellationError() }
+    }))
+    refused.anchors = f.anchors
+    refused.acceptsPresent = false
+    refused.open(22)
+    check("unattached-startup-is-pending-before-first-probe",
+          refused.replies.isEmpty && refused.slot.activePairing != nil)
+    await withCheckedContinuation { continuation in
+        refused.onReply = { _ in continuation.resume() }
+        probe.yield()
+    }
+    check("refusal-with-no-completion-releases-at-watchdog", refused.replies == [cancelled]
+          && refused.modals.last?.isDetached == true && refused.slot.activePairing == nil)
+    probe.finish()
+    refused.onReply = nil
+
     f.replies = []
     f.acceptsPresent = false
-    f.open(22)
-    check("refusal-with-no-completion-releases-synchronously", f.replies == [cancelled]
-          && f.modals.last?.isDetached == true && f.slot.activePairing == nil)
-    f.replies = []
-    f.acceptsPresent = true
 
     f.open(22)
     let first = f.modals.last!
     let firstDriver = { [weak driver = f.slot.activePairing] in driver }
+    check("accepted-start-can-register-attachment-late", first.isDetached && firstDriver() != nil)
+    first.attach()
+    f.acceptsPresent = true
     check("second-window-routes-to-its-own-top", first.controller === topB)
     first.appear()
     f.open(11)
@@ -508,6 +540,21 @@ func provePresenter() async {
     check("unmounted-accepted-dismissal-settles", f.replies == [cancelled] && f.slot.activePairing == nil)
 
     f.replies = []
+    let attemptsBeforeCancel = f.boundary.callbacks.count
+    let dismissalsBeforeCancel = f.boundary.dismissed
+    f.open(22)
+    let preAttempt = f.modals.last!
+    preAttempt.appear()
+    preAttempt.done()
+    f.open(11)
+    check("cancel-after-appearance-without-attempt-keeps-slot-until-detach",
+          f.replies == [busy] && preAttempt.dismissals == 1 && f.slot.activePairing != nil)
+    preAttempt.detach()
+    check("cancel-after-appearance-without-attempt-releases-once",
+          f.replies == [busy, cancelled] && f.slot.activePairing == nil
+          && f.boundary.callbacks.count == attemptsBeforeCancel && f.boundary.dismissed == dismissalsBeforeCancel)
+
+    f.replies = []
     f.open(22)
     let wrongWindow = f.modals.last!
     wrongWindow.appear(inCallerWindow: false)
@@ -528,6 +575,61 @@ func provePresenter() async {
     failed.done()
     failed.detach()
     check("failure-resolves-only-on-detachment", f.replies == [wrongMac] && f.slot.activePairing == nil)
+
+    f.boundary.synchronousStartReply = nil
+    f.replies = []
+    let attemptsBeforeAnchorLoss = f.boundary.callbacks.count
+    f.open(22)
+    let removedAnchor = f.modals.last!
+    removedAnchor.appear()
+    f.anchors[22] = nil
+    check("removed-anchor-qr-enters-native-model", removedAnchor.model.ingest(link.url) == .recognized(peer: "mac-mini-7"))
+    await drainPresenterCallbacks()
+    check("removed-anchor-closes-only-its-own-host-before-native-start",
+          removedAnchor.dismissals == 1 && removedAnchor.model.consumeLink() == nil
+          && f.boundary.callbacks.count == attemptsBeforeAnchorLoss && f.replies.isEmpty
+          && f.slot.activePairing != nil && second.dismissals == 0)
+    removedAnchor.detach()
+    check("removed-anchor-settles-after-detach", f.replies == [NetworkPairing.safeError("not-presentable")]
+          && f.slot.activePairing == nil)
+    f.anchors[22] = (b, controllerB)
+
+    f.replies = []
+    f.open(22)
+    let disconnectedBeforeAppearance = f.modals.last!
+    let startupDriver = { [weak owner = f.slot.activePairing] in owner }
+    f.onReply = { [unowned f] _ in
+        check("startup-disconnect-releases-with-stale-relationship",
+              !disconnectedBeforeAppearance.isDetached && disconnectedBeforeAppearance.dismissals == 0
+              && f.slot.activePairing == nil)
+        f.onReply = nil
+        f.open(11)
+    }
+    disconnectedBeforeAppearance.events.callerSceneDisconnected()
+    let reopened = f.modals.last!
+    reopened.appear()
+    disconnectedBeforeAppearance.events.appeared()
+    disconnectedBeforeAppearance.events.callerSceneDisconnected()
+    disconnectedBeforeAppearance.events.attachmentChanged()
+    check("startup-disconnect-immediately-reopens-in-other-window",
+          startupDriver() == nil && f.replies == [cancelled] && reopened.controller === controllerA
+          && reopened.model.result.phase == "listening" && reopened.dismissals == 0
+          && f.boundary.callbacks.count == attemptsBeforeAnchorLoss)
+
+    f.replies = []
+    f.boundary.cancelWins = false
+    _ = reopened.model.ingest(link.url)
+    await drainPresenterCallbacks()
+    let savedAttempt = f.boundary.callbacks.count
+    let priorDismissals = f.boundary.dismissed
+    f.boundary.callbacks[savedAttempt - 1](saved)
+    reopened.events.callerSceneDisconnected()
+    check("shown-scene-disconnect-holds-lease-for-authoritative-result",
+          f.slot.activePairing != nil && f.replies.isEmpty && !reopened.isDetached && reopened.dismissals == 0)
+    await drainPresenterCallbacks()
+    check("shown-scene-disconnect-settles-saved-result-once",
+          f.slot.activePairing == nil && f.replies == [saved] && !reopened.isDetached && reopened.dismissals == 0
+          && f.boundary.dismissed == priorDismissals + [savedAttempt] && f.boundary.removed.last == savedAttempt)
 }
 
 await provePresenter()
