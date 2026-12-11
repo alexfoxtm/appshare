@@ -61,6 +61,40 @@ class AppShareMirrorModule : Module() {
     // Every session call runs on the main queue: the session calls the view
     // from there, and the view reads the session state there too.
 
+    AsyncFunction("isHomeMirrorAvailable").Coroutine { ->
+      MirrorSessionStore.awaitHomeSettled()
+      appContext.reactContext?.let { MirrorSessionStore.get(it).homeTransport != null } ?: false
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("prepareRoute").Coroutine { macId: String ->
+      val foreground = lifetime.foreground(owner)
+      MirrorSessionStore.awaitHomeSettled()
+      ensureObservers()
+      session.prepareRoute(macId, foreground)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("connectRoute").Coroutine { macId: String, attempt: String ->
+      val foreground = lifetime.foreground(owner)
+      MirrorSessionStore.awaitHomeSettled()
+      ensureObservers()
+      session.connectRoute(macId, attempt, foreground)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("releaseRoute").Coroutine { attempt: String ->
+      if (lifetime.isModule(owner)) MirrorSessionStore.existing()?.releaseRoute(attempt)
+      Unit
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("disconnectRoute").Coroutine { token: String ->
+      if (lifetime.isModule(owner)) MirrorSessionStore.existing()?.disconnectRoute(token)
+      Unit
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("stopSharingRoute").Coroutine { token: String ->
+      if (lifetime.isModule(owner)) MirrorSessionStore.existing()?.stopSharingRoute(token)
+      Unit
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("connect").Coroutine { macId: String ->
       val foreground = lifetime.foreground(owner)
       ensureObservers()
@@ -84,6 +118,26 @@ class AppShareMirrorModule : Module() {
     AsyncFunction("getSources") {
       ensureObservers()
       sourcesPayload()
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("shareRoute").Coroutine { token: String, selection: Map<String, Any?> ->
+      MirrorSessionStore.awaitHomeSettled()
+      ensureObservers()
+      when (selection["target"]) {
+        "screen" -> session.shareScreenRoute(token, selection["displayId"] as? String)
+        "windowId" -> {
+          val id = (selection["windowId"] as? Number)?.toDouble()
+          if (id == null || id % 1.0 != 0.0) throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+          session.rejectWindowShareRoute(token)
+        }
+        "windowChoice" -> {
+          if (selection["offerId"] !is String || selection["choiceId"] !is String) {
+            throw MirrorModuleError("offerExpired", "That list is no longer live.")
+          }
+          session.rejectWindowShareRoute(token)
+        }
+        else -> throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+      }
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("shareScreen").Coroutine { options: Map<String, Any?>? ->
@@ -208,25 +262,29 @@ class AppShareMirrorModule : Module() {
 
   // MARK: - Payloads (the §3 shapes, invariant across devices)
 
-  private fun connectionPayload(): Map<String, Any?> = when (val current = session.connection) {
-    is MirrorSession.Connection.Idle -> mapOf("phase" to "idle")
-    is MirrorSession.Connection.Connecting -> mapOf("phase" to "connecting", "macId" to current.macId)
-    is MirrorSession.Connection.Connected -> mapOf(
-      "phase" to "connected",
-      "macId" to current.macId,
-      "macName" to current.macName,
-      "route" to current.route,
-    )
-    is MirrorSession.Connection.Reconnecting -> mapOf(
-      "phase" to "reconnecting", "macId" to current.macId, "attempt" to current.attempt,
-    )
-    is MirrorSession.Connection.Closed -> mapOf(
-      "phase" to "closed",
-      "macId" to current.macId,
-      "reason" to current.reason,
-      "message" to current.message,
-      "willRetry" to current.willRetry,
-    )
+  private fun connectionPayload(): Map<String, Any?> {
+    val currentSession = session
+    val payload = when (val current = currentSession.connection) {
+      is MirrorSession.Connection.Idle -> mapOf("phase" to "idle")
+      is MirrorSession.Connection.Connecting -> mapOf("phase" to "connecting", "macId" to current.macId)
+      is MirrorSession.Connection.Connected -> mapOf(
+        "phase" to "connected",
+        "macId" to current.macId,
+        "macName" to current.macName,
+        "route" to current.route,
+      )
+      is MirrorSession.Connection.Reconnecting -> mapOf(
+        "phase" to "reconnecting", "macId" to current.macId, "attempt" to current.attempt,
+      )
+      is MirrorSession.Connection.Closed -> mapOf(
+        "phase" to "closed",
+        "macId" to current.macId,
+        "reason" to current.reason,
+        "message" to current.message,
+        "willRetry" to current.willRetry,
+      )
+    }
+    return currentSession.ownerToken?.let { payload + ("owner" to it) } ?: payload
   }
 
   private fun sharePayload(): Map<String, Any?> = when (val current = session.share) {

@@ -6,6 +6,7 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -13,27 +14,68 @@ import kotlinx.coroutines.launch
 
 /** One native session and picture binding, shared by the module and its views. */
 object MirrorSessionStore {
-  private var source: MirrorHomeRouteSource? = null
-  private var session: MirrorSession? = null
+  private val registry = MirrorSessionRegistry()
   private val main = CoroutineScope(Dispatchers.Main)
   internal val lifetime = MirrorModuleLifetime { foreground ->
-    main.launch { existing()?.disconnectForeground(foreground) }
+    main.launch { registry.existing()?.disconnectForeground(foreground) }
   }
 
-  /** Returns false if composition missed the first session creation or supplied a source already. */
+  fun beginHomeComposition(): HomeClaim? = registry.beginHomeComposition()
+
+  suspend fun awaitHomeSettled() = registry.awaitHomeSettled()
+
+  internal fun get(context: Context): MirrorSession =
+    registry.get { source -> MirrorHomeBinding.createSession(context, source) }
+
+  internal fun existing(): MirrorSession? = registry.existing()
+
+  class HomeClaim internal constructor(private val registry: MirrorSessionRegistry) {
+    fun install(source: MirrorHomeRouteSource): Boolean = registry.settle(this, source)
+
+    fun decline() {
+      registry.settle(this, null)
+    }
+  }
+}
+
+internal class MirrorSessionRegistry {
+  private var claim: MirrorSessionStore.HomeClaim? = null
+  private val homeSettled = CompletableDeferred<Unit>()
+  private var source: MirrorHomeRouteSource? = null
+  private var sessionStarted = false
+  private var session: MirrorSession? = null
+
   @Synchronized
-  fun installHomeSource(source: MirrorHomeRouteSource): Boolean {
-    if (this.source != null || session != null) return false
+  fun beginHomeComposition(): MirrorSessionStore.HomeClaim? {
+    if (claim != null || sessionStarted) return null
+    return MirrorSessionStore.HomeClaim(this).also { claim = it }
+  }
+
+  @Synchronized
+  fun settle(owner: MirrorSessionStore.HomeClaim, source: MirrorHomeRouteSource?): Boolean {
+    if (claim !== owner || homeSettled.isCompleted || sessionStarted) return false
     this.source = source
+    homeSettled.complete(Unit)
     return true
   }
 
-  @Synchronized
-  internal fun get(context: Context): MirrorSession =
-    session ?: MirrorHomeBinding.createSession(context, source).also { session = it }
+  suspend fun awaitHomeSettled() {
+    if (synchronized(this) { claim != null }) homeSettled.await()
+  }
 
   @Synchronized
-  private fun existing(): MirrorSession? = session
+  fun get(createSession: (MirrorHomeRouteSource?) -> MirrorSession): MirrorSession {
+    session?.let { return it }
+    sessionStarted = true
+    return try {
+      createSession(source).also { session = it }
+    } finally {
+      homeSettled.complete(Unit)
+    }
+  }
+
+  @Synchronized
+  fun existing(): MirrorSession? = session
 }
 
 /** Installed by native composition using the runtime's shared, already loaded saved store. */

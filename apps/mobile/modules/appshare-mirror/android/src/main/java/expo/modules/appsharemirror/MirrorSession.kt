@@ -30,9 +30,12 @@ class MirrorSession internal constructor(
 
   sealed interface Connection {
     data object Idle : Connection
-    data class Connecting(val macId: String) : Connection
-    data class Connected(val macId: String, val macName: String, val route: String) : Connection
-    data class Reconnecting(val macId: String, val attempt: Int) : Connection
+    sealed interface Live : Connection {
+      val macId: String
+    }
+    data class Connecting(override val macId: String) : Live
+    data class Connected(override val macId: String, val macName: String, val route: String) : Live
+    data class Reconnecting(override val macId: String, val attempt: Int) : Live
     data class Closed(
       val macId: String,
       val reason: String,
@@ -61,10 +64,12 @@ class MirrorSession internal constructor(
     val windowOffered: Boolean = false,
   )
 
-  var connection: Connection = Connection.Idle
+  private var connectionState: Connection = Connection.Idle
+  var connection: Connection
+    get() = connectionState
     private set(value) {
-      if (value != field) {
-        field = value
+      if (value != connectionState) {
+        connectionState = value
         onConnection?.invoke(value)
       }
     }
@@ -144,6 +149,12 @@ class MirrorSession internal constructor(
   private val shareMutex = Mutex()
   private val pictureIngressLock = Any()
   @Volatile private var connectEpoch = 0
+  private data class RouteReservation(
+    val token: String, val macId: String, val foreground: MirrorModuleLifetime.Foreground,
+  )
+  private var routeSequence = 0L
+  private var pendingRoute: RouteReservation? = null
+  private var routeOwner: String? = null
   private var foreground: MirrorModuleLifetime.Foreground? = null
   private var closing = false
   private var link: MirrorLink? = null
@@ -162,25 +173,64 @@ class MirrorSession internal constructor(
   private var desiredViewport: MirrorViewportMessage? = null
   private var committedViewport: MirrorViewportMessage? = null
 
+  internal val ownerToken: String?
+    get() = if (closing || foreground?.isCurrent == false || connection !is Connection.Live) {
+      null
+    } else {
+      routeOwner ?: "legacy-$connectEpoch"
+    }
+
   suspend fun connect(macId: String, macName: String): Map<String, String> = connect(macId, macName, null)
 
   internal suspend fun connect(
     macId: String, macName: String, admitted: MirrorModuleLifetime.Foreground?,
+  ): Map<String, String> = connect(macId, macName, admitted, null)
+
+  internal suspend fun prepareRoute(macId: String, admitted: MirrorModuleLifetime.Foreground): String =
+    shareMutex.withLock {
+      coroutineContext.ensureActive()
+      if (homeTransport == null) throw error("notConnected")
+      if (!admitted.isCurrent || routeSequence == Long.MAX_VALUE) throw error("cancelled")
+      val token = "route-${++routeSequence}"
+      pendingRoute = RouteReservation(token, macId, admitted)
+      token
+    }
+
+  internal suspend fun connectRoute(
+    macId: String, attempt: String, admitted: MirrorModuleLifetime.Foreground,
+  ): Map<String, String> = connect(macId, macId, admitted, attempt)
+
+  private suspend fun connect(
+    macId: String, macName: String, admitted: MirrorModuleLifetime.Foreground?, routeAttempt: String?,
   ): Map<String, String> {
     val home = homeTransport
     val transport = transport
-    if (home == null && transport == null) throw error("notConnected")
+    if (home == null && (transport == null || routeAttempt != null)) throw error("notConnected")
     val (owner, turn) = shareMutex.withLock {
       coroutineContext.ensureActive()
       if (admitted?.isCurrent == false) throw error("cancelled")
+      val connectionForeground = if (routeAttempt == null) admitted else {
+        val reservation = pendingRoute
+        if (reservation == null || reservation.token != routeAttempt ||
+          reservation.macId != macId || reservation.foreground !== admitted
+        ) {
+          throw error("cancelled")
+        }
+        pendingRoute = null
+        if (foreground?.isCurrent == false) closeConnectionLocked(null, "userDisconnected")
+        if (!closing && connection is Connection.Live) throw error("superseded")
+        reservation.foreground
+      }
       advanceConnectEpoch()
       closing = false
       val owner = connectEpoch
       retireConnectionLocked(error("cancelled"))
-      foreground = admitted
-      connection = Connection.Connecting(macId)
+      foreground = connectionForeground
+      routeOwner = routeAttempt
+      val opening = Connection.Connecting(macId)
+      if (connection == opening) onConnection?.invoke(opening) else connection = opening
       val previous = transportTurn
-      val isCurrent = connectionOwner(owner, admitted)
+      val isCurrent = connectionOwner(owner, connectionForeground)
       val prepared = try {
         home?.capture(macId, owner, isCurrent)
       } catch (failure: MirrorModuleError) {
@@ -240,16 +290,29 @@ class MirrorSession internal constructor(
       }
     }
     return withContext(NonCancellable) {
-      val published = shareMutex.withLock {
-        if (!isCurrent()) return@withLock false
-        pendingHome = null
-        link = opened
-        connection = Connection.Connected(macId, macName, "nearby")
-        true
+      val failure = shareMutex.withLock {
+        if (connectEpoch != owner) return@withLock error("superseded")
+        val connected = Connection.Connected(macId, macName, "nearby")
+        val publish = {
+          pendingHome = null
+          link = opened
+          connectionState = connected
+          true
+        }
+        val current = foreground?.submitIfCurrent(publish) ?: publish()
+        if (!current) {
+          if (routeOwner == null) return@withLock error("superseded")
+          val revoked = error("cancelled")
+          failOpenLocked(macId, revoked)
+          return@withLock revoked
+        }
+        // Observers may acquire the module lifetime lock, so notify after releasing the foreground lock.
+        onConnection?.invoke(connected)
+        null
       }
-      if (!published) {
+      if (failure != null) {
         closeLink(opened)
-        Result.failure(error("superseded"))
+        Result.failure(failure)
       } else {
         Result.success(mapOf("macId" to macId, "macName" to macName))
       }
@@ -271,9 +334,29 @@ class MirrorSession internal constructor(
 
   internal suspend fun disconnectForeground(retired: MirrorModuleLifetime.Foreground) {
     shareMutex.withLock {
+      if (pendingRoute?.foreground === retired) pendingRoute = null
       if (foreground === retired) closeConnectionLocked(null, "userDisconnected")
     }
   }
+
+  internal suspend fun releaseRoute(attempt: String) = withContext(NonCancellable) {
+    val close = shareMutex.withLock {
+      if (pendingRoute?.token == attempt) pendingRoute = null
+      if (routeOwner == attempt) closeConnectionLocked(connectEpoch, "userDisconnected") else null
+    }
+    close?.join()
+    Unit
+  }
+
+  internal suspend fun disconnectRoute(owner: String) = withContext(NonCancellable) {
+    val close = shareMutex.withLock {
+      if (ownerToken == owner) closeConnectionLocked(connectEpoch, "userDisconnected") else null
+    }
+    close?.join()
+    Unit
+  }
+
+  internal suspend fun stopSharingRoute(owner: String) = stopSharing(null, owner)
 
   suspend fun disconnect(expectedEpoch: Int? = null) = withContext(NonCancellable) {
     val close = shareMutex.withLock { closeConnectionLocked(expectedEpoch, "userDisconnected") }
@@ -281,8 +364,11 @@ class MirrorSession internal constructor(
     Unit
   }
 
-  suspend fun stopSharing(expectedEpoch: Int? = null) = withContext(NonCancellable) {
+  suspend fun stopSharing(expectedEpoch: Int? = null) = stopSharing(expectedEpoch, null)
+
+  private suspend fun stopSharing(expectedEpoch: Int?, expectedOwner: String?) = withContext(NonCancellable) {
     val close = shareMutex.withLock {
+      if (expectedOwner != null && ownerToken != expectedOwner) return@withLock null
       if (pendingShare == null && runningPicture == null) return@withLock null
       closeConnectionLocked(expectedEpoch, "userDisconnected")
     }
@@ -297,12 +383,7 @@ class MirrorSession internal constructor(
     failure: MirrorModuleError = error("cancelled"),
   ): Job? {
     if (closing || (expectedEpoch != null && connectEpoch != expectedEpoch)) return null
-    val macId = when (val current = connection) {
-      is Connection.Connecting -> current.macId
-      is Connection.Connected -> current.macId
-      is Connection.Reconnecting -> current.macId
-      else -> return null
-    }
+    val macId = (connection as? Connection.Live)?.macId ?: return null
     advanceConnectEpoch()
     closing = true
     val owner = connectEpoch
@@ -434,8 +515,18 @@ class MirrorSession internal constructor(
     (request.display == null || request.display == mirror.display) &&
       request.control == (mirror.controlScope != null)
 
-  suspend fun shareScreen(displayId: String?, control: Boolean? = null) =
+  suspend fun shareScreen(displayId: String?, control: Boolean? = null) = shareScreen(displayId, control, null)
+
+  internal suspend fun shareScreenRoute(owner: String, displayId: String?) = shareScreen(displayId, null, owner)
+
+  internal suspend fun rejectWindowShareRoute(owner: String): Unit = shareMutex.withLock {
+    if (ownerToken != owner) throw error("superseded")
+    throw error("notOffered")
+  }
+
+  private suspend fun shareScreen(displayId: String?, control: Boolean?, expectedOwner: String?) =
     performShareOperation { id, deferred ->
+      if (expectedOwner != null && ownerToken != expectedOwner) throw error("superseded")
       if (link == null) throw error("notConnected")
       val list = windowList?.takeIf { mirrorEligibility(it).share == MirrorEligibility.Share.VIEWER_MODE }
         ?: throw error("notOffered")
@@ -606,6 +697,7 @@ class MirrorSession internal constructor(
   }
 
   private fun advanceConnectEpoch() {
+    routeOwner = null
     synchronized(pictureIngressLock) { connectEpoch += 1 }
   }
 
