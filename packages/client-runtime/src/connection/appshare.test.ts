@@ -149,17 +149,18 @@ describe("AppShare connection seam", () => {
     });
   });
 
-  it.effect("pairs through AppShare and returns the Mac's stable identity", () => {
-    const offers: Array<string> = [];
+  it.effect("scans through AppShare and returns the Mac's stable identity", () => {
+    const calls: Array<AppShare.AppSharePairingOptions | undefined> = [];
     const native: AppShare.AppShareNativePairing = {
-      pair: async (offer) => {
-        offers.push(offer);
+      isPairingAvailable: () => true,
+      scanAndPair: async (options) => {
+        calls.push(options);
         return JSON.stringify({
           ok: true,
           peer: "mac-1",
-          appId: "app-1",
-          macKey: "key-1",
-          environmentId: "env-1",
+          appId: "0123456789ABCDEF",
+          macKey: "A".repeat(43),
+          environmentId: "appshare-mac-1",
         });
       },
     };
@@ -167,24 +168,127 @@ describe("AppShare connection seam", () => {
       const pairing = yield* AppShare.AppSharePairing.pipe(
         Effect.provide(AppShare.layerPairingFromNative(native)),
       );
-      const offer = "appshare://network-pair?v=1&node=mac-1&pin=482913&secret=s3cret";
-      expect(yield* pairing.pair(offer)).toEqual({
+      expect(yield* pairing.scan({ anchorTag: 42, copy: { cancel: "Cancel" } })).toEqual({
         peer: "mac-1",
-        appId: "app-1",
-        macKey: "key-1",
-        environmentId: "env-1",
+        appId: "0123456789ABCDEF",
+        macKey: "A".repeat(43),
+        environmentId: "appshare-mac-1",
       });
-      expect(offers).toEqual([offer]);
+      // Only safe options cross to native: no URL, code, digits or answer.
+      expect(calls).toEqual([{ anchorTag: 42, copy: { cancel: "Cancel" } }]);
     });
+  });
+
+  it.effect("refuses to scan when the configuration switch is off or absent", () => {
+    let scanned = 0;
+    const off: AppShare.AppShareNativePairing = {
+      isPairingAvailable: () => false,
+      scanAndPair: async () => {
+        scanned += 1;
+        return JSON.stringify({ ok: false, error: "cancelled" });
+      },
+    };
+    const throwing: AppShare.AppShareNativePairing = {
+      isPairingAvailable: () => {
+        throw new Error("configuration unavailable");
+      },
+      scanAndPair: async () => {
+        scanned += 1;
+        return JSON.stringify({ ok: false, error: "cancelled" });
+      },
+    };
+    return Effect.gen(function* () {
+      for (const native of [off, throwing]) {
+        const pairing = yield* AppShare.AppSharePairing.pipe(
+          Effect.provide(AppShare.layerPairingFromNative(native)),
+        );
+        const error = yield* pairing.scan({ anchorTag: 7 }).pipe(Effect.flip);
+        expect(error.code).toBe("pairing-unavailable");
+      }
+      expect(AppShare.pairingAvailable(undefined)).toBe(false);
+      expect(AppShare.pairingAvailable({})).toBe(false);
+      expect(scanned).toBe(0);
+    });
+  });
+
+  it.effect("decodes only the exact canonical success envelope", () => {
+    const success = {
+      ok: true,
+      peer: "mac-1-node",
+      appId: "0123456789ABCDEF",
+      macKey: "A".repeat(43),
+      environmentId: "appshare-mac-1-node",
+    };
+    expect(AppShare.decodePairingReply(JSON.stringify(success))).toEqual({
+      _tag: "paired",
+      result: {
+        peer: "mac-1-node",
+        appId: "0123456789ABCDEF",
+        macKey: "A".repeat(43),
+        environmentId: "appshare-mac-1-node",
+      },
+    });
+    const refused = [
+      { ...success, extra: "field" },
+      { ...success, environmentId: "appshare-other" },
+      { ...success, macKey: `${"A".repeat(42)}B` },
+      { ...success, macKey: "key-1" },
+      { ...success, appId: "app-1" },
+      { ...success, peer: "" },
+      { ...success, ok: false, error: "cancelled" },
+    ];
+    for (const value of refused) {
+      expect(AppShare.decodePairingReply(JSON.stringify(value))).toEqual({
+        _tag: "failure",
+        code: "invalid-reply",
+      });
+    }
+    expect(AppShare.decodePairingReply("not json")).toEqual({
+      _tag: "failure",
+      code: "invalid-reply",
+    });
+    return Effect.void;
+  });
+
+  it.effect("projects a failure to an allowlisted code and never echoes native text", () => {
+    for (const code of [
+      "anchor-required",
+      "anchor-unavailable",
+      "not-presentable",
+      "busy",
+      "cancelled",
+      "camera-unconfigured",
+    ]) {
+      expect(AppShare.decodePairingReply(JSON.stringify({ ok: false, error: code }))).toEqual({
+        _tag: "failure",
+        code,
+      });
+    }
+    expect(
+      AppShare.decodePairingReply(JSON.stringify({ ok: false, error: "native text here" })),
+    ).toEqual({ _tag: "failure", code: "invalid-reply" });
+    expect(AppShare.decodePairingReply(JSON.stringify({ ok: false, error: 7 }))).toEqual({
+      _tag: "failure",
+      code: "invalid-reply",
+    });
+    expect(
+      AppShare.decodePairingReply(JSON.stringify({ ok: false, error: "busy", extra: 1 })),
+    ).toEqual({ _tag: "failure", code: "invalid-reply" });
+    return Effect.void;
   });
 
   it.effect("composes the whole seam from the engine and the link module", () => {
     const engine: AppShare.AppShareNativeModule = {
       call: async () => JSON.stringify({ ok: true, state: "running", peers: [] }),
-      pairing: {
-        pair: async () =>
-          JSON.stringify({ ok: true, peer: "mac-1", appId: "app-1", environmentId: "env-1" }),
-      },
+      isPairingAvailable: () => true,
+      scanAndPair: async () =>
+        JSON.stringify({
+          ok: true,
+          peer: "mac-1",
+          appId: "0123456789ABCDEF",
+          macKey: "A".repeat(43),
+          environmentId: "appshare-mac-1",
+        }),
     };
     const link: AppShare.AppShareNativeSession = {
       open: async () => JSON.stringify({ ok: true, session: "s1", macKey: "key-1", port: 50123 }),

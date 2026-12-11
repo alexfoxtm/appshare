@@ -35,50 +35,25 @@ const shared = vi.hoisted(() => ({
   log: [] as Array<string>,
   webSockets: 0,
   dialPort: 50123,
-  openMacKey: "key-1",
+  openMacKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
   openWaiter: undefined as Waiter | undefined,
   probeWaiter: undefined as Waiter | undefined,
   wakeups: undefined as unknown,
   lastSession: "",
   wakeupSubscribers: 0,
   deliveries: [] as Array<Array<string>>,
+  pairingAvailable: true,
+  scanCalls: [] as Array<unknown>,
+  scanReply: JSON.stringify({
+    ok: true,
+    peer: "mac-1-node",
+    appId: "0123456789ABCDEF",
+    macKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    environmentId: "appshare-mac-1-node",
+  }),
 }));
 
 vi.mock("react-native", () => ({
-  NativeModules: {
-    AppShareNetwork: {
-      call: async (request: string) => {
-        const parsed = JSON.parse(request) as { op?: string; handle?: string; peer?: string };
-        if (parsed.op === "dial") {
-          return JSON.stringify({
-            ok: true,
-            port: shared.dialPort,
-            handle: "bridge-1",
-            token: "ab".repeat(32),
-          });
-        }
-        if (parsed.op === "close") shared.log.push(`engine:${parsed.handle}`);
-        if (parsed.op === "status") {
-          return JSON.stringify({
-            ok: true,
-            state: "running",
-            peers: [{ id: parsed.peer ?? "mac-1-node", name: "Studio", online: true }],
-          });
-        }
-        return JSON.stringify({ ok: true });
-      },
-      pairing: {
-        pair: async () =>
-          JSON.stringify({
-            ok: true,
-            peer: "mac-1-node",
-            appId: "app-1",
-            macKey: "key-1",
-            environmentId: "environment-1",
-          }),
-      },
-    },
-  },
   Platform: { OS: "ios" },
   AppState: {
     currentState: "active",
@@ -87,8 +62,37 @@ vi.mock("react-native", () => ({
 }));
 
 vi.mock("expo", () => ({
-  requireOptionalNativeModule: (name: string) =>
-    name === "AppShareLink"
+  requireOptionalNativeModule: (name: string) => {
+    if (name === "AppShareNetwork") {
+      return {
+        call: async (request: string) => {
+          const parsed = JSON.parse(request) as { op?: string; handle?: string; peer?: string };
+          if (parsed.op === "dial") {
+            return JSON.stringify({
+              ok: true,
+              port: shared.dialPort,
+              handle: "bridge-1",
+              token: "ab".repeat(32),
+            });
+          }
+          if (parsed.op === "close") shared.log.push(`engine:${parsed.handle}`);
+          if (parsed.op === "status") {
+            return JSON.stringify({
+              ok: true,
+              state: "running",
+              peers: [{ id: parsed.peer ?? "mac-1-node", name: "Studio", online: true }],
+            });
+          }
+          return JSON.stringify({ ok: true });
+        },
+        isPairingAvailable: () => shared.pairingAvailable,
+        scanAndPair: async (options: unknown) => {
+          shared.scanCalls.push(options);
+          return shared.scanReply;
+        },
+      };
+    }
+    return name === "AppShareLink"
       ? {
           open: async (request: string) => {
             shared.opens.push(request);
@@ -122,7 +126,8 @@ vi.mock("expo", () => ({
           addListener: () => ({ remove() {} }),
           onClosed: () => () => {},
         }
-      : null,
+      : null;
+  },
 }));
 
 vi.mock("../lib/runtime", async () => {
@@ -368,8 +373,9 @@ const awaitCondition = (label: string, condition: () => boolean) =>
     if (!condition()) return yield* Effect.die(new Error(`condition was not reached: ${label}`));
   });
 
-const OFFER = "appshare://network-pair?v=1&node=mac-1-node&pin=482913&secret=s3cret";
-const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
+const APP_ID = "0123456789ABCDEF";
+const MAC_KEY = "A".repeat(43);
+const ENVIRONMENT_ID = EnvironmentId.make("appshare-mac-1-node");
 
 const awaitState = (
   registry: EnvironmentRegistry.EnvironmentRegistry["Service"],
@@ -396,6 +402,15 @@ const resetRecorded = () => {
   shared.lastSession = "";
   shared.wakeupSubscribers = 0;
   shared.deliveries.length = 0;
+  shared.pairingAvailable = true;
+  shared.scanCalls.length = 0;
+  shared.scanReply = JSON.stringify({
+    ok: true,
+    peer: "mac-1-node",
+    appId: APP_ID,
+    macKey: MAC_KEY,
+    environmentId: ENVIRONMENT_ID,
+  });
 };
 
 describe("mobile connection runtime", () => {
@@ -404,12 +419,15 @@ describe("mobile connection runtime", () => {
     () =>
       Effect.gen(function* () {
         resetRecorded();
-        shared.openMacKey = "key-1";
+        shared.openMacKey = MAC_KEY;
         const scope = yield* Scope.make();
         const context = yield* Layer.buildWithScope(layerConnection, scope);
         const registry = Context.get(context, EnvironmentRegistry.EnvironmentRegistry);
         const pairing = Context.get(context, AppShareConnection.AppSharePairing);
-        yield* ConnectionOnboarding.registerAppSharePairing({ pairingUrl: OFFER }, pairing).pipe(
+        const paired = yield* pairing.scan({ anchorTag: 42, copy: { cancel: "Cancel" } });
+        // Only safe options cross to native: no QR payload, comparison code or answer.
+        expect(shared.scanCalls).toEqual([{ anchorTag: 42, copy: { cancel: "Cancel" } }]);
+        yield* ConnectionOnboarding.registerAppSharePairing(paired).pipe(
           Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
         );
         yield* awaitState(registry, (state) => state.phase === "connected");
@@ -432,8 +450,8 @@ describe("mobile connection runtime", () => {
         };
         expect(body.proof).toEqual(Array.from({ length: 32 }, () => 0xab));
         expect(body.port).toBe(shared.dialPort);
-        expect(body.appId).toBe("app-1");
-        expect(body.macKey).toBe("key-1");
+        expect(body.appId).toBe(APP_ID);
+        expect(body.macKey).toBe(MAC_KEY);
         expect(shared.requests).toContain("server.probe");
         expect(shared.webSockets).toBe(0);
         expect(shared.log).toEqual(["open"]);
@@ -450,10 +468,12 @@ describe("mobile connection runtime", () => {
       const scope = yield* Scope.make();
       const context = yield* Layer.buildWithScope(layerConnection, scope);
       const registry = Context.get(context, EnvironmentRegistry.EnvironmentRegistry);
-      const pairing = Context.get(context, AppShareConnection.AppSharePairing);
-      yield* ConnectionOnboarding.registerAppSharePairing({ pairingUrl: OFFER }, pairing).pipe(
-        Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
-      );
+      yield* ConnectionOnboarding.registerAppSharePairing({
+        peer: "mac-1-node",
+        appId: APP_ID,
+        macKey: MAC_KEY,
+        environmentId: ENVIRONMENT_ID,
+      }).pipe(Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry));
       yield* awaitState(
         registry,
         (state) => state.phase === "blocked" && state.lastFailure?.reason === "identity",
@@ -483,7 +503,7 @@ describe("mobile connection runtime", () => {
       yield* Effect.promise(() => shared.openWaiter!.promise);
       expect(shared.opens).toHaveLength(2);
       yield* Scope.close(scope, Exit.void);
-      shared.openMacKey = "key-1";
+      shared.openMacKey = MAC_KEY;
     }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
   );
 });

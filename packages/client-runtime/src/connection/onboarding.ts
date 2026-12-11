@@ -256,24 +256,15 @@ const registerPairingConnection = Effect.fn(
 const DIRECT_PAIRING_REQUEST_TIMEOUT_MS = 8_000;
 
 /**
- * The fork's pairing: redeem the link through AppShare, then save the Mac's
- * stable peer id and paired identity. The route keeps an https URL only for
+ * The fork's pairing: save the Mac's stable peer id and paired identity that
+ * the native scan screen returned. The route keeps an https URL only for
  * display; dial and preflight use the saved peer id.
  */
 export const registerAppSharePairing = Effect.fn(
   "clientRuntime.connection.onboarding.registerAppSharePairing",
-)(function* (input: PairingConnectionInput, pairing: AppShare.AppSharePairingService) {
-  const pairingUrl = input.pairingUrl ?? input.host;
-  if (pairingUrl === undefined || pairingUrl.length === 0) {
-    return yield* new ConnectionBlockedError({
-      reason: "configuration",
-      ...translatableDetail(msg`Enter the Mac's AppShare pairing link.`),
-      hop: "device",
-    });
-  }
-  const paired = yield* pairing.pair(pairingUrl);
+)(function* (paired: AppShare.AppSharePairingResult, expectedEnvironmentId?: EnvironmentId) {
   const environmentId = EnvironmentIdValue.make(paired.environmentId);
-  if (input.expectedEnvironmentId !== undefined && input.expectedEnvironmentId !== environmentId) {
+  if (expectedEnvironmentId !== undefined && expectedEnvironmentId !== environmentId) {
     return yield* differentMachineError(paired.peer);
   }
   const registration = new BearerConnectionRegistration({
