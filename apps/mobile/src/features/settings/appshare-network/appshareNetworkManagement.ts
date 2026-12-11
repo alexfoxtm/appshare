@@ -7,8 +7,9 @@
  * builds the canonical request with its own state directory and role.
  *
  * A logout acknowledgement is not proof of sign-out. The account state is
- * always reread from `status`, and the saved Mac list is never touched here:
- * signing out removes the phone's sign-in, not its paired Macs.
+ * always reread from `status`, and a completed removal is correlated by the
+ * native generation. The saved Mac list is never touched here: signing out
+ * removes the phone's sign-in, not its paired Macs.
  */
 
 export const APP_SHARE_ACCOUNT_STATES = [
@@ -26,6 +27,14 @@ export interface AppShareAccountStatus {
   readonly state: AppShareAccountState | null;
   readonly account: string | null;
   readonly name: string | null;
+  /** Local saved sign-in reported by native; null when the platform has no such fact. */
+  readonly accountSaved: boolean | null;
+  /** Native says another sign-out attempt is meaningful, such as after a failed removal. */
+  readonly canSignOut: boolean | null;
+  /** Native sign-out marker ("signed-out", "logout-state", ...); never inferred from state. */
+  readonly signOutFailure: string | null;
+  /** Monotonic native generation, for correlating a logout reply with status. */
+  readonly generation: number | null;
 }
 
 export type AppShareAccountKind = "signed-in" | "signed-out" | "unknown";
@@ -44,9 +53,19 @@ export type AppShareStatusRead =
 
 export type AppShareSignOutResult =
   | { readonly kind: "unavailable" }
-  | { readonly kind: "failed"; readonly code: string }
+  | {
+      readonly kind: "failed";
+      readonly code: string;
+      readonly status: AppShareAccountStatus | null;
+    }
+  /** The request was acknowledged but its outcome is not authoritative yet. */
+  | {
+      readonly kind: "pending";
+      readonly generation: number | null;
+      readonly status: AppShareAccountStatus | null;
+    }
   | { readonly kind: "signed-out"; readonly status: AppShareAccountStatus }
-  /** The acknowledgement arrived but `status` does not (yet) say signed out. */
+  /** The request finished but the authoritative state is not signed out. */
   | { readonly kind: "not-signed-out"; readonly status: AppShareAccountStatus };
 
 export interface AppShareNetworkManagement {
@@ -61,7 +80,20 @@ interface ParsedReply {
   readonly state: AppShareAccountState | null;
   readonly account: string | null;
   readonly name: string | null;
+  readonly accountSaved: boolean | null;
+  readonly canSignOut: boolean | null;
+  readonly signOutFailure: string | null;
+  readonly generation: number | null;
+  readonly completed: boolean;
+  readonly pending: boolean;
 }
+
+/** Terminal native markers that mean the saved sign-in was removed locally. */
+const SIGNED_OUT_FAILURES: ReadonlySet<string> = new Set([
+  "signed-out",
+  "remote-revocation-unconfirmed",
+  "logout-preference",
+]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -77,6 +109,18 @@ function safeLabel(value: unknown): string | null {
 /** Backend text never reaches the UI: only a short safe code shape survives. */
 function safeCode(value: unknown): string {
   return typeof value === "string" && /^[a-z][a-z0-9-]{0,40}$/.test(value) ? value : "unknown";
+}
+
+function optionalCode(value: unknown): string | null {
+  return typeof value === "string" && /^[a-z][a-z0-9-]{0,40}$/.test(value) ? value : null;
+}
+
+function optionalBoolean(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null;
+}
+
+function optionalGeneration(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
 function parseAccountState(value: unknown): AppShareAccountState | null {
@@ -98,18 +142,39 @@ function parseReply(raw: string): ParsedReply | null {
     state: parseAccountState(value.state),
     account: safeLabel(value.account),
     name: safeLabel(value.name),
+    accountSaved: optionalBoolean(value.accountSaved),
+    canSignOut: optionalBoolean(value.canSignOut),
+    signOutFailure: optionalCode(value.failure),
+    generation: optionalGeneration(value.generation),
+    completed: value.completed === true,
+    pending: value.pending === true,
   };
 }
 
 /**
- * Signed-in means the node is serving an account, or a known account survives
- * an error. `needsLogin`/`stopped` without an account are signed out.
+ * A stopped or backgrounded node is not a signed-out node. Only a native
+ * terminal marker may claim a local sign-out; a saved account survives a
+ * stopped state, and a failed removal leaves the account state unknown while
+ * `canSignOut` offers the retry. Platforms that report no local presence
+ * (Apple) stay unknown for an ambiguous stopped reply.
  */
 export function accountStateOf(status: AppShareAccountStatus): AppShareAccountKind {
+  if (status.signOutFailure !== null && SIGNED_OUT_FAILURES.has(status.signOutFailure)) {
+    return "signed-out";
+  }
   if (status.state === "running" || status.state === "needsApproval") return "signed-in";
-  if (status.state === "needsLogin" || status.state === "stopped") return "signed-out";
   if (status.account !== null) return "signed-in";
+  if (status.state === "needsLogin") return "signed-out";
+  if (status.signOutFailure === "logout-state") return "unknown";
+  if (status.accountSaved === true) return "signed-in";
+  if (status.accountSaved === false) return "signed-out";
   return "unknown";
+}
+
+/** Whether a Sign Out control is honest: a signed-in account or a native retry. */
+export function signOutAvailable(status: AppShareAccountStatus | null): boolean {
+  if (!status) return false;
+  return accountStateOf(status) === "signed-in" || status.canSignOut === true;
 }
 
 async function callNative(
@@ -123,6 +188,18 @@ async function callNative(
   } catch {
     return null;
   }
+}
+
+function statusFromReply(reply: ParsedReply): AppShareAccountStatus {
+  return {
+    state: reply.state,
+    account: reply.account,
+    name: reply.name,
+    accountSaved: reply.accountSaved,
+    canSignOut: reply.canSignOut,
+    signOutFailure: reply.signOutFailure,
+    generation: reply.generation,
+  };
 }
 
 /**
@@ -140,28 +217,52 @@ export function createAppShareNetworkManagement(
     if (typeof native?.call !== "function") return { kind: "unavailable" };
     const reply = await callNative(native, { op: "status" });
     if (!reply) return { kind: "failed", code: "invalid-reply" };
-    if (!reply.ok) return { kind: "failed", code: reply.error };
-    return {
-      kind: "status",
-      status: { state: reply.state, account: reply.account, name: reply.name },
-    };
+    if (!reply.ok) {
+      return reply.error === "unsupported-os"
+        ? { kind: "unavailable" }
+        : { kind: "failed", code: reply.error };
+    }
+    return { kind: "status", status: statusFromReply(reply) };
+  };
+
+  const readAccountStatus = async (): Promise<AppShareAccountStatus | null> => {
+    const next = await readStatus();
+    return next.kind === "status" ? next.status : null;
   };
 
   const signOut = async (): Promise<AppShareSignOutResult> => {
     const native = resolveNative();
     if (typeof native?.call !== "function") return { kind: "unavailable" };
     const acknowledgement = await callNative(native, { op: "logout" });
-    if (!acknowledgement) return { kind: "failed", code: "invalid-reply" };
-    if (!acknowledgement.ok) return { kind: "failed", code: acknowledgement.error };
-    // The acknowledgement only says the engine accepted the request. The
-    // authoritative account state decides what the page may claim.
-    const reread = await readStatus();
-    if (reread.kind !== "status") {
-      return { kind: "failed", code: reread.kind === "failed" ? reread.code : "unavailable" };
+    if (!acknowledgement) return { kind: "failed", code: "invalid-reply", status: null };
+    if (!acknowledgement.ok) {
+      if (acknowledgement.error === "unsupported-os") return { kind: "unavailable" };
+      return { kind: "failed", code: acknowledgement.error, status: await readAccountStatus() };
     }
-    return accountStateOf(reread.status) === "signed-out"
-      ? { kind: "signed-out", status: reread.status }
-      : { kind: "not-signed-out", status: reread.status };
+
+    const status = await readAccountStatus();
+    const matchesGeneration =
+      acknowledgement.generation === null ||
+      status === null ||
+      status.generation === null ||
+      status.generation >= acknowledgement.generation;
+    const unconfirmed: AppShareSignOutResult = {
+      kind: "pending",
+      generation: acknowledgement.generation,
+      status,
+    };
+
+    // iOS answers only {ok}; Android can time out. Without completion
+    // evidence, only an unambiguous post-request status may claim sign-out.
+    if (!acknowledgement.completed || acknowledgement.pending) {
+      return status && matchesGeneration && accountStateOf(status) === "signed-out"
+        ? { kind: "signed-out", status }
+        : unconfirmed;
+    }
+    if (!status || !matchesGeneration) return unconfirmed;
+    return accountStateOf(status) === "signed-out"
+      ? { kind: "signed-out", status }
+      : { kind: "not-signed-out", status };
   };
 
   return { isAvailable, readStatus, signOut };

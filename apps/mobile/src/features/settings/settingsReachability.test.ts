@@ -19,6 +19,7 @@ const routeNames = [
   "Connections",
   "Mirror",
   "SettingsAppearance",
+  "SettingsAppShareNetwork",
   "SettingsOpenSourceLicenses",
   "SettingsOpenSourceLicense",
 ] as const satisfies ReadonlyArray<keyof RootStackParamList>;
@@ -43,6 +44,12 @@ it("reaches the license detail from a fresh Connections launch and backs out to 
   expect(names()).toEqual(["Connections"]);
 
   apply(CommonActions.navigate("SettingsAppearance"));
+  expect(names()).toEqual(["Connections", "SettingsAppearance"]);
+
+  // The AppShare Network page is a sibling Settings page, reached the same way.
+  apply(CommonActions.navigate("SettingsAppShareNetwork"));
+  expect(names()).toEqual(["Connections", "SettingsAppearance", "SettingsAppShareNetwork"]);
+  apply(CommonActions.goBack());
   expect(names()).toEqual(["Connections", "SettingsAppearance"]);
 
   apply(CommonActions.navigate("SettingsOpenSourceLicenses"));
