@@ -8,6 +8,7 @@ import android.provider.Settings
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermission
+import java.util.concurrent.CompletionStage
 import java.util.concurrent.Executors
 import sill.android.embedded.NativeInterfaces
 import sill.android.embedded.NativeNode
@@ -129,6 +130,9 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
   override fun status(): NetStatus = snapshotStatus()
 
   override fun dial(peerId: String, timeoutMs: Long): NetBridge? = controller.dial(peerId, timeoutMs)
+
+  override fun dial(peerId: String, timeoutMs: Long, settlement: CompletionStage<*>): NetBridge? =
+    controller.dial(peerId, timeoutMs, settlement)
 
   override fun release(handle: String) = controller.release(handle)
 

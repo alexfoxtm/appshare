@@ -1,22 +1,33 @@
 package expo.modules.appsharenetwork
 
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionStage
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import sill.protocol.EmbeddedController
 import sill.protocol.Json
 import sill.protocol.NetBridge
+import sill.protocol.NetPeer
+import sill.protocol.NetStatus
 import sill.protocol.NodeLinks
 
 class EmbeddedControllerDialTest {
   @Test
   fun aSuccessfulDialTransfersTheLeaseToItsCaller() = withEngine { engine ->
-    val bridge = engine.dial("active")
+    val settlement = CompletableFuture<Unit>()
+    val bridge = requireNotNull(engine.controller.dial("active", 5_000, settlement))
+    settlement.complete(Unit)
     assertEquals("bridge-active", bridge.handle)
     assertTrue(bridge.proof.all { it == 0xab.toByte() })
     assertTrue(engine.closed.isEmpty())
@@ -61,6 +72,110 @@ class EmbeddedControllerDialTest {
     engine.assertClosed(active.handle)
   }
 
+  @Test
+  fun cancellingAHeldPairingDialFreesTheWorkerAndPreservesTheReplacementDeadline() = withEngine { engine ->
+    val worker = Executors.newSingleThreadExecutor()
+    val now = AtomicLong(1_000)
+    val allowReplacement = CountDownLatch(1)
+    val replacementDial = LinkedBlockingQueue<Long>()
+    val states = ConcurrentLinkedQueue<PairingState>()
+    val mints = AtomicInteger()
+    val saves = AtomicInteger()
+    val pairingEngine = object : PairingEngine {
+      override fun status() = NetStatus(
+        state = "running",
+        name = null,
+        account = null,
+        tailnet = null,
+        peers = listOf(NetPeer("late", "Old Mac", true), NetPeer("replacement", "New Mac", true)),
+        authURL = null,
+        remoteRevoked = false,
+      )
+
+      override fun dial(peerId: String, timeoutMs: Long): NetBridge? = error("Missing settlement")
+
+      override fun dial(peerId: String, timeoutMs: Long, settlement: CompletionStage<*>): NetBridge? {
+        if (peerId == "replacement") replacementDial.add(timeoutMs)
+        return engine.controller.dial(peerId, timeoutMs, settlement)
+      }
+
+      override fun release(handle: String) = engine.controller.release(handle)
+    }
+    val coordinator = PairingCoordinator(
+      executor = worker,
+      exchange = PairingExchange(pairingEngine, "Fixture", null)::redeem,
+      persist = { saves.incrementAndGet() },
+      identity = {
+        mints.incrementAndGet()
+        error("Unexpected identity")
+      },
+      publish = { states.add(it) },
+      now = now::get,
+      schedule = DeadlineScheduler { _, _ -> AutoCloseable {} },
+    )
+    fun invite(peer: String) = requireNotNull(
+      NetworkPairInvite.parse(
+        "appshare://network-pair?v=1&node=$peer&pin=${"ab".repeat(32)}&secret=${"cd".repeat(32)}",
+        now.get(),
+      ),
+    )
+
+    try {
+      assertTrue(coordinator.start(invite("late"), "late", null))
+      val retired = requireNotNull(coordinator.snapshot().attempt)
+      assertTrue(engine.lateEntered.await(5, TimeUnit.SECONDS))
+
+      worker.execute { check(allowReplacement.await(5, TimeUnit.SECONDS)) }
+      assertTrue(coordinator.cancel(retired))
+      assertTrue(coordinator.start(invite("replacement"), "replacement", null))
+      assertFalse(coordinator.cancel(retired))
+      now.addAndGet(5_000)
+      allowReplacement.countDown()
+
+      assertEquals(PairingCoordinator.ATTEMPT_DEADLINE_MS - 5_000, replacementDial.poll(2, TimeUnit.SECONDS))
+      assertEquals(listOf("dial:late"), engine.operations.toList())
+
+      engine.finishLate.countDown()
+      worker.submit {}.get(5, TimeUnit.SECONDS)
+      assertEquals(listOf("dial:late", "close:bridge-late", "dial:replacement"), engine.operations.toList())
+      engine.assertClosed("bridge-late")
+      assertEquals(listOf("cancelled"), states.filter { it.attempt == retired }.mapNotNull { it.error })
+      assertEquals("no-path", coordinator.snapshot().error)
+      assertEquals(0, mints.get())
+      assertEquals(0, saves.get())
+    } finally {
+      allowReplacement.countDown()
+      engine.finishLate.countDown()
+      worker.shutdown()
+      assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS))
+    }
+  }
+
+  @Test
+  fun aSettledQueuedDialSkipsTheNativeTransport() = withEngine { engine ->
+    val worker = Executors.newSingleThreadExecutor()
+    val settlement = CompletableFuture<Unit>()
+    try {
+      val held = worker.submit<NetBridge> { engine.dial("late") }
+      assertTrue(engine.lateEntered.await(5, TimeUnit.SECONDS))
+      assertNull(engine.controller.dial("queued", settlement) { result ->
+        settlement.complete(Unit)
+        assertTrue(result.isDone)
+        result.getNow(null)
+      })
+      assertNull(engine.controller.dial("already-settled", 2_000, settlement))
+
+      engine.finishLate.countDown()
+      engine.controller.release(held.get(5, TimeUnit.SECONDS).handle)
+      engine.assertClosed("bridge-late")
+      assertEquals(listOf("dial:late", "close:bridge-late"), engine.operations.toList())
+    } finally {
+      engine.finishLate.countDown()
+      worker.shutdown()
+      assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS))
+    }
+  }
+
   private fun withEngine(test: (FakeEngine) -> Unit) {
     val engine = FakeEngine()
     try {
@@ -75,6 +190,7 @@ class EmbeddedControllerDialTest {
 
   private class FakeEngine {
     val closed = LinkedBlockingQueue<String>()
+    val operations = ConcurrentLinkedQueue<String>()
     val stopped = CountDownLatch(1)
     val lateEntered = CountDownLatch(1)
     val finishLate = CountDownLatch(1)
@@ -101,14 +217,21 @@ class EmbeddedControllerDialTest {
         "status" -> mapOf("ok" to true, "state" to "running")
         "dial" -> {
           val peer = body["peer"]
+          operations.add("dial:$peer")
           if (peer == "late") {
             lateEntered.countDown()
             check(finishLate.await(5, TimeUnit.SECONDS))
           }
-          mapOf("ok" to true, "port" to 12345, "handle" to "bridge-$peer", "token" to "ab".repeat(32))
+          if (peer == "replacement") {
+            mapOf("ok" to false, "error" to "no-path")
+          } else {
+            mapOf("ok" to true, "port" to 12345, "handle" to "bridge-$peer", "token" to "ab".repeat(32))
+          }
         }
         "close" -> {
-          closed.add(body["handle"] as String)
+          val handle = body["handle"] as String
+          operations.add("close:$handle")
+          closed.add(handle)
           mapOf("ok" to true)
         }
         else -> error("Unexpected engine operation")
