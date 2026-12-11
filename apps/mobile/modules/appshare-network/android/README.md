@@ -70,7 +70,7 @@ The native scanner/confirmation screen owns the votes, as on Apple:
 
 ```kotlin
 // Native-only, in-process (NetworkRuntime):
-fun startNativePairing(invite: NetworkPairInvite, selectedPeer: String): Boolean
+NetworkRuntime.startNativePairing(context, invite, selectedPeer) // Boolean
 fun acceptComparison(attemptId: Long): Boolean
 fun declineComparison(attemptId: Long): Boolean
 fun cancelPairing(attemptId: Long? = null): Boolean
@@ -126,10 +126,10 @@ confirmation.
 The pinned native client requires API 30 (TLS 1.3 and ALPN on `SSLSocket`).
 This module also touches `PackageInfo.signingInfo` (API 28) and
 `java.nio.file` (API 26), but it does not attempt a partial path on 24-29:
-below 30 every Expo function answers `unsupported-os` (or `false` for the
-native-only answers) and the runtime, key store and preferences are never
-constructed. `AndroidSupport.MIN_SDK = 30`; the app's own `minSdkVersion`
-stays 24.
+below 30 every Expo function answers `unsupported-os`, and native runtime
+acquisition and scanner intake throw `NetError("unsupported-os")` before
+constructing the runtime, key store or preferences. `AndroidSupport.MIN_SDK = 30`
+and the app's own `minSdkVersion` stays 24.
 
 ## Engine slices
 
