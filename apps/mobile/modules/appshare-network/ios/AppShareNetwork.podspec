@@ -21,4 +21,11 @@ Pod::Spec.new do |s|
   # compile without it via `canImport(CAppShareNetwork)` and report
   # `bridge-unavailable` until it is present.
   s.vendored_frameworks = 'CAppShareNetwork.xcframework'
+  # provision-network-artifact.sh copies NetworkNotices.txt beside the
+  # framework and verifies its pinned SHA-256. Bundle that exact notice when it
+  # is present, so an unprovisioned build keeps working without the resource.
+  network_notices = 'NetworkNotices.txt'
+  if File.exist?(File.join(__dir__, network_notices))
+    s.resources = network_notices
+  end
 end
