@@ -13,6 +13,7 @@ import { useRemoteConnections } from "../../state/use-remote-environment-registr
 import { LocalEnvironmentList } from "./LocalEnvironmentList";
 import { LinkedEnvironmentsSection } from "./LinkedEnvironmentsSection";
 import { LinkSeveralEnvironmentsAction } from "./LinkSeveralEnvironments";
+import { PairEnvironmentSheet } from "./PairEnvironmentSheet";
 
 export function ConnectionsRouteScreen() {
   const gt = useGT();
@@ -29,6 +30,7 @@ export function ConnectionsRouteScreen() {
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const [expandedId, setExpandedId] = useState<EnvironmentId | null>(null);
+  const [pairingOpen, setPairingOpen] = useState(false);
   const [draftUrls, setDraftUrls] = useState<Readonly<Partial<Record<EnvironmentId, string>>>>({});
   const handleToggle = (environmentId: EnvironmentId) => {
     setExpandedId((prev) => (prev === environmentId ? null : environmentId));
@@ -51,6 +53,13 @@ export function ConnectionsRouteScreen() {
         title={gt`Environments`}
         onClose={() => navigation.goBack()}
         closeAccessibilityLabel={gt`Close environments`}
+        actions={[
+          {
+            accessibilityLabel: gt`Add environment`,
+            icon: "plus",
+            onPress: () => setPairingOpen(true),
+          },
+        ]}
       />
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
@@ -126,6 +135,7 @@ export function ConnectionsRouteScreen() {
             </Fragment>
           ))}
       </ScrollView>
+      {pairingOpen ? <PairEnvironmentSheet onClose={() => setPairingOpen(false)} /> : null}
     </View>
   );
 }

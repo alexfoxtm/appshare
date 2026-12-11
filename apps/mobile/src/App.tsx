@@ -1,5 +1,6 @@
 import { RegistryContext } from "@effect/atom-react";
 import { NavigationContainer } from "@react-navigation/native";
+import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
@@ -40,7 +41,12 @@ function AppContent() {
       <KeyboardProvider statusBarTranslucent>
         <SafeAreaProvider>
           <StatusBar barStyle={themeAppearance === "dark" ? "light-content" : "dark-content"} />
-          <NavigationContainer theme={navigationTheme}>
+          <NavigationContainer
+            theme={navigationTheme}
+            onReady={() => {
+              void SplashScreen.hideAsync().catch(() => {});
+            }}
+          >
             <RootStack />
           </NavigationContainer>
           <Dialog.Host />

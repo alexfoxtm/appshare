@@ -16,16 +16,10 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
-import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
-import {
-  pendingThreadCreationOutcomesAtom,
-  selectThreadCreationDetail,
-} from "./pending-thread-creation";
 import { serverEnvironment } from "./server";
 import { environmentShell } from "./shell";
 import { environmentPresentations } from "./presentation";
-import { threadOutboxManager } from "./thread-outbox";
 
 export const threadFamilies = createThreadFamilyAtoms(
   connectionAtomRuntime,
@@ -132,29 +126,6 @@ export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   childThreadInputsAtom: environmentThreadShells.childThreadInputsAtom,
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
 });
-
-// Long enough for the opened screen to subscribe; its subscription keeps the thread after this.
-const OPENING_THREAD_HOLD_MS = 3_000;
-
-/**
- * Starts loading a thread being opened before its screen renders and subscribes, which
- * otherwise waits for navigation to commit.
- */
-export function startOpeningEnvironmentThread(environmentId: EnvironmentId, threadId: ThreadId) {
-  // A thread whose creation is still queued would load as not found and stay deleted;
-  // the opened screen loads it once creation is delivered.
-  const { detailRef } = selectThreadCreationDetail({
-    threadRef: { environmentId, threadId },
-    threadKey: scopedThreadKey(environmentId, threadId),
-    queuedMessagesByThreadKey: appAtomRegistry.get(
-      threadOutboxManager.queuedMessagesByThreadKeyAtom,
-    ),
-    outcomes: appAtomRegistry.get(pendingThreadCreationOutcomesAtom),
-  });
-  if (detailRef === null) return;
-  const release = appAtomRegistry.mount(environmentThreads.stateAtom(environmentId, threadId));
-  setTimeout(release, OPENING_THREAD_HOLD_MS);
-}
 
 const EMPTY_THREAD_STATE_ATOM = Atom.make(AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE)).pipe(
   Atom.withLabel("mobile-environment-thread:empty"),

@@ -48,7 +48,6 @@ export function SettingsAppearanceRouteScreen() {
             value={showUsed === true}
             onValueChange={(value) => void savePreferences({ usageLimitsShowUsed: value })}
           />
-          <SettingsRow icon="text.alignleft" label={gt`Thread rows`} target="SettingsThreadRows" />
         </SettingsSection>
       </ScrollView>
     </SettingsScreen>
