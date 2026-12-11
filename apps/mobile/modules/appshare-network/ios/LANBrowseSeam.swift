@@ -144,6 +144,8 @@ enum LANBrowseSeam {
     /// key is evicted first. Invalid rows count: bounding runs at ingress,
     /// before normalization.
     static let maxPending = 64
+    /// Tombstone bound: retained lost-key state stays bounded under churn.
+    static let maxTombstones = maxPending * 2
     /// Resolve batch budget the reference dial honors (RemoteDialPolicy).
     static let resolveTimeoutSeconds = 3.0
     /// Whole-dial budget the reference dial honors.
@@ -151,6 +153,47 @@ enum LANBrowseSeam {
 
     static func isWifiOrWired(_ kind: String) -> Bool {
         kind == "wifi" || kind == "wiredEthernet"
+    }
+
+    /// Whether a platform-reported DNS-SD service type denotes
+    /// "_appshare._tcp", tolerating presentation variants (leading/trailing
+    /// dots, case). The OBSERVED string stays on the endpoint; only this
+    /// predicate decides the match.
+    static func isOurServiceType(_ reported: String) -> Bool {
+        guard !LANDiscoverySeam.hasNUL(reported) else { return false }
+        let trimmed = reported.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard !trimmed.isEmpty, trimmed.count <= 64 else { return false }
+        return trimmed.lowercased() == serviceType
+    }
+
+    /// Pure transport-kind core, unit-testable off device: exactly one of
+    /// Wi-Fi/Ethernet, no VPN, no cellular, and the platform's not-VPN
+    /// capability. The thin adapter feeds these booleans from live
+    /// NWInterface/Network state; this function owns the truth table.
+    static func interfaceKindOf(wifi: Bool, ethernet: Bool, vpn: Bool,
+                                cellular: Bool, notVPN: Bool) -> String? {
+        guard wifi != ethernet else { return nil }
+        guard !vpn, !cellular, notVPN else { return nil }
+        return wifi ? "wifi" : "wiredEthernet"
+    }
+
+    /// Whether a dial candidate, its hint tag, and one exact saved record may
+    /// be bound to an observed interface for the downstream opener: the
+    /// candidate names the observed interface, its door is not plain, its
+    /// peer/macID equal the saved record's, and the tag re-matches that
+    /// exact saved record. Freshness (readSaved recheck), pin comparison,
+    /// and on-link egress stay with the opener at dial time — this predicate
+    /// never authorizes a dial.
+    static func ownerMatches(candidate: LANMatchedCandidate, tag: String,
+                             saved: PairedMac, interfaceName: String,
+                       interfaceIndex: UInt32? = nil) -> Bool {
+        guard candidate.interfaceName == interfaceName, !interfaceName.isEmpty else { return false }
+        guard candidate.door != .plain else { return false }
+        guard candidate.peer == saved.peer, candidate.macID == saved.macID else { return false }
+        guard !tag.isEmpty, !LANDiscoverySeam.hasNUL(tag) else { return false }
+        if let have = candidate.interfaceIndex, let want = interfaceIndex, have != want { return false }
+        return LANDiscoverySeam.matchSaved(tag: tag, in: [saved])?.macID == saved.macID
     }
 
     /// Map a Network.framework interface type name to the seam kind.
@@ -183,15 +226,19 @@ enum LANBrowseSeam {
         return values[0]
     }
 
-    /// Effective door/tag: the raw entry list wins whenever the platform
-    /// exposed it (even when empty); the lossy Map applies only when raw TXT
-    /// is unavailable (nil). The two states are distinct by construction.
+    /// Effective door: the raw entry list wins whenever the platform exposed
+    /// it. A present-but-rejected raw record (NUL, ambiguity, empty) NEVER
+    /// falls back to the Map — rejection is authoritative. The lossy Map
+    /// applies only when raw TXT is unavailable (nil), and a lossy Map can
+    /// never establish wire uniqueness (documented, not fixed here).
     static func door(for endpoint: LANResolvedEndpoint) -> LANDoor? {
-        endpoint.txtEntries.map { door(from: $0) } ?? LANDiscoverySeam.door(endpoint.txtMap)
+        if let raw = endpoint.txtEntries { return door(from: raw) }
+        return LANDiscoverySeam.door(endpoint.txtMap)
     }
 
     static func tag(for endpoint: LANResolvedEndpoint) -> String? {
-        endpoint.txtEntries.map { tag(from: $0) } ?? LANDiscoverySeam.tag(endpoint.txtMap)
+        if let raw = endpoint.txtEntries { return tag(from: raw) }
+        return LANDiscoverySeam.tag(endpoint.txtMap)
     }
 
     /// Numeric address pick from one resolved service: IPv4 first, then
@@ -298,7 +345,7 @@ enum LANBrowseSeam {
               !LANDiscoverySeam.hasNUL(endpoint.hostLiteral),
               !LANDiscoverySeam.hasNUL(endpoint.iface.name) else { return nil }
         guard !endpoint.serviceName.isEmpty else { return nil }
-        guard endpoint.serviceType == serviceType else { return nil }
+        guard isOurServiceType(endpoint.serviceType) else { return nil }
         let d = endpoint.domain.lowercased()
         guard d == "local." || d == "local" else { return nil }
         guard isWifiOrWired(endpoint.iface.kind), !endpoint.iface.name.isEmpty else { return nil }
@@ -327,11 +374,14 @@ enum LANBrowseSeam {
     /// - Lost-service tombstones: onLost records a tombstone per key and
     ///   drops the row plus its pending resolve. A delayed resolve for a
     ///   tombstoned key in the same generation is rejected. A fresh onFound
-    ///   for the key clears the tombstone.
-    /// - Resolve IDs: onResolved requires resolveId > 0 and strictly greater
-    ///   than the last accepted resolve for that key.
+    ///   for the key clears the tombstone. Tombstones are capped oldest-first.
+    /// - Resolve IDs: onResolved requires resolveId > 0, strictly greater
+    ///   than the last accepted resolve for that key, AND a currently
+    ///   tracked row (found first): resolutions for absent keys are rejected,
+    ///   so an evicted key's late resolve can never resurrect it.
     /// - Ingress bound: at most maxPending rows are retained; the oldest key
-    ///   is evicted first, before normalization.
+    ///   is evicted first, before normalization. Eviction clears the key's
+    ///   pending resolve and resolve IDs.
     /// - snapshotHits() is diagnostics only. Dial evidence comes from
     ///   snapshotPairedCandidates(), which matches each normalized row
     ///   against exactly one complete saved record BEFORE dedup and the 16
@@ -344,9 +394,14 @@ enum LANBrowseSeam {
         /// Insertion-ordered keys (Dictionary alone has no stable order).
         private var order: [String] = []
         private var endpoints: [String: LANResolvedEndpoint] = [:]
-        private var tombstones = Set<String>()
+        private var tombstones: [String] = []
+        private var tombstoned = Set<String>()
         private var pendingResolves = Set<String>()
+        /// Per-key resolve clocks; persist across loss within a generation so
+        /// an old resolve cannot win after re-announce. Insertion-ordered
+        /// for deterministic oldest-first trimming.
         private var lastResolveId: [String: Int64] = [:]
+        private var lastResolveOrder: [String] = []
 
         init(maxEndpoints: Int = LANBrowseSeam.maxEndpoints) { self.maxEndpoints = maxEndpoints }
 
@@ -356,12 +411,36 @@ enum LANBrowseSeam {
 
         private func isActive() -> Bool { active && !closed }
 
+        /// Whether the key is currently tracked (found, not lost/evicted).
+        func isTracked(serviceName: String, interfaceName: String) -> Bool {
+            endpoints[key(serviceName: serviceName, interfaceName: interfaceName)] != nil
+        }
+
+        private func dropKey(_ key: String) {
+            order.removeAll { $0 == key }
+            endpoints.removeValue(forKey: key)
+            pendingResolves.remove(key)
+            lastResolveId.removeValue(forKey: key)
+            lastResolveOrder.removeAll { $0 == key }
+        }
+
+        private func plantTombstone(_ key: String) {
+            if !tombstoned.contains(key) {
+                tombstoned.insert(key)
+                tombstones.append(key)
+            } else {
+                tombstones.removeAll { $0 == key }
+                tombstones.append(key)
+            }
+            while tombstones.count > LANBrowseSeam.maxTombstones, !tombstones.isEmpty {
+                tombstoned.remove(tombstones.removeFirst())
+            }
+        }
+
         private func boundIngress(key: String) {
             guard endpoints[key] == nil else { return }
             while endpoints.count >= LANBrowseSeam.maxPending, let oldest = order.first {
-                order.removeFirst()
-                endpoints.removeValue(forKey: oldest)
-                pendingResolves.remove(oldest)
+                dropKey(oldest)
             }
         }
 
@@ -372,8 +451,10 @@ enum LANBrowseSeam {
             order.removeAll()
             endpoints.removeAll()
             tombstones.removeAll()
+            tombstoned.removeAll()
             pendingResolves.removeAll()
             lastResolveId.removeAll()
+            lastResolveOrder.removeAll()
             active = true
             closed = false
             return generation
@@ -390,8 +471,10 @@ enum LANBrowseSeam {
             order.removeAll()
             endpoints.removeAll()
             tombstones.removeAll()
+            tombstoned.removeAll()
             pendingResolves.removeAll()
             lastResolveId.removeAll()
+            lastResolveOrder.removeAll()
         }
 
         func cancel() { close() }
@@ -407,7 +490,8 @@ enum LANBrowseSeam {
                   !endpoint.iface.name.isEmpty else { return false }
             let key = key(serviceName: endpoint.serviceName, interfaceName: endpoint.iface.name)
             boundIngress(key: key)
-            tombstones.remove(key)
+            tombstoned.remove(key)
+            tombstones.removeAll { $0 == key }
             var found = endpoint
             found.resolveId = 0
             if endpoints[key] == nil { order.append(key) }
@@ -424,9 +508,13 @@ enum LANBrowseSeam {
             order.removeAll { $0 == key }
             endpoints.removeValue(forKey: key)
             pendingResolves.remove(key)
-            lastResolveId.removeValue(forKey: key)
+            // The resolve clock persists across loss within this generation,
+            // so an old resolve cannot win after re-announce. Bounded below.
+            while lastResolveOrder.count > LANBrowseSeam.maxTombstones, !lastResolveOrder.isEmpty {
+                lastResolveId.removeValue(forKey: lastResolveOrder.removeFirst())
+            }
             // Tombstone even an unknown row: a late resolve for it must die.
-            tombstones.insert(key)
+            plantTombstone(key)
             return true
         }
 
@@ -435,11 +523,15 @@ enum LANBrowseSeam {
             guard isActive(), gen == generation, !endpoint.serviceName.isEmpty,
                   !endpoint.iface.name.isEmpty, endpoint.resolveId > 0 else { return false }
             let key = key(serviceName: endpoint.serviceName, interfaceName: endpoint.iface.name)
-            guard !tombstones.contains(key) else { return false }
+            guard !tombstoned.contains(key) else { return false }
+            // No owner was admitted for this key (never found, or evicted):
+            // a resolution alone cannot resurrect it.
+            guard endpoints[key] != nil else { return false }
             guard endpoint.resolveId > (lastResolveId[key] ?? 0) else { return false }
             boundIngress(key: key)
             if endpoints[key] == nil { order.append(key) }
             endpoints[key] = endpoint
+            if lastResolveId[key] == nil { lastResolveOrder.append(key) }
             lastResolveId[key] = endpoint.resolveId
             pendingResolves.remove(key)
             return true
@@ -480,6 +572,7 @@ enum LANBrowseSeam {
                 let candidate = LANMatchedCandidate(peer: match.peer, macID: match.macID, name: match.name,
                                                     serviceName: endpoint.serviceName, hostHint: hit.hostHint,
                                                     port: endpoint.port, interfaceName: endpoint.iface.name,
+                                                    interfaceIndex: endpoint.iface.interfaceIndex,
                                                     door: hit.door)
                 let dkey = "\(match.peer)|\(candidate.hostHint.lowercased())|\(candidate.port)|\(candidate.interfaceName)"
                 guard seen.insert(dkey).inserted else { continue }

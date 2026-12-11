@@ -112,8 +112,13 @@ data class LanTxtEntry(
  */
 data class LanResolvedEndpoint(
   val serviceName: String,
-  val serviceType: String = LanBrowseSeam.SERVICE_TYPE,
-  val domain: String = "local.",
+  /** OBSERVED service type, verbatim from the platform discovery result.
+   *  No default: a caller-supplied constant would make the check vacuous. */
+  val serviceType: String,
+  /** OBSERVED domain where the platform reports one. Android NsdManager
+   *  exposes no domain (mDNS-implicit "local."); pass "local." there and
+   *  see the header note. No default: callers state what was observed. */
+  val domain: String,
   /** Numeric literal, no brackets; link-local keeps "%iface" after normalize. */
   val hostLiteral: String,
   val port: Int,
@@ -154,6 +159,9 @@ object LanBrowseSeam {
    *  before normalization. */
   const val MAX_PENDING = 64
 
+  /** Tombstone bound: retained lost-key state stays bounded under churn. */
+  const val MAX_TOMBSTONES = MAX_PENDING * 2
+
   /** Resolve batch budget the reference dial honors (RemoteDialPolicy). */
   const val RESOLVE_TIMEOUT_SECONDS = 3.0
   /** Whole-dial budget the reference dial honors. */
@@ -163,6 +171,65 @@ object LanBrowseSeam {
 
   fun isWifiOrWired(kind: String): Boolean =
     kind == "wifi" || kind == "wiredEthernet"
+
+  /**
+   * Whether a platform-reported DNS-SD service type denotes
+   * "_appshare._tcp", tolerating the presentation variants stacks use
+   * (leading/trailing dots, case). The OBSERVED string stays on the
+   * endpoint for evidence; only this predicate decides the match.
+   */
+  fun isOurServiceType(reported: String): Boolean {
+    if (LanDiscoverySeam.hasNul(reported)) return false
+    val trimmed = reported.trim().trim('.')
+    if (trimmed.isEmpty() || trimmed.length > 64) return false
+    return trimmed.lowercase() == SERVICE_TYPE
+  }
+
+  /**
+   * Pure transport-kind core, unit-testable off device: exactly one of
+   * Wi-Fi/Ethernet, no VPN, no cellular, and the platform's not-VPN
+   * capability. The thin adapter feeds these booleans from live
+   * NetworkCapabilities; this function owns the truth table.
+   */
+  fun interfaceKindOf(
+    wifi: Boolean,
+    ethernet: Boolean,
+    vpn: Boolean,
+    cellular: Boolean,
+    notVpn: Boolean,
+  ): String? {
+    if (wifi == ethernet) return null
+    if (vpn || cellular || !notVpn) return null
+    return if (wifi) "wifi" else "wiredEthernet"
+  }
+
+  /**
+   * Whether a dial candidate, its hint tag, and one exact saved record may
+   * be bound to an observed interface for the downstream opener: the
+   * candidate names the observed interface, its door is not plain, its
+   * macID/nodeID equal the saved record's, and the tag re-matches that
+   * exact saved record (complete: 32 B fingerprint + key, derived macID).
+   * Freshness (readSaved recheck), pin comparison, and on-link egress stay
+   * with the opener at dial time — this predicate never authorizes a dial.
+   */
+  fun ownerMatches(
+    candidate: LanMatchedCandidate,
+    tag: String,
+    saved: sill.protocol.PairedMac,
+    interfaceName: String,
+    interfaceIndex: Int? = null,
+  ): Boolean {
+    if (candidate.interfaceName != interfaceName || interfaceName.isEmpty()) return false
+    if (candidate.door == LanDoor.PLAIN) return false
+    if (candidate.macID != saved.macID) return false
+    if (candidate.nodeID != saved.nodeID) return false
+    if (tag.isEmpty() || LanDiscoverySeam.hasNul(tag)) return false
+    val bindIndex = interfaceIndex
+    if (candidate.interfaceIndex != null && bindIndex != null &&
+      candidate.interfaceIndex != bindIndex
+    ) return false
+    return LanDiscoverySeam.matchSaved(tag, listOf(saved))?.macID == saved.macID
+  }
 
   /** Door over a raw entry list: preserves occurrence counts, so a case-
    *  variant p/P pair rejects even when the platform Map would keep both
@@ -185,17 +252,23 @@ object LanBrowseSeam {
   }
 
   /**
-   * Effective door/tag: the raw entry list wins whenever the platform
-   * exposed it (even when empty); the lossy Map applies only when raw TXT
-   * is unavailable (null). The two states are distinct by construction.
+   * Effective door: the raw entry list wins whenever the platform exposed
+   * it. A present-but-rejected raw record (NUL, ambiguity, empty) NEVER
+   * falls back to the Map — rejection is authoritative. The lossy Map
+   * applies only when raw TXT is unavailable (null), and a lossy Map can
+   * never establish wire uniqueness (documented, not fixed here).
    */
-  fun doorFor(endpoint: LanResolvedEndpoint): LanDoor? =
-    endpoint.txtEntries?.let { doorFromEntries(it) }
-      ?: LanDiscoverySeam.door(endpoint.txtMap)
+  fun doorFor(endpoint: LanResolvedEndpoint): LanDoor? {
+    val raw = endpoint.txtEntries
+    if (raw != null) return doorFromEntries(raw)
+    return LanDiscoverySeam.door(endpoint.txtMap)
+  }
 
-  fun tagFor(endpoint: LanResolvedEndpoint): String? =
-    endpoint.txtEntries?.let { tagFromEntries(it) }
-      ?: LanDiscoverySeam.tag(endpoint.txtMap)
+  fun tagFor(endpoint: LanResolvedEndpoint): String? {
+    val raw = endpoint.txtEntries
+    if (raw != null) return tagFromEntries(raw)
+    return LanDiscoverySeam.tag(endpoint.txtMap)
+  }
 
   /**
    * Numeric address pick from one resolved service, mirroring Discovery.kt:
@@ -295,7 +368,7 @@ object LanBrowseSeam {
       LanDiscoverySeam.hasNul(endpoint.hostLiteral) ||
       LanDiscoverySeam.hasNul(endpoint.iface.name)) return null
     if (endpoint.serviceName.isEmpty()) return null
-    if (endpoint.serviceType != SERVICE_TYPE) return null
+    if (!isOurServiceType(endpoint.serviceType)) return null
     val d = endpoint.domain.lowercase()
     if (d != "local." && d != "local") return null
     if (!isWifiOrWired(endpoint.iface.kind) || endpoint.iface.name.isEmpty()) return null
@@ -334,12 +407,15 @@ object LanBrowseSeam {
    *   the row plus its pending resolve. A delayed resolve for a tombstoned
    *   key in the same generation is rejected (found → lost → late resolve
    *   no longer resurrects the row). A fresh onFound for the key clears the
-   *   tombstone (re-announce wins).
-   * - Resolve IDs: onResolved requires resolveId > 0 and strictly greater
-   *   than the last accepted resolve for that key; stale/duplicate resolves
+   *   tombstone (re-announce wins). Tombstones are capped oldest-first.
+   * - Resolve IDs: onResolved requires resolveId > 0, strictly greater than
+   *   the last accepted resolve for that key, AND a currently tracked row
+   *   (found first): resolutions for absent keys are rejected, so an evicted
+   *   key's late resolve can never resurrect it. Stale/duplicate resolves
    *   are rejected.
    * - Ingress bound: at most MAX_PENDING rows are retained; the oldest key
-   *   is evicted first, before normalization (invalid rows count).
+   *   is evicted first, before normalization (invalid rows count). Eviction
+   *   clears the key's pending resolve and resolve IDs.
    * - close()/cancel() and onNetworkLoss() retire everything: rows,
    *   tombstones, pending resolves and resolve IDs are cleared and the
    *   session goes inactive. The live adapter stops platform listeners and
@@ -357,9 +433,13 @@ object LanBrowseSeam {
     private var active: Boolean = false
     private var closed: Boolean = false
     private val endpoints = LinkedHashMap<String, LanResolvedEndpoint>()
-    private val tombstones = HashSet<String>()
+    /** Insertion-ordered lost keys; capped so churn cannot grow state. */
+    private val tombstones = LinkedHashSet<String>()
     private val pendingResolves = HashSet<String>()
-    private val lastResolveId = HashMap<String, Long>()
+    /** Per-key resolve clocks; persist across loss within a generation so an
+     *  old resolve cannot win after re-announce. Cleared on eviction (with
+     *  the row), restart, close, and loss-overflow. Capped oldest-first. */
+    private val lastResolveId = LinkedHashMap<String, Long>()
 
     fun generation(): Int = generation
 
@@ -367,15 +447,33 @@ object LanBrowseSeam {
 
     fun isClosed(): Boolean = closed
 
+    /** Whether the key is currently tracked (found, not lost/evicted). */
+    fun isTracked(serviceName: String, interfaceName: String): Boolean =
+      endpoints.containsKey(keyOf(serviceName, interfaceName))
+
     private fun keyOf(serviceName: String, interfaceName: String): String =
       "$serviceName\u001F$interfaceName"
+
+    private fun dropKey(key: String) {
+      endpoints.remove(key)
+      pendingResolves.remove(key)
+      lastResolveId.remove(key)
+    }
+
+    private fun plantTombstone(key: String) {
+      tombstones.remove(key)
+      tombstones.add(key)
+      while (tombstones.size > MAX_TOMBSTONES) {
+        val oldest = tombstones.firstOrNull() ?: break
+        tombstones.remove(oldest)
+      }
+    }
 
     private fun boundIngress(key: String) {
       if (endpoints.containsKey(key)) return
       while (endpoints.size >= MAX_PENDING) {
         val oldest = endpoints.keys.firstOrNull() ?: break
-        endpoints.remove(oldest)
-        pendingResolves.remove(oldest)
+        dropKey(oldest)
       }
     }
 
@@ -428,9 +526,14 @@ object LanBrowseSeam {
       val key = keyOf(serviceName, interfaceName)
       endpoints.remove(key)
       pendingResolves.remove(key)
-      lastResolveId.remove(key)
-      // Tombstone even an unknown row: a late resolve for it must still die.
-      tombstones.add(key)
+      // The resolve clock persists across loss within this generation, so an
+      // old resolve cannot win after re-announce (only a strictly newer ID
+      // lands). Clocks are bounded below. Tombstone even an unknown row: a
+      // late resolve for it must still die.
+      while (lastResolveId.size > MAX_TOMBSTONES) {
+        lastResolveId.keys.firstOrNull()?.let { lastResolveId.remove(it) }
+      }
+      plantTombstone(key)
       return true
     }
 
@@ -440,6 +543,9 @@ object LanBrowseSeam {
       if (endpoint.resolveId <= 0) return false
       val key = keyOf(endpoint.serviceName, endpoint.iface.name)
       if (key in tombstones) return false
+      // No owner was admitted for this key (never found, or evicted): a
+      // resolution alone cannot resurrect it.
+      if (!endpoints.containsKey(key)) return false
       val last = lastResolveId[key] ?: 0
       if (endpoint.resolveId <= last) return false
       boundIngress(key)
@@ -490,6 +596,7 @@ object LanBrowseSeam {
           hostHint = hit.hostHint,
           port = endpoint.port,
           interfaceName = endpoint.iface.name,
+          interfaceIndex = endpoint.iface.interfaceIndex,
           door = hit.door,
         )
         val key = listOf(

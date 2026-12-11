@@ -203,8 +203,9 @@ do {
     let g1 = session.start()
     check("stale-generation-ignored", !session.onFound(generation: g1 - 1, endpoint: endpoint(host: "192.168.1.99", name: "Stale")) &&
           !session.onLost(generation: g1 - 1, serviceName: "Studio", interfaceName: "en0"))
-    check("session-found", session.onFound(generation: g1, endpoint: endpoint(host: "192.168.1.21", name: "Mac 1")))
-    check("session-resolved", session.onResolved(generation: g1, endpoint: resolved(name: "Mac 2", host: "192.168.1.22")))
+    check("session-found", session.onFound(generation: g1, endpoint: endpoint(host: "192.168.1.21", name: "Mac 1")) &&
+          session.onFound(generation: g1, endpoint: endpoint(host: "192.168.1.22", name: "Mac 2")))
+    check("session-resolved", session.onResolved(generation: g1, endpoint: resolved(name: "Mac 2", host: "192.168.1.22", resolveId: 1)))
     check("session-two-pending", session.pendingCount() == 2 && session.snapshotHits().count == 2)
 }
 
@@ -287,8 +288,10 @@ do {
         let junk = endpoint(host: "192.168.1.\(i)",
                             entries: [LANTXTEntry(key: "r", value: "AAAAAAAAAAAAAAAA"), LANTXTEntry(key: "p", value: "1")],
                             name: "Junk \(i)", resolveId: Int64(i))
+        _ = session.onFound(generation: g, endpoint: junk)
         check("junk-\(i)-lands", session.onResolved(generation: g, endpoint: junk))
     }
+    check("valid-found", session.onFound(generation: g, endpoint: endpoint(host: "192.168.1.99", name: "Studio")))
     check("valid-lands", session.onResolved(generation: g, endpoint: resolved(name: "Studio", host: "192.168.1.99", resolveId: 17)))
     check("hits-cap-sixteen", session.snapshotHits().count == 16)
     let paired = session.snapshotPairedCandidates(saved: [macA])
@@ -302,12 +305,15 @@ do {
     let capped = LANBrowseSeam.BrowseSession()
     let gc = capped.start()
     for i in 1...20 {
+        _ = capped.onFound(generation: gc, endpoint: endpoint(host: "192.168.1.\(i)", name: "Mac \(i)"))
         _ = capped.onResolved(generation: gc, endpoint: resolved(name: "Mac \(i)", host: "192.168.1.\(i)", resolveId: Int64(i)))
     }
     check("paired-cap-sixteen", capped.snapshotPairedCandidates(saved: [macA]).count == 16)
     let renames = LANBrowseSeam.BrowseSession()
     let gr = renames.start()
+    _ = renames.onFound(generation: gr, endpoint: endpoint(host: "192.168.1.9", name: "Mac"))
     _ = renames.onResolved(generation: gr, endpoint: resolved(name: "Mac", host: "192.168.1.9", resolveId: 1))
+    _ = renames.onFound(generation: gr, endpoint: endpoint(host: "192.168.1.9", name: "Mac (2)"))
     _ = renames.onResolved(generation: gr, endpoint: resolved(name: "Mac (2)", host: "192.168.1.9", resolveId: 2))
     check("rename-no-extra-slot", renames.snapshotPairedCandidates(saved: [macA]).count == 1)
 }
@@ -316,12 +322,56 @@ do {
 do {
     let session = LANBrowseSeam.BrowseSession()
     let g = session.start()
+    _ = session.onFound(generation: g, endpoint: endpoint())
     _ = session.onResolved(generation: g, endpoint: resolved(resolveId: 1))
     check("paired-one-record", session.snapshotPairedCandidates(saved: [macA]).count == 1)
     check("paired-empty-records", session.snapshotPairedCandidates(saved: []).isEmpty)
     let macA2 = PairedMac(peer: "node-a2", macID: macA.macID, fingerprint: macA.fingerprint,
                            recognitionKey: macA.recognitionKey, name: "Studio 2")
     check("paired-ambiguous-records", session.snapshotPairedCandidates(saved: [macA, macA2]).isEmpty)
+}
+
+// R3: platform service-type presentation is normalized (case/dots),
+// but the observed string stays on the row.
+check("service-type-presentation-normalized",
+      LANBrowseSeam.isOurServiceType("_appshare._tcp") &&
+      LANBrowseSeam.isOurServiceType("_APPSHARE._TCP") &&
+      LANBrowseSeam.isOurServiceType("_appshare._tcp.") &&
+      LANBrowseSeam.isOurServiceType("._appshare._tcp.") &&
+      !LANBrowseSeam.isOurServiceType("_sill._tcp") &&
+      !LANBrowseSeam.isOurServiceType("") &&
+      !LANBrowseSeam.isOurServiceType("_appshare._tcp\0"))
+check("service-type-presentation-endpoint",
+      LANBrowseSeam.normalizeEndpoint(endpoint(type: "_appshare._tcp."))?.hostHint == "192.168.1.20")
+
+// R3: repeated deliveries for one registration update the row in place
+// (API-34 multi-update analog: fresh stamp per delivery, same key).
+do {
+    let session = LANBrowseSeam.BrowseSession()
+    let g = session.start()
+    check("update-setup", session.onFound(generation: g, endpoint: endpoint(host: "192.168.1.20", name: "Mac")) &&
+          session.onResolved(generation: g, endpoint: resolved(name: "Mac", host: "192.168.1.20", resolveId: 1)))
+    check("update-replaces-in-place",
+          session.onResolved(generation: g, endpoint: resolved(name: "Mac", host: "192.168.1.21", resolveId: 2)) &&
+          session.pendingCount() == 1 &&
+          session.snapshotHits().first?.hostHint == "192.168.1.21")
+    check("update-flows-to-paired",
+          session.snapshotPairedCandidates(saved: [macA]).first?.hostHint == "192.168.1.21")
+}
+
+// R3: candidates carry the observed OS index; the owner rechecks it.
+do {
+    let session = LANBrowseSeam.BrowseSession()
+    let g = session.start()
+    _ = session.onFound(generation: g, endpoint: endpoint(host: "192.168.1.20", name: "Mac"))
+    _ = session.onResolved(generation: g, endpoint: resolved(name: "Mac", host: "192.168.1.20", resolveId: 1))
+    let pairedNone = session.snapshotPairedCandidates(saved: [macA]).first
+    check("candidate-index-absent-by-default", pairedNone?.interfaceIndex == nil)
+    var indexed = pairedNone!
+    indexed.interfaceIndex = 7
+    check("owner-index-match", LANBrowseSeam.ownerMatches(candidate: indexed, tag: tagA, saved: macA, interfaceName: "en0", interfaceIndex: 7))
+    check("owner-index-mismatch", !LANBrowseSeam.ownerMatches(candidate: indexed, tag: tagA, saved: macA, interfaceName: "en0", interfaceIndex: 8))
+    check("owner-index-absent-ok", LANBrowseSeam.ownerMatches(candidate: pairedNone!, tag: tagA, saved: macA, interfaceName: "en0", interfaceIndex: nil))
 }
 
 // Selector hardening (NUL / stray colon / canonical) still holds end to end.
@@ -341,6 +391,129 @@ let selShort = LANDiscoverySeam.select(advertisements: [advert(host: "fd00::5")]
 check("selector-canonical", selLong.first?.hostHint == selShort.first?.hostHint && selShort.first?.hostHint == "fd00::5")
 check("selector-rename-dedup",
       LANDiscoverySeam.select(advertisements: [advert(host: "192.168.1.9", name: "Mac"), advert(host: "192.168.1.9", name: "Mac (2)")], saved: [macA]).count == 1)
+
+// R3: transport-kind truth table is unit-testable off device.
+check("interface-kind-truth-table",
+      LANBrowseSeam.interfaceKindOf(wifi: true, ethernet: false, vpn: false, cellular: false, notVPN: true) == "wifi" &&
+      LANBrowseSeam.interfaceKindOf(wifi: false, ethernet: true, vpn: false, cellular: false, notVPN: true) == "wiredEthernet" &&
+      LANBrowseSeam.interfaceKindOf(wifi: true, ethernet: true, vpn: false, cellular: false, notVPN: true) == nil &&
+      LANBrowseSeam.interfaceKindOf(wifi: false, ethernet: false, vpn: false, cellular: false, notVPN: true) == nil &&
+      LANBrowseSeam.interfaceKindOf(wifi: true, ethernet: false, vpn: true, cellular: false, notVPN: true) == nil &&
+      LANBrowseSeam.interfaceKindOf(wifi: true, ethernet: false, vpn: false, cellular: true, notVPN: true) == nil &&
+      LANBrowseSeam.interfaceKindOf(wifi: true, ethernet: false, vpn: false, cellular: false, notVPN: false) == nil)
+
+// R3: owner predicate binds the exact saved identity on the observed interface.
+do {
+    let paired = LANDiscoverySeam.select(
+        advertisements: [advert(host: "192.168.1.20")], saved: [macA]).first!
+    check("owner-matches-exact", LANBrowseSeam.ownerMatches(candidate: paired, tag: tagA, saved: macA, interfaceName: "en0"))
+    check("owner-rejects-interface", !LANBrowseSeam.ownerMatches(candidate: paired, tag: tagA, saved: macA, interfaceName: "eth0"))
+    let forged = PairedMac(peer: macA.peer, macID: "AAAAAAAAAAAAAAAA", fingerprint: macA.fingerprint,
+                            recognitionKey: macA.recognitionKey, name: macA.name)
+    check("owner-rejects-forged", !LANBrowseSeam.ownerMatches(candidate: paired, tag: tagA, saved: forged, interfaceName: "en0"))
+    var badTag = tagA
+    badTag = String(badTag.dropLast()) + (badTag.hasSuffix("A") ? "B" : "A")
+    check("owner-rejects-tampered-tag", !LANBrowseSeam.ownerMatches(candidate: paired, tag: badTag, saved: macA, interfaceName: "en0"))
+    check("owner-rejects-blank-tag", !LANBrowseSeam.ownerMatches(candidate: paired, tag: "", saved: macA, interfaceName: "en0"))
+    var plain = paired
+    plain.door = .plain
+    check("owner-rejects-plain", !LANBrowseSeam.ownerMatches(candidate: plain, tag: tagA, saved: macA, interfaceName: "en0"))
+}
+
+// R3: present-but-rejected raw TXT never falls back to the lossy Map.
+do {
+    let ambiguousRaw = endpoint(entries: [LANTXTEntry(key: "r", value: tagA), LANTXTEntry(key: "R", value: tagA),
+                                          LANTXTEntry(key: "p", value: "1")],
+                               map: ["r": tagA, "p": "1"])
+    // Per-key occurrence counting is independent: the unambiguous p still
+    // reads pairing-required, but the ambiguous r kills the tag and the row.
+    check("raw-p-door-independent", LANBrowseSeam.door(for: ambiguousRaw) == .pairingRequired)
+    check("raw-rejection-no-tag-fallback", LANBrowseSeam.tag(for: ambiguousRaw) == nil)
+    check("raw-rejection-no-normalize-fallback", LANBrowseSeam.normalizeEndpoint(ambiguousRaw) == nil)
+    let ambiguousP = endpoint(entries: [LANTXTEntry(key: "r", value: tagA), LANTXTEntry(key: "p", value: "1"),
+                                        LANTXTEntry(key: "P", value: "1")],
+                              map: ["r": tagA, "p": "1"])
+    check("raw-p-rejection-no-fallback", LANBrowseSeam.normalizeEndpoint(ambiguousP) == nil)
+}
+
+// R3: resolve requires a tracked row (found first).
+do {
+    let session = LANBrowseSeam.BrowseSession()
+    let g = session.start()
+    check("resolve-requires-tracked-row", !session.onResolved(generation: g, endpoint: resolved(resolveId: 1)) &&
+          session.snapshotHits().isEmpty &&
+          !session.isTracked(serviceName: "Studio", interfaceName: "en0"))
+    check("found-tracks-row", session.onFound(generation: g, endpoint: endpoint()) &&
+          session.isTracked(serviceName: "Studio", interfaceName: "en0"))
+}
+
+// R3: eviction clears resolve state (old IDs become valid again after re-add).
+do {
+    let session = LANBrowseSeam.BrowseSession(maxEndpoints: 1024)
+    let g = session.start()
+    check("evict-setup", session.onFound(generation: g, endpoint: endpoint(host: "192.168.1.101", name: "Mac 1")) &&
+          session.onResolved(generation: g, endpoint: resolved(name: "Mac 1", host: "192.168.1.101", resolveId: 5)))
+    for i in 2...(LANBrowseSeam.maxPending + 1) {
+        _ = session.onFound(generation: g, endpoint: endpoint(host: "192.168.2.\(i % 250 + 1)", name: "Mac \(i)"))
+    }
+    check("evicted-not-tracked", !session.isTracked(serviceName: "Mac 1", interfaceName: "en0"))
+    check("evicted-clock-cleared",
+          session.onFound(generation: g, endpoint: endpoint(host: "192.168.1.101", name: "Mac 1")) &&
+          session.onResolved(generation: g, endpoint: resolved(name: "Mac 1", host: "192.168.1.101", resolveId: 1)))
+}
+
+// R3: tombstones are capped oldest-first (bounded retained state).
+do {
+    let session = LANBrowseSeam.BrowseSession()
+    let g = session.start()
+    for i in 1...(LANBrowseSeam.maxTombstones + 5) {
+        _ = session.onLost(generation: g, serviceName: "Gone \(i)", interfaceName: "en0")
+    }
+    // The oldest tombstone was evicted: found + resolve lands.
+    check("tombstone-cap-evicts-oldest",
+          session.onFound(generation: g, endpoint: endpoint(host: "192.168.1.50", name: "Gone 1")) &&
+          session.onResolved(generation: g, endpoint: resolved(name: "Gone 1", host: "192.168.1.50", resolveId: 1)))
+    // A retained recent tombstone still fences a late resolve.
+    check("tombstone-cap-keeps-recent",
+          !session.onResolved(generation: g, endpoint: resolved(name: "Gone \(LANBrowseSeam.maxTombstones + 5)", host: "192.168.1.51", resolveId: 2)))
+}
+
+// R3: paired candidates under ingress saturation (deterministic first-16).
+do {
+    let session = LANBrowseSeam.BrowseSession()
+    let g = session.start()
+    for i in 1...LANBrowseSeam.maxPending {
+        _ = session.onFound(generation: g, endpoint: endpoint(host: "10.0.0.\(i % 250 + 1)", name: "Mac \(i)"))
+        _ = session.onResolved(generation: g, endpoint: resolved(name: "Mac \(i)", host: "10.0.0.\(i % 250 + 1)", resolveId: Int64(i)))
+    }
+    let first = session.snapshotPairedCandidates(saved: [macA])
+    check("saturation-paired-cap", first.count == 16 && first.first?.serviceName == "Mac 1" && first.last?.serviceName == "Mac 16")
+    check("saturation-deterministic", session.snapshotPairedCandidates(saved: [macA]) == first)
+}
+
+// R3: an old resolve cannot win after re-announce (clock persists across loss).
+do {
+    let session = LANBrowseSeam.BrowseSession()
+    let g = session.start()
+    check("reannounce-setup", session.onFound(generation: g, endpoint: endpoint()) &&
+          session.onResolved(generation: g, endpoint: resolved(resolveId: 4)) &&
+          session.onLost(generation: g, serviceName: "Studio", interfaceName: "en0") &&
+          session.onFound(generation: g, endpoint: endpoint()))
+    check("old-resolve-rejected", !session.onResolved(generation: g, endpoint: resolved(resolveId: 4)))
+    check("newer-resolve-lands", session.onResolved(generation: g, endpoint: resolved(resolveId: 5)))
+}
+
+// R3: TXT wire parse preserves occurrence through invalid UTF-8 (never drops
+// a duplicate reserved key), and still truncates to nil on short reads.
+do {
+    let dupInvalid = Data([3, 0x72, 0x3D, 0x78, 3, 0x72, 0x3D, 0xFF])
+    if let parsed = LANTxtWire.parse(dupInvalid) {
+        check("txt-wire-invalid-utf8-keeps-occurrence",
+              parsed.count == 2 && parsed[0].key == "r" && parsed[1].key == "r")
+    } else {
+        check("txt-wire-invalid-utf8-keeps-occurrence", false)
+    }
+}
 
 if failures == 0 {
     print("LAN browse proof: all checks passed")
