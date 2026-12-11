@@ -11,8 +11,9 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.SocketAddress
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLSocket
 
 /** The native frame adapter owns this handle and closes it when authorization ends. */
@@ -56,6 +57,14 @@ internal class LanSessionAttempt(
   private val observeRevocation: ((() -> Unit) -> (() -> Unit)?)? = null,
   beforeRawAbort: () -> Unit = {},
 ) : AutoCloseable {
+  private companion object {
+    // An abort may wait for the socket provider. Keep that work and joins off
+    // the shared deadline thread and off other attempts' abort workers.
+    val expirationAborts = Executors.newCachedThreadPool { work ->
+      Thread(work, "appshare-lan-abort").apply { isDaemon = true }
+    }
+  }
+
   private val selected = selected.copy(
     fingerprint = selected.fingerprint.copyOf(),
     recognitionKey = selected.recognitionKey?.copyOf(),
@@ -75,9 +84,7 @@ internal class LanSessionAttempt(
       started = true
     }
     val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Tls.DIAL_TIMEOUT_MS.toLong())
-    val timer = schedule.schedule(Tls.DIAL_TIMEOUT_MS.toLong()) {
-      stop(Reason.TIMEOUT, pendingOnly = true)
-    }
+    val timer = schedule.schedule(Tls.DIAL_TIMEOUT_MS.toLong(), ::expire)
     try {
       observeRevocation?.let { observe ->
         val cleanup = observe { stop(Reason.STALE) } ?: throw LanSessionOpenError(Reason.STALE)
@@ -138,21 +145,28 @@ internal class LanSessionAttempt(
 
   override fun close() = stop(Reason.CANCELLED)
 
-  private fun stop(reason: Reason, pendingOnly: Boolean = false) {
-    val closing = synchronized(lock) {
-      if (pendingOnly && ready) return
-      if (stopped == null) {
-        stopped = reason
-        val detached = tlsSocket to unobserve
-        tlsSocket = null
-        unobserve = null
-        detached
-      } else null
+  private data class Abort(val tls: SSLSocket?, val unobserve: (() -> Unit)?)
+
+  private fun claimAbort(reason: Reason, pendingOnly: Boolean = false): Abort? = synchronized(lock) {
+    if (stopped != null || (pendingOnly && ready)) return@synchronized null
+    stopped = reason
+    Abort(tlsSocket, unobserve).also {
+      tlsSocket = null
+      unobserve = null
     }
-    if (closing == null) {
-      aborted.join()
-      return
-    }
+  }
+
+  private fun expire() {
+    val owned = claimAbort(Reason.TIMEOUT, pendingOnly = true) ?: return
+    expirationAborts.execute { abort(owned) }
+  }
+
+  private fun stop(reason: Reason) {
+    val owned = claimAbort(reason)
+    if (owned == null) aborted.join() else abort(owned)
+  }
+
+  private fun abort(closing: Abort) {
     val (socket, cleanup) = closing
     try {
       closeQuietly(raw)
