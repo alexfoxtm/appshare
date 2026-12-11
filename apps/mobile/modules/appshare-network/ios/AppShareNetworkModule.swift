@@ -34,11 +34,13 @@ import UIKit
 // secret is wiped in `defer` at every scope it crosses). The Route A entry is
 // `scanAndPair` (T3 presenter lane): one fresh screen + model per call,
 // gated by `AppSharePairingEnabled` + `NSCameraUsageDescription` before any
-// UI or camera exists, resolving once with the safe envelope. The flag stays
-// absent in every committed config, so until an owner enables a local test
-// build the entry rejects `pairing-unavailable` and pairing cannot start.
-// Typed-code (PAKE) redemption is not offered: the UI must not offer it
-// until a later round lands it.
+// UI or camera exists, resolving once with the safe envelope. At most one
+// presentation is live per module: a second overlapping call resolves
+// `busy` before reading, answering or cancelling another attempt. The flag
+// stays absent in every committed config, so until an owner enables a local
+// test build the entry rejects `pairing-unavailable` and pairing cannot
+// start. Typed-code (PAKE) redemption is not offered: the UI must not offer
+// it until a later round lands it.
 //
 // One serialized ownership boundary: every store read-modify-write (save,
 // forget, reset, load), every UI-success publication and every result
@@ -242,32 +244,22 @@ public final class AppShareNetworkModule: Module {
     private var cardObservers: [Int: (PairingCardUpdate) -> Void] = [:]
     private var lastCard: [Int: PairingCoordinator.DisplayedCard] = [:]
 
-    /// Guards the one safe sink installation (T1-R3 B1). `ensureCardSink`
-    /// runs both on `boundary` (from `startNativePairing`) and on arbitrary
-    /// caller threads (from `observeCard`), while `decide` reads the sink
-    /// under the coordinator lock — so the install itself takes this lock.
-    private let cardSinkLock = NSLock()
-    private var cardSinkInstalled = false
-
-    /// Installs the coordinator's card-appearance sink exactly once. The
-    /// sink forwards on `boundary.async` — never under the coordinator lock
-    /// — and only while the card's attempt is still current, so a replaced
-    /// attempt's card can neither reach nor leak into a newer observation.
-    /// Re-entry (second presentation, second start, late observer) is a
-    /// no-op: one closure, one registration lifetime.
+    /// Guards the one safe sink installation (T1-R3 B1, R2-hardened).
+    /// Install and read share the coordinator's own lock
+    /// (`setCardSinkIfAbsent(_:)` / `decide`): `ensureCardSink` runs both on
+    /// `boundary` (from `startNativePairing`) and on arbitrary caller threads
+    /// (from `observeCard`), and the install below takes no second lock, so
+    /// no thread can observe a half-published closure.
     private func ensureCardSink() {
-        let fresh = cardSinkLock.withLock { () -> Bool in
-            guard !cardSinkInstalled else { return false }
-            cardSinkInstalled = true
-            return true
-        }
-        guard fresh else { return }
-        coordinator.cardSink = { [weak self] card in
+        _ = coordinator.setCardSinkIfAbsent { [weak self] card in
             guard let self else { return }
             self.boundary.async {
+                // Ownership before caching: a callback queued behind a
+                // retirement or cleanup drops entirely instead of reinserting
+                // the retired attempt's comparison data for a later observer.
+                guard self.coordinator.isCurrent(card.attempt) else { return }
                 self.lastCard[card.attempt] = card
-                guard self.coordinator.isCurrent(card.attempt),
-                      let handler = self.cardObservers[card.attempt] else { return }
+                guard let handler = self.cardObservers[card.attempt] else { return }
                 handler(.card(card))
             }
         }
@@ -422,6 +414,27 @@ public final class AppShareNetworkModule: Module {
             return saved.name
         }
         return selected ?? node
+    }
+
+    // MARK: - Single live presentation (R2 admission)
+
+    /// Admits at most one live native presentation. A second overlapping
+    /// `scanAndPair` is rejected (`busy`) before it can construct UI, read
+    /// another attempt's card, or answer/cancel it. The presentation
+    /// releases the claim on every exit path (dismissal, gate failure,
+    /// no-host); the release is idempotent. Lock-guarded; safe on any
+    /// thread, including the Expo bridge thread and main.
+    private let presenterClaim = PairingPresenterClaim()
+
+    /// Takes the presentation slot. False when another presentation is live.
+    func claimPresenterSlot() -> Bool {
+        presenterClaim.claim()
+    }
+
+    /// Frees the presentation slot. Called on every presentation exit;
+    /// idempotent.
+    func presenterEnded() {
+        presenterClaim.release()
     }
 
     private static func deviceModel() -> String? {

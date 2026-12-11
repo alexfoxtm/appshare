@@ -33,14 +33,17 @@ so those classes keep package `sill.android.embedded` and their names.
 ### Port notes
 
 - `Wire.kt`: the host-payload cap table for kinds this bridge does not read
-  was replaced by the generic host cap. The frame cap, the one Mirror needs,
-  is unchanged.
+  was replaced by the generic host cap. The frame cap is unchanged.
 - `Json.kt`: a repeated object key is a parse error instead of last-wins, so
   an ambiguous engine request fails closed.
 - `Pairing.kt`: the embedded QR redemption takes an optional `persist` hook
-  that runs after the Mac's proof checked and before the one-use secret is
-  finished, and a verified grant now requires a non-blank Mac name and a
-  32-byte recognition key.
+  (runs after the Mac's proof checked, before the one-use secret is finished),
+  a `beforeSend` gate (re-checks the attempt immediately before proof_D
+  leaves), a configurable handshake bound, and a verified grant now requires a
+  non-blank Mac name and a 32-byte recognition key.
+- `EmbeddedNet.kt`: `EmbeddedController.dial` takes a timeout and never leaves
+  a caller blocked on an unbounded `Future.get`; a bridge that arrives after
+  the deadline is closed and wiped by the engine task.
 - `DeviceKeyStore.kt` is new and deliberately drops the pinned client's
   SharedPreferences fallback for the private key. A keystore failure is an
   error, not a plaintext key.
@@ -56,39 +59,51 @@ aligned with the Apple A1 surface:
 
 | Function | Reply |
 | --- | --- |
-| `call(request: String)` | JSON envelope. Only `start`, `status`, `login`, `stop`, `logout` run, each with only its own fields; anything else is `{"ok":false,"error":"not-allowed"}` and an unexpected field is `invalid-request`. `start`/`logout` use this app's own state dir and role `android`, whatever the request carries. Management replies are acknowledgements; `status` carries the real state. |
-| `getMacs()` | JSON `[{peer, macId, name}]` for saved Macs. No fingerprint, token or handle. |
-| `pairingState()` | JSON `{phase, code?, mac?, error?}`. Phases `idle`, `waiting`, `comparing`, `failed`, `succeeded`. The six digits are shown openly on the Mac too; they are not a secret. |
-| `acceptComparison()`, `declineComparison()`, `cancelPairing()` | Booleans. The socket write runs on a dedicated answer thread, never the JS thread. Late answers are dropped once the attempt is sealed. |
+| `call(request: String)` | JSON envelope. Only `start`, `status`, `login`, `stop`, `logout` run, each with only its own fields; anything else is `{"ok":false,"error":"not-allowed"}` and an unexpected field is `invalid-request`. `start`/`logout` use this app's own 0700 state dir and role `android`, whatever the request carries. Management replies are acknowledgements; `status` carries the real state. |
+| `getMacs()` | JSON `[{peer, macId, name}]`. No fingerprint, token or handle. |
+| `pairingState()` | JSON `{phase, code?, mac?, error?, attempt?}`. Phases `idle`, `waiting`, `comparing`, `failed`, `succeeded`. `attempt` is the non-secret id the native prompt is bound to. |
 | `forgetPairing(peer: String)` | `{"ok":true}` or `{"ok":false,"error":"storage"}`, durable. |
-| `resetPairings()` | Clears the records and forgets the device key, after cancelling any attempt. |
+| `resetPairings()` | Clears the records and forgets the device key, after cancelling attempts and pending dials. |
 
-QR intake is native-only. No Expo function takes a pairing URL: a native
-scanner parses the code and calls
-`NetworkRuntime.startNativePairing(invite, selectedPeer)` in-process. That
-seam is the consent boundary (the native screen asks "Pair with this Mac?"
-first), checks the selected peer and the invite's 90 s expiry, holds one
-active attempt and wipes the secret after it. Typed-code pairing is not
-offered: it needs the comparison line this lane now has, but a code-entry
-surface is not in it.
+There is **no** JS `acceptComparison`, `declineComparison` or `cancelPairing`.
+The native scanner/confirmation screen owns the votes, as on Apple:
+
+```kotlin
+// Native-only, in-process (NetworkRuntime):
+fun startNativePairing(invite: NetworkPairInvite, selectedPeer: String): Boolean
+fun acceptComparison(attemptId: Long): Boolean
+fun declineComparison(attemptId: Long): Boolean
+fun cancelPairing(attemptId: Long? = null): Boolean
+fun dialSession(peer: String): DialedSession   // Mirror's seam
+```
+
+The scanner parses the QR into `NetworkPairInvite` (the secret is wiped after
+the attempt), shows the confirmation, and passes the selected peer. The
+confirmation screen reads `pairingState()` and answers with the `attempt` id it
+displayed. No Expo function takes a pairing URL, secret or provisional
+confirmation.
 
 ## Pairing lifecycle
 
 `PairingCoordinator` owns the single active attempt on its own
 `appshare-pairing` executor, off Expo's shared async queue:
 
-1. A scanned invite starts `waiting`; the exchange dials the selected node and
-   creates the device key only after a live bridge is held.
+1. A scanned invite starts `waiting`; the exchange dials the selected node
+   with the attempt's remaining deadline and creates the device key only after
+   a live bridge is held, under the attempt lock.
 2. Kind 19 goes out with `compare: true`. The Mac's expected proof gives the
    six digits; the card shows `comparing`.
 3. The host may refuse immediately, grant at once (an older Mac without
    `compared` still saves), or hold its answer until both people vote. The
    reader stays on the socket while the person decides.
 4. Codes Match writes the second kind 19; Don't Match closes the connection.
-   One deadline (75 s) and one cancel path close it exactly once.
-5. A grant saves only inside the attempt fence: seal the answer, check
-   ownership, write durably, publish success. A cancel or deadline that wins
-   first leaves no save and no success card.
+   One deadline (120 s, covering the blocked open and the host hold) and one
+   cancel path close it exactly once.
+5. A grant saves only inside the attempt fence: the recorded decision vetoes,
+   the answer is sealed, ownership is checked, the write is durable, and
+   success is published before the lock is released. A cancel, deadline,
+   supersede, stop, logout or reset that wins first leaves no save and no
+   success card.
 
 ## Identity and storage
 
@@ -98,11 +113,23 @@ surface is not in it.
 - AndroidKeyStore entries live in each package's own namespace. The native
   alias is reused for production `dev.appshare.android`, and for the genuine
   same-app `dev.appshare.android.debug` upgrade signed by the saved 318
-  signer. Preview/development packages are isolated with their own alias.
-- Paired-Mac records are in `noBackupFilesDir`, written atomically and
-  synced. A record needs a derived Mac id, a stable node, a name and a
+  signer (`179ea8d4…7a88`, the signer of the built 319 upgrade APK).
+  Preview/development packages are isolated with their own alias.
+- Paired-Mac records are in `noBackupFilesDir`, written atomically, synced
+  and read back. A record needs a derived Mac id, a stable node, a name and a
   32-byte recognition key; a new pin on a saved node is refused until it is
-  forgotten.
+  forgotten. An unreadable store fails closed instead of reading empty; only
+  an explicit reset clears it.
+
+## Android API floor
+
+The pinned native client requires API 30 (TLS 1.3 and ALPN on `SSLSocket`).
+This module also touches `PackageInfo.signingInfo` (API 28) and
+`java.nio.file` (API 26), but it does not attempt a partial path on 24-29:
+below 30 every Expo function answers `unsupported-os` (or `false` for the
+native-only answers) and the runtime, key store and preferences are never
+constructed. `AndroidSupport.MIN_SDK = 30`; the app's own `minSdkVersion`
+stays 24.
 
 ## Engine slices
 
@@ -156,7 +183,9 @@ the merged config and a packaged APK remain integration checks.
 `src/test` holds JVM tests only: the call allowlist and field rules, strict
 JSON, QR parsing and expiry, the host's pairing proof and PAKE vectors, the
 exchange boundary (comparison requested, accept, early refusal, legacy grant,
-decline, missing recognition key, offline peer), coordinator ownership
-(supersede, cancel, deadline, durable-write failure, early decline), the dial
-pin/ALPN and one-release teardown, existing-identity-only dialing, and the
-saved-Mac store. They use no real key, host or device.
+decline, missing recognition key, one-use, a retired blocked open), coordinator
+ownership (supersede, stale prompt, cancel, deadline on a blocked open,
+durable-write failure, early decline, forget/reset), the dial pin/ALPN,
+one-release teardown, a deadline during the engine dial, existing-identity-only
+dialing, the saved-Mac store and the API floor. They use no real key, host or
+device.

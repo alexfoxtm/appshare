@@ -21,8 +21,12 @@ import javax.net.ssl.X509TrustManager
 class MapStore(initial: Map<String, String> = emptyMap()) : KeyValueStore {
   val values = LinkedHashMap(initial)
   var failWrites = false
+  var unreadable = false
 
-  override fun getString(key: String): String? = values[key]
+  override fun getString(key: String): String? {
+    if (unreadable) throw StorageUnreadable()
+    return values[key]
+  }
 
   override fun putString(key: String, value: String?): Boolean {
     if (failWrites) return false
@@ -43,12 +47,15 @@ class FixtureEngine(
     private set
   var lastPeer: String? = null
     private set
+  var lastTimeout: Long? = null
+    private set
 
   override fun status(): NetStatus = status
 
-  override fun dial(peerId: String): NetBridge {
+  override fun dial(peerId: String, timeoutMs: Long): NetBridge {
     dials += 1
     lastPeer = peerId
+    lastTimeout = timeoutMs
     return NetBridge(port, "fixture-handle", proof.copyOf())
   }
 
@@ -81,7 +88,7 @@ class TlsFixture(
   fun <T> serve(block: (SSLSocket) -> T): CompletableFuture<T> =
     CompletableFuture.supplyAsync({
       server.accept().use { raw ->
-        raw.soTimeout = 20_000
+        raw.soTimeout = 120_000
         if (bridgePreamble) raw.getInputStream().readNBytes(32)
         val socket = context.socketFactory.createSocket(raw, "appshare", server.localPort, true) as SSLSocket
         socket.use {

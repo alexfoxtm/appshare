@@ -187,10 +187,12 @@ enum AppShareNetworkPolicy {
         return .valid(name)
     }
 
-    /// `{"ok":false,"error":"<safe-code>"}` with no secret fields.
+    /// `{"ok":false,"error":"<safe-code>"}` with no secret fields. Keys are
+    /// sorted for byte-stable output: the JSON shape is the ABI, and stable
+    /// bytes keep offline proofs and log diffs deterministic.
     static func deny(_ code: String = "not-allowed") -> String {
         let object: [String: Any] = ["ok": false, "error": code]
-        let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{\"ok\":false}".utf8)
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{\"ok\":false}".utf8)
         return String(data: data, encoding: .utf8) ?? "{\"ok\":false}"
     }
 

@@ -1,35 +1,47 @@
 package expo.modules.appsharenetwork
 
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import sill.protocol.Json
 
 /**
  * `AppShareNetwork`: the embedded node and native pairing.
  *
+ * Safe JavaScript surface only:
  * - `call(request)`: the engine management allowlist, as a JSON envelope.
  * - `getMacs()`: JSON `[{peer, macId, name}]`, safe IDs and labels only.
- * - `pairingState()`: JSON `{phase, code?, mac?, error?}` for the compare card.
- * - `acceptComparison()`, `declineComparison()`, `cancelPairing()`.
+ * - `pairingState()`: JSON `{phase, code?, mac?, error?, attempt?}`.
  * - `forgetPairing(peer)`, `resetPairings()`.
  *
- * QR intake is native-only: no Expo function takes a pairing URL. A native
- * scanner parses the code and calls
- * `NetworkRuntime.startNativePairing(invite, selectedPeer)` in-process.
+ * No Expo function takes a pairing URL or answers the comparison. The future
+ * native scanner/confirmation screen owns both: it parses the QR and calls
+ * `NetworkRuntime.startNativePairing`, then `acceptComparison`,
+ * `declineComparison` or `cancelPairing` with the displayed attempt id.
+ *
+ * Below API 30 (the pinned native client's floor) every function answers
+ * `unsupported-os` and the runtime is never constructed. The app's minSdk
+ * stays 24.
  */
 class AppShareNetworkModule : Module() {
   private val main = Handler(Looper.getMainLooper())
   private var networkRuntime: NetworkRuntime? = null
 
-  private fun network(): NetworkRuntime = networkRuntime ?: run {
-    val context = appContext.reactContext
-      ?: throw IllegalStateException("The Android context is unavailable.")
-    NetworkRuntime.get(context).also { network ->
-      network.onPairingState = { state ->
-        main.post { sendEvent("onPairingChanged", state.toMap()) }
+  private fun supported(): Boolean = AndroidSupport.isSupported(Build.VERSION.SDK_INT)
+
+  private fun network(): NetworkRuntime {
+    if (!supported()) throw IllegalStateException("unsupported-os")
+    return networkRuntime ?: run {
+      val context = appContext.reactContext
+        ?: throw IllegalStateException("The Android context is unavailable.")
+      NetworkRuntime.get(context).also { network ->
+        network.onPairingState = { state ->
+          main.post { sendEvent("onPairingChanged", state.toMap()) }
+        }
+        networkRuntime = network
       }
-      networkRuntime = network
     }
   }
 
@@ -38,21 +50,25 @@ class AppShareNetworkModule : Module() {
 
     Events("onPairingChanged")
 
-    AsyncFunction("call") { request: String -> network().callEnvelope(request) }
+    AsyncFunction("call") { request: String ->
+      if (!supported()) Json.write(AndroidSupport.unsupportedReply()) else network().callEnvelope(request)
+    }
 
-    Function("getMacs") { network().getMacsJson() }
+    Function("getMacs") {
+      if (!supported()) Json.write(AndroidSupport.unsupportedReply()) else network().getMacsJson()
+    }
 
-    Function("pairingState") { network().pairingStateJson() }
+    Function("pairingState") {
+      if (!supported()) Json.write(AndroidSupport.unsupportedPairingState()) else network().pairingStateJson()
+    }
 
-    Function("acceptComparison") { network().acceptComparison() }
+    Function("forgetPairing") { peer: String ->
+      if (!supported()) Json.write(AndroidSupport.unsupportedReply()) else network().forgetPairing(peer)
+    }
 
-    Function("declineComparison") { network().declineComparison() }
-
-    Function("cancelPairing") { network().cancelPairing() }
-
-    Function("forgetPairing") { peer: String -> network().forgetPairing(peer) }
-
-    Function("resetPairings") { network().resetPairings() }
+    Function("resetPairings") {
+      if (!supported()) Json.write(AndroidSupport.unsupportedReply()) else network().resetPairings()
+    }
 
     OnDestroy { networkRuntime?.onPairingState = null }
   }

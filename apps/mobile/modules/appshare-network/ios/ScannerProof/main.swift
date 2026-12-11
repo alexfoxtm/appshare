@@ -1,6 +1,7 @@
 import Foundation
 
-// Offline state/render fixture for the T2 scanner lane (round 2/3).
+// Offline state/render fixture for the T2 scanner lane (round 3/3, plus the
+// presenter-R2 regressions in sections 16-18).
 //
 // Compiles the exact module sources (no stubs, no camera, no devices, no
 // Keychain, no live peers) and drives the model through the round-2

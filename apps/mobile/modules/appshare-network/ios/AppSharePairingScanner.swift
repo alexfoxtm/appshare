@@ -306,14 +306,13 @@ struct AppSharePairingScannerScreen: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .accessibilityLabel("\(copy.failedBody) \(copy.failedReason(model.result.error ?? "unknown"))")
-                HStack(spacing: 12) {
-                    Button(copy.tryAgain, action: listenAgain)
-                        .buttonStyle(.borderedProminent)
-                        .frame(minHeight: 44)
-                    Button(copy.done, action: dismiss)
-                        .buttonStyle(.bordered)
-                        .frame(minHeight: 44)
-                }
+                // No in-sheet retry: the promise for this presentation has
+                // settled and the attempt is retained, so re-presenting would
+                // only restore the old failure. Done dismisses; a retry is a
+                // fresh `scanAndPair` call with a fresh presentation.
+                Button(copy.done, action: dismiss)
+                    .buttonStyle(.borderedProminent)
+                    .frame(minHeight: 44)
             case "succeeded":
                 Label(copy.succeededTitle, systemImage: "checkmark.circle.fill")
                     .font(.subheadline.weight(.semibold))
@@ -405,13 +404,6 @@ struct AppSharePairingScannerScreen: View {
     /// The waiting row is scoped to the displayed prompt by the model.
     private func answer(_ prompt: UInt64, _ accepted: Bool) {
         _ = model.answer(prompt: prompt, accepted: accepted)
-    }
-
-    private func listenAgain() {
-        dismissed = false
-        model.present()
-        presentedID = model.presentationID
-        gate = CameraGate.current(unless: model.result.phase)
     }
 
     /// Dismisses once, bound to the presentation this view started: the
