@@ -43,7 +43,7 @@ import {
   type WindowOfferPage,
 } from "./mirrorOffers.ts";
 import { MirrorSpacesRow } from "./MirrorSpacesRow";
-import type { MirrorSpaceSelection } from "./mirrorSpaces.ts";
+import type { MirrorSpaceRequest } from "./mirrorSpaces.ts";
 
 export function MirrorDisplayPopover(props: {
   readonly cardStyle: ViewStyle;
@@ -70,8 +70,10 @@ export function MirrorDisplayPopover(props: {
    */
   readonly spaces?: Spaces;
   readonly canSelectSpaces?: boolean;
-  /** Owner-bound handoff for a confirmed selection; no input is sent here. */
-  readonly onSelectSpace?: (selection: MirrorSpaceSelection) => void;
+  /** Opaque native ownership identity; never the control grant itself. */
+  readonly spacesOwnership?: string;
+  /** Owner-bound handoff for a captured selection; no input is sent here. */
+  readonly onSelectSpace?: (request: MirrorSpaceRequest) => void;
   readonly onShareScreen: (displayId: string) => void;
   readonly onShareWindowId: (windowId: number) => void;
   readonly onShareWindowChoice: (opts: { offerId: string; choiceId: string }) => void;
@@ -198,6 +200,7 @@ export function MirrorDisplayPopover(props: {
               <MirrorSpacesRow
                 spaces={props.spaces}
                 canSelect={props.canSelectSpaces}
+                ownership={props.spacesOwnership}
                 onSelect={props.onSelectSpace}
                 availableWidth={rowWidth}
               />

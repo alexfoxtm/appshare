@@ -1,23 +1,23 @@
 /**
  * Mirror Spaces row: the compact desktop strip inside the incumbent display
- * sheet (round 1/3).
+ * sheet (round 2/3).
  *
  * It draws only what native published: the host's ordered desktops, with the
  * current one marked. The row never pretends a switch happened: the current
  * marker moves only when a later host offer says so.
  *
- * A tap captures the displayed revision and desktop, re-checks the live
- * capability and untouched authorization, then hands the narrow selection to
- * `onSelect`. This lane wires no native input, so the row is absent unless a
- * caller passes a real capability and a receiver; the future owner-bound
- * kind-28 call binds the grant scope itself.
+ * A tap snapshots the displayed offer, desktop and opaque ownership identity
+ * and hands the narrow request to `onSelect`. The native owner re-authorizes
+ * at admission; this row makes no live-revalidation claim and shows no
+ * success, stale or pending state of its own. This lane wires no native
+ * input, so the row is absent unless a caller passes a real capability,
+ * ownership and a receiver.
  *
  * Narrow windows scroll the strip rather than clip a chip or widen the
  * popover; keyboard and safe-area insets stay the incumbent popover's and
  * sheet's job.
  */
 
-import { useState } from "react";
 import { ScrollView, View } from "react-native";
 
 import type { Spaces } from "../../../modules/appshare-mirror/src/index.ts";
@@ -29,27 +29,32 @@ import {
   MIRROR_SPACE_CHIP_MIN_WIDTH,
   canOfferSpaces,
   captureSpace,
-  confirmSpace,
+  isSpaceOwnership,
+  requestSpace,
   spaceNumber,
   spacesRowLayout,
   validSpaces,
-  type MirrorSpaceSelection,
+  type MirrorSpaceRequest,
 } from "./mirrorSpaces.ts";
-
-const CHANGED_NOTE = "The Mac’s desktops changed. Choose the desktop again.";
 
 export function MirrorSpacesRow(props: {
   readonly spaces: Spaces | undefined;
   /** Native capability for this exact session; the row hides without it. */
   readonly canSelect: boolean | undefined;
+  /** Opaque native ownership identity; the row hides without it. */
+  readonly ownership: string | undefined;
   /** Owner-bound handoff; the row hides when nothing can receive it. */
-  readonly onSelect: ((selection: MirrorSpaceSelection) => void) | undefined;
+  readonly onSelect: ((request: MirrorSpaceRequest) => void) | undefined;
   /** Row width inside the popover; the strip scrolls when it is narrow. */
   readonly availableWidth: number;
 }) {
-  const [note, setNote] = useState<string | null>(null);
   const offer = validSpaces(props.spaces);
-  if (!canOfferSpaces(offer, props.canSelect) || props.onSelect === undefined || offer === null) {
+  if (
+    !canOfferSpaces(offer, props.canSelect) ||
+    props.onSelect === undefined ||
+    !isSpaceOwnership(props.ownership) ||
+    offer === null
+  ) {
     return null;
   }
   const layout = spacesRowLayout({ availableWidth: props.availableWidth, count: offer.ids.length });
@@ -64,7 +69,10 @@ export function MirrorSpacesRow(props: {
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={layout.scrolls}
-        contentContainerStyle={{ gap: MIRROR_SPACE_CHIP_GAP, paddingHorizontal: 8 }}
+        contentContainerStyle={{
+          gap: MIRROR_SPACE_CHIP_GAP,
+          paddingHorizontal: 8,
+        }}
       >
         {offer.ids.map((id) => {
           const current = id === offer.current;
@@ -78,15 +86,8 @@ export function MirrorSpacesRow(props: {
               accessibilityState={{ selected: current, disabled: current }}
               disabled={current}
               onPress={() => {
-                const captured = captureSpace(offer, id);
-                if (captured === null) return;
-                const selection = confirmSpace(captured, props.spaces, props.canSelect);
-                if (selection === null) {
-                  setNote(CHANGED_NOTE);
-                  return;
-                }
-                setNote(null);
-                props.onSelect?.(selection);
+                const captured = captureSpace(offer, id, props.ownership);
+                if (captured !== null) props.onSelect?.(requestSpace(captured));
               }}
               style={{
                 minWidth: MIRROR_SPACE_CHIP_MIN_WIDTH,
@@ -118,11 +119,6 @@ export function MirrorSpacesRow(props: {
           );
         })}
       </ScrollView>
-      {note !== null ? (
-        <AppText accessibilityLiveRegion="polite" className="px-2 text-xs text-foreground-muted">
-          {note}
-        </AppText>
-      ) : null}
     </View>
   );
 }

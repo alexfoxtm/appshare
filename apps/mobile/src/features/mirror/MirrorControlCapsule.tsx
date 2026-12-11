@@ -11,10 +11,11 @@
  * "Fit window", hint "Shows the whole picture"). While an action is in
  * flight the controls disable so a second tap cannot stack a stale command.
  *
- * Spaces (round 1/3) is an optional shortcut to the display sheet's desktop
- * row. The stage passes it only on a wide layout with a real native
- * capability and a valid host offer; on narrow screens the sheet keeps it,
- * so Disconnect, Display and Fit never lose room. The input segment
+ * Spaces (round 1/3, ownership in round 2) is an optional shortcut to the
+ * display sheet's desktop row. The stage passes it only when this pane's own
+ * width proves it fits beside the other controls and a real native
+ * capability, a multi-desktop offer, an opaque ownership identity and a
+ * receiver exist; the sheet keeps Spaces everywhere. The input segment
  * (Touch/Trackpad) and the Keyboard button stay absent: the module exposes
  * no API for them, so they are not faked.
  */
@@ -49,9 +50,9 @@ export function MirrorControlCapsule(props: {
   readonly disconnecting: boolean;
   readonly displayButtonRef?: Ref<ElementRef<typeof Pressable>>;
   /**
-   * Wide-layout Spaces shortcut, already gated by the stage on a real native
-   * capability and a valid current host offer. Absent leaves the capsule as
-   * it was, so narrow layouts keep Disconnect, Display and Fit.
+   * Spaces shortcut, already gated by the stage on a real native capability,
+   * a multi-desktop offer, an opaque ownership identity, a receiver and this
+   * pane's width. Absent leaves the capsule as it was.
    */
   readonly spaces?: {
     readonly current: number;
