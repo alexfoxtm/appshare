@@ -186,8 +186,9 @@ const config: ExpoConfig = {
       NSAppTransportSecurity: {
         NSAllowsArbitraryLoads: true,
       },
+      NSBonjourServices: ["_appshare._tcp"],
       NSLocalNetworkUsageDescription:
-        "Allow AppShare to connect to AppShare hosts on your local network or tailnet.",
+        "Allow AppShare to find and connect to your paired Mac on your local network.",
       // Built with the iOS 27 SDK, only view controllers can hide or style the status bar.
       UIViewControllerBasedStatusBarAppearance: true,
       NSPhotoLibraryAddUsageDescription:
