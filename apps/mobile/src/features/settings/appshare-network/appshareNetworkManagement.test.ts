@@ -5,6 +5,7 @@ import { appShareNetworkContentPadding } from "./appshareNetworkLayout";
 import {
   accountStateOf,
   createAppShareNetworkManagement,
+  recoverPendingSignOut,
   signOutAvailable,
   type AppShareNetworkNative,
 } from "./appshareNetworkManagement";
@@ -12,12 +13,13 @@ import {
 it("keeps a saved account across a stopped node and signs out only on matching completion evidence", async () => {
   const requests: string[] = [];
   const replies = [
-    // Backgrounded or not-yet-started node: stopped, but the account is saved.
+    // Backgrounded or not-yet-started node: stopped, but an account is saved.
     JSON.stringify({
       ok: true,
       state: "stopped",
       peers: [],
       accountSaved: true,
+      autoStartConsent: true,
       canSignOut: false,
       generation: 4,
     }),
@@ -36,6 +38,7 @@ it("keeps a saved account across a stopped node and signs out only on matching c
       state: "stopped",
       peers: [],
       accountSaved: false,
+      autoStartConsent: false,
       canSignOut: false,
       failure: "signed-out",
       generation: 5,
@@ -93,9 +96,25 @@ it("keeps a saved account across a stopped node and signs out only on matching c
   ]);
   // Signing out never wipes the saved Mac list.
   expect(savedMacs).toEqual([]);
+
+  // Auto-start consent alone is not account evidence.
+  const consentOnly = createAppShareNetworkManagement(() => ({
+    call: async () =>
+      JSON.stringify({
+        ok: true,
+        state: "stopped",
+        peers: [],
+        autoStartConsent: true,
+        accountSaved: false,
+        generation: 6,
+      }),
+  }));
+  const consentOnlyRead = await consentOnly.readStatus();
+  if (consentOnlyRead.kind !== "status") throw new Error("expected status");
+  expect(accountStateOf(consentOnlyRead.status)).toBe("signed-out");
 });
 
-it("preserves the account on failed removal and never confirms without matching evidence", async () => {
+it("preserves the account on failed removal and never confirms from another generation or a bare acknowledgement", async () => {
   const replies = [
     // Android terminal failure: local removal failed, account kept.
     JSON.stringify({ ok: false, error: "logout-state", completed: true, generation: 9 }),
@@ -104,29 +123,23 @@ it("preserves the account on failed removal and never confirms without matching 
       state: "error",
       peers: [],
       accountSaved: true,
+      autoStartConsent: true,
       canSignOut: true,
       failure: "logout-state",
       generation: 9,
     }),
-    // Apple-style bare acknowledgement, then an ambiguous stopped status.
-    JSON.stringify({ ok: true }),
-    JSON.stringify({ ok: true, state: "stopped", peers: [] }),
+    // Held timeout: the request is still pending at generation 10.
+    JSON.stringify({ ok: true, pending: true, generation: 10 }),
+    JSON.stringify({ ok: true, state: "running", peers: [], generation: 10 }),
     // A completed request whose reread is an older generation is stale.
     JSON.stringify({ ok: true, completed: true, generation: 12 }),
-    JSON.stringify({
-      ok: true,
-      state: "stopped",
-      peers: [],
-      failure: "signed-out",
-      generation: 11,
-    }),
-    // A completed request with no readable authoritative answer.
-    JSON.stringify({ ok: true, completed: true, generation: 13 }),
-    "not-json",
+    JSON.stringify({ ok: true, state: "stopped", peers: [], failure: "signed-out", generation: 11 }),
+    // Apple-style bare acknowledgement: never completion evidence.
+    JSON.stringify({ ok: true }),
+    JSON.stringify({ ok: true, state: "needsLogin", peers: [] }),
   ];
   const management = createAppShareNetworkManagement(() => ({
-    call: async () =>
-      replies.shift() ?? JSON.stringify({ ok: false, error: "unexpected" }),
+    call: async () => replies.shift() ?? JSON.stringify({ ok: false, error: "unexpected" }),
   }));
 
   const failed = await management.signOut();
@@ -137,10 +150,39 @@ it("preserves the account on failed removal and never confirms without matching 
   // The native retry stays reachable even though the account label is unknown.
   expect(signOutAvailable(failed.status)).toBe(true);
 
-  // Neither a bare acknowledgement nor an old generation may become success.
-  expect((await management.signOut()).kind).toBe("pending");
-  expect((await management.signOut()).kind).toBe("pending");
-  expect((await management.signOut()).kind).toBe("pending");
+  const held = await management.signOut();
+  expect(held.kind).toBe("pending");
+  if (held.kind !== "pending") throw new Error("expected pending");
+  expect(held.superseded).toBe(false);
+
+  const stale = await management.signOut();
+  expect(stale.kind).toBe("pending");
+
+  const bare = await management.signOut();
+  expect(bare.kind).toBe("not-signed-out");
+
+  // Recovery keeps the ticket unless exact evidence (or a newer generation) lands.
+  const waitingStatus = {
+    state: "needsLogin" as const,
+    account: null,
+    name: null,
+    accountSaved: null,
+    autoStartConsent: null,
+    canSignOut: null,
+    signOutFailure: null,
+    generation: 10,
+  };
+  expect(recoverPendingSignOut(10, { kind: "status", status: waitingStatus }).kind).toBe("waiting");
+  expect(
+    recoverPendingSignOut(10, {
+      kind: "status",
+      status: { ...waitingStatus, signOutFailure: "signed-out" },
+    }).kind,
+  ).toBe("confirmed");
+  expect(
+    recoverPendingSignOut(10, { kind: "status", status: { ...waitingStatus, generation: 11 } }).kind,
+  ).toBe("superseded");
+  expect(recoverPendingSignOut(10, { kind: "unavailable" }).kind).toBe("unavailable");
 });
 
 it("treats a missing or unsupported native API as unavailable", async () => {

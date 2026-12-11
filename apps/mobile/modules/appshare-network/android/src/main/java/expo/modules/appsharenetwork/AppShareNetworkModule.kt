@@ -3,6 +3,7 @@ package expo.modules.appsharenetwork
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import sill.protocol.Json
@@ -50,8 +51,11 @@ class AppShareNetworkModule : Module() {
 
     Events("onPairingChanged")
 
-    AsyncFunction("call") { request: String ->
-      if (!supported()) Json.write(AndroidSupport.unsupportedReply()) else network().callEnvelope(request)
+    AsyncFunction("call").Coroutine { request: String ->
+      if (!supported()) Json.write(AndroidSupport.unsupportedReply())
+      // callEnvelope owns the bounded logout wait's IO dispatch, so this
+      // coroutine never occupies Expo's shared async-function queue with it.
+      else network().callEnvelope(request)
     }
 
     Function("getMacs") {

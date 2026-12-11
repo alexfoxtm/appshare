@@ -27,8 +27,10 @@ export interface AppShareAccountStatus {
   readonly state: AppShareAccountState | null;
   readonly account: string | null;
   readonly name: string | null;
-  /** Local saved sign-in reported by native; null when the platform has no such fact. */
+  /** Actual saved-account evidence reported by native; null when the platform has no such fact. */
   readonly accountSaved: boolean | null;
+  /** The auto-start preference, deliberately separate from [accountSaved]. */
+  readonly autoStartConsent: boolean | null;
   /** Native says another sign-out attempt is meaningful, such as after a failed removal. */
   readonly canSignOut: boolean | null;
   /** Native sign-out marker ("signed-out", "logout-state", ...); never inferred from state. */
@@ -63,9 +65,11 @@ export type AppShareSignOutResult =
       readonly kind: "pending";
       readonly generation: number | null;
       readonly status: AppShareAccountStatus | null;
+      /** A newer native generation owns the state; the old ticket is spent. */
+      readonly superseded: boolean;
     }
   | { readonly kind: "signed-out"; readonly status: AppShareAccountStatus }
-  /** The request finished but the authoritative state is not signed out. */
+  /** The request finished but no terminal removal is attributable to it. */
   | { readonly kind: "not-signed-out"; readonly status: AppShareAccountStatus };
 
 export interface AppShareNetworkManagement {
@@ -81,6 +85,7 @@ interface ParsedReply {
   readonly account: string | null;
   readonly name: string | null;
   readonly accountSaved: boolean | null;
+  readonly autoStartConsent: boolean | null;
   readonly canSignOut: boolean | null;
   readonly signOutFailure: string | null;
   readonly generation: number | null;
@@ -143,12 +148,18 @@ function parseReply(raw: string): ParsedReply | null {
     account: safeLabel(value.account),
     name: safeLabel(value.name),
     accountSaved: optionalBoolean(value.accountSaved),
+    autoStartConsent: optionalBoolean(value.autoStartConsent),
     canSignOut: optionalBoolean(value.canSignOut),
     signOutFailure: optionalCode(value.failure),
     generation: optionalGeneration(value.generation),
     completed: value.completed === true,
     pending: value.pending === true,
   };
+}
+
+/** Terminal native markers that mean the saved sign-in was removed locally. */
+function isTerminalRemoval(failure: string | null): boolean {
+  return failure !== null && SIGNED_OUT_FAILURES.has(failure);
 }
 
 /**
@@ -159,9 +170,7 @@ function parseReply(raw: string): ParsedReply | null {
  * (Apple) stay unknown for an ambiguous stopped reply.
  */
 export function accountStateOf(status: AppShareAccountStatus): AppShareAccountKind {
-  if (status.signOutFailure !== null && SIGNED_OUT_FAILURES.has(status.signOutFailure)) {
-    return "signed-out";
-  }
+  if (isTerminalRemoval(status.signOutFailure)) return "signed-out";
   if (status.state === "running" || status.state === "needsApproval") return "signed-in";
   if (status.account !== null) return "signed-in";
   if (status.state === "needsLogin") return "signed-out";
@@ -196,6 +205,7 @@ function statusFromReply(reply: ParsedReply): AppShareAccountStatus {
     account: reply.account,
     name: reply.name,
     accountSaved: reply.accountSaved,
+    autoStartConsent: reply.autoStartConsent,
     canSignOut: reply.canSignOut,
     signOutFailure: reply.signOutFailure,
     generation: reply.generation,
@@ -241,29 +251,61 @@ export function createAppShareNetworkManagement(
     }
 
     const status = await readAccountStatus();
-    const matchesGeneration =
-      acknowledgement.generation === null ||
-      status === null ||
-      status.generation === null ||
-      status.generation >= acknowledgement.generation;
-    const unconfirmed: AppShareSignOutResult = {
-      kind: "pending",
-      generation: acknowledgement.generation,
-      status,
-    };
-
-    // iOS answers only {ok}; Android can time out. Without completion
-    // evidence, only an unambiguous post-request status may claim sign-out.
-    if (!acknowledgement.completed || acknowledgement.pending) {
-      return status && matchesGeneration && accountStateOf(status) === "signed-out"
-        ? { kind: "signed-out", status }
-        : unconfirmed;
+    const ticket = acknowledgement.generation;
+    if (ticket !== null && status !== null && status.generation !== null) {
+      if (status.generation > ticket) {
+        // A newer operation owns the state. Never credit it to this request,
+        // even when it says needsLogin or stopped.
+        return { kind: "not-signed-out", status };
+      }
+      if (status.generation === ticket) {
+        if (isTerminalRemoval(status.signOutFailure)) return { kind: "signed-out", status };
+        if (status.signOutFailure === "logout-state") {
+          return { kind: "failed", code: "logout-state", status };
+        }
+      }
     }
-    if (!status || !matchesGeneration) return unconfirmed;
-    return accountStateOf(status) === "signed-out"
-      ? { kind: "signed-out", status }
-      : { kind: "not-signed-out", status };
+
+    // Apple answers only {ok}, and Android can time out: a bare
+    // acknowledgement is never completion evidence.
+    if (ticket === null) {
+      return status
+        ? { kind: "not-signed-out", status }
+        : { kind: "pending", generation: null, status: null, superseded: false };
+    }
+    return { kind: "pending", generation: ticket, status, superseded: false };
   };
 
   return { isAvailable, readStatus, signOut };
+}
+
+export type PendingSignOutRecovery =
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "unreadable" }
+  | { readonly kind: "confirmed"; readonly status: AppShareAccountStatus }
+  | { readonly kind: "failed"; readonly status: AppShareAccountStatus }
+  | { readonly kind: "superseded"; readonly status: AppShareAccountStatus }
+  | { readonly kind: "waiting"; readonly status: AppShareAccountStatus };
+
+/**
+ * Resolves a retained logout ticket against a status read. Only terminal
+ * evidence at the exact generation confirms or fails it; a newer generation
+ * is reported as superseded (authoritative, but not this request's success)
+ * and anything else keeps waiting. `needsLogin` alone never confirms.
+ */
+export function recoverPendingSignOut(
+  generation: number | null,
+  read: AppShareStatusRead,
+): PendingSignOutRecovery {
+  if (read.kind === "unavailable") return { kind: "unavailable" };
+  if (read.kind === "failed") return { kind: "unreadable" };
+  const status = read.status;
+  if (generation !== null && status.generation !== null) {
+    if (status.generation > generation) return { kind: "superseded", status };
+    if (status.generation === generation) {
+      if (isTerminalRemoval(status.signOutFailure)) return { kind: "confirmed", status };
+      if (status.signOutFailure === "logout-state") return { kind: "failed", status };
+    }
+  }
+  return { kind: "waiting", status };
 }
