@@ -159,6 +159,10 @@ struct LANMatchedCandidate: Equatable {
     var hostHint: String
     var port: Int
     var interfaceName: String
+    /// Observed OS interface index at resolve time (browse path only; nil
+    /// from the pure selector). T4 compares it again at dial: a renumbered
+    /// or replaced interface never matches on the name alone.
+    var interfaceIndex: UInt32?
     var door: LANDoor
 }
 

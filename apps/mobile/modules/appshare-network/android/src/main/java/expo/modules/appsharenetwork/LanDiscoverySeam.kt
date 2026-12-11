@@ -92,6 +92,10 @@ data class LanMatchedCandidate(
   val hostHint: String,
   val port: Int,
   val interfaceName: String,
+  /** Observed OS interface index at resolve time (browse path only; null
+   *  from the pure selector). T4 compares it again at dial: a renumbered
+   *  or replaced interface never matches on the name alone. */
+  val interfaceIndex: Int? = null,
   val door: LanDoor,
 )
 

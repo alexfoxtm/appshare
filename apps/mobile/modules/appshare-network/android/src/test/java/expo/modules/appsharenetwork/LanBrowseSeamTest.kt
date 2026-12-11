@@ -258,12 +258,12 @@ class LanBrowseSeamTest {
     val session = LanBrowseSeam.BrowseSession()
     val g = session.start()
     assertTrue(session.onFound(g, endpoint(name = "Mac")))
-    assertTrue(!session.onResolved(g, resolved(resolveId = 0)))
-    assertTrue(session.onResolved(g, resolved(resolveId = 2)))
+    assertTrue(!session.onResolved(g, resolved(name = "Mac", resolveId = 0)))
+    assertTrue(session.onResolved(g, resolved(name = "Mac", resolveId = 2)))
     // Stale and duplicate IDs reject.
-    assertTrue(!session.onResolved(g, resolved(resolveId = 1)))
-    assertTrue(!session.onResolved(g, resolved(resolveId = 2)))
-    assertTrue(session.onResolved(g, resolved(resolveId = 3)))
+    assertTrue(!session.onResolved(g, resolved(name = "Mac", resolveId = 1)))
+    assertTrue(!session.onResolved(g, resolved(name = "Mac", resolveId = 2)))
+    assertTrue(session.onResolved(g, resolved(name = "Mac", resolveId = 3)))
     assertEquals(1, session.snapshotHits().size)
   }
 
@@ -309,8 +309,10 @@ class LanBrowseSeamTest {
         name = "Junk $i", host = "192.168.1.$i",
         entries = listOf(LanTxtEntry("r", "AAAAAAAAAAAAAAAA"), LanTxtEntry("p", "1")),
       )
+      assertTrue(session.onFound(g, junk))
       assertTrue(session.onResolved(g, junk.copy(resolveId = i.toLong())))
     }
+    assertTrue(session.onFound(g, endpoint(name = "Studio", host = "192.168.1.99")))
     assertTrue(session.onResolved(g, resolved(name = "Studio", host = "192.168.1.99", resolveId = 17)))
     // snapshotHits (diagnostics) caps at 16 and may hide the valid row...
     assertEquals(16, session.snapshotHits().size)
@@ -329,6 +331,7 @@ class LanBrowseSeamTest {
     val session = LanBrowseSeam.BrowseSession()
     val g = session.start()
     for (i in 1..20) {
+      assertTrue(session.onFound(g, endpoint(name = "Mac $i", host = "192.168.1.$i")))
       assertTrue(
         session.onResolved(
           g, resolved(name = "Mac $i", host = "192.168.1.$i", resolveId = i.toLong()),
@@ -340,7 +343,9 @@ class LanBrowseSeamTest {
     // Same address under a Bonjour rename does not occupy a second slot.
     val renames = LanBrowseSeam.BrowseSession()
     val gr = renames.start()
+    assertTrue(renames.onFound(gr, endpoint(name = "Mac", host = "192.168.1.9")))
     assertTrue(renames.onResolved(gr, resolved(name = "Mac", host = "192.168.1.9", resolveId = 1)))
+    assertTrue(renames.onFound(gr, endpoint(name = "Mac (2)", host = "192.168.1.9")))
     assertTrue(renames.onResolved(gr, resolved(name = "Mac (2)", host = "192.168.1.9", resolveId = 2)))
     assertEquals(1, renames.snapshotPairedCandidates(listOf(macA)).size)
   }
@@ -349,11 +354,177 @@ class LanBrowseSeamTest {
   fun pairedCandidatesNeedExactlyOneUsableRecord() {
     val session = LanBrowseSeam.BrowseSession()
     val g = session.start()
+    assertTrue(session.onFound(g, endpoint()))
     assertTrue(session.onResolved(g, resolved(resolveId = 1)))
     assertEquals(1, session.snapshotPairedCandidates(listOf(macA)).size)
     assertTrue(session.snapshotPairedCandidates(emptyList()).isEmpty())
     val twin = macA.copy(nodeID = "node-a2", name = "Studio 2")
     assertTrue(session.snapshotPairedCandidates(listOf(macA, twin)).isEmpty())
+  }
+
+  @Test
+  fun interfaceKindOfTruthTable() {
+    assertEquals("wifi", LanBrowseSeam.interfaceKindOf(wifi = true, ethernet = false, vpn = false, cellular = false, notVpn = true))
+    assertEquals("wiredEthernet", LanBrowseSeam.interfaceKindOf(wifi = false, ethernet = true, vpn = false, cellular = false, notVpn = true))
+    // Ambiguous, VPN, cellular, or VPN-capable transports never route.
+    assertTrue(LanBrowseSeam.interfaceKindOf(wifi = true, ethernet = true, vpn = false, cellular = false, notVpn = true) == null)
+    assertTrue(LanBrowseSeam.interfaceKindOf(wifi = false, ethernet = false, vpn = false, cellular = false, notVpn = true) == null)
+    assertTrue(LanBrowseSeam.interfaceKindOf(wifi = true, ethernet = false, vpn = true, cellular = false, notVpn = true) == null)
+    assertTrue(LanBrowseSeam.interfaceKindOf(wifi = true, ethernet = false, vpn = false, cellular = true, notVpn = true) == null)
+    assertTrue(LanBrowseSeam.interfaceKindOf(wifi = true, ethernet = false, vpn = false, cellular = false, notVpn = false) == null)
+  }
+
+  @Test
+  fun ownerMatchesBindsExactIdentity() {
+    val hit = LanBrowseSeam.normalizeEndpoint(endpoint())!!
+    val paired = LanDiscoverySeam.select(
+      listOf(LanAdvertisement(serviceName = "Studio", txt = mapOf("r" to tagA, "p" to "1"), hostLiteral = "192.168.1.20", port = 7455, interfaceName = "wlan0", interfaceKind = "wifi")),
+      listOf(macA),
+    ).single()
+    assertTrue(LanBrowseSeam.ownerMatches(paired, tagA, macA, "wlan0"))
+    // Wrong interface, wrong record, tampered tag, or blank tag: no bind.
+    assertTrue(!LanBrowseSeam.ownerMatches(paired, tagA, macA, "eth0"))
+    assertTrue(!LanBrowseSeam.ownerMatches(paired, tagA, macA.copy(macID = "AAAAAAAAAAAAAAAA"), "wlan0"))
+    val badTag = if (tagA.endsWith("A")) tagA.dropLast(1) + "B" else tagA.dropLast(1) + "A"
+    assertTrue(!LanBrowseSeam.ownerMatches(paired, badTag, macA, "wlan0"))
+    assertTrue(!LanBrowseSeam.ownerMatches(paired, "", macA, "wlan0"))
+    assertTrue(!LanBrowseSeam.ownerMatches(paired.copy(door = LanDoor.PLAIN), tagA, macA, "wlan0"))
+    assertEquals(hit.hostHint, paired.hostHint)
+  }
+
+  @Test
+  fun rawRejectionNeverFallsBackToMap() {
+    // Ambiguous raw TXT beside a clean lossy map: hard reject, no fallback.
+    val ambiguousRaw = endpoint(
+      entries = listOf(LanTxtEntry("r", tagA), LanTxtEntry("R", tagA), LanTxtEntry("p", "1")),
+      map = mapOf("r" to tagA, "p" to "1"),
+    )
+    // Per-key occurrence counting is independent: the unambiguous p still
+    // reads pairing-required, but the ambiguous r kills the tag and the row.
+    assertTrue(LanBrowseSeam.doorFor(ambiguousRaw) == LanDoor.PAIRING_REQUIRED)
+    assertTrue(LanBrowseSeam.tagFor(ambiguousRaw) == null)
+    assertTrue(LanBrowseSeam.normalizeEndpoint(ambiguousRaw) == null)
+    val ambiguousP = endpoint(
+      entries = listOf(LanTxtEntry("r", tagA), LanTxtEntry("p", "1"), LanTxtEntry("P", "1")),
+      map = mapOf("r" to tagA, "p" to "1"),
+    )
+    assertTrue(LanBrowseSeam.normalizeEndpoint(ambiguousP) == null)
+  }
+
+  @Test
+  fun resolveRequiresTrackedRow() {
+    val session = LanBrowseSeam.BrowseSession()
+    val g = session.start()
+    // Resolve with no prior found: rejected even with a fresh ID.
+    assertTrue(!session.onResolved(g, resolved(resolveId = 1)))
+    assertTrue(session.snapshotHits().isEmpty())
+  }
+
+  @Test
+  fun evictionClearsResolveState() {
+    val session = LanBrowseSeam.BrowseSession(maxEndpoints = 1024)
+    val g = session.start()
+    assertTrue(session.onFound(g, endpoint(name = "Mac 1", host = "192.168.1.101")))
+    assertTrue(session.onResolved(g, resolved(name = "Mac 1", host = "192.168.1.101", resolveId = 5)))
+    // Saturate: oldest ("Mac 1") is evicted with its resolve ID.
+    for (i in 2..(LanBrowseSeam.MAX_PENDING + 1)) {
+      session.onFound(g, endpoint(name = "Mac $i", host = "192.168.2.${i % 250 + 1}"))
+    }
+    assertTrue(!session.isTracked("Mac 1", "wlan0"))
+    // Re-announce starts over: a low resolve ID is accepted again.
+    assertTrue(session.onFound(g, endpoint(name = "Mac 1", host = "192.168.1.101")))
+    assertTrue(session.onResolved(g, resolved(name = "Mac 1", host = "192.168.1.101", resolveId = 1)))
+  }
+
+  @Test
+  fun tombstonesAreCappedOldestFirst() {
+    val session = LanBrowseSeam.BrowseSession()
+    val g = session.start()
+    // Plant more tombstones than the cap with unknown names.
+    for (i in 1..(LanBrowseSeam.MAX_TOMBSTONES + 5)) {
+      session.onLost(g, "Gone $i", "wlan0")
+    }
+    // An evicted (oldest) tombstone no longer fences: found + resolve lands.
+    assertTrue(session.onFound(g, endpoint(name = "Gone 1", host = "192.168.1.50")))
+    assertTrue(session.onResolved(g, resolved(name = "Gone 1", host = "192.168.1.50", resolveId = 1)))
+    // A retained (recent) tombstone still fences a late resolve.
+    assertTrue(!session.onResolved(g, resolved(name = "Gone ${LanBrowseSeam.MAX_TOMBSTONES + 5}", host = "192.168.1.51", resolveId = 2)))
+  }
+
+  @Test
+  fun pairedCandidateUnderIngressSaturation() {
+    val session = LanBrowseSeam.BrowseSession()
+    val g = session.start()
+    // Saturate pending with matching rows: all 64 match the saved record.
+    for (i in 1..LanBrowseSeam.MAX_PENDING) {
+      session.onFound(g, endpoint(name = "Mac $i", host = "10.0.0.${i % 250 + 1}"))
+      session.onResolved(g, resolved(name = "Mac $i", host = "10.0.0.${i % 250 + 1}", resolveId = i.toLong()))
+    }
+    val first = session.snapshotPairedCandidates(listOf(macA))
+    assertEquals(16, first.size)
+    // Deterministic: insertion order, first 16 admitted, stable reruns.
+    assertEquals("Mac 1", first.first().serviceName)
+    assertEquals("Mac 16", first.last().serviceName)
+    assertEquals(first, session.snapshotPairedCandidates(listOf(macA)))
+  }
+
+  @Test
+  fun oldResolveAfterReannounceNeedsNewId() {
+    val session = LanBrowseSeam.BrowseSession()
+    val g = session.start()
+    assertTrue(session.onFound(g, endpoint(name = "Mac")))
+    assertTrue(session.onResolved(g, resolved(name = "Mac", resolveId = 4)))
+    assertTrue(session.onLost(g, "Mac", "wlan0"))
+    assertTrue(session.onFound(g, endpoint(name = "Mac")))
+    // The pre-loss ID is stale even though the tombstone cleared: IDs only
+    // increase per key and the generation's clock did not rewind.
+    assertTrue(!session.onResolved(g, resolved(name = "Mac", resolveId = 4)))
+    assertTrue(session.onResolved(g, resolved(name = "Mac", resolveId = 5)))
+  }
+
+  @Test
+  fun serviceTypePresentationIsNormalized() {
+    assertTrue(LanBrowseSeam.isOurServiceType("_appshare._tcp"))
+    assertTrue(LanBrowseSeam.isOurServiceType("_APPSHARE._TCP"))
+    assertTrue(LanBrowseSeam.isOurServiceType("_appshare._tcp."))
+    assertTrue(LanBrowseSeam.isOurServiceType("._appshare._tcp."))
+    assertTrue(!LanBrowseSeam.isOurServiceType("_sill._tcp"))
+    assertTrue(!LanBrowseSeam.isOurServiceType(""))
+    assertTrue(!LanBrowseSeam.isOurServiceType("_appshare._tcp\u0000"))
+    // Endpoints carrying the presentation still normalize (observed kept).
+    val dotted = endpoint(type = "_appshare._tcp.")
+    assertEquals("192.168.1.20", LanBrowseSeam.normalizeEndpoint(dotted)!!.hostHint)
+  }
+
+  @Test
+  fun repeatedUpdatesReplaceInPlace() {
+    // API-34 style: repeated deliveries for one registration, stamped at
+    // delivery with strictly increasing IDs, update the row in place.
+    val session = LanBrowseSeam.BrowseSession()
+    val g = session.start()
+    assertTrue(session.onFound(g, endpoint(name = "Mac", host = "192.168.1.20")))
+    assertTrue(session.onResolved(g, resolved(name = "Mac", host = "192.168.1.20", resolveId = 1)))
+    assertTrue(session.onResolved(g, resolved(name = "Mac", host = "192.168.1.21", resolveId = 2)))
+    assertEquals(1, session.pendingCount())
+    assertEquals("192.168.1.21", session.snapshotHits().single().hostHint)
+    // Paired evidence follows the update.
+    assertEquals("192.168.1.21", session.snapshotPairedCandidates(listOf(macA)).single().hostHint)
+  }
+
+  @Test
+  fun ownerMatchesChecksInterfaceIndex() {
+    val session = LanBrowseSeam.BrowseSession()
+    val g = session.start()
+    assertTrue(session.onFound(g, endpoint(name = "Mac", host = "192.168.1.20")))
+    assertTrue(session.onResolved(g, resolved(name = "Mac", host = "192.168.1.20", resolveId = 1)))
+    val paired = session.snapshotPairedCandidates(listOf(macA)).single()
+    // The snapshot carries the observed OS index (default fixture has none).
+    assertEquals(null, paired.interfaceIndex)
+    val indexed = paired.copy(interfaceIndex = 7)
+    assertTrue(LanBrowseSeam.ownerMatches(indexed, tagA, macA, "wlan0", 7))
+    assertTrue(!LanBrowseSeam.ownerMatches(indexed, tagA, macA, "wlan0", 8))
+    // A null observation binds without an index check (selector fixtures).
+    assertTrue(LanBrowseSeam.ownerMatches(paired, tagA, macA, "wlan0", null))
   }
 
   @Test
