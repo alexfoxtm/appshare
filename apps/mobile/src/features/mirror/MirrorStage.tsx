@@ -58,6 +58,7 @@ import {
   MIRROR_CAPSULE_IDLE_MS,
   MIRROR_DOCKED_TOP_PAD,
   MirrorControlCapsule,
+  MirrorControlHandle,
 } from "./MirrorControlCapsule";
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
 import { deriveMirrorLayout } from "./mirrorLayout.ts";
@@ -123,6 +124,11 @@ export function MirrorStage(props: {
   const [splitAtFold, setSplitAtFold] = useState(true);
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [chromeVisible, setChromeVisible] = useState(true);
+  /**
+   * Laid-out capsule height: the popover anchor follows the real capsule,
+   * which wraps past `MIRROR_CAPSULE_HEIGHT` at accessibility type sizes.
+   */
+  const [capsuleHeight, setCapsuleHeight] = useState(MIRROR_CAPSULE_HEIGHT);
   const [tick, setTick] = useState(0);
   const [fitAvailable, setFitAvailable] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -354,12 +360,18 @@ export function MirrorStage(props: {
   const showSplitToggle =
     Platform.OS === "ios" && hinge?.orientation === "horizontal" && hinge.bent === null;
 
+  /** Keep the popover anchor on the capsule's real height, not its minimum. */
+  const onCapsuleHeight = (next: number) => {
+    if (!Number.isFinite(next) || next <= 0) return;
+    setCapsuleHeight((current) => (Math.abs(current - next) < 0.5 ? current : next));
+  };
+
   const popoverCardStyle: ViewStyle = useMemo(() => {
     const bounds = layout.popoverBounds;
     const cardWidth = Math.min(360, Math.max(0, bounds.width - 32));
     if (layout.capsule.mode === "docked" && layout.deckRect) {
       // 12pt gap below the docked controls; scrolls inside a short deck.
-      const cardTop = layout.deckRect.y + MIRROR_DOCKED_TOP_PAD + MIRROR_CAPSULE_HEIGHT + 12;
+      const cardTop = layout.deckRect.y + MIRROR_DOCKED_TOP_PAD + capsuleHeight + 12;
       return {
         position: "absolute",
         left: bounds.x + 16,
@@ -369,16 +381,18 @@ export function MirrorStage(props: {
       };
     }
     // Clamp to the space above the capsule anchor so a long list never
-    // extends past the safe top, in landscape or with the keyboard up.
-    const anchorTop = height - layout.capsule.bottom - MIRROR_CAPSULE_HEIGHT - 12;
+    // extends past the safe top, in landscape or with the keyboard up. The
+    // anchor uses the measured height, so a wrapped capsule at large type
+    // never sits under the open card.
+    const anchorTop = height - layout.capsule.bottom - capsuleHeight - 12;
     return {
       position: "absolute",
       left: Math.max(bounds.x + 16, bounds.x + (bounds.width - cardWidth) / 2),
-      bottom: layout.capsule.bottom + MIRROR_CAPSULE_HEIGHT + 12,
+      bottom: layout.capsule.bottom + capsuleHeight + 12,
       width: cardWidth,
       maxHeight: Math.max(0, anchorTop - Math.max(bounds.y, insets.top)),
     };
-  }, [layout, height, insets.top]);
+  }, [layout, height, insets.top, capsuleHeight]);
 
   // Book posture: the wrapper lives inside the actual side rectangle using
   // the layout's hinge-derived side — never full-width alignment.
@@ -386,10 +400,6 @@ export function MirrorStage(props: {
     layout.posture === "book"
       ? { left: layout.popoverBounds.x, width: layout.popoverBounds.width }
       : { left: 0, width };
-
-  // Large type scales past AX1 drop the capsule labels to protect the 44pt
-  // targets; the design's "More" overflow stays a later round.
-  const showLabels = layout.capsule.labels && fontScale < 1.5;
 
   // The capsule shortcut keeps the conservative R1 policy (labels shown,
   // normal type scale) AND must prove from this pane's own width that the
@@ -452,8 +462,9 @@ export function MirrorStage(props: {
                 fitAvailable={showFit}
                 fitLabel={fitLabel}
                 fitHint="Shows the whole picture"
-                labels={showLabels}
+                fontScale={fontScale}
                 maxWidth={layout.capsule.maxWidth}
+                onHeight={onCapsuleHeight}
                 acting={session.acting}
                 disconnecting={session.disconnecting}
                 displayButtonRef={displayRef}
@@ -495,8 +506,9 @@ export function MirrorStage(props: {
                 fitAvailable={showFit}
                 fitLabel={fitLabel}
                 fitHint="Shows the whole picture"
-                labels={showLabels}
+                fontScale={fontScale}
                 maxWidth={layout.capsule.maxWidth}
+                onHeight={onCapsuleHeight}
                 acting={session.acting}
                 disconnecting={session.disconnecting}
                 displayButtonRef={displayRef}
@@ -516,15 +528,7 @@ export function MirrorStage(props: {
                 disconnect={session.stopAndDisconnect}
               />
             ) : (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Show mirror controls"
-                onPress={() => interact()}
-                style={{ width: 48, height: 48, alignSelf: "center" }}
-                className="items-center justify-center"
-              >
-                <View className="h-1.5 w-10 rounded-full bg-white/70" />
-              </Pressable>
+              <MirrorControlHandle displayName={displayName} onShow={() => interact()} />
             )}
           </View>
         ) : null}

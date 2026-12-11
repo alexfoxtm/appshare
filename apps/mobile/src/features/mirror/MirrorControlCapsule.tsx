@@ -18,6 +18,14 @@
  * receiver exist; the sheet keeps Spaces everywhere. The input segment
  * (Touch/Trackpad) and the Keyboard button stay absent: the module exposes
  * no API for them, so they are not faked.
+ *
+ * Round 3 face: the capsule is at least `MIRROR_CAPSULE_HEIGHT` tall and grows
+ * with its content, wrapping chips to a second row before any label clips at
+ * accessibility type sizes. The Display chip shows the shared name from
+ * trusted session state on phones too, as much of it as the capsule's actual
+ * width allows beside the chips this row shows (`capsuleIdentity`), and the
+ * tucked handle is a glass chip with that same name on an opaque token
+ * surface instead of a bare bar that vanishes over a white window.
  */
 
 import { Pressable, View } from "react-native";
@@ -29,8 +37,14 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
+import { capsuleIdentity, handleAccessibilityLabel } from "./mirrorCapsuleModel.ts";
 import type { MirrorActionToken } from "./useMirrorSession";
 
+/**
+ * Nominal capsule height, used by the stage as the popover anchor until the
+ * capsule reports its laid-out height. The capsule itself is `minHeight`: at
+ * accessibility type sizes it grows past this instead of clipping labels.
+ */
 export const MIRROR_CAPSULE_HEIGHT = 56;
 /** Docked top padding inside the deck; the popover accounts the same pad. */
 export const MIRROR_DOCKED_TOP_PAD = 12;
@@ -43,11 +57,14 @@ export function MirrorControlCapsule(props: {
   readonly fitAvailable: boolean;
   readonly fitLabel: string;
   readonly fitHint: string;
-  readonly labels: boolean;
+  /** Window font scale; the capsule model drops the name at AX1. */
+  readonly fontScale: number;
   readonly maxWidth: number;
   readonly acting: boolean;
   /** Teardown runs in its own lane: a pending first frame never disables it. */
   readonly disconnecting: boolean;
+  /** Laid-out capsule height, for the stage's popover anchor. */
+  readonly onHeight?: (height: number) => void;
   readonly displayButtonRef?: Ref<ElementRef<typeof Pressable>>;
   /**
    * Spaces shortcut, already gated by the stage on a real native capability,
@@ -69,17 +86,25 @@ export function MirrorControlCapsule(props: {
 }) {
   const sizing = useAndroidControlSizing();
   const shareDisabled = props.acting || props.disconnecting;
+  const identity = capsuleIdentity({
+    width: props.maxWidth,
+    fontScale: props.fontScale,
+    name: props.displayName,
+    fitAvailable: props.fitAvailable,
+    spaces: props.spaces !== undefined,
+  });
   return (
     <GlassSurface
       glassEffectStyle="regular"
       accessibilityRole="toolbar"
       accessibilityLabel="Mirror controls"
+      onLayout={(event) => props.onHeight?.(event.nativeEvent.layout.height)}
       style={{
         borderRadius: MOBILE_SHAPE.glass,
         maxWidth: props.maxWidth,
-        height: MIRROR_CAPSULE_HEIGHT,
+        minHeight: MIRROR_CAPSULE_HEIGHT,
       }}
-      className="flex-row items-center gap-2 px-3"
+      className="flex-row flex-wrap items-center justify-center gap-2 px-3 py-1"
     >
       <Pressable
         ref={props.displayButtonRef}
@@ -88,17 +113,19 @@ export function MirrorControlCapsule(props: {
         accessibilityHint="Shows screens and windows to share"
         onPress={props.onOpenDisplay}
         disabled={shareDisabled}
-        className={`flex-row items-center justify-center gap-1.5 rounded-full bg-secondary px-3 ${HIT_TARGET}`}
+        className={`flex-row shrink-0 items-center justify-center gap-1.5 rounded-full bg-secondary px-3 ${HIT_TARGET}`}
       >
         <SymbolView
           name="desktopcomputer"
           size={sizing.iconSize > 24 ? sizing.iconSize : 20}
           tintColorClassName="accent-secondary-foreground"
         />
-        {props.labels ? (
+        {identity.mode !== "icon" ? (
           <AppText
             numberOfLines={1}
-            className="max-w-32 shrink text-sm font-t3-medium text-secondary-foreground"
+            ellipsizeMode="middle"
+            style={{ maxWidth: identity.nameMaxWidth }}
+            className="shrink text-sm font-t3-medium text-secondary-foreground"
           >
             {props.displayName}
           </AppText>
@@ -117,7 +144,7 @@ export function MirrorControlCapsule(props: {
           accessibilityHint="Choose a desktop on the Mac"
           onPress={props.spaces.onOpen}
           disabled={shareDisabled}
-          className={`items-center justify-center rounded-full bg-secondary px-3 ${HIT_TARGET}`}
+          className={`shrink-0 items-center justify-center rounded-full bg-secondary px-3 ${HIT_TARGET}`}
         >
           <SymbolView
             name="square.grid.2x2"
@@ -134,7 +161,7 @@ export function MirrorControlCapsule(props: {
           accessibilityHint={props.fitHint}
           onPress={props.onFit}
           disabled={shareDisabled}
-          className={`items-center justify-center rounded-full bg-secondary px-4 ${HIT_TARGET}`}
+          className={`shrink-0 items-center justify-center rounded-full bg-secondary px-4 ${HIT_TARGET}`}
         >
           <AppText className="text-sm font-t3-medium text-secondary-foreground">Fit</AppText>
         </Pressable>
@@ -143,7 +170,7 @@ export function MirrorControlCapsule(props: {
       <View
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
-        className="h-6 w-px bg-border"
+        className="h-6 w-px shrink-0 bg-border"
       />
       <Pressable
         accessibilityRole="button"
@@ -170,11 +197,53 @@ export function MirrorControlCapsule(props: {
         }}
         disabled={props.disconnecting}
         style={{ marginLeft: 8 }}
-        className={`items-center justify-center rounded-full bg-danger px-4 ${HIT_TARGET}`}
+        className={`shrink-0 items-center justify-center rounded-full bg-danger px-4 ${HIT_TARGET}`}
       >
         <AppText className="text-sm font-t3-bold text-danger-foreground">Disconnect</AppText>
       </Pressable>
     </GlassSurface>
+  );
+}
+
+/**
+ * The tucked handle: a glass chip at the capsule's anchor that names what is
+ * shared. It is the only way back to Disconnect while the controls are
+ * hidden, so it carries its own surface (the capsule's glass) instead of a
+ * bare bar that disappears over a white window. The name comes from trusted
+ * session state (`describeDisplayButton`), never from a window title.
+ *
+ * The grip and name sit on the opaque `secondary` token pair the capsule's
+ * own chips use, so their contrast comes from the theme and not from the
+ * picture or the glass material behind them.
+ */
+export function MirrorControlHandle(props: {
+  readonly displayName: string;
+  readonly onShow: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={handleAccessibilityLabel(props.displayName)}
+      onPress={props.onShow}
+      className={`items-center justify-center ${HIT_TARGET}`}
+    >
+      <GlassSurface
+        glassEffectStyle="regular"
+        style={{ borderRadius: MOBILE_SHAPE.glass }}
+        className="max-w-56 flex-row items-center p-1"
+      >
+        <View className="shrink flex-row items-center gap-2 rounded-full bg-secondary px-3 py-1.5">
+          <View className="h-1 w-5 shrink-0 rounded-full bg-secondary-foreground/80" />
+          <AppText
+            numberOfLines={1}
+            ellipsizeMode="middle"
+            className="shrink text-sm font-t3-medium text-secondary-foreground"
+          >
+            {props.displayName}
+          </AppText>
+        </View>
+      </GlassSurface>
+    </Pressable>
   );
 }
 

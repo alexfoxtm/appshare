@@ -193,17 +193,20 @@ export function spacesRowLayout(input: {
 
 /**
  * Conservative minimum widths of the capsule's parts at the default type
- * scale, in layout units. The Display name can shrink, but it is budgeted at
- * its `max-w-32` upper bound; Disconnect is counted at its full word.
+ * scale, in layout units. Shared by `spacesShortcutFits` (may Spaces join
+ * the row?) and `capsuleIdentity` (how much Display name fits?): one width
+ * model, so the shortcut proof and the rendered row cannot disagree.
+ * Disconnect is counted at its full word; the Display name is budgeted at
+ * its cap.
  */
-const CAPSULE_SIDE_PADDING = 24;
-const CAPSULE_GAP = 8;
-const CAPSULE_DISPLAY_CHIP = 72;
-const CAPSULE_DISPLAY_NAME = 128;
-const CAPSULE_FIT_CHIP = 56;
-const CAPSULE_DIVIDER = 1;
-const CAPSULE_DISCONNECT_CHIP = 124;
-const CAPSULE_DISCONNECT_LEAD = 8;
+export const CAPSULE_SIDE_PADDING = 24;
+export const CAPSULE_GAP = 8;
+export const CAPSULE_DISPLAY_CHIP = 72;
+export const CAPSULE_DISPLAY_NAME = 128;
+export const CAPSULE_FIT_CHIP = 56;
+export const CAPSULE_DIVIDER = 1;
+export const CAPSULE_DISCONNECT_CHIP = 124;
+export const CAPSULE_DISCONNECT_LEAD = 8;
 /** Android's 48 dp minimum; iOS is 44, so this over-reserves by 4. */
 export const MIRROR_SPACES_SHORTCUT_WIDTH = 48;
 
