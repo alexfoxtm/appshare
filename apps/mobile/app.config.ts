@@ -112,6 +112,7 @@ const variant = VARIANT_CONFIG[APP_VARIANT];
 const iosBundleIdentifier = isIosPersonalTeamBuild
   ? personalTeamBundleIdentifier!
   : variant.iosBundleIdentifier;
+const iosKeychainGroup = `$(AppIdentifierPrefix)${iosBundleIdentifier}`;
 
 const dmSansFonts = {
   regular: "@expo-google-fonts/dm-sans/400Regular/DMSans_400Regular.ttf",
@@ -175,9 +176,10 @@ const config: ExpoConfig = {
     appleTeamId: "5H4D7574Z4",
     associatedDomains: [],
     entitlements: {
-      "keychain-access-groups": [`$(AppIdentifierPrefix)${variant.iosBundleIdentifier}`],
+      "keychain-access-groups": [iosKeychainGroup],
     },
     infoPlist: {
+      AppShareDefaultKeychainGroup: iosKeychainGroup,
       UISupportedInterfaceOrientations: [
         "UIInterfaceOrientationPortrait",
         "UIInterfaceOrientationLandscapeLeft",
