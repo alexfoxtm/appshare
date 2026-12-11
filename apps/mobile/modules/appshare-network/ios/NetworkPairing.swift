@@ -617,12 +617,25 @@ final class PairingCoordinator {
         }
     }
 
-    /// Sink for card appearance, installed exactly once (module creation order).
-    /// Set-once removes the T1-R3 producer race: `decide` reads it under the
-    /// coordinator lock, and every writer now shares `cardSinkLock`, so an
-    /// `observeCard` racing a card install is defined behavior. Invocation
-    /// stays outside the coordinator lock; delivery stays on `boundary`.
+    /// Sink for card appearance, guarded by `lock`: installed through
+    /// `setCardSinkIfAbsent(_:)` and read in `decide` under the same lock, so
+    /// a concurrent `observeCard` racing a card install is defined behavior.
+    /// Never called under `lock`, and never retained by the coordinator
+    /// beyond the call. The module forwards to the live attempt's observer.
     var cardSink: ((DisplayedCard) -> Void)?
+
+    /// Installs the card-appearance sink once, under the coordinator lock —
+    /// the same lock `decide` reads it under. Returns false when a sink is
+    /// already installed. The module calls this instead of assigning
+    /// `cardSink` directly, so install and read share one lock.
+    @discardableResult
+    func setCardSinkIfAbsent(_ sink: @escaping (DisplayedCard) -> Void) -> Bool {
+        lock.withLock {
+            guard cardSink == nil else { return false }
+            cardSink = sink
+            return true
+        }
+    }
 
     /// The card as the person sees it, with the ID that answers it: digits,
     /// label, single-use prompt and originating attempt, read atomically
