@@ -53,8 +53,8 @@ class AppShareNetworkModule : Module() {
 
     AsyncFunction("call").Coroutine { request: String ->
       if (!supported()) Json.write(AndroidSupport.unsupportedReply())
-      // callEnvelope owns the bounded logout wait's IO dispatch, so this
-      // coroutine never occupies Expo's shared async-function queue with it.
+      // Admit the operation on Expo's default modules queue. The logout wait
+      // suspends only after the engine work is enqueued.
       else network().callEnvelope(request)
     }
 

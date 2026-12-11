@@ -1,5 +1,8 @@
 package sill.protocol
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -12,10 +15,11 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 
 /** Bound for waiting on one logout's terminal evidence; past it the outcome is unknown. */
 private const val LOGOUT_WAIT_MS = 10_000L
+internal const val ACCOUNT_SAVED = "saved"
+internal const val ACCOUNT_REMOVED = "removed"
 
 class NetError(val code: String) : Exception(code)
 
@@ -129,11 +133,12 @@ sealed interface LogoutOutcome {
  */
 data class ManagementStatus(
     val snapshot: AccountSnapshot,
-    val accountSaved: Boolean,
+    val accountSaved: Boolean?,
     val autoStartConsent: Boolean,
     val canSignOut: Boolean,
     val failure: String?,
     val generation: Long,
+    val lastLogout: LogoutOutcome?,
 )
 
 object EmbeddedIds {
@@ -316,8 +321,7 @@ class EmbeddedController(
     private val intervalMs: Long = 1000,
     private val accountEnabled: () -> Boolean = { false },
     private val saveAccountEnabled: (Boolean) -> Unit = {},
-    /** Actual saved-account evidence, kept apart from the auto-start consent above. */
-    private val hasAccountEvidence: () -> Boolean = { false },
+    private val readAccountEvidence: () -> String? = { null },
     private val saveAccountEvidence: (Boolean) -> Unit = {},
     private val loginTimeoutMs: Long = 5 * 60_000,
     private val browserReturnGraceMs: Long = 5_000,
@@ -342,6 +346,7 @@ class EmbeddedController(
     private data class Published(val state: AccountSnapshot, val epoch: Long)
 
     @Volatile private var published = Published(AccountSnapshot("stopped", null, null, null, emptyList(), null, false), 0)
+    @Volatile private var lastLogout: MutableStateFlow<LogoutOutcome>? = null
     val snapshot get() = published.state
 
     var onStatus: (AccountSnapshot) -> Unit = {}
@@ -379,97 +384,74 @@ class EmbeddedController(
         }
     }
 
-    /**
-     * Runs one logout against [dir] - the caller's canonical installation
-     * directory, so a cold runtime never needs a prior Start - and waits
-     * boundedly for its own terminal outcome. The engine work stays on the
-     * serial executor; this thread only waits.
-     *
-     * A failed local removal keeps the account and its durable consent: only a
-     * completed engine logout clears them. The completed removal reconciles
-     * its own durable state even when a newer operation changed the epoch
-     * meanwhile; because every later authorization is queued behind this task
-     * on the same executor, it cannot be mistaken for the older consent.
-     *
-     * A request superseded by a newer operation reports
-     * [LogoutOutcome.Pending], and a timeout never stands in for a completed
-     * request.
-     */
-    fun logout(dir: String?, timeoutMs: Long = LOGOUT_WAIT_MS): LogoutOutcome {
-        val done = CountDownLatch(1)
-        val outcome = AtomicReference<LogoutOutcome>()
-        synchronized(this) {
-            loginGeneration.incrementAndGet()
-            alive = false
-            val ticket = epoch.incrementAndGet()
-            outcome.set(LogoutOutcome.Pending(ticket))
-            exec.execute {
-                try {
-                    clearLogin()
-                    restoreEnabled = false
-                    releaseHeld()
-                    val remoteRevoked = try {
-                        if (dir.isNullOrBlank()) throw NetError("invalid-installation")
-                        prepare()
-                        net.logout(dir, role)
-                    } catch (_: Throwable) {
-                        stopNode()
-                        // Keep the account and its durable consent: a failed
-                        // removal must not look signed out, and ordinary
-                        // restore stays available.
-                        restoreEnabled = null
-                        publish(AccountSnapshot("error", null, null, null, emptyList(), "logout-state", false), ticket)
-                        outcome.set(LogoutOutcome.Failed(ticket))
-                        return@execute
-                    }
-                    nodeStarted = false
-                    stopNode()
-                    // The removal owns these durable facts, not the UI's
-                    // lifecycle: clear them here even if the epoch moved.
-                    val saved = runCatching { saveAccountEnabled(false) }.isSuccess
-                    val evidenceSaved = runCatching { saveAccountEvidence(false) }.isSuccess
-                    if (epoch.get() != ticket) return@execute
-                    val failure = when {
-                        !saved || !evidenceSaved -> "logout-preference"
-                        remoteRevoked -> "signed-out"
-                        else -> "remote-revocation-unconfirmed"
-                    }
-                    publish(AccountSnapshot(
-                        state = "stopped",
-                        name = null,
-                        account = null,
-                        tailnet = null,
-                        peers = emptyList(),
-                        failure = failure,
-                        remoteRevoked = remoteRevoked,
-                    ), ticket)
-                    outcome.set(LogoutOutcome.Removed(ticket, failure, remoteRevoked))
-                } finally {
-                    done.countDown()
-                }
+    /** Reserve the engine order on the caller's queue before the first suspension. */
+    suspend fun logout(dir: String?, timeoutMs: Long = LOGOUT_WAIT_MS): LogoutOutcome {
+        val outcome = beginLogout(dir)
+        return withTimeoutOrNull(timeoutMs) { outcome.first { it !is LogoutOutcome.Pending } } ?: outcome.value
+    }
+
+    @Synchronized
+    private fun beginLogout(dir: String?): MutableStateFlow<LogoutOutcome> {
+        loginGeneration.incrementAndGet()
+        alive = false
+        val ticket = epoch.incrementAndGet()
+        val outcome = MutableStateFlow<LogoutOutcome>(LogoutOutcome.Pending(ticket))
+        // Only the latest request is visible to status. Each waiting caller
+        // still owns its own result, even if another logout takes this slot.
+        lastLogout = outcome
+        exec.execute {
+            clearLogin()
+            restoreEnabled = false
+            releaseHeld()
+            val remoteRevoked = try {
+                if (dir.isNullOrBlank()) throw NetError("invalid-installation")
+                prepare()
+                net.logout(dir, role)
+            } catch (_: Throwable) {
+                stopNode()
+                restoreEnabled = null
+                publish(AccountSnapshot("error", null, null, null, emptyList(), "logout-state", false), ticket)
+                outcome.value = LogoutOutcome.Failed(ticket)
+                return@execute
             }
+            nodeStarted = false
+            stopNode()
+            // Reconcile even after Stop, before any later Start can save its own consent.
+            val evidenceSaved = runCatching { saveAccountEvidence(false) }.isSuccess
+            val saved = runCatching { saveAccountEnabled(false) }.isSuccess
+            val failure = when {
+                !saved || !evidenceSaved -> "logout-preference"
+                remoteRevoked -> "signed-out"
+                else -> "remote-revocation-unconfirmed"
+            }
+            publish(AccountSnapshot("stopped", null, null, null, emptyList(), failure, remoteRevoked), ticket)
+            outcome.value = LogoutOutcome.Removed(ticket, failure, remoteRevoked)
         }
-        try {
-            done.await(timeoutMs, TimeUnit.MILLISECONDS)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        }
-        return outcome.get()
+        return outcome
     }
 
     /**
      * One published snapshot with its local account facts. Reading [published]
      * once keeps the state, marker and generation from disagreeing.
      */
-    fun managementStatus(accountSaved: Boolean, autoStartConsent: Boolean): ManagementStatus {
+    fun managementStatus(): ManagementStatus {
+        val logout = lastLogout?.value
         val current = published
+        val marker = readAccountEvidence()
+        val autoStartConsent = accountEnabled()
+        val accountSaved = when (marker) {
+            ACCOUNT_REMOVED -> false
+            ACCOUNT_SAVED -> autoStartConsent
+            else -> if (autoStartConsent) null else false
+        }
         return ManagementStatus(
             snapshot = current.state,
             accountSaved = accountSaved,
             autoStartConsent = autoStartConsent,
-            canSignOut = current.state.canSignOut,
+            canSignOut = current.state.canSignOut || accountSaved == null,
             failure = current.state.failure,
             generation = current.epoch,
+            lastLogout = logout,
         )
     }
 
@@ -652,7 +634,7 @@ class EmbeddedController(
                 if (runCatching { saveAccountEnabled(true) }.isSuccess) restoreEnabled = true
             }
             // Actual account evidence, separate from the auto-start consent.
-            if (!hasAccountEvidence()) runCatching { saveAccountEvidence(true) }
+            if (readAccountEvidence() != ACCOUNT_SAVED) runCatching { saveAccountEvidence(true) }
             clearLogin()
         } else if (loginExpired()) {
             abandonLogin(ticket)
