@@ -1,17 +1,17 @@
 import Combine
 import Foundation
 
-// AppShare Apple pairing scanner state (T2 round 2/3), on the exact base
-// 2a4d3b58 (T1 R1 seam) with the frozen T1 R2 contract at
+// AppShare Apple pairing scanner state (T2 round 3/3), on the exact base
+// 2a4d3b58 with the frozen T1 R2 contract at
 // 666d2897fbf29993a311d0fdaa4f1b9e336aa9db as reference only.
 //
 // T1 R2 is frozen and under review: this file never edits T1 source, never
-// wires actual pairing, and still compiles against the current base (it
-// references only `EmbeddedPairLink` and `NetworkPairing.ViewState`, both in
-// the base). The R2-shaped narrow control below mirrors T1 R2's
-// `displayedCard()` / `answer(prompt:accepted:)` / `cancelIfCurrent(_:)` /
-// resolve-once `onResult` vocabulary field for field, so a later round can
-// bind it atomically once T1 review lands. Until then the fixture's fake is
+// wires actual pairing, and still compiles against the current base — its
+// only T1 import is `EmbeddedPairLink`. The narrow control below mirrors
+// T1 R2's `displayedCard()` / `answerCard(prompt:)` / `dismissCard(_:)` /
+// resolve-once `onResult` vocabulary field for field
+// (`PairingScannerCard` mirrors `DisplayedCard`), so a later round can bind
+// it atomically once T1 review lands. Until then the fixture's fake is
 // the only binder: a grounded, disposable overlay that proves the model
 // against the contract without touching the module.
 //
@@ -142,8 +142,8 @@ struct PairingScannerControl {
 /// comparison the Mac shows openly too (UI text, not a secret); there is no
 /// secret, token, URL or key material anywhere in this struct.
 struct PairingScannerResult: Equatable {
-    /// `idle` / `unavailable` / `listening` / `recognized` / `comparing` /
-    /// `failed` / `succeeded`.
+    /// `idle` / `unavailable` / `unconfigured` / `listening` / `recognized` /
+    /// `waiting` / `comparing` / `failed` / `succeeded`.
     var phase: String
     /// The peer node the code names (`link.node`), or the live attempt's
     /// Mac label while comparing. Labels only, never authorization.
@@ -193,6 +193,17 @@ final class AppSharePairingScannerModel: ObservableObject {
     /// time — so a stale render (superseded, terminal, or revoked attempt)
     /// drives nothing.
     private var shownCard: PairingScannerCard?
+    /// The prompt the person's answer left through, if the shown card is
+    /// still the one that was answered. Scoped to the displayed prompt: a
+    /// new card (different prompt) clears it, so the waiting row belongs to
+    /// the card on screen. Cleared on terminal, revoke and present.
+    @Published private(set) var answeredPrompt: UInt64?
+    /// The exact native attempt the presentation owns, stored at start —
+    /// including before any prompt exists. Injection seam for the future
+    /// wiring (`startNativePairing` returns it); the fixture binds it
+    /// directly. The revoke carries this attempt when no card is shown yet,
+    /// so a pre-prompt attempt is never stranded by a dismiss.
+    private(set) var ownedAttempt: Int?
     private var invalidShown = false
     /// The live presentation id. 0 means no live presentation: every late
     /// scan, permission reply, observation notify and second dismiss finds
@@ -240,6 +251,8 @@ final class AppSharePairingScannerModel: ObservableObject {
         guard availability() else {
             wipeHeld()
             shownCard = nil
+            ownedAttempt = nil
+            answeredPrompt = nil
             invalidShown = false
             result = PairingScannerResult(phase: "unavailable", peer: nil, mac: nil, code: nil, error: "pairing-unavailable")
             return
@@ -247,6 +260,8 @@ final class AppSharePairingScannerModel: ObservableObject {
         guard cameraConfigured() else {
             wipeHeld()
             shownCard = nil
+            ownedAttempt = nil
+            answeredPrompt = nil
             invalidShown = false
             result = PairingScannerResult(phase: "unconfigured", peer: nil, mac: nil, code: nil, error: "camera-unconfigured")
             return
@@ -255,33 +270,67 @@ final class AppSharePairingScannerModel: ObservableObject {
         presentationID = nextPresentation
         let id = presentationID
         observation = control.observe { [weak self] _ in self?.pushed(id: id) }
+        // A fresh presentation starts card-less: the re-present revoke ended
+        // the previous attempt (T1 clears its decision synchronously), and
+        // any still-published card belongs to that dead attempt. The push
+        // feed republishes whatever is actually live.
+        shownCard = nil
+        ownedAttempt = nil
+        answeredPrompt = nil
         result = PairingScannerResult(phase: "listening", peer: nil, mac: nil, code: nil, error: nil)
         invalidShown = false
         events.append(.listening(presentation: id))
         refresh()
     }
 
-    /// Dismisses once. Wipes any held secret, drops the shown card, and
-    /// ends the owned attempt through the attempt-scoped dismiss — never a
-    /// no-arg cancel. With no owned attempt (listening/recognized, nothing
-    /// started) there is no control call at all. Late or repeated dismisses
-    /// find no live presentation and change nothing; the control is invoked
-    /// at most once per presentation even if it reports false.
+    /// Dismisses the live presentation once. Wipes any held secret, drops
+    /// the shown card, and ends the owned attempt through the attempt-scoped
+    /// dismiss — never a no-arg cancel. The attempt is the started one when
+    /// a start was stored, else the shown card's; with neither (listening /
+    /// recognized, nothing started) there is no control call at all. Late
+    /// or repeated dismisses find no live presentation and change nothing;
+    /// the control is invoked at most once per presentation even if it
+    /// reports false.
     func dismiss() {
-        guard isLive else { return }
+        dismiss(presentation: presentationID)
+    }
+
+    /// Dismisses only the named presentation. A delayed view-A teardown
+    /// that lands after view B re-presented names A's id, which no longer
+    /// matches: it changes nothing — B's attempt is never dismissed or
+    /// cancelled by A's teardown. A reused view that already dismissed also
+    /// finds nothing live.
+    func dismiss(presentation: Int) {
+        guard isLive, presentation == presentationID else { return }
         let id = presentationID
         presentationID = 0
         observation?.cancel()
         observation = nil
-        let attempt = shownCard?.attempt
+        let attempt = ownedAttempt ?? shownCard?.attempt
         wipeHeld()
         shownCard = nil
+        ownedAttempt = nil
+        answeredPrompt = nil
         invalidShown = false
         if let attempt {
             _ = control.dismiss(attempt)
         }
         result = PairingScannerResult(phase: "idle", peer: nil, mac: nil, code: nil, error: nil)
         events.append(.revoked(presentation: id, attempt: attempt))
+    }
+
+    /// Stores the exact native attempt the presentation started, before any
+    /// prompt exists. Injection seam at this boundary: the future wiring
+    /// calls it with `startNativePairing`'s return value; the fixture binds
+    /// it directly. Ignored when no presentation is live. The revoke then
+    /// carries this attempt even while the card is still pre-prompt.
+    func noteStartedAttempt(_ attempt: Int) {
+        guard isLive else { return }
+        ownedAttempt = attempt
+        if result.phase == "listening" || result.phase == "recognized" {
+            result = PairingScannerResult(phase: "waiting", peer: result.peer,
+                                          mac: nil, code: nil, error: nil)
+        }
     }
 
     // MARK: - Camera-independent intake
@@ -317,13 +366,14 @@ final class AppSharePairingScannerModel: ObservableObject {
     /// Single-use take of the recognized link for the future activation
     /// seam. Clears (and does not wipe the returned copy's bytes — the
     /// caller owns wiping, as `startNativePairing` does in `defer`).
+    /// Deliberately does NOT re-arm intake: from the first acceptance
+    /// through settlement the presentation is non-listening, so a queued
+    /// second code from the same callback batch is `.ignored`. Intake
+    /// re-arms only on an explicit retry (`present()`).
     /// Nothing calls this yet: the held link only ever leaves via wipe.
     func consumeLink() -> EmbeddedPairLink? {
         let link = held
         held = nil
-        if link != nil, isLive, result.phase == "recognized" {
-            result = PairingScannerResult(phase: "listening", peer: nil, mac: nil, code: nil, error: nil)
-        }
         return link
     }
 
@@ -341,14 +391,18 @@ final class AppSharePairingScannerModel: ObservableObject {
 
     /// One atomic card read. A published card replaces the shown one
     /// wholesale (immutable swap — buttons rendered earlier keep their own
-    /// token). A settled outcome surfaces the safe terminal and wipes. No
-    /// card and no outcome keeps the current card: the answer is away and
-    /// the host has not settled yet, or the attempt has not prompted yet.
+    /// token); the answer-sent mark follows the displayed prompt, so a new
+    /// card (different prompt) clears it and its waiting row. A settled
+    /// outcome surfaces the safe terminal and wipes. No card and no outcome
+    /// keeps the current card when an attempt is owned (the answer is away
+    /// and the host has not settled yet, or the start is pre-prompt); with
+    /// no owned attempt the previous scanner card simply stays.
     /// A torn read is impossible by construction: digits, mac, prompt and
     /// attempt arrive in the single `card()` value.
     func refresh() {
         guard isLive else { return }
         if let card = control.card() {
+            if shownCard?.prompt != card.prompt { answeredPrompt = nil }
             shownCard = card
             invalidShown = false
             result = PairingScannerResult(phase: "comparing", peer: result.peer,
@@ -356,9 +410,14 @@ final class AppSharePairingScannerModel: ObservableObject {
         } else if let outcome = control.outcome() {
             wipeHeld()
             shownCard = nil
+            ownedAttempt = nil
+            answeredPrompt = nil
             invalidShown = false
             result = PairingScannerResult(phase: outcome.succeeded ? "succeeded" : "failed",
                                           peer: nil, mac: nil, code: nil, error: outcome.error)
+        } else if ownedAttempt != nil, result.phase == "listening" || result.phase == "recognized" {
+            result = PairingScannerResult(phase: "waiting", peer: result.peer,
+                                          mac: nil, code: nil, error: nil)
         }
     }
 
@@ -366,12 +425,17 @@ final class AppSharePairingScannerModel: ObservableObject {
     /// screen passes the rendered card's token, captured at render time.
     /// Anything but the shown card's prompt, or no shown card at all
     /// (disabled: cancelled, terminal, superseded), reports false and makes
-    /// no control call. Never the legacy unscoped `answer(_:)`.
+    /// no control call. A landed answer marks the displayed prompt sent
+    /// (the waiting row); a newer card clears the mark. Never the legacy
+    /// unscoped `answer(_:)`.
     @discardableResult
     func answer(prompt: UInt64, accepted: Bool) -> Bool {
         guard isLive, let shown = shownCard, prompt == shown.prompt else { return false }
         let landed = control.answer(prompt, accepted)
-        if landed { refresh() }
+        if landed {
+            answeredPrompt = prompt
+            refresh()
+        }
         return landed
     }
 

@@ -69,6 +69,10 @@ final class FakeAttempt {
                 return true
             },
             dismiss: { [weak self] attempt in
+                // T1 revoke fidelity: ending the attempt clears the decision
+                // synchronously, so the published card goes away with it.
+                self?.card = nil
+                self?.livePrompts.removeAll()
                 self?.dismisses.append(attempt)
                 return self?.dismissResult(attempt) ?? false
             },
@@ -290,6 +294,110 @@ do {
     check("re-present-revokes", model.events == [.listening(presentation: 1),
           .revoked(presentation: 1, attempt: nil), .listening(presentation: 2)], "\(model.events)")
     check("re-present-live", model.isLive && model.presentationID == 2)
+}
+
+// 11. Pre-prompt new attempt: start stored before any prompt exists.
+do {
+    let fake = FakeAttempt()
+    let model = AppSharePairingScannerModel(control: fake.control(),
+                                            isPairingEnabled: enabled(true),
+                                            isCameraConfigured: enabled(true))
+    model.present()
+    model.noteStartedAttempt(9)
+    check("pre-prompt-waiting", model.result.phase == "waiting" && model.ownedAttempt == 9,
+          "\(model.result.phase)")
+    fake.card = PairingScannerCard(code: "424242", mac: "Pre-prompt Mac", prompt: 0x90, attempt: 9)
+    fake.livePrompts = [0x90]
+    model.refresh()
+    check("pre-prompt-card-arrives", model.result.phase == "comparing"
+        && model.renderCard?.attempt == 9, "\(model.result)")
+    model.dismiss()
+    check("pre-prompt-dismiss-scoped", fake.dismisses == [9]
+        && model.events.last == .revoked(presentation: 1, attempt: 9), "\(fake.dismisses)")
+    // Storing a start with no live presentation is ignored.
+    model.noteStartedAttempt(11)
+    check("start-ignored-when-idle", model.ownedAttempt == nil && !model.isLive)
+}
+
+// 12. Delayed old dismissal: view A tears down after view B re-presented.
+do {
+    let fake = FakeAttempt()
+    fake.card = PairingScannerCard(code: "070707", mac: "Shared Mac", prompt: 0xA07, attempt: 7)
+    fake.livePrompts = [0xA07]
+    let model = AppSharePairingScannerModel(control: fake.control(),
+                                            isPairingEnabled: enabled(true),
+                                            isCameraConfigured: enabled(true))
+    model.present() // view A, presentation 1
+    model.refresh()
+    model.noteStartedAttempt(7)
+    model.present() // view B re-presents: revokes 1 (attempt 7), listens as 2
+    check("re-present-dismisses-a7", fake.dismisses == [7], "\(fake.dismisses)")
+    // T1's revoke clears the decision: the fake models the cleared card.
+    fake.card = nil
+    fake.livePrompts = []
+    model.refresh()
+    model.dismiss(presentation: 1) // delayed view-A teardown: must not touch B
+    check("delayed-a-dismiss-ignored", fake.dismisses == [7] && model.isLive
+        && model.presentationID == 2, "\(fake.dismisses) live=\(model.isLive)")
+    check("delayed-a-no-event", model.events == [.listening(presentation: 1),
+          .revoked(presentation: 1, attempt: 7), .listening(presentation: 2)], "\(model.events)")
+    model.dismiss(presentation: 2) // view B's own teardown works
+    check("b-dismiss-works", !model.isLive
+        && model.events.last == .revoked(presentation: 2, attempt: nil), "\(model.events)")
+}
+
+// 13. Queued second QR: same-batch duplicate ignored, take does not re-arm.
+do {
+    let fake = FakeAttempt()
+    let model = AppSharePairingScannerModel(control: fake.control(),
+                                            isPairingEnabled: enabled(true),
+                                            isCameraConfigured: enabled(true))
+    model.present()
+    check("first-qr-accepted", model.ingest(qrText) == .recognized(peer: "mac-mini-7"))
+    check("queued-second-qr-ignored", model.ingest(qrText) == .ignored)
+    let taken = model.consumeLink()
+    check("take-transfers", taken?.node == "mac-mini-7")
+    check("take-does-not-rearm", model.result.phase == "recognized", model.result.phase)
+    check("post-take-qr-ignored", model.ingest(qrText) == .ignored)
+    model.dismiss()
+    check("post-dismiss-quiet", fake.dismisses.isEmpty && model.events.count == 2)
+}
+
+// 14. Answer-sent follows the displayed prompt, clearing on a new card.
+do {
+    let fake = FakeAttempt()
+    fake.card = PairingScannerCard(code: "808080", mac: "Answer Mac", prompt: 0xA08, attempt: 8)
+    fake.livePrompts = [0xA08, 0xA09]
+    let model = AppSharePairingScannerModel(control: fake.control(),
+                                            isPairingEnabled: enabled(true),
+                                            isCameraConfigured: enabled(true))
+    model.present()
+    model.refresh()
+    check("answer-marks-prompt", model.answer(prompt: 0xA08, accepted: true) == true
+        && model.answeredPrompt == 0xA08)
+    fake.card = PairingScannerCard(code: "090909", mac: "New Mac", prompt: 0xA09, attempt: 9)
+    model.refresh()
+    check("new-prompt-clears-mark", model.answeredPrompt == nil
+        && model.renderCard?.prompt == 0xA09, "\(String(describing: model.answeredPrompt))")
+}
+
+// 15. Full completion with a held link: terminal clears the held secret.
+do {
+    let fake = FakeAttempt()
+    fake.card = PairingScannerCard(code: "151515", mac: "Held Mac", prompt: 0xF15, attempt: 15)
+    fake.livePrompts = [0xF15]
+    let model = AppSharePairingScannerModel(control: fake.control(),
+                                            isPairingEnabled: enabled(true),
+                                            isCameraConfigured: enabled(true))
+    model.present()
+    model.ingest(qrText)
+    model.refresh()
+    check("held-completion-answers", model.answer(prompt: 0xF15, accepted: true) == true)
+    fake.card = nil
+    fake.outcome = PairingScannerOutcome(succeeded: true, error: nil)
+    model.refresh()
+    check("held-terminal-succeeds", model.result.phase == "succeeded", model.result.phase)
+    check("held-terminal-clears-link", model.consumeLink() == nil)
 }
 
 // 10. Safe-result audit: no secret material in any surfaced string.

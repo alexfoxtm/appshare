@@ -3,8 +3,8 @@ import SwiftUI
 import UIKit
 import VisionKit
 
-// AppShare Apple pairing scanner + confirmation UI (T2 round 2/3), on the
-// exact base 2a4d3b58 with the frozen T1 R2 contract at
+// AppShare Apple pairing scanner + confirmation UI (T2 round 3/3), on the
+// exact base 3a86e0b5 with the frozen T1 R2 contract at
 // 666d2897fbf29993a311d0fdaa4f1b9e336aa9db as reference only.
 //
 // What changed in round 2 (Astra R1 + Opus R1 findings, same files):
@@ -78,6 +78,9 @@ struct PairingScreenCopy {
     var startFailedBody = "Try again. If it keeps failing, cancel and reopen the screen."
     var recognizedTitle: (String) -> String = { "Found Mac \($0)." }
     var recognizedBody = "This build stops after the scan. Nothing was sent or saved."
+    var startingCaption = "Starting pairing…"
+    var startingBody = "The code was accepted. Waiting for the Mac to show its comparison."
+    var checkingCamera = "Checking camera."
     var compareQuestion: (String) -> String = { "Does \($0) show this code?" }
     var compareCaption = "Pair only if both screens show the same six digits. Accept here and on your Mac."
     var compareWaitingCaption = "Now choose Trust on your Mac if it shows the same six digits."
@@ -86,6 +89,8 @@ struct PairingScreenCopy {
     var waitingForMac = "Waiting for your Mac…"
     var failedTitle = "Pairing failed."
     var failedBody = "Pairing didn’t finish. Try again, or cancel."
+    var failedReason: (String) -> String = { "Reason: \($0)." }
+    var spokenCode: (String) -> String = { "Code \($0)" }
     var succeededTitle = "Paired."
     var succeededBody = "This Mac is saved. You can close this screen."
     var foundAnnouncement = "Code found."
@@ -99,13 +104,13 @@ struct PairingScreenCopy {
 // MARK: - Screen
 
 /// The native pairing scanner screen. Owned by the app on the main actor;
-/// dismissed through `onDismiss` after `model.dismiss()`.
+/// dismissed through `onDismiss` after the presentation-scoped dismiss.
 struct AppSharePairingScannerScreen: View {
     @ObservedObject var model: AppSharePairingScannerModel
     var copy = PairingScreenCopy.standard
-    /// Dismisses the screen. The screen calls `model.dismiss()` first (once,
-    /// attempt-scoped), so a dismiss can never strand an attempt or a
-    /// secret, nor cancel a replacement.
+    /// Dismisses the screen. The screen calls the presentation-scoped
+    /// dismiss first (once), so a dismiss can never strand an attempt or a
+    /// secret, dismiss a replacement, or cancel a replacement's attempt.
     var onDismiss: () -> Void = {}
 
     @Environment(\.horizontalSizeClass) private var widthClass
@@ -115,8 +120,13 @@ struct AppSharePairingScannerScreen: View {
     @State private var requestingAccess = false
     @State private var showInvalid = false
     @State private var invalidToken = 0
-    @State private var answerSent = false
     @State private var dismissed = false
+    /// The presentation this view started. Every teardown, permission reply
+    /// and start-error path carries it: anything for a closed or replaced
+    /// presentation is ignored, so a delayed disappearance of view A can
+    /// never dismiss view B or cancel B's attempt — and a reused view that
+    /// already dismissed cannot skip teardown of its own presentation.
+    @State private var presentedID = 0
 
     var body: some View {
         NavigationStack {
@@ -141,6 +151,7 @@ struct AppSharePairingScannerScreen: View {
         }
         .onAppear {
             model.present()
+            presentedID = model.presentationID
             gate = CameraGate.current(unless: model.result.phase)
         }
         .onDisappear {
@@ -154,7 +165,6 @@ struct AppSharePairingScannerScreen: View {
         }
         .onChange(of: model.result.phase) {
             let phase = model.result.phase
-            if phase != "comparing" { answerSent = false }
             if phase == "failed" || phase == "succeeded" {
                 UIAccessibility.post(notification: .announcement,
                                      argument: phase == "succeeded" ? copy.pairedAnnouncement : copy.failedAnnouncement)
@@ -178,7 +188,7 @@ struct AppSharePairingScannerScreen: View {
             switch gate {
             case .checking:
                 ProgressView()
-                    .accessibilityLabel("Checking camera.")
+                    .accessibilityLabel(copy.checkingCamera)
             case .live where model.result.phase == "listening":
                 ScannerRepresentable(presentation: model.presentationID,
                                       onPayload: handlePayload,
@@ -186,14 +196,27 @@ struct AppSharePairingScannerScreen: View {
                     .id("scanner-\(model.presentationID)")
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 CornerMarks()
-            case .live, .placeholder:
+            case .live:
                 CornerMarks()
-                if gate == .placeholder {
+            case .placeholder:
+                // No camera exists here (always on the Simulator): drawn
+                // stand-in plus the real explanation, shown and spoken —
+                // never an instruction to point a missing camera.
+                VStack(spacing: 8) {
                     Image(systemName: "qrcode.viewfinder")
                         .font(.system(size: 44, weight: .light))
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
+                    Text(gate.title(copy: copy))
+                        .font(.subheadline.weight(.semibold))
+                    Text(gate.body(copy: copy))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
+                .multilineTextAlignment(.center)
+                .padding(16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .fixedSize(horizontal: false, vertical: true)
             case .denied, .unsupported, .notDetermined, .unavailableSwitch,
                  .unconfigured, .unavailableHardware, .startFailed:
                 gateMessage
@@ -242,10 +265,22 @@ struct AppSharePairingScannerScreen: View {
             switch model.result.phase {
             case "comparing":
                 if let card = model.renderCard {
-                    AppSharePairingCompareCard(card: card, copy: copy, answerSent: answerSent) {
+                    AppSharePairingCompareCard(card: card, copy: copy,
+                                               answerSent: model.answeredPrompt == card.prompt) {
                         answer($0, $1)
                     }
                 }
+            case "waiting":
+                Label(copy.startingCaption, systemImage: "qrcode.viewfinder")
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Text(copy.startingBody)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(copy.cancel, action: dismiss)
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
             case "recognized":
                 Label(copy.recognizedTitle(model.result.peer ?? "Unknown"), systemImage: "checkmark.circle.fill")
                     .font(.subheadline.weight(.semibold))
@@ -264,7 +299,7 @@ struct AppSharePairingScannerScreen: View {
                 Text(copy.failedBody)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .accessibilityLabel("\(copy.failedBody) Reason: \(model.result.error ?? "unknown").")
+                    .accessibilityLabel("\(copy.failedBody) \(copy.failedReason(model.result.error ?? "unknown"))")
                 HStack(spacing: 12) {
                     Button(copy.tryAgain, action: listenAgain)
                         .buttonStyle(.borderedProminent)
@@ -284,7 +319,8 @@ struct AppSharePairingScannerScreen: View {
                     .buttonStyle(.borderedProminent)
                     .frame(minHeight: 44)
             case "unavailable", "unconfigured":
-                Label(copy.unavailableTitle, systemImage: "camera.fill")
+                Label(model.result.phase == "unconfigured" ? copy.unconfiguredTitle : copy.unavailableTitle,
+                      systemImage: "camera.fill")
                     .font(.subheadline.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 Text(model.result.phase == "unconfigured" ? copy.unconfiguredBody : copy.unavailableBody)
@@ -295,18 +331,23 @@ struct AppSharePairingScannerScreen: View {
                     .buttonStyle(.bordered)
                     .frame(minHeight: 44)
             default:
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    if showInvalid {
-                        Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true)
-                    } else if gate == .live {
-                        Image(systemName: "checkmark.circle.fill").accessibilityHidden(true)
+                // The pointing caption only when a camera can actually scan.
+                // Every other gate explains itself in the viewfinder, with
+                // words — never an instruction to point a missing camera.
+                if gate == .live {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if showInvalid {
+                            Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true)
+                        } else {
+                            Image(systemName: "checkmark.circle.fill").accessibilityHidden(true)
+                        }
+                        Text(showInvalid ? copy.invalidCaption : copy.listeningCaption)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    Text(showInvalid ? copy.invalidCaption : copy.listeningCaption)
-                        .fixedSize(horizontal: false, vertical: true)
+                    .font(.footnote)
+                    .foregroundStyle(showInvalid ? .primary : .secondary)
+                    .accessibilityHidden(!showInvalid)
                 }
-                .font(.footnote)
-                .foregroundStyle(showInvalid ? .primary : .secondary)
-                .accessibilityHidden(!showInvalid)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -336,16 +377,18 @@ struct AppSharePairingScannerScreen: View {
         gate = error == .unavailable ? .unavailableHardware : .startFailed
     }
 
+    /// Permission is bound to the rendered presentation: validated before
+    /// requesting (live, same presentation, still asking), and an obsolete
+    /// completion writes no view state at all — not even the spinner.
     private func requestAccess() {
-        let presentation = model.presentationID
+        let presentation = presentedID
+        guard presentation != 0, presentation == model.presentationID, model.isLive,
+              gate == .notDetermined else { return }
         requestingAccess = true
         Task { @MainActor in
             _ = await AVCaptureDevice.requestAccess(for: .video)
-            // A permission reply for a closed presentation changes nothing.
-            guard presentation == model.presentationID, model.isLive else {
-                requestingAccess = false
-                return
-            }
+            guard presentation == presentedID, presentation == model.presentationID,
+                  model.isLive else { return }
             gate = CameraGate.current(unless: model.result.phase)
             requestingAccess = false
         }
@@ -353,23 +396,27 @@ struct AppSharePairingScannerScreen: View {
 
     /// Answers with the rendered card's token, captured at render time. A
     /// stale render's token matches nothing and the answer lands nowhere.
+    /// The waiting row is scoped to the displayed prompt by the model.
     private func answer(_ prompt: UInt64, _ accepted: Bool) {
-        if model.answer(prompt: prompt, accepted: accepted) {
-            answerSent = accepted
-        }
+        _ = model.answer(prompt: prompt, accepted: accepted)
     }
 
     private func listenAgain() {
         model.present()
+        presentedID = model.presentationID
         gate = CameraGate.current(unless: model.result.phase)
     }
 
-    /// Dismisses once: the attempt-scoped revoke runs inside, exactly once
-    /// per presentation, and the host dismissal runs once here.
+    /// Dismisses once, bound to the presentation this view started: the
+    /// presentation-scoped revoke runs inside exactly once for that id, and
+    /// the host dismissal runs once here. A delayed disappearance of this
+    /// view after a replacement re-presented names the old id, which the
+    /// model no longer matches — the replacement and its attempt survive.
+    /// A reused view that already dismissed cannot dismiss again.
     private func dismiss() {
         guard !dismissed else { return }
         dismissed = true
-        model.dismiss()
+        model.dismiss(presentation: presentedID)
         onDismiss()
     }
 }
@@ -509,13 +556,15 @@ private struct ScannerRepresentable: UIViewControllerRepresentable {
         context.coordinator.onStartError = onStartError
         guard !scanner.isScanning else { return }
         guard DataScannerViewController.isSupported, DataScannerViewController.isAvailable else {
-            onStartError(presentation, .unavailable)
+            // Async: `updateUIViewController` must not mutate view state
+            // synchronously during the view update.
+            DispatchQueue.main.async { onStartError(presentation, .unavailable) }
             return
         }
         do {
             try scanner.startScanning()
         } catch {
-            onStartError(presentation, .failed)
+            DispatchQueue.main.async { onStartError(presentation, .failed) }
         }
     }
 
@@ -626,7 +675,7 @@ struct AppSharePairingCompareCard: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Code \(card.code.map(String.init).joined(separator: " "))")
+        .accessibilityLabel(copy.spokenCode(card.code.map(String.init).joined(separator: " ")))
     }
 
     @ViewBuilder
