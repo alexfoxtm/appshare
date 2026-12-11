@@ -8,19 +8,32 @@ import * as Scope from "effect/Scope";
 
 import * as AppShare from "./appshare.ts";
 import * as AppShareDriver from "./appshareDriver.ts";
-import type { ConnectionCatalogEntry } from "./catalog.ts";
+import {
+  BearerConnectionProfile,
+  type ConnectionCatalogEntry,
+} from "./catalog.ts";
 import * as ConnectionDriver from "./driver.ts";
-import { PrimaryConnectionTarget, RelayConnectionTarget } from "./model.ts";
+import { BearerConnectionTarget, RelayConnectionTarget } from "./model.ts";
 import * as RpcSession from "../rpc/session.ts";
 
+const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
+
 const ENTRY: ConnectionCatalogEntry = {
-  target: new PrimaryConnectionTarget({
-    environmentId: EnvironmentId.make("environment-1"),
+  target: new BearerConnectionTarget({
+    environmentId: ENVIRONMENT_ID,
     label: "Studio",
-    httpBaseUrl: "https://mac-1.appshare.local",
-    wsBaseUrl: "wss://mac-1.appshare.local",
+    connectionId: "mac-1-node",
   }),
-  profile: Option.none(),
+  profile: Option.some(
+    new BearerConnectionProfile({
+      connectionId: "mac-1-node",
+      environmentId: ENVIRONMENT_ID,
+      label: "Studio",
+      httpBaseUrl: "https://mac-1.appshare.local",
+      wsBaseUrl: "wss://mac-1.appshare.local",
+      appShare: { peer: "mac-1-node", appId: "app-1" },
+    }),
+  ),
   enabled: true,
 };
 
@@ -36,7 +49,7 @@ const layerSessions = Layer.succeed(
 );
 
 describe("AppShare connection driver", () => {
-  it.effect("constructs the AppShare seam, dials the paired Mac and closes the bridge", () => {
+  it.effect("dials the saved AppShare peer and closes the bridge", () => {
     const requests: Array<AppShare.AppShareRequest> = [];
     const bridge: AppShare.AppShareBridge = {
       call: async (request) => {
@@ -57,9 +70,13 @@ describe("AppShare connection driver", () => {
       const lease = yield* driver
         .connect(ENTRY, (event) => Effect.sync(() => progress.push(event)))
         .pipe(Scope.provide(scope));
-      expect(requests).toEqual([{ op: "dial", peer: "mac-1.appshare.local" }]);
-      expect(lease.prepared.socketUrl).toBe("ws://127.0.0.1:50123/ws");
-      expect(lease.prepared.socketHeaders?.["x-appshare-proof"]).toBe("ab".repeat(32));
+      expect(requests).toEqual([{ op: "dial", peer: "mac-1-node" }]);
+      expect(lease.prepared.socketUrl).toBe("appshare://mac-1-node");
+      expect(lease.prepared.appShare).toEqual({
+        peer: "mac-1-node",
+        handle: "bridge-1",
+        proof: "ab".repeat(32),
+      });
       expect(lease.refusedRouteIds).toEqual([]);
       expect(progress.map((event) => event.stage)).toEqual([
         "preparing",
@@ -78,7 +95,7 @@ describe("AppShare connection driver", () => {
         return JSON.stringify({
           ok: true,
           state: "running",
-          peers: [{ id: "mac-1.appshare.local", name: "Studio", online: true }],
+          peers: [{ id: "mac-1-node", name: "Studio", online: true }],
         });
       },
     };
@@ -88,18 +105,20 @@ describe("AppShare connection driver", () => {
         Effect.provide(AppShare.layerFromBridge(bridge)),
         Effect.provide(layerSessions),
       );
-      const route = (ENTRY.alternateRoutes ?? [
-        { target: ENTRY.target, profile: ENTRY.profile },
-      ])[0]!;
+      const route = { target: ENTRY.target, profile: ENTRY.profile };
       expect(yield* driver.preflight(ENTRY, route)).toBe("ready");
       const other: ConnectionCatalogEntry = {
         ...ENTRY,
-        target: new PrimaryConnectionTarget({
-          environmentId: EnvironmentId.make("environment-2"),
-          label: "Elsewhere",
-          httpBaseUrl: "https://mac-2.appshare.local",
-          wsBaseUrl: "wss://mac-2.appshare.local",
-        }),
+        profile: Option.some(
+          new BearerConnectionProfile({
+            connectionId: "mac-2-node",
+            environmentId: EnvironmentId.make("environment-2"),
+            label: "Elsewhere",
+            httpBaseUrl: "https://mac-2.appshare.local",
+            wsBaseUrl: "wss://mac-2.appshare.local",
+            appShare: { peer: "mac-2-node", appId: "app-2" },
+          }),
+        ),
       };
       expect(yield* driver.preflight(other, route)).toBe("silent");
     });

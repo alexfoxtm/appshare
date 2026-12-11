@@ -12,6 +12,7 @@ import { RelayConnectionTarget } from "./model.ts";
 import * as ConnectionResolver from "./resolver.ts";
 import * as ConnectionDriver from "./driver.ts";
 import * as AppShareDriver from "./appshareDriver.ts";
+import * as AppShareRpcSession from "./appShareRpcSession.ts";
 import * as EnvironmentRegistry from "./registry.ts";
 import * as ConnectionOnboarding from "./onboarding.ts";
 import { connectionRoutes, hasRelayRoute, isRelayLearnedRoute } from "./routes.ts";
@@ -170,7 +171,7 @@ export function layerWithAppShare(options: ConnectionLayerOptions) {
   const layerDriver = AppShareDriver.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
-        RpcSession.layer(options),
+        AppShareRpcSession.layer,
         Layer.succeed(ConnectionDriver.ConnectionRouteOrder, options.routeOrder ?? "responsive"),
       ),
     ),

@@ -2,6 +2,7 @@ import { msg } from "gt-i18n";
 import { translatableDetail } from "../errors/translatable.ts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
 import * as AppShare from "./appshare.ts";
 import type { ConnectionCatalogEntry, ConnectionRoute } from "./catalog.ts";
@@ -12,22 +13,18 @@ import {
   type ConnectionAttemptError,
   type PreparedConnection,
 } from "./model.ts";
-import { connectionRoutes, routeHttpBaseUrl } from "./routes.ts";
+import { connectionRoutes } from "./routes.ts";
 import * as RpcSession from "../rpc/session.ts";
 
 /**
- * The stable Mac id is the host the pairing link names. AppShare never treats
- * an address as a destination: the embedded node resolves this id to an
- * eligible online peer.
+ * The stable Mac id saved by AppShare pairing. It is never derived from a
+ * hostname: an address can move, and a name is not an authorization.
  */
 export function appSharePeerForEntry(entry: ConnectionCatalogEntry): string | null {
   for (const route of connectionRoutes(entry)) {
-    const httpBaseUrl = routeHttpBaseUrl(route);
-    if (httpBaseUrl === null) continue;
-    try {
-      return new URL(httpBaseUrl).hostname;
-    } catch {
-      continue;
+    const profile = Option.getOrNull(route.profile);
+    if (profile?._tag === "BearerConnectionProfile" && profile.appShare !== undefined) {
+      return profile.appShare.peer;
     }
   }
   return null;
@@ -77,7 +74,7 @@ export const make = Effect.gen(function* () {
     if (peer === null) {
       return yield* new ConnectionBlockedError({
         reason: "configuration",
-        detail: msg`This saved Mac has no AppShare peer id. Pair it again.`,
+        ...translatableDetail(msg`This saved Mac has no AppShare peer id. Pair it again.`),
         hop: "device",
       });
     }
@@ -88,14 +85,11 @@ export const make = Effect.gen(function* () {
     const prepared: PreparedConnection = {
       environmentId: target.environmentId,
       label: target.label,
-      httpBaseUrl: `http://127.0.0.1:${bridge.port}`,
-      socketUrl: `ws://127.0.0.1:${bridge.port}/ws`,
-      socketHeaders: {
-        "x-appshare-handle": bridge.handle,
-        "x-appshare-proof": bridge.token,
-      },
-      httpAuthorization: { _tag: "Bearer", token: bridge.token },
+      httpBaseUrl: `https://${peer}`,
+      socketUrl: `appshare://${peer}`,
+      httpAuthorization: null,
       target,
+      appShare: { peer, handle: bridge.handle, proof: bridge.token },
     };
     yield* reportProgress({ stage: "opening", prepared });
     const session = yield* sessions.connect(prepared);
@@ -127,7 +121,7 @@ export const make = Effect.gen(function* () {
   const checkHost = (_prepared: PreparedConnection): Effect.Effect<ConnectionDriver.RouteCheck> =>
     Effect.succeed("unchecked");
 
-  return ConnectionDriver.of({ connect, preflight, checkHost });
+  return ConnectionDriver.ConnectionDriver.of({ connect, preflight, checkHost });
 });
 
 export const layer = Layer.effect(ConnectionDriver.ConnectionDriver, make);

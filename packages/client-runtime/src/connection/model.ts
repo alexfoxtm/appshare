@@ -167,6 +167,15 @@ export interface DirectDpopConnection {
   readonly httpBaseUrl: string;
 }
 
+export interface AppShareConnectionDetails {
+  /** The Mac's stable AppShare peer id. */
+  readonly peer: string;
+  /** The one-client bridge handle from `dial`. */
+  readonly handle: string;
+  /** 64 hex characters: the proof presented before AppShare TLS. */
+  readonly proof: string;
+}
+
 export interface PreparedConnection {
   readonly environmentId: EnvironmentId;
   readonly label: string;
@@ -177,6 +186,8 @@ export interface PreparedConnection {
   readonly target: ConnectionTarget;
   /** What the server said about itself while this connection was prepared. */
   readonly descriptor?: ExecutionEnvironmentDescriptor;
+  /** Set on the fork's mobile path: the AppShare bridge a session opens over. */
+  readonly appShare?: AppShareConnectionDetails;
 }
 
 export type SupervisorConnectionPhase =

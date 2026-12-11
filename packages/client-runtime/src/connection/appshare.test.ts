@@ -101,6 +101,74 @@ describe("AppShare connection seam", () => {
     });
   });
 
+  it.effect("opens a session over the native proof and routes requests", () => {
+    const requests: Array<string> = [];
+    const native: AppShare.AppShareNativeSession = {
+      open: async (request) => {
+        requests.push(request);
+        return JSON.stringify({ ok: true, session: "s1" });
+      },
+      request: async (session, request) => {
+        requests.push(`${session}:${request}`);
+        return JSON.stringify({ ok: true, reply: { value: 1 } });
+      },
+      subscribe: () => () => {},
+      close: async () => JSON.stringify({ ok: true }),
+    };
+    return Effect.gen(function* () {
+      const handle = yield* AppShare.AppShareSession.pipe(
+        Effect.provide(AppShare.layerSessionFromNative(native)),
+        Effect.flatMap((sessions) =>
+          sessions.open({ peer: "mac-1", handle: "h1", proof: "ab".repeat(32) }),
+        ),
+        Effect.scoped,
+      );
+      expect(yield* handle.request("serverGetConfig", {})).toEqual({ value: 1 });
+      expect(requests[0]).toBe(
+        JSON.stringify({ peer: "mac-1", handle: "h1", proof: "ab".repeat(32) }),
+      );
+      expect(requests[1]).toBe('s1:{"method":"serverGetConfig","payload":{}}');
+    });
+  });
+
+  it.effect("pairs through AppShare and returns the Mac's stable identity", () => {
+    const native: AppShare.AppShareNativePairing = {
+      pair: async () =>
+        JSON.stringify({ ok: true, peer: "mac-1", appId: "app-1", environmentId: "env-1" }),
+    };
+    return Effect.gen(function* () {
+      const pairing = yield* AppShare.AppSharePairing.pipe(
+        Effect.provide(AppShare.layerPairingFromNative(native)),
+      );
+      expect(yield* pairing.pair("appshare://pair?x=1")).toEqual({
+        peer: "mac-1",
+        appId: "app-1",
+        environmentId: "env-1",
+      });
+    });
+  });
+
+  it.effect("composes the whole seam from one native module", () => {
+    const native: AppShare.AppShareNativeModule = {
+      call: async () => JSON.stringify({ ok: true, state: "running", peers: [] }),
+      session: {
+        open: async () => JSON.stringify({ ok: true, session: "s1" }),
+        request: async () => JSON.stringify({ ok: true, reply: null }),
+        subscribe: () => () => {},
+        close: async () => JSON.stringify({ ok: true }),
+      },
+      pairing: {
+        pair: async () =>
+          JSON.stringify({ ok: true, peer: "mac-1", appId: "app-1", environmentId: "env-1" }),
+      },
+    };
+    return Effect.gen(function* () {
+      const layer = AppShare.layerFromNative(native);
+      const network = yield* AppShare.AppShareNetwork.pipe(Effect.provide(layer));
+      expect((yield* network.status()).state).toBe("running");
+    });
+  });
+
   it.effect("reports an unavailable bridge as configuration, not a network attempt", () => {
     return Effect.gen(function* () {
       const network = yield* AppShare.AppShareNetwork.pipe(

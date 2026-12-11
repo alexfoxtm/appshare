@@ -16,7 +16,7 @@ declare const module: { readonly hot?: FoundationHotModule } | undefined;
 
 /**
  * The AppShare embedded network bridge. The Expo module lands with the mirror
- * module; until it is linked, NativeModules has no entry and the seam reports a
+ * module; until it is linked, the seam is unavailable and reports a
  * configuration error instead of opening any upstream socket.
  */
 const nativeAppShareNetwork = (
@@ -25,12 +25,7 @@ const nativeAppShareNetwork = (
 
 export const appShareBridge = AppShareConnection.bridgeFromNative(nativeAppShareNetwork);
 
-const layerAppShare =
-  appShareBridge === null
-    ? AppShareConnection.layerUnavailable(
-        "The AppShare network module is not available in this build.",
-      )
-    : AppShareConnection.layerFromBridge(appShareBridge);
+const layerAppShare = AppShareConnection.layerFromNative(nativeAppShareNetwork);
 
 const layerProvidedConnectionPlatform = ConnectionPlatform.layer.pipe(Layer.provide(Runtime.layer));
 
