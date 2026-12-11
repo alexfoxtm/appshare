@@ -1,8 +1,6 @@
 package expo.modules.appsharenetwork
 
 import sill.protocol.B64u
-import sill.protocol.DeviceIdentity
-import sill.protocol.EmbeddedIds
 import sill.protocol.MacId
 import sill.protocol.NetBridge
 import sill.protocol.NetError
@@ -24,8 +22,12 @@ import java.net.SocketTimeoutException
 interface PairingEngine {
   fun status(): NetStatus
 
-  /** One loopback bridge to [peerId], or null when no path exists. */
-  fun dial(peerId: String): NetBridge?
+  /**
+   * One loopback bridge to [peerId], or null when no path exists or
+   * [timeoutMs] elapsed. A bridge that arrives after the deadline is closed
+   * by the engine itself.
+   */
+  fun dial(peerId: String, timeoutMs: Long = 0L): NetBridge?
 
   /** Closes the bridge's handle. Idempotent in the engine. */
   fun release(handle: String)
@@ -100,45 +102,47 @@ class NetworkPairInvite private constructor(
  */
 class PairingExchange(
   private val engine: PairingEngine,
-  private val identity: () -> DeviceIdentity,
   private val deviceName: String,
   private val model: String?,
+  private val handshakeTimeoutMs: Int = Tls.EMBEDDED_HANDSHAKE_MS,
 ) {
   fun redeem(
     invite: NetworkPairInvite,
     compare: (PairComparison) -> Unit,
     persist: (PairedMac) -> Unit,
+    io: AttemptIo,
   ): PairResult {
     val status = engine.status()
     if (status.state != "running") throw NetError("not-running")
     val peer = status.peers.singleOrNull { it.id == invite.nodeID }
     if (peer == null || !peer.online) throw NetError("peer-offline")
-    val bridge = engine.dial(invite.nodeID) ?: throw NetError("no-path")
-    try {
-      val link = PairLink(
-        invite.macID,
-        invite.fingerprint,
-        invite.secretForPairing(),
-        peer.name,
-        bridge.port,
-        emptyList(),
-      )
-      // The identity is created here, after the bridge is held, never for an
-      // invalid invite, an offline peer or a session dial.
-      val (_, result) = Pairing.pairWithLink(
-        bridge = bridge,
-        identity = identity(),
-        deviceName = deviceName,
-        model = model,
-        link = link,
-        compare = compare,
-        persist = { mac -> persist(mac.copy(nodeID = invite.nodeID)) },
-      )
-      return result
-    } finally {
-      bridge.wipe()
-      engine.release(bridge.handle)
-    }
+    val bridge = engine.dial(invite.nodeID, io.dialTimeoutMs()) ?: throw NetError("no-path")
+    io.attachBridge(bridge)
+    // The identity is minted here, after the bridge is held, under the
+    // attempt lock, never for an invalid invite, an offline peer, a session
+    // dial or a retired attempt.
+    val device = io.mintIdentity()
+    val link = PairLink(
+      invite.macID,
+      invite.fingerprint,
+      invite.secretForPairing(),
+      peer.name,
+      bridge.port,
+      emptyList(),
+    )
+    val (_, result) = Pairing.pairWithLink(
+      bridge = bridge,
+      identity = device,
+      deviceName = deviceName,
+      model = model,
+      link = link,
+      compare = compare,
+      persist = { mac -> persist(mac.copy(nodeID = invite.nodeID)) },
+      beforeSend = { io.requireActive() },
+      onRawSocket = { raw -> io.attachSocket(raw) },
+      handshakeTimeoutMs = handshakeTimeoutMs,
+    )
+    return result
   }
 }
 
@@ -163,6 +167,7 @@ object PairingCodes {
 
   fun failure(error: Throwable): String = when (error) {
     is AttemptCancelled -> "cancelled"
+    is StorageUnreadable -> "storage"
     is Pairing.Declined -> "declined"
     is Tls.PinRefused -> "identity-mismatch"
     is Tls.AlpnRefused -> "alpn-refused"

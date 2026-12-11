@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import sill.protocol.DeviceIdentity
 import sill.protocol.MacId
+import sill.protocol.NetBridge
 import sill.protocol.NetError
 import sill.protocol.PairedMac
 import sill.protocol.Tls
@@ -20,11 +21,18 @@ class SessionDialerTest {
   private val proofHex = "12".repeat(32)
 
   private class TestScheduler : DeadlineScheduler {
+    var task: (() -> Unit)? = null
     var closed = 0
       private set
 
-    override fun schedule(delayMs: Long, task: () -> Unit): AutoCloseable =
-      AutoCloseable { closed += 1 }
+    override fun schedule(delayMs: Long, task: () -> Unit): AutoCloseable {
+      this.task = task
+      return AutoCloseable { closed += 1 }
+    }
+
+    fun fire() {
+      task?.invoke()
+    }
   }
 
   private fun savedMac(identity: DeviceIdentity, nodeID: String? = "node-1"): PairedMac =
@@ -117,6 +125,34 @@ class SessionDialerTest {
 
     assertEquals("identity-unavailable", missing.code)
     assertEquals(0, engine.dials)
+  }
+
+  @Test
+  fun aDeadlineDuringTheEngineDialIsATimeoutAndReleasesTheLateBridge() {
+    val phone = DeviceIdentity.generate()
+    val mac = DeviceIdentity.generate()
+    val scheduler = TestScheduler()
+    var releases = 0
+    val engine = object : PairingEngine {
+      override fun status() = runningStatus("node-1")
+
+      override fun dial(peerId: String, timeoutMs: Long): NetBridge {
+        scheduler.fire() // the deadline wins while the engine dial is still running
+        return NetBridge(9, "late-handle", ByteArray(32) { 1 })
+      }
+
+      override fun release(handle: String) {
+        releases += 1
+      }
+    }
+    val store = PairedMacs(MapStore()).apply { save(savedMac(mac)) }
+
+    val error = assertThrows(NetError::class.java) {
+      SessionDialer(store, { phone }, engine, scheduler).dial("node-1")
+    }
+
+    assertEquals("timeout", error.code)
+    assertEquals(1, releases)
   }
 
   @Test

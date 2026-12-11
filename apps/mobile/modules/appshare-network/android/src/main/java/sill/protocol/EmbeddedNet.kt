@@ -6,7 +6,6 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermission
-import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -387,20 +386,55 @@ class EmbeddedController(
         }
     }
 
-    fun dial(peerId: String): NetBridge? {
+    /**
+     * One bridge, or null. With [timeoutMs] the caller stops waiting at the
+     * deadline instead of blocking on the engine executor; a bridge that
+     * arrives after the deadline is closed and wiped by the task itself, so
+     * no handle leaks and a replacement is never stuck behind the old call.
+     */
+    fun dial(peerId: String, timeoutMs: Long = 0L): NetBridge? {
         val ticket = epoch.get()
-        val task = exec.submit(Callable {
-            if (!alive || epoch.get() != ticket) return@Callable null
-            val bridge = try { net.dial(peerId) } catch (_: NetError) { null } ?: return@Callable null
-            if (!alive || epoch.get() != ticket) {
-                try { net.close(bridge.handle) } catch (_: Exception) {}
-                bridge.wipe()
-                return@Callable null
+        val gate = Any()
+        var abandoned = false
+        var delivered: NetBridge? = null
+        val done = java.util.concurrent.CountDownLatch(1)
+        exec.execute {
+            var late: NetBridge? = null
+            try {
+                if (alive && epoch.get() == ticket) {
+                    val bridge = try { net.dial(peerId) } catch (_: NetError) { null }
+                    if (bridge != null) {
+                        synchronized(gate) {
+                            if (!abandoned && alive && epoch.get() == ticket) {
+                                held.add(bridge.handle)
+                                delivered = bridge
+                            } else {
+                                late = bridge
+                            }
+                        }
+                    }
+                }
+            } finally {
+                late?.let { unused ->
+                    try { net.close(unused.handle) } catch (_: Exception) {}
+                    unused.wipe()
+                }
+                done.countDown()
             }
-            held.add(bridge.handle)
-            bridge
-        })
-        return try { task.get() } catch (_: Exception) { null }
+        }
+        try {
+            if (timeoutMs <= 0) {
+                done.await()
+            } else if (!done.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+                synchronized(gate) { abandoned = true }
+                return null
+            }
+        } catch (_: InterruptedException) {
+            synchronized(gate) { abandoned = true }
+            Thread.currentThread().interrupt()
+            return null
+        }
+        return synchronized(gate) { delivered }
     }
 
     fun release(handle: String) {

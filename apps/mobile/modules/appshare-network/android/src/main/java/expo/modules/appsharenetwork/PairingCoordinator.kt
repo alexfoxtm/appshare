@@ -1,8 +1,11 @@
 package expo.modules.appsharenetwork
 
+import sill.protocol.DeviceIdentity
+import sill.protocol.NetBridge
 import sill.protocol.PairComparison
 import sill.protocol.PairResult
 import sill.protocol.PairedMac
+import java.net.Socket
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -13,12 +16,15 @@ data class PairingState(
   val code: String? = null,
   val mac: String? = null,
   val error: String? = null,
+  /** The attempt this state belongs to; answers carry it back. */
+  val attempt: Long? = null,
 ) {
   fun toMap(): Map<String, Any?> = linkedMapOf<String, Any?>(
     "phase" to phase,
     "code" to code,
     "mac" to mac,
     "error" to error,
+    "attempt" to attempt,
   ).filterValues { it != null }
 
   companion object {
@@ -47,24 +53,51 @@ fun interface DeadlineScheduler {
 }
 
 /**
+ * What one exchange may touch while it runs. Every call re-checks ownership
+ * under the coordinator lock, so an exchange that outlived a cancel can never
+ * mint a key, keep a socket, or send a proof.
+ */
+interface AttemptIo {
+  /** Time left before this attempt's one deadline, at least 1 ms. */
+  fun dialTimeoutMs(): Long
+
+  fun attachBridge(bridge: NetBridge)
+
+  fun attachSocket(socket: Socket)
+
+  fun requireActive(): AttemptActive
+
+  /** Creates the device key only if this attempt is still the owner. */
+  fun mintIdentity(): DeviceIdentity
+}
+
+/** Marker: [AttemptIo.requireActive] returned, so the caller still owns the attempt. */
+class AttemptActive internal constructor()
+
+/**
  * The single active pairing attempt.
  *
  * One lock is the ownership boundary: start, the comparison answer, cancel,
- * deadline and the verified save all take it. [commit] checks the attempt is
- * still current, seals the person's answer, performs the durable save and
- * publishes success before releasing it, so a cancel either wins completely
- * (no save) or loses completely (success is already out). The worker never
- * holds the lock during TLS or the host exchange.
+ * deadline and the verified save all take it. Every published state carries
+ * its attempt id, and every answer carries one back, so a tap on an old card
+ * cannot accept, decline or cancel a newer attempt.
+ *
+ * A decision is recorded under the lock before the caller is told `true`;
+ * [Attempt.commit] checks it before sealing and saving, so a decline that was
+ * acknowledged always vetoes a grant that arrives afterwards. The worker
+ * never holds the lock during TLS or the host exchange.
  */
 class PairingCoordinator(
   private val executor: Executor,
-  private val exchange: (NetworkPairInvite, (PairComparison) -> Unit, (PairedMac) -> Unit) -> PairResult,
+  private val exchange: (NetworkPairInvite, (PairComparison) -> Unit, (PairedMac) -> Unit, AttemptIo) -> PairResult,
   private val persist: (PairedMac) -> Unit,
+  private val identity: () -> DeviceIdentity,
   private val publish: (PairingState) -> Unit,
+  private val releaseBridge: (NetBridge) -> Unit = { it.wipe() },
   private val now: () -> Long = System::currentTimeMillis,
-  private val deadlineMs: Long = COMPARE_DEADLINE_MS,
+  private val deadlineMs: Long = ATTEMPT_DEADLINE_MS,
   private val schedule: DeadlineScheduler = DeadlineScheduler.default,
-  /** Where the person's answer is written; never the JS thread and never [executor]. */
+  /** Where the answer's socket write runs; never the JS thread and never [executor]. */
   private val answers: Executor = Executor { it.run() },
 ) {
   private val lock = Any()
@@ -75,66 +108,74 @@ class PairingCoordinator(
   fun snapshot(): PairingState = synchronized(lock) { state }
 
   /**
-   * Starts one attempt from a natively scanned invite. [selectedPeer] is the
-   * Mac the person chose in the native screen; a different node in the code is
-   * refused. The invite's expiry bounds the held offer. Returns false when the
-   * attempt was refused before any dial.
+   * Starts one attempt from a natively scanned invite after the person chose
+   * [selectedPeer] and consented. An expired invite or a different node is
+   * refused without changing the current attempt or its visible state.
    */
-  fun start(invite: NetworkPairInvite, selectedPeer: String?, label: String?): Boolean {
+  fun start(invite: NetworkPairInvite, selectedPeer: String, label: String?): Boolean {
+    if (invite.isExpired(now()) || invite.nodeID != selectedPeer) {
+      invite.close()
+      return false
+    }
     val attempt: Attempt
     synchronized(lock) {
-      if (invite.isExpired(now())) {
-        invite.close()
-        setState(PairingState(PairingState.FAILED, error = "expired"))
-        return false
-      }
-      if (selectedPeer != null && invite.nodeID != selectedPeer) {
-        invite.close()
-        setState(PairingState(PairingState.FAILED, error = "peer-mismatch"))
-        return false
-      }
-      current?.cancelLocked("superseded")
-      attempt = Attempt(++generation, invite, label ?: selectedPeer ?: invite.nodeID)
+      current?.settleLocked("superseded")
+      attempt = Attempt(++generation, invite, label ?: selectedPeer)
       current = attempt
-      setState(PairingState(PairingState.WAITING, mac = attempt.label))
+      setState(PairingState(PairingState.WAITING, mac = attempt.label, attempt = attempt.id))
       attempt.deadline = schedule.schedule(deadlineMs) { onDeadline(attempt) }
     }
     executor.execute { run(attempt) }
     return true
   }
 
-  /** The person's Codes Match. Writes on the attempt's socket; false when too late. */
-  fun accept(): Boolean {
+  /**
+   * The person's Codes Match for exactly [attemptId]. The decision is
+   * installed before this returns true; the socket write is off-thread.
+   */
+  fun accept(attemptId: Long): Boolean {
     val line = synchronized(lock) {
       val attempt = current ?: return false
-      if (attempt.settled) return false
-      attempt.line ?: return false
+      if (attempt.id != attemptId || attempt.settled || attempt.line == null) return false
+      if (attempt.decision != Decision.NONE) return false
+      attempt.decision = Decision.ACCEPT
+      attempt.line!!
     }
     answers.execute { line.accept() }
     return true
   }
 
-  /** The person's Don't Match. Closes the attempt's connection; false when too late. */
-  fun decline(): Boolean {
+  /** The person's Don't Match for exactly [attemptId], recorded before the ack. */
+  fun decline(attemptId: Long): Boolean {
     val line = synchronized(lock) {
       val attempt = current ?: return false
-      if (attempt.settled) return false
-      attempt.line ?: return false
+      if (attempt.id != attemptId || attempt.settled || attempt.line == null) return false
+      if (attempt.decision == Decision.DECLINE) return false
+      attempt.decision = Decision.DECLINE
+      attempt.line!!
     }
     answers.execute { line.decline() }
     return true
   }
 
-  /** Cancels the one active attempt, if any. */
-  fun cancel(): Boolean = synchronized(lock) {
+  /** Cancels [attemptId], or the current attempt when null, with a safe reason. */
+  fun cancel(attemptId: Long? = null, reason: String = "cancelled"): Boolean = synchronized(lock) {
     val attempt = current ?: return false
-    attempt.cancelLocked("cancelled")
+    if (attemptId != null && attempt.id != attemptId) return false
+    attempt.settleLocked(reason)
+    true
+  }
+
+  /** Cancels whatever runs before an engine stop, logout or reset. */
+  fun cancelAll(reason: String): Boolean = synchronized(lock) {
+    val attempt = current ?: return false
+    attempt.settleLocked(reason)
     true
   }
 
   /** Removes one saved Mac, cancelling an attempt for the same node first. */
   fun forget(peer: String, remove: () -> Boolean): Map<String, Any?> = synchronized(lock) {
-    if (current?.invite?.nodeID == peer) current?.cancelLocked("cancelled")
+    if (current?.invite?.nodeID == peer) current?.settleLocked("forgotten")
     try {
       if (remove()) linkedMapOf("ok" to true) else linkedMapOf("ok" to false, "error" to "storage")
     } catch (_: Exception) {
@@ -142,25 +183,27 @@ class PairingCoordinator(
     }
   }
 
-  /** Cancels any attempt, clears the records and forgets the key. */
+  /**
+   * Cancels any attempt, clears the records and forgets the key. The key is
+   * only deleted when the records were cleared: reset is explicit, so it may
+   * overwrite an unreadable store, but it never half-resets.
+   */
   fun reset(clear: () -> Boolean, forgetKey: () -> Boolean): Map<String, Any?> = synchronized(lock) {
-    current?.cancelLocked("cancelled")
+    current?.settleLocked("reset")
     val cleared = try { clear() } catch (_: Exception) { false }
-    val keyGone = try { forgetKey() } catch (_: Exception) { false }
-    if (cleared && keyGone) {
-      linkedMapOf("ok" to true)
+    val keyGone = if (cleared) {
+      try { forgetKey() } catch (_: Exception) { false }
     } else {
-      linkedMapOf("ok" to false, "error" to "storage")
+      false
     }
+    if (cleared && keyGone) linkedMapOf("ok" to true)
+    else linkedMapOf("ok" to false, "error" to "storage")
   }
 
   private fun run(attempt: Attempt) {
-    synchronized(lock) {
-      // A superseded attempt may still sit in the executor queue.
-      if (current !== attempt || attempt.settled) return
-    }
+    if (!isCurrent(attempt)) return
     try {
-      val result = exchange(attempt.invite, attempt::onComparison, attempt::commit)
+      val result = exchange(attempt.invite, attempt::onComparison, attempt::commit, attempt)
       attempt.finish(result)
     } catch (error: Throwable) {
       attempt.fail(error)
@@ -169,14 +212,14 @@ class PairingCoordinator(
     }
   }
 
+  private fun isCurrent(attempt: Attempt): Boolean = synchronized(lock) {
+    current === attempt && !attempt.settled
+  }
+
   private fun onDeadline(attempt: Attempt) {
     synchronized(lock) {
       if (current !== attempt || attempt.settled) return
-      attempt.settled = true
-      current = null
-      attempt.deadline = null
-      attempt.line?.decline()
-      setState(PairingState(PairingState.FAILED, mac = attempt.label, error = "timeout"))
+      attempt.settleLocked("timeout")
     }
   }
 
@@ -186,14 +229,55 @@ class PairingCoordinator(
     publish(next)
   }
 
+  private enum class Decision { NONE, ACCEPT, DECLINE }
+
   private inner class Attempt(
     val id: Long,
     val invite: NetworkPairInvite,
     val label: String,
-  ) {
+  ) : AttemptIo {
     var line: PairComparison? = null
+    var decision = Decision.NONE
     var settled = false
     var deadline: AutoCloseable? = null
+    private val deadlineAt = now() + deadlineMs
+    private var bridge: NetBridge? = null
+    private var socket: Socket? = null
+
+    override fun dialTimeoutMs(): Long = (deadlineAt - now()).coerceAtLeast(1)
+
+    override fun attachBridge(next: NetBridge) {
+      synchronized(lock) {
+        if (settled) {
+          next.wipe()
+          releaseBridge(next)
+          throw AttemptCancelled()
+        }
+        bridge = next
+      }
+    }
+
+    override fun attachSocket(next: Socket) {
+      synchronized(lock) {
+        if (settled) {
+          try { next.close() } catch (_: Exception) {}
+          throw AttemptCancelled()
+        }
+        socket = next
+      }
+    }
+
+    override fun requireActive(): AttemptActive = synchronized(lock) {
+      if (settled) throw AttemptCancelled()
+      AttemptActive()
+    }
+
+    override fun mintIdentity(): DeviceIdentity = synchronized(lock) {
+      if (settled) throw AttemptCancelled()
+      // Held across creation on purpose: a cancel that won the lock first
+      // means no key is minted; one that comes later finds the attempt gone.
+      identity()
+    }
 
     fun onComparison(next: PairComparison) {
       synchronized(lock) {
@@ -202,7 +286,7 @@ class PairingCoordinator(
           return
         }
         line = next
-        setState(PairingState(PairingState.COMPARING, code = next.code, mac = label))
+        setState(PairingState(PairingState.COMPARING, code = next.code, mac = label, attempt = id))
       }
     }
 
@@ -210,81 +294,84 @@ class PairingCoordinator(
     fun commit(mac: PairedMac) {
       synchronized(lock) {
         if (current !== this || settled) throw AttemptCancelled()
+        if (decision == Decision.DECLINE) {
+          settleLocked("declined")
+          throw AttemptCancelled()
+        }
         val shown = line
         if (shown != null && !shown.seal()) {
-          settled = true
-          current = null
-          deadline?.close()
-          deadline = null
-          setState(PairingState(PairingState.FAILED, mac = label, error = "declined"))
+          settleLocked("declined")
           throw AttemptCancelled()
         }
         try {
           persist(mac)
         } catch (error: Exception) {
-          settled = true
-          current = null
-          deadline?.close()
-          deadline = null
-          val code = if (error is IllegalArgumentException && error.message == "identity-mismatch") {
+          val code = if (error is IllegalStateException && error.message == "identity-mismatch") {
             "identity-mismatch"
           } else {
             "storage"
           }
-          setState(PairingState(PairingState.FAILED, mac = label, error = code))
+          settleLocked(code)
           throw error
         }
-        settled = true
-        current = null
-        deadline?.close()
-        deadline = null
-        setState(PairingState(PairingState.SUCCEEDED, mac = label))
+        settleSuccessLocked()
       }
     }
 
     fun finish(result: PairResult) {
       synchronized(lock) {
         if (current !== this || settled) return
-        line?.let {
-          it.seal()
-          it.decline()
-        }
-        settled = true
-        current = null
-        deadline?.close()
-        deadline = null
-        setState(PairingState(PairingState.FAILED, mac = label, error = PairingCodes.refusal(result)))
+        settleLocked(PairingCodes.refusal(result))
       }
     }
 
     fun fail(error: Throwable) {
       synchronized(lock) {
         if (current !== this || settled) return
-        line?.decline()
-        settled = true
-        current = null
-        deadline?.close()
-        deadline = null
-        setState(PairingState(PairingState.FAILED, mac = label, error = PairingCodes.failure(error)))
+        settleLocked(PairingCodes.failure(error))
       }
     }
 
-    fun cancelLocked(reason: String) {
+    /** Caller holds [lock]. One terminal transition, one published reason. */
+    fun settleLocked(reason: String) {
       if (settled) return
       settled = true
       current = null
+      releaseLocked()
+      setState(PairingState(PairingState.FAILED, mac = label, error = reason, attempt = id))
+    }
+
+    private fun settleSuccessLocked() {
+      settled = true
+      current = null
+      releaseLocked()
+      setState(PairingState(PairingState.SUCCEEDED, mac = label, attempt = id))
+    }
+
+    private fun releaseLocked() {
       deadline?.close()
       deadline = null
-      line?.decline()
-      setState(PairingState(PairingState.FAILED, mac = label, error = reason))
+      val shown = line
+      line = null
+      if (shown != null) {
+        try { shown.decline() } catch (_: Exception) {}
+      }
+      socket?.let { held ->
+        try { held.close() } catch (_: Exception) {}
+      }
+      socket = null
+      bridge?.let { held ->
+        releaseBridge(held)
+      }
+      bridge = null
     }
   }
 
   companion object {
     /**
-     * One deadline for the whole attempt: bridge wait, TLS and the Mac's
-     * 75 s hold for both comparison votes (Pairing.COMPARE_REPLY_MS).
+     * One deadline for the whole attempt: bounded bridge dial, TLS and the
+     * Mac's 75 s hold for both comparison votes (Pairing.COMPARE_REPLY_MS).
      */
-    const val COMPARE_DEADLINE_MS = 120_000L
+    const val ATTEMPT_DEADLINE_MS = 120_000L
   }
 }

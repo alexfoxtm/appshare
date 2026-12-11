@@ -2,6 +2,7 @@ package expo.modules.appsharenetwork
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import sill.protocol.DeviceIdentity
@@ -67,12 +68,16 @@ class DeviceKeyStore(context: Context) {
 
   private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-  private fun signerSha256(): String? = try {
-    val info = app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-    val signer = info.signingInfo?.apkContentsSigners?.firstOrNull() ?: return null
-    MessageDigest.getInstance("SHA-256").digest(signer.toByteArray())
-      .joinToString("") { "%02x".format(it) }
-  } catch (_: Exception) {
-    null
+  private fun signerSha256(): String? {
+    // signingInfo is API 28; the module floor is 30, but never touch it unguarded.
+    if (Build.VERSION.SDK_INT < 28) return null
+    return try {
+      val info = app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+      val signer = info.signingInfo?.apkContentsSigners?.firstOrNull() ?: return null
+      MessageDigest.getInstance("SHA-256").digest(signer.toByteArray())
+        .joinToString("") { "%02x".format(it) }
+    } catch (_: Exception) {
+      null
+    }
   }
 }

@@ -61,15 +61,9 @@ class PairedMacsTest {
   @Test
   fun refusesARecordWithoutIdentityFields() {
     val store = PairedMacs(MapStore())
-    assertThrows(IllegalArgumentException::class.java) {
-      store.save(mac().copy(recognitionKey = null))
-    }
-    assertThrows(IllegalArgumentException::class.java) {
-      store.save(mac().copy(recognitionKey = ByteArray(8)))
-    }
-    assertThrows(IllegalArgumentException::class.java) {
-      store.save(mac().copy(name = " "))
-    }
+    assertThrows(IllegalArgumentException::class.java) { store.save(mac().copy(recognitionKey = null)) }
+    assertThrows(IllegalArgumentException::class.java) { store.save(mac().copy(recognitionKey = ByteArray(8))) }
+    assertThrows(IllegalArgumentException::class.java) { store.save(mac().copy(name = " ")) }
     assertTrue(store.list().isEmpty())
   }
 
@@ -87,23 +81,30 @@ class PairedMacsTest {
     val store = PairedMacs(MapStore())
     store.save(mac())
     val other = ByteArray(32) { 9 }
-    val error = assertThrows(IllegalArgumentException::class.java) { store.save(mac(fp = other)) }
+    val error = assertThrows(IllegalStateException::class.java) { store.save(mac(fp = other)) }
     assertEquals("identity-mismatch", error.message)
     assertEquals(1, store.list().size)
   }
 
   @Test
-  fun dropsCorruptRecordsInsteadOfTrustingThem() {
-    val store = PairedMacs(MapStore(
-      mapOf(
-        PairedMacs.KEY to "[" +
-          "{\"macID\":\"$macID\",\"name\":\"Bad\",\"fingerprint\":\"AAAA\",\"recognitionKey\":\"${B64u.encode(recognition)}\"}," +
-          "{\"macID\":\"WRONG\",\"name\":\"Forged\",\"fingerprint\":\"${B64u.encode(fingerprint)}\",\"recognitionKey\":\"${B64u.encode(recognition)}\"}," +
-          "{\"macID\":\"$macID\",\"name\":\"NoRecognition\",\"fingerprint\":\"${B64u.encode(fingerprint)}\"}" +
-          "]",
-      ),
-    ))
+  fun aMalformedStoreFailsClosedInsteadOfReadingEmpty() {
+    val store = PairedMacs(MapStore(mapOf(PairedMacs.KEY to "[{\"macID\":\"$macID\"}]")))
+    assertThrows(StorageUnreadable::class.java) { store.list() }
+    // A save cannot silently overwrite the unreadable records.
+    assertThrows(StorageUnreadable::class.java) { store.save(mac()) }
+    // Only an explicit reset clears it.
+    assertTrue(store.forgetAll())
     assertTrue(store.list().isEmpty())
+  }
+
+  @Test
+  fun anUnreadableFileFailsClosedInsteadOfReadingEmpty() {
+    val prefs = MapStore()
+    prefs.unreadable = true
+    val store = PairedMacs(prefs)
+    assertThrows(StorageUnreadable::class.java) { store.list() }
+    assertThrows(StorageUnreadable::class.java) { store.save(mac()) }
+    assertTrue(store.forgetAll())
   }
 
   @Test
