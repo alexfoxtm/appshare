@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Network
+import os
 
 private enum ProbeError: Error { case socket, unexpectedSuccess }
 
@@ -134,9 +135,10 @@ private struct MirrorLiveTransportProbe {
   private static func transport(
     _ peer: Peer, writeTimeout: Duration = .seconds(2), pictureSink: MirrorLivePictureSink? = nil
   ) -> MirrorLiveTransport {
-    MirrorLiveTransport(dial: { id, deadline in
-      precondition(id == "paired" && ContinuousClock.now < deadline)
-      return try await peer.dial()
+    MirrorLiveTransport(dial: { id, deadline, isCurrent in
+      precondition(id == "paired" && ContinuousClock.now < deadline && isCurrent())
+      let connection = try await peer.dial()
+      return MirrorAuthenticatedConnection(connection: connection, close: { connection.forceCancel() })
     }, hello: MirrorNegotiatedHello(appVersion: "0.7", protocolVersion: 1),
       pictureSink: pictureSink, writeTimeout: writeTimeout)
   }
@@ -299,11 +301,15 @@ private struct MirrorLiveTransportProbe {
       let waiting = AsyncStream<Void>.makeStream()
       var wait = waiting.stream.makeAsyncIterator()
       let gate = LateGate()
-      let late = MirrorLiveTransport(dial: { _, _ in
+      let closes = OSAllocatedUnfairLock(initialState: 0)
+      let late = MirrorLiveTransport(dial: { _, _, _ in
         let connection = try await peer.dial()
         waiting.continuation.yield(())
         await gate.wait()
-        return connection
+        return MirrorAuthenticatedConnection(connection: connection, close: {
+          closes.withLock { $0 += 1 }
+          connection.forceCancel()
+        })
       }, hello: MirrorNegotiatedHello(), openTimeout: cancel ? .seconds(2) : .milliseconds(180))
       let open = Task {
         try await late.open(macId: "paired", owner: 5, onMessage: { _ in preconditionFailure("late message") },
@@ -314,6 +320,7 @@ private struct MirrorLiveTransportProbe {
       try await mustFail { _ = try await open.value }
       gate.release()
       try await Task.detached { try peer.expectClosed() }.value
+      precondition(closes.withLock { $0 } == 1)
     }
   }
 

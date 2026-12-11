@@ -1,0 +1,69 @@
+import AppShareNetwork
+import CoreFoundation
+import Foundation
+
+@MainActor
+final class MirrorHomeBinding {
+  private final class MountedView {
+    weak var view: AppShareMirrorView?
+
+    init(_ view: AppShareMirrorView) { self.view = view }
+  }
+
+  private let handoff: MirrorLiveHandoff.Made
+  private weak var session: MirrorSession?
+  private var mounted: [MountedView] = []
+
+  private init(handoff: MirrorLiveHandoff.Made, session: MirrorSession) {
+    self.handoff = handoff
+    self.session = session
+  }
+
+  static func install(
+    session: MirrorSession, info: [String: Any], device: String,
+    dial: @escaping MirrorLocalDialer
+  ) -> MirrorHomeBinding? {
+    guard let flag = info["AppShareMirrorLiveEnabled"] as? NSNumber,
+      CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue,
+      let version = info["CFBundleShortVersionString"] as? String,
+      !version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      let build = info["CFBundleVersion"] as? String,
+      !build.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      let handoff = MirrorLiveHandoff.make(session: session)
+    else { return nil }
+    session.transport = MirrorLiveTransport(
+      dial: dial, hello: MirrorNegotiatedHello(appVersion: version, build: build, protocolVersion: 1, device: device),
+      pictureSink: handoff.sink, isCurrentOwner: { [weak session] in session?.isCurrent(owner: $0) == true })
+    return MirrorHomeBinding(handoff: handoff, session: session)
+  }
+
+  static func dial(macId: String, deadline: ContinuousClock.Instant, isCurrent: @escaping @Sendable () -> Bool)
+    async throws -> MirrorAuthenticatedConnection
+  {
+    do {
+      let opened = try await HomeMirrorRoute.shared.open(macId: macId, deadline: deadline, isCurrent: isCurrent)
+      guard let connection = opened.session.connectionIfCurrent() else {
+        opened.close()
+        throw MirrorModuleError.homeRouteUnavailable
+      }
+      return MirrorAuthenticatedConnection(
+        connection: connection, isCurrent: { opened.session.connectionIfCurrent() != nil }, close: { opened.close() })
+    } catch HomeMirrorRouteError.unavailable {
+      throw MirrorModuleError.homeRouteUnavailable
+    } catch HomeMirrorRouteError.ambiguous {
+      throw MirrorModuleError.homeRouteAmbiguous
+    }
+  }
+
+  func windowChanged(for view: AppShareMirrorView) {
+    mounted.removeAll { $0.view == nil || $0.view === view }
+    if view.window != nil {
+      mounted.append(MountedView(view))
+    }
+    if let host = session?.liveViewHost, host.window != nil {
+      if host === view { view.attach() }
+      return
+    }
+    handoff.ingress.host(in: mounted.first?.view)
+  }
+}

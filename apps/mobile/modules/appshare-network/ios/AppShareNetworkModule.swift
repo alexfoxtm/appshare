@@ -60,7 +60,8 @@ import UIKit
 public final class AppShareNetworkModule: Module {
     /// The single serialized ownership boundary for the store and for UI
     /// success. All `cachedMacs` access happens here.
-    private let boundary = DispatchQueue(label: "dev.appshare.network-boundary")
+    private static let storeBoundary = DispatchQueue(label: "dev.appshare.network-boundary")
+    private var boundary: DispatchQueue { Self.storeBoundary }
     private var cachedMacs: [PairedMac]?
     private var didReconcileRestore = false
     private let coordinator = PairingCoordinator()
@@ -147,6 +148,25 @@ public final class AppShareNetworkModule: Module {
     }
 
     // MARK: - Store (single boundary; no legacy migration)
+
+    // Cold Home entry needs the exact saved owner even before getMacs has run.
+    // Publish the existing canonical snapshot in memory without repairing the store.
+    static func savedHomeOwner(macId: String) async -> PairedMacs.Authorization? {
+        await withCheckedContinuation { continuation in
+            storeBoundary.async {
+                let persisted = UserDefaults.standard.string(forKey: PairedMacs.storageKey)
+                let records = PairedMacs.decode(persisted)
+                guard records.filter({ $0.macID == macId }).count == 1,
+                      !DeviceIdentity.knownMissing() else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                _ = PairedMacs.encode(records)
+                let owner = PairedMacs.captureAuthorizations().first { $0.record.macID == macId }
+                continuation.resume(returning: owner)
+            }
+        }
+    }
 
     private func loadMacs() -> [PairedMac] {
         boundary.sync { loadLocked() }
