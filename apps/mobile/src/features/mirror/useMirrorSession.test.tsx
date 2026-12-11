@@ -14,7 +14,6 @@ import type {
   ShareState,
   Sources,
 } from "../../../modules/appshare-mirror/src/index.ts";
-import type { MirrorActionResult } from "./useMirrorSession";
 
 // NOTE: no static import of the hook module here. The contract caches the
 // native module in module state, so each test resets the registry and
@@ -61,7 +60,6 @@ const mocks = vi.hoisted(() => ({
       shareScreen: Deferred<void>;
       stopSharing: Deferred<void>;
       disconnect: Deferred<void>;
-      confirmShare: Deferred<ShareState>;
     };
   } | null,
 }));
@@ -121,10 +119,11 @@ function makeApi() {
     shareScreen: deferred<void>(),
     stopSharing: deferred<void>(),
     disconnect: deferred<void>(),
-    confirmShare: deferred<ShareState>(),
   };
   let connectionCalls = 0;
-  let shareCalls = 0;
+  let focusSequence = 0;
+  let currentFocus: string | undefined;
+  let onRouteInactive: (() => void) | undefined;
   const api = {
     startDiscovery: async () => {},
     stopDiscovery: async () => {},
@@ -153,11 +152,23 @@ function makeApi() {
       return connectionCalls === 1 ? snapshot.connection.promise : Promise.resolve(live.connection);
     },
     getSources: () => snapshot.sources.promise,
-    shareRoute: async (owner: string) => {
+    beginRouteFocus: () => (currentFocus = `focus-${++focusSequence}`),
+    endRouteFocus: (focus: string) => {
+      if (currentFocus === focus) currentFocus = undefined;
+    },
+    subscribeToRouteInactive: (retire: () => void) => {
+      onRouteInactive = retire;
+      return () => {
+        onRouteInactive = undefined;
+      };
+    },
+    blur: () => onRouteInactive?.(),
+    shareRoute: async (owner: string, focus: string) => {
       if (owner !== currentAttempt) throw { code: "superseded" };
       calls.push("shareScreen");
       if (rejectShare.value !== null) throw rejectShare.value;
       await gates.shareScreen.promise;
+      if (currentFocus !== focus) throw { code: "cancelled" };
     },
     requestWindowChoices: async () => ({
       offerId: "",
@@ -175,10 +186,7 @@ function makeApi() {
       calls.push("stopSharing");
       await gates.stopSharing.promise;
     },
-    getShareState: () => {
-      shareCalls += 1;
-      return shareCalls === 1 ? snapshot.share.promise : gates.confirmShare.promise;
-    },
+    getShareState: () => snapshot.share.promise,
     addListener: (event: string, listener: Listener) => {
       listeners[event]?.push(listener);
       return { remove: () => {} };
@@ -222,7 +230,7 @@ function setup() {
   const root = createRoot(container as unknown as HTMLElement);
   let latest: ReturnType<UseMirrorSession> | null = null;
   function Probe() {
-    latest = useMirrorSession(MAC_A, api.flags.active);
+    latest = useMirrorSession(MAC_A, api.flags.active, undefined, api.subscribeToRouteInactive);
     return null;
   }
   return {
@@ -301,59 +309,38 @@ it("keeps explicit teardown reachable while a share request awaits its first fra
       harness.api.gates.stopSharing.resolve();
       harness.api.gates.disconnect.resolve();
       harness.api.gates.shareScreen.resolve();
-      harness.api.gates.confirmShare.resolve({ phase: "none" } as ShareState);
     })(),
   );
   expect(stopResult).toBeNull();
   // The share still completes afterwards instead of being cancelled.
-  expect(shareResult).toMatchObject({
-    ok: true,
-    confirmed: { phase: "none" },
-    token: { owner: "owner-a" },
-  });
+  expect(shareResult).toEqual({ ok: true });
   expect(harness.api.calls).toEqual(["shareScreen", "stopSharing", "disconnect"]);
   await harness.dispose();
 });
 
-it("drops a delayed share confirmation when focus or the same Mac's owner changes", async () => {
-  const sharing: ShareState = {
-    phase: "sharing",
-    target: "screen",
-    displayId: "d1",
-    picture: { width: 640, height: 480 },
-  };
+it("retires an in-flight share synchronously on blur without losing the connected owner", async () => {
   const harness = setup();
   await harness.ready();
   await harness.render();
   await resolveSnapshot({ api: harness.api });
   harness.api.live.connection = connectedA;
-  let result: MirrorActionResult | undefined;
-  const startShare = () =>
-    act(async () => {
-      result = undefined;
-      void harness
-        .latest()
-        .shareRoute({ target: "screen", displayId: "d1" })
-        .then((value) => {
-          result = value;
-        });
-    });
+  const selection = { target: "screen", displayId: "d1" } as const;
   try {
-    await startShare();
+    let result: unknown;
+    await act(async () => {
+      void harness.latest().shareRoute(selection).then((value) => {
+        result = value;
+      });
+    });
+    expect(harness.api.calls).toEqual(["shareScreen"]);
+    // Navigation can blur and refocus before React commits a focus change.
+    harness.api.blur();
     await act(async () => harness.api.gates.shareScreen.resolve());
-    harness.api.flags.active = false;
-    await harness.rerender();
-    harness.api.flags.active = true;
-    await harness.rerender();
-    await act(async () => harness.api.gates.confirmShare.resolve(sharing));
-    expect(result).toMatchObject({ ok: true, confirmed: null });
-
-    harness.api.gates.confirmShare = deferred<ShareState>();
-    await startShare();
-    // The native getter sees the replacement before the connection event arrives.
-    harness.api.live.connection = { ...connectedA, owner: "replacement" };
-    await act(async () => harness.api.gates.confirmShare.resolve(sharing));
-    expect(result).toMatchObject({ ok: true, confirmed: null });
+    expect(result).toMatchObject({ ok: false });
+    expect(harness.latest().connection).toEqual(connectedA);
+    await act(async () => {
+      expect(await harness.latest().shareRoute(selection)).toEqual({ ok: true });
+    });
   } finally {
     await harness.dispose();
   }

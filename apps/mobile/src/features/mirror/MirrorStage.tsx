@@ -68,7 +68,7 @@ import {
 } from "./mirrorSpaces.ts";
 import { describeCloseReason, describeMirrorError, describeShareEndReason } from "./mirrorCopy";
 import { useMirrorPosture } from "./useMirrorPosture";
-import { useMirrorSession, type MirrorActionResult } from "./useMirrorSession";
+import { useMirrorSession } from "./useMirrorSession";
 
 function useScreenReaderEnabled(): boolean {
   const [enabled, setEnabled] = useState(false);
@@ -91,6 +91,7 @@ export function MirrorStage(props: {
   /** The app and route are in front; a session connects only then. */
   readonly active: boolean;
   readonly isRouteActive: () => boolean;
+  readonly subscribeToRouteInactive: (retire: () => void) => () => void;
   readonly onClose: () => void;
   /**
    * Owner-bound Spaces handoff. Absent in this lane: no native input is
@@ -119,7 +120,12 @@ export function MirrorStage(props: {
   const [fitAvailable, setFitAvailable] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const session = useMirrorSession(props.macId, props.active, props.isRouteActive);
+  const session = useMirrorSession(
+    props.macId,
+    props.active,
+    props.isRouteActive,
+    props.subscribeToRouteInactive,
+  );
   /** Getter-failure lines dismiss independently of action notices. */
   const [errorDismissed, setErrorDismissed] = useState(false);
   useEffect(() => {
@@ -305,14 +311,6 @@ export function MirrorStage(props: {
     }
   };
 
-  const announceConfirmed = ({ confirmed, token }: Extract<MirrorActionResult, { ok: true }>) => {
-    if (screenReader && confirmed?.phase === "sharing" && session.isActionCurrent(token)) {
-      AccessibilityInfo.announceForAccessibility(
-        `Sharing ${describeShareTarget(confirmed, sessionRef.current.sources)}`,
-      );
-    }
-  };
-
   const exitAfterDisconnect = () => {
     leavingRef.current = true;
     props.onClose();
@@ -321,9 +319,6 @@ export function MirrorStage(props: {
   const handleFit = () => {
     void viewRef
       .current?.fit({ animated: true })
-      .then(() => {
-        if (screenReader) AccessibilityInfo.announceForAccessibility("Fit");
-      })
       .catch((error: unknown) => {
         // Newer bases normalize rejections to plain {code, message} objects;
         // the code picks fixed local copy, never the bridge message.
@@ -577,9 +572,7 @@ export function MirrorStage(props: {
                 void session.shareRoute({ target: "screen", displayId }).then((result) => {
                   if (!result.ok) {
                     setNotice(result.message);
-                    return;
                   }
-                  announceConfirmed(result);
                 });
               }}
               onShareWindowId={(windowId) => {
@@ -587,9 +580,7 @@ export function MirrorStage(props: {
                 void session.shareRoute({ target: "windowId", windowId }).then((result) => {
                   if (!result.ok) {
                     setNotice(result.message);
-                    return;
                   }
-                  announceConfirmed(result);
                 });
               }}
               onShareWindowChoice={({ offerId, choiceId }) => {
@@ -600,7 +591,6 @@ export function MirrorStage(props: {
                     return;
                   }
                   setPopoverOpen(false);
-                  announceConfirmed(result);
                 });
               }}
               requestWindowChoices={session.requestWindowChoices}
@@ -629,13 +619,6 @@ export function MirrorStage(props: {
             accessibilityLabel={shareTitle ? `Mac screen, ${shareTitle}` : "Mac screen"}
             accessibilityRole="image"
             onViewportChange={(event) => setFitAvailable(event.nativeEvent.fitAvailable)}
-            onPictureReady={() => {
-              if (screenReader) {
-                AccessibilityInfo.announceForAccessibility(
-                  shareTitle ? `Sharing ${shareTitle}` : "Mac screen ready",
-                );
-              }
-            }}
             style={{ flex: 1 }}
           />
         ) : (

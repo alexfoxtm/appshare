@@ -19,7 +19,10 @@ private final class RouteSignal {
 @MainActor
 private final class RouteLink: MirrorLink {
   let closing = RouteSignal()
-  let wrote = RouteSignal()
+  var wrote = RouteSignal()
+  let enteredWrite = RouteSignal()
+  var holdWrite: RouteSignal?
+  var writeCount = 0
   let owner: Int
   let receive: (MirrorInbound) -> Void
   var holdClose: RouteSignal?
@@ -31,14 +34,30 @@ private final class RouteLink: MirrorLink {
   }
 
   func send(
-    kind: MirrorWireKind, payload: Data?, authorize: @escaping @MainActor () -> Bool
+    kind: MirrorWireKind, payload: Data?, commit: @escaping MirrorWriteCommit
   ) async throws {
-    if kind == .viewerModeRequest && authorize() { wrote.fire() }
+    if kind == .viewerModeRequest, let holdWrite {
+      enteredWrite.fire()
+      await holdWrite.wait()
+    }
+    guard commit({
+      if kind == .viewerModeRequest {
+        writeCount += 1
+        wrote.fire()
+      }
+    }) else { throw MirrorLiveTransportError.unauthorized }
   }
 
   func offerScreen() {
-    let offer = #"{"macName":"Fixture","windows":[],"viewerModes":{"generation":"11111111-1111-4111-8111-111111111111","offered":["mirror"]}}"#
-    receive(MirrorInbound(owner: owner, kind: .windowList, payload: Data(offer.utf8)))
+    list(#"{"macName":"Fixture","windows":[],"viewerModes":{"generation":"11111111-1111-4111-8111-111111111111","offered":["mirror"]}}"#)
+  }
+
+  func grantScreen() {
+    list(#"{"macName":"Fixture","windows":[],"viewerModes":{"generation":"22222222-2222-4222-8222-222222222222","offered":["mirror"],"active":"mirror","mirror":{"displays":[{"id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","name":"Fixture"}],"display":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","canControl":false,"pictureScope":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"}}}"#)
+  }
+
+  private func list(_ json: String) {
+    receive(MirrorInbound(owner: owner, kind: .windowList, payload: Data(json.utf8)))
   }
 
   func close() async {
@@ -105,7 +124,56 @@ struct MirrorRouteOwnerProbe {
       check(failure.code == "superseded", "Replacement rejects the retired owner's share choice")
     }
     check(session.ownerToken == replacement && newLink.closes == 0, "Stale choice leaves the replacement intact")
-    let share = Task { try await session.shareScreen(displayId: nil, expectedOwner: replacement) }
+    let blurred = MirrorRouteFocus(macId: "A")
+    let holdWrite = RouteSignal()
+    newLink.holdWrite = holdWrite
+    let delayedShare = Task {
+      try await session.shareScreen(displayId: nil, expectedOwner: replacement, focus: blurred)
+    }
+    await newLink.enteredWrite.wait()
+    blurred.retire()
+    let refocused = MirrorRouteFocus(macId: "A")
+    newLink.holdWrite = nil
+    holdWrite.fire()
+    do {
+      try await delayedShare.value
+      preconditionFailure("A held request committed after blur and refocus")
+    } catch let failure as MirrorModuleError {
+      check(failure.code == "cancelled", "The final handoff rejects the retired focus before actor cleanup")
+    }
+    check(newLink.writeCount == 0 && session.ownerToken == replacement && newLink.closes == 0,
+      "Blur leaves the connection intact and sends no request")
+
+    let foreignFocus = MirrorRouteFocus(macId: "B")
+    for (focus, code) in [(blurred, "cancelled"), (foreignFocus, "superseded")] {
+      do {
+        try await session.shareScreen(displayId: nil, expectedOwner: replacement, focus: focus)
+        preconditionFailure("A retired focus or foreign peer was admitted")
+      } catch let failure as MirrorModuleError {
+        check(failure.code == code, "Admission rejects the retired focus and the wrong peer")
+      }
+    }
+
+    let share = Task {
+      try await session.shareScreen(displayId: nil, expectedOwner: replacement, focus: refocused)
+    }
+    await newLink.wrote.wait()
+    check(newLink.writeCount == 1, "The new focus can use the original unspent offer")
+    refocused.retire()
+    session.retireRouteFocus(refocused)
+    newLink.grantScreen()
+    let grant = session.pictureGrant(owner: newLink.owner)!
+    let size = MirrorGeometry.Size(width: 640, height: 480)
+    let staleGrant = MirrorSession.PictureGrant(owner: grant.owner, generation: grant.generation - 1, scope: grant.scope)
+    check(!session.surfaceAccepted(staleGrant, sequence: 1, size: size), "A retired generation cannot confirm pixels")
+    check(session.surfaceAccepted(grant, sequence: 1, size: size), "The exact grant can finish the already committed share")
+    try await share.value
+
+    let finalFocus = MirrorRouteFocus(macId: "A")
+    newLink.wrote = RouteSignal()
+    let regrant = Task {
+      try await session.shareScreen(displayId: nil, expectedOwner: replacement, focus: finalFocus)
+    }
     await newLink.wrote.wait()
 
     await session.releaseRoute(first)
@@ -118,8 +186,8 @@ struct MirrorRouteOwnerProbe {
 
     await session.stopSharingRoute(replacement)
     do {
-      try await share.value
-      preconditionFailure("Stop left a pending picture running")
+      try await regrant.value
+      preconditionFailure("Stop left a pending regrant running")
     } catch let failure as MirrorModuleError {
       check(failure.code == "cancelled", "Current owner Stop settles its pending share")
     }

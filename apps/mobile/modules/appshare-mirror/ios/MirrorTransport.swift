@@ -316,14 +316,28 @@ struct MirrorInbound {
 /// Recheck authorization at write admission, after any adapter-side wait
 /// and immediately before committing a packet. Call once per packet.
 /// A closed link rejects writes and close is idempotent.
+typealias MirrorWriteCommit = @MainActor (_ write: () -> Void) -> Bool
+
 @MainActor
 protocol MirrorLink: AnyObject {
   func send(
-    kind: MirrorWireKind, payload: Data?, authorize: @escaping @MainActor () -> Bool
+    kind: MirrorWireKind, payload: Data?, commit: @escaping MirrorWriteCommit
   ) async throws
   /// Revoke this link and cancel its queued writes before returning within
   /// the adapter's bounded close deadline. Safe to call more than once.
   func close() async
+}
+
+extension MirrorLink {
+  func send(
+    kind: MirrorWireKind, payload: Data?, authorize: @escaping @MainActor () -> Bool
+  ) async throws {
+    try await send(kind: kind, payload: payload, commit: { write in
+      guard authorize() else { return false }
+      write()
+      return true
+    })
+  }
 }
 
 @MainActor

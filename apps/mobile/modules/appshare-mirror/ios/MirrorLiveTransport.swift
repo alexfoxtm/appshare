@@ -170,7 +170,7 @@ private final class MirrorLiveSocket: MirrorLink {
     let id: UUID
     let cancellation: WriteCancellation
     let bytes: Data
-    let authorize: @MainActor () -> Bool
+    let commit: MirrorWriteCommit
     let deadline: ContinuousClock.Instant
     let completion: CheckedContinuation<Void, Error>
   }
@@ -213,7 +213,11 @@ private final class MirrorLiveSocket: MirrorLink {
   func sendHello(
     _ payload: Data, deadline: ContinuousClock.Instant, authorize: @escaping @MainActor () -> Bool
   ) async throws {
-    try await write(kind: .hello, payload: payload, deadline: deadline, authorize: authorize)
+    try await write(kind: .hello, payload: payload, deadline: deadline, commit: { write in
+      guard authorize() else { return false }
+      write()
+      return true
+    })
   }
 
   func startReading() {
@@ -221,18 +225,18 @@ private final class MirrorLiveSocket: MirrorLink {
     readHeader()
   }
 
-  func send(kind: MirrorWireKind, payload: Data?, authorize: @escaping @MainActor () -> Bool)
+  func send(kind: MirrorWireKind, payload: Data?, commit: @escaping MirrorWriteCommit)
     async throws
   {
     guard reading, kind != .hello else { throw MirrorLiveTransportError.invalidPacket }
     try await write(
       kind: kind, payload: payload ?? Data(), deadline: .now.advanced(by: writeTimeout),
-      authorize: authorize)
+      commit: commit)
   }
 
   private func write(
     kind: MirrorWireKind, payload: Data, deadline: ContinuousClock.Instant,
-    authorize: @escaping @MainActor () -> Bool
+    commit: @escaping MirrorWriteCommit
   ) async throws {
     let id = UUID()
     let cancellation = WriteCancellation()
@@ -251,7 +255,7 @@ private final class MirrorLiveSocket: MirrorLink {
       try await withCheckedThrowingContinuation { continuation in
         queued = Write(
           id: id, cancellation: cancellation, bytes: packet,
-          authorize: authorize, deadline: deadline, completion: continuation)
+          commit: commit, deadline: deadline, completion: continuation)
         advanceWriter()
       }
     } onCancel: {
@@ -276,21 +280,24 @@ private final class MirrorLiveSocket: MirrorLink {
       fail()
       return
     }
-    guard next.authorize() else {
+    let id = next.id
+    let deadline = next.deadline
+    var handedOff = false
+    guard next.commit({
+      active = next
+      guard !next.cancellation.isCancelled, ContinuousClock.now < deadline else { return }
+      handedOff = true
+      connection.send(content: next.bytes, completion: .contentProcessed { [weak self] error in
+        Task { @MainActor in self?.writeFinished(id, error: error) }
+      })
+    }) else {
       next.completion.resume(throwing: MirrorLiveTransportError.unauthorized)
       return
     }
-    active = next
-    guard !next.cancellation.isCancelled, ContinuousClock.now < next.deadline else {
+    if !handedOff {
       fail(next.cancellation.isCancelled ? CancellationError() : MirrorLiveTransportError.timeout)
       return
     }
-    let id = next.id
-    let deadline = next.deadline
-    // There is no wait between authorization and handing the packet to Network.framework.
-    connection.send(content: next.bytes, completion: .contentProcessed { [weak self] error in
-      Task { @MainActor in self?.writeFinished(id, error: error) }
-    })
     timer = Task { [weak self] in
       do { try await Task.sleep(until: deadline, clock: .continuous) }
       catch { return }

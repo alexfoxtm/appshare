@@ -32,8 +32,8 @@ const emptySources: Sources = {
   siblings: [],
 };
 
-export type MirrorActionResult =
-  | { readonly ok: true; readonly confirmed: ShareState | null; readonly token: MirrorActionToken }
+type MirrorActionResult =
+  | { readonly ok: true }
   | { readonly ok: false; readonly message: string };
 
 export type MirrorActionToken = {
@@ -64,7 +64,12 @@ function unavailableLine(sources: Sources): string | null {
   return null;
 }
 
-export function useMirrorSession(macId: string, active = true, isRouteActive?: () => boolean) {
+export function useMirrorSession(
+  macId: string,
+  active = true,
+  isRouteActive?: () => boolean,
+  subscribeToRouteInactive?: (retire: () => void) => () => void,
+) {
   const [snapshot, setSnapshot] = useState<MirrorSessionSnapshot>({
     connection: null,
     sources: null,
@@ -80,6 +85,7 @@ export function useMirrorSession(macId: string, active = true, isRouteActive?: (
   /** Latest connection seen by an event or a getter, across effect runs. */
   const connectionRef = useRef<ConnectionState | null>(null);
   const attemptRef = useRef<string | null>(null);
+  const routeFocusRef = useRef<string | undefined>(undefined);
   const activeRef = useRef(active);
   const connectAttemptedRef = useRef(false);
   const tryConnectRef = useRef<() => void>(() => {});
@@ -88,6 +94,13 @@ export function useMirrorSession(macId: string, active = true, isRouteActive?: (
     [isRouteActive],
   );
 
+  const retireRouteFocus = useCallback(() => {
+    genRef.current += 1;
+    const focus = routeFocusRef.current;
+    routeFocusRef.current = undefined;
+    if (focus !== undefined) getAppShareMirror().endRouteFocus(focus);
+  }, []);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes native route admission with focus
   useLayoutEffect(() => {
     activeRef.current = active;
@@ -95,7 +108,7 @@ export function useMirrorSession(macId: string, active = true, isRouteActive?: (
       tryConnectRef.current();
       return;
     }
-    genRef.current += 1;
+    retireRouteFocus();
     const attempt = attemptRef.current;
     const live = connectionRef.current;
     if (attempt !== null && !(live?.phase === "connected" && live.owner === attempt)) {
@@ -103,18 +116,23 @@ export function useMirrorSession(macId: string, active = true, isRouteActive?: (
       releaseAttempt(attempt);
       setSnapshot((prev) => ({ ...prev, error: m(msg("Mirror paused. Try again to connect.")) }));
     }
-  }, [active, macId]);
+  }, [active, macId, retireRouteFocus]);
+
+  useLayoutEffect(
+    () => subscribeToRouteInactive?.(retireRouteFocus),
+    [retireRouteFocus, subscribeToRouteInactive],
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases the exact native attempt on removal
   useLayoutEffect(() => {
     return () => {
       activeRef.current = false;
-      genRef.current += 1;
+      retireRouteFocus();
       const attempt = attemptRef.current;
       attemptRef.current = null;
       if (attempt !== null) releaseAttempt(attempt);
     };
-  }, [macId]);
+  }, [macId, retireRouteFocus]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the native session subscription in step while the route mounts
   useEffect(() => {
@@ -289,23 +307,28 @@ export function useMirrorSession(macId: string, active = true, isRouteActive?: (
       }
       const blocked = await checkOwnership(token);
       if (blocked !== null) return { ok: false, message: blocked };
+      if (!isActionCurrent(token)) {
+        return { ok: false, message: "The connection changed. Nothing was sent." };
+      }
       if (token.owner === undefined) {
         return { ok: false, message: "This Mac is no longer connected. Nothing was sent." };
       }
       setActing(true);
       try {
         const api = getAppShareMirror();
-        await api.shareRoute(token.owner, selection);
-        const share = await api.getShareState().catch(() => null);
-        const confirmed = share !== null && (await checkOwnership(token)) === null ? share : null;
-        return { ok: true, confirmed, token };
+        const focus = (routeFocusRef.current ??= api.beginRouteFocus(token.macId));
+        if (focus === undefined) {
+          return { ok: false, message: "Could not confirm the connection. Nothing was sent." };
+        }
+        await api.shareRoute(token.owner, focus, selection);
+        return { ok: true };
       } catch (value) {
         return { ok: false, message: toMessage(value) };
       } finally {
         setActing(false);
       }
     },
-    [captureToken, checkOwnership, renderedOwner],
+    [captureToken, checkOwnership, isActionCurrent, renderedOwner],
   );
 
   const requestWindowChoices = useCallback(
@@ -358,7 +381,6 @@ export function useMirrorSession(macId: string, active = true, isRouteActive?: (
     disconnecting,
     reload,
     captureToken,
-    isActionCurrent,
     shareRoute,
     requestWindowChoices,
     stopAndDisconnect,

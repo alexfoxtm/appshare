@@ -28,6 +28,19 @@ export function MirrorRouteScreen(props: {
   const appActive = useSyncExternalStore(subscribeToAppState, appIsActive);
   const [available, setAvailable] = useState<boolean | null>(null);
   const isRouteActive = useCallback(() => navigation.isFocused() && appIsActive(), [navigation]);
+  const subscribeToRouteInactive = useCallback(
+    (retire: () => void) => {
+      const unsubscribe = navigation.addListener("blur", retire);
+      const subscription = AppState.addEventListener("change", (state) => {
+        if (state !== "active") retire();
+      });
+      return () => {
+        unsubscribe();
+        subscription.remove();
+      };
+    },
+    [navigation],
+  );
   const onClose = () => {
     if (navigation.canGoBack()) navigation.goBack();
     else navigation.navigate("Connections");
@@ -66,6 +79,7 @@ export function MirrorRouteScreen(props: {
       macId={props.route.params.macId}
       active={isFocused && appActive}
       isRouteActive={isRouteActive}
+      subscribeToRouteInactive={subscribeToRouteInactive}
       onClose={onClose}
     />
   );

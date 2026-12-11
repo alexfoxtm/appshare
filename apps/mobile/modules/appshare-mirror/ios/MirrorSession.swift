@@ -66,6 +66,7 @@ final class MirrorSession {
     let deadline: ContinuousClock.Instant
     let continuation: CheckedContinuation<Void, Error>
     let timeout: Task<Void, Never>
+    let focus: MirrorRouteFocus?
     var sent = false
     var grant: PictureGrant?
   }
@@ -77,6 +78,7 @@ final class MirrorSession {
     let deadline: ContinuousClock.Instant
     let continuation: CheckedContinuation<Void, Error>
     let timeout: Task<Void, Never>
+    let focus: MirrorRouteFocus?
     var sent = false
   }
 
@@ -395,9 +397,18 @@ final class MirrorSession {
       && (request.control == (mirror.controlScope != nil))
   }
 
-  func shareScreen(displayId: String?, control: Bool? = nil, expectedOwner: String? = nil) async throws {
+  func shareScreen(
+    displayId: String?, control: Bool? = nil, expectedOwner: String? = nil,
+    focus: MirrorRouteFocus? = nil, isAppActive: @escaping @MainActor () -> Bool = { true }
+  ) async throws {
     try await performShareOperation { id, continuation in
       if let expectedOwner, ownerToken != expectedOwner { throw MirrorModuleError.superseded }
+      if let focus {
+        guard focus.isActive, isAppActive() else { throw MirrorModuleError.cancelled }
+        guard case let .connected(macId, _, _) = connection, macId == focus.macId else {
+          throw MirrorModuleError.superseded
+        }
+      }
       if let failure = connectionOwner.withLock({ $0.admission?.failure }) { throw failure }
       guard !viewOnly || control != true else { throw MirrorModuleError.notOffered }
       guard link != nil else { throw MirrorModuleError.notConnected }
@@ -412,10 +423,12 @@ final class MirrorSession {
       {
         guard pendingShare == nil, pendingRegrant == nil else { throw MirrorModuleError.notOffered }
         reservedGeneration = request.generation
-        beginRegrant(id, request: request, picture: picture, payload: payload, continuation: continuation)
+        beginRegrant(id, request: request, picture: picture, payload: payload,
+          focus: focus, isAppActive: isAppActive, continuation: continuation)
       } else {
         reservedGeneration = request.generation
-        beginShare(id, request: request, payload: payload, continuation: continuation)
+        beginShare(id, request: request, payload: payload,
+          focus: focus, isAppActive: isAppActive, continuation: continuation)
       }
     }
   }
@@ -453,8 +466,21 @@ final class MirrorSession {
     }
   }
 
+  func retireRouteFocus(_ focus: MirrorRouteFocus) {
+    if let pending = pendingShare, pending.focus === focus, !pending.sent {
+      if reservedGeneration == pending.request.generation { reservedGeneration = nil }
+      settleShare(.cancelled)
+      if runningPicture == nil { share = .none }
+      else { enqueueViewport(replay: true) }
+    }
+    if let pending = pendingRegrant, pending.focus === focus, !pending.sent {
+      settleRegrant(.cancelled)
+    }
+  }
+
   private func beginShare(
     _ id: UUID, request: MirrorViewerModeRequest, payload: Data,
+    focus: MirrorRouteFocus?, isAppActive: @escaping @MainActor () -> Bool,
     continuation: CheckedContinuation<Void, Error>
   ) {
     settleRegrant(.superseded)
@@ -464,14 +490,18 @@ final class MirrorSession {
     let deadline = ContinuousClock.now + .seconds(10)
     let timeout = Task { @MainActor [weak self] in
       do { try await ContinuousClock().sleep(until: deadline) } catch { return }
-      guard let self, self.pendingShare?.id == id else { return }
+      guard let self, let pending = self.pendingShare, pending.id == id else { return }
+      if let focus, !pending.sent, !focus.isActive {
+        self.retireRouteFocus(focus)
+        return
+      }
       self.closeConnection(expectedEpoch: owner, reason: "timeout", error: .timeout)
     }
     pendingShare = PendingShare(
       id: id, generation: shareGeneration, request: request,
-      deadline: deadline, continuation: continuation, timeout: timeout)
+      deadline: deadline, continuation: continuation, timeout: timeout, focus: focus)
     if runningPicture == nil { share = .starting(target: "screen") }
-    enqueueWrite(.viewerModeRequest, payload: payload, authorize: { session, committing in
+    enqueueWrite(.viewerModeRequest, payload: payload, focus: focus, isAppActive: isAppActive, authorize: { session, committing in
       guard let pending = session.pendingShare, pending.id == id, !pending.sent,
         ContinuousClock.now < pending.deadline,
         pending.request.generation == session.windowList?.viewerModes?.generation
@@ -480,30 +510,42 @@ final class MirrorSession {
       return true
     }, onFailure: { session in
       guard session.pendingShare?.id == id else { return }
+      if let focus, !focus.isActive || !isAppActive() {
+        session.retireRouteFocus(focus)
+        if session.pendingShare?.id != id { return }
+      }
       session.closeConnection(expectedEpoch: owner, reason: "timeout", error: .timeout)
     })
   }
 
   private func beginRegrant(
     _ id: UUID, request: MirrorViewerModeRequest, picture: PictureGrant, payload: Data,
+    focus: MirrorRouteFocus?, isAppActive: @escaping @MainActor () -> Bool,
     continuation: CheckedContinuation<Void, Error>
   ) {
     let deadline = ContinuousClock.now + .seconds(10)
     let timeout = Task { @MainActor [weak self] in
       do { try await ContinuousClock().sleep(until: deadline) } catch { return }
-      guard let self, self.pendingRegrant?.id == id else { return }
+      guard let self, let pending = self.pendingRegrant, pending.id == id else { return }
+      if let focus, !pending.sent, !focus.isActive {
+        self.retireRouteFocus(focus)
+        return
+      }
       self.settleRegrant(.timeout)
     }
     pendingRegrant = PendingRegrant(
       id: id, request: request, picture: picture,
-      deadline: deadline, continuation: continuation, timeout: timeout)
-    enqueueWrite(.viewerModeRequest, payload: payload, authorize: { session, committing in
+      deadline: deadline, continuation: continuation, timeout: timeout, focus: focus)
+    enqueueWrite(.viewerModeRequest, payload: payload, focus: focus, isAppActive: isAppActive, authorize: { session, committing in
       guard let pending = session.pendingRegrant, pending.id == id, !pending.sent,
         pending.picture == session.runningPicture, ContinuousClock.now < pending.deadline,
         pending.request.generation == session.windowList?.viewerModes?.generation
       else { return false }
       if committing { session.pendingRegrant?.sent = true }
       return true
+    }, onFailure: { session in
+      guard session.pendingRegrant?.id == id, let focus, !focus.isActive || !isAppActive() else { return }
+      session.retireRouteFocus(focus)
     })
   }
 
@@ -525,7 +567,9 @@ final class MirrorSession {
   }
 
   private func enqueueWrite(
-    _ kind: MirrorWireKind, payload: Data?, authorize: @escaping (MirrorSession, _ committing: Bool) -> Bool,
+    _ kind: MirrorWireKind, payload: Data?, focus: MirrorRouteFocus? = nil,
+    isAppActive: @escaping @MainActor () -> Bool = { true },
+    authorize: @escaping (MirrorSession, _ committing: Bool) -> Bool,
     onFailure: ((MirrorSession) -> Void)? = nil
   ) {
     guard let owned = link else { return }
@@ -535,10 +579,27 @@ final class MirrorSession {
       await previous?.value
       guard let self, self.isCurrent(owner: owner), self.link === owned, authorize(self, false) else { return }
       do {
-        try await owned.send(kind: kind, payload: payload) { [weak self] in
-          guard let self, self.isCurrent(owner: owner), self.link === owned else { return false }
-          return authorize(self, true)
-        }
+        try await owned.send(kind: kind, payload: payload, commit: { [weak self] write in
+          guard let self, self.link === owned else { return false }
+          let current = self.connectionOwner.withLock { $0 }
+          guard current.epoch == owner else { return false }
+
+          @MainActor func commit() -> Bool {
+            guard authorize(self, true) else { return false }
+            write()
+            return true
+          }
+
+          if let focus {
+            guard isAppActive() else { return false }
+            return focus.whileActive {
+              if let admission = current.admission { return admission.whileActive { commit() } }
+              return commit()
+            }
+          }
+          guard current.admission?.failure == nil else { return false }
+          return commit()
+        })
       } catch {
         onFailure?(self)
       }
