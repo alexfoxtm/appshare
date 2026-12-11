@@ -133,7 +133,13 @@ it("preserves the account on failed removal and never confirms from another gene
     JSON.stringify({ ok: true, state: "running", peers: [], generation: 10 }),
     // A completed request whose reread is an older generation is stale.
     JSON.stringify({ ok: true, completed: true, generation: 12 }),
-    JSON.stringify({ ok: true, state: "stopped", peers: [], failure: "signed-out", generation: 11 }),
+    JSON.stringify({
+      ok: true,
+      state: "stopped",
+      peers: [],
+      failure: "signed-out",
+      generation: 11,
+    }),
     // Apple-style bare acknowledgement: never completion evidence.
     JSON.stringify({ ok: true }),
     JSON.stringify({ ok: true, state: "needsLogin", peers: [] }),
@@ -180,9 +186,76 @@ it("preserves the account on failed removal and never confirms from another gene
     }).kind,
   ).toBe("confirmed");
   expect(
-    recoverPendingSignOut(10, { kind: "status", status: { ...waitingStatus, generation: 11 } }).kind,
+    recoverPendingSignOut(10, { kind: "status", status: { ...waitingStatus, generation: 11 } })
+      .kind,
   ).toBe("superseded");
   expect(recoverPendingSignOut(10, { kind: "unavailable" }).kind).toBe("unavailable");
+});
+
+it("settles a ticketless Apple sign-out as unconfirmed on a later healthy read and keeps its warning", async () => {
+  const requests: string[] = [];
+  const replies = [
+    // Apple acknowledges the logout with a bare {ok}: no generation.
+    JSON.stringify({ ok: true }),
+    // The immediate reread fails, so nothing is attributable yet.
+    JSON.stringify({ ok: false, error: "network-unavailable" }),
+    // A later healthy read shows the account available again.
+    JSON.stringify({ ok: true, state: "running", peers: [], generation: 7 }),
+  ];
+  const management = createAppShareNetworkManagement(() => ({
+    call: async (request: string) => {
+      requests.push(request);
+      return replies.shift() ?? JSON.stringify({ ok: false, error: "unexpected" });
+    },
+  }));
+
+  const outcome = await management.signOut();
+  expect(outcome.kind).toBe("pending");
+  if (outcome.kind !== "pending") throw new Error("expected pending");
+  expect(outcome.generation).toBeNull();
+
+  const later = await management.readStatus();
+  if (later.kind !== "status") throw new Error("expected status");
+  const recovery = recoverPendingSignOut(outcome.generation, later);
+  expect(recovery.kind).toBe("unconfirmed");
+  if (recovery.kind !== "unconfirmed") throw new Error("expected unconfirmed");
+  // The fresh status still drives the normal UI, including Sign Out.
+  expect(signOutAvailable(recovery.status)).toBe(true);
+  // Exactly one logout was ever sent: recovery never retries it.
+  expect(requests).toEqual([
+    JSON.stringify({ op: "logout" }),
+    JSON.stringify({ op: "status" }),
+    JSON.stringify({ op: "status" }),
+  ]);
+
+  // A correlated terminal confirmation keeps its warning marker for the notice.
+  const confirmed = recoverPendingSignOut(7, {
+    kind: "status",
+    status: {
+      ...recovery.status,
+      signOutFailure: "remote-revocation-unconfirmed",
+    },
+  });
+  expect(confirmed.kind).toBe("confirmed");
+  if (confirmed.kind !== "confirmed") throw new Error("expected confirmed");
+  expect(confirmed.status.signOutFailure).toBe("remote-revocation-unconfirmed");
+});
+
+it("maps an unavailable reread after a logout reply straight to unavailable", async () => {
+  const replies = [
+    // Apple-style acknowledgement, then the module disappears.
+    JSON.stringify({ ok: true }),
+    JSON.stringify({ ok: false, error: "unsupported-os" }),
+    // A failed logout reply whose reread is unavailable maps the same way.
+    JSON.stringify({ ok: false, error: "logout-state" }),
+    JSON.stringify({ ok: false, error: "unsupported-os" }),
+  ];
+  const management = createAppShareNetworkManagement(() => ({
+    call: async () => replies.shift() ?? JSON.stringify({ ok: false, error: "unexpected" }),
+  }));
+
+  expect(await management.signOut()).toEqual({ kind: "unavailable" });
+  expect(await management.signOut()).toEqual({ kind: "unavailable" });
 });
 
 it("treats a missing or unsupported native API as unavailable", async () => {

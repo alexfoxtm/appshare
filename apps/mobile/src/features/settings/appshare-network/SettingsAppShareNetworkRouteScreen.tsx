@@ -19,6 +19,7 @@ import {
   type AppShareAccountStatus,
   type AppShareSignOutResult,
   type AppShareStatusRead,
+  type PendingSignOutRecovery,
 } from "./appshareNetworkManagement";
 import { appShareNetworkContentPadding } from "./appshareNetworkLayout";
 import { useAppShareNetworkManagement } from "./useAppShareNetworkManagement";
@@ -55,8 +56,17 @@ export function SettingsAppShareNetworkRouteScreen() {
   const [read, setRead] = useState<AppShareStatusRead | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   /** A logout ticket kept until exact terminal evidence or explicit recovery. */
-  const [pendingSignOut, setPendingSignOut] = useState<{ readonly generation: number | null } | null>(
-    null,
+  const [pendingSignOut, setPendingSignOut] = useState<{
+    readonly generation: number | null;
+  } | null>(null);
+  /** Async callbacks read the ticket here, so focus refresh is not re-triggered by it. */
+  const pendingSignOutRef = useRef<{ readonly generation: number | null } | null>(null);
+  const updatePendingSignOut = useCallback(
+    (next: { readonly generation: number | null } | null) => {
+      pendingSignOutRef.current = next;
+      setPendingSignOut(next);
+    },
+    [],
   );
   const [notice, setNotice] = useState<string | null>(null);
   const mounted = useRef(true);
@@ -81,6 +91,41 @@ export function SettingsAppShareNetworkRouteScreen() {
     setRead({ kind: "status", status });
   }, []);
 
+  const settleSignOut = useCallback(
+    (recovery: PendingSignOutRecovery) => {
+      switch (recovery.kind) {
+        case "confirmed":
+          updatePendingSignOut(null);
+          // Reuse the immediate notice so a delayed terminal marker keeps its
+          // remote-revocation or auto-start warning.
+          setNotice(signOutNotice(gt, { kind: "signed-out", status: recovery.status }));
+          break;
+        case "failed":
+          updatePendingSignOut(null);
+          setNotice(gt`Couldn't sign out. Try again.`);
+          break;
+        case "superseded":
+          updatePendingSignOut(null);
+          setNotice(gt`A newer network change replaced the sign-out. Check the account state.`);
+          break;
+        case "unconfirmed":
+          updatePendingSignOut(null);
+          setNotice(gt`Couldn't confirm the sign-out. Check the account state.`);
+          break;
+        case "unavailable":
+          updatePendingSignOut(null);
+          break;
+        case "unreadable":
+          setNotice(gt`Couldn't read the account. Try again.`);
+          break;
+        case "waiting":
+          setNotice(gt`The sign-out hasn't finished yet. Check again in a moment.`);
+          break;
+      }
+    },
+    [gt, updatePendingSignOut],
+  );
+
   const refresh = useCallback(async () => {
     const generation = ++readGeneration.current;
     setNotice(null);
@@ -88,7 +133,10 @@ export function SettingsAppShareNetworkRouteScreen() {
     const next = await management.readStatus();
     if (!mounted.current || generation !== readGeneration.current) return;
     setRead(next);
-  }, [management]);
+    // A retained ticket must reconcile on focus too, not only on Check status.
+    const pending = pendingSignOutRef.current;
+    if (pending) settleSignOut(recoverPendingSignOut(pending.generation, next));
+  }, [management, settleSignOut]);
 
   // Status can change while this page stays mounted across background and
   // foreground, so read it again every time the page gets focus.
@@ -113,7 +161,7 @@ export function SettingsAppShareNetworkRouteScreen() {
         // Settle immediately: a spinner with nothing checking is a lie.
         readGeneration.current += 1;
         setRead({ kind: "unavailable" });
-        setPendingSignOut(null);
+        updatePendingSignOut(null);
         break;
       case "failed":
         if (result.status) applyStatus(result.status);
@@ -121,52 +169,30 @@ export function SettingsAppShareNetworkRouteScreen() {
           readGeneration.current += 1;
           setRead({ kind: "failed", code: result.code });
         }
-        setPendingSignOut(null);
+        updatePendingSignOut(null);
         break;
       case "pending":
         if (result.status) applyStatus(result.status);
-        setPendingSignOut({ generation: result.generation });
+        updatePendingSignOut({ generation: result.generation });
         break;
       case "signed-out":
       case "not-signed-out":
         applyStatus(result.status);
-        setPendingSignOut(null);
+        updatePendingSignOut(null);
         break;
     }
     setNotice(signOutNotice(gt, result));
-  }, [applyStatus, gt, management]);
+  }, [applyStatus, gt, management, updatePendingSignOut]);
 
   const checkStatus = useCallback(async () => {
-    if (!pendingSignOut) return;
+    const pending = pendingSignOutRef.current;
+    if (!pending) return;
     const generation = ++readGeneration.current;
     const next = await management.readStatus();
     if (!mounted.current || generation !== readGeneration.current) return;
     setRead(next);
-    const recovery = recoverPendingSignOut(pendingSignOut.generation, next);
-    switch (recovery.kind) {
-      case "confirmed":
-        setPendingSignOut(null);
-        setNotice(gt`Signed out on this phone.`);
-        break;
-      case "failed":
-        setPendingSignOut(null);
-        setNotice(gt`Couldn't sign out. Try again.`);
-        break;
-      case "superseded":
-        setPendingSignOut(null);
-        setNotice(gt`A newer network change replaced the sign-out. Check the account state.`);
-        break;
-      case "unavailable":
-        setPendingSignOut(null);
-        break;
-      case "unreadable":
-        setNotice(gt`Couldn't read the account. Try again.`);
-        break;
-      case "waiting":
-        setNotice(gt`The sign-out hasn't finished yet. Check again in a moment.`);
-        break;
-    }
-  }, [gt, management, pendingSignOut]);
+    settleSignOut(recoverPendingSignOut(pending.generation, next));
+  }, [management, settleSignOut]);
 
   const status = read?.kind === "status" ? read.status : null;
   const accountKind = status ? accountStateOf(status) : "unknown";
