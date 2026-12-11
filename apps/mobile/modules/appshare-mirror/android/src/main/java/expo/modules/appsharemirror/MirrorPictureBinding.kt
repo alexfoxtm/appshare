@@ -50,7 +50,7 @@ internal class MirrorReadinessStage {
   }
 }
 
-/** Owned by one session. The dormant module never installs it. */
+/** Owned by one native session and installed before the first live connection. */
 internal class MirrorPictureBinding(
   private val session: MirrorSession,
   private val sink: MirrorSink,

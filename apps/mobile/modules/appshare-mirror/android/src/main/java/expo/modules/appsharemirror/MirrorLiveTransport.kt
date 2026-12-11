@@ -12,6 +12,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -34,10 +35,16 @@ internal fun interface MirrorLocalDialer {
 }
 
 /**
- * The dialer transfers a socket with no app bytes exchanged and its immediate, non-lingering
- * abort. A TLS wrapper must supply an abort of the underlying socket that wakes both directions.
+ * The dialer transfers a socket with no app bytes exchanged and its owning abort.
+ * Providers whose abort can block retire the link before disposal completes.
  */
-internal class MirrorAuthenticatedSocket(val socket: Socket, abort: () -> Unit) {
+internal class MirrorAuthenticatedSocket(
+  val socket: Socket,
+  val checkOwner: (() -> Unit)? = null,
+  val checkBorrow: (() -> Unit)? = null,
+  private val waitForAbort: Boolean = true,
+  abort: () -> Unit,
+) {
   private val release = AtomicReference<(() -> Unit)?>(abort)
   private val released = CompletableDeferred<Unit>()
 
@@ -52,7 +59,9 @@ internal class MirrorAuthenticatedSocket(val socket: Socket, abort: () -> Unit) 
     }
   }
 
-  suspend fun awaitAbort() = withContext(NonCancellable) { released.await() }
+  suspend fun awaitAbort() {
+    if (waitForAbort) withContext(NonCancellable) { released.await() }
+  }
 }
 
 internal data class MirrorNegotiatedHello(
@@ -90,19 +99,30 @@ internal class MirrorLiveTransport(
     owner: Int,
     onMessage: suspend (MirrorInbound) -> Unit,
     onClose: suspend (MirrorGoodbye) -> Unit,
+  ): MirrorLink = openBefore(macId, owner, deadlineAfter(openTimeoutMillis), null, onMessage, onClose)
+
+  internal suspend fun openBefore(
+    macId: String,
+    owner: Int,
+    deadline: Long,
+    cancelDial: (() -> Unit)?,
+    onMessage: suspend (MirrorInbound) -> Unit,
+    onClose: suspend (MirrorGoodbye) -> Unit,
   ): MirrorLink {
     val payload = hello.payload()
-    val deadline = deadlineAfter(openTimeoutMillis)
+    val remaining = deadline - System.nanoTime()
+    if (remaining <= 0) throw SocketTimeoutException("Mirror open expired")
     var link: MirrorLiveSocket? = null
     try {
-      val opened = withTimeout(openTimeoutMillis) {
-        val connection = dial(macId, deadline)
+      val opened = withTimeout((remaining - 1) / 1_000_000 + 1) {
+        val connection = dial(macId, deadline, cancelDial)
         val socket = MirrorLiveSocket(connection, owner, writeTimeoutMillis, pictureSink, onMessage, onClose)
         link = socket
         socket.sendHello(payload, deadline)
         socket
       }
       currentCoroutineContext().ensureActive()
+      if (deadline - System.nanoTime() <= 0) throw SocketTimeoutException("Mirror open expired")
       opened.startReading()
       return opened
     } catch (failure: Exception) {
@@ -113,19 +133,27 @@ internal class MirrorLiveTransport(
 
   @OptIn(ExperimentalCoroutinesApi::class)
   @Suppress("DEPRECATION") // Keep the cancellation handoff compatible with coroutines 1.7.3.
-  private suspend fun dial(macId: String, deadline: Long): MirrorAuthenticatedSocket =
+  private suspend fun dial(
+    macId: String, deadline: Long, cancelDial: (() -> Unit)?,
+  ): MirrorAuthenticatedSocket =
     suspendCancellableCoroutine { result ->
       // The caller's timeout can finish even if the native dial is still unwinding.
-      val worker = CoroutineScope(Dispatchers.IO).launch {
+      val worker = CoroutineScope(Dispatchers.IO).launch(start = CoroutineStart.LAZY) {
         val connection = try {
           dialer.dial(macId, deadline)
         } catch (failure: Exception) {
           result.resumeWithException(failure)
           return@launch
         }
-        result.resume(connection) { _ -> connection.abort() }
+        result.resume(connection) { _ ->
+          CoroutineScope(Dispatchers.IO).launch { connection.abort() }
+        }
       }
-      result.invokeOnCancellation { worker.cancel() }
+      result.invokeOnCancellation {
+        cancelDial?.invoke()
+        worker.cancel()
+      }
+      worker.start()
     }
 }
 
@@ -256,9 +284,12 @@ private class MirrorLiveSocket(
       }
       withContext(write.operation) {
         ensureActive()
+        endpoint.checkBorrow?.invoke()
+        ensureActive()
         if (stopped) throw IOException("Mirror connection closed")
         if (System.nanoTime() - write.deadline >= 0) throw SocketTimeoutException("Mirror write expired")
         if (!write.authorize()) throw IOException("Mirror write authorization ended")
+        endpoint.checkOwner?.invoke()
         write.committed.set(true)
         ensureActive()
         if (stopped) throw IOException("Mirror connection closed")
