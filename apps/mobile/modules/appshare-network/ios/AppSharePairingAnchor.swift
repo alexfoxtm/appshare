@@ -28,7 +28,8 @@ import ExpoModulesCore
 import UIKit
 
 final class AppSharePairingAnchorView: ExpoView {
-    func route(copy overrides: [String: String]) -> PairingHostRoute {
+    func route(copy overrides: [String: String],
+               isRegistered: @escaping @MainActor () -> Bool) -> PairingHostRoute {
         guard let window, !window.isHidden, let scene = window.windowScene,
               scene.activationState == .foregroundActive || scene.activationState == .foregroundInactive,
               let initial = owningViewController ?? window.rootViewController,
@@ -40,7 +41,8 @@ final class AppSharePairingAnchorView: ExpoView {
         copy.applyPresenterCopy(overrides)
         return .ready { model, events in
             AppSharePairingHostController(model: model, copy: copy, anchor: self,
-                                          window: window, scene: scene, presenter: presenter, events: events)
+                                          window: window, scene: scene, presenter: presenter,
+                                          isAnchorRegistered: isRegistered, events: events)
         }
     }
 

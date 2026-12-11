@@ -80,8 +80,13 @@ func presenterOutcome(of reply: String) -> PairingScannerOutcome {
 // Visual attachment and native settlement advance independently. Only an
 // attempt-less close may synthesize a reply.
 struct PairingPresentationLease {
-    enum Visual {
-        case presenting, appeared, dismissing, detached
+    enum Visual: Equatable {
+        case presenting, appeared, dismissing
+        case ended(End)
+    }
+
+    enum End: Equatable {
+        case detached, callerSceneDisconnected
     }
 
     var visual = Visual.presenting
@@ -95,7 +100,7 @@ struct PairingPresentationLease {
     var acceptsInput: Bool { visual == .appeared && !closing && result == nil }
 
     mutating func finishIfDone() -> String? {
-        guard !finished, visual == .detached else { return nil }
+        guard !finished, case .ended = visual else { return nil }
         let reply: String
         if attempt == nil {
             reply = NetworkPairing.safeError(preAttemptError)
