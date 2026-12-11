@@ -43,6 +43,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var zoom = MirrorGeometry.MIN_ZOOM
   private var pan = MirrorGeometry.Point.ZERO
   private var gesture = "idle"
+  /**
+   * The cover on the last drawable pane. A zero pane never forgets it: when
+   * the pane becomes positive again the view is still at cover, and §5.5
+   * moves it to the new cover instead of keeping a stale zoom.
+   */
+  private var lastCover: Double? = null
 
   private var didDeliverInitial = false
   private var appliedFrameId = -1
@@ -125,6 +131,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     } else {
       MirrorGeometry.coverZoom(pane, size)
     }
+    lastCover = MirrorGeometry.coverZoom(pane, size)
     pan = MirrorGeometry.Point.ZERO
     gesture = "idle"
     sendViewportChange()
@@ -145,11 +152,24 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    * the viewport; readiness is not replayed.
    */
   fun applyPictureSizeChanged(id: Int, size: MirrorGeometry.Size) {
-    if (session.lastFrame?.first != id || picture == null) return
-    val resolved = resolveGeometry(pane, size, coverZoom, pane)
+    val current = picture
+    if (session.lastFrame?.first != id || current == null) return
     picture = size
+    if (!MirrorGeometry.isDrawable(pane, size)) {
+      // No drawable pane: keep the zoom and the remembered cover untouched.
+      // The next positive layout resolves under §5.5. Still announce.
+      sendViewportChange()
+      return
+    }
+    val oldCover = if (MirrorGeometry.isDrawable(pane, current)) {
+      MirrorGeometry.coverZoom(pane, current)
+    } else {
+      lastCover
+    }
+    val resolved = resolveGeometry(pane, size, oldCover, pane)
     zoom = resolved.zoom
     pan = resolved.pan
+    lastCover = MirrorGeometry.coverZoom(pane, size)
     sendViewportChange()
   }
 
@@ -317,8 +337,14 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   /** §5.5 state update without emission: the layout pass emits exactly once below. */
   private fun updatePane(next: MirrorGeometry.Size) {
     val picture = picture
-    val oldCover = picture?.let { MirrorGeometry.coverZoom(pane, it) }
     val oldPane = pane
+    val oldCover = if (picture != null && MirrorGeometry.isDrawable(oldPane, picture)) {
+      MirrorGeometry.coverZoom(oldPane, picture)
+    } else {
+      // The pane collapsed earlier: compare against the remembered cover,
+      // not a cover computed on the zero pane.
+      lastCover
+    }
     pane = next
     if (picture == null || !MirrorGeometry.isDrawable(next, picture)) {
       // No drawable picture: keep the zoom and pan untouched.
@@ -327,6 +353,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val resolved = resolveGeometry(next, picture, oldCover, oldPane)
     zoom = resolved.zoom
     pan = resolved.pan
+    lastCover = MirrorGeometry.coverZoom(next, picture)
   }
 
   /**

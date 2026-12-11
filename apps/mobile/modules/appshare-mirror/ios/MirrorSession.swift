@@ -5,6 +5,11 @@ import Foundation
 /// sender. The view owns the zoom state and reports pane changes here; this
 /// is the only place a kind 9 goes out, and only on a pane, frame-rate or
 /// pointer-flag change — never from a zoom, pinch or pan (§6).
+///
+/// Main-actor confined: every state touch, every observer call and both
+/// wire sends run on the main thread, so `onShareEnded` reaches the view
+/// there and a stop that follows a start is never overtaken.
+@MainActor
 final class MirrorSession {
   enum Connection: Equatable {
     case idle
@@ -85,24 +90,40 @@ final class MirrorSession {
 
   func connect(macId: String, macName: String) async throws -> [String: String] {
     let transport = try requireTransport()
-    let epoch = openEpoch(macId: macId)
+    let (epoch, displaced, hadShare) = openEpoch(macId: macId)
+    displaced?.resume(throwing: MirrorModuleError.cancelled)
+    if hadShare {
+      onShareEnded?()
+    }
     do {
       try await transport.open(macId: macId)
     } catch let error as MirrorModuleError {
+      failOpen(epoch: epoch, macId: macId)
       throw error
     } catch {
+      failOpen(epoch: epoch, macId: macId)
       throw MirrorModuleError.timeout
     }
     return try publishConnected(epoch: epoch, macId: macId, macName: macName)
   }
 
-  /// Connect entry: bump the epoch and publish `connecting`, under the lock.
-  private func openEpoch(macId: String) -> Int {
+  /// Connect entry: bump the epoch, retire the share and publish
+  /// `connecting`, all under the lock. A second connect ends the current
+  /// share in the same critical section as the epoch bump, before any I/O.
+  private func openEpoch(macId: String) -> (
+    epoch: Int, displaced: CheckedContinuation<Void, Error>?, hadShare: Bool
+  ) {
     shareLock.lock()
     defer { shareLock.unlock() }
     connectEpoch += 1
+    let hadShare: Bool = {
+      if pendingShare != nil { return true }
+      if case .none = share { return false }
+      return true
+    }()
+    let displaced = retireShareLocked()
     connection = .connecting(macId: macId)
-    return connectEpoch
+    return (connectEpoch, displaced, hadShare)
   }
 
   /// Success step: throw `superseded` when the epoch moved, otherwise
@@ -116,6 +137,17 @@ final class MirrorSession {
     connection = .connected(macId: macId, macName: macName, route: "nearby")
     connectedEpoch = epoch
     return ["macId": macId, "macName": macName]
+  }
+
+  /// A failed `open` never leaves the connection at `connecting`: when the
+  /// epoch still owns the state, publish `closed` with reason `timeout` and
+  /// no retry. A `connect` or `disconnect` that started during the open owns
+  /// the state now, and this completion publishes nothing.
+  private func failOpen(epoch: Int, macId: String) {
+    shareLock.lock()
+    defer { shareLock.unlock() }
+    guard connectEpoch == epoch else { return }
+    connection = .closed(macId: macId, reason: "timeout", message: nil, willRetry: false)
   }
 
   func disconnect() async {
@@ -176,7 +208,9 @@ final class MirrorSession {
       case let .opened(generation, superseded):
         superseded?.resume(throwing: MirrorModuleError.superseded)
         onShareEnded?()
-        Task {
+        // The send runs on the main actor, the same ordered queue as
+        // `stopSharing`: a stop that follows a start is never overtaken.
+        Task { @MainActor in
           do {
             try await send(transport)
           } catch {
@@ -212,12 +246,16 @@ final class MirrorSession {
     lastFrame = nil
     share = .starting(target: target)
     // The decoder callbacks capture this generation; callbacks from an
-    // earlier share are discarded when they arrive.
+    // earlier share are discarded when they arrive. They hop to the main
+    // actor, the same ordered queue as the send-failure handler, so the two
+    // claims serialize in delivery order.
     decoder.onFirstFrame = { [weak self] size in
-      self?.didDrawFirstFrame(size, generation: generation)
+      guard let self else { return }
+      Task { @MainActor in self.didDrawFirstFrame(size, generation: generation) }
     }
     decoder.onPictureSizeChanged = { [weak self] size in
-      self?.didChangePictureSize(size, generation: generation)
+      guard let self else { return }
+      Task { @MainActor in self.didChangePictureSize(size, generation: generation) }
     }
     return .opened(generation: generation, superseded: superseded)
   }
@@ -244,6 +282,8 @@ final class MirrorSession {
 
   func stopSharing() async {
     // Invalidate the generation, the cache and the view before teardown I/O.
+    // This runs on the main actor, the same ordered queue as the share send
+    // in `beginShare`, so a stop that follows a start is never overtaken.
     invalidateShare(MirrorModuleError.cancelled)
     if let transport = transport {
       try? await transport.send(kind: .selectSource, payload: nil)

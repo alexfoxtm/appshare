@@ -124,16 +124,27 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
 
   suspend fun connect(macId: String, macName: String): Map<String, String> {
     val transport = requireTransport()
-    val epoch = shareMutex.withLock {
+    val (epoch, displaced, hadShare) = shareMutex.withLock {
       connectEpoch += 1
+      // A second connect retires the current share in the same critical
+      // section as the epoch bump: admission closes and the share is gone
+      // together, before any I/O.
+      val hadShare = share != Share.None || pendingShare != null
+      val displaced = retireShareLocked()
       connection = Connection.Connecting(macId)
-      connectEpoch
+      Triple(connectEpoch, displaced, hadShare)
+    }
+    displaced?.completeExceptionally(MirrorModuleError("cancelled", "Cancelled."))
+    if (hadShare) {
+      onShareEnded?.invoke()
     }
     try {
       transport.open(macId)
     } catch (error: MirrorModuleError) {
+      failOpen(epoch, macId)
       throw error
     } catch (error: Exception) {
+      failOpen(epoch, macId)
       throw MirrorModuleError("timeout", "The Mac did not answer in time.", error)
     }
     return shareMutex.withLock {
@@ -145,6 +156,20 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
       connection = Connection.Connected(macId, macName, "nearby")
       connectedEpoch = epoch
       mapOf("macId" to macId, "macName" to macName)
+    }
+  }
+
+  /**
+   * A failed `open` never leaves the connection at `connecting`: when the
+   * epoch still owns the state, publish `closed` with reason `timeout` and
+   * no retry. A `connect` or `disconnect` that started during the open owns
+   * the state now, and this completion publishes nothing.
+   */
+  private suspend fun failOpen(epoch: Int, macId: String) {
+    shareMutex.withLock {
+      if (connectEpoch == epoch) {
+        connection = Connection.Closed(macId, "timeout", null, false)
+      }
     }
   }
 

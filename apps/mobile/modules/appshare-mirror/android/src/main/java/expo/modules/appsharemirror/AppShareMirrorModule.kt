@@ -1,6 +1,7 @@
 package expo.modules.appsharemirror
 
 import expo.modules.kotlin.functions.Coroutine
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
@@ -38,26 +39,28 @@ class AppShareMirrorModule : Module() {
 
     // The session observer below is the sole publisher of transitions: these
     // calls only resolve or reject. The matching getters serve late screens.
+    // Every session call runs on the main queue: the session calls the view
+    // from there, and the view reads the session state there too.
 
     AsyncFunction("connect") Coroutine { macId: String ->
       // The saved name for this Mac resolves here (round 4); today the id
       // stands in so the state machine is testable without the store.
       session.connect(macId, macId)
-    }
+    }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("disconnect") Coroutine { ->
       session.disconnect()
-    }
+    }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("getConnectionState") { connectionPayload() }
+    AsyncFunction("getConnectionState") { connectionPayload() }.runOnQueue(Queues.MAIN)
 
     // MARK: - Share a screen, share an app window (§4.3)
 
-    AsyncFunction("getSources") { sourcesPayload() }
+    AsyncFunction("getSources") { sourcesPayload() }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("shareScreen") Coroutine { options: Map<String, Any?>? ->
       session.shareScreen(options?.get("displayId") as? String)
-    }
+    }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("requestWindowChoices") { options: Map<String, Any?>? ->
       mapOf(
@@ -77,7 +80,7 @@ class AppShareMirrorModule : Module() {
         throw MirrorModuleError("offerExpired", "That list is no longer live.")
       }
       session.shareWindow(offerId, choiceId)
-    }
+    }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("shareWindowId") Coroutine { options: Map<String, Any?> ->
       val windowId = (options["windowId"] as? Number)?.toInt()
@@ -85,13 +88,13 @@ class AppShareMirrorModule : Module() {
         throw MirrorModuleError("notOffered", "Not connected to this Mac.")
       }
       session.shareWindowId(windowId)
-    }
+    }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("stopSharing") Coroutine { ->
       session.stopSharing()
-    }
+    }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("getShareState") { sharePayload() }
+    AsyncFunction("getShareState") { sharePayload() }.runOnQueue(Queues.MAIN)
 
     // MARK: - View (§4.4)
 

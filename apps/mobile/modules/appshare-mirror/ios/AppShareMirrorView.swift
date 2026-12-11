@@ -39,6 +39,12 @@ final class AppShareMirrorView: ExpoView {
 
   private var didDeliverInitial = false
   private var appliedFrameId = -1
+  /**
+   * The cover on the last drawable pane. A zero pane never forgets it: when
+   * the pane becomes positive again the view is still at cover, and §5.5
+   * moves it to the new cover instead of keeping a stale zoom.
+   */
+  private var lastCover: Double?
   private var activeTouches: [UITouch: CGPoint] = [:]
   private var strokeMode: StrokeMode = .none
   private var strokeStart = Stroke(zoom: MirrorGeometry.minZoom, pan: .zero)
@@ -55,7 +61,10 @@ final class AppShareMirrorView: ExpoView {
 
   private enum StrokeMode { case none, pointer, pinch, scroll, cancelled }
 
-  private var session: MirrorSession { MirrorSessionStore.shared.session }
+  private var session: MirrorSession {
+    // The view runs on the main thread; the session is main-actor confined.
+    MainActor.assumeIsolated { MirrorSessionStore.shared.session }
+  }
 
   private var coverZoom: Double {
     guard let picture else { return 1 }
@@ -67,69 +76,91 @@ final class AppShareMirrorView: ExpoView {
   // MARK: - Attach
 
   func attach() {
-    // Registration only. Nothing is applied or emitted here: the pane can
-    // still be 0×0, and a cover computed now would stick at 1 under the
-    // fit-first rule. The first real layout delivers once, in order (High 6).
-    session.onFirstFrame = { [weak self] id, size, target in
-      guard let self else { return }
-      guard pane.width > 0, pane.height > 0 else { return }
-      self.applyFirstFrame(id: id, size: size, target: target)
+    MainActor.assumeIsolated {
+      // Registration only. Nothing is applied or emitted here: the pane can
+      // still be 0×0, and a cover computed now would stick at 1 under the
+      // fit-first rule. The first real layout delivers once, in order (High 6).
+      session.onFirstFrame = { [weak self] id, size, target in
+        guard let self else { return }
+        guard pane.width > 0, pane.height > 0 else { return }
+        self.applyFirstFrame(id: id, size: size, target: target)
+      }
+      session.onPictureSizeChanged = { [weak self] id, size in
+        self?.applyPictureSizeChanged(id: id, size: size)
+      }
+      session.onShareEnded = { [weak self] in self?.clearPicture() }
+      // A re-attach with unchanged bounds runs no layout: consume here what
+      // the layout pass would, emitting at most once.
+      deliverForLayout(paneChanged: false)
     }
-    session.onPictureSizeChanged = { [weak self] id, size in
-      self?.applyPictureSizeChanged(id: id, size: size)
-    }
-    session.onShareEnded = { [weak self] in self?.clearPicture() }
-    // A re-attach with unchanged bounds runs no layout: consume here what
-    // the layout pass would, emitting at most once.
-    deliverForLayout(paneChanged: false)
   }
 
   func detach() {
-    session.onFirstFrame = nil
-    session.onPictureSizeChanged = nil
-    session.onShareEnded = nil
+    MainActor.assumeIsolated {
+      session.onFirstFrame = nil
+      session.onPictureSizeChanged = nil
+      session.onShareEnded = nil
+    }
   }
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window == nil { detach() }
+    // A view put back in a window with no prop change never runs
+    // OnViewDidUpdateProps again: attach when the window is not nil so the
+    // session callbacks are registered again.
+    if window == nil { detach() } else { attach() }
   }
 
   // MARK: - State
 
   private func applyFirstFrame(id: Int, size: MirrorGeometry.Size, target: ShareTarget) {
-    // Discarded when the share ended or was replaced while this callback was
-    // queued, or when the view is not attached: the session no longer holds
-    // this frame, or nobody can see it.
-    guard session.lastFrame?.id == id else { return }
-    guard window != nil else { return }
-    guard MirrorGeometry.isDrawable(pane: pane, picture: size) else { return }
-    appliedFrameId = id
-    self.picture = size
-    self.target = target
-    // A window share always starts at fit and ignores `startAt`; a screen
-    // share starts at `startAt`. Read once here, never on rotation (§5.5).
-    if target == .window || startAt == "fit" {
-      zoom = MirrorGeometry.minZoom
-    } else {
-      zoom = MirrorGeometry.coverZoom(pane: pane, picture: size)
+    MainActor.assumeIsolated {
+      // Discarded when the share ended or was replaced while this callback was
+      // queued, or when the view is not attached: the session no longer holds
+      // this frame, or nobody can see it.
+      guard session.lastFrame?.id == id else { return }
+      guard window != nil else { return }
+      guard MirrorGeometry.isDrawable(pane: pane, picture: size) else { return }
+      appliedFrameId = id
+      self.picture = size
+      self.target = target
+      // A window share always starts at fit and ignores `startAt`; a screen
+      // share starts at `startAt`. Read once here, never on rotation (§5.5).
+      if target == .window || startAt == "fit" {
+        zoom = MirrorGeometry.minZoom
+      } else {
+        zoom = MirrorGeometry.coverZoom(pane: pane, picture: size)
+      }
+      lastCover = MirrorGeometry.coverZoom(pane: pane, picture: size)
+      pan = .zero
+      gesture = "idle"
+      sendViewportChange()
+      onPictureReady(["picture": ["width": size.width, "height": size.height]])
     }
-    pan = .zero
-    gesture = "idle"
-    sendViewportChange()
-    onPictureReady(["picture": ["width": size.width, "height": size.height]])
   }
 
   /// A later frame of the same share changed size (§5.5): the current zoom
   /// and pan are kept under the new range. The new size is published with
   /// the viewport; readiness is not replayed.
   func applyPictureSizeChanged(id: Int, size: MirrorGeometry.Size) {
-    guard session.lastFrame?.id == id, picture != nil else { return }
-    let resolved = resolveGeometry(pane: pane, picture: size, oldCover: coverZoom, oldPane: pane)
-    picture = size
-    zoom = resolved.zoom
-    pan = resolved.pan
-    sendViewportChange()
+    MainActor.assumeIsolated {
+      guard session.lastFrame?.id == id, let current = picture else { return }
+      picture = size
+      guard MirrorGeometry.isDrawable(pane: pane, picture: size) else {
+        // No drawable pane: keep the zoom and the remembered cover untouched.
+        // The next positive layout resolves under §5.5. Still announce.
+        sendViewportChange()
+        return
+      }
+      let oldCover = MirrorGeometry.isDrawable(pane: pane, picture: current)
+        ? MirrorGeometry.coverZoom(pane: pane, picture: current)
+        : lastCover
+      let resolved = resolveGeometry(pane: pane, picture: size, oldCover: oldCover, oldPane: pane)
+      zoom = resolved.zoom
+      pan = resolved.pan
+      lastCover = MirrorGeometry.coverZoom(pane: pane, picture: size)
+      sendViewportChange()
+    }
   }
 
   private func clearPicture() {
@@ -289,15 +320,23 @@ final class AppShareMirrorView: ExpoView {
     deliverForLayout(paneChanged: paneChanged)
     if paneChanged {
       // A pane change sends the Mac its new size and nothing else (§6).
-      session.paneDidChange(next, fps: preferredFPS, localCursor: true)
+      MainActor.assumeIsolated {
+        session.paneDidChange(next, fps: preferredFPS, localCursor: true)
+      }
     }
   }
 
   /// §5.5 state update without emission: the layout pass emits exactly once
   /// below, after consuming any pending frame.
   private func updatePane(_ next: MirrorGeometry.Size) {
-    let oldCover = picture.map { MirrorGeometry.coverZoom(pane: pane, picture: $0) }
     let oldPane = pane
+    // A collapsed old pane compares against the remembered cover, not a
+    // cover computed on the zero pane.
+    let oldCover: Double? = {
+      guard let picture else { return nil }
+      guard MirrorGeometry.isDrawable(pane: oldPane, picture: picture) else { return lastCover }
+      return MirrorGeometry.coverZoom(pane: oldPane, picture: picture)
+    }()
     pane = next
     guard let picture, MirrorGeometry.isDrawable(pane: next, picture: picture) else {
       // No drawable picture: keep the zoom and pan untouched.
@@ -306,6 +345,7 @@ final class AppShareMirrorView: ExpoView {
     let resolved = resolveGeometry(pane: next, picture: picture, oldCover: oldCover, oldPane: oldPane)
     zoom = resolved.zoom
     pan = resolved.pan
+    lastCover = MirrorGeometry.coverZoom(pane: next, picture: picture)
   }
 
   /// One emission per layout pass. A pending current frame is consumed first
@@ -314,15 +354,17 @@ final class AppShareMirrorView: ExpoView {
   /// empty mount emits one empty viewport; the first real layout with a
   /// cached frame emits one ready viewport, then picture ready.
   private func deliverForLayout(paneChanged: Bool) {
-    if let last = session.lastFrame,
-      last.id != appliedFrameId,
-      MirrorGeometry.isDrawable(pane: pane, picture: last.size)
-    {
-      didDeliverInitial = true
-      applyFirstFrame(id: last.id, size: last.size, target: last.target)
-    } else if paneChanged || !didDeliverInitial {
-      didDeliverInitial = true
-      sendViewportChange()
+    MainActor.assumeIsolated {
+      if let last = session.lastFrame,
+        last.id != appliedFrameId,
+        MirrorGeometry.isDrawable(pane: pane, picture: last.size)
+      {
+        didDeliverInitial = true
+        applyFirstFrame(id: last.id, size: last.size, target: last.target)
+      } else if paneChanged || !didDeliverInitial {
+        didDeliverInitial = true
+        sendViewportChange()
+      }
     }
   }
 
@@ -585,7 +627,9 @@ final class AppShareMirrorView: ExpoView {
       let frac = press.begin(MirrorGeometry.frameFraction(
         point: point, pane: pane, picture: picture, zoom: zoom, pan: pan))
     else { return }
-    session.sendInput(MirrorInput.pointer(action: "leftDown", x: frac.x, y: frac.y).payload())
+    MainActor.assumeIsolated {
+      session.sendInput(MirrorInput.pointer(action: "leftDown", x: frac.x, y: frac.y).payload())
+    }
     holdTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
       guard let self, strokeMode == .pointer, press.isDown, !holdFired else { return }
       holdFired = true
@@ -602,7 +646,9 @@ final class AppShareMirrorView: ExpoView {
     guard let frac = press.move(raw) else { return }
     guard hypot(point.x - downPoint.x, point.y - downPoint.y) > 8 || holdFired else { return }
     cancelHoldTimer()
-    session.sendInput(MirrorInput.pointer(action: "move", x: frac.x, y: frac.y).payload())
+    MainActor.assumeIsolated {
+      session.sendInput(MirrorInput.pointer(action: "move", x: frac.x, y: frac.y).payload())
+    }
   }
 
   /// The release: cancel the hold, then send `leftUp` with what the press
@@ -618,7 +664,9 @@ final class AppShareMirrorView: ExpoView {
       raw = nil
     }
     guard let frac = press.release(raw) else { return }
-    session.sendInput(MirrorInput.pointer(action: "leftUp", x: frac.x, y: frac.y).payload())
+    MainActor.assumeIsolated {
+      session.sendInput(MirrorInput.pointer(action: "leftUp", x: frac.x, y: frac.y).payload())
+    }
   }
 
   private func sendScroll(from: MirrorGeometry.Point, to: MirrorGeometry.Point) {
@@ -630,7 +678,9 @@ final class AppShareMirrorView: ExpoView {
         point: to, pane: pane, picture: picture, zoom: zoom, pan: pan)
     else { return }
     let scroll = MirrorGeometry.frameScroll(from: fromFrac, to: toFrac)
-    session.sendInput(MirrorInput.scroll(x: scroll.x, y: scroll.y, dx: scroll.dx, dy: scroll.dy).payload())
+    MainActor.assumeIsolated {
+      session.sendInput(MirrorInput.scroll(x: scroll.x, y: scroll.y, dx: scroll.dx, dy: scroll.dy).payload())
+    }
   }
 
   private func cancelHoldTimer() {
@@ -640,6 +690,7 @@ final class AppShareMirrorView: ExpoView {
 }
 
 /// One connection at a time, one mirror view attached to it at a time (§2).
+@MainActor
 final class MirrorSessionStore {
   static let shared = MirrorSessionStore()
   let session = MirrorSession()

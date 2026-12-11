@@ -4,8 +4,11 @@ import ExpoModulesCore
 /// is shared (§4.1–§4.3). Every call returns a Promise; a rejection carries
 /// a `MirrorError` (`code` + a line safe to show). Every event has a matching
 /// `get…()`, so a screen that mounts late never waits for an event.
+///
+/// Session calls run on the main actor (see `MirrorSession`): the session
+/// calls the view from there, and the view reads the session state there too.
 public final class AppShareMirrorModule: Module {
-  private var session: MirrorSession { MirrorSessionStore.shared.session }
+  @MainActor private var session: MirrorSession { MirrorSessionStore.shared.session }
 
   public func definition() -> ModuleDefinition {
     Name("AppShareMirror")
@@ -38,7 +41,7 @@ public final class AppShareMirrorModule: Module {
     AsyncFunction("connect") { (macId: String, promise: Promise) in
       // The saved name for this Mac resolves here (round 3); today the id
       // stands in so the state machine is testable without the store.
-      Task {
+      Task { @MainActor in
         do {
           let result = try await self.session.connect(macId: macId, macName: macId)
           promise.resolve(result)
@@ -51,24 +54,28 @@ public final class AppShareMirrorModule: Module {
     }
 
     AsyncFunction("disconnect") { (promise: Promise) in
-      Task {
+      Task { @MainActor in
         await self.session.disconnect()
         promise.resolve()
       }
     }
 
-    AsyncFunction("getConnectionState") { () -> [String: Any] in
-      self.connectionPayload()
+    AsyncFunction("getConnectionState") { (promise: Promise) in
+      Task { @MainActor in
+        promise.resolve(self.connectionPayload(self.session.connection))
+      }
     }
 
     // MARK: - Share a screen, share an app window (§4.3)
 
-    AsyncFunction("getSources") { () -> [String: Any] in
-      self.sourcesPayload()
+    AsyncFunction("getSources") { (promise: Promise) in
+      Task { @MainActor in
+        promise.resolve(self.sourcesPayload(self.session.sources))
+      }
     }
 
     AsyncFunction("shareScreen") { (options: [String: Any]?, promise: Promise) in
-      Task {
+      Task { @MainActor in
         do {
           let displayId = options?["displayId"] as? String
           try await self.session.shareScreen(displayId: displayId)
@@ -89,7 +96,7 @@ public final class AppShareMirrorModule: Module {
     }
 
     AsyncFunction("shareWindowChoice") { (options: [String: Any], promise: Promise) in
-      Task {
+      Task { @MainActor in
         do {
           guard
             let offerId = options["offerId"] as? String,
@@ -109,7 +116,7 @@ public final class AppShareMirrorModule: Module {
     }
 
     AsyncFunction("shareWindowId") { (options: [String: Any], promise: Promise) in
-      Task {
+      Task { @MainActor in
         do {
           guard let windowId = options["windowId"] as? Int else {
             promise.reject("notOffered", MirrorModuleError.notConnected.message)
@@ -126,14 +133,16 @@ public final class AppShareMirrorModule: Module {
     }
 
     AsyncFunction("stopSharing") { (promise: Promise) in
-      Task {
+      Task { @MainActor in
         await self.session.stopSharing()
         promise.resolve()
       }
     }
 
-    AsyncFunction("getShareState") { () -> [String: Any] in
-      self.sharePayload()
+    AsyncFunction("getShareState") { (promise: Promise) in
+      Task { @MainActor in
+        promise.resolve(self.sharePayload(self.session.share))
+      }
     }
 
     // MARK: - View (§4.4)
@@ -189,9 +198,12 @@ public final class AppShareMirrorModule: Module {
     }
 
     OnCreate {
-      self.session.onConnection = { [weak self] _ in self?.sendConnection() }
-      self.session.onShare = { [weak self] _ in self?.sendShare() }
-      self.session.onSources = { [weak self] _ in self?.sendSources() }
+      // The observer properties are main-actor isolated: install them there.
+      Task { @MainActor in
+        self.session.onConnection = { [weak self] state in self?.sendConnection(state) }
+        self.session.onShare = { [weak self] state in self?.sendShare(state) }
+        self.session.onSources = { [weak self] state in self?.sendSources(state) }
+      }
     }
   }
 
@@ -203,8 +215,10 @@ public final class AppShareMirrorModule: Module {
 
   // MARK: - Payloads (the §3 shapes, invariant across devices)
 
-  private func connectionPayload() -> [String: Any] {
-    switch session.connection {
+  /// Pure over the passed state: the observers hand the new value over, so
+  /// these never read the main-actor session off the main thread.
+  private func connectionPayload(_ connection: MirrorSession.Connection) -> [String: Any] {
+    switch connection {
     case .idle: return ["phase": "idle"]
     case let .connecting(macId): return ["phase": "connecting", "macId": macId]
     case let .connected(macId, macName, route):
@@ -220,8 +234,8 @@ public final class AppShareMirrorModule: Module {
     }
   }
 
-  private func sharePayload() -> [String: Any] {
-    switch session.share {
+  private func sharePayload(_ share: MirrorSession.Share) -> [String: Any] {
+    switch share {
     case .none: return ["phase": "none"]
     case let .starting(target): return ["phase": "starting", "target": target]
     case let .sharingScreen(picture):
@@ -239,27 +253,27 @@ public final class AppShareMirrorModule: Module {
     }
   }
 
-  private func sourcesPayload() -> [String: Any] {
+  private func sourcesPayload(_ sources: MirrorSession.Sources) -> [String: Any] {
     [
       "screen": [
-        "offered": session.sources.screenOffered,
+        "offered": sources.screenOffered,
         "displays": [[String: Any]](),
-        "canControl": session.sources.canControl,
+        "canControl": sources.canControl,
       ] as [String: Any],
-      "window": ["offered": session.sources.windowOffered] as [String: Any],
+      "window": ["offered": sources.windowOffered] as [String: Any],
       "siblings": [[String: Any]](),
     ]
   }
 
-  private func sendConnection() {
-    sendEvent("onConnectionStateChanged", connectionPayload())
+  private func sendConnection(_ state: MirrorSession.Connection) {
+    sendEvent("onConnectionStateChanged", connectionPayload(state))
   }
 
-  private func sendShare() {
-    sendEvent("onShareStateChanged", sharePayload())
+  private func sendShare(_ state: MirrorSession.Share) {
+    sendEvent("onShareStateChanged", sharePayload(state))
   }
 
-  private func sendSources() {
-    sendEvent("onSourcesChanged", sourcesPayload())
+  private func sendSources(_ state: MirrorSession.Sources) {
+    sendEvent("onSourcesChanged", sourcesPayload(state))
   }
 }

@@ -138,28 +138,34 @@ function bindAppShareMirror(): AppShareMirrorApi {
   // Forwarded on the native receiver: spreading the module into a plain
   // object would drop the emitter prototype's `addListener`.
   const native = getAppShareMirror();
+  const call = <T>(fn: () => Promise<T>): Promise<T> =>
+    fn().catch((error: unknown) => {
+      throw normalizeMirrorError(error);
+    });
   return {
-    startDiscovery: () => native.startDiscovery(),
-    stopDiscovery: () => native.stopDiscovery(),
-    getMacs: () => native.getMacs(),
-    connect: (macId) => native.connect(macId),
-    disconnect: () => native.disconnect(),
-    getConnectionState: () => native.getConnectionState(),
-    getSources: () => native.getSources(),
-    shareScreen: (opts) => native.shareScreen(opts),
-    requestWindowChoices: (opts) => native.requestWindowChoices(opts),
-    shareWindowChoice: (opts) => native.shareWindowChoice(opts),
-    shareWindowId: (opts) => native.shareWindowId(opts),
-    stopSharing: () => native.stopSharing(),
-    getShareState: () => native.getShareState(),
+    startDiscovery: () => call(() => native.startDiscovery()),
+    stopDiscovery: () => call(() => native.stopDiscovery()),
+    getMacs: () => call(() => native.getMacs()),
+    connect: (macId) => call(() => native.connect(macId)),
+    disconnect: () => call(() => native.disconnect()),
+    getConnectionState: () => call(() => native.getConnectionState()),
+    getSources: () => call(() => native.getSources()),
+    shareScreen: (opts) => call(() => native.shareScreen(opts)),
+    requestWindowChoices: (opts) => call(() => native.requestWindowChoices(opts)),
+    shareWindowChoice: (opts) => call(() => native.shareWindowChoice(opts)),
+    shareWindowId: (opts) => call(() => native.shareWindowId(opts)),
+    stopSharing: () => call(() => native.stopSharing()),
+    getShareState: () => call(() => native.getShareState()),
     addListener: <E extends keyof MirrorNativeEvents>(
       eventName: E,
       listener: (event: Parameters<MirrorNativeEvents[E]>[0]["nativeEvent"]) => void,
     ) => native.addListener(eventName, listener),
     shareWindow: (opts) =>
-      "windowId" in opts
-        ? native.shareWindowId({ windowId: opts.windowId })
-        : native.shareWindowChoice({ offerId: opts.offerId, choiceId: opts.choiceId }),
+      call(() =>
+        "windowId" in opts
+          ? native.shareWindowId({ windowId: opts.windowId })
+          : native.shareWindowChoice({ offerId: opts.offerId, choiceId: opts.choiceId }),
+      ),
   };
 }
 
@@ -172,4 +178,28 @@ export const AppShareMirrorView: ComponentType<AppShareMirrorViewProps> = getApp
 export function isMirrorError(value: unknown): value is MirrorError {
   if (typeof value !== "object" || value === null) return false;
   return typeof (value as { code?: unknown }).code === "string";
+}
+
+/**
+ * Expo decorates a rejection, e.g. "Call to function
+ * 'AppShareMirror.setZoom' has been rejected. → Caused by: There is no
+ * picture to zoom." The contract calls the message safe to show, so only
+ * the last cause's line travels, with the rejection's code.
+ */
+export function normalizeMirrorError(error: unknown): MirrorError {
+  if (typeof error === "object" && error !== null) {
+    const { code, message } = error as { code?: unknown; message?: unknown };
+    if (typeof code === "string" && code.length > 0) {
+      return {
+        code: code as MirrorError["code"],
+        message: typeof message === "string" ? lastCauseLine(message) : "",
+      };
+    }
+  }
+  return { code: "timeout", message: "The share service failed." };
+}
+
+function lastCauseLine(message: string): string {
+  const tail = message.split("Caused by:").pop();
+  return (tail ?? message).trim();
 }
