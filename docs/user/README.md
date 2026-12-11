@@ -1,5 +1,4 @@
 ---
-# Publishes this page at t3.codes/docs.
 slug: index
 ---
 
