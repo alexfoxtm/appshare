@@ -1,9 +1,10 @@
 import CryptoKit
 import Foundation
 
-// AppShare 0.7 native LAN discovery activation slice, round 2/3: paired-Mac
-// candidate seam only. No live connection, no Bonjour browse/resolve/scan,
-// no route activation, no host changes, no fallback to embedded Desktop.
+// AppShare 0.7 native LAN discovery selector (rounds 2/3 + browse R1/3
+// hardening): paired-Mac candidate seam only. No live connection, no Bonjour
+// browse/resolve/scan, no route activation, no host changes, no fallback to
+// embedded Desktop.
 //
 // Ported pure logic from the pinned Mac at
 // 612a9efd5acbb0de3a5f366f1fd5fa4bd4728e02 (Apache-2.0, see module README):
@@ -51,14 +52,16 @@ import Foundation
 //   strict DNS-free parse. Private IPv4 (10/8, 172.16/12, 192.168/16,
 //   169.254 link-local), ULA fc00::/7, link-local fe80::/10; loopback only
 //   when allowLoopback (DEBUG simulator). Signed/hex/leading-zero/overlong
-//   IPv4 forms rejected. A zone (%) is rejected on IPv4 and on any
-//   non-link-local IPv6; a link-local literal must scope to the observed
-//   interface (present zone must equal it, absent zone is materialized from
-//   it, which must be non-empty). Never Tailscale (100.64/10,
-//   fd7a:115c:a1e0::/48, .ts.net), never public/external, never "localhost"
-//   or any name. Interface kind must be wifi/wiredEthernet with a non-empty
-//   interface name. Port 1...65535. The result carries the normalized
-//   (lower-cased, scope-materialized) literal plus the observed interface.
+//   IPv4 forms rejected; embedded NUL rejects everywhere (inet_pton would
+//   otherwise truncate at the NUL and validate only the prefix). A zone (%)
+//   is rejected on IPv4 and on any non-link-local IPv6; a link-local
+//   literal must scope to the observed interface (present zone must equal
+//   it, absent zone is materialized from it, which must be non-empty).
+//   Never Tailscale (100.64/10, fd7a:115c:a1e0::/48, .ts.net), never
+//   public/external, never "localhost" or any name. Interface kind must be
+//   wifi/wiredEthernet with a non-empty interface name. Port 1...65535.
+//   The result carries the normalized (canonical compressed IPv6,
+//   scope-materialized) literal plus the observed interface.
 // - Pins/recognition secrets never cross to JS: public chooser lists carry
 //   peer/macID/name only (PairedMacs.publicList). This seam returns the
 //   saved peer/macID plus the hint; the TLS layer re-pins the saved 32B pin.
@@ -173,26 +176,38 @@ enum LANDiscoverySeam {
         txt.filter { $0.key.lowercased() == key }.map { $0.value }
     }
 
-    /// The door a TXT record describes, or nil when p/P is ambiguous.
+    static func hasNUL(_ s: String) -> Bool { s.contains("\0") }
+
+    static func hasNULTXT(_ txt: [String: String]) -> Bool {
+        txt.contains { hasNUL($0.key) || hasNUL($0.value) }
+    }
+
+    /// The door a TXT record describes, or nil when p/P is ambiguous or any
+    /// key/value holds an embedded NUL.
     /// Absent p reads plain; "0" reads open; any other present value —
     /// including a bare p (empty value) — reads pairingRequired.
     static func door(_ txt: [String: String]) -> LANDoor? {
+        guard !hasNULTXT(txt) else { return nil }
         let values = txtValues(txt, key: "p")
         guard values.count <= 1 else { return nil }
         guard let value = values.first else { return .plain }
         return value == "0" ? .open : .pairingRequired
     }
 
-    /// The single advertised tag, or nil when absent, empty, or ambiguous.
+    /// The single advertised tag, or nil when absent, empty, ambiguous, or
+    /// NUL-bearing.
     static func tag(_ txt: [String: String]) -> String? {
+        guard !hasNULTXT(txt) else { return nil }
         let values = txtValues(txt, key: "r")
         guard values.count == 1, !values[0].isEmpty else { return nil }
         return values[0]
     }
 
     /// Tailscale shapes: 100.64/10, fd7a:115c:a1e0::/48, .ts.net. Whatever
-    /// kind a record claims, these are never a LAN candidate.
+    /// kind a record claims, these are never a LAN candidate. Rejects NUL
+    /// early so a truncated C string can never validate a hidden suffix.
     static func isVPNAddress(_ host: String) -> Bool {
+        guard !hasNUL(host) else { return false }
         let bare = String(host.split(separator: "%", maxSplits: 1).first ?? Substring(host))
         if let v4 = parseIPv4(bare) { return v4[0] == 100 && v4[1] & 0xC0 == 64 }
         if bare.contains(":") {
@@ -207,11 +222,16 @@ enum LANDiscoverySeam {
     }
 
     /// Split a literal into its bare address and optional zone. Nil when
-    /// malformed (more than one %, empty bare part).
+    /// malformed (more than one %, empty bare part, empty zone, or any NUL).
     static func splitZone(_ host: String) -> (bare: String, zone: String?)? {
+        guard !hasNUL(host) else { return nil }
         let parts = host.split(separator: "%", omittingEmptySubsequences: false)
         guard parts.count <= 2, let first = parts.first, !first.isEmpty else { return nil }
-        if parts.count == 2 { return (String(first), String(parts[1])) }
+        if parts.count == 2 {
+            let zone = String(parts[1])
+            guard !zone.isEmpty, !hasNUL(zone) else { return nil }
+            return (String(first), zone)
+        }
         return (String(first), nil)
     }
 
@@ -237,37 +257,43 @@ enum LANDiscoverySeam {
     }
 
     /// Strict DNS-free validation + normalization. Returns the canonical
-    /// hint (IPv6 lower-cased; a link-local literal scoped to interfaceName,
-    /// materialized when the advertisement carries no zone), or nil.
-    /// A zone is rejected on IPv4 and on any non-link-local IPv6; a
-    /// link-local zone must equal the observed interface (non-empty).
+    /// hint (IPv4 as-is; IPv6 in compressed lowercase form; a link-local
+    /// literal scoped to interfaceName, materialized when the advertisement
+    /// carries no zone), or nil. A zone is rejected on IPv4 and on any
+    /// non-link-local IPv6; a link-local zone must equal the observed
+    /// interface (non-empty). Embedded NUL rejects (inet_pton would truncate
+    /// at the NUL and validate only the prefix).
     static func normalizedLinkLiteral(_ host: String, interfaceName: String,
                                       allowLoopback: Bool) -> String? {
+        guard !hasNUL(host), !hasNUL(interfaceName) else { return nil }
         guard let (bare, zone) = splitZone(host) else { return nil }
+        guard !hasNUL(bare), zone.map({ !hasNUL($0) }) ?? true else { return nil }
         guard !isVPNAddress(bare) else { return nil }
         if parseIPv4(bare) != nil {
             guard zone == nil, isPrivateIPv4(bare, allowLoopback: allowLoopback) else { return nil }
             return bare
         }
+        guard !bare.contains("\0") else { return nil }
         var addr = in6_addr()
         guard bare.withCString({ inet_pton(AF_INET6, $0, &addr) }) == 1 else { return nil }
         let link = isLinkLocalIPv6(addr)
         let ok = isUniqueLocalIPv6(addr) || link || (allowLoopback && isLoopbackIPv6(addr))
         guard ok else { return nil }
-        let lowered = bare.lowercased()
+        let canonical = canonicalIPv6(addr)
         if link {
             guard !interfaceName.isEmpty else { return nil }
-            if let zone { return zone == interfaceName ? lowered + "%" + zone : nil }
-            return lowered + "%" + interfaceName
+            if let zone { return zone == interfaceName ? canonical + "%" + zone : nil }
+            return canonical + "%" + interfaceName
         }
         guard zone == nil else { return nil }
-        return lowered
+        return canonical
     }
 
     /// Numeric LAN-literal shape only (no DNS, no interface binding): a zone
     /// is accepted only on link-local IPv6 with a non-empty scope. Names
-    /// (including "localhost") never validate.
+    /// (including "localhost") never validate. NUL always rejects.
     static func isLocalLiteral(_ host: String, allowLoopback: Bool) -> Bool {
+        guard !hasNUL(host) else { return false }
         guard let (bare, zone) = splitZone(host) else { return false }
         guard !isVPNAddress(bare) else { return false }
         if parseIPv4(bare) != nil {
@@ -285,7 +311,7 @@ enum LANDiscoverySeam {
     }
 
     static func validLinkLiteral(_ host: String, port: Int, allowLoopback: Bool) -> Bool {
-        guard (1...65535).contains(port) else { return false }
+        guard (1...65535).contains(port), !hasNUL(host) else { return false }
         return isLocalLiteral(host, allowLoopback: allowLoopback)
     }
 
@@ -300,9 +326,11 @@ enum LANDiscoverySeam {
     /// wifi/wired interface with a non-empty observed name, valid port, a
     /// normalized LAN literal hint scoped to that interface, an unambiguous
     /// non-plain door, and a tag matching exactly one valid saved record
-    /// (non-blank name). Results are deduplicated on
-    /// peer|hostHint|port|interfaceName|serviceName so repeats cannot crowd
-    /// the cap; the advertisement never supplies trust.
+    /// (non-blank name). NUL in any string field rejects the row. Results
+    /// are deduplicated on the structured dial target (peer + canonical
+    /// hostHint + port + interfaceName) so alternate IPv6 spellings or
+    /// Bonjour renames never crowd the cap; serviceName stays
+    /// presentation-only. The advertisement never supplies trust.
     static func select(advertisements: [LANAdvertisement],
                        saved: [PairedMac],
                        allowLoopback: Bool = false) -> [LANMatchedCandidate] {
@@ -310,6 +338,9 @@ enum LANDiscoverySeam {
         var seen = Set<String>()
         for advert in advertisements {
             guard out.count < maxCandidates else { break }
+            guard !hasNUL(advert.serviceName), !hasNUL(advert.hostLiteral),
+                  !hasNUL(advert.interfaceName), !hasNUL(advert.serviceType),
+                  !hasNUL(advert.domain) else { continue }
             guard advert.serviceType == serviceType else { continue }
             let domain = advert.domain.lowercased()
             guard domain == "local." || domain == "local" else { continue }
@@ -327,8 +358,8 @@ enum LANDiscoverySeam {
                                                serviceName: advert.serviceName, hostHint: normalized,
                                                port: advert.port, interfaceName: advert.interfaceName,
                                                door: doorValue)
-            let key = [candidate.peer, candidate.hostHint, String(candidate.port),
-                       candidate.interfaceName, candidate.serviceName].joined(separator: "|")
+            let key = [candidate.peer, candidate.hostHint.lowercased(), String(candidate.port),
+                       candidate.interfaceName].joined(separator: "|")
             guard seen.insert(key).inserted else { continue }
             out.append(candidate)
         }
@@ -352,6 +383,38 @@ enum LANDiscoverySeam {
             hit = mac
         }
         return hit
+    }
+
+    // MARK: - IPv6 canonical text (no resolver)
+
+    /// Compressed lowercase IPv6 text from parsed bytes (RFC 5952-style:
+    /// longest zero run >= 2 compressed to "::", first run wins). Two
+    /// spellings of one address canonicalize identically, so dedup keys stay
+    /// stable. inet_pton already rejected malformed input; this only formats.
+    static func canonicalIPv6(_ addr: in6_addr) -> String {
+        withUnsafeBytes(of: addr) { bytes -> String in
+            let groups = (0..<8).map { (Int(bytes[2 * $0]) << 8) | Int(bytes[2 * $0 + 1]) }
+            var bestStart = -1
+            var bestLen = 0
+            var curStart = -1
+            var curLen = 0
+            for i in 0...8 {
+                let zero = i < 8 && groups[i] == 0
+                if zero {
+                    if curStart < 0 { curStart = i; curLen = 1 } else { curLen += 1 }
+                } else {
+                    if curLen > bestLen { bestStart = curStart; bestLen = curLen }
+                    curStart = -1; curLen = 0
+                }
+            }
+            if bestLen < 2 { return groups.map { String($0, radix: 16) }.joined(separator: ":") }
+            if bestLen == 8 { return "::" }
+            let head = (0..<bestStart).map { String(groups[$0], radix: 16) }.joined(separator: ":")
+            let tail = ((bestStart + bestLen)..<8).map { String(groups[$0], radix: 16) }.joined(separator: ":")
+            if bestStart == 0 { return "::" + tail }
+            if tail.isEmpty { return head + "::" }
+            return head + "::" + tail
+        }
     }
 
     // MARK: - IPv4 (strict, DNS-free)
