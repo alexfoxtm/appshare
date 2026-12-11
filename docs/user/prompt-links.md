@@ -23,7 +23,6 @@ Links **never** auto-send or change your permission mode, branch, or worktree. T
 - **`repo`**: Opens in your most recent project for that repo (or offers **Clone** / **Use without project**).
 - **`provider` / `model`**: Applied if configured; otherwise falls back to your default with a notice.
 - **`pr`**: Opens the thread linked to that PR, or prepares a new worktree draft on the PR branch after you confirm checkout.
-- **Thread prompt link**: Opens that thread and prefills its composer (asks before overwriting an existing draft).
 
 `repo` and `pr` URLs work on any source control host T3 Code supports, such as GitLab or Bitbucket Cloud. Links to other hosts are refused, and a repository off GitHub is always shown with its host.
 
