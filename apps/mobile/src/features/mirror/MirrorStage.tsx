@@ -58,6 +58,7 @@ import {
 } from "./MirrorControlCapsule";
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
 import { deriveMirrorLayout } from "./mirrorLayout.ts";
+import { validSpaces, type MirrorSpaceSelection } from "./mirrorSpaces.ts";
 import { useMirrorPosture } from "./useMirrorPosture";
 import { useMirrorSession } from "./useMirrorSession";
 
@@ -77,7 +78,15 @@ function useScreenReaderEnabled(): boolean {
   return enabled;
 }
 
-export function MirrorStage(props: { readonly macId: string; readonly onClose: () => void }) {
+export function MirrorStage(props: {
+  readonly macId: string;
+  readonly onClose: () => void;
+  /**
+   * Owner-bound Spaces handoff. Absent in this lane: no native input is
+   * enabled, so the Spaces row stays hidden even when a host offers desktops.
+   */
+  readonly onSelectSpace?: (selection: MirrorSpaceSelection) => void;
+}) {
   const { width, height, fontScale } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
@@ -360,6 +369,24 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
   // targets; the design's "More" overflow stays a later round.
   const showLabels = layout.capsule.labels && fontScale < 1.5;
 
+  // The capsule shortcut is a wide-layout convenience only: a real native
+  // capability, a valid current offer and a receiver. Narrow screens keep the
+  // same row in the display sheet without losing room for the other controls.
+  const spacesOffer = validSpaces(session.sources.screen.spaces);
+  const canSelectSpaces =
+    session.sources.screen.canSelectSpaces === true && props.onSelectSpace !== undefined;
+  const capsuleSpaces =
+    showLabels && spacesOffer !== null && canSelectSpaces
+      ? {
+          current: spacesOffer.ids.indexOf(spacesOffer.current) + 1,
+          count: spacesOffer.ids.length,
+          onOpen: () => {
+            interact();
+            setPopoverOpen(true);
+          },
+        }
+      : undefined;
+
   return (
     <View collapsable={false} pointerEvents="box-none" className="flex-1 bg-black">
       {/* Screen-reader order: capsule first, then the picture. */}
@@ -395,6 +422,7 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
                 acting={session.acting}
                 disconnecting={session.disconnecting}
                 displayButtonRef={displayRef}
+                spaces={capsuleSpaces}
                 captureToken={session.captureToken}
                 onOpenDisplay={() => {
                   interact();
@@ -437,6 +465,7 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
                 acting={session.acting}
                 disconnecting={session.disconnecting}
                 displayButtonRef={displayRef}
+                spaces={capsuleSpaces}
                 captureToken={session.captureToken}
                 onOpenDisplay={() => {
                   interact();
@@ -518,6 +547,11 @@ export function MirrorStage(props: { readonly macId: string; readonly onClose: (
               onSplitChange={setSplitAtFold}
               disabled={session.acting || session.disconnecting}
               liveOffer={session.sources.window.offer}
+              spaces={session.sources.screen.spaces}
+              canSelectSpaces={
+                canSelectSpaces && !session.acting && !session.disconnecting
+              }
+              onSelectSpace={props.onSelectSpace}
               onShareScreen={(displayId) => {
                 if (session.acting || session.disconnecting) return;
                 void session.shareScreen(displayId).then((result) => {

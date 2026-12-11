@@ -15,8 +15,8 @@
  * native generation, so this is best-effort JS gating, not atomicity: true
  * ownership belongs to the native side (integration dependency).
  *
- * No fake APIs: Spaces, input-mode and key send stay absent from `Sources`
- * and from this hook.
+ * No fake APIs: input-mode and key send stay absent, and Spaces come only
+ * from what native puts in `Sources` (this hook never invents an offer).
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";

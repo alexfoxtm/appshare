@@ -1,5 +1,5 @@
 /**
- * The floating (or deck-docked) control capsule: Display, Fit, Disconnect.
+ * The floating (or deck-docked) control capsule: Display, Spaces, Fit, Disconnect.
  *
  * Ferry-inspired placement (one centred pill over the full picture, with
  * Disconnect on the bar), AppShare look (glass/tonal capsule, text chips).
@@ -11,8 +11,12 @@
  * "Fit window", hint "Shows the whole picture"). While an action is in
  * flight the controls disable so a second tap cannot stack a stale command.
  *
- * The input segment (Touch/Trackpad) and the Keyboard button stay absent:
- * the module exposes no API for them, so they are not faked.
+ * Spaces (round 1/3) is an optional shortcut to the display sheet's desktop
+ * row. The stage passes it only on a wide layout with a real native
+ * capability and a valid host offer; on narrow screens the sheet keeps it,
+ * so Disconnect, Display and Fit never lose room. The input segment
+ * (Touch/Trackpad) and the Keyboard button stay absent: the module exposes
+ * no API for them, so they are not faked.
  */
 
 import { Pressable, View } from "react-native";
@@ -44,6 +48,16 @@ export function MirrorControlCapsule(props: {
   /** Teardown runs in its own lane: a pending first frame never disables it. */
   readonly disconnecting: boolean;
   readonly displayButtonRef?: Ref<ElementRef<typeof Pressable>>;
+  /**
+   * Wide-layout Spaces shortcut, already gated by the stage on a real native
+   * capability and a valid current host offer. Absent leaves the capsule as
+   * it was, so narrow layouts keep Disconnect, Display and Fit.
+   */
+  readonly spaces?: {
+    readonly current: number;
+    readonly count: number;
+    readonly onOpen: () => void;
+  };
   /** Ownership captured when the confirmation opens, checked at confirm. */
   readonly captureToken: () => MirrorActionToken;
   readonly onOpenDisplay: () => void;
@@ -94,6 +108,23 @@ export function MirrorControlCapsule(props: {
           tintColorClassName="accent-secondary-foreground"
         />
       </Pressable>
+
+      {props.spaces ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Spaces, desktop ${props.spaces.current} of ${props.spaces.count}`}
+          accessibilityHint="Choose a desktop on the Mac"
+          onPress={props.spaces.onOpen}
+          disabled={shareDisabled}
+          className={`items-center justify-center rounded-full bg-secondary px-3 ${HIT_TARGET}`}
+        >
+          <SymbolView
+            name="square.grid.2x2"
+            size={sizing.iconSize > 24 ? sizing.iconSize : 20}
+            tintColorClassName="accent-secondary-foreground"
+          />
+        </Pressable>
+      ) : null}
 
       {props.fitAvailable ? (
         <Pressable

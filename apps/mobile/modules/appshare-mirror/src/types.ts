@@ -48,6 +48,20 @@ export type CloseReason =
 
 export type Display = { id: string; name: string };
 
+/**
+ * The shown display's desktops as the host publishes them (Mirror Spaces).
+ *
+ * `revision` is the host's opaque lowercase-UUID generation for one published
+ * order; `current` is the desktop shown now; `ids` are Mission Control's
+ * desktops in its own order. Every id is a canonical positive UInt64 decimal
+ * string: it stays a string because a UInt64 does not fit a JS number.
+ */
+export type Spaces = {
+  readonly revision: string;
+  readonly current: string;
+  readonly ids: readonly string[];
+};
+
 export type WindowChoice = {
   /** Valid inside its offer only. */
   id: string;
@@ -72,7 +86,23 @@ export type WindowOffer = {
 };
 
 export type Sources = {
-  screen: { offered: boolean; displays: Display[]; currentDisplayId?: string; canControl: boolean };
+  screen: {
+    offered: boolean;
+    displays: Display[];
+    currentDisplayId?: string;
+    canControl: boolean;
+    /**
+     * The host's Spaces offer for the shown display. Absent from a host that
+     * does not publish them; never synthesized by the client.
+     */
+    spaces?: Spaces;
+    /**
+     * Native capability: true only while the native side holds an
+     * acknowledged, interactive control grant for the shown display's
+     * Spaces. Absent from a native build without the selection path.
+     */
+    canSelectSpaces?: boolean;
+  };
   window: { offered: boolean; offer?: WindowOffer };
   siblings: Array<{ windowId: number; app: string; title: string }>;
   unavailable?: "macLocked" | "otherUserOnScreen";
