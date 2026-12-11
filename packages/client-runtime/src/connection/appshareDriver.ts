@@ -14,7 +14,6 @@ import {
   type PreparedConnection,
 } from "./model.ts";
 import { connectionRoutes } from "./routes.ts";
-import * as RpcSession from "../rpc/session.ts";
 
 export interface AppShareSavedIdentity {
   readonly peer: string;
@@ -39,12 +38,40 @@ export function appShareIdentityForEntry(
   return null;
 }
 
-function mapAppShareError(error: AppShare.AppShareError): ConnectionAttemptError {
+/** How the catalog's saved identity compares with the native saved Mac record. */
+export type AppShareScanRecordMatch = "matched" | "missing" | "mismatch";
+
+/**
+ * Classifies the catalog entry against the native saved Mac records. The peer
+ * must be saved, and its Mac id must be the one the pairing pin produced; a
+ * label alone is never an authorization. This reads no key material.
+ */
+export function scanRecordMatches(
+  entry: ConnectionCatalogEntry,
+  macs: ReadonlyArray<AppShare.AppShareMacRecord>,
+): AppShareScanRecordMatch {
+  const identity = appShareIdentityForEntry(entry);
+  if (identity === null) return "missing";
+  const record = macs.find((candidate) => candidate.peer === identity.peer);
+  if (record === undefined) return "missing";
+  return record.macId === identity.appId ? "matched" : "mismatch";
+}
+
+export function mapAppShareError(error: AppShare.AppShareError): ConnectionAttemptError {
+  if (error.code === "not-allowed") {
+    return new ConnectionBlockedError({
+      reason: "unsupported",
+      ...translatableDetail(msg`This Mac's AppShare version does not serve T3 Code sessions yet.`),
+      hop: "device",
+      userActionRequired: true,
+    });
+  }
   if (error.code === "bridge-unavailable") {
     return new ConnectionBlockedError({
       reason: "configuration",
-      detail: error.detail,
+      ...translatableDetail(msg`AppShare is not available on this device.`),
       hop: "device",
+      userActionRequired: true,
     });
   }
   if (error.code === "not-found" || error.code === "offline" || error.code === "peer-offline") {
@@ -63,7 +90,6 @@ function mapAppShareError(error: AppShare.AppShareError): ConnectionAttemptError
 
 export const make = Effect.gen(function* () {
   const appShare = yield* AppShare.AppShareNetwork;
-  const sessions = yield* RpcSession.RpcSessionFactory;
 
   const connect = Effect.fn("ConnectionDriver.connect")(function* (
     entry: ConnectionCatalogEntry,
@@ -82,52 +108,58 @@ export const make = Effect.gen(function* () {
         reason: "configuration",
         ...translatableDetail(msg`This saved Mac has no AppShare peer id. Pair it again.`),
         hop: "device",
+        userActionRequired: true,
       });
     }
-    const bridge = yield* appShare.dial(identity.peer).pipe(Effect.mapError(mapAppShareError));
-    yield* Effect.addFinalizer(() => Effect.ignore(appShare.close(bridge.handle)));
-    const prepared: PreparedConnection = {
-      environmentId: target.environmentId,
-      label: target.label,
-      httpBaseUrl: `https://${identity.peer}`,
-      socketUrl: `appshare://${identity.peer}`,
-      httpAuthorization: null,
-      target,
-      appShare: {
-        peer: identity.peer,
-        port: bridge.port,
-        handle: bridge.handle,
-        proof: bridge.token,
-        appId: identity.appId,
-        macKey: identity.macKey,
-      },
-    };
-    yield* reportProgress({ stage: "opening", prepared });
-    const session = yield* sessions.connect(prepared);
-    yield* reportProgress({ stage: "synchronizing", prepared, session });
-    yield* session.ready;
-    return {
-      prepared,
-      session,
-      refusedRouteIds: [],
-    } satisfies ConnectionDriver.EnvironmentConnectionLease;
+    const macs = yield* appShare.macs().pipe(
+      Effect.mapError(
+        () =>
+          new ConnectionBlockedError({
+            reason: "configuration",
+            ...translatableDetail(
+              msg`AppShare could not read this Mac's saved pairing. Pair it again.`,
+            ),
+            hop: "device",
+            userActionRequired: true,
+          }),
+      ),
+    );
+    const match = scanRecordMatches(entry, macs);
+    if (match === "missing") {
+      return yield* new ConnectionBlockedError({
+        reason: "configuration",
+        ...translatableDetail(
+          msg`This Mac is not saved in AppShare on this device. Pair it again.`,
+        ),
+        hop: "device",
+        userActionRequired: true,
+      });
+    }
+    if (match === "mismatch") {
+      return yield* new ConnectionBlockedError({
+        reason: "identity",
+        ...translatableDetail(
+          msg`This saved Mac does not match the Mac's AppShare identity. Pair it again.`,
+        ),
+        hop: "device",
+        userActionRequired: true,
+      });
+    }
+    // The 0.7 host profile serves AppShare pairing and Home Mirror, but no T3
+    // Code RPC session. Fail closed instead of dialing, opening a link or
+    // deriving readiness from engine status.
+    return yield* new ConnectionBlockedError({
+      reason: "unsupported",
+      ...translatableDetail(msg`This Mac's AppShare version does not serve T3 Code sessions yet.`),
+      hop: "device",
+      userActionRequired: true,
+    });
   });
 
   const preflight = (
-    entry: ConnectionCatalogEntry,
+    _entry: ConnectionCatalogEntry,
     _route: ConnectionRoute,
-  ): Effect.Effect<ConnectionDriver.RoutePreflight> => {
-    const identity = appShareIdentityForEntry(entry);
-    if (identity === null) return Effect.succeed("unchecked");
-    return appShare.status().pipe(
-      Effect.map((status): ConnectionDriver.RoutePreflight =>
-        status.peers.some((candidate) => candidate.id === identity.peer && candidate.online)
-          ? "ready"
-          : "silent",
-      ),
-      Effect.orElseSucceed((): ConnectionDriver.RoutePreflight => "unchecked"),
-    );
-  };
+  ): Effect.Effect<ConnectionDriver.RoutePreflight> => Effect.succeed("unchecked");
 
   const checkHost = (_prepared: PreparedConnection): Effect.Effect<ConnectionDriver.RouteCheck> =>
     Effect.succeed("unchecked");

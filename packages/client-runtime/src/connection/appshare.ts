@@ -148,9 +148,18 @@ export interface AppShareNativePairing {
   readonly scanAndPair?: (options?: AppSharePairingOptions) => Promise<string>;
 }
 
+/** One saved Mac as `getMacs` projects it: public ids and a label, never key material. */
+export interface AppShareMacRecord {
+  readonly peer: string;
+  readonly macId: string;
+  readonly name: string;
+}
+
 /** The engine object a native module exposes before JSON encoding is applied. */
 export interface AppShareNativeModule extends AppShareNativePairing {
   readonly call?: (request: string) => Promise<string>;
+  /** The saved Mac records, as a JSON array of `{peer, macId, name}`. */
+  readonly getMacs?: () => string;
 }
 
 /**
@@ -190,6 +199,8 @@ export class AppShareError extends Schema.TaggedError<AppShareError>()("AppShare
     return this.detail;
   }
 }
+
+const isAppShareError = Schema.is(AppShareError);
 
 const ReplyEnvelope = Schema.Struct({
   ok: Schema.Boolean,
@@ -326,6 +337,7 @@ function parseReply(op: string, raw: string): AppShareReply {
 export interface AppShareNetworkService {
   readonly call: (request: AppShareRequest) => Effect.Effect<AppShareReply, AppShareError>;
   readonly status: () => Effect.Effect<AppShareStatus, AppShareError>;
+  readonly macs: () => Effect.Effect<ReadonlyArray<AppShareMacRecord>, AppShareError>;
   readonly dial: (peer: string) => Effect.Effect<AppShareDial, AppShareError>;
   readonly close: (handle: string) => Effect.Effect<void, AppShareError>;
 }
@@ -334,7 +346,26 @@ export class AppShareNetwork extends Context.Service<AppShareNetwork, AppShareNe
   "@t3tools/client-runtime/connection/appshare/AppShareNetwork",
 ) {}
 
-export const make = (bridge: AppShareBridge): AppShareNetworkService => {
+const AppShareMacRecordSchema = Schema.Struct({
+  peer: Schema.String,
+  macId: Schema.String,
+  name: Schema.String,
+});
+const decodeMacRecordList = Schema.decodeUnknownOption(Schema.Array(AppShareMacRecordSchema));
+
+const decodeMacs = (raw: string): ReadonlyArray<AppShareMacRecord> => {
+  const parsed = decodeMacRecordList(JSON.parse(raw));
+  if (parsed._tag === "None") {
+    throw new AppShareError({
+      op: "getMacs",
+      code: "invalid-reply",
+      detail: "AppShare returned an unreadable Mac list.",
+    });
+  }
+  return parsed.value;
+};
+
+export const make = (bridge: AppShareBridge, readMacs?: () => string): AppShareNetworkService => {
   const call = (request: AppShareRequest) =>
     Effect.tryPromise({
       try: () => bridge.call(request),
@@ -362,10 +393,33 @@ export const make = (bridge: AppShareBridge): AppShareNetworkService => {
 
   const status = () =>
     call({ op: "status" }).pipe(Effect.flatMap((reply) => narrow("status", reply, isStatus)));
+  const macs = (): Effect.Effect<ReadonlyArray<AppShareMacRecord>, AppShareError> =>
+    Effect.suspend(() => {
+      if (readMacs === undefined) {
+        return Effect.fail(
+          new AppShareError({
+            op: "getMacs",
+            code: "bridge-unavailable",
+            detail: "The AppShare network module is not available in this build.",
+          }),
+        );
+      }
+      return Effect.try({
+        try: () => decodeMacs(readMacs()),
+        catch: (cause) =>
+          isAppShareError(cause)
+            ? cause
+            : new AppShareError({
+                op: "getMacs",
+                code: "invalid-reply",
+                detail: "AppShare returned an unreadable Mac list.",
+              }),
+      });
+    });
   const dial = (peer: string) =>
     call({ op: "dial", peer }).pipe(Effect.flatMap((reply) => narrow("dial", reply, isDial)));
   const close = (handle: string) => call({ op: "close", handle }).pipe(Effect.asVoid);
-  return { call, status, dial, close };
+  return { call, status, macs, dial, close };
 };
 
 function isStatus(reply: AppShareReply): reply is AppShareStatus {
@@ -376,8 +430,8 @@ function isDial(reply: AppShareReply): reply is AppShareDial {
   return reply.ok && "port" in reply && "handle" in reply && "token" in reply;
 }
 
-export const layerFromBridge = (bridge: AppShareBridge) =>
-  Layer.succeed(AppShareNetwork, AppShareNetwork.of(make(bridge)));
+export const layerFromBridge = (bridge: AppShareBridge, readMacs?: () => string) =>
+  Layer.succeed(AppShareNetwork, AppShareNetwork.of(make(bridge, readMacs)));
 
 export const layerUnavailable = (detail: string) =>
   Layer.succeed(
@@ -388,6 +442,9 @@ export const layerUnavailable = (detail: string) =>
       ),
       status: Effect.fn("AppShareNetwork.status")(() =>
         Effect.fail(new AppShareError({ op: "status", code: "bridge-unavailable", detail })),
+      ),
+      macs: Effect.fn("AppShareNetwork.macs")(() =>
+        Effect.fail(new AppShareError({ op: "getMacs", code: "bridge-unavailable", detail })),
       ),
       dial: Effect.fn("AppShareNetwork.dial")((_peer) =>
         Effect.fail(new AppShareError({ op: "dial", code: "bridge-unavailable", detail })),
@@ -954,12 +1011,14 @@ export const layerPairingUnavailable = (detail: string) =>
 export const layerFromNative = (native: {
   readonly engine: AppShareNativeModule | undefined;
   readonly link: AppShareNativeSession | undefined;
+  /** The native saved Mac records (`getMacs`), read-only. */
+  readonly macs?: () => string;
 }) => {
   const bridge = bridgeFromNative(native.engine);
   const pairing = pairingAvailable(native.engine) ? native.engine : undefined;
   const unavailable = "The AppShare network module is not available in this build.";
   return Layer.mergeAll(
-    bridge === null ? layerUnavailable(unavailable) : layerFromBridge(bridge),
+    bridge === null ? layerUnavailable(unavailable) : layerFromBridge(bridge, native.macs),
     native.link === undefined
       ? layerSessionUnavailable(unavailable)
       : layerSessionFromNative(native.link),

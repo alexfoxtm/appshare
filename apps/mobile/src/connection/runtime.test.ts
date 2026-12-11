@@ -10,8 +10,10 @@ import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -27,17 +29,10 @@ import { layerConnection } from "./runtime";
 
 type Waiter = { readonly promise: Promise<void>; readonly resolve: () => void };
 
-const makeWaiter = (): Waiter => {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-};
-
 const shared = vi.hoisted(() => ({
   opens: [] as Array<string>,
   requests: [] as Array<string>,
+  engineOps: [] as Array<string>,
   log: [] as Array<string>,
   webSockets: 0,
   dialPort: 50123,
@@ -52,6 +47,8 @@ const shared = vi.hoisted(() => ({
   scanCalls: [] as Array<unknown>,
   scanReplyFor: undefined as ((options: unknown) => string | Promise<string>) | undefined,
   failNextRegister: false,
+  macReads: 0,
+  macsJson: JSON.stringify([{ peer: "mac-1-node", macId: "0000000000000000", name: "Studio" }]),
   scanReply: JSON.stringify({
     ok: true,
     peer: "mac-1-node",
@@ -75,6 +72,7 @@ vi.mock("expo", () => ({
       return {
         call: async (request: string) => {
           const parsed = JSON.parse(request) as { op?: string; handle?: string; peer?: string };
+          shared.engineOps.push(parsed.op ?? "unknown");
           if (parsed.op === "dial") {
             return JSON.stringify({
               ok: true,
@@ -94,6 +92,10 @@ vi.mock("expo", () => ({
           return JSON.stringify({ ok: true });
         },
         isPairingAvailable: () => shared.pairingAvailable,
+        getMacs: () => {
+          shared.macReads += 1;
+          return shared.macsJson;
+        },
         scanAndPair: async (options: unknown) => {
           shared.scanCalls.push(options);
           return shared.scanReplyFor === undefined
@@ -397,24 +399,39 @@ const MAC_KEY = "A".repeat(43);
 const ENVIRONMENT_ID = EnvironmentId.make("appshare-mac-1-node");
 const isAppShareError = Schema.is(AppShareConnection.AppShareError);
 
-const awaitState = (
+// The registry records a blocked `unsupported` failure and stops that
+// supervisor, so subscribe while the environment is disabled, then re-enable
+// it: the blocked state is delivered on the live subscription.
+const awaitLiveState = (
   registry: EnvironmentRegistry.EnvironmentRegistry["Service"],
   predicate: (state: {
     readonly phase: string;
-    readonly stage: string | null;
-    readonly attempt: number;
-    readonly lastFailure: { readonly _tag: string; readonly reason?: string } | null;
+    readonly lastFailure: { readonly reason?: string } | null;
   }) => boolean,
 ) =>
-  registry.stateChanges(ENVIRONMENT_ID).pipe(
-    Stream.filter((state) => predicate(state)),
-    Stream.runHead,
-    Effect.map(Option.getOrThrow),
+  Effect.gen(function* () {
+    const subscribed = yield* Deferred.make<void>();
+    const waiting = yield* registry.stateChanges(ENVIRONMENT_ID).pipe(
+      Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+      Stream.filter(predicate),
+      Stream.runHead,
+      Effect.map(Option.getOrThrow),
+      Effect.forkChild,
+    );
+    yield* Deferred.await(subscribed);
+    return waiting;
+  });
+
+const awaitBlockedUnsupported = (registry: EnvironmentRegistry.EnvironmentRegistry["Service"]) =>
+  awaitLiveState(
+    registry,
+    (state) => state.phase === "blocked" && state.lastFailure?.reason === "unsupported",
   );
 
 const resetRecorded = () => {
   shared.opens.length = 0;
   shared.requests.length = 0;
+  shared.engineOps.length = 0;
   shared.log.length = 0;
   shared.webSockets = 0;
   shared.openWaiter = undefined;
@@ -426,6 +443,8 @@ const resetRecorded = () => {
   shared.scanCalls.length = 0;
   shared.scanReplyFor = undefined;
   shared.failNextRegister = false;
+  shared.macReads = 0;
+  shared.macsJson = JSON.stringify([{ peer: "mac-1-node", macId: APP_ID, name: "Studio" }]);
   shared.scanReply = JSON.stringify({
     ok: true,
     peer: "mac-1-node",
@@ -437,11 +456,10 @@ const resetRecorded = () => {
 
 describe("mobile connection runtime", () => {
   it.effect(
-    "pairs through onboarding, opens AppShare once and closes the session before the engine",
+    "pairs through onboarding and blocks the ordinary session without dialing or opening AppShare",
     () =>
       Effect.gen(function* () {
         resetRecorded();
-        shared.openMacKey = MAC_KEY;
         const scope = yield* Scope.make();
         const context = yield* Layer.buildWithScope(layerConnection, scope);
         const registry = Context.get(context, EnvironmentRegistry.EnvironmentRegistry);
@@ -449,44 +467,31 @@ describe("mobile connection runtime", () => {
         const paired = yield* pairing.scan({ anchorTag: 42, copy: { cancel: "Cancel" } });
         // Only safe options cross to native: no QR payload, comparison code or answer.
         expect(shared.scanCalls).toEqual([{ anchorTag: 42, copy: { cancel: "Cancel" } }]);
-        yield* ConnectionOnboarding.registerAppSharePairing(paired).pipe(
+        const registered = yield* ConnectionOnboarding.registerAppSharePairing(paired).pipe(
           Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
         );
-        yield* awaitState(registry, (state) => state.phase === "connected");
+        expect(registered._tag).toBe("registered");
+        yield* registry.setEnabled(ENVIRONMENT_ID, false);
+        const blocked = yield* awaitBlockedUnsupported(registry);
+        yield* registry.setEnabled(ENVIRONMENT_ID, true);
+        yield* Fiber.join(blocked);
 
-        // The probe starts only from a connected-session signal.
-        shared.probeWaiter = makeWaiter();
-        yield* awaitCondition("wakeup subscribers", () => shared.wakeupSubscribers >= 2);
-        yield* PubSub.publish(
-          shared.wakeups as PubSub.PubSub<"application-active-long">,
-          "application-active-long",
-        );
-        yield* Effect.promise(() => shared.probeWaiter!.promise);
-
-        expect(shared.opens).toHaveLength(1);
-        const body = JSON.parse(shared.opens[0]!) as {
-          proof: Array<number>;
-          port: number;
-          appId: string;
-          macKey: string;
-        };
-        expect(body.proof).toEqual(Array.from({ length: 32 }, () => 0xab));
-        expect(body.port).toBe(shared.dialPort);
-        expect(body.appId).toBe(APP_ID);
-        expect(body.macKey).toBe(MAC_KEY);
-        expect(shared.requests).toContain("server.probe");
+        // The host profile serves no T3 Code RPC session: no bridge dial and no
+        // link open, so there is no probe and no session to close.
+        expect(shared.engineOps).toEqual([]);
+        expect(shared.opens).toEqual([]);
+        expect(shared.requests).toEqual([]);
+        expect(shared.log).toEqual([]);
         expect(shared.webSockets).toBe(0);
-        expect(shared.log).toEqual(["open"]);
 
         yield* Scope.close(scope, Exit.void);
-        expect(shared.log).toEqual(["open", "session:s1", "engine:bridge-1"]);
+        expect(shared.log).toEqual([]);
       }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
   );
 
-  it.effect("holds a wrong key across wakeups and an hour, then retries explicitly", () =>
+  it.effect("keeps a blocked ordinary session from retrying on wakeups or an hour", () =>
     Effect.gen(function* () {
       resetRecorded();
-      shared.openMacKey = "other-key";
       const scope = yield* Scope.make();
       const context = yield* Layer.buildWithScope(layerConnection, scope);
       const registry = Context.get(context, EnvironmentRegistry.EnvironmentRegistry);
@@ -496,11 +501,13 @@ describe("mobile connection runtime", () => {
         macKey: MAC_KEY,
         environmentId: ENVIRONMENT_ID,
       }).pipe(Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry));
-      yield* awaitState(
-        registry,
-        (state) => state.phase === "blocked" && state.lastFailure?.reason === "identity",
-      );
-      expect(shared.log).toEqual(["open", "session:s1", "engine:bridge-1"]);
+      yield* registry.setEnabled(ENVIRONMENT_ID, false);
+      const blocked = yield* awaitBlockedUnsupported(registry);
+      yield* registry.setEnabled(ENVIRONMENT_ID, true);
+      yield* Fiber.join(blocked);
+      expect(shared.macReads).toBe(1);
+      expect(shared.engineOps).toEqual([]);
+      expect(shared.opens).toEqual([]);
 
       const wakeups = shared.wakeups as PubSub.PubSub<
         "application-active-long" | "network-changed"
@@ -518,14 +525,21 @@ describe("mobile connection runtime", () => {
           ).length >= 2,
       );
       yield* TestClock.adjust("1 hour");
-      expect(shared.opens).toHaveLength(1);
+      // Wakeups and time do not re-read the saved record or reopen transport.
+      expect(shared.macReads).toBe(1);
+      expect(shared.engineOps).toEqual([]);
+      expect(shared.opens).toEqual([]);
 
-      shared.openWaiter = makeWaiter();
-      yield* registry.retryNow(ENVIRONMENT_ID);
-      yield* Effect.promise(() => shared.openWaiter!.promise);
-      expect(shared.opens).toHaveLength(2);
+      // An explicit retry rechecks the saved record exactly once.
+      yield* registry.setEnabled(ENVIRONMENT_ID, false);
+      yield* Fiber.join(yield* awaitLiveState(registry, (state) => state.phase === "available"));
+      const reblocked = yield* awaitBlockedUnsupported(registry);
+      yield* registry.setEnabled(ENVIRONMENT_ID, true);
+      yield* Fiber.join(reblocked);
+      expect(shared.macReads).toBe(2);
+      expect(shared.engineOps).toEqual([]);
+      expect(shared.opens).toEqual([]);
       yield* Scope.close(scope, Exit.void);
-      shared.openMacKey = MAC_KEY;
     }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
   );
 

@@ -1,17 +1,14 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Scope from "effect/Scope";
 
 import * as AppShare from "./appshare.ts";
 import * as AppShareDriver from "./appshareDriver.ts";
 import { BearerConnectionProfile, type ConnectionCatalogEntry } from "./catalog.ts";
 import * as ConnectionDriver from "./driver.ts";
 import { BearerConnectionTarget, RelayConnectionTarget } from "./model.ts";
-import * as RpcSession from "../rpc/session.ts";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
 
@@ -34,111 +31,152 @@ const ENTRY: ConnectionCatalogEntry = {
   enabled: true,
 };
 
-const fakeSession = {
-  ready: Effect.void,
-} as unknown as RpcSession.RpcSession;
+const route = { target: ENTRY.target, profile: ENTRY.profile };
 
-const layerSessions = Layer.succeed(
-  RpcSession.RpcSessionFactory,
-  RpcSession.RpcSessionFactory.of({
-    connect: () => Effect.succeed(fakeSession),
-  }),
-);
+const driverLayer = (input: {
+  readonly macs: ReadonlyArray<AppShare.AppShareMacRecord> | string;
+  readonly calls?: Array<AppShare.AppShareRequest>;
+  readonly opens?: Array<string>;
+  readonly statusPeers?: ReadonlyArray<AppShare.AppSharePeer>;
+}) =>
+  AppShareDriver.layer.pipe(
+    Layer.provide(
+      AppShare.layerFromNative({
+        engine: {
+          call: async (request) => {
+            const parsed = JSON.parse(request) as AppShare.AppShareRequest;
+            input.calls?.push(parsed);
+            if (parsed.op === "status") {
+              return JSON.stringify({
+                ok: true,
+                state: "running",
+                peers: input.statusPeers ?? [],
+              });
+            }
+            return JSON.stringify({ ok: true });
+          },
+        },
+        link: {
+          open: async (request) => {
+            input.opens?.push(request);
+            return JSON.stringify({ ok: true, session: "s1", macKey: "key-1", port: 50123 });
+          },
+          request: async () => JSON.stringify({ ok: true, reply: null }),
+          subscribe: () => () => {},
+          close: async () => JSON.stringify({ ok: true }),
+        },
+        macs: () => (typeof input.macs === "string" ? input.macs : JSON.stringify(input.macs)),
+      }),
+    ),
+  );
+
+const connect = (driver: ConnectionDriver.ConnectionDriver["Service"]) =>
+  driver.connect(ENTRY, () => Effect.void).pipe(Effect.flip);
 
 describe("AppShare connection driver", () => {
-  it.effect("dials the saved AppShare peer and closes the bridge", () => {
-    const requests: Array<AppShare.AppShareRequest> = [];
-    const bridge: AppShare.AppShareBridge = {
-      call: async (request) => {
-        requests.push(request);
-        return request.op === "dial"
-          ? JSON.stringify({ ok: true, port: 50123, handle: "bridge-1", token: "ab".repeat(32) })
-          : JSON.stringify({ ok: true });
-      },
-    };
+  it.effect("blocks the ordinary session on the current host without dialing or opening", () => {
+    const calls: Array<AppShare.AppShareRequest> = [];
+    const opens: Array<string> = [];
     return Effect.gen(function* () {
       const driver = yield* ConnectionDriver.ConnectionDriver.pipe(
         Effect.provide(
-          AppShareDriver.layer.pipe(
-            Layer.provide(Layer.merge(AppShare.layerFromBridge(bridge), layerSessions)),
-          ),
+          driverLayer({
+            macs: [{ peer: "mac-1-node", macId: "app-1", name: "Studio" }],
+            calls,
+            opens,
+          }),
         ),
       );
-      const progress: Array<ConnectionDriver.ConnectionDriverProgress> = [];
-      const scope = yield* Scope.make();
-      const lease = yield* driver
-        .connect(ENTRY, (event) => Effect.sync(() => progress.push(event)))
-        .pipe(Scope.provide(scope));
-      expect(requests).toEqual([{ op: "dial", peer: "mac-1-node" }]);
-      expect(lease.prepared.socketUrl).toBe("appshare://mac-1-node");
-      expect(lease.prepared.appShare).toEqual({
-        peer: "mac-1-node",
-        port: 50123,
-        handle: "bridge-1",
-        proof: "ab".repeat(32),
-        appId: "app-1",
-        macKey: "key-1",
-      });
-      expect(lease.refusedRouteIds).toEqual([]);
-      expect(progress.map((event) => event.stage)).toEqual([
-        "preparing",
-        "opening",
-        "synchronizing",
-      ]);
-      yield* Scope.close(scope, Exit.void);
-      expect(requests.at(-1)).toEqual({ op: "close", handle: "bridge-1" });
+      const error = yield* connect(driver);
+      expect(error._tag).toBe("ConnectionBlockedError");
+      if (error._tag === "ConnectionBlockedError") {
+        expect(error.reason).toBe("unsupported");
+        expect(error.userActionRequired).toBe(true);
+        expect(error.detail).toContain("does not serve T3 Code sessions");
+      }
+      // The bridge is never called, so there is no dial, status or close, and
+      // the link module never opens a session.
+      expect(calls).toEqual([]);
+      expect(opens).toEqual([]);
     });
   });
 
-  it.effect("preflights an online peer as ready and an unknown one as silent", () => {
-    const bridge: AppShare.AppShareBridge = {
-      call: async (request) => {
-        if (request.op !== "status") return JSON.stringify({ ok: true });
-        return JSON.stringify({
-          ok: true,
-          state: "running",
-          peers: [{ id: "mac-1-node", name: "Studio", online: true }],
-        });
-      },
-    };
+  it.effect("blocks with configuration when the Mac is not saved natively", () => {
+    const calls: Array<AppShare.AppShareRequest> = [];
+    const opens: Array<string> = [];
+    return Effect.gen(function* () {
+      const driver = yield* ConnectionDriver.ConnectionDriver.pipe(
+        Effect.provide(driverLayer({ macs: [], calls, opens })),
+      );
+      const error = yield* connect(driver);
+      expect(error._tag).toBe("ConnectionBlockedError");
+      if (error._tag === "ConnectionBlockedError") {
+        expect(error.reason).toBe("configuration");
+        expect(error.userActionRequired).toBe(true);
+      }
+      expect(calls).toEqual([]);
+      expect(opens).toEqual([]);
+    });
+  });
+
+  it.effect("blocks with identity when the saved Mac id does not match the pairing", () => {
+    const calls: Array<AppShare.AppShareRequest> = [];
+    const opens: Array<string> = [];
     return Effect.gen(function* () {
       const driver = yield* ConnectionDriver.ConnectionDriver.pipe(
         Effect.provide(
-          AppShareDriver.layer.pipe(
-            Layer.provide(Layer.merge(AppShare.layerFromBridge(bridge), layerSessions)),
-          ),
-        ),
-      );
-      const route = { target: ENTRY.target, profile: ENTRY.profile };
-      expect(yield* driver.preflight(ENTRY, route)).toBe("ready");
-      const other: ConnectionCatalogEntry = {
-        ...ENTRY,
-        profile: Option.some(
-          new BearerConnectionProfile({
-            connectionId: "mac-2-node",
-            environmentId: EnvironmentId.make("environment-2"),
-            label: "Elsewhere",
-            httpBaseUrl: "https://mac-2.appshare.local",
-            wsBaseUrl: "wss://mac-2.appshare.local",
-            appShare: { peer: "mac-2-node", appId: "app-2", macKey: "key-2" },
+          driverLayer({
+            macs: [{ peer: "mac-1-node", macId: "another-mac", name: "Studio" }],
+            calls,
+            opens,
           }),
         ),
-      };
-      expect(yield* driver.preflight(other, route)).toBe("silent");
+      );
+      const error = yield* connect(driver);
+      expect(error._tag).toBe("ConnectionBlockedError");
+      if (error._tag === "ConnectionBlockedError") {
+        expect(error.reason).toBe("identity");
+        expect(error.userActionRequired).toBe(true);
+      }
+      expect(calls).toEqual([]);
+      expect(opens).toEqual([]);
     });
+  });
+
+  it.effect("preflights unchecked even when the engine lists the peer online", () => {
+    const calls: Array<AppShare.AppShareRequest> = [];
+    return Effect.gen(function* () {
+      const driver = yield* ConnectionDriver.ConnectionDriver.pipe(
+        Effect.provide(
+          driverLayer({
+            macs: [{ peer: "mac-1-node", macId: "app-1", name: "Studio" }],
+            calls,
+            statusPeers: [{ id: "mac-1-node", name: "Studio", online: true }],
+          }),
+        ),
+      );
+      expect(yield* driver.preflight(ENTRY, route)).toBe("unchecked");
+      // Status is never consulted, so it cannot claim readiness.
+      expect(calls).toEqual([]);
+    });
+  });
+
+  it("maps a policy-forbidden dial to a blocked outcome, not a retry", () => {
+    const mapped = AppShareDriver.mapAppShareError(
+      new AppShare.AppShareError({ op: "dial", code: "not-allowed", detail: "not allowed" }),
+    );
+    expect(mapped._tag).toBe("ConnectionBlockedError");
+    if (mapped._tag === "ConnectionBlockedError") {
+      expect(mapped.reason).toBe("unsupported");
+      expect(mapped.userActionRequired).toBe(true);
+    }
   });
 
   it.effect("refuses a saved Mac with no AppShare peer id instead of opening a socket", () => {
-    const bridge: AppShare.AppShareBridge = {
-      call: async () => JSON.stringify({ ok: true }),
-    };
+    const calls: Array<AppShare.AppShareRequest> = [];
     return Effect.gen(function* () {
       const driver = yield* ConnectionDriver.ConnectionDriver.pipe(
-        Effect.provide(
-          AppShareDriver.layer.pipe(
-            Layer.provide(Layer.merge(AppShare.layerFromBridge(bridge), layerSessions)),
-          ),
-        ),
+        Effect.provide(driverLayer({ macs: [], calls })),
       );
       const relay: ConnectionCatalogEntry = {
         target: new RelayConnectionTarget({
@@ -148,10 +186,9 @@ describe("AppShare connection driver", () => {
         profile: Option.none(),
         enabled: true,
       };
-      const error = yield* driver
-        .connect(relay, () => Effect.void)
-        .pipe(Effect.scoped, Effect.flip);
+      const error = yield* driver.connect(relay, () => Effect.void).pipe(Effect.flip);
       expect(error._tag).toBe("ConnectionBlockedError");
+      expect(calls).toEqual([]);
     });
   });
 });

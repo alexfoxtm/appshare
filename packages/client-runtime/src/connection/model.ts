@@ -138,6 +138,8 @@ export class ConnectionBlockedError extends Schema.TaggedError<ConnectionBlocked
     ...ConnectionFailureFields,
 
     serverUpdateRequired: Schema.optionalKey(Schema.Boolean),
+    /** A wakeup cannot change this outcome; only an explicit user retry should. */
+    userActionRequired: Schema.optionalKey(Schema.Boolean),
   },
 ) {
   override get message(): string {
