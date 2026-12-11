@@ -10,7 +10,7 @@ import {
   type AppShareNetworkNative,
 } from "./appshareNetworkManagement";
 
-it("keeps a saved account across a stopped node and signs out only on matching completion evidence", async () => {
+it("keeps a saved account across Stop and credits its exact logout reply after a later Start", async () => {
   const requests: string[] = [];
   const replies = [
     // Backgrounded or not-yet-started node: stopped, but an account is saved.
@@ -32,16 +32,15 @@ it("keeps a saved account across a stopped node and signs out only on matching c
       failure: "signed-out",
       remoteRevoked: true,
     }),
-    // Authoritative status from the same generation, after removal.
+    // A later operation has already published a current account.
     JSON.stringify({
       ok: true,
-      state: "stopped",
+      state: "running",
       peers: [],
-      accountSaved: false,
-      autoStartConsent: false,
-      canSignOut: false,
-      failure: "signed-out",
-      generation: 5,
+      accountSaved: true,
+      autoStartConsent: true,
+      canSignOut: true,
+      generation: 6,
     }),
   ];
   const savedMacs: string[] = [];
@@ -86,7 +85,8 @@ it("keeps a saved account across a stopped node and signs out only on matching c
   const outcome = await management.signOut();
   expect(outcome.kind).toBe("signed-out");
   if (outcome.kind !== "signed-out") throw new Error("expected signed-out");
-  expect(accountStateOf(outcome.status)).toBe("signed-out");
+  expect(accountStateOf(outcome.status)).toBe("signed-in");
+  expect(outcome.removal).toEqual({ marker: "signed-out", remoteRevoked: true });
 
   // Exactly the allowlisted ops: no dir, role, peer or handle from JS.
   expect(requests).toEqual([
@@ -159,7 +159,7 @@ it("preserves the account on failed removal and never confirms from another gene
   const held = await management.signOut();
   expect(held.kind).toBe("pending");
   if (held.kind !== "pending") throw new Error("expected pending");
-  expect(held.superseded).toBe(false);
+  expect(held.generation).toBe(10);
 
   const stale = await management.signOut();
   expect(stale.kind).toBe("pending");
@@ -177,6 +177,7 @@ it("preserves the account on failed removal and never confirms from another gene
     canSignOut: null,
     signOutFailure: null,
     generation: 10,
+    lastLogout: undefined,
   };
   expect(recoverPendingSignOut(10, { kind: "status", status: waitingStatus }).kind).toBe("waiting");
   expect(
@@ -238,7 +239,100 @@ it("settles a ticketless Apple sign-out as unconfirmed on a later healthy read a
   });
   expect(confirmed.kind).toBe("confirmed");
   if (confirmed.kind !== "confirmed") throw new Error("expected confirmed");
-  expect(confirmed.status.signOutFailure).toBe("remote-revocation-unconfirmed");
+  expect(confirmed.removal.marker).toBe("remote-revocation-unconfirmed");
+});
+
+it("confirms or fails a held Android logout from its exact result across lifecycle changes", async () => {
+  const requests: string[] = [];
+  const replies = [
+    { ok: true, pending: true, generation: 10 },
+    {
+      ok: true,
+      state: "running",
+      generation: 11,
+      lastLogout: { ok: true, pending: true, generation: 10 },
+    },
+    {
+      ok: true,
+      state: "stopped",
+      generation: 0,
+      accountSaved: false,
+      lastLogout: {
+        ok: true,
+        completed: true,
+        generation: 10,
+        state: "stopped",
+        failure: "logout-preference",
+        remoteRevoked: false,
+      },
+    },
+    {
+      ok: true,
+      state: "running",
+      generation: 11,
+      lastLogout: { ok: false, completed: true, generation: 10, error: "logout-state" },
+    },
+  ];
+  const management = createAppShareNetworkManagement(() => ({
+    call: async (request: string) => {
+      requests.push(request);
+      return JSON.stringify(replies.shift());
+    },
+  }));
+
+  const result = await management.signOut();
+  if (result.kind !== "pending") throw new Error("expected pending");
+  expect(result.generation).toBe(10);
+  expect(result.status && accountStateOf(result.status)).toBe("signed-in");
+  expect(recoverPendingSignOut(result.generation, await management.readStatus())).toMatchObject({
+    kind: "confirmed",
+    status: { generation: 0, accountSaved: false },
+    removal: { marker: "logout-preference", remoteRevoked: false },
+  });
+  expect(recoverPendingSignOut(result.generation, await management.readStatus()).kind).toBe(
+    "failed",
+  );
+  expect(requests.map((request) => JSON.parse(request))).toEqual([
+    { op: "logout" },
+    { op: "status" },
+    { op: "status" },
+    { op: "status" },
+  ]);
+});
+
+it("refuses stale or malformed Android logout evidence and spends tickets on a newer logout", async () => {
+  const removed = {
+    ok: true,
+    completed: true,
+    generation: 10,
+    state: "stopped",
+    failure: "signed-out",
+    remoteRevoked: true,
+  };
+  const cases = [
+    [{ ...removed, generation: 9 }, "waiting"],
+    [null, "waiting"],
+    [{ ...removed, generation: "10" }, "waiting"],
+    [{ ...removed, generation: Number.MAX_SAFE_INTEGER + 1 }, "waiting"],
+    [{ ...removed, pending: true }, "waiting"],
+    [{ ...removed, failure: "needs-login" }, "waiting"],
+    [{ ...removed, remoteRevoked: "true" }, "waiting"],
+    [{ ...removed, remoteRevoked: false }, "waiting"],
+    [{ ok: true, pending: true, generation: 11 }, "superseded"],
+  ] as const;
+  for (const [lastLogout, expected] of cases) {
+    const management = createAppShareNetworkManagement(() => ({
+      call: async () =>
+        JSON.stringify({
+          ok: true,
+          state: "stopped",
+          generation: 10,
+          failure: "signed-out",
+          lastLogout,
+        }),
+    }));
+    expect(recoverPendingSignOut(10, await management.readStatus()).kind).toBe(expected);
+  }
 });
 
 it("maps an unavailable reread after a logout reply straight to unavailable", async () => {
@@ -249,11 +343,22 @@ it("maps an unavailable reread after a logout reply straight to unavailable", as
     // A failed logout reply whose reread is unavailable maps the same way.
     JSON.stringify({ ok: false, error: "logout-state" }),
     JSON.stringify({ ok: false, error: "unsupported-os" }),
+    // Even a terminal Android reply cannot claim success after availability is lost.
+    JSON.stringify({
+      ok: true,
+      completed: true,
+      generation: 10,
+      state: "stopped",
+      failure: "signed-out",
+      remoteRevoked: true,
+    }),
+    JSON.stringify({ ok: false, error: "unsupported-os" }),
   ];
   const management = createAppShareNetworkManagement(() => ({
     call: async () => replies.shift() ?? JSON.stringify({ ok: false, error: "unexpected" }),
   }));
 
+  expect(await management.signOut()).toEqual({ kind: "unavailable" });
   expect(await management.signOut()).toEqual({ kind: "unavailable" });
   expect(await management.signOut()).toEqual({ kind: "unavailable" });
 });
