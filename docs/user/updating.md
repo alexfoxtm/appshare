@@ -31,8 +31,8 @@ In the desktop app, change **Settings → About → Update track** to switch con
 | ----------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | Background service / desktop server | Click **Update server** in **Settings → Environments** (desktop hosts relaunch automatically).        |
 | Installed `t3` CLI                  | Run `t3 update <version>` on the host (then `t3 service restart` if you declined the restart prompt). |
-| `npx` server                        | Stop the server and relaunch with `npx t3@<version>` and your usual flags.                            |
-| Package manager (Nix, AUR)          | Update via your package manager.                                                                      |
+| `npx` server                        | This fork has no public command-line installer yet.                                                   |
+| Package manager (Nix, AUR)          | This fork has no public desktop or server installer yet.                                              |
 
 Each server checks npm/Homebrew/pnpm using its own local registry and proxy settings.
 
@@ -43,7 +43,7 @@ Open **Settings → Providers** and click **Update now** on individual providers
 ## Mobile updates
 
 - Update connected environments and providers from **Settings → Environments** on mobile.
-- Update the mobile app via the App Store or Google Play (background over-the-air updates apply on next app switch and preserve drafts/queued messages).
+- This fork has no public App Store or Play listing yet. Background over-the-air updates apply on next app switch and preserve drafts/queued messages.
 
 ## Troubleshooting
 
