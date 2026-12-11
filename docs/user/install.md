@@ -16,7 +16,7 @@ This fork has no public desktop or server installer yet.
 | Start server without browser  | `t3 serve`                                                              |
 | Set up remote access          | `t3 up` ([Remote access](./remote-access.md))                           |
 | Run in the background         | `t3 service install` ([Background service](./background-service.md))    |
-| Update                        | This fork has no published CLI updates yet.                              |
+| Update                        | This fork has no published CLI updates yet.                             |
 | Reclaim database space        | `t3 doctor` ([Details](./background-service.md#reclaim-database-space)) |
 | Uninstall                     | `t3 uninstall`                                                          |
 
