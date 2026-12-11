@@ -1,8 +1,10 @@
 import Foundation
 
 // Ported from AppShare's Apache-2.0 sources at 612a9efd5acbb0de3a5f366f1fd5fa4bd4728e02:
-//   vendor/sill/iOSClient/EmbeddedNetwork.swift (engine `call` + `Bridge`)
+//   vendor/sill/iOSClient/EmbeddedNetwork.swift (engine `call` + `Bridge`,
+//     fixed `dir`/`role`, login-URL handling)
 //   vendor/sill/Sources/AppShareNetwork/AppShareNetwork.swift (C ABI wrapper)
+//   network/CONTRACT.md + network/engine/engine.go (op shapes, safe codes)
 // See this module's README for the notice.
 //
 // Process-wide: the native Go engine owns one app-private node. Every call
@@ -10,21 +12,29 @@ import Foundation
 // Each TLS connection gets a fresh one-client loopback bridge; a bridge is
 // released exactly once and never reused, and localhost ports are never
 // persisted as the peer.
+//
+// Canonical requests (F2/F3): the caller's raw JSON is never forwarded. The
+// policy layer accepts only `op` (+ an optional `displayName`); this layer
+// builds a fresh request per operation with the native-owned state directory
+// and role, then projects the reply to the safe fields for that operation.
+// The one-use dial/close tokens and host-ingress fields never cross here:
+// dial/close/serve/claimIngress/unserve are constructed only by the native
+// session/pairing paths below, never from a caller string.
+//
+// No Expo import, so the simulator-SDK typecheck covers this file.
 
 #if canImport(CAppShareNetwork)
 import CAppShareNetwork
 #endif
 
-enum NetworkEngine {
-    static let queue = DispatchQueue(label: "dev.appshare.embedded-network", qos: .userInitiated)
+/// The raw JSON transport. Production is the C ABI; the offline proof swaps
+/// in a fake engine with scripted replies.
+protocol EngineTransport {
+    func rawCall(_ request: String) -> String
+}
 
-    // MARK: - C ABI
-
-    /// One synchronous JSON call into the Go engine. Returns the raw JSON
-    /// reply, or a safe `bridge-unavailable` envelope when the provisioned
-    /// `CAppShareNetwork.xcframework` is absent (see README "Artifact wiring").
-    /// Never logs the request, reply or login URL.
-    static func rawCall(_ request: String) -> String {
+struct CABIEngineTransport: EngineTransport {
+    func rawCall(_ request: String) -> String {
 #if canImport(CAppShareNetwork)
         return request.withCString { utf8 in
             guard let reply = appshare_net_call(utf8) else {
@@ -37,13 +47,123 @@ enum NetworkEngine {
         return #"{"ok":false,"error":"bridge-unavailable"}"#
 #endif
     }
+}
 
-    static func call(_ request: [String: String]) -> [String: Any] {
-        guard let bytes = try? JSONSerialization.data(withJSONObject: request),
+enum NetworkEngine {
+    static let queue = DispatchQueue(label: "dev.appshare.embedded-network", qos: .userInitiated)
+    /// Swapped only by the offline proof (single-threaded, before any call).
+    static var transport: EngineTransport = CABIEngineTransport()
+
+    // MARK: - Canonical management calls
+
+    /// Runs one allowlisted management op. The request is built fresh here:
+    /// `dir` is always the native 0700 non-backup state directory and `role`
+    /// is always `ipad`; any caller-supplied dir/role/port/peer/handle is
+    /// impossible by construction. Returns the projected safe reply.
+    static func manage(op: String, displayName: String? = nil) -> [String: Any] {
+        guard let dir = try? stateDirectory().path else {
+            return ["ok": false, "error": "invalid-installation"]
+        }
+        return manage(op: op, displayName: displayName, dir: dir)
+    }
+
+    /// The canonical request builder, with the native `dir` injected by the
+    /// caller above (or by the proof with a fixture path, so no filesystem is
+    /// touched offline). Never takes caller JSON.
+    static func manage(op: String, displayName: String?, dir: String) -> [String: Any] {
+        switch op {
+        case "start":
+            var request: [String: String] = ["op": "start", "dir": dir, "role": "ipad"]
+            if let displayName {
+                guard isValidDisplayName(displayName) else {
+                    return ["ok": false, "error": "invalid-request"]
+                }
+                request["displayName"] = displayName
+            }
+            return projectManagement(call(request), op: op)
+        case "logout":
+            return projectManagement(call(["op": "logout", "dir": dir, "role": "ipad"]), op: op)
+        case "status", "login", "stop":
+            if displayName != nil { return ["ok": false, "error": "invalid-request"] }
+            let reply = call(["op": op])
+            return op == "status" ? projectStatus(reply) : projectManagement(reply, op: op)
+        default:
+            return ["ok": false, "error": "not-allowed"]
+        }
+    }
+
+    /// Caller display names ride along only: 1...128 chars, no controls.
+    /// Nil means omitted; an invalid value refuses the whole call.
+    static func isValidDisplayName(_ name: String) -> Bool {
+        (1...maxDisplayName).contains(name.count)
+            && name.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) })
+    }
+    private static let maxDisplayName = 128
+
+    /// Management replies carry only the outcome. The engine guarantees safe
+    /// error codes (no backend text), but anything outside `{ok, error}` is
+    /// still dropped here so a future engine field cannot leak to JS.
+    private static func projectManagement(_ reply: [String: Any], op: String) -> [String: Any] {
+        var out: [String: Any] = ["ok": reply["ok"] as? Bool ?? false]
+        if let error = reply["error"] as? String { out["error"] = error }
+        _ = op
+        return out
+    }
+
+    /// Status replies carry only the chooser-safe fields. Port/handle/token,
+    /// ingress generation and revocation internals are dropped; `authURL` is
+    /// kept only when it has the exact login shape (upstream `isLoginURL`),
+    /// and only ever opened as part of a user-requested sign-in.
+    static func projectStatus(_ reply: [String: Any]) -> [String: Any] {
+        var out: [String: Any] = ["ok": reply["ok"] as? Bool ?? false]
+        if let error = reply["error"] as? String, out["ok"] as? Bool != true {
+            out["error"] = error
+            return out
+        }
+        guard out["ok"] as? Bool == true else { return out }
+        let states: Set<String> = ["stopped", "starting", "needsLogin", "needsApproval", "running", "error"]
+        let state = (reply["state"] as? String).flatMap { states.contains($0) ? $0 : nil } ?? "error"
+        out["state"] = state
+        if state == "running", let peers = reply["peers"] as? [[String: Any]] {
+            out["peers"] = peers.compactMap { row -> [String: Any]? in
+                guard let id = row["id"] as? String, !id.isEmpty,
+                      let name = row["name"] as? String,
+                      let online = row["online"] as? Bool else { return nil }
+                var peer: [String: Any] = ["id": id, "name": name, "online": online]
+                if let display = row["displayName"] as? String { peer["displayName"] = display }
+                return peer
+            }
+        } else {
+            out["peers"] = [[String: Any]]()
+        }
+        for key in ["name", "displayName", "selfID", "account", "tailnet"] {
+            if let value = reply[key] as? String, !value.isEmpty { out[key] = value }
+        }
+        if let url = reply["authURL"] as? String, isLoginURL(url) { out["authURL"] = url }
+        if let warning = reply["warning"] as? String, !warning.isEmpty { out["warning"] = warning }
+        return out
+    }
+
+    /// `https://login.tailscale.com/a/…` or `controlplane.tailscale.com`,
+    /// no user/password/port/query/fragment. Anything else is dropped.
+    static func isLoginURL(_ text: String) -> Bool {
+        guard let url = URL(string: text), url.scheme == "https",
+              ["login.tailscale.com", "controlplane.tailscale.com"].contains(url.host ?? ""),
+              url.user == nil, url.password == nil, url.port == nil,
+              url.query == nil, url.fragment == nil else { return false }
+        let path = url.path
+        guard path.hasPrefix("/a/"), path.count > 3, path.count <= 260 else { return false }
+        let key = path.dropFirst(3)
+        return !key.isEmpty && key.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+    }
+
+    // MARK: - Raw call (canonical requests only)
+
+    static func call(_ request: [String: String]) -> [String: Any] {        guard let bytes = try? JSONSerialization.data(withJSONObject: request),
               let text = String(data: bytes, encoding: .utf8) else {
             return ["ok": false, "error": "invalid-request"]
         }
-        let reply = rawCall(text)
+        let reply = transport.rawCall(text)
         guard let data = reply.data(using: .utf8),
               let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return ["ok": false, "error": "invalid-reply"]
@@ -51,14 +171,16 @@ enum NetworkEngine {
         return body
     }
 
-    // MARK: - Bridge
+    // MARK: - Bridge (native-owned dial/close only)
 
     /// One one-client loopback bridge to the Mac, resolved through the
     /// embedded network map. The 32 proof bytes are presented to the local
     /// bridge before AppShare TLS; the bridge consumes that preamble locally.
+    /// The token buffer is wiped when the bridge closes; the framer holds its
+    /// own copy only until its write completes.
     final class Bridge {
         let port: UInt16
-        let token: Data
+        private var token: Data
         private let handle: String
         private let lock = NSLock()
         private var closed = false
@@ -69,26 +191,36 @@ enum NetworkEngine {
             self.token = token
         }
 
-        /// Idempotent: the handle is closed exactly once, off the caller's thread.
+        /// The proof bytes for the framer. Valid only until `close`.
+        func takeToken() -> Data { lock.withLock { token } }
+
+        /// Idempotent: the handle is closed exactly once, off the caller's
+        /// thread, and the token buffer is wiped.
         func close() {
-            let shouldClose = lock.withLock {
-                guard !closed else { return false }
+            let handle: String? = lock.withLock {
+                guard !closed else { return nil }
                 closed = true
-                return true
+                token.resetBytes(in: 0..<token.count)
+                return self.handle
             }
-            guard shouldClose else { return }
-            let handle = self.handle
+            guard let handle else { return }
             NetworkEngine.queue.async { _ = NetworkEngine.call(["op": "close", "handle": handle]) }
         }
 
         deinit { close() }
     }
 
-    /// Resolves `peer` to a fresh bridge. Returns nil unless the reply carries
-    /// a handle, a loopback port and a 64-hex one-use token; a handle without
-    /// a usable token is closed at once. Callers release the bridge in `defer`
-    /// and never persist the port or token.
+    /// Resolves `peer` to a fresh bridge. `peer` must be a stable node ID
+    /// (1...128 of `[A-Za-z0-9_-]`, as in the QR link). Returns nil unless the
+    /// reply carries a handle, a loopback port and a 64-hex one-use token; a
+    /// handle without a usable token is closed at once. Callers release the
+    /// bridge in `defer` and never persist the port or token.
     static func dial(peerID: String) -> Bridge? {
+        guard (1...128).contains(peerID.utf8.count),
+              peerID.utf8.allSatisfy({
+                  (48...57).contains($0) || (65...90).contains($0)
+                      || (97...122).contains($0) || $0 == 45 || $0 == 95
+              }) else { return nil }
         let reply = call(["op": "dial", "peer": peerID])
         return acceptBridge(reply)
     }
@@ -124,7 +256,8 @@ enum NetworkEngine {
 
     // MARK: - App-private state dir
 
-    /// The engine's app-specific 0700 non-backup state directory.
+    /// The engine's app-specific 0700 non-backup state directory. The only
+    /// `dir` the engine ever sees.
     static func stateDirectory() throws -> URL {
         let files = FileManager.default
         guard var state = files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
@@ -137,5 +270,45 @@ enum NetworkEngine {
         values.isExcludedFromBackup = true
         try state.setResourceValues(values)
         return state
+    }
+}
+
+// MARK: - JS boundary (the exact function the Expo adapter calls)
+
+// Non-Expo so the offline proof tests the production boundary verbatim:
+// strict scan → canonical native request → projected safe reply. The raw
+// caller string never reaches the engine; only `op` (+ an optional valid
+// `displayName`) is honored, with the native dir, native role and a fallback
+// device name supplied by the caller (the Expo adapter passes
+// `UIDevice.current.name`).
+enum EngineBoundary {
+    static func handleCall(_ request: String, deviceName: String) -> String {
+        let op: String
+        var displayName: String?
+        switch AppShareNetworkPolicy.strictOp(request) {
+        case .success(let allowed):
+            op = allowed
+            switch AppShareNetworkPolicy.callerDisplayName(request) {
+            case .absent:
+                break
+            case .invalid:
+                return AppShareNetworkPolicy.deny("invalid-request")
+            case .valid(let name):
+                displayName = name
+            }
+        case .failure(let strict):
+            // Denied engine ops fail closed with `not-allowed` (never touch
+            // the engine); everything else is a malformed request.
+            if case .unknownOp(let op) = strict, AppShareNetworkPolicy.deniedOps.contains(op) {
+                return AppShareNetworkPolicy.deny("not-allowed")
+            }
+            return AppShareNetworkPolicy.deny("invalid-request")
+        }
+        if op == "start", displayName == nil {
+            displayName = deviceName
+        }
+        let reply = NetworkEngine.manage(op: op, displayName: displayName)
+        let data = (try? JSONSerialization.data(withJSONObject: reply)) ?? Data("{\"ok\":false}".utf8)
+        return String(data: data, encoding: .utf8) ?? "{\"ok\":false}"
     }
 }

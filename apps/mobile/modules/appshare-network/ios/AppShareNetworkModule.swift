@@ -1,49 +1,48 @@
-import CryptoKit
 import ExpoModulesCore
 import Foundation
-import Security
+import UIKit
 
-// The Expo boundary for the Apple network bridge. Three surfaces, all safe:
+// The Expo boundary for the Apple network bridge. All surfaces are safe:
 //
-// - `call(request)`: the engine ABI. Only `start`/`status`/`login`/`stop`/
-//   `logout` are forwarded; `dial`/`close`/`serve`/`claimIngress`/`unserve`
-//   return `not-allowed` without touching the engine, so the one-use bridge
-//   proof and host ingress can never be driven from JavaScript.
-// - `pair(pairingUrl)`: in-process QR redemption. Parses the
-//   `appshare://network-pair` link natively, redeems it over a pinned pairing
-//   session and persists only after the Mac's proof verifies. Returns only
-//   `{ok, peer, appId, macKey, environmentId}`: never the device identity,
-//   the dial/close tokens or the raw QR secret.
+// - `call(request)`: the engine ABI. The raw string is strictly scanned
+//   (duplicates, case-variants and unexpected keys fail closed) and only the
+//   allowlisted `op` (+ an optional length-capped `displayName`) is honored.
+//   The engine receives a canonically built native request with the fixed
+//   app-private dir and `role: "ipad"`; the caller's JSON never reaches it.
+//   Replies are projected per operation (status keeps chooser labels, the
+//   self ID and a validated login URL; tokens, ports and ingress internals
+//   are dropped). `dial`/`close`/`serve`/`claimIngress`/`unserve` return
+//   `not-allowed` without touching the engine.
 // - `getMacs()`: the chooser list. Stable IDs and labels only.
+// - `pairingState()`: the UI-safe pairing phase for the native compare card
+//   (`idle`/`waiting`/`comparing`/`failed`/`succeeded`, the six-digit code and
+//   the Mac name). No secrets, tokens or URLs.
+// - `acceptComparison()`, `declineComparison()`, `cancelPairing()`: the
+//   person's answer to the six digits, and cancellation. Booleans only.
+// - `forgetPairing(peer:)`, `resetPairings()`: record removal; reset also
+//   forgets the device key.
+//
+// QR intake is native-only: there is deliberately no function taking a pairing
+// URL. The link enters as a parsed `EmbeddedPairLink` from the future native
+// scanner straight into `PairingCoordinator`; a JS string cannot be wiped, so
+// none is accepted. Typed-code (PAKE) redemption is not offered: the UI must
+// not offer it until a later round lands it.
 //
 // Secrets stay native: identity, dial/close tokens and the raw QR secret
-// never cross this boundary. Typed-code (PAKE) redemption is not offered:
-// the UI must not offer it until a later round lands it.
+// never cross this boundary. This file is a thin adapter; all logic lives in
+// the simulator-SDK-typechecked files beside it.
 
 public final class AppShareNetworkModule: Module {
     private let storeQueue = DispatchQueue(label: "dev.appshare.network-store")
     private var cachedMacs: [PairedMac]?
+    private let coordinator = PairingCoordinator()
 
     public func definition() -> ModuleDefinition {
         Name("AppShareNetwork")
 
         AsyncFunction("call") { (request: String, promise: Promise) in
-            let op = AppShareNetworkPolicy.decodeOp(request)
-            switch AppShareNetworkPolicy.verdict(op: op) {
-            case .forward:
-                NetworkEngine.queue.async {
-                    let reply = NetworkEngine.rawCall(request)
-                    promise.resolve(reply)
-                }
-            case .deny:
-                promise.resolve(AppShareNetworkPolicy.deny("not-allowed"))
-            case .invalid:
-                promise.resolve(AppShareNetworkPolicy.deny("invalid-request"))
-            }
-        }
-
-        AsyncFunction("pair") { (pairingUrl: String, promise: Promise) in
-            self.redeem(pairingUrl: pairingUrl, promise: promise)
+            let reply = Self.handleCall(request)
+            promise.resolve(reply)
         }
 
         Function("getMacs") { () -> String in
@@ -52,11 +51,55 @@ public final class AppShareNetworkModule: Module {
             let data = (try? JSONSerialization.data(withJSONObject: pub)) ?? Data("[]".utf8)
             return String(data: data, encoding: .utf8) ?? "[]"
         }
+
+        Function("pairingState") { () -> String in
+            let state = self.coordinator.snapshot()
+            let object: [String: Any] = [
+                "phase": state.phase.rawValue,
+                "code": state.code as Any,
+                "mac": state.mac as Any,
+                "error": state.error as Any,
+            ]
+            let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
+            return String(data: data, encoding: .utf8) ?? "{}"
+        }
+
+        Function("acceptComparison") {
+            self.coordinator.answer(true)
+        }
+
+        Function("declineComparison") {
+            self.coordinator.answer(false)
+        }
+
+        Function("cancelPairing") {
+            self.coordinator.cancel()
+        }
+
+        Function("forgetPairing") { (peer: String) -> String in
+            var list = self.loadMacs()
+            list.removeAll(where: { $0.peer == peer })
+            self.persist(list)
+            return "{\"ok\":true}"
+        }
+
+        Function("resetPairings") { () -> String in
+            self.persist(PairedMacs.reset())
+            DeviceIdentity.forget()
+            self.coordinator.cancel()
+            return "{\"ok\":true}"
+        }
+    }
+
+    // MARK: - Engine management (canonical, native-owned)
+
+    static func handleCall(_ request: String) -> String {
+        EngineBoundary.handleCall(request, deviceName: UIDevice.current.name)
     }
 
     // MARK: - Store (this module only; no legacy migration)
 
-    private func loadMacs() -> [PairedMac] {
+    func loadMacs() -> [PairedMac] {
         storeQueue.sync {
             if let cachedMacs { return cachedMacs }
             let text = UserDefaults.standard.string(forKey: PairedMacs.storageKey)
@@ -66,87 +109,55 @@ public final class AppShareNetworkModule: Module {
         }
     }
 
-    private func persist(_ list: [PairedMac]) {
+    func persist(_ list: [PairedMac]) {
         storeQueue.sync {
             cachedMacs = list
             UserDefaults.standard.set(PairedMacs.encode(list), forKey: PairedMacs.storageKey)
         }
     }
 
-    // MARK: - In-process QR redemption
+    // MARK: - Native scanner seam (future; no JS)
 
-    private func redeem(pairingUrl: String, promise: Promise) {
-        NetworkEngine.queue.async {
-            guard var link = EmbeddedPairLink.parse(pairingUrl) else {
-                promise.resolve(AppShareNetworkPolicy.deny("invalid-request"))
-                return
-            }
-            defer { EmbeddedPairLink.wipe(&link.secret) }
-            // A pairing dial needs the engine running and the selected peer
-            // online; without a live peer this reports the real safe code
-            // and writes nothing.
-            let status = NetworkEngine.call(["op": "status"])
-            let peers = status["peers"] as? [[String: Any]] ?? []
-            let online = Set(peers.filter { ($0["online"] as? Bool) ?? false }
-                .compactMap { $0["id"] as? String })
-            guard online.contains(link.node) else {
-                promise.resolve(AppShareNetworkPolicy.deny("peer-offline"))
-                return
-            }
-            guard let deviceKey = (try? DeviceIdentity.loadOrCreate()),
-                  let deviceFingerprint = Self.spkiFingerprint(of: deviceKey) else {
-                promise.resolve(AppShareNetworkPolicy.deny("identity-unavailable"))
-                return
-            }
-            // Live pairing channel (pinned `appshare-pair/1`, kind 19 out and
-            // kind 20 back, then close) opens here against `link.node`. The
-            // offline proof injects this channel into `NetworkPairing.redeem`
-            // directly; production persists only when the Mac's proof verifies
-            // below. No verified proof exists in this call path, so this
-            // reports `not-paired` and writes nothing rather than inventing
-            // a success.
-            let channel: PairingChannel? = nil
-            guard let channel else {
-                promise.resolve(AppShareNetworkPolicy.deny("not-paired"))
-                return
-            }
-            let environmentID = "appshare-\(link.node)"
-            switch NetworkPairing.redeem(link: link,
-                                         selectedPeer: nil,
-                                         channel: channel,
-                                         deviceFingerprint: deviceFingerprint,
-                                         environmentID: environmentID) {
-            case .success(let verified):
-                let current = self.loadMacs()
-                self.persist(PairedMacs.saving(verified.mac, in: current))
-                promise.resolve(NetworkPairing.safeReply(verified))
-            case .failure(let failure):
-                promise.resolve(NetworkPairing.safeError(Self.safeCode(failure)))
-            }
-        }
+    /// Starts one QR redemption from a natively scanned link. Called by the
+    /// future native scanner, never by JavaScript. The secret is wiped in
+    /// `defer`; only a verified + accepted outcome persists.
+    func startNativePairing(link: EmbeddedPairLink, selectedPeer: String?) {
+        var mutableLink = link
+        defer { EmbeddedPairLink.wipe(&mutableLink.secret) }
+        coordinator.start(link: mutableLink, selectedPeer: selectedPeer, existing: loadMacs(),
+                          environmentID: { "appshare-\($0)" },
+                          deviceName: UIDevice.current.name,
+                          deviceModel: Self.deviceModel(),
+                          open: { link in
+                              try? await SessionDialer.openPairingChannel(
+                                  link: link, queue: NetworkEngine.queue)
+                          },
+                          onVerified: { [weak self] result in
+                              guard let self else { return }
+                              switch result {
+                              case .success(let verified):
+                                  let current = self.loadMacs()
+                                  // Re-check the saved conflict under the store
+                                  // lock: another pairing may have landed first.
+                                  if PairedMacs.conflicts(peer: verified.peer,
+                                                          fingerprint: link.fingerprint,
+                                                          in: current) {
+                                      return
+                                  }
+                                  self.persist(PairedMacs.saving(verified.mac, in: current))
+                              case .failure:
+                                  break
+                              }
+                          })
     }
 
-    private static func safeCode(_ failure: NetworkPairing.Failure) -> String {
-        switch failure {
-        case .invalidLink: return "invalid-request"
-        case .peerMismatch: return "wrong-mac"
-        case .pinMismatch: return "identity-mismatch"
-        case .unverifiedPeer: return "not-paired"
-        case .proofRejected: return "proof-rejected"
-        case .denied: return "denied"
+    private static func deviceModel() -> String? {
+        var system = utsname()
+        uname(&system)
+        let machine = withUnsafeBytes(of: system.machine) { bytes -> String? in
+            let data = Data(bytes)
+            return String(data: data.prefix(while: { $0 != 0 }), encoding: .ascii)
         }
-    }
-
-    /// SHA-256 of the P-256 SubjectPublicKeyInfo (the pin). Nil for any other key.
-    private static func spkiFingerprint(of key: SecKey) -> Data? {
-        let pub = SecKeyCopyPublicKey(key) ?? key
-        guard let point = SecKeyCopyExternalRepresentation(pub, nil) as Data?,
-              point.count == 65, point.first == 0x04 else { return nil }
-        var spki = Data([
-            0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
-            0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
-        ])
-        spki.append(point)
-        return Data(CryptoKit.SHA256.hash(data: spki))
+        return machine
     }
 }

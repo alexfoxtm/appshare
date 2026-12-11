@@ -3,214 +3,344 @@ import Foundation
 import Network
 import Security
 
-// Pinned session dial seam for the mirror module (A2 consumes this; no
-// JavaScript reaches it). One dial per call: resolve the peer through the
-// embedded engine, present the one-use proof to the local bridge, then run
-// TLS 1.3 `appshare/1` pinned to the saved fingerprint with this device's
-// identity. The caller owns the returned connection and calls `release`
-// exactly once; `release` closes the bridge and cancels the connection.
+// Pinned session + pairing dial seam for the mirror module and the pairing
+// exchange (both Swift-only; no JavaScript reaches this file). One dial per
+// call: resolve the peer through the embedded engine, present the one-use
+// proof to the local bridge, then run TLS 1.3 pinned to the saved fingerprint
+// with this device's certificate-backed identity. Session connections send
+// kind 23 (hello) first; pairing connections speak `appshare-pair/1` with
+// kind 19 out and kind 20 back, then close.
 //
-// Ported from AppShare's Apache-2.0 sources at 612a9efd...:
-//   vendor/sill/iOSClient/RemoteConnector.swift (session dial, `.session` pin)
+// Ported from AppShare's Apache-2.0 sources at 612a9efd5acbb0de3a5f366f1fd5fa4bd4728e02:
+//   vendor/sill/iOSClient/RemoteConnector.swift (session `.session` pin,
+//     pairing `.pairing` pin, stagger/whole-dial deadlines, ALPN rejection)
 //   vendor/sill/iOSClient/EmbeddedBridgeFramer.swift (proof preamble)
-//   vendor/sill/Sources/StreamProtocol/RemoteTLS.swift (client half)
+//   vendor/sill/Sources/StreamProtocol/RemoteTLS.swift (client half:
+//     TLS 1.3 only, tickets/resumption off, pin-only verify, TCP options)
 //   vendor/sill/iOSClient/StreamClient+Remote.swift (hello kind 23 first)
+//   vendor/sill/Sources/StreamProtocol/RemoteIdentity.swift (certificate
+//     identity presented to the handshake)
 // See this module's README for the notice.
 //
-// Every callback captures the dial's `generation`: teardown bumps it first,
-// then cancels, closes the engine handle and wipes the proof, so a stale
-// callback can never drive a newer session. `close` is idempotent.
+// Ownership and cancellation, mirroring the native pattern:
+// - Session dials read the identity (`DeviceIdentity.existing()`) and never
+//   mint a key; the pairing path creates it (`loadOrCreate()`) only after it
+//   holds a live bridge, just before TLS.
+// - Every callback captures its attempt id: a new dial of the same kind
+//   cancels older pending attempts first, teardown bumps shared state, and a
+//   stale callback can never drive a newer session. `close`/`release` are
+//   idempotent.
+// - Swift Task cancellation cancels the connection and settles with
+//   `CancellationError`; a session handed to a cancelled caller is released
+//   before the throw.
+// - Settlement is lock-guarded, so any caller queue (serial or not) is safe.
+//
+// No Expo import, so the simulator-SDK typecheck covers this file.
+
+/// Swift-only dial errors. The Expo boundary maps these to safe codes.
+enum DialError: Error {
+    case notPaired
+    case bridgeUnavailable
+    case identityUnavailable
+    case tlsFailed
+    case identityMismatch
+    case alpnMismatch
+    case timeout
+    case cancelled
+}
+
+/// One live session: the pinned connection, hello/frame senders, and the
+/// exact-once release. `release` closes the bridge and cancels the
+/// connection; the mirror transport (A2) calls it exactly once.
+struct SessionDialerSession {
+    let connection: NWConnection
+    let attempt: Int
+    private let state: SessionDialerState
+
+    fileprivate init(connection: NWConnection, attempt: Int, state: SessionDialerState) {
+        self.connection = connection
+        self.attempt = attempt
+        self.state = state
+    }
+
+    /// Idempotent release. Safe to call twice and from any queue.
+    func release() { state.release(connection: connection) }
+
+    /// Sends kind 23 first, before anything else on a session connection.
+    func sendHello(_ hello: SessionHello) async throws {
+        try await sendFrame(kind: PairingWireKind.hello.rawValue, payload: Wire.encode(hello))
+    }
+
+    /// One framed message out (mirror kinds 8/9/…, keyframe requests, …).
+    func sendFrame(kind: UInt8, payload: Data) async throws {
+        guard payload.count <= StreamFrameHeaderLimits.maxClientPayload else {
+            throw DialError.tlsFailed
+        }
+        let bytes = StreamFrame.serialize(kind: kind, payload: payload)
+        try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void, Error>) in
+            connection.send(content: bytes, completion: .contentProcessed { error in
+                if let error { next.resume(throwing: error) }
+                else { next.resume() }
+            })
+        }
+    }
+}
+
+enum StreamFrameHeaderLimits {
+    static let maxClientPayload = 4 * 1024 * 1024
+}
+
+/// Lock-guarded exact-once release shared by a session and its dial.
+final class SessionDialerState {
+    private let lock = NSLock()
+    private var released = false
+    private let bridge: NetworkEngine.Bridge
+
+    init(bridge: NetworkEngine.Bridge) { self.bridge = bridge }
+
+    func release(connection: NWConnection) {
+        let first = lock.withLock {
+            guard !released else { return false }
+            released = true
+            return true
+        }
+        guard first else { return }
+        connection.cancel()
+        bridge.close()
+    }
+
+    func takeOver() -> Bool {
+        lock.withLock {
+            guard !released else { return false }
+            released = true
+            return true
+        }
+    }
+}
 
 enum SessionDialer {
-    enum DialError: Error {
-        case notPaired
-        case bridgeUnavailable
-        case identityUnavailable
-        case tlsFailed
-        case identityMismatch
-        case timeout
+    // MARK: - Attempt registry (stale attempts never drive newer sessions)
+
+    private static let registryLock = NSLock()
+    private static var sessionAttempt = 0
+    private static var pairingAttempt = 0
+    private static var pendingSession: [Int: () -> Void] = [:]
+    private static var pendingPairing: [Int: () -> Void] = [:]
+
+    private static func beginSessionAttempt(cancel: @escaping () -> Void) -> Int {
+        registryLock.lock(); defer { registryLock.unlock() }
+        for (_, c) in pendingSession { c() }
+        pendingSession.removeAll()
+        sessionAttempt += 1
+        pendingSession[sessionAttempt] = cancel
+        return sessionAttempt
     }
 
-    /// One live session: the pinned connection and its exact-once release.
-    struct Session {
-        let connection: NWConnection
-        let release: () -> Void
+    private static func endSessionAttempt(_ id: Int) {
+        registryLock.lock(); defer { registryLock.unlock() }
+        pendingSession.removeValue(forKey: id)
     }
+
+    private static func isSessionCurrent(_ id: Int) -> Bool {
+        registryLock.lock(); defer { registryLock.unlock() }
+        return pendingSession[id] != nil
+    }
+
+    // MARK: - Session dial
 
     /// Dial `mac.peer` pinned to its saved fingerprint. Reads only this
-    /// module's `PairedMacs` store (no legacy migration) and this device's
-    /// identity. Throws a safe error without a live peer; never synthesizes
-    /// a connection.
+    /// module's `PairedMacs` store (no legacy migration) and the existing
+    /// device identity — a dial after a backup restore throws
+    /// `identityUnavailable` instead of minting a key the Mac never saw.
+    /// Throws a safe error without a live peer; never synthesizes one. The
+    /// whole dial (bridge + TLS) is bounded by `timeout`.
     static func dial(peer: String,
-                    in list: [PairedMac],
-                    queue: DispatchQueue,
-                    timeout: TimeInterval = 20) async throws -> Session {
+                     in list: [PairedMac],
+                     queue: DispatchQueue,
+                     timeout: TimeInterval = PairingWire.wholeDial) async throws -> SessionDialerSession {
         guard let mac = list.first(where: { $0.peer == peer }),
-              let pin = PairedMacs.decodeBase64URL(mac.fingerprint), pin.count == 32 else {
+              let pin = Base64URL.decode(mac.fingerprint), pin.count == 32 else {
             throw DialError.notPaired
         }
-        guard let identity = DeviceIdentity.existing() ?? (try? DeviceIdentity.loadOrCreate()) else {
+        guard let identity = DeviceIdentity.existing() else {
             throw DialError.identityUnavailable
         }
-        return try await dialBridge(peer: peer, pin: pin, identity: identity, queue: queue, timeout: timeout)
+        return try await dialBridge(peer: peer, pin: pin, identity: identity,
+                                    alpn: PairingWire.sessionALPN, queue: queue, timeout: timeout)
     }
-
-    // MARK: - Transport (client half)
 
     private static func dialBridge(peer: String,
                                    pin: Data,
-                                   identity: SecKey,
+                                   identity: RemoteIdentity,
+                                   alpn: String,
                                    queue: DispatchQueue,
-                                   timeout: TimeInterval) async throws -> Session {
-        var bridgeBox: NetworkEngine.Bridge?
-        let bridge = await withCheckedContinuation { (next: CheckedContinuation<NetworkEngine.Bridge?, Never>) in
-            NetworkEngine.queue.async {
-                next.resume(returning: NetworkEngine.dial(peerID: peer))
-            }
+                                   timeout: TimeInterval) async throws -> SessionDialerSession {
+        let connectionBox = ConnectionBox()
+        let attempt = beginSessionAttempt { connectionBox.cancel() }
+        defer { endSessionAttempt(attempt) }
+        do {
+            return try await withTaskCancellationHandler(operation: {
+                try await withCheckedThrowingContinuation { (next: CheckedContinuation<SessionDialerSession, Error>) in
+                    let settler = Settler(next: next, attempt: attempt)
+                    NetworkEngine.queue.async {
+                        guard isSessionCurrent(attempt) else {
+                            settler.settle(.failure(DialError.cancelled))
+                            return
+                        }
+                        guard let bridge = NetworkEngine.dial(peerID: peer) else {
+                            settler.settle(.failure(DialError.bridgeUnavailable))
+                            return
+                        }
+                        queue.async {
+                            startTLS(bridge: bridge, peer: peer, pin: pin, identity: identity,
+                                     alpn: alpn, queue: queue, timeout: timeout,
+                                     attempt: attempt, settler: settler, connectionBox: connectionBox)
+                        }
+                    }
+                    queue.asyncAfter(deadline: .now() + timeout) {
+                        if settler.settleTimeout(DialError.timeout) { connectionBox.cancel() }
+                    }
+                }
+            }, onCancel: {
+                connectionBox.cancel()
+            })
+        } catch {
+            if error is CancellationError { throw DialError.cancelled }
+            throw error
         }
-        guard let live = bridge else { throw DialError.bridgeUnavailable }
-        bridgeBox = live
-        defer { if bridgeBox != nil { live.close() } }
+    }
 
+    private static func startTLS(bridge: NetworkEngine.Bridge,
+                                 peer: String,
+                                 pin: Data,
+                                 identity: RemoteIdentity,
+                                 alpn: String,
+                                 queue: DispatchQueue,
+                                 timeout: TimeInterval,
+                                 attempt: Int,
+                                 settler: Settler<SessionDialerSession>,
+                                 connectionBox: ConnectionBox) {
+        guard isSessionCurrent(attempt), !settler.isSettled else {
+            bridge.close()
+            return
+        }
         let verification = Verification()
-        let tls = tlsOptions(identity: identity, pin: pin, verification: verification, queue: queue)
+        let tls = tlsOptions(identity: identity, pin: pin, verification: verification, alpn: alpn, queue: queue)
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.enableKeepalive = true
         tcp.keepaliveIdle = 5
         tcp.keepaliveInterval = 2
         tcp.keepaliveCount = 3
-        let parameters = ProofPreamble.parameters(token: live.token, tls: tls, tcp: tcp)
+        tcp.connectionDropTime = 15
+        tcp.connectionTimeout = .init(PairingWire.dialTimeout)
+        let parameters = ProofPreamble.parameters(token: bridge.takeToken(), tls: tls, tcp: tcp)
         parameters.serviceClass = .interactiveVideo
-        guard let endpointPort = NWEndpoint.Port(rawValue: live.port) else { throw DialError.bridgeUnavailable }
+        guard let endpointPort = NWEndpoint.Port(rawValue: bridge.port) else {
+            bridge.close()
+            settler.settle(.failure(DialError.bridgeUnavailable))
+            return
+        }
         let connection = NWConnection(host: NWEndpoint.Host("127.0.0.1"), port: endpointPort, using: parameters)
-
-        let generationBox = Generation()
-        let generation = generationBox.next()
-        try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void, Error>) in
-            var settled = false
-            let settle: (Result<Void, Error>) -> Void = { result in
-                queue.async {
-                    guard !settled, generationBox.current == generation else { return }
-                    settled = true
-                    next.resume(with: result)
-                }
-            }
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    if verification.presented == nil {
-                        connection.cancel()
-                        settle(.failure(DialError.tlsFailed))
-                    } else if !verification.matched {
-                        connection.cancel()
-                        settle(.failure(DialError.identityMismatch))
-                    } else {
-                        settle(.success(()))
-                    }
-                case .waiting(let error):
-                    if isTerminal(error) {
-                        connection.cancel()
-                        settle(.failure(classify(error, verification: verification)))
-                    }
-                case .failed(let error):
+        connectionBox.connection = connection
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                guard isSessionCurrent(attempt), !settler.isSettled else {
                     connection.cancel()
-                    settle(.failure(classify(error, verification: verification)))
-                case .cancelled:
-                    settle(.failure(DialError.tlsFailed))
-                default:
-                    break
+                    return
                 }
-            }
-            queue.asyncAfter(deadline: .now() + timeout) {
-                queue.async {
-                    guard !settled, generationBox.current == generation else { return }
-                    settled = true
+                guard verification.matched, verification.presented != nil else {
                     connection.cancel()
-                    next.resume(throwing: DialError.timeout)
+                    bridge.close()
+                    settler.settle(.failure(verification.presented == nil ? DialError.tlsFailed : DialError.identityMismatch))
+                    return
                 }
+                guard negotiatedALPN(connection) == alpn else {
+                    connection.cancel()
+                    bridge.close()
+                    settler.settle(.failure(DialError.alpnMismatch))
+                    return
+                }
+                let state = SessionDialerState(bridge: bridge)
+                settler.settle(.success(SessionDialerSession(connection: connection, attempt: attempt, state: state)))
+            case .waiting(let error):
+                if isTerminal(error) {
+                    connection.cancel()
+                    bridge.close()
+                    settler.settle(.failure(classify(error, verification: verification)))
+                }
+            case .failed(let error):
+                connection.cancel()
+                bridge.close()
+                settler.settle(.failure(classify(error, verification: verification)))
+            case .cancelled:
+                bridge.close()
+                settler.settle(.failure(DialError.cancelled))
+            default:
+                break
             }
-            connection.start(queue: queue)
         }
-
-        bridgeBox = nil
-        let held = live
-        var released = false
-        let releaseLock = NSLock()
-        return Session(connection: connection) {
-            releaseLock.lock()
-            let first = !released
-            released = true
-            releaseLock.unlock()
-            guard first else { return }
-            generationBox.bump()
-            connection.cancel()
-            held.close()
-        }
+        connection.start(queue: queue)
     }
 
-    // MARK: - Pin verify
+    // MARK: - Pairing channel (production `PairingChannel`)
 
-    private final class Verification {
-        private let lock = NSLock()
-        private(set) var presented: Data?
-        private(set) var matched = false
-        func record(presented: Data?, matched: Bool) {
-            lock.lock(); defer { lock.unlock() }
-            self.presented = presented
-            self.matched = matched
+    /// Opens the pinned `appshare-pair/1` channel for `link`: bridge dial,
+    /// then TLS pinned to the link key with this device's identity. The key
+    /// is created here (`loadOrCreate`) only after the bridge is held, just
+    /// before TLS — never on a failed lookup. The whole open is bounded by
+    /// `PairingWire.wholeDial`, which starts before the engine dial.
+    static func openPairingChannel(link: EmbeddedPairLink,
+                                   queue: DispatchQueue,
+                                   timeout: TimeInterval = PairingWire.wholeDial) async throws -> NWPairingChannel {
+        guard let bridge = await withCheckedContinuation({ (next: CheckedContinuation<NetworkEngine.Bridge?, Never>) in
+            NetworkEngine.queue.async { next.resume(returning: NetworkEngine.dial(peerID: link.node)) }
+        }) else { throw DialError.bridgeUnavailable }
+        if Task.isCancelled { bridge.close(); throw DialError.cancelled }
+        let identity: RemoteIdentity
+        do {
+            identity = try DeviceIdentity.loadOrCreate()
+        } catch {
+            bridge.close()
+            throw DialError.identityUnavailable
         }
+        return try await NWPairingChannel.open(bridge: bridge, pin: link.fingerprint,
+                                               identity: identity, queue: queue, timeout: timeout)
     }
 
-    private final class Generation {
-        private let lock = NSLock()
-        private(set) var current = 0
-        func next() -> Int {
-            lock.lock(); defer { lock.unlock() }
-            current += 1
-            return current
-        }
-        func bump() {
-            lock.lock(); defer { lock.unlock() }
-            current += 1
-        }
-    }
+    // MARK: - TLS
 
-    private static func tlsOptions(identity: SecKey,
-                                   pin: Data,
-                                   verification: Verification,
-                                   queue: DispatchQueue) -> NWProtocolTLS.Options {
+    /// TLS 1.3 client options presenting the certificate-backed identity and
+    /// pinning the peer's key. The key check is type + size via attributes
+    /// first (a non-P-256 key never reaches the point-shape check); trust is
+    /// the pin alone — names, dates and chains mean nothing.
+    static func tlsOptions(identity: RemoteIdentity,
+                           pin: Data,
+                           verification: Verification,
+                           alpn: String,
+                           queue: DispatchQueue) -> NWProtocolTLS.Options {
         let options = NWProtocolTLS.Options()
         let sec = options.securityProtocolOptions
         sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv13)
         sec_protocol_options_set_max_tls_protocol_version(sec, .TLSv13)
-        if let secIdentity = sec_identity_create(identity) {
-            sec_protocol_options_set_local_identity(sec, secIdentity)
-        }
+        sec_protocol_options_set_local_identity(sec, identity.tls)
         sec_protocol_options_set_tls_tickets_enabled(sec, false)
         sec_protocol_options_set_tls_resumption_enabled(sec, false)
-        // Session only: `appshare/1`. Pairing uses `appshare-pair/1` in the
-        // pairing channel and never lands here.
-        sec_protocol_options_add_tls_application_protocol(sec, "appshare/1")
-        sec_protocol_options_set_tls_server_name(sec, "appshare")
+        sec_protocol_options_add_tls_application_protocol(sec, alpn)
+        sec_protocol_options_set_tls_server_name(sec, PairingWire.serverName)
         let pinCopy = pin
         sec_protocol_options_set_verify_block(sec, { metadata, _, complete in
             guard let leaf = peerLeaf(metadata),
                   let key = SecCertificateCopyKey(leaf),
-                  let point = SecKeyCopyExternalRepresentation(key, nil) as Data?,
+                  SPKI.isP256(key),
+                  let point = SecKeyCopyExternalRepresentation(SecKeyCopyPublicKey(key) ?? key, nil) as Data?,
                   point.count == 65, point.first == 0x04 else {
                 verification.record(presented: nil, matched: false)
                 complete(false)
                 return
             }
-            // The pin is SHA-256 of the P-256 SubjectPublicKeyInfo, not of the
-            // raw point (RemoteTLS/SPKI).
-            var spki = Data([
-                0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
-                0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
-            ])
-            spki.append(point)
-            let digest = Data(CryptoKit.SHA256.hash(data: spki))
+            let digest = SPKI.fingerprint(point: point)
             let matched = constantTimeEqual(digest, pinCopy)
             verification.record(presented: digest, matched: matched)
             complete(matched)
@@ -218,7 +348,7 @@ enum SessionDialer {
         return options
     }
 
-    private static func peerLeaf(_ metadata: sec_protocol_metadata_t) -> SecCertificate? {
+    static func peerLeaf(_ metadata: sec_protocol_metadata_t) -> SecCertificate? {
         var leaf: SecCertificate?
         _ = sec_protocol_metadata_access_peer_certificate_chain(metadata) { certificate in
             if leaf == nil { leaf = sec_certificate_copy_ref(certificate).takeRetainedValue() }
@@ -226,7 +356,22 @@ enum SessionDialer {
         return leaf
     }
 
-    private static func constantTimeEqual(_ left: Data, _ right: Data) -> Bool {
+    /// The ALPN the ready connection negotiated; nil for none (or not TLS).
+    /// Readiness alone is not trust: the caller must compare this with the
+    /// expected protocol (RemoteConnector rejects absent/wrong ALPN).
+    static func negotiatedALPN(_ connection: NWConnection) -> String? {
+        guard let metadata = connection.metadata(definition: NWProtocolTLS.definition)
+            as? NWProtocolTLS.Metadata else { return nil }
+        let sec = metadata.securityProtocolMetadata
+        if #available(iOS 18.5, macOS 15.5, *) {
+            guard let pointer = sec_protocol_metadata_copy_negotiated_protocol(sec) else { return nil }
+            defer { free(UnsafeMutableRawPointer(mutating: pointer)) }
+            return String(cString: pointer)
+        }
+        return sec_protocol_metadata_get_negotiated_protocol(sec).map { String(cString: $0) }
+    }
+
+    static func constantTimeEqual(_ left: Data, _ right: Data) -> Bool {
         guard left.count == right.count else { return false }
         var difference: UInt8 = 0
         for (a, b) in zip(left, right) { difference |= a ^ b }
@@ -247,7 +392,7 @@ enum SessionDialer {
 
     /// Writes the 32 proof bytes before handing the socket to TLS, as the
     /// host's bridge consumes them locally before forwarding to the Mac.
-    private final class ProofPreamble: NWProtocolFramerImplementation {
+    final class ProofPreamble: NWProtocolFramerImplementation {
         static let label = "AppShare network proof"
         private static let definition = NWProtocolFramer.Definition(implementation: ProofPreamble.self)
         private static let tokenKey = "token"
@@ -266,8 +411,8 @@ enum SessionDialer {
 
         func start(framer: NWProtocolFramer.Instance) -> NWProtocolFramer.StartResult {
             framer.async {
-                guard let token = framer.options[Self.tokenKey] as? Data, token.count == 32,
-                      let tls = framer.options[Self.tlsKey] as? NWProtocolTLS.Options else {
+                guard let tls = framer.options[Self.tlsKey] as? NWProtocolTLS.Options,
+                      let token = framer.options[Self.tokenKey] as? Data, token.count == 32 else {
                     framer.markFailed(error: .posix(.EINVAL))
                     return
                 }
@@ -278,9 +423,8 @@ enum SessionDialer {
                     framer.markFailed(error: .posix(.EPROTO))
                     return
                 }
-                var proof = token
+                let proof = token
                 framer.writeOutput(data: proof)
-                proof.resetBytes(in: 0..<proof.count)
                 framer.passThroughInput()
                 framer.passThroughOutput()
                 framer.markReady()
@@ -294,4 +438,249 @@ enum SessionDialer {
         func stop(framer: NWProtocolFramer.Instance) -> Bool { true }
         func cleanup(framer: NWProtocolFramer.Instance) {}
     }
+}
+
+// MARK: - Settlement and connection holders (lock-guarded: any queue is safe)
+
+/// Lock-guarded once-only settlement for one attempt.
+final class Settler<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var settled = false
+    private let resume: (Result<T, Error>) -> Void
+
+    var isSettled: Bool {
+        lock.withLock { settled }
+    }
+
+    init(next: CheckedContinuation<T, Error>, attempt: Int) {
+        self.resume = { result in next.resume(with: result) }
+        _ = attempt
+    }
+
+    /// Settles once; late calls are dropped. Returns false when already settled.
+    @discardableResult
+    func settle(_ result: Result<T, Error>) -> Bool {
+        let first = lock.withLock {
+            guard !settled else { return false }
+            settled = true
+            return true
+        }
+        guard first else { return false }
+        resume(result)
+        return true
+    }
+
+    /// Timeout settlement. Returns true when this call won the race.
+    func settleTimeout(_ error: Error) -> Bool {
+        settle(.failure(error))
+    }
+}
+
+/// Holds a dial's connection for cross-thread cancellation.
+final class ConnectionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _connection: NWConnection?
+
+    var connection: NWConnection? {
+        get { lock.withLock { _connection } }
+        set { lock.withLock { _connection = newValue } }
+    }
+
+    func cancel() {
+        let connection = lock.withLock { _connection }
+        connection?.cancel()
+    }
+}
+
+/// The pinned verify outcome, written under TLS-verify lock and read on the
+/// connection queue; every access is lock-guarded.
+final class Verification: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _presented: Data?
+    private var _matched = false
+
+    var presented: Data? { lock.withLock { _presented } }
+    var matched: Bool { lock.withLock { _matched } }
+
+    func record(presented: Data?, matched: Bool) {
+        lock.withLock {
+            _presented = presented
+            _matched = matched
+        }
+    }
+}
+
+// MARK: - Production pairing channel
+
+/// The NW pairing channel: pinned `appshare-pair/1` to the link key, kind 19
+/// out and kind 20 back, then close. Conforms to `PairingChannel` for
+/// `PairingExchange.run`. Reads are deadline-raced against the connection:
+/// a read that outlives its deadline cancels the connection (the exchange
+/// closes the channel on timeout anyway), so no continuation leaks.
+final class NWPairingChannel: PairingChannel, @unchecked Sendable {
+    enum ChannelError: Error {
+        case timeout
+        case malformed
+        case transport(Error)
+    }
+
+    let tlsPin: Data
+    let deviceFingerprint: Data
+    private let connection: NWConnection
+    private let bridge: NetworkEngine.Bridge
+    private let queue: DispatchQueue
+    private let lock = NSLock()
+    private var closed = false
+
+    private init(connection: NWConnection, bridge: NetworkEngine.Bridge,
+                 tlsPin: Data, deviceFingerprint: Data, queue: DispatchQueue) {
+        self.connection = connection
+        self.bridge = bridge
+        self.tlsPin = tlsPin
+        self.deviceFingerprint = deviceFingerprint
+        self.queue = queue
+    }
+
+    /// Opens the channel: TLS `appshare-pair/1` pinned to `pin` with the
+    /// certificate-backed identity, proof preamble first. Whole-open bounded
+    /// by `timeout` (which started before the engine dial in
+    /// `openPairingChannel`).
+    static func open(bridge: NetworkEngine.Bridge, pin: Data, identity: RemoteIdentity,
+                     queue: DispatchQueue, timeout: TimeInterval) async throws -> NWPairingChannel {
+        let verification = Verification()
+        let tls = SessionDialer.tlsOptions(identity: identity, pin: pin,
+                                           verification: verification,
+                                           alpn: PairingWire.pairingALPN, queue: queue)
+        let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
+        tcp.enableKeepalive = true
+        tcp.keepaliveIdle = 5
+        tcp.keepaliveInterval = 2
+        tcp.keepaliveCount = 3
+        tcp.connectionDropTime = 15
+        tcp.connectionTimeout = .init(PairingWire.dialTimeout)
+        let parameters = SessionDialer.ProofPreamble.parameters(token: bridge.takeToken(), tls: tls, tcp: tcp)
+        parameters.serviceClass = .interactiveVideo
+        guard let endpointPort = NWEndpoint.Port(rawValue: bridge.port) else {
+            bridge.close()
+            throw DialError.bridgeUnavailable
+        }
+        let connection = NWConnection(host: NWEndpoint.Host("127.0.0.1"), port: endpointPort, using: parameters)
+        let channel = NWPairingChannel(connection: connection, bridge: bridge,
+                                        tlsPin: pin, deviceFingerprint: identity.fingerprint, queue: queue)
+        do {
+            try await channel.waitReady(deadline: timeout, verification: verification)
+        } catch {
+            channel.close()
+            throw error
+        }
+        return channel
+    }
+
+    private func waitReady(deadline: TimeInterval, verification: Verification) async throws {
+        try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void, Error>) in
+            let settler = Settler<Void>(next: next, attempt: 0)
+            connection.stateUpdateHandler = { [weak self] state in
+                guard let self else { return }
+                switch state {
+                case .ready:
+                    guard verification.matched, verification.presented != nil else {
+                        settler.settle(.failure(verification.presented == nil ? DialError.tlsFailed : DialError.identityMismatch))
+                        return
+                    }
+                    guard SessionDialer.negotiatedALPN(connection) == PairingWire.pairingALPN else {
+                        settler.settle(.failure(DialError.alpnMismatch))
+                        return
+                    }
+                    _ = self
+                    settler.settle(.success(()))
+                case .waiting(let error):
+                    if case .tls = error { settler.settle(.failure(DialError.tlsFailed)) }
+                case .failed(let error):
+                    settler.settle(.failure(error))
+                case .cancelled:
+                    settler.settle(.failure(DialError.cancelled))
+                default:
+                    break
+                }
+            }
+            queue.asyncAfter(deadline: .now() + deadline) { [weak self] in
+                if settler.settleTimeout(DialError.timeout) { self?.connection.cancel() }
+            }
+            connection.start(queue: queue)
+        }
+    }
+
+    func sendPairRequest(_ request: PairRequest) async throws {
+        try await send(kind: PairingWireKind.pairRequest.rawValue, payload: Wire.encode(request))
+    }
+
+    func sendCompareAnswer(_ answer: PairCompareAnswer) async throws {
+        try await send(kind: PairingWireKind.pairRequest.rawValue, payload: Wire.encode(answer))
+    }
+
+    private func send(kind: UInt8, payload: Data) async throws {
+        let bytes: Data
+        do {
+            bytes = try WireFrame.encode(kind: kind, payload: payload)
+        } catch {
+            throw ChannelError.malformed
+        }
+        try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void, Error>) in
+            connection.send(content: bytes, completion: .contentProcessed { error in
+                if let error { next.resume(throwing: ChannelError.transport(error)) }
+                else { next.resume() }
+            })
+        }
+    }
+
+    func readResult(deadline: TimeInterval) async throws -> PairResult {
+        let header = try await receiveExactly(StreamHeader.length, deadline: deadline)
+        guard let parsed = StreamFrame.parseHeader(header),
+              parsed.kind == PairingWireKind.pairResult.rawValue,
+              parsed.payloadLength > 0,
+              parsed.payloadLength <= StreamHeader.maxPairingPayload else {
+            throw ChannelError.malformed
+        }
+        let body = try await receiveExactly(parsed.payloadLength, deadline: deadline)
+        guard let result = Wire.decode(PairResult.self, from: body) else {
+            throw ChannelError.malformed
+        }
+        return result
+    }
+
+    private func receiveExactly(_ count: Int, deadline: TimeInterval) async throws -> Data {
+        try await withThrowingTaskGroup(of: Data.self) { group in
+            group.addTask {
+                try await withCheckedThrowingContinuation { (next: CheckedContinuation<Data, Error>) in
+                    self.connection.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, error in
+                        if let error { next.resume(throwing: ChannelError.transport(error)) }
+                        else if let data, data.count == count { next.resume(returning: data) }
+                        else { next.resume(throwing: ChannelError.malformed) }
+                    }
+                }
+            }
+            group.addTask {
+                try await Task.sleep(nanoseconds: UInt64(deadline * 1_000_000_000))
+                self.connection.cancel()
+                throw ChannelError.timeout
+            }
+            guard let first = try await group.next() else { throw ChannelError.timeout }
+            group.cancelAll()
+            return first
+        }
+    }
+
+    func close() {
+        let first = lock.withLock {
+            guard !closed else { return false }
+            closed = true
+            return true
+        }
+        guard first else { return }
+        connection.cancel()
+        bridge.close()
+    }
+
+    deinit { close() }
 }

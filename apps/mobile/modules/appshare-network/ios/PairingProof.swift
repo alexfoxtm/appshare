@@ -55,3 +55,38 @@ enum PairingProof {
             using: key)
     }
 }
+
+/// The six digits the Mac and the device both show before either trusts the
+/// other. They come from proof_M, which only a holder of the QR secret can
+/// make, and which binds both TLS keys of this very connection. A relay in
+/// the middle has a different key on each side, so the two screens show
+/// different digits. Each side computes them on its own: the Mac from the
+/// proof_M it is about to send, the device from the proof_M it expects. The
+/// digits never go over the wire. The code itself is UI-safe: it is shown
+/// openly on the Mac's pairing window.
+enum PairingCompareCode {
+    static let label = "appshare-pair-v1 compare"
+
+    /// "482913": six ASCII digits from the expected proof_M.
+    static func code(macProof: Data) -> String {
+        var material = Data(label.utf8)
+        material.append(0)
+        material.append(macProof)
+        let digest = Array(SHA256.hash(data: material))
+        let value = digest.prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) } % 1_000_000
+        return String(format: "%06u", value)
+    }
+
+    /// Runs of three, as both screens lay them out ("396987" → ["396","987"]).
+    static func runs(_ code: String, width: Int = 3) -> [String] {
+        guard width > 0 else { return [code] }
+        var out: [String] = []
+        var run = ""
+        for digit in code {
+            run.append(digit)
+            if run.count == width { out.append(run); run = "" }
+        }
+        if !run.isEmpty { out.append(run) }
+        return out
+    }
+}
