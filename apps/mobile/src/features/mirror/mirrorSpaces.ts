@@ -9,13 +9,13 @@ import type { Spaces } from "../../../modules/appshare-mirror/src/index.ts";
 /** Mirrors `ViewerMirrorState.Spaces.maxCount` on the host. */
 export const MIRROR_SPACES_MAX = 32;
 
-/** One row's chip: the iOS 44 pt minimum; Android scales through its own sizing. */
+/** One row's chip: the iOS 44 pt minimum; Android passes its scaled target in. */
 export const MIRROR_SPACE_CHIP_MIN_WIDTH = 44;
 export const MIRROR_SPACE_CHIP_GAP = 8;
 /** Horizontal content padding of the strip. */
 export const MIRROR_SPACES_ROW_PADDING = 8;
 
-/** Bound of the opaque ownership identity, in UTF-16 units. */
+/** JS consumer bound of the opaque ownership identity, not a native contract. */
 export const MIRROR_SPACE_OWNERSHIP_MAX = 128;
 
 const MAX_UINT64 = "18446744073709551615";
@@ -37,8 +37,9 @@ export function isSpaceId(value: unknown): value is string {
 }
 
 /**
- * Opaque native identity for one attachment (session, display, grant); JS
- * carries it and never parses it as the grant.
+ * Opaque identity a native consumer mints for one attachment (session,
+ * display, grant). JS only carries it: it never parses it and never treats
+ * it as the grant itself.
  */
 export function isSpaceOwnership(value: unknown): value is string {
   return (
@@ -112,6 +113,12 @@ export function captureSpace(
  * The downstream intent: native ownership plus the seen revision and
  * desktop. Only the native owner authorizes admission.
  */
+/**
+ * Native send-time contract (unowned here): mint a fresh ownership per
+ * attach, display, grant generation and epoch; compare it exactly at
+ * admission after re-reading the live offer, control/pause and fence;
+ * retire queued work on replacement and admit one request at a time.
+ */
 export type MirrorSpaceRequest = {
   readonly kind: "selectSpace";
   readonly ownership: string;
@@ -130,8 +137,9 @@ export function requestSpace(snapshot: MirrorSpaceSnapshot): MirrorSpaceRequest 
 }
 
 /**
- * The owner's answer: sent, stale or unavailable. None means switched;
- * a switch is only a later host offer.
+ * The owner's answer: sent, stale or unavailable. Sent means dispatch only;
+ * a switch is only a later host offer, and unavailable is not an error line
+ * the UI invents.
  */
 export type MirrorSpaceAdmission =
   | { readonly outcome: "sent" }
@@ -139,8 +147,17 @@ export type MirrorSpaceAdmission =
   | { readonly outcome: "unavailable" };
 
 /**
- * A switch is visible only in a later host offer whose current desktop is the
- * requested one. Admission is deliberately not an input here.
+ * Whether an admission may show the stale note: only stale does. Sent is
+ * dispatch only and unavailable is not an error line this UI invents.
+ */
+export function showsStaleNote(admission: MirrorSpaceAdmission | null | undefined): boolean {
+  return admission?.outcome === "stale";
+}
+
+/**
+ * A display check only: true when a valid offer now shows the requested
+ * desktop. It establishes neither owner nor temporal order, so admission
+ * must never be read as a switch from it.
  */
 export function isSpaceSwitched(spaces: Spaces | null | undefined, space: string): boolean {
   const offer = validSpaces(spaces);
@@ -158,32 +175,37 @@ export function spaceNumber(spaces: Spaces | null | undefined, space: string): n
 export function spacesRowLayout(input: {
   readonly availableWidth: number;
   readonly count: number;
+  /** Android passes its scaled 48+ target; iOS keeps the 44 pt default. */
+  readonly chipWidth?: number;
 }): { readonly contentWidth: number; readonly scrolls: boolean } {
   const count = Math.max(0, Math.min(MIRROR_SPACES_MAX, Math.trunc(input.count)));
+  const chipWidth =
+    input.chipWidth !== undefined && Number.isFinite(input.chipWidth) && input.chipWidth > 0
+      ? input.chipWidth
+      : MIRROR_SPACE_CHIP_MIN_WIDTH;
   const contentWidth =
     count === 0
       ? 0
-      : count * MIRROR_SPACE_CHIP_MIN_WIDTH +
-        (count - 1) * MIRROR_SPACE_CHIP_GAP +
-        2 * MIRROR_SPACES_ROW_PADDING;
+      : count * chipWidth + (count - 1) * MIRROR_SPACE_CHIP_GAP + 2 * MIRROR_SPACES_ROW_PADDING;
   const width = Number.isFinite(input.availableWidth) ? Math.max(0, input.availableWidth) : 0;
   return { contentWidth, scrolls: contentWidth > width };
 }
 
 /**
  * Conservative minimum widths of the capsule's parts at the default type
- * scale, in layout units. The Display name can shrink, but it is reserved at
- * its upper bound; Disconnect is counted at its full word.
+ * scale, in layout units. The Display name can shrink, but it is budgeted at
+ * its `max-w-32` upper bound; Disconnect is counted at its full word.
  */
 const CAPSULE_SIDE_PADDING = 24;
 const CAPSULE_GAP = 8;
 const CAPSULE_DISPLAY_CHIP = 72;
-const CAPSULE_DISPLAY_NAME = 96;
+const CAPSULE_DISPLAY_NAME = 128;
 const CAPSULE_FIT_CHIP = 56;
 const CAPSULE_DIVIDER = 1;
 const CAPSULE_DISCONNECT_CHIP = 124;
 const CAPSULE_DISCONNECT_LEAD = 8;
-export const MIRROR_SPACES_SHORTCUT_WIDTH = 44;
+/** Android's 48 dp minimum; iOS is 44, so this over-reserves by 4. */
+export const MIRROR_SPACES_SHORTCUT_WIDTH = 48;
 
 /**
  * Whether the shortcut provably fits the capsule's own pane width beside
@@ -210,4 +232,38 @@ export function spacesShortcutFits(input: {
     (controls - 1) * CAPSULE_GAP;
   const width = Number.isFinite(input.availableWidth) ? input.availableWidth : 0;
   return width >= required;
+}
+
+/**
+ * The capsule shortcut's whole eligibility as the stage decides it:
+ * conservative policy (labels on, normal type) AND proven pane fit AND a
+ * real capability with ownership, a multi-desktop offer and a receiver.
+ * Returns the shortcut model or null; the sheet keeps Spaces regardless.
+ */
+export function capsuleSpacesModel(input: {
+  readonly spaces: Spaces | undefined;
+  readonly canSelect: boolean | undefined;
+  readonly ownership: string | undefined;
+  readonly receiver: boolean;
+  readonly availableWidth: number;
+  readonly labels: boolean;
+  readonly fontScale: number;
+  readonly fitAvailable: boolean;
+}): { readonly current: number; readonly count: number } | null {
+  if (!input.receiver) return null;
+  if (!input.labels || input.fontScale >= 1.5) return null;
+  if (!isSpaceOwnership(input.ownership)) return null;
+  const offer = validSpaces(input.spaces);
+  if (offer === null || !canOfferSpaces(offer, input.canSelect)) return null;
+  if (
+    !spacesShortcutFits({
+      availableWidth: input.availableWidth,
+      labels: input.labels,
+      fitAvailable: input.fitAvailable,
+      spaceCount: offer.ids.length,
+    })
+  ) {
+    return null;
+  }
+  return { current: offer.ids.indexOf(offer.current) + 1, count: offer.ids.length };
 }

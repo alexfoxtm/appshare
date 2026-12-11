@@ -105,7 +105,8 @@ export type Sources = {
     /**
      * Opaque identity native mints for this Mirror attachment. It stands for
      * the originating session, display, attachment and grant; JS only carries
-     * it and never sees the raw grant. Bounded to 128 units.
+     * it and never sees the raw grant. The JS consumer rejects values over
+     * 128 units; the native format is opaque.
      */
     spacesOwnership?: string;
   };
