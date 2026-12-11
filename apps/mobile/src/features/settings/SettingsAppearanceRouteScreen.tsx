@@ -51,6 +51,13 @@ export function SettingsAppearanceRouteScreen() {
         </SettingsSection>
         <SettingsSection>
           <SettingsRow
+            icon="point.3.connected.trianglepath.dotted"
+            label={gt`AppShare Network`}
+            target="SettingsAppShareNetwork"
+          />
+        </SettingsSection>
+        <SettingsSection>
+          <SettingsRow
             icon="info.circle"
             label={gt`Open source licenses`}
             target="SettingsOpenSourceLicenses"
