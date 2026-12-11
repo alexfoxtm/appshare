@@ -32,13 +32,13 @@ import UIKit
 // pairing URL. The native scanner passes a parsed `EmbeddedPairLink`
 // straight into `startNativePairing(link:selectedPeer:)` (in-process; the
 // secret is wiped in `defer` at every scope it crosses). The Route A entry is
-// `scanAndPair` (T3 presenter lane): one fresh screen + model per call,
+// `scanAndPair`: one fresh screen and model bound to the caller's anchor,
 // gated by `AppSharePairingEnabled` + `NSCameraUsageDescription` before any
-// UI or camera exists, resolving once with the safe envelope. At most one
-// presentation is live per module: a second overlapping call resolves
-// `busy` before reading, answering or cancelling another attempt. The flag
+// UI or camera exists, resolving once with the safe envelope after the sheet
+// has detached. A second overlapping call resolves `busy` before reading,
+// answering or cancelling another attempt. The flag
 // stays absent in every committed config, so until an owner enables a local
-// test build the entry rejects `pairing-unavailable` and pairing cannot
+// test build the entry resolves `pairing-unavailable` and pairing cannot
 // start. Typed-code (PAKE) redemption is not offered: the UI must not offer
 // it until a later round lands it.
 //
@@ -67,6 +67,10 @@ public final class AppShareNetworkModule: Module {
 
     public func definition() -> ModuleDefinition {
         Name("AppShareNetwork")
+
+        View(AppSharePairingAnchorView.self) {
+            ViewName("PairingAnchor")
+        }
 
         AsyncFunction("call") { (request: String, promise: Promise) in
             let reply = EngineBoundary.handleCall(request, deviceName: UIDevice.current.name)
@@ -299,12 +303,10 @@ public final class AppShareNetworkModule: Module {
         handler(.terminal(succeeded: succeeded, code: code))
     }
 
-    // MARK: - Native scanner seam (future; no JS, no caller yet)
+    // MARK: - Native scanner boundary
 
-    /// Starts one QR redemption from a natively scanned link. Planned
-    /// scanner entry point: currently nothing calls it, so pairing cannot
-    /// start and the card stays `idle`. Returns the attempt number. The
-    /// secret is wiped in `defer`; only a verified + accepted outcome reaches
+    /// Starts QR redemption from a natively scanned link and returns the attempt
+    /// number. The secret is wiped in `defer`; only a verified + accepted outcome reaches
     /// `handleVerified`, which saves under the single boundary. The whole
     /// start (cancel-old, generation bump, store snapshot, label read) runs
     /// on the boundary, and the pairing open checks the attempt and mints
@@ -416,26 +418,7 @@ public final class AppShareNetworkModule: Module {
         return selected ?? node
     }
 
-    // MARK: - Single live presentation (R2 admission)
-
-    /// Admits at most one live native presentation. A second overlapping
-    /// `scanAndPair` is rejected (`busy`) before it can construct UI, read
-    /// another attempt's card, or answer/cancel it. The presentation
-    /// releases the claim on every exit path (dismissal, gate failure,
-    /// no-host); the release is idempotent. Lock-guarded; safe on any
-    /// thread, including the Expo bridge thread and main.
-    private let presenterClaim = PairingPresenterClaim()
-
-    /// Takes the presentation slot. False when another presentation is live.
-    func claimPresenterSlot() -> Bool {
-        presenterClaim.claim()
-    }
-
-    /// Frees the presentation slot. Called on every presentation exit;
-    /// idempotent.
-    func presenterEnded() {
-        presenterClaim.release()
-    }
+    @MainActor lazy var pairingPresentation = PairingPresentationSlot()
 
     private static func deviceModel() -> String? {
         var system = utsname()

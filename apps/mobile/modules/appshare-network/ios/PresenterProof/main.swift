@@ -1,43 +1,7 @@
 import Foundation
 
-// Offline presenter-binding fixture for the T3 presenter lane (round 2/3).
-//
-// Compiles the exact module sources (no stubs, no camera, no devices, no
-// Keychain, no live peers, no UIKit/Expo) and drives the REAL wiring the R1
-// fixture never executed:
-//
-// - `AppSharePairingPresenterPolicy.swift` (the exact file): gate bundles,
-//   strict options admission (P7), single-presentation claim exclusivity
-//   (P6/second presenter), safe-reply decoding.
-// - The REAL `PairingCoordinator`: stale dismissal after a retired terminal
-//   (saved-result-vs-cancel, P4), supersede fencing, single-use prompts.
-// - The REAL `NetworkPairing.run`: a fast failure that settles before any
-//   observer subscribes (early callback, B2) and an immediate deny against a
-//   never-resolving read — both directions prove the terminal does not wait
-//   for the other side.
-// - Retention past the deadline (P1): an unfinished attempt with a held
-//   claim is still live and still owned after a wait — there is no expiry
-//   timer in the product code; only explicit release frees the slot.
-//
-// Build + run (from the repo root):
-//   swiftc -o /tmp/presenter-proof \
-//     apps/mobile/modules/appshare-network/ios/EmbeddedPairLink.swift \
-//     apps/mobile/modules/appshare-network/ios/PairingWire.swift \
-//     apps/mobile/modules/appshare-network/ios/PairingProof.swift \
-//     apps/mobile/modules/appshare-network/ios/PairedMacs.swift \
-//     apps/mobile/modules/appshare-network/ios/RemoteIdentity.swift \
-//     apps/mobile/modules/appshare-network/ios/AppShareNetworkPolicy.swift \
-//     apps/mobile/modules/appshare-network/ios/NetworkEngine.swift \
-//     apps/mobile/modules/appshare-network/ios/DeviceIdentity.swift \
-//     apps/mobile/modules/appshare-network/ios/SessionDialer.swift \
-//     apps/mobile/modules/appshare-network/ios/NetworkPairing.swift \
-//     apps/mobile/modules/appshare-network/ios/AppSharePairingScannerModel.swift \
-//     apps/mobile/modules/appshare-network/ios/AppSharePairingPresenterPolicy.swift \
-//     apps/mobile/modules/appshare-network/ios/PresenterProof/main.swift \
-//   && /tmp/presenter-proof
-//
-// Excluded from the pod on purpose: the podspec's `source_files = '*.swift'`
-// glob is top-level only, so this subdirectory never joins the app build.
+// Compile the native presenter, anchor and scanner model with the AppShare
+// pairing sources, then run with TMPDIR set to a disposable fixture directory.
 
 var failures = 0
 func check(_ name: String, _ cond: @autoclosure () -> Bool, _ detail: String = "") {
@@ -105,7 +69,6 @@ let onBundle = makeBundle(name: "PresenterAvailOn.bundle", plist: """
 let offBundle = makeBundle(name: "PresenterAvailOff.bundle", plist: """
     <?xml version="1.0" encoding="UTF-8"?>
     <plist version="1.0"><dict>
-        <key>AppSharePairingEnabled</key><false/>
         <key>NSCameraUsageDescription</key><string>Scan test.</string>
     </dict></plist>
     """)
@@ -122,22 +85,6 @@ check("gate-off", !AppSharePairingPresenterGate.isAvailable(in: offBundle))
 check("gate-no-usage", !AppSharePairingPresenterGate.isAvailable(in: noUsageBundle))
 check("gate-error-off", AppSharePairingPresenterGate.gateError(in: offBundle) == "pairing-unavailable")
 check("gate-error-no-usage", AppSharePairingPresenterGate.gateError(in: noUsageBundle) == "camera-unconfigured")
-
-// 1. Single-presentation claim: the second overlapping presenter is rejected.
-do {
-    let claim = PairingPresenterClaim()
-    check("claim-first", claim.claim() && claim.isHeld)
-    check("claim-second-rejected", !claim.claim() && claim.isHeld)
-    claim.release()
-    check("claim-after-release", claim.claim())
-    claim.release()
-    claim.release() // idempotent: a double teardown frees once
-    check("claim-after-double-release", claim.claim())
-    claim.release()
-    let fresh = PairingPresenterClaim()
-    fresh.release() // safe without a prior claim
-    check("claim-release-without-claim", fresh.claim())
-}
 
 // 2. Strict options admission (P7): malformed explicit values reject.
 do {
@@ -268,185 +215,324 @@ do {
     check("early-deny-fast", fastDeny < 5.0, "\(fastDeny)s")
 }
 
-// 8. Retention past the deadline (P1): an unfinished attempt with a held
-// claim is still live and still owned after a wait. There is no expiry
-// timer in the product code — only explicit release frees the slot — so
-// the 2 s wait stands in for the old 120 s backstop structurally.
-do {
-    let claim = PairingPresenterClaim()
-    check("retention-claim", claim.claim())
-    let coordinator = PairingCoordinator()
-    let channel = FakePairingChannel(pin: fingerprint, read: suspendForever)
-    let attempt = coordinator.start(link: link, selectedPeer: nil, existing: [],
-                                    environmentID: { "appshare-\($0)" },
-                                    deviceName: "iPad", deviceModel: nil, macLabel: "Mac mini",
-                                    open: { _, _ in channel },
-                                    onVerified: { _, _ in })
-    // Async wait, not Thread.sleep: the body runs on the cooperative pool
-    // (top-level await) and a blocking sleep would starve the live attempt.
-    try? await Task.sleep(nanoseconds: 2_000_000_000)
-    check("retention-claim-held", claim.isHeld)
-    check("retention-attempt-live", coordinator.isCurrent(attempt))
-    check("retention-dismiss-works", coordinator.cancelIfCurrent(attempt) == true)
-    claim.release()
-    check("retention-released", !claim.isHeld)
+// MARK: - The production driver, scanner model and admission slot
+
+final class FakeWindow {}
+
+@MainActor
+final class FakeController: PairingWindowedController {
+    let pairingWindow: FakeWindow?
+    var presentedViewController: FakeController?
+    var isBeingPresented = false
+    var isBeingDismissed = false
+
+    init(_ window: FakeWindow?) { pairingWindow = window }
 }
 
-// 9. Settlement ownership (injected local driver, real unit — no camera,
-// no host). The presenter delegates every settle/teardown decision to
-// PairingPresentationSettlement; these orderings are the R3 root fixes.
-do {
-    let success = "{\"ok\":true,\"peer\":\"m\",\"appId\":\"a\",\"macKey\":\"k\",\"environmentId\":\"e\"}"
+@MainActor
+final class ScriptedModal: PairingHostPort {
+    let model: AppSharePairingScannerModel
+    let controller: FakeController
+    let events: PairingHostEvents
+    let acceptsPresent: Bool
+    private(set) var isDetached = true
+    private(set) var dismissals = 0
+
+    init(_ model: AppSharePairingScannerModel, _ controller: FakeController,
+         _ events: PairingHostEvents, acceptsPresent: Bool) {
+        self.model = model
+        self.controller = controller
+        self.events = events
+        self.acceptsPresent = acceptsPresent
+    }
+
+    func present() { isDetached = !acceptsPresent }
+    func dismiss() { dismissals += 1 } // No completion, even if dismiss was accepted.
+
+    func appear(inCallerWindow: Bool = true) {
+        model.present()
+        events.appeared(inCallerWindow)
+    }
+
+    func done() {
+        model.dismiss()
+        events.closeRequested()
+    }
+
+    func detach() {
+        isDetached = true
+        events.attachmentChanged()
+    }
+}
+
+@MainActor
+final class ScriptedBoundary: PairingBoundaryPort {
+    var callbacks: [(String) -> Void] = []
+    var dismissed: [Int] = []
+    var removed: [Int] = []
+    var selectedPeers: [String?] = []
+    var liveCard: PairingCoordinator.DisplayedCard?
+    var cardUpdate: (() -> Void)?
+    var synchronousStartReply: String?
+    var cancelWins = true
+    var answers: [UInt64] = []
+
+    func startNativePairing(link: EmbeddedPairLink, selectedPeer: String?,
+                            onResult: @escaping (String) -> Void) -> Int {
+        callbacks.append(onResult)
+        selectedPeers.append(selectedPeer)
+        if let synchronousStartReply { onResult(synchronousStartReply) }
+        return callbacks.count
+    }
+
+    func currentCard() -> PairingCoordinator.DisplayedCard? { liveCard }
+
+    func answerCard(prompt: UInt64, accepted: Bool) -> Bool {
+        answers.append(prompt)
+        return accepted
+    }
+
+    func dismissCard(attempt: Int) -> Bool {
+        dismissed.append(attempt)
+        if cancelWins { callbacks[attempt - 1](NetworkPairing.safeError("cancelled")) }
+        return cancelWins
+    }
+
+    func observePresentationCard(for attempt: Int, onUpdate: @escaping () -> Void) { cardUpdate = onUpdate }
+
+    func unobserveCard(for attempt: Int) {
+        removed.append(attempt)
+        cardUpdate = nil
+    }
+}
+
+@MainActor
+final class PresentationFixture {
+    let slot = PairingPresentationSlot()
+    let boundary = ScriptedBoundary()
+    var anchors: [Int: (FakeWindow, FakeController)] = [:]
+    var lookups: [Int] = []
+    var modals: [ScriptedModal] = []
+    var replies: [String] = []
+    var acceptsPresent = true
+    var onReply: ((String) -> Void)?
+
+    func open(_ tag: Int) {
+        call(["anchorTag": Double(tag), "selectedPeer": "mac-mini-7"])
+    }
+
+    func call(_ options: [String: Any]?, in bundle: Bundle = onBundle) {
+        let resolve: (String) -> Void = { [unowned self] reply in
+            replies.append(reply)
+            onReply?(reply)
+        }
+        guard let admitted = PairingPresentationSlot.admit(options, in: bundle, resolve: resolve) else { return }
+        slot.present(admitted, boundary: boundary, in: bundle, route: { tag in
+            lookups.append(tag)
+            guard let (window, initial) = anchors[tag] else { return .unavailable }
+            guard let presenter = PairingAnchorResolver.presenter(from: initial, in: window) else {
+                return .notPresentable
+            }
+            return .ready { [unowned self] model, events in
+                let modal = ScriptedModal(model, presenter, events, acceptsPresent: acceptsPresent)
+                modals.append(modal)
+                return modal
+            }
+        }, resolve: resolve)
+    }
+}
+
+@MainActor
+func drainPresenterCallbacks() async {
+    await withCheckedContinuation { continuation in
+        DispatchQueue.main.async { continuation.resume() }
+    }
+}
+
+@MainActor
+func provePresenter() async {
     let cancelled = NetworkPairing.safeError("cancelled")
+    let busy = NetworkPairing.safeError("busy")
+    let wrongMac = NetworkPairing.safeError("wrong-mac")
+    let saved = #"{"ok":true,"peer":"mac-mini-7","appId":"app","macKey":"public","environmentId":"env"}"#
 
-    // S1 ordinary TLS cancel: the dismissal wins at the boundary and settles
-    // cancelled once; the queued boundary callback resolves nothing further
-    // but still releases the owner.
-    do {
-        let s = PairingPresentationSettlement(token: 1)
-        s.noteAttempt(7)
-        check("s1-cancel-settles", s.onViewDismiss(dismissWon: true, hadAttempt: true) == cancelled)
-        check("s1-settled", s.isSettled && !s.mayReleaseOwner)
-        check("s1-late-terminal-drops", s.onResult(reply: cancelled, token: 1) == nil)
-        check("s1-owner-releases", s.mayReleaseOwner)
-        check("s1-repeat-dismiss-quiet", s.onViewDismiss(dismissWon: false, hadAttempt: true) == nil)
+    let a = FakeWindow()
+    let b = FakeWindow()
+    let controllerA = FakeController(a)
+    let controllerB = FakeController(b)
+    let topB = FakeController(b)
+    controllerB.presentedViewController = topB
+    let f = PresentationFixture()
+    f.anchors = [11: (a, controllerA), 22: (b, controllerB)]
+
+    f.call(["anchorTag": 22], in: offBundle)
+    f.call(["anchorTag": "invalid"], in: offBundle)
+    f.call(["anchorTag": 22], in: noUsageBundle)
+    check("gate-before-validation-and-lookup", f.lookups.isEmpty && f.modals.isEmpty
+          && f.replies == [NetworkPairing.safeError("pairing-unavailable"), NetworkPairing.safeError("pairing-unavailable"),
+                           NetworkPairing.safeError("camera-unconfigured")])
+    f.replies = []
+    f.call(nil)
+    f.call([:])
+    for value: Any in [0, -1, true, NSNull(), "22", 22.1, Double.infinity, Int(Int32.max) + 1] {
+        f.call(["anchorTag": value])
+    }
+    check("anchor-required-or-invalid", f.lookups.isEmpty && f.slot.activePairing == nil
+          && f.replies == Array(repeating: NetworkPairing.safeError("anchor-required"), count: 2)
+                        + Array(repeating: NetworkPairing.safeError("invalid-request"), count: 8))
+    f.replies = []
+    f.open(33) // Stale/wrong-type views are collapsed to unavailable by the typed lookup.
+    topB.isBeingDismissed = true
+    f.open(22)
+    topB.isBeingDismissed = false
+    controllerB.presentedViewController = controllerA
+    f.open(22)
+    controllerB.presentedViewController = topB
+    check("unavailable-and-unpresentable-allocate-no-lease", f.modals.isEmpty && f.slot.activePairing == nil
+          && f.replies == [NetworkPairing.safeError("anchor-unavailable"), NetworkPairing.safeError("not-presentable"),
+                           NetworkPairing.safeError("not-presentable")])
+    f.replies = []
+    f.acceptsPresent = false
+    f.open(22)
+    check("refusal-with-no-completion-releases-synchronously", f.replies == [cancelled]
+          && f.modals.last?.isDetached == true && f.slot.activePairing == nil)
+    f.replies = []
+    f.acceptsPresent = true
+
+    f.open(22)
+    let first = f.modals.last!
+    let firstDriver = { [weak driver = f.slot.activePairing] in driver }
+    check("second-window-routes-to-its-own-top", first.controller === topB)
+    first.appear()
+    f.open(11)
+    check("overlap-rejected-before-lookup", f.replies == [busy] && f.lookups.last == 22)
+    f.replies = []
+    check("native-qr-enters-real-model", first.model.ingest(link.url) == .recognized(peer: "mac-mini-7"))
+    await drainPresenterCallbacks()
+    check("native-start-binds-selected-peer", f.boundary.selectedPeers == ["mac-mini-7"])
+    f.boundary.liveCard = .init(code: "123456", mac: "Fixture Mac", prompt: 101, attempt: 1)
+    f.boundary.cardUpdate?()
+    await drainPresenterCallbacks()
+    check("card-delivered-within-native-model", first.model.result.phase == "comparing")
+    f.boundary.liveCard = nil
+    f.boundary.callbacks[0](saved)
+    await drainPresenterCallbacks()
+    first.events.attachmentChanged() // A presentation completion does not detach the sheet.
+    check("saved-success-keeps-screen-and-owner", f.replies.isEmpty && firstDriver() != nil
+          && first.model.result.phase == "succeeded")
+    first.done()
+    f.open(11)
+    check("done-issues-one-dismiss-and-holds-while-attached", first.dismissals == 1 && f.replies == [busy]
+          && f.boundary.dismissed.isEmpty && f.slot.activePairing === firstDriver())
+    f.replies = []
+    f.onReply = { [unowned f] _ in
+        check("callback-observes-free-slot-and-detached-host", first.isDetached && f.slot.activePairing == nil)
+        f.onReply = nil
+        f.open(11)
+    }
+    first.detach()
+    let second = f.modals.last!
+    check("success-reopens-in-same-callback", f.replies == [saved] && firstDriver() == nil && second.controller === controllerA)
+    second.appear()
+    f.boundary.callbacks[0](wrongMac)
+    first.events.closeRequested()
+    first.events.attachmentChanged()
+    await drainPresenterCallbacks()
+    check("stale-host-and-reply-do-not-touch-new-lease", second.model.result.phase == "listening"
+          && second.dismissals == 0 && f.replies == [saved] && f.slot.activePairing != nil)
+    second.detach()
+    check("pre-attempt-swipe-releases-once", f.replies == [saved, cancelled] && f.slot.activePairing == nil
+          && f.boundary.dismissed.isEmpty)
+
+    // Drive both orderings of a synchronous cancel callback, a cancellation
+    // that loses to a queued save, and external detachment during compare.
+    for (name, detachFirst, cancelWins, swipe) in [
+        ("cancel-result-first", false, true, false),
+        ("cancel-detach-first", true, true, false),
+        ("swipe-with-active-attempt", true, true, true),
+        ("save-wins-dismiss-race", true, false, false),
+    ] {
+        f.replies = []
+        f.boundary.cancelWins = cancelWins
+        f.open(22)
+        let modal = f.modals.last!
+        let driver = { [weak active = f.slot.activePairing] in active }
+        modal.appear()
+        _ = modal.model.ingest(link.url)
+        await drainPresenterCallbacks()
+        let attempt = f.boundary.callbacks.count
+        f.boundary.liveCard = .init(code: "234567", mac: "Fixture Mac", prompt: 200, attempt: attempt)
+        f.boundary.cardUpdate?()
+        await drainPresenterCallbacks()
+        check("\(name)-compare-screen-active", modal.model.result.phase == "comparing")
+        f.boundary.liveCard = nil
+        let before = f.boundary.dismissed
+        let authoritativeReply = cancelWins ? cancelled : saved
+        if !cancelWins { f.boundary.callbacks[attempt - 1](saved) }
+        if swipe { modal.detach() } else { modal.done() }
+        if detachFirst {
+            modal.detach()
+            check("\(name)-detachment-waits-for-result", driver() != nil && f.replies.isEmpty)
+        }
+        await drainPresenterCallbacks()
+        if !detachFirst {
+            check("\(name)-result-waits-for-detachment", driver() != nil && f.replies.isEmpty)
+            modal.detach()
+        }
+        f.boundary.callbacks[attempt - 1](wrongMac)
+        modal.events.attachmentChanged()
+        await drainPresenterCallbacks()
+        check("\(name)-settles-once", f.replies == [authoritativeReply] && modal.isDetached
+              && f.slot.activePairing == nil && driver() == nil && f.boundary.dismissed == before + [attempt]
+              && f.boundary.removed.last == attempt)
     }
 
-    // S2 queued saved success vs dismissal: no fabricated cancel; the late
-    // authoritative success settles even though the screen is gone.
-    do {
-        let s = PairingPresentationSettlement(token: 2)
-        s.noteAttempt(9)
-        check("s2-dismiss-loses-quiet", s.onViewDismiss(dismissWon: false, hadAttempt: true) == nil)
-        check("s2-pending", !s.isSettled && !s.mayReleaseOwner && !s.isLive)
-        check("s2-success-wins", s.onResult(reply: success, token: 2) == success)
-        check("s2-owner-releases", s.mayReleaseOwner)
+    for (name, inCallerWindow) in [("early-close", true), ("early-close-window-lost", false)] {
+        f.replies = []
+        f.open(22)
+        let early = f.modals.last!
+        early.events.closeRequested()
+        check("\(name)-defers-dismiss", early.dismissals == 0 && f.replies.isEmpty)
+        early.appear(inCallerWindow: inCallerWindow)
+        check("\(name)-appearance-drains-deferred-close", early.dismissals == 1 && f.slot.activePairing != nil)
+        early.detach()
+        check("\(name)-settles-after-detach", f.replies == [cancelled] && f.slot.activePairing == nil)
     }
 
-    // S3 stale token and foreign attempt settle nothing.
-    do {
-        let s = PairingPresentationSettlement(token: 3)
-        s.noteAttempt(11)
-        check("s3-stale-token-drops", s.onResult(reply: success, token: 99) == nil)
-        check("s3-untouched", !s.isSettled && !s.mayReleaseOwner && s.isLive)
-    }
+    f.replies = []
+    f.open(22)
+    let unmounted = f.modals.last!
+    unmounted.events.attachmentChanged()
+    check("accepted-without-appearance-stays-owned-while-attached", f.replies.isEmpty && f.slot.activePairing != nil)
+    unmounted.detach()
+    check("unmounted-accepted-dismissal-settles", f.replies == [cancelled] && f.slot.activePairing == nil)
 
-    // S4 pre-attempt dismissal: the single scoped terminal, owner released.
-    do {
-        let s = PairingPresentationSettlement(token: 4)
-        check("s4-pre-attempt-cancel", s.onViewDismiss(dismissWon: false, hadAttempt: false) == cancelled)
-        check("s4-owner-releases", s.mayReleaseOwner)
-    }
+    f.replies = []
+    f.open(22)
+    let wrongWindow = f.modals.last!
+    wrongWindow.appear(inCallerWindow: false)
+    wrongWindow.detach()
+    check("wrong-window-cannot-start", f.replies == [NetworkPairing.safeError("not-presentable")]
+          && f.slot.activePairing == nil)
 
-    // S5 refused presentation: closed terminal, nothing pending, released.
-    do {
-        let s = PairingPresentationSettlement(token: 5)
-        check("s5-refused-settles", s.onTerminalClosed(reply: cancelled) == cancelled)
-        check("s5-owner-releases", s.mayReleaseOwner && !s.isLive)
-        check("s5-repeat-quiet", s.onTerminalClosed(reply: cancelled) == nil)
-    }
-
-    // S6 gate failure then a stale result: the gate code stands.
-    do {
-        let gate = NetworkPairing.safeError("pairing-unavailable")
-        let s = PairingPresentationSettlement(token: 6)
-        check("s6-gate-settles", s.onTerminalClosed(reply: gate) == gate)
-        check("s6-stale-result-drops", s.onResult(reply: success, token: 6) == nil)
-    }
-
-    // S7 double dismissal with a pending native result settles nothing twice.
-    do {
-        let s = PairingPresentationSettlement(token: 7)
-        s.noteAttempt(13)
-        check("s7-first-awaits", s.onViewDismiss(dismissWon: false, hadAttempt: true) == nil)
-        check("s7-second-quiet", s.onViewDismiss(dismissWon: false, hadAttempt: true) == nil)
-        check("s7-terminal-then-settles", s.onResult(reply: cancelled, token: 7) == cancelled)
-    }
-
-    // S8 immediate reopen uses a fresh settlement: the old token cannot
-    // settle the new presentation and vice versa.
-    do {
-        let old = PairingPresentationSettlement(token: 8)
-        old.noteAttempt(15)
-        _ = old.onViewDismiss(dismissWon: true, hadAttempt: true)
-        let fresh = PairingPresentationSettlement(token: 9)
-        check("s8-old-token-foreign", fresh.onResult(reply: success, token: 8) == nil)
-        check("s8-fresh-unsettled", !fresh.isSettled)
-    }
-
-    // S9 the control dismissal is recorded once: a second teardown for the
-    // same attempt reuses the recorded boundary answer instead of cancelling
-    // twice, and still settles exactly once.
-    do {
-        let s = PairingPresentationSettlement(token: 10)
-        s.noteAttempt(17)
-        s.noteControlDismiss(won: true)
-        s.noteControlDismiss(won: false) // late duplicate: first wins
-        check("s9-recorded-once", s.controlDismissWon == true)
-        check("s9-teardown-settles-once", s.onViewDismiss(dismissWon: true, hadAttempt: true) == cancelled)
-        check("s9-repeat-quiet", s.onViewDismiss(dismissWon: true, hadAttempt: true) == nil)
-    }
+    f.replies = []
+    f.boundary.synchronousStartReply = wrongMac
+    f.open(22)
+    let failed = f.modals.last!
+    failed.appear()
+    _ = failed.model.ingest(link.url)
+    await drainPresenterCallbacks()
+    await drainPresenterCallbacks()
+    check("synchronous-start-result-surfaces-failure-without-settling", failed.model.result.phase == "failed"
+          && f.replies.isEmpty && f.slot.activePairing != nil)
+    failed.done()
+    failed.detach()
+    check("failure-resolves-only-on-detachment", f.replies == [wrongMac] && f.slot.activePairing == nil)
 }
 
-// 10. Presenter-ordered boundary sequences (real coordinator + real unit).
-// The view-side control dismissal reaches the boundary before the host
-// teardown; the teardown reuses the recorded answer. Both the cancelled and
-// the saved-terminal orderings settle exactly once.
-do {
-    let cancelled = NetworkPairing.safeError("cancelled")
-    let success = "{\"ok\":true,\"peer\":\"m\",\"appId\":\"a\",\"macKey\":\"k\",\"environmentId\":\"e\"}"
-
-    // T-cancelled: control cancel wins, teardown reuses it, late queued
-    // terminal resolves nothing further but releases the owner.
-    do {
-        let coordinator = PairingCoordinator()
-        let channel = FakePairingChannel(pin: fingerprint, read: suspendForever)
-        let attempt = coordinator.start(link: link, selectedPeer: nil, existing: [],
-                                        environmentID: { "appshare-\($0)" },
-                                        deviceName: "iPad", deviceModel: nil, macLabel: "Mac mini",
-                                        open: { _, _ in channel },
-                                        onVerified: { _, _ in })
-        let s = PairingPresentationSettlement(token: 20)
-        s.noteAttempt(attempt)
-        let won = coordinator.cancelIfCurrent(attempt) // view-side control
-        check("t-cancel-control-wins", won == true)
-        s.noteControlDismiss(won: won)
-        // Host teardown: must not cancel again — the recorded answer decides.
-        let already = s.controlDismissWon
-        check("t-cancel-no-recancel", already == true)
-        check("t-cancel-settles", s.onViewDismiss(dismissWon: already ?? false, hadAttempt: true) == cancelled)
-        check("t-cancel-late-quiet", s.onResult(reply: cancelled, token: 20) == nil)
-        check("t-cancel-owner-releases", s.mayReleaseOwner)
-        check("t-cancel-second-teardown-quiet", s.onViewDismiss(dismissWon: true, hadAttempt: true) == nil)
-    }
-
-    // T-saved: the terminal (retire = verified + saved) lands first; both
-    // the control and the teardown lose the race, fabricate nothing, and the
-    // queued authoritative success settles the promise after dismissal.
-    do {
-        let coordinator = PairingCoordinator()
-        let channel = FakePairingChannel(pin: fingerprint, read: suspendForever)
-        let attempt = coordinator.start(link: link, selectedPeer: nil, existing: [],
-                                        environmentID: { "appshare-\($0)" },
-                                        deviceName: "iPad", deviceModel: nil, macLabel: "Mac mini",
-                                        open: { _, _ in channel },
-                                        onVerified: { _, _ in })
-        coordinator.retirePeer(attempt) // verified + saved at the boundary
-        let s = PairingPresentationSettlement(token: 21)
-        s.noteAttempt(attempt)
-        let won = coordinator.cancelIfCurrent(attempt) // view-side control
-        check("t-saved-control-loses", won == false)
-        s.noteControlDismiss(won: won)
-        check("t-saved-teardown-quiet", s.onViewDismiss(dismissWon: won, hadAttempt: true) == nil)
-        check("t-saved-pending", !s.isSettled && !s.mayReleaseOwner)
-        check("t-saved-success-wins", s.onResult(reply: success, token: 21) == success)
-        check("t-saved-owner-releases", s.mayReleaseOwner)
-    }
-}
-
-if failures == 0 {
-    print("OK presenter-proof: all checks passed (no camera, no devices, no Keychain, no peers)")
-} else {
-    print("FAIL presenter-proof: \(failures) check(s) failed")
+await provePresenter()
+if failures != 0 {
+    print("FAIL presenter-proof (\(failures) checks)")
     exit(1)
 }
+print("OK presenter-proof")
