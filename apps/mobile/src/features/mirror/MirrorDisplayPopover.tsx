@@ -3,10 +3,10 @@
  *
  * Sections in order: Screens (one card per display), Window (current, then
  * siblings, then "Share a window…" with a Sheet pager), Spaces (only from a
- * native capability plus a valid current host offer), and the iOS-only
- * "Split at fold" toggle while the crease reports no angle. The contract
- * forbids resizing the Mac from the viewer. The window list keeps window
- * focus (no RN Modal), so the keyboard stays up while choosing.
+ * native capability, ownership and a valid current host offer), and the
+ * iOS-only "Split at fold" toggle while the crease reports no angle. The
+ * contract forbids resizing the Mac from the viewer. The window list keeps
+ * window focus (no RN Modal), so the keyboard stays up while choosing.
  *
  * Round 2: chooser rows each carry their own offer (choice ids are
  * offer-scoped), rows act only on `ready` offers, and the card answers the
@@ -43,7 +43,7 @@ import {
   type WindowOfferPage,
 } from "./mirrorOffers.ts";
 import { MirrorSpacesRow } from "./MirrorSpacesRow";
-import type { MirrorSpaceRequest } from "./mirrorSpaces.ts";
+import type { MirrorSpaceAdmission, MirrorSpaceRequest } from "./mirrorSpaces.ts";
 
 export function MirrorDisplayPopover(props: {
   readonly cardStyle: ViewStyle;
@@ -73,7 +73,9 @@ export function MirrorDisplayPopover(props: {
   /** Opaque native ownership identity; never the control grant itself. */
   readonly spacesOwnership?: string;
   /** Owner-bound handoff for a captured selection; no input is sent here. */
-  readonly onSelectSpace?: (request: MirrorSpaceRequest) => void;
+  readonly onSelectSpace?: (
+    request: MirrorSpaceRequest,
+  ) => MirrorSpaceAdmission | Promise<MirrorSpaceAdmission>;
   readonly onShareScreen: (displayId: string) => void;
   readonly onShareWindowId: (windowId: number) => void;
   readonly onShareWindowChoice: (opts: { offerId: string; choiceId: string }) => void;

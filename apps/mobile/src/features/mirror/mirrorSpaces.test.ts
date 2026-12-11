@@ -16,12 +16,14 @@ import type { Spaces } from "../../../modules/appshare-mirror/src/index.ts";
 import {
   MIRROR_SPACES_MAX,
   canOfferSpaces,
+  capsuleSpacesModel,
   captureSpace,
   isLowercaseUUID,
   isSpaceId,
   isSpaceOwnership,
   isSpaceSwitched,
   requestSpace,
+  showsStaleNote,
   spaceNumber,
   spacesRowLayout,
   spacesShortcutFits,
@@ -185,6 +187,12 @@ describe("requestSpace and admission", () => {
     expect(isSpaceSwitched(offer(), request.space)).toBe(false);
     expect(isSpaceSwitched(offer({ current: "3" }), request.space)).toBe(true);
   });
+
+  test("only a stale admission produces a note", () => {
+    expect(showsStaleNote({ outcome: "stale" })).toBe(true);
+    expect(showsStaleNote({ outcome: "sent" })).toBe(false);
+    expect(showsStaleNote({ outcome: "unavailable" })).toBe(false);
+  });
 });
 
 describe("spaceNumber", () => {
@@ -224,6 +232,11 @@ describe("spacesRowLayout", () => {
       contentWidth: 0,
       scrolls: false,
     });
+  });
+
+  test("Android's scaled chip width feeds the scroll decision", () => {
+    expect(spacesRowLayout({ availableWidth: 335, count: 6, chipWidth: 48 }).scrolls).toBe(true);
+    expect(spacesRowLayout({ availableWidth: 344, count: 6, chipWidth: 48 }).scrolls).toBe(false);
   });
 });
 
@@ -276,5 +289,35 @@ describe("spacesShortcutFits", () => {
         spaceCount: 1,
       }),
     ).toBe(false);
+  });
+});
+
+describe("capsuleSpacesModel (stage eligibility)", () => {
+  const base = {
+    spaces: offer(),
+    canSelect: true,
+    ownership: OWNERSHIP,
+    receiver: true,
+    availableWidth: 560,
+    labels: true,
+    fontScale: 1,
+    fitAvailable: true,
+  };
+
+  test("admits the shortcut where the pane fits under the conservative policy", () => {
+    expect(capsuleSpacesModel(base)).toEqual({ current: 2, count: 3 });
+    // Same pane without Fit has even more room.
+    expect(capsuleSpacesModel({ ...base, fitAvailable: false })).toEqual({
+      current: 2,
+      count: 3,
+    });
+  });
+
+  test("large text, a compact cover, a book side or one desktop keeps R1's no-shortcut policy", () => {
+    expect(capsuleSpacesModel({ ...base, fontScale: 2 })).toBeNull();
+    expect(capsuleSpacesModel({ ...base, labels: false })).toBeNull();
+    // Book: the pane, not the window, is what decides.
+    expect(capsuleSpacesModel({ ...base, availableWidth: 313 })).toBeNull();
+    expect(capsuleSpacesModel({ ...base, spaces: offer({ ids: ["2"] }) })).toBeNull();
   });
 });

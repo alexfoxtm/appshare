@@ -59,9 +59,9 @@ import {
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
 import { deriveMirrorLayout } from "./mirrorLayout.ts";
 import {
+  capsuleSpacesModel,
   isSpaceOwnership,
-  spacesShortcutFits,
-  validSpaces,
+  type MirrorSpaceAdmission,
   type MirrorSpaceRequest,
 } from "./mirrorSpaces.ts";
 import { useMirrorPosture } from "./useMirrorPosture";
@@ -92,7 +92,9 @@ export function MirrorStage(props: {
    * desktops. The native owner admits the request; this callback only hands
    * it over.
    */
-  readonly onSelectSpace?: (request: MirrorSpaceRequest) => void;
+  readonly onSelectSpace?: (
+    request: MirrorSpaceRequest,
+  ) => MirrorSpaceAdmission | Promise<MirrorSpaceAdmission>;
 }) {
   const { width, height, fontScale } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -376,34 +378,36 @@ export function MirrorStage(props: {
   // targets; the design's "More" overflow stays a later round.
   const showLabels = layout.capsule.labels && fontScale < 1.5;
 
-  // The capsule shortcut is a convenience only: a real native capability, a
-  // valid multi-desktop offer, an opaque ownership identity, a receiver, and
-  // proof from this pane's own width that the extra control does not crowd
-  // Disconnect, Display or Fit. The sheet keeps Spaces on every screen.
-  const spacesOffer = validSpaces(session.sources.screen.spaces);
+  // The capsule shortcut keeps the conservative R1 policy (labels shown,
+  // normal type scale) AND must prove from this pane's own width that the
+  // extra control does not crowd Disconnect, Display or Fit. The model is the
+  // single stage decision, so a test covers the policy, not just arithmetic.
   const spacesOwnership = session.sources.screen.spacesOwnership;
   const canSelectSpaces =
     session.sources.screen.canSelectSpaces === true &&
     props.onSelectSpace !== undefined &&
     isSpaceOwnership(spacesOwnership);
   const capsuleSpaces =
-    canSelectSpaces &&
-    spacesOffer !== null &&
-    spacesShortcutFits({
+    capsuleSpacesModel({
+      spaces: session.sources.screen.spaces,
+      canSelect: session.sources.screen.canSelectSpaces,
+      ownership: spacesOwnership,
+      receiver: props.onSelectSpace !== undefined,
       availableWidth: layout.capsule.maxWidth,
-      labels: showLabels,
+      labels: layout.capsule.labels,
+      fontScale,
       fitAvailable: showFit,
-      spaceCount: spacesOffer.ids.length,
-    })
-      ? {
-          current: spacesOffer.ids.indexOf(spacesOffer.current) + 1,
-          count: spacesOffer.ids.length,
+    }) ?? undefined;
+  const capsuleSpacesControl =
+    capsuleSpaces === undefined
+      ? undefined
+      : {
+          ...capsuleSpaces,
           onOpen: () => {
             interact();
             setPopoverOpen(true);
           },
-        }
-      : undefined;
+        };
 
   return (
     <View collapsable={false} pointerEvents="box-none" className="flex-1 bg-black">
@@ -440,7 +444,7 @@ export function MirrorStage(props: {
                 acting={session.acting}
                 disconnecting={session.disconnecting}
                 displayButtonRef={displayRef}
-                spaces={capsuleSpaces}
+                spaces={capsuleSpacesControl}
                 captureToken={session.captureToken}
                 onOpenDisplay={() => {
                   interact();
@@ -483,7 +487,7 @@ export function MirrorStage(props: {
                 acting={session.acting}
                 disconnecting={session.disconnecting}
                 displayButtonRef={displayRef}
-                spaces={capsuleSpaces}
+                spaces={capsuleSpacesControl}
                 captureToken={session.captureToken}
                 onOpenDisplay={() => {
                   interact();
