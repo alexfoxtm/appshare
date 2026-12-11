@@ -42,6 +42,7 @@ export type {
   ShareState,
   Size,
   Sources,
+  Spaces,
   StartAt,
   Viewport,
   WindowChoice,

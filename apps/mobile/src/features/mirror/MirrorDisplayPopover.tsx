@@ -2,9 +2,9 @@
  * The display popover: an anchored card in the in-window `OverlayPortal`.
  *
  * Sections in order: Screens (one card per display), Window (current, then
- * siblings, then "Share a window…" with a Sheet pager), and the iOS-only
- * "Split at fold" toggle while the crease reports no angle. Spaces is
- * omitted on purpose — `Sources` carries no Spaces data, and the contract
+ * siblings, then "Share a window…" with a Sheet pager), Spaces (only from a
+ * native capability plus a valid current host offer), and the iOS-only
+ * "Split at fold" toggle while the crease reports no angle. The contract
  * forbids resizing the Mac from the viewer. The window list keeps window
  * focus (no RN Modal), so the keyboard stays up while choosing.
  *
@@ -34,6 +34,7 @@ import { RowPressable } from "../../components/ui/RowPressable";
 import { Sheet } from "../../components/ui/Sheet";
 import type {
   Sources,
+  Spaces,
   WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import {
@@ -41,6 +42,8 @@ import {
   isOfferActionable,
   type WindowOfferPage,
 } from "./mirrorOffers.ts";
+import { MirrorSpacesRow } from "./MirrorSpacesRow";
+import type { MirrorSpaceSelection } from "./mirrorSpaces.ts";
 
 export function MirrorDisplayPopover(props: {
   readonly cardStyle: ViewStyle;
@@ -60,6 +63,15 @@ export function MirrorDisplayPopover(props: {
    * and a superseded `ready` row must not stay tappable.
    */
   readonly liveOffer?: WindowOffer;
+  /**
+   * The host's Spaces offer for the shown display and the native capability
+   * to select one. Both are optional: an older native build sends neither,
+   * and the row then stays absent rather than disabled or guessed.
+   */
+  readonly spaces?: Spaces;
+  readonly canSelectSpaces?: boolean;
+  /** Owner-bound handoff for a confirmed selection; no input is sent here. */
+  readonly onSelectSpace?: (selection: MirrorSpaceSelection) => void;
   readonly onShareScreen: (displayId: string) => void;
   readonly onShareWindowId: (windowId: number) => void;
   readonly onShareWindowChoice: (opts: { offerId: string; choiceId: string }) => void;
@@ -71,6 +83,9 @@ export function MirrorDisplayPopover(props: {
 }) {
   const insets = useSafeAreaInsets();
   const [chooserOpen, setChooserOpen] = useState(false);
+  // The row lives inside the card's 12 pt content padding.
+  const rowWidth =
+    typeof props.cardStyle.width === "number" ? Math.max(0, props.cardStyle.width - 24) : 0;
   return (
     <OverlayPortal>
       <GlassSurface
@@ -179,6 +194,13 @@ export function MirrorDisplayPopover(props: {
                   </AppText>
                 </RowPressable>
               </View>
+
+              <MirrorSpacesRow
+                spaces={props.spaces}
+                canSelect={props.canSelectSpaces}
+                onSelect={props.onSelectSpace}
+                availableWidth={rowWidth}
+              />
 
               {props.showSplitToggle ? (
                 <ListToggleRow
