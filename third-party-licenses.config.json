@@ -244,6 +244,26 @@
           ]
         }
       ]
+    },
+    {
+      "bundles": ["android", "mobile"],
+      "license": "Apache-2.0",
+      "name": "ZXing core (Android scanner module)",
+      "noticeFiles": [
+        "apps/mobile/modules/appshare-network/android/third_party/zxing/LICENSE",
+        "apps/mobile/modules/appshare-network/android/third_party/zxing/NOTICE"
+      ],
+      "sourceUrl": "https://github.com/zxing/zxing/tree/zxing-3.5.4",
+      "version": "3.5.4"
+    },
+    {
+      "bundles": ["android", "mobile"],
+      "license": "Apache-2.0",
+      "name": "Sill for Android (unofficial)",
+      "noticeFiles": [
+        "apps/mobile/modules/appshare-network/android/third_party/sill/NOTICE",
+        "apps/mobile/modules/appshare-network/android/third_party/sill/LICENSE"
+      ]
     }
   ],
   "packageOverrides": [

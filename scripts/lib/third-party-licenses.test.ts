@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Tests exercise the Node filesystem build boundary.
 
+import { createHash } from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -110,5 +111,48 @@ describe("third-party license generation", () => {
         packageManifests: [{ bundle: "web", path: fixture.appManifest }],
       }),
     ).rejects.toThrow("does not include a license or notice file");
+  });
+
+  it("loads the Android scanner notices from the real config for the mobile bundle", async () => {
+    const manifest = await generateThirdPartyLicenseManifest({
+      configFile: new URL("../../third-party-licenses.config.json", import.meta.url),
+      packageManifests: [],
+      bundleName: "mobile",
+    });
+
+    const zxing = manifest.entries.find(
+      (entry) => entry.name === "ZXing core (Android scanner module)",
+    );
+    const sill = manifest.entries.find((entry) => entry.name === "Sill for Android (unofficial)");
+    expect(zxing?.bundles).toEqual(["android", "mobile"]);
+    expect(sill?.bundles).toEqual(["android", "mobile"]);
+
+    const zxingDirectory = new URL(
+      "../../apps/mobile/modules/appshare-network/android/third_party/zxing/",
+      import.meta.url,
+    );
+    const provenance = JSON.parse(
+      await NodeFSP.readFile(new URL("provenance.json", zxingDirectory), "utf8"),
+    ) as { files: ReadonlyArray<{ bytes: number; path: string; sha256: string }> };
+    const zxingFiles = await Promise.all(
+      provenance.files.map(async (file) => {
+        const contents = await NodeFSP.readFile(new URL(file.path, zxingDirectory));
+        expect(contents.length).toBe(file.bytes);
+        expect(createHash("sha256").update(contents).digest("hex")).toBe(file.sha256);
+        return contents.toString("utf8").trim();
+      }),
+    );
+    expect(zxing?.noticeText).toBe(zxingFiles.join("\n\n---\n\n"));
+
+    const sillDirectory = new URL(
+      "../../apps/mobile/modules/appshare-network/android/third_party/sill/",
+      import.meta.url,
+    );
+    const sillFiles = await Promise.all(
+      ["NOTICE", "LICENSE"].map(async (file) =>
+        (await NodeFSP.readFile(new URL(file, sillDirectory), "utf8")).trim(),
+      ),
+    );
+    expect(sill?.noticeText).toBe(sillFiles.join("\n\n---\n\n"));
   });
 });
