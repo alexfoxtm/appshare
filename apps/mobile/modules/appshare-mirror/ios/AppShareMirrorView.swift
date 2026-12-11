@@ -65,6 +65,38 @@ final class AppShareMirrorView: ExpoView {
 
   private enum StrokeMode { case none, pointer, pinch, scroll, cancelled }
 
+  // MARK: - Live picture (W3, inactive)
+
+  /// The real decoded-picture renderer, present only when the future live
+  /// handoff attaches it. Nil in production today: the shared store still
+  /// builds `UnavailableFrameDecoder` and no transport is assigned, so no
+  /// production path constructs, attaches or drives a surface. The handoff
+  /// (`MirrorLiveHandoff.make`) owns the decoder/surface/sink triple; this
+  /// view only hosts the surface layer and forwards grant-scoped attach and
+  /// revoke. No old picture is accepted after revoke: the surface policy
+  /// rejects non-current grants and non-newer sequences, and the layer
+  /// commit revalidates the owning token + grant on main.
+  private var liveSurface: MirrorPictureSurface?
+
+  /// Future wiring: host the live surface for the traveling grant. Not
+  /// called by any production path today.
+  func attachLiveSurface(_ surface: MirrorPictureSurface, grant: MirrorSession.PictureGrant) {
+    liveSurface?.removeFromSuperview()
+    liveSurface = surface
+    surface.attach(grant: grant)
+    insertSubview(surface, at: 0)
+    surface.frame = bounds
+    surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+  }
+
+  /// Future wiring: revoke and unhost the live surface. Not called by any
+  /// production path today.
+  func detachLiveSurface() {
+    liveSurface?.revoke()
+    liveSurface?.removeFromSuperview()
+    liveSurface = nil
+  }
+
   private var session: MirrorSession {
     // The view runs on the main thread; the session is main-actor confined.
     MainActor.assumeIsolated { MirrorSessionStore.shared.session }
