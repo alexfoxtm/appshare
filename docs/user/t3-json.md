@@ -11,9 +11,7 @@ Settings that `t3.json` can declare resolve in this order (first non-inherited v
 3. **`t3.json`** in the repository
 4. **Built-in default**
 
-## Example
-
-Example configuration:
+## Example configuration and fields
 
 ```json
 {
