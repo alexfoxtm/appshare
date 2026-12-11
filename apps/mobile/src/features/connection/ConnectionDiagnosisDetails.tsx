@@ -34,7 +34,15 @@ export function useConnectionDiagnosis(
   );
   if (presentation === null || !presentation.entry.enabled) return { diagnosis: null, state };
   const phase = presentation.connection.phase;
-  if (phase === "connected" || phase === "unsupported") return { diagnosis: null, state };
+  if (
+    phase === "connected" ||
+    phase === "unsupported" ||
+    (state.phase === "blocked" &&
+      state.lastFailure?._tag === "ConnectionBlockedError" &&
+      state.lastFailure.userActionRequired === true)
+  ) {
+    return { diagnosis: null, state };
+  }
   const relayOnly =
     connectionRoutes(presentation.entry).length === 1 && hasRelayRoute(presentation.entry);
   const diagnosis = presentConnectionDiagnosis(
