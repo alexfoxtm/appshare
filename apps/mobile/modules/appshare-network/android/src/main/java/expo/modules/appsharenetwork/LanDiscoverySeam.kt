@@ -1,14 +1,14 @@
 package expo.modules.appsharenetwork
 
 import sill.protocol.B64u
-import sill.protocol.NetAddress
 import sill.protocol.PairedMac
 import sill.protocol.RecognitionTag
 
 /**
- * AppShare 0.7 native LAN discovery activation slice, round 2/3: paired-Mac
- * candidate seam only. No live NSD browse/resolve/scan, no sockets, no route
- * activation, no host changes, no fallback to embedded Desktop.
+ * AppShare 0.7 native LAN discovery selector (rounds 2/3 + browse R1/3
+ * hardening). Paired-Mac candidate seam only. No live NSD browse/resolve/scan,
+ * no sockets, no route activation, no host changes, no fallback to embedded
+ * Desktop.
  *
  * Ported pure logic from the pinned Mac at
  * 612a9efd5acbb0de3a5f366f1fd5fa4bd4728e02 (Apache-2.0):
@@ -39,18 +39,20 @@ import sill.protocol.RecognitionTag
  *   complete (fingerprint 32B, macID == MacId of the pin, recognitionKey
  *   32B, non-blank name). The later dial pins the saved fingerprint on ALPN
  *   appshare/1 and sends kind 23 hello first; pins/secrets never cross to JS.
- * - Host policy (fixture literals only, strictly DNS-free: no
- *   InetAddress.getAllByName anywhere here): private IPv4, ULA/link-local
- *   IPv6; loopback numerics only when allowLoopback (DEBUG simulator).
+ * - Host policy (fixture literals only, strictly DNS-free: no InetAddress,
+ *   no NetAddress, no resolver anywhere in this file): private IPv4,
+ *   ULA/link-local IPv6; loopback numerics only when allowLoopback (DEBUG
+ *   simulator).
  *   Signed/hex/leading-zero/overlong IPv4 forms rejected; malformed IPv6
- *   rejected by a manual strict parser. A zone (%) is rejected on IPv4 and
- *   on any non-link-local IPv6; a link-local literal must scope to the
- *   observed interface (present zone must equal it, absent zone is
- *   materialized from it, which must be non-empty). Never tailnet, never
- *   public/external, never "localhost" or any name. Interface wifi/wired
- *   only with a non-empty observed name; port 1..65535. The result carries
- *   the normalized (lower-cased, scope-materialized) literal plus the
- *   observed interface.
+ *   rejected by a manual strict parser (stray single colons, triple colons
+ *   and trailing colons rejected, not filtered). Embedded NUL rejects
+ *   everywhere. A zone (%) is rejected on IPv4 and on any non-link-local
+ *   IPv6; a link-local literal must scope to the observed interface (present
+ *   zone must equal it, absent zone is materialized from it, which must be
+ *   non-empty). Never tailnet, never public/external, never "localhost" or
+ *   any name. Interface wifi/wired only with a non-empty observed name; port
+ *   1..65535. The result carries the normalized (canonical compressed
+ *   IPv6, scope-materialized) literal plus the observed interface.
  * - Eligibility on a private/link-local literal observed on wifi/wired is
  *   necessary but not sufficient: a separate next layer must still prove
  *   on-link egress and the pin + ALPN handshake.
@@ -100,26 +102,36 @@ object LanDiscoverySeam {
   const val SESSION_ALPN = "appshare/1"
   const val MAX_CANDIDATES = 16
 
+  fun hasNul(s: String): Boolean = '\u0000' in s
+
   /**
    * All values advertised under a case-insensitive key. More than one entry
    * for r/R or p/P is ambiguous (even with equal values); unrelated keys are
-   * never consulted. No last-wins collapsing here.
+   * never consulted. No last-wins collapsing here. Any key or value holding
+   * an embedded NUL makes the whole map suspect (C-string truncation would
+   * hide a suffix); callers treat that as ambiguous via door()/tag().
    */
   fun txtValues(txt: Map<String, String>, key: String): List<String> =
     txt.entries.filter { it.key.lowercase() == key }.map { it.value }
 
-  /** TXT door, or null when p/P is ambiguous. Absent p reads plain; "0" reads
-   *  open; any other present value — including a bare p ("") — reads
-   *  pairing-required. */
+  fun hasNulTxt(txt: Map<String, String>): Boolean =
+    txt.any { hasNul(it.key) || hasNul(it.value) }
+
+  /** TXT door, or null when p/P is ambiguous or any TXT key/value holds NUL.
+   *  Absent p reads plain; "0" reads open; any other present value — including
+   *  a bare p ("") — reads pairing-required. */
   fun door(txt: Map<String, String>): LanDoor? {
+    if (hasNulTxt(txt)) return null
     val values = txtValues(txt, "p")
     if (values.size > 1) return null
     val value = values.firstOrNull() ?: return LanDoor.PLAIN
     return if (value == "0") LanDoor.OPEN else LanDoor.PAIRING_REQUIRED
   }
 
-  /** The single advertised tag, or null when absent, empty, or ambiguous. */
+  /** The single advertised tag, or null when absent, empty, ambiguous, or
+   *  NUL-bearing. */
   fun tag(txt: Map<String, String>): String? {
+    if (hasNulTxt(txt)) return null
     val values = txtValues(txt, "r")
     if (values.size != 1 || values[0].isEmpty()) return null
     return values[0]
@@ -130,6 +142,7 @@ object LanDiscoverySeam {
   /** Tailscale shapes: 100.64/10, fd7a:115c:a1e0::/48, .ts.net. Whatever a
    *  record claims, these are never a LAN candidate. Strict, DNS-free. */
   fun isVpnAddress(host: String): Boolean {
+    if (hasNul(host)) return false
     val bare = host.substringBefore("%")
     parseIPv4(bare)?.let { v4 ->
       return (v4[0].toInt() and 0xff) == 100 && (v4[1].toInt() and 0xff) and 0xC0 == 64
@@ -144,9 +157,10 @@ object LanDiscoverySeam {
   }
 
   private fun splitZone(host: String): Pair<String, String?>? {
-    if (host.isEmpty()) return null
+    if (host.isEmpty() || hasNul(host)) return null
     val parts = host.split('%')
     if (parts.size > 2 || parts[0].isEmpty()) return null
+    if (parts.size == 2 && parts[1].isEmpty()) return null
     return if (parts.size == 2) parts[0] to parts[1] else parts[0] to null
   }
 
@@ -170,35 +184,72 @@ object LanDiscoverySeam {
   }
 
   /**
+   * Canonical IPv6 text from 16 address bytes: lowercase hex, longest run of
+   * zero 16-bit groups (>= 2) compressed to "::" (first run wins), single
+   * zero groups left uncompressed. "::" itself never reaches here (rejected
+   * as unspecified). Two spellings of one address ("fd00:0:0:0:0:0:0:5" vs
+   * "fd00::5") canonicalize identically, so dedup keys stay stable.
+   */
+  fun canonicalIPv6(raw: ByteArray): String {
+    require(raw.size == 16)
+    val groups = IntArray(8) { ((raw[2 * it].toInt() and 0xff) shl 8) or (raw[2 * it + 1].toInt() and 0xff) }
+    var bestStart = -1
+    var bestLen = 0
+    var curStart = -1
+    var curLen = 0
+    for (i in 0..8) {
+      val zero = i < 8 && groups[i] == 0
+      if (zero) {
+        if (curStart < 0) { curStart = i; curLen = 1 } else curLen++
+      } else {
+        if (curLen > bestLen) { bestStart = curStart; bestLen = curLen }
+        curStart = -1; curLen = 0
+      }
+    }
+    if (bestLen < 2) {
+      return groups.joinToString(":") { it.toString(16) }
+    }
+    if (bestLen == 8) return "::"
+    val head = (0 until bestStart).joinToString(":") { groups[it].toString(16) }
+    val tail = ((bestStart + bestLen) until 8).joinToString(":") { groups[it].toString(16) }
+    return when {
+      bestStart == 0 -> "::$tail"
+      tail.isEmpty() -> "$head::"
+      else -> "$head::$tail"
+    }
+  }
+
+  /**
    * Strict DNS-free validation + normalization. Returns the canonical hint
-   * (IPv6 lower-cased; a link-local literal scoped to interfaceName,
-   * materialized when the advertisement carries no zone), or null.
+   * (IPv4 as-is; IPv6 in compressed lowercase form; a link-local literal
+   * scoped to interfaceName, materialized when the advertisement carries no
+   * zone), or null. Never consults a resolver: no InetAddress, no
+   * NetAddress.allowsDirect (which can reach InetAddress.getByName and, on
+   * Android libcore, the system resolver for malformed input). VPN shapes are
+   * refused by value above; loopback numerics only pass with allowLoopback.
    */
   fun normalizedLinkLiteral(host: String, interfaceName: String, allowLoopback: Boolean): String? {
+    if (hasNul(host) || hasNul(interfaceName)) return null
     val (bare, zone) = splitZone(host) ?: return null
+    if (hasNul(bare) || (zone != null && hasNul(zone))) return null
     if (isVpnAddress(bare)) return null
-    // Loopback is the DEBUG-simulator path: NetAddress.allowsDirect refuses it
-    // unconditionally, so numeric loopback is gated here, never by name.
+    // Loopback is the DEBUG-simulator path: numeric loopback is gated here,
+    // never by name ("localhost" never validates).
     parseIPv4(bare)?.let { v4 ->
       if (zone != null) return null
-      if (v4[0] == 127.toByte() && v4[1] == 0.toByte() && v4[2] == 0.toByte() && v4[3] == 1.toByte()) {
-        return if (allowLoopback) bare else null
-      }
       if (v4[0].toInt() and 0xff == 127) return if (allowLoopback) bare else null
-      if (!NetAddress.allowsDirect(bare)) return null
       return if (isPrivateIPv4(v4, allowLoopback = false)) bare else null
     }
     val raw = parseIPv6Strict(bare) ?: return null
-    if (isLoopbackV6(raw)) return if (allowLoopback && zone == null) bare.lowercase() else null
-    if (!NetAddress.allowsDirect(bare)) return null
-    val lowered = bare.lowercase()
+    if (isLoopbackV6(raw)) return if (allowLoopback && zone == null) canonicalIPv6(raw) else null
+    val canonical = canonicalIPv6(raw)
     if (isLinkLocal(raw)) {
       if (interfaceName.isEmpty()) return null
-      if (zone != null) return if (zone == interfaceName) "$lowered%$zone" else null
-      return "$lowered%$interfaceName"
+      if (zone != null) return if (zone == interfaceName) "$canonical%$zone" else null
+      return "$canonical%$interfaceName"
     }
     if (zone != null) return null
-    return if (isUniqueLocal(raw)) lowered else null
+    return if (isUniqueLocal(raw)) canonical else null
   }
 
   /** Numeric LAN-literal shape only (no DNS, no interface binding). */
@@ -224,9 +275,11 @@ object LanDiscoverySeam {
 
   /**
    * Pure candidate selection over fixtures. No DNS, no sockets, no NSD.
-   * Results are deduplicated on nodeID|macID|hostHint|port|interfaceName|
-   * serviceName so repeats cannot crowd the cap; the hint never overrides
-   * the saved pin.
+   * Results are deduplicated on the structured dial target
+   * (saved identity + canonical address bytes + port + OS interface
+   * identity), so alternate IPv6 spellings or Bonjour renames ("Mac (2)")
+   * never occupy extra cap slots; serviceName stays presentation-only. The
+   * hint never overrides the saved pin.
    */
   fun select(
     advertisements: List<LanAdvertisement>,
@@ -237,6 +290,9 @@ object LanDiscoverySeam {
     val seen = HashSet<String>()
     for (advert in advertisements) {
       if (out.size >= MAX_CANDIDATES) break
+      if (hasNul(advert.serviceName) || hasNul(advert.hostLiteral) ||
+        hasNul(advert.interfaceName) || hasNul(advert.serviceType) ||
+        hasNul(advert.domain)) continue
       if (advert.serviceType != SERVICE_TYPE) continue
       val domain = advert.domain.lowercase()
       if (domain != "local." && domain != "local") continue
@@ -259,8 +315,9 @@ object LanDiscoverySeam {
         door = doorValue,
       )
       val key = listOf(
-        candidate.nodeID ?: "", candidate.macID, candidate.hostHint,
-        candidate.port.toString(), candidate.interfaceName, candidate.serviceName,
+        candidate.nodeID ?: "", candidate.macID,
+        candidate.hostHint.lowercase(), candidate.port.toString(),
+        candidate.interfaceName,
       ).joinToString("|")
       if (!seen.add(key)) continue
       out.add(candidate)
@@ -324,6 +381,7 @@ object LanDiscoverySeam {
    */
   fun parseIPv6Strict(host: String): ByteArray? {
     if (host.isEmpty() || host.length > 45) return null
+    if ('\u0000' in host) return null
     for (c in host) {
       if (!(c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F' || c == ':' || c == '.')) return null
     }
@@ -343,8 +401,13 @@ object LanDiscoverySeam {
     val compression = body.indexOf("::")
     if (compression >= 0) {
       if (body.indexOf("::", compression + 2) >= 0) return null
-      val head = body.substring(0, compression).split(':').filter { it.isNotEmpty() }
-      val tail = body.substring(compression + 2).split(':').filter { it.isNotEmpty() }
+      val headRaw = body.substring(0, compression)
+      val tailRaw = body.substring(compression + 2)
+      val head = if (headRaw.isEmpty()) emptyList() else headRaw.split(':')
+      val tail = if (tailRaw.isEmpty()) emptyList() else tailRaw.split(':')
+      // Strict: no empty pieces survive. A leading/trailing single colon or a
+      // triple colon leaves an empty group here and is rejected (R2 N1:
+      // ":fd00::5", "fd00:::5" and "fd00::5:" no longer collapse to fd00::5).
       for (g in head + tail) {
         if (g.isEmpty() || g.length > 4) return null
       }
