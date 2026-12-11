@@ -15,6 +15,7 @@ final class MirrorPictureSurface: UIView {
   func host(in view: AppShareMirrorView?, session: MirrorSession) {
     let previous = intendedHost
     intendedHost = view
+    session.liveViewHost = view
     if previous !== view { previous?.detach() }
     guard let view else {
       removeFromSuperview()

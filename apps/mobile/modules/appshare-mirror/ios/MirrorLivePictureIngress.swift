@@ -11,7 +11,7 @@ final class MirrorLivePictureIngress {
   private weak var session: MirrorSession?
 
   @MainActor
-  init(decoder: MirrorHEVCDecoder, surface: MirrorPictureSurface, session: MirrorSession) {
+  fileprivate init?(decoder: MirrorHEVCDecoder, surface: MirrorPictureSurface, session: MirrorSession) {
     self.decoder = decoder
     self.surface = surface
     self.session = session
@@ -24,13 +24,14 @@ final class MirrorLivePictureIngress {
         }
       }
     }
-    session.installPictureBinding { grant in
+    let installed = session.installPictureBinding { grant in
       if let grant { return self.attachForGrant(grant) }
       if let current = self.currentBinding() {
         return self.revoke(expected: current.grant, expectedNonce: current.nonce)
       }
       return true
     }
+    guard installed else { return nil }
   }
 
   @MainActor
@@ -129,10 +130,10 @@ enum MirrorLiveHandoff {
   }
 
   @MainActor
-  static func make(session: MirrorSession) -> Made {
+  static func make(session: MirrorSession) -> Made? {
     let decoder = MirrorHEVCDecoder()
     let surface = MirrorPictureSurface()
-    let ingress = MirrorLivePictureIngress(decoder: decoder, surface: surface, session: session)
+    guard let ingress = MirrorLivePictureIngress(decoder: decoder, surface: surface, session: session) else { return nil }
     return Made(decoder: decoder, surface: surface, ingress: ingress, sink: ingress.makeSink())
   }
 }

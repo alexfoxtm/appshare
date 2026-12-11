@@ -45,6 +45,7 @@ final class MirrorSession {
   var onPictureSizeChanged: ((Int, MirrorGeometry.Size) -> Void)?
   var onShareEnded: (() -> Void)?
   var viewCallbackOwner: UUID?
+  weak var liveViewHost: AppShareMirrorView?
 
   var onCapturePointerRelease: (() -> Data?)?
   private(set) var lastFrame: (id: Int, size: MirrorGeometry.Size, target: AppShareMirrorView.ShareTarget)?
@@ -100,9 +101,10 @@ final class MirrorSession {
   }
 
   // One owner for this session's lifetime, including all connection epochs.
-  func installPictureBinding(_ update: @escaping @MainActor (PictureGrant?) -> Bool) {
-    precondition(updatePictureBinding == nil && connectEpoch == 0)
+  func installPictureBinding(_ update: @escaping @MainActor (PictureGrant?) -> Bool) -> Bool {
+    guard updatePictureBinding == nil, connectEpoch == 0 else { return false }
     updatePictureBinding = update
+    return true
   }
 
   func connect(macId: String, macName: String) async throws -> [String: String] {
@@ -254,7 +256,9 @@ final class MirrorSession {
         } else {
           share = .none
         }
-      } else if let mirror, let scope = mirror.pictureScope, matches(mirror, request: pending.request) {
+      } else if let mirror, let scope = mirror.pictureScope, scope != runningPicture?.scope,
+        matches(mirror, request: pending.request)
+      {
         let grant = PictureGrant(owner: owner, generation: pending.generation, scope: scope)
         pendingShare?.grant = grant
         if updatePictureBinding?(grant) == false {
@@ -272,7 +276,8 @@ final class MirrorSession {
         settleRegrant(.notOffered)
       }
     }
-    if let runningPicture, mirror?.pictureScope != runningPicture.scope, pendingShare == nil {
+    // Before positive acceptance, the previous scope must still be active.
+    if let runningPicture, pendingShare?.grant == nil, mirror?.pictureScope != runningPicture.scope {
       closeConnection(expectedEpoch: owner, reason: "refused", error: .notOffered)
     }
   }
