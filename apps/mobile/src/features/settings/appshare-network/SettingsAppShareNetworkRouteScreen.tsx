@@ -14,7 +14,9 @@ import { SettingsScreen } from "../components/SettingsScreen";
 import { SettingsSection } from "../components/SettingsSection";
 import {
   accountStateOf,
+  recoverPendingSignOut,
   signOutAvailable,
+  type AppShareAccountStatus,
   type AppShareSignOutResult,
   type AppShareStatusRead,
 } from "./appshareNetworkManagement";
@@ -38,7 +40,7 @@ function signOutNotice(gt: ReturnType<typeof useGT>, result: AppShareSignOutResu
     case "not-signed-out":
       return accountStateOf(result.status) === "signed-in"
         ? gt`Still signed in. AppShare Network didn't confirm the sign-out.`
-        : gt`Couldn't confirm the sign-out. Check the status again.`;
+        : gt`Couldn't confirm the sign-out. Check the account state again.`;
     case "failed":
       return gt`Couldn't sign out. Try again.`;
     case "unavailable":
@@ -52,8 +54,10 @@ export function SettingsAppShareNetworkRouteScreen() {
   const management = useAppShareNetworkManagement();
   const [read, setRead] = useState<AppShareStatusRead | null>(null);
   const [signingOut, setSigningOut] = useState(false);
-  /** The logout was sent but its outcome is not authoritative yet. */
-  const [unconfirmedSignOut, setUnconfirmedSignOut] = useState(false);
+  /** A logout ticket kept until exact terminal evidence or explicit recovery. */
+  const [pendingSignOut, setPendingSignOut] = useState<{ readonly generation: number | null } | null>(
+    null,
+  );
   const [notice, setNotice] = useState<string | null>(null);
   const mounted = useRef(true);
   /** Only the newest status read may update the page. */
@@ -72,35 +76,26 @@ export function SettingsAppShareNetworkRouteScreen() {
     if (notice) AccessibilityInfo.announceForAccessibility(notice);
   }, [notice]);
 
-  const readIntoView = useCallback(
-    async (clearNotice: boolean) => {
-      const generation = ++readGeneration.current;
-      if (clearNotice) setNotice(null);
-      setRead(null);
-      const next = await management.readStatus();
-      if (!mounted.current || generation !== readGeneration.current) return;
-      setRead(next);
-      // A pending logout stays unconfirmed until status is authoritative for
-      // it: signed out, or a native retry marker. A stale signed-in row must
-      // not re-enable the destructive action.
-      setUnconfirmedSignOut((previous) => {
-        if (!previous || next.kind !== "status") return previous;
-        return accountStateOf(next.status) === "signed-out" || next.status.canSignOut === true
-          ? false
-          : previous;
-      });
-    },
-    [management],
-  );
+  const applyStatus = useCallback((status: AppShareAccountStatus) => {
+    readGeneration.current += 1;
+    setRead({ kind: "status", status });
+  }, []);
 
-  const refresh = useCallback(() => readIntoView(true), [readIntoView]);
+  const refresh = useCallback(async () => {
+    const generation = ++readGeneration.current;
+    setNotice(null);
+    setRead(null);
+    const next = await management.readStatus();
+    if (!mounted.current || generation !== readGeneration.current) return;
+    setRead(next);
+  }, [management]);
 
   // Status can change while this page stays mounted across background and
   // foreground, so read it again every time the page gets focus.
   useFocusEffect(
     useCallback(() => {
-      void readIntoView(false);
-    }, [readIntoView]),
+      void refresh();
+    }, [refresh]),
   );
 
   const signOut = useCallback(async () => {
@@ -112,17 +107,66 @@ export function SettingsAppShareNetworkRouteScreen() {
     signingOutRef.current = false;
     if (!mounted.current) return;
     setSigningOut(false);
-    const resultStatus = result.kind === "unavailable" ? null : result.status;
-    // Apply the authoritative reread, or invalidate the old row when the
-    // request left no authoritative answer.
-    readGeneration.current += 1;
-    if (resultStatus) setRead({ kind: "status", status: resultStatus });
-    else setRead(null);
-    setUnconfirmedSignOut(
-      result.kind === "pending" || (result.kind === "failed" && !resultStatus),
-    );
+
+    switch (result.kind) {
+      case "unavailable":
+        // Settle immediately: a spinner with nothing checking is a lie.
+        readGeneration.current += 1;
+        setRead({ kind: "unavailable" });
+        setPendingSignOut(null);
+        break;
+      case "failed":
+        if (result.status) applyStatus(result.status);
+        else {
+          readGeneration.current += 1;
+          setRead({ kind: "failed", code: result.code });
+        }
+        setPendingSignOut(null);
+        break;
+      case "pending":
+        if (result.status) applyStatus(result.status);
+        setPendingSignOut({ generation: result.generation });
+        break;
+      case "signed-out":
+      case "not-signed-out":
+        applyStatus(result.status);
+        setPendingSignOut(null);
+        break;
+    }
     setNotice(signOutNotice(gt, result));
-  }, [gt, management]);
+  }, [applyStatus, gt, management]);
+
+  const checkStatus = useCallback(async () => {
+    if (!pendingSignOut) return;
+    const generation = ++readGeneration.current;
+    const next = await management.readStatus();
+    if (!mounted.current || generation !== readGeneration.current) return;
+    setRead(next);
+    const recovery = recoverPendingSignOut(pendingSignOut.generation, next);
+    switch (recovery.kind) {
+      case "confirmed":
+        setPendingSignOut(null);
+        setNotice(gt`Signed out on this phone.`);
+        break;
+      case "failed":
+        setPendingSignOut(null);
+        setNotice(gt`Couldn't sign out. Try again.`);
+        break;
+      case "superseded":
+        setPendingSignOut(null);
+        setNotice(gt`A newer network change replaced the sign-out. Check the account state.`);
+        break;
+      case "unavailable":
+        setPendingSignOut(null);
+        break;
+      case "unreadable":
+        setNotice(gt`Couldn't read the account. Try again.`);
+        break;
+      case "waiting":
+        setNotice(gt`The sign-out hasn't finished yet. Check again in a moment.`);
+        break;
+    }
+  }, [gt, management, pendingSignOut]);
 
   const status = read?.kind === "status" ? read.status : null;
   const accountKind = status ? accountStateOf(status) : "unknown";
@@ -195,7 +239,7 @@ export function SettingsAppShareNetworkRouteScreen() {
                 detail={status?.name ?? undefined}
               />
             </SettingsSection>
-            {!unconfirmedSignOut && signOutAvailable(status) ? (
+            {!pendingSignOut && signOutAvailable(status) ? (
               <SettingsSection
                 footer={gt`Signing out removes this phone's AppShare sign-in. Saved Macs stay on this phone.`}
               >
@@ -218,20 +262,16 @@ export function SettingsAppShareNetworkRouteScreen() {
             ) : null}
           </>
         )}
-        {unconfirmedSignOut ? (
+        {pendingSignOut ? (
           <Button
             label={gt`Check status`}
             icon="arrow.clockwise"
             tone="secondary"
-            onPress={() => void refresh()}
+            onPress={() => void checkStatus()}
           />
         ) : null}
         {notice ? (
-          <Text
-            textRole="footnote"
-            className="px-4 text-foreground-muted"
-            accessibilityLiveRegion="polite"
-          >
+          <Text textRole="footnote" className="px-4 text-foreground-muted">
             {notice}
           </Text>
         ) : null}

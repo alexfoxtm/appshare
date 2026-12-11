@@ -3,6 +3,12 @@ package expo.modules.appsharenetwork
 import android.content.Context
 import android.os.Build
 import android.provider.Settings
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermission
+import java.util.concurrent.Executors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import sill.android.embedded.NativeInterfaces
 import sill.android.embedded.NativeNode
 import sill.protocol.AccountSnapshot
@@ -14,10 +20,6 @@ import sill.protocol.NetStatus
 import sill.protocol.NodeLinks
 import sill.protocol.OfficialLogin
 import sill.protocol.str
-import java.io.File
-import java.nio.file.Files
-import java.nio.file.attribute.PosixFilePermission
-import java.util.concurrent.Executors
 
 /**
  * The one embedded node for this process: the engine, the pairing coordinator,
@@ -34,6 +36,8 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
   private val app = context.applicationContext
   private val stateDir = File(app.noBackupFilesDir, "appshare-network")
   private val consent = File(app.noBackupFilesDir, "appshare-network-enabled")
+  /** Durable evidence that an account was actually saved; "0" records a removal. */
+  private val accountEvidence = File(app.noBackupFilesDir, "appshare-network-account")
   private val links = NativeInterfaces(app)
   private val keys = DeviceKeyStore(app)
   private val store = PairedMacs(NoBackupStore(app))
@@ -63,7 +67,19 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
     },
     accountEnabled = { consent.exists() },
     saveAccountEnabled = { enabled ->
-      if (enabled) consent.writeBytes(byteArrayOf(1)) else consent.delete()
+      if (enabled) {
+        consent.writeBytes(byteArrayOf(1))
+      } else if (consent.exists() && !consent.delete()) {
+        // Report a failed durable clear instead of pretending it worked.
+        throw java.io.IOException("consent-not-removed")
+      }
+    },
+    hasAccountEvidence = {
+      consent.exists() &&
+        runCatching { accountEvidence.readText() == ACCOUNT_SAVED }.getOrDefault(false)
+    },
+    saveAccountEvidence = { saved ->
+      accountEvidence.writeText(if (saved) ACCOUNT_SAVED else ACCOUNT_REMOVED)
     },
     displayName = Build.MODEL,
   )
@@ -134,14 +150,20 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
 
   // MARK: - JavaScript surface
 
-  fun callEnvelope(request: String): String {
+  /**
+   * Runs on the caller's coroutine. Only the bounded logout wait moves to the
+   * IO dispatcher, so Expo's shared async queue is never occupied by it; every
+   * other op keeps its previous serialization.
+   */
+  suspend fun callEnvelope(request: String): String {
     val parsed = try { Json.parse(request) as? Map<String, Any?> } catch (_: Exception) { null }
       ?: return Json.write(PairingCodes.failureMap(NetworkCallPolicy.INVALID_REQUEST))
     val op = parsed.str("op")
     NetworkCallPolicy.refusal(op, parsed.keys)?.let {
       return Json.write(PairingCodes.failureMap(it))
     }
-    return Json.write(call(op!!))
+    val reply = if (op == "logout") withContext(Dispatchers.IO) { call(op!!) } else call(op!!)
+    return Json.write(reply)
   }
 
   fun getMacsJson(): String = try {
@@ -180,9 +202,9 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
   private fun call(op: String): Map<String, Any?> = when (op) {
     "start" -> {
       prepareStateDir()
-      // An explicit start is consent to restore this account later.
-      if (!consent.exists()) consent.writeBytes(byteArrayOf(1))
-      controller.foreground(stateDir.absolutePath)
+      // Explicit start authorizes this bring-up; durable consent and account
+      // evidence are written only when the engine reports a real account.
+      controller.foreground(stateDir.absolutePath, authorized = true)
       acknowledged()
     }
     "status" -> statusPayload()
@@ -201,9 +223,10 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
       authURL = null
       coordinator.cancelAll("logged-out")
       dialer.cancelPending()
-      // Waits boundedly for this exact request's terminal evidence; a queued
-      // acknowledgement is never returned as a completed logout.
-      controller.logout().toPayload()
+      // The canonical installation directory is known without a prior Start;
+      // the bounded wait completes off the shared module queue (see the
+      // module's Coroutine dispatch).
+      controller.logout(stateDir.absolutePath).toPayload()
     }
     else -> PairingCodes.failureMap(NetworkCallPolicy.NOT_ALLOWED)
   }
@@ -229,27 +252,37 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
   }
 
   private fun statusPayload(): Map<String, Any?> {
-    val status = snapshotStatus()
-    val facts = controller.managementStatus(consent.exists())
+    // One coherent read: state, marker and generation come from the same
+    // published snapshot; only the runtime-owned auth URL is read beside it.
+    val facts = controller.managementStatus(
+      accountSaved = hasAccountEvidence(),
+      autoStartConsent = consent.exists(),
+    )
+    val snapshot = facts.snapshot
     return linkedMapOf<String, Any?>(
       "ok" to true,
-      "state" to status.state,
-      "peers" to status.peers.map { peer ->
+      "state" to snapshot.state,
+      "peers" to snapshot.peers.map { peer ->
         linkedMapOf<String, Any?>("id" to peer.id, "name" to peer.name, "online" to peer.online)
       },
-      "name" to status.name,
-      "account" to status.account,
-      "authURL" to status.authURL,
-      "remoteRevoked" to status.remoteRevoked,
-      // A stopped node is not a signed-out node: local presence, the native
-      // sign-out marker and this snapshot's generation are reported apart
-      // from `state` so JS never has to infer them.
+      "name" to snapshot.name,
+      "account" to snapshot.account,
+      "authURL" to authURL,
+      "remoteRevoked" to snapshot.remoteRevoked,
+      // A stopped node is not a signed-out node. Account evidence and the
+      // auto-start consent are reported separately, never inferred from
+      // `state`, together with the native sign-out marker and generation.
       "accountSaved" to facts.accountSaved,
+      "autoStartConsent" to facts.autoStartConsent,
       "canSignOut" to facts.canSignOut,
       "failure" to facts.failure,
       "generation" to facts.generation,
     ).filterValues { it != null }
   }
+
+  private fun hasAccountEvidence(): Boolean =
+    consent.exists() &&
+      runCatching { accountEvidence.readText() == ACCOUNT_SAVED }.getOrDefault(false)
 
   private fun snapshotStatus(): NetStatus {
     val snapshot = controller.snapshot
@@ -265,6 +298,10 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
   }
 
   companion object {
+    /** Contents of [accountEvidence]: a real saved account, or a recorded removal. */
+    private const val ACCOUNT_SAVED = "saved"
+    private const val ACCOUNT_REMOVED = "removed"
+
     @Volatile
     private var instance: NetworkRuntime? = null
 

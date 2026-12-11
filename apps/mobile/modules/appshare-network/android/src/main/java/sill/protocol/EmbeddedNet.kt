@@ -124,11 +124,13 @@ sealed interface LogoutOutcome {
 /**
  * Local account facts projected with one published snapshot, so the
  * generation cannot disagree with the state it describes. [accountSaved] is
- * the caller's consent/account-directory fact: a stopped node is not a
- * signed-out node.
+ * actual saved-account evidence and is deliberately not [autoStartConsent]:
+ * consent alone is not proof of an account.
  */
 data class ManagementStatus(
+    val snapshot: AccountSnapshot,
     val accountSaved: Boolean,
+    val autoStartConsent: Boolean,
     val canSignOut: Boolean,
     val failure: String?,
     val generation: Long,
@@ -314,6 +316,9 @@ class EmbeddedController(
     private val intervalMs: Long = 1000,
     private val accountEnabled: () -> Boolean = { false },
     private val saveAccountEnabled: (Boolean) -> Unit = {},
+    /** Actual saved-account evidence, kept apart from the auto-start consent above. */
+    private val hasAccountEvidence: () -> Boolean = { false },
+    private val saveAccountEvidence: (Boolean) -> Unit = {},
     private val loginTimeoutMs: Long = 5 * 60_000,
     private val browserReturnGraceMs: Long = 5_000,
     private val displayName: String? = null,
@@ -342,14 +347,20 @@ class EmbeddedController(
     var onStatus: (AccountSnapshot) -> Unit = {}
     var onLoginUrl: (String, Long) -> Unit = { _, _ -> }
 
+    /**
+     * Bring the node up. [authorized] is an explicit Start: it may restore once
+     * even when the durable consent was just cleared by an older removal. All
+     * durable consent/evidence writes happen on this serial executor, so a
+     * later authorization always lands after an earlier removal.
+     */
     @Synchronized
-    fun foreground(dir: String) {
+    fun foreground(dir: String, authorized: Boolean = false) {
         configuredDir = dir
         val ticket = epoch.get()
         exec.execute {
             if (epoch.get() != ticket) return@execute
             if (alive) pollOnce(ticket)
-            else if (canRestore() && bringUp(dir, ticket)) pollOnce(ticket)
+            else if ((authorized || canRestore()) && bringUp(dir, ticket)) pollOnce(ticket)
         }
     }
 
@@ -369,15 +380,22 @@ class EmbeddedController(
     }
 
     /**
-     * Runs one logout and waits boundedly for its own terminal outcome. The
-     * engine work stays on the serial executor; this thread only waits.
+     * Runs one logout against [dir] - the caller's canonical installation
+     * directory, so a cold runtime never needs a prior Start - and waits
+     * boundedly for its own terminal outcome. The engine work stays on the
+     * serial executor; this thread only waits.
      *
-     * A failed local removal keeps the account directory and the auto-start
-     * consent intact: only a completed engine logout clears them. A request
-     * superseded by a newer operation reports [LogoutOutcome.Pending], and a
-     * timeout never stands in for a completed request.
+     * A failed local removal keeps the account and its durable consent: only a
+     * completed engine logout clears them. The completed removal reconciles
+     * its own durable state even when a newer operation changed the epoch
+     * meanwhile; because every later authorization is queued behind this task
+     * on the same executor, it cannot be mistaken for the older consent.
+     *
+     * A request superseded by a newer operation reports
+     * [LogoutOutcome.Pending], and a timeout never stands in for a completed
+     * request.
      */
-    fun logout(timeoutMs: Long = LOGOUT_WAIT_MS): LogoutOutcome {
+    fun logout(dir: String?, timeoutMs: Long = LOGOUT_WAIT_MS): LogoutOutcome {
         val done = CountDownLatch(1)
         val outcome = AtomicReference<LogoutOutcome>()
         synchronized(this) {
@@ -385,7 +403,6 @@ class EmbeddedController(
             alive = false
             val ticket = epoch.incrementAndGet()
             outcome.set(LogoutOutcome.Pending(ticket))
-            val dir = configuredDir
             exec.execute {
                 try {
                     clearLogin()
@@ -397,16 +414,23 @@ class EmbeddedController(
                         net.logout(dir, role)
                     } catch (_: Throwable) {
                         stopNode()
+                        // Keep the account and its durable consent: a failed
+                        // removal must not look signed out, and ordinary
+                        // restore stays available.
+                        restoreEnabled = null
                         publish(AccountSnapshot("error", null, null, null, emptyList(), "logout-state", false), ticket)
                         outcome.set(LogoutOutcome.Failed(ticket))
                         return@execute
                     }
                     nodeStarted = false
                     stopNode()
-                    if (epoch.get() != ticket) return@execute
+                    // The removal owns these durable facts, not the UI's
+                    // lifecycle: clear them here even if the epoch moved.
                     val saved = runCatching { saveAccountEnabled(false) }.isSuccess
+                    val evidenceSaved = runCatching { saveAccountEvidence(false) }.isSuccess
+                    if (epoch.get() != ticket) return@execute
                     val failure = when {
-                        !saved -> "logout-preference"
+                        !saved || !evidenceSaved -> "logout-preference"
                         remoteRevoked -> "signed-out"
                         else -> "remote-revocation-unconfirmed"
                     }
@@ -433,11 +457,16 @@ class EmbeddedController(
         return outcome.get()
     }
 
-    /** One published snapshot's local account facts; see [ManagementStatus]. */
-    fun managementStatus(accountSaved: Boolean): ManagementStatus {
+    /**
+     * One published snapshot with its local account facts. Reading [published]
+     * once keeps the state, marker and generation from disagreeing.
+     */
+    fun managementStatus(accountSaved: Boolean, autoStartConsent: Boolean): ManagementStatus {
         val current = published
         return ManagementStatus(
+            snapshot = current.state,
             accountSaved = accountSaved,
+            autoStartConsent = autoStartConsent,
             canSignOut = current.state.canSignOut,
             failure = current.state.failure,
             generation = current.epoch,
@@ -622,6 +651,8 @@ class EmbeddedController(
             if (!canRestore()) {
                 if (runCatching { saveAccountEnabled(true) }.isSuccess) restoreEnabled = true
             }
+            // Actual account evidence, separate from the auto-start consent.
+            if (!hasAccountEvidence()) runCatching { saveAccountEvidence(true) }
             clearLogin()
         } else if (loginExpired()) {
             abandonLogin(ticket)
