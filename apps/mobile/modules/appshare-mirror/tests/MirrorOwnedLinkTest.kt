@@ -210,6 +210,76 @@ class MirrorOwnedLinkTest {
   }
 
   @Test
+  fun foregroundRevocationDropsQueuedViewOnlyRequestsBeforeTeardown() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      for (revokeBeforePreviousWrite in listOf(true, false)) {
+        val transport = FakeTransport()
+        val session = MirrorSession().also { it.transport = transport }
+        val allowTeardown = CompletableDeferred<Unit>()
+        val lifetime = MirrorModuleLifetime { retired ->
+          launch {
+            allowTeardown.await()
+            session.disconnectForeground(retired)
+          }
+        }
+        val module = Any()
+        lifetime.create(module, resumed = true)
+        val foreground = lifetime.foreground(module)
+        session.connect("A", "A", foreground)
+        val owner = requireNotNull(session.ownerToken)
+        val link = transport.links.single()
+
+        link.list(offer(1, active = false))
+        val start = async { session.shareScreenRoute(owner, null) }
+        runCurrent()
+        val (kind, payload) = link.writes.single()
+        assertEquals(MirrorWireKind.VIEWER_MODE_REQUEST, kind)
+        assertFalse(JSONObject(String(requireNotNull(payload))).getBoolean("control"))
+        link.list(offer(2))
+        session.surfaceAccepted(requireNotNull(session.pictureGrant(link.owner)), 1, size)
+        start.await()
+
+        val previousWrite = CompletableDeferred<Unit>().also { link.writeHold = it }
+        session.paneDidChange(size, 60, true)
+        runCurrent()
+        assertEquals(MirrorWireKind.VIEWPORT, link.attempts.last())
+        val display = if (revokeBeforePreviousWrite) displayB else displayA
+        val queued = async { runCatching { session.shareScreenRoute(owner, display) } }
+        runCurrent()
+        assertFalse(queued.isCompleted)
+        assertEquals(MirrorWireKind.VIEWPORT, link.attempts.last())
+
+        val finalAdmission = CompletableDeferred<Unit>()
+        link.writeHold = finalAdmission
+        if (!revokeBeforePreviousWrite) {
+          previousWrite.complete(Unit)
+          runCurrent()
+          assertEquals(MirrorWireKind.VIEWER_MODE_REQUEST, link.attempts.last())
+        }
+        lifetime.pause(module)
+        assertFalse(foreground.isCurrent)
+        assertNull(session.ownerToken)
+        previousWrite.complete(Unit)
+        finalAdmission.complete(Unit)
+        runCurrent()
+        assertEquals(0, link.closeStarts)
+        assertTrue(session.connection is MirrorSession.Connection.Connected)
+        val requestsBeforeTeardown = link.writes.count { it.first == kind }
+
+        allowTeardown.complete(Unit)
+        runCurrent()
+        assertEquals("cancelled", (queued.await().exceptionOrNull() as MirrorModuleError).code)
+        assertEquals(1, link.closes)
+        assertEquals("kind 216 writes before teardown, previous write held: $revokeBeforePreviousWrite",
+          1, requestsBeforeTeardown)
+      }
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
   fun failurePathDropsExpiredControlAndClosesCancellablySuspendedTimeout() = runTest {
     Dispatchers.setMain(StandardTestDispatcher(testScheduler))
     try {

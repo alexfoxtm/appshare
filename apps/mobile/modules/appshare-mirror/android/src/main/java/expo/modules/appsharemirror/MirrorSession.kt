@@ -533,6 +533,7 @@ class MirrorSession internal constructor(
       val request = mirrorViewerModeRequest(list, displayId, homeTransport == null && control == true)
         ?: throw error("notOffered")
       if (reservedGeneration == request.generation) throw error("notOffered")
+      val admitted = foreground?.takeIf { request.control == false }
       val modes = list.viewerModes
       val mirror = modes?.mirror
       val picture = runningPicture
@@ -541,10 +542,10 @@ class MirrorSession internal constructor(
       ) {
         if (pendingShare != null || pendingRegrant != null) throw error("notOffered")
         reservedGeneration = request.generation
-        beginRegrantLocked(id, request, picture, deferred)
+        beginRegrantLocked(id, request, picture, deferred, admitted)
       } else {
         reservedGeneration = request.generation
-        beginShareLocked(id, request, deferred)
+        beginShareLocked(id, request, deferred, admitted)
       }
     }
 
@@ -581,6 +582,7 @@ class MirrorSession internal constructor(
 
   private fun beginShareLocked(
     id: UUID, request: MirrorViewerModeRequest, deferred: CompletableDeferred<Unit>,
+    admitted: MirrorModuleLifetime.Foreground?,
   ) {
     settleRegrantLocked(error("superseded"))
     settleShareLocked(error("superseded"))
@@ -600,7 +602,7 @@ class MirrorSession internal constructor(
     pendingShare = PendingShare(id, shareGeneration, request, deadline, deferred, timeout)
     publishPictureLocked()
     if (runningPicture == null) share = Share.Starting("screen")
-    enqueueWriteLocked(MirrorWireKind.VIEWER_MODE_REQUEST, request.payload(), authorize = { committing ->
+    enqueueWriteLocked(MirrorWireKind.VIEWER_MODE_REQUEST, request.payload(), admitted, authorize = { committing ->
       val pending = pendingShare
       if (pending?.id != id || pending.sent || !beforeDeadline(pending.deadline) ||
         pending.request.generation != windowList?.viewerModes?.generation
@@ -614,6 +616,7 @@ class MirrorSession internal constructor(
 
   private fun beginRegrantLocked(
     id: UUID, request: MirrorViewerModeRequest, picture: PictureGrant, deferred: CompletableDeferred<Unit>,
+    admitted: MirrorModuleLifetime.Foreground?,
   ) {
     val deadline = nanoTime() + DEADLINE_NANOS
     val timeout = scope.launch(Dispatchers.Main) {
@@ -623,7 +626,7 @@ class MirrorSession internal constructor(
       }
     }
     pendingRegrant = PendingRegrant(id, request, picture, deadline, deferred, timeout)
-    enqueueWriteLocked(MirrorWireKind.VIEWER_MODE_REQUEST, request.payload(), authorize = { committing ->
+    enqueueWriteLocked(MirrorWireKind.VIEWER_MODE_REQUEST, request.payload(), admitted, authorize = { committing ->
       val pending = pendingRegrant
       if (pending?.id != id || pending.sent || pending.picture != runningPicture || !beforeDeadline(pending.deadline) ||
         pending.request.generation != windowList?.viewerModes?.generation
@@ -651,18 +654,25 @@ class MirrorSession internal constructor(
   private fun enqueueWriteLocked(
     kind: MirrorWireKind,
     payload: ByteArray?,
+    admitted: MirrorModuleLifetime.Foreground? = null,
     authorize: (committing: Boolean) -> Boolean,
     onFailure: (() -> Unit)? = null,
   ) {
     val owned = link ?: return
     val owner = connectEpoch
     val previous = wireTurn
+    fun authorizeWrite(committing: Boolean): Boolean {
+      if (connectEpoch != owner || link !== owned) return false
+      if (admitted == null) return authorize(committing)
+      // Order write admission with foreground revocation. The socket write runs outside both locks.
+      return foreground === admitted && admitted.submitIfCurrent { authorize(committing) }
+    }
     wireTurn = scope.launch(Dispatchers.Main) {
       previous?.join()
-      if (!shareMutex.withLock { connectEpoch == owner && link === owned && authorize(false) }) return@launch
+      if (!shareMutex.withLock { authorizeWrite(false) }) return@launch
       try {
         owned.send(kind, payload) {
-          shareMutex.withLock { connectEpoch == owner && link === owned && authorize(true) }
+          shareMutex.withLock { authorizeWrite(true) }
         }
       } catch (failure: Exception) {
         shareMutex.withLock { onFailure?.invoke() }
