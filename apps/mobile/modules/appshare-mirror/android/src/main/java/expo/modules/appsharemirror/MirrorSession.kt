@@ -422,14 +422,16 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
   }
 
   suspend fun stopSharing() {
-    // Invalidate the generation, the cache and the view before teardown I/O.
-    // The teardown write takes the next position on the ordered wire
-    // stream, after any earlier transport write finished. Local retirement
-    // and waiter cancellation above stay immediate and never wait on a write.
-    invalidateShare(MirrorModuleError("cancelled", "Cancelled."))
-    val active = transport
-    if (active != null) {
-      enqueueWireWrite {
+    // Retire the share and reserve the teardown write in the same critical
+    // section: a replacement admitted the moment the waiter completes still
+    // queues behind this stop instead of ahead of it. Complete the waiter
+    // and notify the view immediately after unlocking, then join the
+    // reserved job. Transport I/O stays outside the lock.
+    val (displaced, stopTurn) = shareMutex.withLock {
+      val displaced = retireShareLocked()
+      val active = transport
+      val turn = enqueueWireWrite {
+        if (active == null) return@enqueueWireWrite
         try {
           active.send(MirrorWireKind.SELECT_SOURCE, null)
         } catch (error: CancellationException) {
@@ -437,8 +439,12 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
         } catch (error: Exception) {
           // Resolved anyway: the share already ended locally.
         }
-      }.join()
+      }
+      Pair(displaced, turn)
     }
+    displaced?.completeExceptionally(MirrorModuleError("cancelled", "Cancelled."))
+    onShareEnded?.invoke()
+    stopTurn.join()
   }
 
   /**
@@ -458,17 +464,6 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
     // invalidation and the stand-down.
     share = Share.None
     return pending
-  }
-
-  /**
-   * Drops the waiter, the decoder callbacks, the cached frame and the share
-   * state, and tells the view to clear. The transport I/O that follows
-   * cannot resurrect them.
-   */
-  private suspend fun invalidateShare(error: MirrorModuleError) {
-    val pending = shareMutex.withLock { retireShareLocked() }
-    pending?.completeExceptionally(error)
-    onShareEnded?.invoke()
   }
 
   /**
