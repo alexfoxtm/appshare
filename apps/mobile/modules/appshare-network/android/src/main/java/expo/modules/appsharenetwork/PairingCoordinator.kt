@@ -8,6 +8,7 @@ import sill.protocol.PairedMac
 import java.net.Socket
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 
 /** The UI-safe pairing state. No secret, token, URL or key material. */
@@ -99,8 +100,8 @@ class PairingCoordinator(
   private val schedule: DeadlineScheduler = DeadlineScheduler.default,
   /** Where the answer's socket write runs; never the JS thread and never [executor]. */
   private val answers: Executor = Executor { it.run() },
+  private val lock: Any = Any(),
 ) {
-  private val lock = Any()
   private var generation = 0L
   private var current: Attempt? = null
   private var state = PairingState()
@@ -112,20 +113,48 @@ class PairingCoordinator(
    * [selectedPeer] and consented. An expired invite or a different node is
    * refused without changing the current attempt or its visible state.
    */
-  fun start(invite: NetworkPairInvite, selectedPeer: String, label: String?): Boolean {
-    if (invite.isExpired(now()) || invite.nodeID != selectedPeer) {
-      invite.close()
-      return false
-    }
+  fun start(invite: NetworkPairInvite, selectedPeer: String, label: String?): Boolean =
+    start(invite, selectedPeer, label, scanner = null)
+
+  internal fun startScanner(
+    invite: NetworkPairInvite,
+    label: String?,
+    scanner: (PairingScanUpdate) -> Unit,
+  ) {
+    start(invite, invite.nodeID, label, scanner)
+  }
+
+  private fun start(
+    invite: NetworkPairInvite,
+    selectedPeer: String,
+    label: String?,
+    scanner: ((PairingScanUpdate) -> Unit)?,
+  ): Boolean {
     val attempt: Attempt
     synchronized(lock) {
+      if (invite.isExpired(now()) || invite.nodeID != selectedPeer) {
+        invite.close()
+        scanner?.invoke(PairingScanUpdate.Failed(null, "expired"))
+        return false
+      }
       current?.settleLocked("superseded")
-      attempt = Attempt(++generation, invite, label ?: selectedPeer)
+      attempt = Attempt(++generation, invite, label ?: selectedPeer, scanner)
       current = attempt
+      scanner?.invoke(PairingScanUpdate.Admitted(attempt.id))
       setState(PairingState(PairingState.WAITING, mac = attempt.label, attempt = attempt.id))
-      attempt.deadline = schedule.schedule(deadlineMs) { onDeadline(attempt) }
+      try {
+        val deadline = schedule.schedule(deadlineMs) { onDeadline(attempt) }
+        if (attempt.settled) deadline.close() else attempt.deadline = deadline
+      } catch (error: RejectedExecutionException) {
+        attempt.fail(error)
+        return true
+      }
     }
-    executor.execute { run(attempt) }
+    try {
+      executor.execute { run(attempt) }
+    } catch (error: RejectedExecutionException) {
+      attempt.fail(error)
+    }
     return true
   }
 
@@ -141,7 +170,12 @@ class PairingCoordinator(
       attempt.decision = Decision.ACCEPT
       attempt.line!!
     }
-    answers.execute { line.accept() }
+    try {
+      answers.execute { line.accept() }
+    } catch (_: RejectedExecutionException) {
+      cancel(attemptId, "refused")
+      return false
+    }
     return true
   }
 
@@ -154,7 +188,12 @@ class PairingCoordinator(
       attempt.decision = Decision.DECLINE
       attempt.line!!
     }
-    answers.execute { line.decline() }
+    try {
+      answers.execute { line.decline() }
+    } catch (_: RejectedExecutionException) {
+      cancel(attemptId, "refused")
+      return false
+    }
     return true
   }
 
@@ -234,6 +273,7 @@ class PairingCoordinator(
     val id: Long,
     val invite: NetworkPairInvite,
     val label: String,
+    private val scanner: ((PairingScanUpdate) -> Unit)?,
   ) : AttemptIo {
     var line: PairComparison? = null
     var decision = Decision.NONE
@@ -286,6 +326,7 @@ class PairingCoordinator(
           return
         }
         line = next
+        scanner?.invoke(PairingScanUpdate.Compare(id, next.code))
         setState(PairingState(PairingState.COMPARING, code = next.code, mac = label, attempt = id))
       }
     }
@@ -294,8 +335,13 @@ class PairingCoordinator(
     fun commit(mac: PairedMac) {
       synchronized(lock) {
         if (current !== this || settled) throw AttemptCancelled()
-        if (decision == Decision.DECLINE) {
+        if (decision == Decision.DECLINE || (scanner != null && decision != Decision.ACCEPT)) {
           settleLocked("declined")
+          throw AttemptCancelled()
+        }
+        if (scanner != null && (mac.nodeID != invite.nodeID || mac.macID != invite.macID ||
+            !mac.fingerprint.contentEquals(invite.fingerprint))) {
+          settleLocked("identity-mismatch")
           throw AttemptCancelled()
         }
         val shown = line
@@ -314,14 +360,15 @@ class PairingCoordinator(
           settleLocked(code)
           throw error
         }
-        settleSuccessLocked()
+        settleSuccessLocked(mac)
       }
     }
 
     fun finish(result: PairResult) {
       synchronized(lock) {
         if (current !== this || settled) return
-        settleLocked(PairingCodes.refusal(result))
+        val reason = PairingCodes.refusal(result)
+        settleLocked(reason, scannerReason = if (reason == "stopped") "refused-stopped" else reason)
       }
     }
 
@@ -333,19 +380,27 @@ class PairingCoordinator(
     }
 
     /** Caller holds [lock]. One terminal transition, one published reason. */
-    fun settleLocked(reason: String) {
+    fun settleLocked(reason: String, scannerReason: String = reason) {
       if (settled) return
       settled = true
       current = null
-      releaseLocked()
-      setState(PairingState(PairingState.FAILED, mac = label, error = reason, attempt = id))
+      try {
+        releaseLocked()
+      } finally {
+        scanner?.invoke(PairingScanUpdate.Failed(id, scannerReason))
+        setState(PairingState(PairingState.FAILED, mac = label, error = reason, attempt = id))
+      }
     }
 
-    private fun settleSuccessLocked() {
+    private fun settleSuccessLocked(mac: PairedMac) {
       settled = true
       current = null
-      releaseLocked()
-      setState(PairingState(PairingState.SUCCEEDED, mac = label, attempt = id))
+      try {
+        releaseLocked()
+      } finally {
+        scanner?.invoke(PairingScanUpdate.Saved(id, mac))
+        setState(PairingState(PairingState.SUCCEEDED, mac = label, attempt = id))
+      }
     }
 
     private fun releaseLocked() {

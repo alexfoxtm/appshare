@@ -47,10 +47,6 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
     Thread(runnable, "appshare-pairing-answer").apply { isDaemon = true }
   }
 
-  /** Set by the Expo module; receives every safe pairing state change. */
-  @Volatile
-  var onPairingState: ((PairingState) -> Unit)? = null
-
   @Volatile
   private var authURL: String? = null
 
@@ -97,12 +93,13 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
     },
     persist = { mac -> store.save(mac) },
     identity = { keys.identity() },
-    publish = { state -> onPairingState?.invoke(state) },
+    publish = { state -> pairingListener?.second?.invoke(state) },
     releaseBridge = { bridge ->
       bridge.wipe()
       release(bridge.handle)
     },
     answers = answerExecutor,
+    lock = scanner.lock,
   )
 
   init {
@@ -170,7 +167,7 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
     Json.write(PairingCodes.failureMap(PairingCodes.failure(error)))
   }
 
-  fun pairingStateJson(): String = Json.write(coordinator.snapshot().toMap())
+  fun pairingStateJson(): String = Json.write(PairingScanPolicy.observable(coordinator.snapshot()))
 
   fun forgetPairing(peer: String): String =
     Json.write(coordinator.forget(peer) { store.forget(peer) })
@@ -204,14 +201,14 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
     }
     "stop" -> {
       authURL = null
-      coordinator.cancelAll("stopped")
+      scanner.cancelAll(coordinator, "stopped")
       dialer.cancelPending()
       controller.background()
       acknowledged()
     }
     "logout" -> {
       authURL = null
-      coordinator.cancelAll("logged-out")
+      scanner.cancelAll(coordinator, "logged-out")
       dialer.cancelPending()
       controller.logout(stateDir.absolutePath).toPayload()
     }
@@ -279,6 +276,37 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
   companion object {
     @Volatile
     private var instance: NetworkRuntime? = null
+
+    private val scanner = PairingScanAdmission(Executors.newSingleThreadExecutor { runnable ->
+      Thread(runnable, "appshare-scan-admission").apply { isDaemon = true }
+    })
+
+    @Volatile
+    private var pairingListener: Pair<Any, (PairingState) -> Unit>? = null
+
+    internal fun ownsPairingModule(owner: Any): Boolean = pairingListener?.first === owner
+
+    internal fun registerPairingModule(owner: Any, listener: (PairingState) -> Unit) {
+      synchronized(scanner.lock) {
+        pairingListener = owner to listener
+        scanner.replaceModule(owner)
+      }
+    }
+
+    internal fun unregisterPairingModule(owner: Any) {
+      synchronized(scanner.lock) {
+        if (ownsPairingModule(owner)) pairingListener = null
+        scanner.removeModule(owner)
+      }
+    }
+
+    internal fun scannerProvider(owner: Any, context: Context): PairingScanProvider {
+      val app = context.applicationContext
+      return scanner.provider(owner) { peer ->
+        val runtime = get(app)
+        PairingScanAdmission.Target(runtime.coordinator, runtime.store.find(peer)?.name)
+      }
+    }
 
     /** Throws [NetError] with `unsupported-os` before accessing runtime dependencies. */
     fun get(context: Context): NetworkRuntime {
