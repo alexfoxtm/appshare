@@ -4,6 +4,7 @@ import android.net.ConnectivityManager
 import android.net.nsd.NsdManager
 import android.os.Build
 import android.os.Handler
+import expo.modules.appsharenetwork.HomeMirrorRoute.OpenError.Reason
 import sill.protocol.DeviceIdentity
 import sill.protocol.PairedMac
 import java.io.IOException
@@ -35,7 +36,7 @@ class HomeMirrorRoute internal constructor(
     object : Browse {
       override fun snapshot(deliver: (List<Lease>) -> Unit) = browser.routeLeases { leases ->
         deliver(leases.map { lease ->
-          Lease(lease.candidate.macID, lease.saved, lease::isCurrent) { isCurrent ->
+          Lease(lease.candidate.macID, lease.saved, lease::isCurrent, identity = lease) { isCurrent ->
             val attempt = AndroidLanSession.attempt(lease, isCurrent, identityIfPresent)
             object : Attempt {
               override fun open() = attempt.open()
@@ -50,7 +51,7 @@ class HomeMirrorRoute internal constructor(
   })
 
   class OpenError internal constructor(val reason: Reason) : IOException(reason.name) {
-    enum class Reason { UNAVAILABLE, AMBIGUOUS, CANCELLED, TIMEOUT }
+    enum class Reason { UNAVAILABLE, AMBIGUOUS, AUTHENTICATION_UNAVAILABLE, CANCELLED, TIMEOUT }
   }
 
   internal interface Browse : AutoCloseable {
@@ -61,6 +62,7 @@ class HomeMirrorRoute internal constructor(
     val candidateMacId: String,
     val saved: PairedMac,
     val isCurrent: () -> Boolean,
+    val identity: Any = Any(),
     val attempt: (() -> Boolean) -> Attempt,
   )
 
@@ -90,11 +92,18 @@ class HomeMirrorRoute internal constructor(
   }
 
   /**
-   * Register cancellation on this ticket before dispatching [Ticket.open] to an I/O worker.
-   * Use the transport's original monotonic deadline. The owner check must be fast and thread-safe.
+   * Capture the published saved owner at connect initiation, before dispatching [Ticket.open].
+   * This reads memory only. The caller must first load saved Macs on I/O using the same store.
+   * Pass the original monotonic deadline and a fast connection-owner check that outlives the dial.
    */
-  fun ticket(macId: String, deadlineNanos: Long, isCurrent: () -> Boolean): Ticket =
-    Ticket(macId, deadlineNanos, isCurrent)
+  fun captureTicket(macId: String, deadlineNanos: Long, isCurrent: () -> Boolean): Ticket {
+    if (deadlineNanos - nowNanos() <= 0) throw OpenError(Reason.TIMEOUT)
+    if (!checkOwner(isCurrent)) throw OpenError(Reason.CANCELLED)
+    if (!supported()) throw OpenError(Reason.UNAVAILABLE)
+    val saved = store.currentAuthorizations().filter { it.isCurrent && it.record.macID == macId }
+    if (saved.size > 1) throw OpenError(Reason.AMBIGUOUS)
+    return Ticket(saved.singleOrNull() ?: throw OpenError(Reason.UNAVAILABLE), deadlineNanos, isCurrent)
+  }
 
   class Link internal constructor(
     private val session: LanAuthenticatedSession,
@@ -107,19 +116,20 @@ class HomeMirrorRoute internal constructor(
   private enum class Phase { NEW, OPENING, READY, CLOSED }
 
   inner class Ticket internal constructor(
-    private val macId: String,
+    private val owner: PairedMacs.Authorization,
     private val deadlineNanos: Long,
     private val callerIsCurrent: () -> Boolean,
   ) : AutoCloseable {
     private val lock = Any()
-    private val stopped = CompletableFuture<OpenError.Reason>()
-    private val disposed = CompletableFuture<Unit>()
+    private val record = owner.record
+    private val stopped = CompletableFuture<Reason>()
+    private val disposed = CompletableFuture<Boolean>()
     @Volatile private var phase = Phase.NEW
     private var browse: Browse? = null
     private var attempt: Attempt? = null
     private var session: LanAuthenticatedSession? = null
 
-    /** May block in platform I/O. Close the ticket on cancellation, including before open starts. */
+    /** Run on I/O. Register [cancel] before dispatch and bound caller completion independently. */
     fun open(): Link {
       synchronized(lock) {
         if (phase == Phase.CLOSED) throw OpenError(stopped.join())
@@ -128,11 +138,10 @@ class HomeMirrorRoute internal constructor(
       }
       try {
         checkOpening()
-        if (!supported()) throw OpenError(OpenError.Reason.UNAVAILABLE)
         val remaining = deadlineNanos - nowNanos()
-        if (remaining <= 0) throw OpenError(OpenError.Reason.TIMEOUT)
+        if (remaining <= 0) throw OpenError(Reason.TIMEOUT)
         val timer = schedule.schedule(TimeUnit.NANOSECONDS.toMillis(remaining - 1) + 1) {
-          retire(OpenError.Reason.TIMEOUT, pendingOnly = true)?.let { deadlineAbort.execute(it) }
+          retire(Reason.TIMEOUT, pendingOnly = true)?.let { abortExecutor.execute(it) }
         }
         try {
           return dial()
@@ -140,28 +149,20 @@ class HomeMirrorRoute internal constructor(
           timer.close()
         }
       } catch (failure: Exception) {
-        val reason = (failure as? OpenError)?.reason ?: OpenError.Reason.CANCELLED
-        val dispose = retire(reason)
-        if (dispose != null) {
-          dispose()
-          throw failure
-        }
+        retire(failureReason(failure))?.invoke()
         disposed.join()
         throw OpenError(stopped.join())
       }
     }
 
     private fun dial(): Link {
-      store.refreshAuthorizations()
-      val saved = store.currentAuthorizations().filter { it.isCurrent && it.record.macID == macId }
-      if (saved.size > 1) throw OpenError(OpenError.Reason.AMBIGUOUS)
-      val owner = saved.singleOrNull() ?: throw OpenError(OpenError.Reason.UNAVAILABLE)
-      val lease = selectLease(owner)
+      val leasedBrowser = attachBrowse()
+      val lease = selectLease(leasedBrowser)
       checkOpening()
       val selected = lease.attempt {
         val current = phase
         (current == Phase.READY || (current == Phase.OPENING && deadlineNanos - nowNanos() > 0)) &&
-          owner.isCurrent && callerIsCurrent()
+          owner.isCurrent && checkOwner(callerIsCurrent)
       }
       val attached = synchronized(lock) {
         if (phase != Phase.OPENING) false else {
@@ -175,24 +176,33 @@ class HomeMirrorRoute internal constructor(
       }
       checkOpening()
       val authenticated = selected.open()
-      var handedOff = false
-      try {
-        if (authenticated.socketIfCurrent() == null) throw OpenError(OpenError.Reason.UNAVAILABLE)
-        checkOpening()
-        synchronized(lock) {
-          if (phase != Phase.OPENING) throw OpenError(stopped.join())
-          if (deadlineNanos - nowNanos() <= 0) throw OpenError(OpenError.Reason.TIMEOUT)
+      val sessionAttached = synchronized(lock) {
+        if (phase != Phase.OPENING) false else {
           session = authenticated
-          phase = Phase.READY
-          handedOff = true
+          attempt = null
+          true
         }
-        return Link(authenticated, this)
-      } finally {
-        if (!handedOff) authenticated.close()
       }
+      if (!sessionAttached) {
+        authenticated.close()
+        throw OpenError(stopped.join())
+      }
+
+      val current = soleLease(leasedBrowser, deadlineNanos)
+      if (current?.identity !== lease.identity || !lease.isCurrent() || authenticated.socketIfCurrent() == null) {
+        throw OpenError(Reason.UNAVAILABLE)
+      }
+      checkOpening()
+      synchronized(lock) {
+        if (phase != Phase.OPENING) throw OpenError(stopped.join())
+        if (deadlineNanos - nowNanos() <= 0) throw OpenError(Reason.TIMEOUT)
+        if (!owner.isCurrent) throw OpenError(Reason.UNAVAILABLE)
+        phase = Phase.READY
+      }
+      return Link(authenticated, this)
     }
 
-    private fun selectLease(owner: PairedMacs.Authorization): Lease {
+    private fun attachBrowse(): Browse {
       checkOpening()
       val leasedBrowser = acquireBrowse()
       val attached = synchronized(lock) {
@@ -205,28 +215,14 @@ class HomeMirrorRoute internal constructor(
         releaseBrowse()
         throw OpenError(stopped.join())
       }
+      return leasedBrowser
+    }
+
+    private fun selectLease(leasedBrowser: Browse): Lease {
       val start = nowNanos()
       val browseDeadline = start + minOf(deadlineNanos - start, BROWSE_WINDOW_NANOS)
-      val record = owner.record
       while (true) {
-        checkOpening()
-        if (!owner.isCurrent) throw OpenError(OpenError.Reason.UNAVAILABLE)
-        val remaining = browseDeadline - nowNanos()
-        if (remaining <= 0) throw OpenError(OpenError.Reason.UNAVAILABLE)
-        val snapshot = CompletableFuture<List<Lease>>()
-        leasedBrowser.snapshot { snapshot.complete(it) }
-        try {
-          CompletableFuture.anyOf(snapshot, stopped).get(remaining, TimeUnit.NANOSECONDS)
-        } catch (_: TimeoutException) {
-          checkOpening()
-          throw OpenError(OpenError.Reason.UNAVAILABLE)
-        }
-        checkOpening()
-        val matches = snapshot.join().filter {
-          it.candidateMacId == macId && it.saved.exactlyMatches(record) && it.isCurrent() && owner.isCurrent
-        }
-        if (matches.size > 1) throw OpenError(OpenError.Reason.AMBIGUOUS)
-        matches.singleOrNull()?.let { return it }
+        soleLease(leasedBrowser, browseDeadline)?.let { return it }
         // The browser only exposes snapshots. A cold browse may resolve after its first snapshot.
         try {
           stopped.get(minOf(browseDeadline - nowNanos(), SNAPSHOT_INTERVAL_NANOS), TimeUnit.NANOSECONDS)
@@ -234,19 +230,64 @@ class HomeMirrorRoute internal constructor(
       }
     }
 
-    private fun checkOpening() {
-      if (phase == Phase.CLOSED) throw OpenError(stopped.join())
-      if (deadlineNanos - nowNanos() <= 0) throw OpenError(OpenError.Reason.TIMEOUT)
-      if (!callerIsCurrent()) throw OpenError(OpenError.Reason.CANCELLED)
+    // The browser exposes accepted rows on its attributed default network, not a complete discovery batch.
+    private fun soleLease(leasedBrowser: Browse, snapshotDeadline: Long): Lease? {
+      checkOpening()
+      if (snapshotDeadline - nowNanos() <= 0) throw OpenError(Reason.UNAVAILABLE)
+      val snapshot = CompletableFuture<List<Lease>>()
+      leasedBrowser.snapshot { snapshot.complete(it) }
+      try {
+        CompletableFuture.anyOf(snapshot, stopped).get(snapshotDeadline - nowNanos(), TimeUnit.NANOSECONDS)
+      } catch (_: TimeoutException) {
+        checkOpening()
+        throw OpenError(Reason.UNAVAILABLE)
+      }
+      checkOpening()
+      if (snapshotDeadline - nowNanos() <= 0) throw OpenError(Reason.UNAVAILABLE)
+      val matches = snapshot.join().filter {
+        it.candidateMacId == record.macID && it.saved.exactlyMatches(record) && it.isCurrent()
+      }
+      if (matches.size > 1) throw OpenError(Reason.AMBIGUOUS)
+      return matches.singleOrNull()
     }
 
+    private fun checkOpening() {
+      if (phase == Phase.CLOSED) throw OpenError(stopped.join())
+      if (deadlineNanos - nowNanos() <= 0) throw OpenError(Reason.TIMEOUT)
+      if (!checkOwner(callerIsCurrent)) throw OpenError(Reason.CANCELLED)
+      if (!owner.isCurrent) throw OpenError(Reason.UNAVAILABLE)
+    }
+
+    private fun failureReason(failure: Exception): Reason {
+      if (phase == Phase.CLOSED) return stopped.join()
+      if (deadlineNanos - nowNanos() <= 0) return Reason.TIMEOUT
+      if (failure is OpenError) return failure.reason
+      return try {
+        if (!checkOwner(callerIsCurrent)) return Reason.CANCELLED
+        when ((failure as? LanSessionOpenError)?.reason) {
+          LanSessionOpenError.Reason.TIMEOUT -> Reason.TIMEOUT
+          LanSessionOpenError.Reason.IDENTITY_UNAVAILABLE, LanSessionOpenError.Reason.PIN,
+          LanSessionOpenError.Reason.ALPN -> Reason.AUTHENTICATION_UNAVAILABLE
+          else -> Reason.UNAVAILABLE
+        }
+      } catch (error: OpenError) {
+        error.reason
+      }
+    }
+
+    /** Fence delivery immediately and dispatch disposal independently of the caller and open worker. */
+    fun cancel() {
+      retire(Reason.CANCELLED)?.let { abortExecutor.execute(it) }
+    }
+
+    /** Join disposal of attached resources. An uncooperative open may still unwind later. */
     override fun close() {
-      retire(OpenError.Reason.CANCELLED)?.invoke()
-      disposed.join()
+      retire(Reason.CANCELLED)?.invoke()
+      if (!disposed.join()) throw OpenError(Reason.UNAVAILABLE)
     }
 
     // Claim ownership under the lock. Abort may wait on the native socket provider.
-    private fun retire(reason: OpenError.Reason, pendingOnly: Boolean = false): (() -> Unit)? {
+    private fun retire(reason: Reason, pendingOnly: Boolean = false): (() -> Unit)? {
       val (resource, hadBrowse) = synchronized(lock) {
         if (phase == Phase.CLOSED || (pendingOnly && phase != Phase.OPENING)) return null
         phase = Phase.CLOSED
@@ -258,20 +299,28 @@ class HomeMirrorRoute internal constructor(
         owned
       }
       return {
-        try {
-          resource?.close()
-        } finally {
+        val released = try {
           try {
-            if (hadBrowse) releaseBrowse()
+            resource?.close()
           } finally {
-            disposed.complete(Unit)
+            if (hadBrowse) releaseBrowse()
           }
+          true
+        } catch (_: Exception) {
+          false
         }
+        disposed.complete(released)
       }
     }
   }
 
   private companion object {
+    fun checkOwner(isCurrent: () -> Boolean): Boolean = try {
+      isCurrent()
+    } catch (_: Exception) {
+      throw OpenError(Reason.UNAVAILABLE)
+    }
+
     val BROWSE_WINDOW_NANOS = TimeUnit.SECONDS.toNanos(5)
     val SNAPSHOT_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(250)
     // The pinned opener has its own timer. Its abort must not delay the Mirror deadline.
@@ -282,7 +331,7 @@ class HomeMirrorRoute internal constructor(
       val scheduled = timer.schedule(Runnable(task), millis, TimeUnit.MILLISECONDS)
       AutoCloseable { scheduled.cancel(false) }
     }
-    val deadlineAbort = Executors.newCachedThreadPool { task ->
+    val abortExecutor = Executors.newCachedThreadPool { task ->
       Thread(task, "appshare-home-route-abort").apply { isDaemon = true }
     }
   }

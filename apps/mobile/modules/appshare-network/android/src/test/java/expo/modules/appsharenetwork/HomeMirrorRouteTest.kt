@@ -14,7 +14,9 @@ import sill.protocol.PairedMac
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
@@ -22,7 +24,8 @@ import javax.net.ssl.SSLSocket
 class HomeMirrorRouteTest {
   private val fingerprint = ByteArray(32) { 3 }
   private val mac = PairedMac(MacId.make(fingerprint), "Mac", fingerprint, ByteArray(32) { 4 })
-  private val store = PairedMacs(MapStore()).apply { save(mac) }
+  private val prefs = MapStore()
+  private val store = PairedMacs(prefs).apply { save(mac) }
   private val deadline = SECONDS.toNanos(8)
   private val timer = ManualDeadline()
   @Volatile private var now = 0L
@@ -31,22 +34,23 @@ class HomeMirrorRouteTest {
   fun coldBrowseTransfersTheExactSessionUntilLinkDisposal() {
     val opens = AtomicInteger()
     val sessionCloses = AtomicInteger()
+    val identity = Any()
     val browser = FakeBrowse { number, deliver ->
       if (number == 1) deliver(emptyList())
       else deliver(listOf(
         lease(candidateMacId = "other") { error("different candidate was selected") },
         lease(saved = mac.copy(name = "replaced")) { error("different saved record was selected") },
         lease(current = false) { error("stale lease was selected") },
-        lease { current ->
+        lease(identity = identity) { current ->
           opens.incrementAndGet()
           FakeAttempt({ session(current, sessionCloses) })
         },
       ))
     }
     val route = route { browser }
-    val link = route.ticket(mac.macID, deadline) { true }.open()
+    val link = route.captureTicket(mac.macID, deadline) { true }.open()
     try {
-      assertEquals(2, browser.snapshots.get())
+      assertEquals(3, browser.snapshots.get())
       assertEquals(1, opens.get())
       assertEquals(8_000L, timer.delayMillis)
       assertEquals(1, timer.cancellations.get())
@@ -66,26 +70,26 @@ class HomeMirrorRouteTest {
   @Test
   fun unsupportedMissingAndAmbiguousRoutesCannotStartAnAttempt() {
     val unsupported = route(supported = false) { error("browser started below API 34") }
-    assertFailure(Reason.UNAVAILABLE) { unsupported.ticket(mac.macID, deadline) { true }.open() }
+    assertFailure(Reason.UNAVAILABLE) { unsupported.captureTicket(mac.macID, deadline) { true }.open() }
     val missing = FakeBrowse { _, deliver ->
       now = SECONDS.toNanos(5)
       deliver(emptyList())
     }
-    assertFailure(Reason.UNAVAILABLE) { route { missing }.ticket(mac.macID, deadline) { true }.open() }
+    assertFailure(Reason.UNAVAILABLE) { route { missing }.captureTicket(mac.macID, deadline) { true }.open() }
     assertEquals(1, missing.closes.get())
 
     now = 0
     val first = lease { error("first ambiguous route was selected") }
     val second = lease { error("second ambiguous route was selected") }
     val ambiguous = FakeBrowse { _, deliver -> deliver(listOf(first, second)) }
-    assertFailure(Reason.AMBIGUOUS) { route { ambiguous }.ticket(mac.macID, deadline) { true }.open() }
+    assertFailure(Reason.AMBIGUOUS) { route { ambiguous }.captureTicket(mac.macID, deadline) { true }.open() }
     assertEquals(1, ambiguous.closes.get())
   }
 
   @Test
   fun cancellationBeforeAttemptAttachmentCannotStartTheDial() {
-    val unused = route { error("cancelled ticket started discovery") }.ticket(mac.macID, deadline) { true }
-    unused.close()
+    val unused = route { error("cancelled ticket started discovery") }.captureTicket(mac.macID, deadline) { true }
+    unused.cancel()
     assertFailure(Reason.CANCELLED, unused::open)
 
     val creating = CountDownLatch(1)
@@ -98,7 +102,7 @@ class HomeMirrorRouteTest {
         dial
       }))
     }
-    val ticket = route { browser }.ticket(mac.macID, deadline) { true }
+    val ticket = route { browser }.captureTicket(mac.macID, deadline) { true }
     val opening = CompletableFuture.supplyAsync(ticket::open)
     try {
       await(creating)
@@ -115,27 +119,38 @@ class HomeMirrorRouteTest {
   fun cancellingABlockedDialRejectsLateSuccessWithoutDisposingItsReplacement() {
     val dialing = CountDownLatch(1)
     val release = CountDownLatch(1)
+    val aborting = CountDownLatch(1)
+    val releaseAbort = CountDownLatch(1)
     val oldSession = AtomicInteger()
     val newSession = AtomicInteger()
     val oldDial = FakeAttempt({
       dialing.countDown()
       await(release)
       session({ true }, oldSession)
+    }, {
+      aborting.countDown()
+      await(releaseAbort)
     })
     val oldBrowser = FakeBrowse { _, deliver -> deliver(listOf(lease { oldDial })) }
-    val newBrowser = FakeBrowse { _, deliver ->
-      deliver(listOf(lease { current -> FakeAttempt({ session(current, newSession) }) }))
-    }
+    val newLease = lease { current -> FakeAttempt({ session(current, newSession) }) }
+    val newBrowser = FakeBrowse { _, deliver -> deliver(listOf(newLease)) }
     val starts = AtomicInteger()
     val route = route { if (starts.getAndIncrement() == 0) oldBrowser else newBrowser }
-    val original = route.ticket(mac.macID, deadline) { true }
+    val original = route.captureTicket(mac.macID, deadline) { true }
     val opening = CompletableFuture.supplyAsync(original::open)
     try {
       await(dialing)
-      original.close()
+      original.cancel()
+      await(aborting)
+      val closing = CompletableFuture.runAsync(original::close)
+      assertThrows(TimeoutException::class.java) { closing.get(100, MILLISECONDS) }
+      assertEquals(0, oldBrowser.closes.get())
+      releaseAbort.countDown()
+      closing.get(5, SECONDS)
+      assertFalse(opening.isDone)
       assertEquals(1, oldDial.closes.get())
       assertEquals(1, oldBrowser.closes.get())
-      route.ticket(mac.macID, deadline) { true }.open().use { replacement ->
+      route.captureTicket(mac.macID, deadline) { true }.open().use { replacement ->
         release.countDown()
         assertAsyncFailure(Reason.CANCELLED, opening)
         assertEquals(1, oldSession.get())
@@ -144,6 +159,7 @@ class HomeMirrorRouteTest {
         assertNotNull(replacement.socketIfCurrent())
       }
     } finally {
+      releaseAbort.countDown()
       release.countDown()
     }
     assertEquals(1, newSession.get())
@@ -168,7 +184,7 @@ class HomeMirrorRouteTest {
         dial
       }))
     }
-    val ticket = route { browser }.ticket(mac.macID, deadline) { true }
+    val ticket = route { browser }.captureTicket(mac.macID, deadline) { true }
     val opening = CompletableFuture.supplyAsync(ticket::open)
     try {
       await(dialing)
@@ -187,10 +203,24 @@ class HomeMirrorRouteTest {
   }
 
   @Test
+  fun captureIsMemoryOnlyAndAQueuedTicketCannotTargetAnIdenticalRePair() {
+    val route = route { error("queued stale ticket started discovery") }
+    prefs.unreadable = true
+    val ticket = route.captureTicket(mac.macID, deadline) { true }
+    prefs.unreadable = false
+
+    val original = store.currentAuthorizations().single()
+    assertTrue(store.forgetAll())
+    store.save(mac)
+    assertFalse(original.isCurrent)
+    assertFailure(Reason.UNAVAILABLE, ticket::open)
+  }
+
+  @Test
   fun reinsertedSavedRecordCannotTakeOverAPendingBrowse() {
     val lookup = CompletableFuture<(List<HomeMirrorRoute.Lease>) -> Unit>()
     val browser = FakeBrowse { _, deliver -> lookup.complete(deliver) }
-    val ticket = route { browser }.ticket(mac.macID, deadline) { true }
+    val ticket = route { browser }.captureTicket(mac.macID, deadline) { true }
     val opening = CompletableFuture.supplyAsync(ticket::open)
     try {
       val callback = lookup.get(5, SECONDS)
@@ -206,6 +236,55 @@ class HomeMirrorRouteTest {
     }
   }
 
+  @Test
+  fun transferRefusesANewlyVisibleCompetitorOrReplacementOfTheSelectedLease() {
+    for (originalStillVisible in listOf(true, false)) {
+      val sessionCloses = AtomicInteger()
+      val selected = lease { current -> FakeAttempt({ session(current, sessionCloses) }) }
+      val other = lease { error("attempted a fallback dial") }
+      val browser = FakeBrowse { number, deliver ->
+        deliver(when {
+          number == 1 -> listOf(selected)
+          originalStillVisible -> listOf(selected, other)
+          else -> listOf(other)
+        })
+      }
+      val reason = if (originalStillVisible) Reason.AMBIGUOUS else Reason.UNAVAILABLE
+      assertFailure(reason) { route { browser }.captureTicket(mac.macID, deadline) { true }.open() }
+      assertEquals(2, browser.snapshots.get())
+      assertEquals(1, sessionCloses.get())
+      assertEquals(1, browser.closes.get())
+    }
+  }
+
+  @Test
+  fun providerFailuresKeepSafeTypedReasonsAndRespectTheOriginalDeadline() {
+    val reasons = listOf(
+      LanSessionOpenError.Reason.TIMEOUT to Reason.TIMEOUT,
+      LanSessionOpenError.Reason.NO_PATH to Reason.UNAVAILABLE,
+      LanSessionOpenError.Reason.IDENTITY_UNAVAILABLE to Reason.AUTHENTICATION_UNAVAILABLE,
+      LanSessionOpenError.Reason.PIN to Reason.AUTHENTICATION_UNAVAILABLE,
+      LanSessionOpenError.Reason.ALPN to Reason.AUTHENTICATION_UNAVAILABLE,
+      LanSessionOpenError.Reason.CANCELLED to Reason.UNAVAILABLE,
+      LanSessionOpenError.Reason.STALE to Reason.TIMEOUT,
+      LanSessionOpenError.Reason.TRANSPORT to Reason.UNAVAILABLE,
+    )
+    for ((providerReason, reason) in reasons) {
+      now = 0
+      val selected = lease {
+        if (providerReason == LanSessionOpenError.Reason.NO_PATH) throw LanSessionOpenError(providerReason)
+        FakeAttempt({
+          if (providerReason == LanSessionOpenError.Reason.STALE) now = deadline
+          if (providerReason == LanSessionOpenError.Reason.TRANSPORT) error("provider-private detail")
+          throw LanSessionOpenError(providerReason)
+        })
+      }
+      val browser = FakeBrowse { _, deliver -> deliver(listOf(selected)) }
+      assertFailure(reason) { route { browser }.captureTicket(mac.macID, deadline) { true }.open() }
+      assertEquals(1, browser.closes.get())
+    }
+  }
+
   private fun route(supported: Boolean = true, start: () -> FakeBrowse) =
     HomeMirrorRoute(store, { supported }, start, timer, { now })
 
@@ -213,8 +292,9 @@ class HomeMirrorRouteTest {
     candidateMacId: String = mac.macID,
     saved: PairedMac = mac,
     current: Boolean = true,
+    identity: Any = Any(),
     attempt: (() -> Boolean) -> HomeMirrorRoute.Attempt,
-  ) = HomeMirrorRoute.Lease(candidateMacId, saved, { current }, attempt)
+  ) = HomeMirrorRoute.Lease(candidateMacId, saved, { current }, identity, attempt)
 
   private fun session(current: () -> Boolean, closes: AtomicInteger): LanAuthenticatedSession {
     val context = SSLContext.getInstance("TLS").apply { init(emptyArray(), emptyArray(), null) }
@@ -228,7 +308,10 @@ class HomeMirrorRouteTest {
   }
 
   private fun assertFailure(reason: Reason, open: () -> HomeMirrorRoute.Link) {
-    assertEquals(reason, assertThrows(OpenError::class.java) { open() }.reason)
+    val failure = assertThrows(OpenError::class.java) { open() }
+    assertEquals(reason, failure.reason)
+    assertEquals(reason.name, failure.message)
+    assertNull(failure.cause)
   }
 
   private fun assertAsyncFailure(reason: Reason, open: CompletableFuture<HomeMirrorRoute.Link>) {
