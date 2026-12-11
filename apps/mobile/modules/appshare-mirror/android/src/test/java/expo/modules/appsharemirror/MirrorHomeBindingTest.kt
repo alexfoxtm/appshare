@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -35,6 +36,127 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class, DelicateCoroutinesApi::class)
 class MirrorHomeBindingTest {
+  @Test
+  fun composedRoutesScopeScreenSharingAndCleanupToTheExactOwner() = onMain {
+    Peer().use { firstPeer ->
+      Peer().use { secondPeer ->
+        val allowFirstClose = CountDownLatch(1)
+        val firstTicket = Ticket(firstPeer, releaseClose = allowFirstClose)
+        val secondTicket = Ticket(secondPeer)
+        val captured = ArrayList<Pair<String, Long>>()
+        val source = MirrorHomeRouteSource { mac, deadline, _ ->
+          captured += mac to deadline
+          if (mac == "first") firstTicket else secondTicket
+        }
+        val registry = MirrorSessionRegistry()
+        val claim = requireNotNull(registry.beginHomeComposition())
+        val waiting = async(start = CoroutineStart.UNDISPATCHED) { registry.awaitHomeSettled() }
+        assertFalse(waiting.isCompleted)
+        assertNull(registry.beginHomeComposition())
+        assertTrue(claim.install(source))
+        waiting.await()
+        claim.decline()
+        val session = registry.get { makeSession(source = requireNotNull(it)) }
+        assertSame(session, registry.get { error("session already created") })
+        val foreground = MirrorModuleLifetime.Foreground()
+        val openingOwners = ArrayList<String?>()
+        session.onConnection = {
+          if (it is MirrorSession.Connection.Connecting) openingOwners += session.ownerToken
+        }
+
+        val first = session.prepareRoute("first", foreground)
+        assertTrue(captured.isEmpty())
+        val connectingAt = System.nanoTime()
+        session.connectRoute("first", first, foreground)
+        assertTrue(captured.single().second - connectingAt >= 8_000_000_000L)
+        assertEquals(listOf(first), openingOwners)
+        assertEquals(first, session.ownerToken)
+        assertFalse(firstPeer.read(23).has("mirrorAutomaticControl"))
+        val contender = session.prepareRoute("second", foreground)
+        expectError("superseded") { session.connectRoute("second", contender, foreground) }
+        expectError("cancelled") { session.connectRoute("second", contender, foreground) }
+        expectError("superseded") { session.shareScreenRoute(contender, null) }
+        expectError("notOffered") { session.rejectWindowShareRoute(first) }
+        assertEquals(listOf("first"), captured.map { it.first })
+
+        val offered = CompletableDeferred<Unit>()
+        session.onSources = {
+          if (it.screenOffered) {
+            assertFalse(it.canControl)
+            offered.complete(Unit)
+          }
+        }
+        firstPeer.list(granted = true)
+        offered.await()
+        val sharing = async { runCatching { session.shareScreenRoute(first, null) } }
+        assertFalse(withContext(Dispatchers.IO) { firstPeer.read(216) }.getBoolean("control"))
+        session.stopSharingRoute(contender)
+        session.disconnectRoute(contender)
+        session.releaseRoute(contender)
+        assertFalse(sharing.isCompleted)
+        assertEquals(first, session.ownerToken)
+        val stopped = async(start = CoroutineStart.UNDISPATCHED) { session.stopSharingRoute(first) }
+        try {
+          assertFalse(stopped.isCompleted)
+          assertNull(session.ownerToken)
+          val second = session.prepareRoute("second", foreground)
+          session.connectRoute("second", second, foreground)
+          secondPeer.read(23)
+          firstTicket.closing.await()
+          assertFalse(firstTicket.closed.isCompleted)
+          allowFirstClose.countDown()
+          stopped.await()
+          firstTicket.closed.await()
+          assertTrue(sharing.await().isFailure)
+          session.releaseRoute(first)
+          assertEquals(second, session.ownerToken)
+          assertEquals(0, secondTicket.closes.get())
+          session.disconnectRoute(second)
+          secondTicket.closed.await()
+          assertTrue(session.connection is MirrorSession.Connection.Closed)
+        } finally {
+          allowFirstClose.countDown()
+          session.disconnect()
+        }
+      }
+    }
+  }
+
+  @Test
+  fun firstGetAndForegroundReplacementInvalidateUnconsumedAuthority() = onMain {
+    val source = MirrorHomeRouteSource { _, _, _ -> error("stale reservation captured a ticket") }
+    val registry = MirrorSessionRegistry()
+    registry.awaitHomeSettled()
+    val claim = requireNotNull(registry.beginHomeComposition())
+    val waiting = async(start = CoroutineStart.UNDISPATCHED) { registry.awaitHomeSettled() }
+    assertFalse(waiting.isCompleted)
+    val plain = registry.get {
+      assertNull(it)
+      MirrorSession()
+    }
+    waiting.await()
+    assertNull(plain.homeTransport)
+    assertFalse(claim.install(source))
+    assertNull(registry.beginHomeComposition())
+
+    val session = makeSession(source = source)
+    val lifetime = MirrorModuleLifetime {}
+    val module = Any()
+    lifetime.create(module, resumed = true)
+    val first = lifetime.foreground(module)
+    val attempt = session.prepareRoute("saved", first)
+    expectError("cancelled") { session.connectRoute("different", attempt, first) }
+    lifetime.pause(module)
+    lifetime.resume(module)
+    val second = lifetime.foreground(module)
+    expectError("cancelled") { session.connectRoute("saved", attempt, second) }
+    val released = session.prepareRoute("saved", second)
+    assertTrue(attempt != released)
+    session.releaseRoute(released)
+    expectError("cancelled") { session.connectRoute("saved", released, second) }
+    assertEquals(MirrorSession.Connection.Idle, session.connection)
+  }
+
   @Test
   fun onlyTheForegroundModuleOwnsAViewOnlyHomeConnection() = onMain {
     val opened = AtomicInteger()
