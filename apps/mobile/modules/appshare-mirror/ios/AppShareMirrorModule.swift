@@ -165,7 +165,7 @@ public final class AppShareMirrorModule: Module {
         do {
           return try view.setZoom(zoom, anchor: anchor, animated: options?["animated"] as? Bool ?? true)
         } catch let error as MirrorModuleError {
-          throw mirrorError(error)
+          throw self.mirrorError(error)
         }
       }
       AsyncFunction("zoomBy") {
@@ -180,7 +180,7 @@ public final class AppShareMirrorModule: Module {
         do {
           return try view.zoomBy(factor, anchor: anchor, animated: options?["animated"] as? Bool ?? true)
         } catch let error as MirrorModuleError {
-          throw mirrorError(error)
+          throw self.mirrorError(error)
         }
       }
       OnViewDidUpdateProps { (view: AppShareMirrorView) in

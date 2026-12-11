@@ -211,7 +211,6 @@ final class AppShareMirrorView: ExpoView {
   /// never dropped. Classification and settle events stay immediate. One
   /// clock for the elapsed test and the deadline: monotonic nanoseconds.
   private let pinchEmitInterval: UInt64 = 33_333_334
-  private var lastMoveEmit: UInt64 = 0
   private var trailingWork: DispatchWorkItem?
 
   private func sendViewportChangeThrottled() {
@@ -467,10 +466,10 @@ final class AppShareMirrorView: ExpoView {
       gesture = "pinching"
       sendViewportChange()
     } else if let picture {
-      // A scroll sends only when its midpoint starts on the frame. A later
-      // re-baseline does not change this.
+      // A scroll sends only when its landing midpoint started on the
+      // frame. A later re-baseline does not change this.
       let fraction = MirrorGeometry.frameFraction(
-        point: midNow, pane: pane, picture: picture, zoom: zoom, pan: pan)
+        point: strokeMidpoint, pane: pane, picture: picture, zoom: zoom, pan: pan)
       scrollInFrame = fraction.map(MirrorGeometry.isInsideFrame) ?? false
     } else {
       scrollInFrame = false

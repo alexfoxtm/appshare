@@ -210,14 +210,18 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
     onShareEnded?.invoke()
     // The send owns one right: to fail the waiter of the generation it was
     // launched for. It never cancels the send and never rethrows what the
-    // send threw: the waiter carries the outcome.
+    // send threw: the waiter carries the outcome. The failure is enqueued
+    // on the same serial main dispatcher behind any first-frame callback
+    // already queued, so the two claims serialize in delivery order.
     scope.launch(start = CoroutineStart.UNDISPATCHED) {
       try {
         send(transport)
       } catch (error: CancellationException) {
         throw error
       } catch (error: Throwable) {
-        failShare(generation, MirrorModuleError("timeout", "The Mac did not answer in time.", error))
+        scope.launch {
+          failShare(generation, MirrorModuleError("timeout", "The Mac did not answer in time.", error))
+        }
       }
     }
     deferred.await()
@@ -378,8 +382,9 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
         active.send(kind, payload)
       } catch (error: CancellationException) {
         throw error
-      } catch (error: Exception) {
-        // Dropped: the share already ended locally.
+      } catch (error: Throwable) {
+        // Dropped: the share already ended locally, and no input send may
+        // reach the uncaught-exception handler.
       }
     }
   }

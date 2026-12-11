@@ -156,13 +156,15 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private fun clearPicture() {
     // The release goes first: a stop or disconnect with a finger down sends
     // one leftUp at the cached point before the view clears.
-    releasePointer(null)
+    releasePointer(null, null)
     picture = null
     zoom = MirrorGeometry.MIN_ZOOM
     pan = MirrorGeometry.Point.ZERO
     gesture = "idle"
     strokeMode = StrokeMode.NONE
     scrollInFrame = false
+    strokeMidX = 0.0
+    strokeMidY = 0.0
     cancelHold()
     cancelTrailingDelivery()
     post { sendViewportChange() }
@@ -398,7 +400,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
           if (strokeMode != StrokeMode.PINCH && strokeMode != StrokeMode.SCROLL) {
             // A second finger takes over: balance the pointer already sent,
             // then the stroke is undecided until the first move.
-            releasePointer(null)
+            releasePointer(null, null)
             strokeMode = StrokeMode.NONE // decided on the first move
             strokeZoom = zoom
             strokePan = pan
@@ -438,7 +440,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       )
       MotionEvent.ACTION_CANCEL -> {
         // System cancellation takes over: release what the press still holds.
-        releasePointer(null)
+        releasePointer(null, null)
         liftTransition(remaining = 0, liftedX = null, liftedY = null)
       }
       MotionEvent.ACTION_POINTER_UP -> liftTransition(
@@ -478,11 +480,11 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       gesture = "pinching"
       sendViewportChange()
     } else {
-      // A scroll sends only when its midpoint starts on the frame. A later
-      // re-baseline does not change this.
+      // A scroll sends only when its landing midpoint started on the
+      // frame. A later re-baseline does not change this.
       val fraction = picture?.let {
         MirrorGeometry.frameFraction(
-          MirrorGeometry.Point(midX, midY), pane, it, zoom, pan,
+          MirrorGeometry.Point(strokeMidX, strokeMidY), pane, it, zoom, pan,
         )
       }
       scrollInFrame = fraction?.let(MirrorGeometry::isInsideFrame) ?: false
@@ -548,11 +550,14 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    * never ends a stroke that is not over.
    */
   private fun cancelStroke() {
-    releasePointer(null)
+    releasePointer(null, null)
     zoom = strokeZoom
     pan = strokePan
     gesture = "idle"
     strokeMode = StrokeMode.CANCELLED
+    scrollInFrame = false
+    strokeMidX = 0.0
+    strokeMidY = 0.0
     cancelHold()
     cancelTrailingDelivery()
     sendViewportChange()
@@ -561,6 +566,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private fun endStroke() {
     val mode = strokeMode
     strokeMode = StrokeMode.NONE
+    scrollInFrame = false
+    strokeMidX = 0.0
+    strokeMidY = 0.0
     cancelTrailingDelivery()
     if (mode != StrokeMode.PINCH) {
       if (gesture != "idle") {
@@ -587,7 +595,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   // frame fractions; the caller converts nothing)
 
   private fun beginPointer(x: Double, y: Double) {
-    releasePointer(null)
+    releasePointer(null, null)
     downX = x
     downY = y
     holdFired = false

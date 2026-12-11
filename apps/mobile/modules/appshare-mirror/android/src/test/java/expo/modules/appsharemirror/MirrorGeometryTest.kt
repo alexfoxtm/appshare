@@ -129,8 +129,6 @@ class MirrorGeometryTest {
   private fun size(width: Int, height: Int): MirrorGeometry.Size =
     MirrorGeometry.Size(width.toDouble(), height.toDouble())
 
-  private fun r4(value: Double): Double = round(value * 10000) / 10000
-
   @Test fun frameFractionsAndScrollDeltas() {
     // Picture 1000×500 in a 1000×1000 pane: the picture fills the width and
     // centres vertically, so y 0…0.25 and 0.75…1 are letterbox bars.
