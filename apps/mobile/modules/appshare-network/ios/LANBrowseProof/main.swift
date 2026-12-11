@@ -574,6 +574,59 @@ do {
           publication.capture { nil }.isEmpty && !replacement.isCurrent)
 }
 
+// A reset must join abort submission even when a capture already claimed it.
+do {
+    let publication = PairedMacs.Publication()
+    publication.publish([macA], text: "present")
+    let first = publication.capture { "present" }.first!
+    let abortEntered = DispatchSemaphore(value: 0)
+    let releaseAbort = DispatchSemaphore(value: 0)
+    let resetStarted = DispatchSemaphore(value: 0)
+    let resetDone = DispatchSemaphore(value: 0)
+    let captureDone = DispatchSemaphore(value: 0)
+    let closed = AtomicRouteCloseCount()
+    _ = first.observeRevocation {
+        abortEntered.signal()
+        _ = releaseAbort.wait(timeout: .now() + .seconds(5))
+        closed.increment(1)
+    }
+    DispatchQueue.global().async {
+        _ = publication.capture { nil }
+        captureDone.signal()
+    }
+    let claimed = abortEntered.wait(timeout: .now() + .seconds(3)) == .success
+    DispatchQueue.global().async {
+        resetStarted.signal()
+        publication.publish([], text: "reset")
+        resetDone.signal()
+    }
+    let started = resetStarted.wait(timeout: .now() + .seconds(3)) == .success
+    let waiting = resetDone.wait(timeout: .now() + .milliseconds(50)) == .timedOut
+    check("reset-joins-capture-owned-abort-submission", claimed && started && waiting && !first.isCurrent)
+    releaseAbort.signal()
+    let completed = !waiting || resetDone.wait(timeout: .now() + .seconds(3)) == .success
+    let captured = captureDone.wait(timeout: .now() + .seconds(3)) == .success
+    publication.publish([macA], text: "present")
+    let replacement = publication.capture { "present" }.first
+    check("capture-retirement-settles-once-and-reinsert-survives",
+          completed && captured && closed.value == 1 && replacement !== first && replacement?.isCurrent == true)
+}
+
+// A closer that reenters publication on its capture thread cannot join itself.
+do {
+    let publication = PairedMacs.Publication()
+    publication.publish([macA], text: "present")
+    let first = publication.capture { "present" }.first!
+    let done = DispatchSemaphore(value: 0)
+    _ = first.observeRevocation { publication.publish([], text: "reset") }
+    DispatchQueue.global().async {
+        _ = publication.capture { nil }
+        done.signal()
+    }
+    check("capture-closer-does-not-wait-on-itself",
+          done.wait(timeout: .now() + .seconds(3)) == .success && !first.isCurrent)
+}
+
 if failures == 0 {
     print("LAN browse proof: all checks passed")
 } else {

@@ -18,6 +18,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
@@ -126,12 +127,75 @@ class LanAuthenticatedSessionTest {
         try {
           assertTrue("open reached its final saved-record read", reading.await(10, TimeUnit.SECONDS))
           deadline.get().invoke()
+          attempt.close()
           assertEquals("deadline closed the pending TCP socket during the store read", true, raw?.isClosed)
         } finally {
           allowReturn.countDown()
         }
         assertEquals(Reason.TIMEOUT, result.get(10, TimeUnit.SECONDS))
       }
+    }
+  }
+
+  @Test fun aHeldExpiryAbortDoesNotDelayTheNextAttempt() = assertIndependentDeadlines(firstExplicit = false)
+
+  @Test fun expiryDoesNotJoinAConcurrentExplicitAbortOnTheTimerThread() =
+    assertIndependentDeadlines(firstExplicit = true)
+
+  private fun assertIndependentDeadlines(firstExplicit: Boolean) {
+    val timerThread = Executors.newSingleThreadExecutor()
+    val openers = Executors.newCachedThreadPool()
+    val releaseIdentity = CountDownLatch(1)
+    val releaseFirstAbort = CountDownLatch(1)
+    val firstAborting = CountDownLatch(1)
+    val secondAborting = CountDownLatch(1)
+    val inIdentity = CountDownLatch(2)
+    val firstTimer = CompletableFuture<() -> Unit>()
+    val secondTimer = CompletableFuture<() -> Unit>()
+    val heldIdentity = {
+      inIdentity.countDown()
+      check(releaseIdentity.await(10, TimeUnit.SECONDS))
+      phone
+    }
+    fun pending(timer: CompletableFuture<() -> Unit>, onAbort: () -> Unit) =
+      LanSessionAttempt(route(1), pair, { true }, heldIdentity,
+        schedule = DeadlineScheduler { _, callback -> timer.complete(callback); AutoCloseable {} },
+        beforeRawAbort = onAbort)
+    val first = pending(firstTimer) {
+      firstAborting.countDown()
+      check(releaseFirstAbort.await(10, TimeUnit.SECONDS))
+    }
+    val second = pending(secondTimer) { secondAborting.countDown() }
+    fun open(attempt: LanSessionAttempt) = openers.submit<Reason> {
+      assertThrows(LanSessionOpenError::class.java) { attempt.open() }.reason
+    }
+
+    val firstResult = open(first)
+    val secondResult = open(second)
+    try {
+      assertTrue(inIdentity.await(10, TimeUnit.SECONDS))
+      if (firstExplicit) openers.submit { first.close() }
+      else timerThread.submit { firstTimer.get().invoke() }
+      assertTrue(firstAborting.await(10, TimeUnit.SECONDS))
+      timerThread.submit {
+        if (firstExplicit) firstTimer.get().invoke()
+        secondTimer.get().invoke()
+      }
+      assertTrue("second deadline progresses during the first raw abort",
+        secondAborting.await(2, TimeUnit.SECONDS))
+      releaseIdentity.countDown()
+      assertEquals(Reason.TIMEOUT, secondResult.get(10, TimeUnit.SECONDS))
+      assertFalse(firstResult.isDone)
+      releaseFirstAbort.countDown()
+      assertEquals(if (firstExplicit) Reason.CANCELLED else Reason.TIMEOUT,
+        firstResult.get(10, TimeUnit.SECONDS))
+    } finally {
+      releaseIdentity.countDown()
+      releaseFirstAbort.countDown()
+      first.close()
+      second.close()
+      timerThread.shutdownNow()
+      openers.shutdownNow()
     }
   }
 
