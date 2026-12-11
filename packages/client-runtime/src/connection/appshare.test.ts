@@ -7,6 +7,22 @@ import * as Stream from "effect/Stream";
 
 import * as AppShare from "./appshare.ts";
 
+// The exact producer formats: node [0-9A-Za-z_-]{1,128}, a 16-char Crockford
+// MacID, a canonical 43-char base64url pin, and the derived environment id.
+const PEER = "mac-1";
+const APP_ID = "0123456789ABCDEF";
+const MAC_KEY = "A".repeat(43);
+const ENVIRONMENT_ID = `appshare-${PEER}`;
+const pairedReply = (overrides: Record<string, unknown> = {}): string =>
+  JSON.stringify({
+    ok: true,
+    peer: PEER,
+    appId: APP_ID,
+    macKey: MAC_KEY,
+    environmentId: ENVIRONMENT_ID,
+    ...overrides,
+  });
+
 function bridgeReturning(reply: unknown, requests: Array<AppShare.AppShareRequest> = []) {
   return {
     requests,
@@ -155,13 +171,7 @@ describe("AppShare connection seam", () => {
       isPairingAvailable: () => true,
       scanAndPair: async (options) => {
         calls.push(options);
-        return JSON.stringify({
-          ok: true,
-          peer: "mac-1",
-          appId: "app-1",
-          macKey: "key-1",
-          environmentId: "env-1",
-        });
+        return pairedReply();
       },
     };
     return Effect.gen(function* () {
@@ -169,10 +179,10 @@ describe("AppShare connection seam", () => {
         Effect.provide(AppShare.layerPairingFromNative(native)),
       );
       expect(yield* pairing.scan({ copy: { cancel: "Cancel" } })).toEqual({
-        peer: "mac-1",
-        appId: "app-1",
-        macKey: "key-1",
-        environmentId: "env-1",
+        peer: PEER,
+        appId: APP_ID,
+        macKey: MAC_KEY,
+        environmentId: ENVIRONMENT_ID,
       });
       // Only safe options cross: no QR payload, comparison code or answer.
       expect(calls).toEqual([{ copy: { cancel: "Cancel" } }]);
@@ -191,7 +201,7 @@ describe("AppShare connection seam", () => {
   });
 
   it.effect("treats a missing, false or throwing availability switch as unavailable", () => {
-    const scanAndPair = async () => JSON.stringify({ ok: true });
+    const scanAndPair = async () => pairedReply();
     expect(AppShare.pairingAvailable(undefined)).toBe(false);
     expect(AppShare.pairingAvailable({ scanAndPair })).toBe(false);
     expect(AppShare.pairingAvailable({ isPairingAvailable: () => false, scanAndPair })).toBe(false);
@@ -207,63 +217,154 @@ describe("AppShare connection seam", () => {
     return Effect.void;
   });
 
-  it.effect("keeps pairing unavailable when the native switch is off", () =>
-    Effect.gen(function* () {
+  it.effect("keeps pairing unavailable when the native switch is off", () => {
+    const calls: Array<unknown> = [];
+    let reply = pairedReply();
+    return Effect.gen(function* () {
       const pairing = yield* AppShare.AppSharePairing.pipe(
         Effect.provide(
           AppShare.layerFromNative({
-            engine: { isPairingAvailable: () => false, scanAndPair: async () => "{}" },
+            engine: {
+              isPairingAvailable: () => false,
+              scanAndPair: async (options) => {
+                calls.push(options);
+                return reply;
+              },
+            },
             link: undefined,
           }),
         ),
       );
-      const error = yield* pairing.scan().pipe(Effect.flip);
-      expect(error.code).toBe("bridge-unavailable");
+      const first = yield* pairing.scan().pipe(Effect.flip);
+      // A malformed status/error reply is never decoded behind a false switch.
+      reply = "not-json";
+      const second = yield* pairing.scan().pipe(Effect.flip);
+      expect(first.code).toBe("pairing-unavailable");
+      expect(second.code).toBe("pairing-unavailable");
+      // The disabled switch fails before the presenter is asked.
+      expect(calls).toEqual([]);
+    });
+  });
+
+  it.effect("surfaces only allowlisted native codes instead of a synthetic success", () =>
+    Effect.gen(function* () {
+      const version = (reply: string) => {
+        const native: AppShare.AppShareNativePairing = {
+          isPairingAvailable: () => true,
+          scanAndPair: async () => reply,
+        };
+        return AppShare.AppSharePairing.pipe(
+          Effect.provide(AppShare.layerPairingFromNative(native)),
+          Effect.flatMap((pairing) => pairing.scan().pipe(Effect.flip)),
+        );
+      };
+      expect((yield* version(JSON.stringify({ ok: false, error: "busy" }))).code).toBe("busy");
+      expect((yield* version(JSON.stringify({ ok: false, error: "refused-busy" }))).code).toBe(
+        "refused-busy",
+      );
+      // Unknown native text is projected, never copied into the code.
+      expect(
+        (yield* version(JSON.stringify({ ok: false, error: "Mac said: SECRET-LEAK" }))).code,
+      ).toBe("invalid-reply");
     }),
   );
 
-  it.effect("surfaces a safe native code instead of a synthetic success", () => {
-    const native: AppShare.AppShareNativePairing = {
-      isPairingAvailable: () => true,
-      scanAndPair: async () => JSON.stringify({ ok: false, error: "pairing-unavailable" }),
-    };
-    return Effect.gen(function* () {
-      const pairing = yield* AppShare.AppSharePairing.pipe(
-        Effect.provide(AppShare.layerPairingFromNative(native)),
-      );
-      const error = yield* pairing.scan().pipe(Effect.flip);
-      expect(error.code).toBe("pairing-unavailable");
+  it.effect("accepts exactly the presenter's success shape and identity formats", () => {
+    expect(AppShare.decodePairingReply(pairedReply())).toEqual({
+      _tag: "paired",
+      result: {
+        peer: PEER,
+        appId: APP_ID,
+        macKey: MAC_KEY,
+        environmentId: ENVIRONMENT_ID,
+      },
     });
-  });
-
-  it.effect("rejects an incomplete pairing envelope", () => {
-    const native: AppShare.AppShareNativePairing = {
-      isPairingAvailable: () => true,
-      scanAndPair: async () =>
-        JSON.stringify({ ok: true, peer: "mac-1", appId: "app-1", environmentId: "env-1" }),
-    };
-    return Effect.gen(function* () {
-      const pairing = yield* AppShare.AppSharePairing.pipe(
-        Effect.provide(AppShare.layerPairingFromNative(native)),
-      );
-      const error = yield* pairing.scan().pipe(Effect.flip);
-      expect(error.code).toBe("invalid-reply");
-    });
-  });
-
-  it.effect("classifies AppShare network-pair offers on every app channel scheme", () => {
-    expect(AppShare.isNetworkPairUrl("appshare://network-pair?v=1&secret=s3cret")).toBe(true);
-    expect(AppShare.isNetworkPairUrl(" appshare-dev://network-pair?secret=s3cret ")).toBe(true);
-    expect(AppShare.isNetworkPairUrl("appshare-preview://network-pair")).toBe(true);
-    expect(AppShare.isNetworkPairUrl("appshare://pair?pairingUrl=https%3A%2F%2Fmac.example")).toBe(
-      false,
+    const refused = [
+      pairedReply({ extra: "field" }),
+      pairedReply({ environmentId: "appshare-other" }),
+      pairedReply({ environmentId: "environment-1" }),
+      pairedReply({ peer: "" }),
+      pairedReply({ peer: "mac 1" }),
+      pairedReply({ appId: "app-1" }),
+      pairedReply({ appId: "0123456789ABCDEI" }),
+      pairedReply({ macKey: "key-1" }),
+      pairedReply({ macKey: "A".repeat(44) }),
+      JSON.stringify({ ok: true, peer: PEER, appId: APP_ID, macKey: MAC_KEY }),
+      JSON.stringify({ ok: true }),
+      "not-json",
+    ];
+    for (const reply of refused) {
+      expect(AppShare.decodePairingReply(reply)).toEqual({
+        _tag: "failure",
+        code: "invalid-reply",
+      });
+    }
+    expect(AppShare.decodePairingReply(JSON.stringify({ ok: false, error: "busy", x: 1 }))).toEqual(
+      { _tag: "failure", code: "invalid-reply" },
     );
-    expect(AppShare.isNetworkPairUrl("https://mac.example#token=abc")).toBe(false);
-    expect(AppShare.isNetworkPairUrl("")).toBe(false);
+    return Effect.void;
+  });
+
+  it.effect("never puts a rejected native message in the error detail", () => {
+    const native: AppShare.AppShareNativePairing = {
+      isPairingAvailable: () => true,
+      scanAndPair: async () => {
+        throw new Error("SECRET-LEAK from native");
+      },
+    };
+    return Effect.gen(function* () {
+      const pairing = yield* AppShare.AppSharePairing.pipe(
+        Effect.provide(AppShare.layerPairingFromNative(native)),
+      );
+      const error = yield* pairing.scan().pipe(Effect.flip);
+      expect(error.code).toBe("bridge-unavailable");
+      expect(error.detail).not.toContain("SECRET-LEAK");
+    });
+  });
+
+  it.effect("classifies AppShare offers, wrapped offers and unresolvable wrappers", () => {
+    expect(AppShare.classifyPairingInput("appshare://network-pair?v=1&secret=s3cret")).toBe(
+      "app-share-offer",
+    );
+    expect(AppShare.classifyPairingInput(" appshare-dev://network-pair?secret=s3cret ")).toBe(
+      "app-share-offer",
+    );
+    expect(AppShare.classifyPairingInput("appshare-preview://network-pair")).toBe(
+      "app-share-offer",
+    );
     const wrapped = `appshare://pair?pairingUrl=${encodeURIComponent("appshare://network-pair?secret=s3cret")}`;
-    expect(AppShare.isNetworkPairInput(wrapped)).toBe(true);
+    expect(AppShare.classifyPairingInput(wrapped)).toBe("app-share-offer");
     expect(AppShare.unwrapPairingAppLink(wrapped)).toBe("appshare://network-pair?secret=s3cret");
-    expect(AppShare.isNetworkPairInput("https://mac.example#token=abc")).toBe(false);
+
+    // Three layers still resolve; a fourth, a malformed wrapper or a bare
+    // wrapper cannot be read safely and is refused.
+    const nest = (value: string, depth: number): string =>
+      depth === 0
+        ? value
+        : `appshare://pair?pairingUrl=${encodeURIComponent(nest(value, depth - 1))}`;
+    expect(AppShare.classifyPairingInput(nest("https://mac.example#token=abc", 3))).toBe(
+      "ordinary",
+    );
+    expect(AppShare.classifyPairingInput(nest("https://mac.example#token=abc", 4))).toBe(
+      "unresolved-wrapper",
+    );
+    expect(AppShare.classifyPairingInput(nest("appshare://network-pair?secret=s3cret", 4))).toBe(
+      "unresolved-wrapper",
+    );
+    expect(AppShare.classifyPairingInput("appshare://pair?pairingUrl=")).toBe("unresolved-wrapper");
+    expect(AppShare.classifyPairingInput("appshare://pair")).toBe("unresolved-wrapper");
+    expect(AppShare.classifyPairingInput("paste: appshare://network-pair?secret=s3cret")).toBe(
+      "app-share-offer",
+    );
+    expect(
+      AppShare.classifyPairingInput(
+        `text ${encodeURIComponent("appshare://network-pair?secret=s3cret")}`,
+      ),
+    ).toBe("app-share-offer");
+
+    expect(AppShare.classifyPairingInput("https://mac.example#token=abc")).toBe("ordinary");
+    expect(AppShare.classifyPairingInput("ABC123")).toBe("ordinary");
+    expect(AppShare.classifyPairingInput("")).toBe("ordinary");
     return Effect.void;
   });
 
@@ -271,8 +372,7 @@ describe("AppShare connection seam", () => {
     const engine: AppShare.AppShareNativeModule = {
       call: async () => JSON.stringify({ ok: true, state: "running", peers: [] }),
       isPairingAvailable: () => true,
-      scanAndPair: async () =>
-        JSON.stringify({ ok: true, peer: "mac-1", appId: "app-1", environmentId: "env-1" }),
+      scanAndPair: async () => pairedReply(),
     };
     const link: AppShare.AppShareNativeSession = {
       open: async () => JSON.stringify({ ok: true, session: "s1", macKey: "key-1", port: 50123 }),

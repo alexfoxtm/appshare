@@ -5,19 +5,30 @@ import {
   EnvironmentRegistry,
 } from "@t3tools/client-runtime/connection";
 import type { ConnectionTarget } from "@t3tools/client-runtime/connection";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import { AtomRegistry } from "effect/reactivity";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 
+import { environmentCatalog } from "./catalog";
+import {
+  appShareOfferRefusalText,
+  connectPairingUrl,
+  connectPairingUrlKey,
+  scanPairing,
+} from "./onboarding";
 import { layerConnection } from "./runtime";
 
 type Waiter = { readonly promise: Promise<void>; readonly resolve: () => void };
@@ -36,7 +47,7 @@ const shared = vi.hoisted(() => ({
   log: [] as Array<string>,
   webSockets: 0,
   dialPort: 50123,
-  openMacKey: "key-1",
+  openMacKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
   openWaiter: undefined as Waiter | undefined,
   probeWaiter: undefined as Waiter | undefined,
   wakeups: undefined as unknown,
@@ -47,9 +58,9 @@ const shared = vi.hoisted(() => ({
   scanReply: JSON.stringify({
     ok: true,
     peer: "mac-1-node",
-    appId: "app-1",
-    macKey: "key-1",
-    environmentId: "environment-1",
+    appId: "0123456789ABCDEF",
+    macKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    environmentId: "appshare-mac-1-node",
   }),
 }));
 
@@ -373,8 +384,14 @@ const awaitCondition = (label: string, condition: () => boolean) =>
     if (!condition()) return yield* Effect.die(new Error(`condition was not reached: ${label}`));
   });
 
-const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
+const tagOf = (value: unknown): unknown =>
+  typeof value === "object" && value !== null && "_tag" in value ? value._tag : undefined;
+
+const ENVIRONMENT_ID = EnvironmentId.make("appshare-mac-1-node");
+const APP_ID = "0123456789ABCDEF";
+const MAC_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const SCAN_SUCCESS = shared.scanReply;
+const PAIRED = JSON.parse(SCAN_SUCCESS) as AppShareConnection.AppSharePairingResult;
 
 const awaitState = (
   registry: EnvironmentRegistry.EnvironmentRegistry["Service"],
@@ -411,7 +428,7 @@ describe("mobile connection runtime", () => {
     () =>
       Effect.gen(function* () {
         resetRecorded();
-        shared.openMacKey = "key-1";
+        shared.openMacKey = MAC_KEY;
         const scope = yield* Scope.make();
         const context = yield* Layer.buildWithScope(layerConnection, scope);
         const registry = Context.get(context, EnvironmentRegistry.EnvironmentRegistry);
@@ -447,8 +464,8 @@ describe("mobile connection runtime", () => {
         };
         expect(body.proof).toEqual(Array.from({ length: 32 }, () => 0xab));
         expect(body.port).toBe(shared.dialPort);
-        expect(body.appId).toBe("app-1");
-        expect(body.macKey).toBe("key-1");
+        expect(body.appId).toBe(APP_ID);
+        expect(body.macKey).toBe(MAC_KEY);
         expect(shared.requests).toContain("server.probe");
         expect(shared.webSockets).toBe(0);
         expect(shared.log).toEqual(["open"]);
@@ -467,9 +484,9 @@ describe("mobile connection runtime", () => {
       const registry = Context.get(context, EnvironmentRegistry.EnvironmentRegistry);
       yield* ConnectionOnboarding.registerAppSharePairing({
         peer: "mac-1-node",
-        appId: "app-1",
-        macKey: "key-1",
-        environmentId: "environment-1",
+        appId: APP_ID,
+        macKey: MAC_KEY,
+        environmentId: ENVIRONMENT_ID,
       }).pipe(Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry));
       yield* awaitState(
         registry,
@@ -500,23 +517,123 @@ describe("mobile connection runtime", () => {
       yield* Effect.promise(() => shared.openWaiter!.promise);
       expect(shared.opens).toHaveLength(2);
       yield* Scope.close(scope, Exit.void);
-      shared.openMacKey = "key-1";
+      shared.openMacKey = MAC_KEY;
     }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
   );
 
-  it.effect("surfaces a refused native scan without saving an environment", () =>
+  it.effect("rejects a plausible but out-of-contract scan reply before any save", () =>
     Effect.gen(function* () {
       resetRecorded();
-      shared.scanReply = JSON.stringify({ ok: false, error: "pairing-unavailable" });
+      // Every field is a string and `ok` is true: the old lax decoder accepted
+      // this and saved `appshare-other`. Only the producer-format check refuses it.
+      shared.scanReply = JSON.stringify({
+        ok: true,
+        peer: "mac-1-node",
+        appId: APP_ID,
+        macKey: MAC_KEY,
+        environmentId: "appshare-other",
+      });
       const scope = yield* Scope.make();
       const context = yield* Layer.buildWithScope(layerConnection, scope);
       const registry = Context.get(context, EnvironmentRegistry.EnvironmentRegistry);
       const pairing = Context.get(context, AppShareConnection.AppSharePairing);
-      const error = yield* pairing.scan().pipe(Effect.flip);
-      expect(error.code).toBe("pairing-unavailable");
-      // No synthetic success: a refused scan saved nothing.
+      const error = yield* pairing.scan().pipe(
+        Effect.flatMap((paired) => ConnectionOnboarding.registerAppSharePairing(paired)),
+        Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
+        Effect.flip,
+      );
+      expect(error._tag).toBe("AppShareError");
+      expect(Schema.is(AppShareConnection.AppShareError)(error) ? error.code : undefined).toBe(
+        "invalid-reply",
+      );
+      // The registration never ran: a lax decode would have saved here.
       expect((yield* SubscriptionRef.get(registry.entries)).size).toBe(0);
       yield* Scope.close(scope, Exit.void);
+    }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("refuses an AppShare offer at the command boundary without scanning", () =>
+    Effect.gen(function* () {
+      resetRecorded();
+      const registry = AtomRegistry.make();
+      const offer = "appshare://network-pair?v=1&node=mac-1-node&pin=482913&secret=s3cret";
+      const result = yield* Effect.promise(() =>
+        runAtomCommand(
+          registry,
+          connectPairingUrl,
+          { pairingUrl: offer },
+          { reportFailure: false },
+        ),
+      );
+      expect(result._tag).toBe("Failure");
+      if (result._tag === "Failure") {
+        const error: unknown = Cause.squash(result.cause);
+        expect(tagOf(error)).toBe("ConnectionBlockedError");
+        expect(JSON.stringify(error)).not.toContain("s3cret");
+      }
+      // Nothing reached the scanner or the saved-environment list.
+      expect(shared.scanCalls).toEqual([]);
+      expect(registry.get(environmentCatalog.catalogValueAtom).entries.size).toBe(0);
+      // The one-use secret is not in the operation key either.
+      expect(connectPairingUrlKey({ pairingUrl: offer })).not.toContain("s3cret");
+      expect(connectPairingUrlKey({ pairingUrl: offer })).toBe(
+        connectPairingUrlKey({ pairingUrl: "appshare://network-pair?v=2&node=other" }),
+      );
+      registry.dispose();
+    }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("refuses an ordinary address/code before the network and saves nothing", () =>
+    Effect.gen(function* () {
+      resetRecorded();
+      const registry = AtomRegistry.make();
+      const pairingUrl = "https://mac.example#token=bearer-secret";
+      const result = yield* Effect.promise(() =>
+        runAtomCommand(registry, connectPairingUrl, { pairingUrl }, { reportFailure: false }),
+      );
+      expect(result._tag).toBe("Failure");
+      if (result._tag === "Failure") {
+        const error: unknown = Cause.squash(result.cause);
+        expect(tagOf(error)).toBe("ConnectionBlockedError");
+      }
+      // The mocked HttpClient dies on any request, so reaching it would defect.
+      expect(registry.get(environmentCatalog.catalogValueAtom).entries.size).toBe(0);
+      expect(connectPairingUrlKey({ pairingUrl })).not.toContain("bearer-secret");
+      // The copy only names the scan when the action is offered.
+      expect(appShareOfferRefusalText(false)).not.toContain("Scan");
+      registry.dispose();
+    }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("scans through the command and saves an enabled Mac with its AppShare identity", () =>
+    Effect.gen(function* () {
+      resetRecorded();
+      const registry = AtomRegistry.make();
+      const result = yield* Effect.promise(() =>
+        runAtomCommand(
+          registry,
+          scanPairing,
+          { copy: { cancel: "Cancel" } },
+          { reportFailure: false },
+        ),
+      );
+      expect(result._tag).toBe("Success");
+      const entry = registry.get(environmentCatalog.catalogValueAtom).entries.get(ENVIRONMENT_ID);
+      expect(entry?.target.label).toBe("mac-1-node");
+      expect(entry?.enabled).toBe(true);
+      const profile = Option.getOrNull(entry?.profile ?? Option.none());
+      expect(profile?._tag).toBe("BearerConnectionProfile");
+      if (profile?._tag === "BearerConnectionProfile") {
+        // This identity is what the AppShare driver dials; without it a saved
+        // ordinary bearer route could never connect.
+        expect(profile.appShare).toEqual({
+          peer: "mac-1-node",
+          appId: APP_ID,
+          macKey: MAC_KEY,
+        });
+      }
+      expect(shared.scanCalls).toEqual([{ copy: { cancel: "Cancel" } }]);
+      registry.dispose();
     }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
   );
 });

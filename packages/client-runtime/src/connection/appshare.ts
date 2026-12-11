@@ -179,23 +179,85 @@ export const isNetworkPairUrl = (value: string): boolean => {
   }
 };
 
+const APP_LINK_PROTOCOL = /^appshare(?:-[a-z]+)?:$/;
+const MAX_APP_LINK_DEPTH = 3;
+
+const isAppLinkWrapper = (value: string): boolean => {
+  try {
+    const url = new URL(value.trim());
+    return APP_LINK_PROTOCOL.test(url.protocol) && url.host === "pair";
+  } catch {
+    return false;
+  }
+};
+
+const classifyLink = (value: string): PairingInputVerdict => {
+  let current = value.trim();
+  for (let depth = 0; depth < MAX_APP_LINK_DEPTH; depth += 1) {
+    if (isNetworkPairUrl(current)) return "app-share-offer";
+    if (!isAppLinkWrapper(current)) return "ordinary";
+    const inner = readPairingAppLink(current);
+    // A recognized wrapper without a readable payload cannot be resolved.
+    if (inner === null) return "unresolved-wrapper";
+    current = inner.trim();
+  }
+  if (isNetworkPairUrl(current)) return "app-share-offer";
+  // Still a wrapper at the bound: fail closed instead of treating it as text.
+  return isAppLinkWrapper(current) ? "unresolved-wrapper" : "ordinary";
+};
+
+const classifyToken = (token: string): PairingInputVerdict => {
+  const direct = classifyLink(token);
+  if (direct !== "ordinary" || !token.includes("%")) return direct;
+  try {
+    return classifyLink(decodeURIComponent(token));
+  } catch {
+    return "ordinary";
+  }
+};
+
+/**
+ * How a pairing input is classified before it is used.
+ *
+ * - `ordinary`: a plain address, code or link that may go through the normal T3 flow.
+ * - `app-share-offer`: an AppShare QR offer, plain or wrapped. It carries a
+ *   one-use secret, so JS refuses it.
+ * - `unresolved-wrapper`: a recognized app-link wrapper that is malformed or
+ *   still wraps another link at the depth bound. Its payload cannot be read
+ *   safely, so it is refused too.
+ */
+export type PairingInputVerdict = "ordinary" | "app-share-offer" | "unresolved-wrapper";
+
+export const classifyPairingInput = (value: string): PairingInputVerdict => {
+  const direct = classifyLink(value);
+  if (direct !== "ordinary") return direct;
+  // Text pasted around an offer must not smuggle it into a bearer fragment.
+  const tokens = value.split(/\s+/).filter((token) => token.length > 0);
+  if (tokens.length < 2) return "ordinary";
+  for (const token of tokens) {
+    const verdict = classifyToken(token);
+    if (verdict !== "ordinary") return verdict;
+  }
+  return "ordinary";
+};
+
+/** Whether the input is an AppShare offer, or wraps one, or cannot be unwrapped safely. */
+export const isRefusedPairingInput = (value: string): boolean =>
+  classifyPairingInput(value) !== "ordinary";
+
 /**
  * The payload of a nested `appshare://pair?pairingUrl=…` link (bounded), or the
- * value itself. Used before refusing an AppShare offer, never to redeem one.
+ * value itself. Only call it on input `isRefusedPairingInput` accepted.
  */
 export const unwrapPairingAppLink = (value: string): string => {
   let current = value.trim();
-  for (let depth = 0; depth < 3; depth += 1) {
+  for (let depth = 0; depth < MAX_APP_LINK_DEPTH; depth += 1) {
     const inner = readPairingAppLink(current);
     if (inner === null) return current;
     current = inner.trim();
   }
   return current;
 };
-
-/** An AppShare network-pair offer, plain or wrapped in nesting app links. */
-export const isNetworkPairInput = (value: string): boolean =>
-  isNetworkPairUrl(unwrapPairingAppLink(value));
 
 /**
  * Builds the seam's bridge from a native module. Returns null when the module
@@ -462,11 +524,12 @@ export class AppShareSession extends Context.Service<AppShareSession, AppShareSe
 const fromNative = <A>(op: string, run: (signal: AbortSignal) => Promise<A>) =>
   Effect.tryPromise({
     try: (signal) => run(signal),
-    catch: (cause) =>
+    // The native message is never user text or a log line: only this fixed detail.
+    catch: () =>
       new AppShareError({
         op,
         code: "bridge-unavailable",
-        detail: cause instanceof Error ? cause.message : `AppShare ${op} did not answer.`,
+        detail: `AppShare ${op} did not answer.`,
       }),
   });
 
@@ -786,6 +849,94 @@ const pairingUnavailable = () =>
     detail: "The AppShare pairing screen is not available in this build.",
   });
 
+/**
+ * The fixed safe error codes the Apple presenter can resolve. Any other
+ * string is projected to `invalid-reply`, so native text never becomes a code.
+ */
+const SAFE_PAIRING_ERRORS: ReadonlySet<string> = new Set([
+  "pairing-unavailable",
+  "camera-unconfigured",
+  "invalid-request",
+  "wrong-mac",
+  "identity-mismatch",
+  "not-paired",
+  "proof-rejected",
+  "denied",
+  "timeout",
+  "cancelled",
+  "bridge-unavailable",
+  "identity-unavailable",
+  "busy",
+  "refused-code",
+  "refused-closed",
+  "refused-expired",
+  "refused-stopped",
+  "refused-busy",
+  "refused-declined",
+]);
+
+// Producer formats from the Apple module: node is [0-9A-Za-z_-]{1,128}
+// (EmbeddedPairLink), appId is a 16-char Crockford MacID, macKey is the
+// canonical base64url 32-byte pin, and environmentId is derived from the peer.
+const PairingSuccessEnvelope = Schema.Struct({
+  ok: Schema.Literal(true),
+  peer: Schema.String.check(Schema.isPattern(/^[0-9A-Za-z_-]{1,128}$/)),
+  appId: Schema.String.check(Schema.isPattern(/^[0-9ABCDEFGHJKMNPQRSTVWXYZ]{16}$/)),
+  macKey: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{43}$/)),
+  environmentId: Schema.String.check(Schema.isPattern(/^appshare-[0-9A-Za-z_-]{1,128}$/)),
+});
+
+const PairingFailureEnvelope = Schema.Struct({
+  ok: Schema.Literal(false),
+  error: Schema.String,
+});
+
+export type PairingReply =
+  | { readonly _tag: "paired"; readonly result: AppSharePairingResult }
+  | { readonly _tag: "failure"; readonly code: string };
+
+/**
+ * Decodes one native pairing reply. Exactly one of the two shapes is accepted,
+ * with no extra fields; identity values must match what the producer emits,
+ * and an unknown failure string is never surfaced.
+ */
+export function decodePairingReply(raw: string): PairingReply {
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    return { _tag: "failure", code: "invalid-reply" };
+  }
+  const failure = Schema.decodeUnknownOption(PairingFailureEnvelope, {
+    onExcessProperty: "error",
+  })(json);
+  if (failure._tag === "Some") {
+    return {
+      _tag: "failure",
+      code: SAFE_PAIRING_ERRORS.has(failure.value.error) ? failure.value.error : "invalid-reply",
+    };
+  }
+  const success = Schema.decodeUnknownOption(PairingSuccessEnvelope, {
+    onExcessProperty: "error",
+  })(json);
+  if (success._tag === "None") return { _tag: "failure", code: "invalid-reply" };
+  const value = success.value;
+  // The presenter derives the environment id from the peer. Any other value
+  // could overwrite an unrelated saved environment, so it is refused.
+  if (value.environmentId !== `appshare-${value.peer}`) {
+    return { _tag: "failure", code: "invalid-reply" };
+  }
+  return {
+    _tag: "paired",
+    result: {
+      peer: value.peer,
+      appId: value.appId,
+      macKey: value.macKey,
+      environmentId: value.environmentId,
+    },
+  };
+}
+
 export const makePairingService = (native: AppShareNativePairing): AppSharePairingService => ({
   scan: Effect.fn("AppSharePairing.scan")(function* (options) {
     // Checked here too: a build can lose the switch after the layer was built.
@@ -793,27 +944,15 @@ export const makePairingService = (native: AppShareNativePairing): AppSharePairi
       return yield* pairingUnavailable();
     }
     const raw = yield* fromNative("scanAndPair", () => native.scanAndPair!(options ?? {}));
-    const envelope = decodeEnvelope(raw);
-    if (
-      envelope === null ||
-      !envelope.ok ||
-      envelope.peer === undefined ||
-      envelope.appId === undefined ||
-      typeof envelope.macKey !== "string" ||
-      envelope.environmentId === undefined
-    ) {
+    const reply = decodePairingReply(raw);
+    if (reply._tag === "failure") {
       return yield* new AppShareError({
         op: "scanAndPair",
-        code: envelope?.error ?? "invalid-reply",
+        code: reply.code,
         detail: "AppShare could not pair with this Mac.",
       });
     }
-    return {
-      peer: envelope.peer,
-      appId: envelope.appId,
-      macKey: envelope.macKey,
-      environmentId: envelope.environmentId,
-    };
+    return reply.result;
   }),
 });
 
@@ -825,7 +964,7 @@ export const layerPairingUnavailable = (detail: string) =>
     AppSharePairing,
     AppSharePairing.of({
       scan: Effect.fn("AppSharePairing.scan")(() =>
-        Effect.fail(new AppShareError({ op: "scanAndPair", code: "bridge-unavailable", detail })),
+        Effect.fail(new AppShareError({ op: "scanAndPair", code: "pairing-unavailable", detail })),
       ),
     }),
   );

@@ -1,5 +1,7 @@
+import { AppShareConnection } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as Cause from "effect/Cause";
+import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import { T, msg, useGT } from "gt-react-native";
 import { useState } from "react";
@@ -8,17 +10,12 @@ import { View } from "react-native";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { Sheet } from "../../components/ui/Sheet";
-import { scanPairing } from "../../connection/onboarding";
+import { appShareOfferRefusalText, scanPairing } from "../../connection/onboarding";
 import { appSharePairingAvailable } from "../../connection/runtime";
 import { m } from "../../i18n/messages";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
-import {
-  buildPairingUrl,
-  isAppShareNetworkPairInput,
-  parsePairingUrl,
-  unwrapPairingInput,
-} from "./pairing";
+import { appSharePairingErrorText, assemblePairingUrl, pairingFieldValue } from "./pairing";
 
 /** Pairs this app with an environment from a pairing link, or an address and code. */
 export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
@@ -31,23 +28,29 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const submit = async () => {
-    // A `appshare://pair?pairingUrl=…` link wraps the real URL; parse only after unwrapping,
-    // or its query (which holds the target) would be cleared.
-    const entered = address.trim();
-    // An AppShare QR offer carries the one-use pairing secret. It is never
-    // forwarded, saved or logged: the native scan screen owns that exchange.
-    if (isAppShareNetworkPairInput(entered)) {
-      setError(gt`Use Scan in AppShare to pair with your Mac.`);
+  // A controlled field is written only after the value passed the offer check,
+  // so a pasted one-use secret is never retained in React state.
+  const changeField = (next: string, set: (value: string) => void): void => {
+    const accepted = pairingFieldValue(next);
+    if (accepted === null) {
+      setError(appShareOfferRefusalText(appSharePairingAvailable));
       return;
     }
-    const unwrapped = unwrapPairingInput(entered);
-    const parsed = parsePairingUrl(unwrapped);
-    const pairingUrl = buildPairingUrl(parsed.host, code.trim() || parsed.code);
-    if (!pairingUrl || busy) return;
+    set(accepted);
+    setError(null);
+  };
+
+  const submit = async () => {
+    if (busy || scanning) return;
+    const assembly = assemblePairingUrl(address, code);
+    if (assembly._tag === "empty") return;
+    if (assembly._tag === "refused") {
+      setError(appShareOfferRefusalText(appSharePairingAvailable));
+      return;
+    }
     setBusy(true);
     setError(null);
-    const outcome = await onConnectPress(pairingUrl);
+    const outcome = await onConnectPress(assembly.url);
     setBusy(false);
     setError(outcome.error);
     if (outcome.ok) props.onClose();
@@ -75,6 +78,11 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
       return;
     }
     const cause = Cause.squash(result.cause);
+    if (Schema.is(AppShareConnection.AppShareError)(cause)) {
+      const text = appSharePairingErrorText(cause.code);
+      if (text !== null) setError(text);
+      return;
+    }
     setError(errorDisplayMessage(cause, m) ?? m(msg`Pairing did not finish.`));
   };
 
@@ -124,8 +132,7 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
             autoCorrect={false}
             keyboardType="url"
             onChangeText={(next) => {
-              setAddress(next);
-              setError(null);
+              changeField(next, setAddress);
             }}
             placeholder={gt`machine.example or https://machine.example#token=…`}
             value={address}
@@ -140,8 +147,7 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
             autoCapitalize="characters"
             autoCorrect={false}
             onChangeText={(next) => {
-              setCode(next);
-              setError(null);
+              changeField(next, setCode);
             }}
             placeholder={gt`ABC123`}
             value={code}

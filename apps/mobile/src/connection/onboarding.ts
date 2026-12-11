@@ -17,13 +17,37 @@ import { connectionAtomRuntime } from "./runtime";
 
 const onboardingScheduler = createAtomCommandScheduler();
 
+/** Refusal for an AppShare offer. Never points at a scan action that is not offered. */
+export const appShareOfferRefusalText = (scanAvailable: boolean): string =>
+  scanAvailable
+    ? m(msg`Use Scan in AppShare to pair with your Mac.`)
+    : m(msg`AppShare pairing links can't be used here. Pair from your Mac instead.`);
+
 /**
- * An AppShare offer carries the one-use QR secret. `isNetworkPairInput` is
- * refused before it can reach a pairing dial, a saved profile, a log or an
- * operation key: pairing happens only inside the native scan screen.
+ * Refusal for an ordinary address/code. The installed driver connects only
+ * through an AppShare identity, which this redemption cannot save, so the copy
+ * offers the scan only when it exists.
  */
-const isRefusedAppShareOffer = (pairingUrl: string): boolean =>
-  AppShareConnection.isNetworkPairInput(pairingUrl);
+export const pairingUnavailableText = (scanAvailable: boolean): string =>
+  scanAvailable
+    ? m(msg`Use Scan in AppShare to pair with your Mac.`)
+    : m(msg`Pairing with an address and code isn't available in this build.`);
+
+/**
+ * The single-flight key for a pairing URL. The pasted string may carry a
+ * one-use secret, so it never appears here: only its classification and the
+ * expected machine.
+ */
+export const connectPairingUrlKey = (input: {
+  readonly pairingUrl: string;
+  readonly expectedEnvironmentId?: EnvironmentId;
+}): string =>
+  JSON.stringify([
+    AppShareConnection.isRefusedPairingInput(input.pairingUrl)
+      ? "<appshare-network-pair>"
+      : "<pairing-url>",
+    input.expectedEnvironmentId ?? null,
+  ]);
 
 /** The native scan screen's safe entry point. It returns only the paired envelope or a safe code. */
 export interface ScanPairingInput {
@@ -63,29 +87,29 @@ export const connectPairingUrl = createRuntimeCommand(connectionAtomRuntime, {
   scheduler: onboardingScheduler,
   concurrency: {
     mode: "singleFlight",
-    // The same link used for another machine needs its own expected-machine check.
-    // A refused AppShare offer never becomes a key: its secret stays out of it.
-    key: (input: { readonly pairingUrl: string; readonly expectedEnvironmentId?: EnvironmentId }) =>
-      JSON.stringify([
-        isRefusedAppShareOffer(input.pairingUrl) ? "<appshare-network-pair>" : input.pairingUrl,
-        input.expectedEnvironmentId ?? null,
-      ]),
+    key: connectPairingUrlKey,
   },
   execute: Effect.fn("MobileConnection.connectPairingUrl")(function* (input: {
     readonly pairingUrl: string;
     readonly expectedEnvironmentId?: EnvironmentId;
   }) {
-    if (isRefusedAppShareOffer(input.pairingUrl)) {
+    const appShare = yield* Effect.serviceOption(AppShareConnection.AppSharePairing);
+    const scanAvailable = Option.isSome(appShare);
+    if (AppShareConnection.isRefusedPairingInput(input.pairingUrl)) {
       return yield* new ConnectionBlockedError({
         reason: "configuration",
-        detail: m(msg`Use Scan in AppShare to pair with your Mac.`),
+        detail: appShareOfferRefusalText(scanAvailable),
         hop: "device",
       });
     }
-    // The ordinary T3 address/code flow, unchanged. AppShare Macs pair from
-    // the native scan screen, never from a URL through this dial.
-    const onboarding = yield* ConnectionOnboarding.ConnectionOnboarding;
-    return yield* onboarding.registerPairing(input);
+    // This mobile graph reaches Macs only through AppShare identity, which an
+    // address/code redemption cannot save. Fail before any network or
+    // credential use instead of saving a route the driver can never connect.
+    return yield* new ConnectionBlockedError({
+      reason: "configuration",
+      detail: pairingUnavailableText(scanAvailable),
+      hop: "device",
+    });
   }),
 });
 

@@ -31,6 +31,19 @@ export class PairingQrPayloadEmptyError extends Schema.TaggedError<PairingQrPayl
   }
 }
 
+/**
+ * An AppShare offer (or an unreadable wrapper around one) reached a parser.
+ * The value is never echoed: the message is fixed and points at the native scan.
+ */
+export class PairingOfferRefusedError extends Schema.TaggedError<PairingOfferRefusedError>()(
+  "PairingOfferRefusedError",
+  {},
+) {
+  override get message(): string {
+    return m(msg("Use Scan in AppShare to pair with your Mac."));
+  }
+}
+
 export function buildPairingUrl(host: string, code: string): string {
   const h = host.trim();
   const c = code.trim();
@@ -48,9 +61,15 @@ export function buildPairingUrl(host: string, code: string): string {
   }
 }
 
+/**
+ * Splits a pairing link into an address and a code. Throws
+ * `PairingOfferRefusedError` for an AppShare offer, plain or wrapped, so the
+ * one-use secret is never rebuilt into a bearer query or fragment.
+ */
 export function parsePairingUrl(url: string): { host: string; code: string } {
   const trimmed = url.trim();
   if (!trimmed) return { host: "", code: "" };
+  if (isAppShareNetworkPairInput(trimmed)) throw new PairingOfferRefusedError();
 
   try {
     const parsed = new URL(trimmed);
@@ -71,7 +90,8 @@ export function parsePairingUrl(url: string): { host: string; code: string } {
     parsed.search = "";
     parsed.pathname = "/";
     return { host: parsed.toString().replace(/\/$/, ""), code };
-  } catch {
+  } catch (error) {
+    if (Schema.is(PairingOfferRefusedError)(error)) throw error;
     return { host: trimmed, code: "" };
   }
 }
@@ -82,12 +102,99 @@ export function unwrapPairingInput(value: string): string {
 }
 
 /**
- * An AppShare QR offer, pasted or deep-linked, wrapped or not. It carries the
- * one-use pairing secret, so the UI refuses it and points at the native scan:
- * it is never forwarded, saved, logged or turned into an operation key.
+ * An AppShare QR offer, pasted or deep-linked, wrapped or not, including a
+ * wrapper that cannot be resolved inside the bound. It carries the one-use
+ * pairing secret, so the UI refuses it and points at the native scan: it is
+ * never forwarded, saved, logged or turned into an operation key.
  */
 export function isAppShareNetworkPairInput(value: string): boolean {
-  return AppShareConnection.isNetworkPairInput(value);
+  return AppShareConnection.isRefusedPairingInput(value);
+}
+
+/** The value a controlled pairing field may keep, or null when it must be refused. */
+export function pairingFieldValue(next: string): string | null {
+  return isAppShareNetworkPairInput(next) ? null : next;
+}
+
+export type PairingAssembly =
+  | { readonly _tag: "empty" }
+  | { readonly _tag: "refused" }
+  | { readonly _tag: "url"; readonly url: string };
+
+/**
+ * Builds the pairing URL from the two fields. Refuses before assembly when
+ * either field carries an offer, and again after, so a secret is never put into
+ * a bearer query or fragment.
+ */
+export function assemblePairingUrl(address: string, code: string): PairingAssembly {
+  const entered = address.trim();
+  if (entered.length === 0) return { _tag: "empty" };
+  const typedCode = code.trim();
+  if (pairingFieldValue(entered) === null || pairingFieldValue(typedCode) === null) {
+    return { _tag: "refused" };
+  }
+  const unwrapped = unwrapPairingInput(entered);
+  let parsed: { host: string; code: string };
+  try {
+    parsed = parsePairingUrl(unwrapped);
+  } catch (error) {
+    if (Schema.is(PairingOfferRefusedError)(error)) return { _tag: "refused" };
+    throw error;
+  }
+  const chosen = typedCode.length > 0 ? typedCode : parsed.code;
+  if (pairingFieldValue(chosen) === null) return { _tag: "refused" };
+  const url = buildPairingUrl(parsed.host, chosen);
+  return url.length === 0 || isAppShareNetworkPairInput(url)
+    ? { _tag: "refused" }
+    : { _tag: "url", url };
+}
+
+/**
+ * Fixed user-safe text for a native pairing failure. `null` means the person
+ * cancelled, so nothing is shown. Unknown codes get the generic line.
+ */
+export function appSharePairingErrorText(code: string): string | null {
+  switch (code) {
+    case "cancelled":
+      return null;
+    case "pairing-unavailable":
+      return m(msg("Pairing isn't available in this build."));
+    case "camera-unconfigured":
+      return m(msg("The camera isn't configured for scanning."));
+    case "denied":
+      return m(msg("Camera access was denied. Allow it in Settings, or pair from your Mac."));
+    case "timeout":
+      return m(msg("Pairing timed out. Try again."));
+    case "wrong-mac":
+      return m(msg("That code belongs to a different Mac."));
+    case "identity-mismatch":
+      return m(msg("The Mac's identity didn't match. Try again."));
+    case "not-paired":
+      return m(msg("The Mac isn't reachable. Make sure it shows the pairing screen."));
+    case "proof-rejected":
+      return m(msg("The Mac couldn't verify this device. Try again."));
+    case "invalid-request":
+      return m(msg("The pairing request was invalid. Try again."));
+    case "identity-unavailable":
+      return m(msg("This device's identity isn't available. Try again."));
+    case "bridge-unavailable":
+      return m(msg("The AppShare network isn't available in this build."));
+    case "busy":
+    case "refused-busy":
+      return m(msg("Your Mac is busy pairing with another device. Wait a moment and try again."));
+    case "refused-declined":
+      return m(msg("Your Mac declined the pairing."));
+    case "refused-expired":
+      return m(msg("The code expired. Show a new code on your Mac."));
+    case "refused-stopped":
+      return m(msg("The pairing screen on your Mac closed. Try again."));
+    case "refused-closed":
+      return m(msg("The Mac closed the connection. Try again."));
+    case "refused-code":
+      return m(msg("The Mac rejected the code. Try again."));
+    default:
+      return m(msg("Pairing didn't finish. Try again."));
+  }
 }
 
 export function extractPairingUrlFromQrPayload(payload: string): string {
@@ -95,16 +202,20 @@ export function extractPairingUrlFromQrPayload(payload: string): string {
   if (!trimmed) {
     throw new PairingQrPayloadEmptyError({});
   }
+  if (isAppShareNetworkPairInput(trimmed)) throw new PairingOfferRefusedError();
 
   try {
     const url = new URL(trimmed);
     if (url.protocol === "appshare:") {
       const pairingUrl = url.searchParams.get(MOBILE_PAIRING_URL_PARAM)?.trim() ?? "";
       if (pairingUrl.length > 0) {
+        if (isAppShareNetworkPairInput(pairingUrl)) throw new PairingOfferRefusedError();
         return pairingUrl;
       }
     }
-  } catch {}
+  } catch (error) {
+    if (Schema.is(PairingOfferRefusedError)(error)) throw error;
+  }
 
   return trimmed;
 }
