@@ -5,18 +5,24 @@ import {
   EnvironmentRegistry,
 } from "@t3tools/client-runtime/connection";
 import type { ConnectionTarget } from "@t3tools/client-runtime/connection";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import { AtomRegistry } from "effect/reactivity";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 
+import { scanPairing } from "./onboarding";
 import { layerConnection } from "./runtime";
 
 type Waiter = { readonly promise: Promise<void>; readonly resolve: () => void };
@@ -44,10 +50,11 @@ const shared = vi.hoisted(() => ({
   deliveries: [] as Array<Array<string>>,
   pairingAvailable: true,
   scanCalls: [] as Array<unknown>,
+  scanReplyFor: undefined as ((options: unknown) => string | Promise<string>) | undefined,
   scanReply: JSON.stringify({
     ok: true,
     peer: "mac-1-node",
-    appId: "0123456789ABCDEF",
+    appId: "0000000000000000",
     macKey: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     environmentId: "appshare-mac-1-node",
   }),
@@ -88,7 +95,9 @@ vi.mock("expo", () => ({
         isPairingAvailable: () => shared.pairingAvailable,
         scanAndPair: async (options: unknown) => {
           shared.scanCalls.push(options);
-          return shared.scanReply;
+          return shared.scanReplyFor === undefined
+            ? shared.scanReply
+            : await shared.scanReplyFor(options);
         },
       };
     }
@@ -136,7 +145,6 @@ vi.mock("../lib/runtime", async () => {
     Layer,
     Option,
     Ref,
-    SubscriptionRef,
     Persistence,
     ClientCapabilities,
     PullRequestRoutingPermissions,
@@ -153,7 +161,6 @@ vi.mock("../lib/runtime", async () => {
     import("effect/Layer"),
     import("effect/Option"),
     import("effect/Ref"),
-    import("effect/SubscriptionRef"),
     import("@t3tools/client-runtime/platform").then((m) => m.Persistence),
     import("@t3tools/client-runtime/platform").then((m) => m.ClientCapabilities),
     import("@t3tools/client-runtime/connection").then((m) => m.PullRequestRoutingPermissions),
@@ -333,10 +340,9 @@ vi.mock("./platform", async () => {
 });
 
 vi.mock("./background-activity", async () => {
-  const [Layer, BackgroundActivity] = await Promise.all([
-    import("effect/Layer"),
-    import("@t3tools/client-runtime/rpc").then((m) => m.BackgroundActivity),
-  ]);
+  const BackgroundActivity = await import("@t3tools/client-runtime/rpc").then(
+    (m) => m.BackgroundActivity,
+  );
   const activity = BackgroundActivity.makeBackgroundActivity({
     clientKind: "mobile",
     clientId: (await import("effect/Effect")).succeed("test-client"),
@@ -373,9 +379,10 @@ const awaitCondition = (label: string, condition: () => boolean) =>
     if (!condition()) return yield* Effect.die(new Error(`condition was not reached: ${label}`));
   });
 
-const APP_ID = "0123456789ABCDEF";
+const APP_ID = "0000000000000000";
 const MAC_KEY = "A".repeat(43);
 const ENVIRONMENT_ID = EnvironmentId.make("appshare-mac-1-node");
+const isAppShareError = Schema.is(AppShareConnection.AppShareError);
 
 const awaitState = (
   registry: EnvironmentRegistry.EnvironmentRegistry["Service"],
@@ -404,6 +411,7 @@ const resetRecorded = () => {
   shared.deliveries.length = 0;
   shared.pairingAvailable = true;
   shared.scanCalls.length = 0;
+  shared.scanReplyFor = undefined;
   shared.scanReply = JSON.stringify({
     ok: true,
     peer: "mac-1-node",
@@ -504,6 +512,80 @@ describe("mobile connection runtime", () => {
       expect(shared.opens).toHaveLength(2);
       yield* Scope.close(scope, Exit.void);
       shared.openMacKey = MAC_KEY;
+    }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("settles overlapping sheets on their own anchor, not the first flight", () =>
+    Effect.gen(function* () {
+      resetRecorded();
+      const gates = new Map<number, (reply: string) => void>();
+      const presented: Array<number> = [];
+      shared.scanReplyFor = (options) => {
+        const tag = (options as { readonly anchorTag: number }).anchorTag;
+        presented.push(tag);
+        return new Promise<string>((resolve) => gates.set(tag, resolve));
+      };
+      const registry = yield* Effect.acquireRelease(
+        Effect.sync(() => AtomRegistry.make()),
+        (registry) => Effect.sync(() => registry.dispose()),
+      );
+      const first = runAtomCommand(
+        registry,
+        scanPairing,
+        { anchorTag: 11 },
+        {
+          reportFailure: false,
+        },
+      );
+      const second = runAtomCommand(
+        registry,
+        scanPairing,
+        { anchorTag: 22 },
+        {
+          reportFailure: false,
+        },
+      );
+      yield* awaitCondition("both anchors presented", () => gates.size === 2);
+      // One shared flight would present only the first tag and hand its
+      // result to both callers; each sheet owns its own anchor.
+      expect(presented).toEqual([11, 22]);
+      gates.get(11)!(shared.scanReply);
+      gates.get(22)!(JSON.stringify({ ok: false, error: "busy" }));
+      const firstResult = yield* Effect.promise(() => first);
+      const secondResult = yield* Effect.promise(() => second);
+      expect(firstResult._tag).toBe("Success");
+      expect(secondResult._tag).toBe("Failure");
+      if (secondResult._tag === "Failure") {
+        const error = Cause.squash(secondResult.cause);
+        expect(isAppShareError(error) ? error.code : undefined).toBe("busy");
+      }
+    }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("rejects a Mac ID the pin does not produce before any registration", () =>
+    Effect.gen(function* () {
+      resetRecorded();
+      shared.scanReply = JSON.stringify({
+        ok: true,
+        peer: "mac-1-node",
+        // The all-zero pin's Mac ID is sixteen zeroes.
+        appId: "0123456789ABCDEF",
+        macKey: MAC_KEY,
+        environmentId: ENVIRONMENT_ID,
+      });
+      const scope = yield* Scope.make();
+      const context = yield* Layer.buildWithScope(layerConnection, scope);
+      const registry = Context.get(context, EnvironmentRegistry.EnvironmentRegistry);
+      const pairing = Context.get(context, AppShareConnection.AppSharePairing);
+      const error = yield* pairing.scan().pipe(
+        Effect.flatMap((paired) => ConnectionOnboarding.registerAppSharePairing(paired)),
+        Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
+        Effect.flip,
+      );
+      expect(isAppShareError(error) ? error.code : undefined).toBe("invalid-reply");
+      // The registration never ran: a lax decode would have saved here.
+      expect((yield* SubscriptionRef.get(registry.entries)).size).toBe(0);
+      yield* Scope.close(scope, Exit.void);
     }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
   );
 });

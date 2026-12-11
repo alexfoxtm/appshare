@@ -800,18 +800,50 @@ const PairingFailureEnvelope = Schema.Struct({
   error: Schema.String,
 });
 
+const decodePairingFailure = Schema.decodeUnknownOption(PairingFailureEnvelope, {
+  onExcessProperty: "error",
+});
+const decodePairingSuccess = Schema.decodeUnknownOption(PairingSuccessEnvelope, {
+  onExcessProperty: "error",
+});
+
+const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/**
+ * The Mac ID the Apple producer derives from a pin: Crockford base32 of the
+ * fingerprint's first ten bytes (80 bits), 16 characters. Mirrors
+ * `MacID.make(fingerprint:)` in RemoteIdentity.swift, which the host checks
+ * against the ID it claims before saving.
+ */
+function macIdFromPin(pin: Uint8Array): string {
+  let out = "";
+  let buffer = 0;
+  let bits = 0;
+  for (const byte of pin.subarray(0, 10)) {
+    buffer = (buffer << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      bits -= 5;
+      out += CROCKFORD[(buffer >>> bits) & 31];
+    }
+    buffer &= (1 << bits) - 1;
+  }
+  return out;
+}
+
 /**
  * A pin is the canonical base64url encoding of the Mac's 32-byte SPKI
  * fingerprint. Any 43 characters decode, so re-encoding is the only check that
  * the last sextet's padding bits are zero (the producer always emits this form).
+ * Returns the bytes only for that canonical form.
  */
-const isCanonicalPin = (value: string): boolean => {
+const canonicalPinBytes = (value: string): Uint8Array | null => {
   const decoded = Base64Url.decode(value);
-  return (
-    Result.isSuccess(decoded) &&
+  return Result.isSuccess(decoded) &&
     decoded.success.length === 32 &&
     Base64Url.encode(decoded.success) === value
-  );
+    ? decoded.success
+    : null;
 };
 
 export type PairingReply =
@@ -830,23 +862,25 @@ export function decodePairingReply(raw: string): PairingReply {
   } catch {
     return { _tag: "failure", code: "invalid-reply" };
   }
-  const failure = Schema.decodeUnknownOption(PairingFailureEnvelope, {
-    onExcessProperty: "error",
-  })(json);
+  const failure = decodePairingFailure(json);
   if (failure._tag === "Some") {
     return {
       _tag: "failure",
       code: SAFE_PAIRING_ERRORS.has(failure.value.error) ? failure.value.error : "invalid-reply",
     };
   }
-  const success = Schema.decodeUnknownOption(PairingSuccessEnvelope, {
-    onExcessProperty: "error",
-  })(json);
+  const success = decodePairingSuccess(json);
   if (success._tag === "None") return { _tag: "failure", code: "invalid-reply" };
   const value = success.value;
-  // The presenter derives the environment id from the peer. Any other value
-  // could overwrite an unrelated saved environment, so it is refused.
-  if (value.environmentId !== `appshare-${value.peer}` || !isCanonicalPin(value.macKey)) {
+  const pin = canonicalPinBytes(value.macKey);
+  // The presenter derives the environment id and the Mac ID from the pin and
+  // the peer. A mismatch could overwrite an unrelated environment or save a
+  // Mac that cannot prove the pin, so it is refused before registration.
+  if (
+    pin === null ||
+    value.environmentId !== `appshare-${value.peer}` ||
+    value.appId !== macIdFromPin(pin)
+  ) {
     return { _tag: "failure", code: "invalid-reply" };
   }
   return {
@@ -866,7 +900,18 @@ export const makePairingService = (native: AppShareNativePairing): AppSharePairi
     if (!pairingAvailable(native)) {
       return yield* pairingUnavailable();
     }
-    const raw = yield* fromNative("scanAndPair", () => native.scanAndPair!(options ?? {}));
+    const raw = yield* fromNative("scanAndPair", () => native.scanAndPair!(options ?? {})).pipe(
+      // A rejected bridge promise carries arbitrary native text. The scan
+      // boundary keeps the safe code and replaces the detail with fixed copy.
+      Effect.mapError(
+        (error) =>
+          new AppShareError({
+            op: "scanAndPair",
+            code: error.code,
+            detail: "The AppShare pairing screen did not answer.",
+          }),
+      ),
+    );
     const reply = decodePairingReply(raw);
     if (reply._tag === "failure") {
       return yield* new AppShareError({

@@ -31,9 +31,15 @@ export const scanPairing = createRuntimeCommand(connectionAtomRuntime, {
   scheduler: onboardingScheduler,
   concurrency: {
     mode: "singleFlight",
-    // The native screen is one presentation at a time; nothing secret enters the key.
+    // The native screen is one presentation at a time, and the anchor identifies
+    // the calling sheet: a shared scheduler must never hand one sheet's result
+    // to another. Nothing secret enters the key.
     key: (input: ScanPairingInput) =>
-      JSON.stringify([input.selectedPeer ?? null, input.expectedEnvironmentId ?? null]),
+      JSON.stringify([
+        input.anchorTag,
+        input.selectedPeer ?? null,
+        input.expectedEnvironmentId ?? null,
+      ]),
   },
   execute: Effect.fn("MobileConnection.scanPairing")(function* (input: ScanPairingInput) {
     const appShare = yield* Effect.serviceOption(AppShareConnection.AppSharePairing);

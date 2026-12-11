@@ -255,10 +255,18 @@ const registerPairingConnection = Effect.fn(
 
 const DIRECT_PAIRING_REQUEST_TIMEOUT_MS = 8_000;
 
+export type AppSharePairingSave =
+  | { readonly _tag: "registered"; readonly environmentId: EnvironmentId }
+  /** Native saved the Mac, but this app has no record of it. */
+  | { readonly _tag: "not-added"; readonly environmentId: EnvironmentId }
+  /** The record exists, but compatibility or enabling did not finish. */
+  | { readonly _tag: "partial"; readonly environmentId: EnvironmentId };
+
 /**
  * The fork's pairing: save the Mac's stable peer id and paired identity that
  * the native scan screen returned. The route keeps an https URL only for
- * display; dial and preflight use the saved peer id.
+ * display; dial and preflight use the saved peer id. Native has already saved
+ * the Mac when this runs, so a failure here never means the scan failed.
  */
 export const registerAppSharePairing = Effect.fn(
   "clientRuntime.connection.onboarding.registerAppSharePairing",
@@ -284,14 +292,30 @@ export const registerAppSharePairing = Effect.fn(
     credential: new BearerConnectionCredential({ token: paired.appId }),
   });
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-  if (!(yield* registry.register(registration, { knownAddressOnly: false }))) {
-    return environmentId;
-  }
-  yield* registry.setCompatibility(environmentId, null);
-  yield* registry
-    .setEnabled(environmentId, true)
-    .pipe(Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void }));
-  return environmentId;
+  const saved = yield* registry.register(registration, { knownAddressOnly: false }).pipe(
+    Effect.map((added) => (added ? ("added" as const) : ("existing" as const))),
+    Effect.orElseSucceed(() => "failed" as const),
+  );
+  if (saved === "failed") return { _tag: "not-added", environmentId } as const;
+  if (saved === "existing") return { _tag: "registered", environmentId } as const;
+  const compatible = yield* registry.setCompatibility(environmentId, null).pipe(
+    Effect.as("done" as const),
+    Effect.orElseSucceed(() => "failed" as const),
+  );
+  if (compatible === "failed") return { _tag: "partial", environmentId } as const;
+  const enabled = yield* registry.setEnabled(environmentId, true).pipe(
+    Effect.as("enabled" as const),
+    // A concurrent removal between the two writes leaves no record at all.
+    Effect.catchTags({
+      EnvironmentNotRegisteredError: () => Effect.succeed("removed" as const),
+    }),
+    Effect.orElseSucceed(() => "failed" as const),
+  );
+  return enabled === "removed"
+    ? ({ _tag: "not-added", environmentId } as const)
+    : enabled === "failed"
+      ? ({ _tag: "partial", environmentId } as const)
+      : ({ _tag: "registered", environmentId } as const);
 });
 
 /** Whether a host can bind a pairing code to this device's key and renew what it redeems. */

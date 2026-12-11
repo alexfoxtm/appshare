@@ -96,25 +96,26 @@ function setup(onClose: () => void = () => {}) {
   const container = document.createElement("div");
   const root = createRoot(container);
   act(() => root.render(<PairEnvironmentSheet onClose={onClose} />));
+  const button = (label: string) =>
+    [...container.querySelectorAll("button")].find(
+      (candidate) => candidate.textContent === label,
+    ) ?? null;
   return {
     container,
+    button,
     press: async (label: string) => {
-      const button = [...container.querySelectorAll("button")].find(
-        (candidate) => candidate.textContent === label,
-      );
-      if (button === undefined) throw new Error(`No button ${label}`);
+      const target = button(label);
+      if (target === null) throw new Error(`No button ${label}`);
       await act(async () => {
-        button.click();
+        target.click();
       });
     },
-    button: (label: string) =>
-      [...container.querySelectorAll("button")].find(
-        (candidate) => candidate.textContent === label,
-      ) ?? null,
     text: () => container.textContent ?? "",
     [Symbol.dispose]: () => act(() => root.unmount()),
   };
 }
+
+const registered = { _tag: "Success", value: { _tag: "registered", environmentId: "mac" } };
 
 afterEach(() => {
   harness.available = false;
@@ -125,32 +126,25 @@ afterEach(() => {
   harness.sheetDismissDisabled.length = 0;
 });
 
-it("has no text ingress and names no scan when the capability is absent", () => {
+it("has no text ingress and shows neutral unavailable copy when the capability is absent", () => {
   using sheet = setup();
   expect(sheet.container.querySelector("input, textarea")).toBeNull();
   expect(sheet.container.querySelectorAll("button")).toHaveLength(0);
-  expect(sheet.text()).toContain("Pair this device from your Mac.");
+  expect(sheet.text()).toContain("Pairing isn't available in this build.");
   expect(sheet.text()).not.toContain("Scan");
 });
 
-it("has no text ingress and mounts the anchor when the capability is true", () => {
-  harness.available = true;
-  using sheet = setup();
-  expect(sheet.container.querySelector("input, textarea")).toBeNull();
-  expect(sheet.text()).not.toContain("Address or pairing link");
-  expect(sheet.text()).not.toContain("Pairing code");
-});
-
-it("keeps Scan disabled until the anchor reports an exact positive int32 tag", () => {
+it("has no text ingress and hides Scan until the anchor reports an exact int32 tag", () => {
   harness.available = true;
   for (const tag of [null, 0, -1, 1.5, 2 ** 31, true, "5"]) {
     harness.anchorTag = tag;
     using sheet = setup();
-    expect(sheet.button("Scan your Mac's code")?.disabled, String(tag)).toBe(true);
+    expect(sheet.container.querySelector("input, textarea")).toBeNull();
+    expect(sheet.button("Scan your Mac's code"), String(tag)).toBeNull();
   }
   harness.anchorTag = 42;
   using sheet = setup();
-  expect(sheet.button("Scan your Mac's code")?.disabled).toBe(false);
+  expect(sheet.button("Scan your Mac's code")).not.toBeNull();
 });
 
 it("sends the mounted tag once, disables dismissal while pending and closes on success", async () => {
@@ -173,11 +167,29 @@ it("sends the mounted tag once, disables dismissal while pending and closes on s
   expect(harness.sheetDismissDisabled.at(-1)).toBe(true);
 
   await act(async () => {
-    resolve({ _tag: "Success", value: "appshare-mac-1-node" });
+    resolve(registered);
     await harness.pending;
   });
   expect(closed).toBe(1);
   expect(harness.sheetDismissDisabled.at(-1)).toBe(false);
+});
+
+it("guards two presses in one frame synchronously, before state re-renders", async () => {
+  harness.available = true;
+  harness.anchorTag = 42;
+  harness.pending = new Promise(() => {});
+  using sheet = setup();
+  const target = sheet.button("Scan your Mac's code")!;
+  // The React props handler, called twice without a render in between: this is
+  // the window the state-based disabled flag cannot cover.
+  const propsKey = Object.keys(target).find((key) => key.startsWith("__reactProps$"));
+  const onClick = (target as unknown as Record<string, { onClick: () => void }>)[propsKey!]!
+    .onClick;
+  await act(async () => {
+    onClick();
+    onClick();
+  });
+  expect(harness.scanCalls).toHaveLength(1);
 });
 
 it("shows fixed anchor copy and never the native code", async () => {
@@ -200,16 +212,41 @@ it("shows fixed anchor copy and never the native code", async () => {
   expect(sheet.text()).not.toContain("native text");
 });
 
-it("keeps a genuinely saved Mac truthful when the JS record fails", async () => {
-  const Cause = await import("effect/Cause");
+it("keeps a genuinely saved Mac truthful when the JS record is missing", async () => {
   harness.available = true;
   harness.anchorTag = 42;
-  harness.result = { _tag: "Failure", cause: Cause.fail(new Error("registry lease lost")) };
+  harness.result = { _tag: "Success", value: { _tag: "not-added", environmentId: "mac" } };
   using sheet = setup();
   await sheet.press("Scan your Mac's code");
   expect(sheet.text()).toContain(
-    "Your Mac is saved on this device but wasn't added. Scan again to finish.",
+    "Your Mac is saved on this device but wasn't added. Ask your Mac for a new code and scan again.",
   );
   expect(sheet.text()).not.toContain("Connected");
-  expect(sheet.text()).not.toContain("registry lease lost");
+});
+
+it("says setup did not finish when the record exists but enabling failed", async () => {
+  harness.available = true;
+  harness.anchorTag = 42;
+  harness.result = { _tag: "Success", value: { _tag: "partial", environmentId: "mac" } };
+  using sheet = setup();
+  await sheet.press("Scan your Mac's code");
+  expect(sheet.text()).toContain("Your Mac is saved and added, but setup didn't finish.");
+  expect(sheet.text()).not.toContain("Connected");
+});
+
+it("stays silent on an interrupt and generic on a defect", async () => {
+  const Cause = await import("effect/Cause");
+  harness.available = true;
+  harness.anchorTag = 42;
+  harness.result = { _tag: "Failure", cause: Cause.interrupt(0) };
+  using interrupted = setup();
+  await interrupted.press("Scan your Mac's code");
+  expect(interrupted.text()).not.toContain("saved");
+  expect(interrupted.text()).not.toContain("didn't finish");
+
+  harness.result = { _tag: "Failure", cause: Cause.die(new Error("boom")) };
+  using defect = setup();
+  await defect.press("Scan your Mac's code");
+  expect(defect.text()).toContain("Pairing didn't finish. Try again.");
+  expect(defect.text()).not.toContain("boom");
 });

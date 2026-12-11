@@ -158,7 +158,7 @@ describe("AppShare connection seam", () => {
         return JSON.stringify({
           ok: true,
           peer: "mac-1",
-          appId: "0123456789ABCDEF",
+          appId: "0000000000000000",
           macKey: "A".repeat(43),
           environmentId: "appshare-mac-1",
         });
@@ -170,12 +170,31 @@ describe("AppShare connection seam", () => {
       );
       expect(yield* pairing.scan({ anchorTag: 42, copy: { cancel: "Cancel" } })).toEqual({
         peer: "mac-1",
-        appId: "0123456789ABCDEF",
+        appId: "0000000000000000",
         macKey: "A".repeat(43),
         environmentId: "appshare-mac-1",
       });
       // Only safe options cross to native: no URL, code, digits or answer.
       expect(calls).toEqual([{ anchorTag: 42, copy: { cancel: "Cancel" } }]);
+    });
+  });
+
+  it.effect("keeps a rejected bridge message out of the scan error", () => {
+    const native: AppShare.AppShareNativePairing = {
+      isPairingAvailable: () => true,
+      scanAndPair: async () => {
+        throw new Error("native text with a secret-like value");
+      },
+    };
+    return Effect.gen(function* () {
+      const pairing = yield* AppShare.AppSharePairing.pipe(
+        Effect.provide(AppShare.layerPairingFromNative(native)),
+      );
+      const error = yield* pairing.scan({ anchorTag: 7 }).pipe(Effect.flip);
+      expect(error.code).toBe("bridge-unavailable");
+      expect(error.detail).toBe("The AppShare pairing screen did not answer.");
+      expect(error.detail).not.toContain("native text");
+      expect(error.message).not.toContain("native text");
     });
   });
 
@@ -215,7 +234,7 @@ describe("AppShare connection seam", () => {
     const success = {
       ok: true,
       peer: "mac-1-node",
-      appId: "0123456789ABCDEF",
+      appId: "0000000000000000",
       macKey: "A".repeat(43),
       environmentId: "appshare-mac-1-node",
     };
@@ -223,8 +242,26 @@ describe("AppShare connection seam", () => {
       _tag: "paired",
       result: {
         peer: "mac-1-node",
-        appId: "0123456789ABCDEF",
+        appId: "0000000000000000",
         macKey: "A".repeat(43),
+        environmentId: "appshare-mac-1-node",
+      },
+    });
+    // 32 bytes of 0xFF: Crockford of the first ten bytes is sixteen `Z`s.
+    expect(
+      AppShare.decodePairingReply(
+        JSON.stringify({
+          ...success,
+          appId: "ZZZZZZZZZZZZZZZZ",
+          macKey: `${"_".repeat(42)}8`,
+        }),
+      ),
+    ).toEqual({
+      _tag: "paired",
+      result: {
+        peer: "mac-1-node",
+        appId: "ZZZZZZZZZZZZZZZZ",
+        macKey: `${"_".repeat(42)}8`,
         environmentId: "appshare-mac-1-node",
       },
     });
@@ -233,6 +270,8 @@ describe("AppShare connection seam", () => {
       { ...success, environmentId: "appshare-other" },
       { ...success, macKey: `${"A".repeat(42)}B` },
       { ...success, macKey: "key-1" },
+      // The Mac ID is not the one the pin's first ten bytes produce.
+      { ...success, appId: "0123456789ABCDEF" },
       { ...success, appId: "app-1" },
       { ...success, peer: "" },
       { ...success, ok: false, error: "cancelled" },
@@ -285,7 +324,7 @@ describe("AppShare connection seam", () => {
         JSON.stringify({
           ok: true,
           peer: "mac-1",
-          appId: "0123456789ABCDEF",
+          appId: "0000000000000000",
           macKey: "A".repeat(43),
           environmentId: "appshare-mac-1",
         }),
