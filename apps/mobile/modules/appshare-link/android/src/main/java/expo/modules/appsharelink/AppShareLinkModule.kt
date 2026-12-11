@@ -79,6 +79,7 @@ private class LinkSessions(
         sessions[sessionId] = Session(transport)
         pending[sessionId] = mutableMapOf()
       }
+      transport.start()
       promise.resolve(
         envelope(
           true,
@@ -94,6 +95,8 @@ private class LinkSessions(
       promise.resolve(envelope(false, "identity-mismatch"))
     } catch (error: AlpnRefused) {
       promise.resolve(envelope(false, "alpn-refused"))
+    } catch (error: IdentityUnverified) {
+      promise.resolve(envelope(false, "identity-unverified"))
     } catch (error: java.net.SocketTimeoutException) {
       promise.resolve(envelope(false, "timeout"))
     } catch (error: java.net.ConnectException) {
@@ -108,9 +111,31 @@ private class LinkSessions(
   }
 
   fun subscribe(session: String, subscription: String, request: String) {
-    val id = send(session, request, stream = true, promise = null) ?: return
+    val json = try {
+      JSONObject(request)
+    } catch (_: Exception) {
+      return
+    }
+    var id = -1
     synchronized(lock) {
-      sessions[session]?.subscriptions?.put(id, subscription)
+      val entry = sessions[session] ?: return
+      nextId += 1
+      id = nextId
+      entry.subscriptions[id] = subscription
+    }
+    try {
+      sendFrame(
+        session,
+        JSONObject()
+          .put("id", id)
+          .put("method", json.optString("method"))
+          .put("payload", json.opt("payload") ?: JSONObject.NULL)
+          .put("stream", true),
+      )
+    } catch (_: Exception) {
+      synchronized(lock) {
+        sessions[session]?.subscriptions?.remove(id)
+      }
     }
   }
 
@@ -166,14 +191,20 @@ private class LinkSessions(
         .put("method", json.optString("method"))
         .put("payload", json.opt("payload") ?: JSONObject.NULL)
       if (stream) outgoing.put("stream", true)
-      entry.transport.send(outgoing.toString().toByteArray())
+      try {
+        entry.transport.send(outgoing.toString().toByteArray())
+      } catch (_: Exception) {
+        if (promise != null) pending[session]?.remove(id)
+        promise?.resolve(envelope(false, "session-closed"))
+        return null
+      }
       return id
     }
   }
 
-  private fun sendFrame(session: String, object: JSONObject) {
+  private fun sendFrame(session: String, frame: JSONObject) {
     val transport = synchronized(lock) { sessions[session]?.transport } ?: return
-    transport.send(object.toString().toByteArray())
+    transport.send(frame.toString().toByteArray())
   }
 
   private fun receive(session: String, frame: ByteArray) {
@@ -206,10 +237,12 @@ private class LinkSessions(
 
   private fun end(session: String) {
     var waiting: Map<Int, Promise> = emptyMap()
+    var transport: LinkTransport? = null
     synchronized(lock) {
-      sessions.remove(session)
+      transport = sessions.remove(session)?.transport
       waiting = pending.remove(session) ?: emptyMap()
     }
+    transport?.close()
     for (promise in waiting.values) {
       promise.resolve(envelope(false, "session-closed"))
     }

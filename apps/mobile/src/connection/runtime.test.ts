@@ -7,21 +7,21 @@ import {
 } from "@t3tools/client-runtime/connection";
 import { describe, expect, it, vi } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
-import * as Socket from "effect/socket/Socket";
+import * as Exit from "effect/Exit";
+import * as Scope from "effect/Scope";
 
 import { layerAppShare } from "./runtime";
 
 const recorded = vi.hoisted(() => ({
   opens: [] as Array<string>,
-  webSockets: 0,
+  closes: [] as Array<string>,
 }));
 
 vi.mock("react-native", () => ({
   NativeModules: {
     AppShareNetwork: {
       call: async (request: string) => {
-        const parsed = JSON.parse(request) as { op?: string };
+        const parsed = JSON.parse(request) as { op?: string; handle?: string };
         if (parsed.op === "dial") {
           return JSON.stringify({
             ok: true,
@@ -30,6 +30,7 @@ vi.mock("react-native", () => ({
             token: "ab".repeat(32),
           });
         }
+        if (parsed.op === "close") recorded.closes.push(`engine:${parsed.handle}`);
         return JSON.stringify({ ok: true });
       },
     },
@@ -57,15 +58,18 @@ vi.mock("expo", () => ({
           request: async () => JSON.stringify({ ok: true, reply: {} }),
           subscribe: () => {},
           unsubscribe: () => {},
-          close: async () => JSON.stringify({ ok: true }),
+          close: async (session: string) => {
+            recorded.closes.push(`session:${session}`);
+            return JSON.stringify({ ok: true });
+          },
           addListener: () => ({ remove() {} }),
         }
       : null,
 }));
 
 vi.mock("../lib/runtime", async () => {
-  const Layer = await import("effect/Layer");
-  return { layer: Layer.empty };
+  const NativeWebSocket = await import("../native/nativeWebSocket");
+  return { layer: NativeWebSocket.layer };
 });
 
 vi.mock("./platform", async () => {
@@ -103,27 +107,33 @@ const PREPARED: PreparedConnection = {
 };
 
 describe("mobile connection runtime", () => {
-  it.effect("opens the AppShare session and never constructs the upstream WebSocket", () => {
-    const layerWebSocket = Layer.succeed(
-      Socket.WebSocketConstructor,
-      (() => {
-        recorded.webSockets += 1;
+  it.effect("opens through AppShare and never constructs the production WebSocket", () => {
+    let webSockets = 0;
+    const original = globalThis.WebSocket;
+    globalThis.WebSocket = class {
+      constructor() {
+        webSockets += 1;
         throw new Error("the upstream WebSocket must not be constructed");
-      }) as unknown as Socket.WebSocketConstructor["Service"],
-    );
+      }
+    } as unknown as typeof WebSocket;
     return Effect.gen(function* () {
-      const factory = yield* RpcSessionFactory.pipe(
-        Effect.provide(AppShareRpcSession.layer),
-        Effect.provide(layerAppShare),
-        Effect.provide(layerWebSocket),
-      );
-      const session = yield* factory.connect(PREPARED).pipe(Effect.scoped);
+      const factory = yield* RpcSessionFactory.pipe(Effect.provide(AppShareRpcSession.layer), Effect.provide(layerAppShare));
+      const scope = yield* Scope.make();
+      const session = yield* factory.connect(PREPARED).pipe(Scope.provide(scope));
       yield* session.probe;
       expect(recorded.opens).toHaveLength(1);
       expect(recorded.opens[0]).toContain('"port":50123');
       expect(recorded.opens[0]).toContain('"appId":"app-1"');
       expect(recorded.opens[0]).toContain('"macKey":"key-1"');
-      expect(recorded.webSockets).toBe(0);
-    });
+      expect(webSockets).toBe(0);
+      yield* Scope.close(scope, Exit.void);
+      expect(recorded.closes).toEqual(["session:s1", "engine:bridge-1"]);
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          globalThis.WebSocket = original;
+        }),
+      ),
+    );
   });
 });

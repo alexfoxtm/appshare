@@ -60,6 +60,7 @@ private final class LinkSessions {
                 sessions[sessionId] = Session(transport: transport)
                 pending[sessionId] = [:]
                 lock.unlock()
+                transport.start()
                 promise.resolve(envelope(ok: true, extra: [
                     "session": sessionId,
                     "macKey": record.fingerprint,
@@ -77,14 +78,50 @@ private final class LinkSessions {
     }
 
     func request(session: String, request: String, promise: Promise) {
-        send(session: session, request: request, stream: false, promise: promise)
+        guard let body = requestBody(request) else {
+            promise.resolve(envelope(ok: false, error: "invalid-request"))
+            return
+        }
+        lock.lock()
+        guard sessions[session] != nil else {
+            lock.unlock()
+            promise.resolve(envelope(ok: false, error: "session-closed"))
+            return
+        }
+        nextId += 1
+        let id = nextId
+        pending[session]?[id] = promise
+        lock.unlock()
+        do {
+            try sendFrame(session: session, object: ["id": id, "method": body["method"] ?? "", "payload": body["payload"] ?? NSNull()])
+        } catch {
+            lock.lock()
+            pending[session]?.removeValue(forKey: id)
+            lock.unlock()
+            promise.resolve(envelope(ok: false, error: "session-closed"))
+        }
     }
 
     func subscribe(session: String, subscription: String, request: String) {
-        guard let id = send(session: session, request: request, stream: true, promise: nil) else { return }
+        guard let body = requestBody(request) else { return }
         lock.lock()
+        guard sessions[session] != nil else {
+            lock.unlock()
+            return
+        }
+        nextId += 1
+        let id = nextId
         sessions[session]?.subscriptions[id] = subscription
         lock.unlock()
+        var object: [String: Any] = ["id": id, "method": body["method"] ?? "", "payload": body["payload"] ?? NSNull(), "stream": true]
+        do {
+            try sendFrame(session: session, object: object)
+        } catch {
+            lock.lock()
+            sessions[session]?.subscriptions.removeValue(forKey: id)
+            lock.unlock()
+        }
+        object.removeAll()
     }
 
     func unsubscribe(session: String, subscription: String) {
@@ -93,7 +130,7 @@ private final class LinkSessions {
         if let id { sessions[session]?.subscriptions.removeValue(forKey: id) }
         lock.unlock()
         guard let id else { return }
-        sendFrame(session: session, object: ["id": id, "cancel": true])
+        try? sendFrame(session: session, object: ["id": id, "cancel": true])
     }
 
     func close(_ session: String, promise: Promise) {
@@ -108,47 +145,19 @@ private final class LinkSessions {
         promise.resolve(envelope(ok: true))
     }
 
-    @discardableResult
-    private func send(
-        session: String,
-        request: String,
-        stream: Bool,
-        promise: Promise?
-    ) -> Int? {
-        guard let data = request.data(using: .utf8),
-              let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else {
-            promise?.resolve(envelope(ok: false, error: "invalid-request"))
-            return nil
-        }
-        lock.lock()
-        guard sessions[session] != nil else {
-            lock.unlock()
-            promise?.resolve(envelope(ok: false, error: "session-closed"))
-            return nil
-        }
-        nextId += 1
-        let id = nextId
-        if let promise { pending[session]?[id] = promise }
-        lock.unlock()
-        var object: [String: Any] = [
-            "id": id,
-            "method": body["method"] ?? "",
-            "payload": body["payload"] ?? NSNull(),
-        ]
-        if stream { object["stream"] = true }
-        sendFrame(session: session, object: object)
-        return id
+    private func requestBody(_ request: String) -> [String: Any]? {
+        guard let data = request.data(using: .utf8) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 
-    private func sendFrame(session: String, object: [String: Any]) {
+    private func sendFrame(session: String, object: [String: Any]) throws {
         lock.lock()
         let transport = sessions[session]?.transport
         lock.unlock()
         guard let transport,
               let data = try? JSONSerialization.data(withJSONObject: object)
-        else { return }
-        transport.send(data)
+        else { throw LinkError.closed }
+        try transport.send(data)
     }
 
     private func receive(session: String, frame: Data) {
@@ -177,9 +186,10 @@ private final class LinkSessions {
 
     private func end(session: String) {
         lock.lock()
-        sessions.removeValue(forKey: session)
+        let transport = sessions.removeValue(forKey: session)?.transport
         let waiting = pending.removeValue(forKey: session) ?? [:]
         lock.unlock()
+        transport?.close()
         for promise in waiting.values {
             promise.resolve(envelope(ok: false, error: "session-closed"))
         }

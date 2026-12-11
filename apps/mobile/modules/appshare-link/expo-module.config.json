@@ -2,7 +2,7 @@
   "platforms": ["apple", "android"],
   "apple": {
     "modules": ["AppShareLinkModule"],
-    "podspecPath": "AppShareLink.podspec"
+    "podspecPath": "ios/AppShareLink.podspec"
   },
   "android": {
     "modules": ["expo.modules.appsharelink.AppShareLinkModule"]

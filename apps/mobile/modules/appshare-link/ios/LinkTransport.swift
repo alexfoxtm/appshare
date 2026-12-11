@@ -19,6 +19,8 @@ enum LinkError: Error {
     case tlsFailed
     case timeout
     case closed
+    case tooLarge
+    case storage
 }
 
 enum LinkConstantTime {
@@ -54,6 +56,41 @@ enum LinkFingerprint {
     }
 }
 
+/// The verify block's decision, kept where the open can read it after the
+/// handshake fails. A verify block that returns false is not itself an error.
+final class LinkVerification {
+    private let lock = NSLock()
+    private var presentedValue: String?
+    private var matchedValue = false
+
+    func record(presented: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let presented else { return }
+        presentedValue = presented
+        matchedValue = false
+    }
+
+    func recordMatch(presented: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        presentedValue = presented
+        matchedValue = true
+    }
+
+    var presented: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return presentedValue
+    }
+
+    var matched: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return matchedValue
+    }
+}
+
 enum LinkTLS {
     static let serverName = "appshare"
     static let alpn = "appshare-rpc/1"
@@ -61,6 +98,7 @@ enum LinkTLS {
     static func options(
         identity: SecIdentity,
         expectedFingerprint: String,
+        verification: LinkVerification,
         queue: DispatchQueue
     ) -> NWProtocolTLS.Options {
         let options = NWProtocolTLS.Options()
@@ -77,10 +115,17 @@ enum LinkTLS {
             guard let leaf = peerLeaf(metadata),
                   let fingerprint = LinkFingerprint.of(leaf)
             else {
+                verification.record(presented: nil)
                 complete(false)
                 return
             }
-            complete(LinkConstantTime.equal(fingerprint, expectedFingerprint))
+            if LinkConstantTime.equal(fingerprint, expectedFingerprint) {
+                verification.recordMatch(presented: fingerprint)
+                complete(true)
+            } else {
+                verification.record(presented: fingerprint)
+                complete(false)
+            }
         }, queue)
         return options
     }
@@ -131,12 +176,13 @@ final class ProofFramer: NWProtocolFramerImplementation {
 
     func start(framer: NWProtocolFramer.Instance) -> NWProtocolFramer.StartResult {
         framer.async {
-            guard let token = framer.options[Self.tokenKey] as? Data, token.count == 32,
+            guard var token = framer.options[Self.tokenKey] as? Data, token.count == 32,
                   let tls = framer.options[Self.tlsKey] as? NWProtocolTLS.Options
             else {
                 framer.markFailed(error: .posix(.EINVAL))
                 return
             }
+            framer.options[Self.tokenKey] = nil
             do {
                 try framer.prependApplicationProtocol(options: tls)
             } catch {
@@ -144,6 +190,7 @@ final class ProofFramer: NWProtocolFramerImplementation {
                 return
             }
             framer.writeOutput(data: token)
+            token.resetBytes(in: 0..<token.count)
             framer.passThroughInput()
             framer.passThroughOutput()
             framer.markReady()
@@ -166,12 +213,15 @@ final class ProofFramer: NWProtocolFramerImplementation {
 /// One authenticated duplex to the Mac. Frames are a 4-byte big-endian length
 /// and that many bytes of UTF-8 JSON, in both directions.
 final class LinkTransport {
-    private static let maxFrame = 4 * 1024 * 1024
+    static let maxFrame = 4 * 1024 * 1024
+    static let deadlineSeconds = 20.0
     private let connection: NWConnection
     private let queue: DispatchQueue
     private var buffer = Data()
     private let onFrame: (Data) -> Void
     private let onEnd: () -> Void
+    private let stateLock = NSLock()
+    private var closed = false
 
     private init(
         connection: NWConnection,
@@ -185,6 +235,38 @@ final class LinkTransport {
         self.onEnd = onEnd
     }
 
+    private final class OpenGate {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Void, Error>?
+        private var settled: Result<Void, Error>?
+
+        func wait() async throws {
+            try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void, Error>) in
+                lock.lock()
+                if let settled {
+                    lock.unlock()
+                    next.resume(with: settled)
+                    return
+                }
+                continuation = next
+                lock.unlock()
+            }
+        }
+
+        func settle(_ result: Result<Void, Error>) {
+            lock.lock()
+            guard settled == nil else {
+                lock.unlock()
+                return
+            }
+            settled = result
+            let next = continuation
+            continuation = nil
+            lock.unlock()
+            next?.resume(with: result)
+        }
+    }
+
     static func open(
         port: UInt16,
         proof: Data,
@@ -194,14 +276,19 @@ final class LinkTransport {
         onFrame: @escaping (Data) -> Void,
         onEnd: @escaping () -> Void
     ) async throws -> LinkTransport {
-        let tls = LinkTLS.options(identity: identity, expectedFingerprint: expectedFingerprint, queue: queue)
+        let verification = LinkVerification()
+        let tls = LinkTLS.options(
+            identity: identity,
+            expectedFingerprint: expectedFingerprint,
+            verification: verification,
+            queue: queue
+        )
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.enableKeepalive = true
         tcp.keepaliveIdle = 5
         tcp.keepaliveInterval = 2
         tcp.keepaliveCount = 3
-        tcp.connectionTimeout = 10
         let parameters = ProofFramer.parameters(token: proof, tls: tls, tcp: tcp)
         parameters.serviceClass = .interactiveVideo
         guard let endpointPort = NWEndpoint.Port(rawValue: port) else { throw LinkError.invalidRequest }
@@ -210,30 +297,62 @@ final class LinkTransport {
             port: endpointPort,
             using: parameters
         )
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            var settled = false
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    if !settled { settled = true; continuation.resume() }
-                case .failed, .cancelled:
-                    if !settled { settled = true; continuation.resume(throwing: LinkError.bridgeRefused) }
-                default:
-                    break
+        let gate = OpenGate()
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                if verification.presented == nil {
+                    connection.cancel()
+                    gate.settle(.failure(LinkError.identityUnverified))
+                } else if !verification.matched {
+                    connection.cancel()
+                    gate.settle(.failure(LinkError.identityMismatch))
+                } else {
+                    gate.settle(.success(()))
                 }
+            case .failed(let error):
+                connection.cancel()
+                if case .tls(let status) = error, status == -9838 {
+                    gate.settle(.failure(LinkError.alpnRefused))
+                } else if let _ = verification.presented {
+                    gate.settle(.failure(verification.matched ? LinkError.tlsFailed : LinkError.identityMismatch))
+                } else if case .tls = error {
+                    gate.settle(.failure(LinkError.identityUnverified))
+                } else {
+                    gate.settle(.failure(LinkError.bridgeRefused))
+                }
+            case .cancelled:
+                gate.settle(.failure(LinkError.closed))
+            default:
+                break
             }
-            connection.start(queue: queue)
         }
+        // One monotonic deadline covers TCP, the proof and the whole TLS handshake.
+        queue.asyncAfter(deadline: .now() + deadlineSeconds) {
+            connection.cancel()
+            gate.settle(.failure(LinkError.timeout))
+        }
+        connection.start(queue: queue)
+        try await gate.wait()
         if LinkTLS.negotiatedALPN(connection) != LinkTLS.alpn {
             connection.cancel()
             throw LinkError.alpnRefused
         }
-        let transport = LinkTransport(connection: connection, queue: queue, onFrame: onFrame, onEnd: onEnd)
-        transport.read()
-        return transport
+        return LinkTransport(connection: connection, queue: queue, onFrame: onFrame, onEnd: onEnd)
     }
 
-    func send(_ frame: Data) {
+    /// Starts the reader. The owner installs the session first, so an immediate
+    /// EOF can never run against an empty table.
+    func start() {
+        read()
+    }
+
+    func send(_ frame: Data) throws {
+        guard frame.count <= Self.maxFrame else {
+            close()
+            onEnd()
+            throw LinkError.tooLarge
+        }
         var length = UInt32(frame.count).bigEndian
         var outbound = Data(bytes: &length, count: 4)
         outbound.append(frame)
@@ -241,7 +360,11 @@ final class LinkTransport {
     }
 
     func close() {
-        connection.cancel()
+        stateLock.lock()
+        let alreadyClosed = closed
+        closed = true
+        stateLock.unlock()
+        if !alreadyClosed { connection.cancel() }
     }
 
     private func read() {
@@ -249,15 +372,16 @@ final class LinkTransport {
             guard let self else { return }
             if let data { buffer.append(data) }
             while buffer.count >= 4 {
-                let header = [UInt8](buffer.prefix(4))
+                let start = buffer.startIndex
+                let header = [UInt8](buffer[start..<(start + 4)])
                 let length = Int(header[0]) << 24 | Int(header[1]) << 16 | Int(header[2]) << 8 | Int(header[3])
                 if length == 0 || length > Self.maxFrame {
-                    connection.cancel()
+                    close()
                     onEnd()
                     return
                 }
-                if buffer.count < 4 + length { break }
-                let frame = buffer.subdata(in: 4..<(4 + length))
+                guard buffer.count >= 4 + length else { break }
+                let frame = buffer.subdata(in: (start + 4)..<(start + 4 + length))
                 buffer.removeFirst(4 + length)
                 onFrame(frame)
             }

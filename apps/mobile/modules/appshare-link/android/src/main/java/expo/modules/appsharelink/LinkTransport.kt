@@ -26,6 +26,7 @@ import kotlin.concurrent.thread
 
 class PinRefused(val presented: String?) : Exception("the Mac presented another key")
 class AlpnRefused(val got: String?) : Exception("the Mac answered ALPN ${got ?: "none"}")
+class IdentityUnverified : Exception("the Mac key was not verified")
 
 class LinkTransport private constructor(
   private val socket: SSLSocket,
@@ -35,11 +36,21 @@ class LinkTransport private constructor(
   private val output = DataOutputStream(socket.outputStream)
 
   fun send(frame: ByteArray) {
+    if (frame.size > MAX_FRAME) {
+      close()
+      onEnd()
+      throw IllegalStateException("frame too large")
+    }
     synchronized(this) {
       output.writeInt(frame.size)
       output.write(frame)
       output.flush()
     }
+  }
+
+  /** Starts the reader. The owner installs the session first. */
+  fun start() {
+    readLoop()
   }
 
   fun close() {
@@ -62,6 +73,10 @@ class LinkTransport private constructor(
         }
       } catch (_: Exception) {
       } finally {
+        try {
+          socket.close()
+        } catch (_: Exception) {
+        }
         onEnd()
       }
     }
@@ -71,7 +86,7 @@ class LinkTransport private constructor(
     const val ALPN = "appshare-rpc/1"
     const val SERVER_NAME = "appshare"
     const val HANDSHAKE_MS = 20_000
-    private const val MAX_FRAME = 4 * 1024 * 1024
+    internal const val MAX_FRAME = 4 * 1024 * 1024
 
     fun open(
       port: Int,
@@ -83,10 +98,13 @@ class LinkTransport private constructor(
     ): LinkTransport {
       require(port in 1..65535 && proof.size == 32)
       val raw = Socket()
+      val deadline = System.nanoTime() + HANDSHAKE_MS * 1_000_000L
+      fun remaining(): Int = (((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1)).toInt()
+      val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
       try {
         raw.tcpNoDelay = true
-        raw.connect(InetSocketAddress("127.0.0.1", port), HANDSHAKE_MS)
-        raw.soTimeout = HANDSHAKE_MS
+        raw.connect(InetSocketAddress("127.0.0.1", port), remaining())
+        raw.soTimeout = remaining()
         // The bridge consumes these bytes locally before AppShare TLS starts.
         raw.getOutputStream().apply {
           write(proof)
@@ -97,21 +115,41 @@ class LinkTransport private constructor(
         val context = SSLContext.getInstance("TLSv1.3")
         context.init(arrayOf(IdentityKeyManager(identity)), arrayOf(trust), null)
         val socket = context.socketFactory.createSocket(raw, SERVER_NAME, port, true) as SSLSocket
-        val parameters = socket.sslParameters
-        parameters.protocols = arrayOf("TLSv1.3")
-        parameters.applicationProtocols = arrayOf(ALPN)
-        parameters.serverNames = listOf(SNIHostName(SERVER_NAME))
-        parameters.endpointIdentificationAlgorithm = null
-        socket.sslParameters = parameters
+        val watchdog = Thread {
+          try {
+            Thread.sleep(remaining().toLong())
+            timedOut.set(true)
+            raw.close()
+          } catch (_: Exception) {
+          }
+        }
+        watchdog.isDaemon = true
+        watchdog.start()
         try {
+          val parameters = socket.sslParameters
+          parameters.protocols = arrayOf("TLSv1.3")
+          parameters.applicationProtocols = arrayOf(ALPN)
+          parameters.serverNames = listOf(SNIHostName(SERVER_NAME))
+          parameters.endpointIdentificationAlgorithm = null
+          socket.sslParameters = parameters
+          socket.soTimeout = remaining()
           socket.startHandshake()
         } catch (error: Exception) {
           trust.refused?.let { throw PinRefused(it) }
+          if (isNoAlpn(error)) throw AlpnRefused(null)
+          if (trust.unverified) throw IdentityUnverified()
           throw error
+        } finally {
+          watchdog.interrupt()
         }
+        if (timedOut.get()) throw java.net.SocketTimeoutException("open timed out")
         trust.refused?.let {
           socket.close()
           throw PinRefused(it)
+        }
+        if (trust.presented == null) {
+          socket.close()
+          throw IdentityUnverified()
         }
         val negotiated = socket.applicationProtocol
         if (negotiated != ALPN) {
@@ -119,14 +157,13 @@ class LinkTransport private constructor(
           throw AlpnRefused(negotiated)
         }
         socket.soTimeout = 0
-        val transport = LinkTransport(socket, onFrame, onEnd)
-        transport.readLoop()
-        return transport
+        return LinkTransport(socket, onFrame, onEnd)
       } catch (error: Exception) {
         try {
           raw.close()
         } catch (_: Exception) {
         }
+        if (timedOut.get()) throw java.net.SocketTimeoutException("open timed out")
         throw error
       }
     }
@@ -134,6 +171,12 @@ class LinkTransport private constructor(
     internal fun fingerprint(certificate: X509Certificate): String {
       val digest = MessageDigest.getInstance("SHA-256").digest(certificate.publicKey.encoded)
       return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+    }
+
+    private fun isNoAlpn(error: Exception): Boolean {
+      val text = "${error.message} ${error.cause?.message}"
+      return text.contains("no application protocol", ignoreCase = true) ||
+        text.contains("no_application_protocol", ignoreCase = true)
     }
 
     internal fun equal(left: String, right: String): Boolean {
@@ -182,9 +225,13 @@ class LinkTransport private constructor(
   ) : X509ExtendedTrustManager() {
     @Volatile var presented: String? = null
     @Volatile var refused: String? = null
+    @Volatile var unverified = false
 
     private fun check(chain: Array<out X509Certificate>?) {
-      val leaf = chain?.firstOrNull() ?: throw CertificateException("no certificate")
+      val leaf = chain?.firstOrNull() ?: run {
+        unverified = true
+        throw CertificateException("no certificate")
+      }
       val fingerprint = fingerprint(leaf)
       presented = fingerprint
       if (!equal(fingerprint, expected)) {

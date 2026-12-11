@@ -1,4 +1,4 @@
-import type { AppShareNativeSession } from "@t3tools/client-runtime/connection";
+import { AppShareConnection } from "@t3tools/client-runtime/connection";
 import { requireOptionalNativeModule } from "expo";
 
 interface AppShareLinkEvent {
@@ -25,7 +25,7 @@ let nextSubscription = 0;
  * The AppShare link transport. It is the only producer of session ids in
  * production; without the native module there is no session at all.
  */
-export function appShareLink(): AppShareNativeSession | undefined {
+export function appShareLink(): AppShareConnection.AppShareNativeSession | undefined {
   const native = requireOptionalNativeModule<AppShareLinkModule>("AppShareLink");
   if (native === null) return undefined;
   return {

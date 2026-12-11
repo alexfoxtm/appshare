@@ -8,7 +8,7 @@ Pod::Spec.new do |s|
   s.author = { 'AppShare' => 'support@appshare.dev' }
   s.platforms = { :ios => '17.0' }
   s.source = { :path => '.' }
-  s.source_files = 'ios/**/*.swift'
+  s.source_files = '*.swift'
   s.frameworks = 'Network', 'Security', 'CryptoKit'
   s.swift_version = '5.9'
   s.dependency 'ExpoModulesCore'
