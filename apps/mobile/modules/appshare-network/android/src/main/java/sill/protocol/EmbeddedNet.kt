@@ -7,10 +7,15 @@ import java.net.Socket
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermission
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+
+/** Bound for waiting on one logout's terminal evidence; past it the outcome is unknown. */
+private const val LOGOUT_WAIT_MS = 10_000L
 
 class NetError(val code: String) : Exception(code)
 
@@ -73,6 +78,61 @@ data class AccountSnapshot(
         }
     }
 }
+
+/**
+ * Terminal evidence for one exact logout request, tied by [generation].
+ * [Pending] means the request had not finished when the caller stopped
+ * waiting: it is an unknown outcome, never a success.
+ */
+sealed interface LogoutOutcome {
+    val generation: Long
+
+    data class Removed(
+        override val generation: Long,
+        val failure: String,
+        val remoteRevoked: Boolean,
+    ) : LogoutOutcome
+
+    data class Failed(override val generation: Long) : LogoutOutcome
+
+    data class Pending(override val generation: Long) : LogoutOutcome
+
+    /** The safe JS envelope; only [Removed] carries a completed local removal. */
+    fun toPayload(): Map<String, Any?> = when (this) {
+        is Removed -> linkedMapOf(
+            "ok" to true,
+            "completed" to true,
+            "generation" to generation,
+            "state" to "stopped",
+            "failure" to failure,
+            "remoteRevoked" to remoteRevoked,
+        )
+        is Failed -> linkedMapOf(
+            "ok" to false,
+            "error" to "logout-state",
+            "completed" to true,
+            "generation" to generation,
+        )
+        is Pending -> linkedMapOf(
+            "ok" to true,
+            "pending" to true,
+            "generation" to generation,
+        )
+    }
+}
+
+/**
+ * Local account facts projected with one published snapshot, so the
+ * generation cannot disagree with the state it describes. [accountSaved] is
+ * the caller's consent/account-directory fact: a stopped node is not a
+ * signed-out node.
+ */
+data class ManagementStatus(
+    val accountSaved: Boolean,
+    val canSignOut: Boolean,
+    val failure: String?,
+    val generation: Long,
+)
 
 object EmbeddedIds {
     fun isStable(id: String): Boolean =
@@ -308,43 +368,80 @@ class EmbeddedController(
         }
     }
 
-    @Synchronized
-    fun logout() {
-        loginGeneration.incrementAndGet()
-        alive = false
-        val ticket = epoch.incrementAndGet()
-        val dir = configuredDir
-        exec.execute {
-            clearLogin()
-            restoreEnabled = false
-            val saved = runCatching { saveAccountEnabled(false) }.isSuccess
-            releaseHeld()
-            val remoteRevoked = try {
-                if (dir.isNullOrBlank()) throw NetError("invalid-installation")
-                prepare()
-                net.logout(dir, role)
-            } catch (_: Throwable) {
-                stopNode()
-                publish(AccountSnapshot("error", null, null, null, emptyList(), "logout-state", false), ticket)
-                return@execute
+    /**
+     * Runs one logout and waits boundedly for its own terminal outcome. The
+     * engine work stays on the serial executor; this thread only waits.
+     *
+     * A failed local removal keeps the account directory and the auto-start
+     * consent intact: only a completed engine logout clears them. A request
+     * superseded by a newer operation reports [LogoutOutcome.Pending], and a
+     * timeout never stands in for a completed request.
+     */
+    fun logout(timeoutMs: Long = LOGOUT_WAIT_MS): LogoutOutcome {
+        val done = CountDownLatch(1)
+        val outcome = AtomicReference<LogoutOutcome>()
+        synchronized(this) {
+            loginGeneration.incrementAndGet()
+            alive = false
+            val ticket = epoch.incrementAndGet()
+            outcome.set(LogoutOutcome.Pending(ticket))
+            val dir = configuredDir
+            exec.execute {
+                try {
+                    clearLogin()
+                    restoreEnabled = false
+                    releaseHeld()
+                    val remoteRevoked = try {
+                        if (dir.isNullOrBlank()) throw NetError("invalid-installation")
+                        prepare()
+                        net.logout(dir, role)
+                    } catch (_: Throwable) {
+                        stopNode()
+                        publish(AccountSnapshot("error", null, null, null, emptyList(), "logout-state", false), ticket)
+                        outcome.set(LogoutOutcome.Failed(ticket))
+                        return@execute
+                    }
+                    nodeStarted = false
+                    stopNode()
+                    if (epoch.get() != ticket) return@execute
+                    val saved = runCatching { saveAccountEnabled(false) }.isSuccess
+                    val failure = when {
+                        !saved -> "logout-preference"
+                        remoteRevoked -> "signed-out"
+                        else -> "remote-revocation-unconfirmed"
+                    }
+                    publish(AccountSnapshot(
+                        state = "stopped",
+                        name = null,
+                        account = null,
+                        tailnet = null,
+                        peers = emptyList(),
+                        failure = failure,
+                        remoteRevoked = remoteRevoked,
+                    ), ticket)
+                    outcome.set(LogoutOutcome.Removed(ticket, failure, remoteRevoked))
+                } finally {
+                    done.countDown()
+                }
             }
-            nodeStarted = false
-            stopNode()
-            if (epoch.get() != ticket) return@execute
-            publish(AccountSnapshot(
-                state = "stopped",
-                name = null,
-                account = null,
-                tailnet = null,
-                peers = emptyList(),
-                failure = when {
-                    !saved -> "logout-preference"
-                    remoteRevoked -> "signed-out"
-                    else -> "remote-revocation-unconfirmed"
-                },
-                remoteRevoked = remoteRevoked,
-            ), ticket)
         }
+        try {
+            done.await(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        return outcome.get()
+    }
+
+    /** One published snapshot's local account facts; see [ManagementStatus]. */
+    fun managementStatus(accountSaved: Boolean): ManagementStatus {
+        val current = published
+        return ManagementStatus(
+            accountSaved = accountSaved,
+            canSignOut = current.state.canSignOut,
+            failure = current.state.failure,
+            generation = current.epoch,
+        )
     }
 
     fun pollNow() { val ticket = epoch.get(); exec.execute { pollOnce(ticket) } }

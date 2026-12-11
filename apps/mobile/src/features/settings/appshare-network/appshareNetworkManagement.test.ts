@@ -5,15 +5,41 @@ import { appShareNetworkContentPadding } from "./appshareNetworkLayout";
 import {
   accountStateOf,
   createAppShareNetworkManagement,
+  signOutAvailable,
   type AppShareNetworkNative,
 } from "./appshareNetworkManagement";
 
-it("shows sign-out for a signed-in account and only reports sign-out after status agrees", async () => {
+it("keeps a saved account across a stopped node and signs out only on matching completion evidence", async () => {
   const requests: string[] = [];
   const replies = [
-    JSON.stringify({ ok: true, state: "running", account: "alex@example.com", name: "Galaxy" }),
-    JSON.stringify({ ok: true, acknowledged: true }),
-    JSON.stringify({ ok: true, state: "stopped", peers: [] }),
+    // Backgrounded or not-yet-started node: stopped, but the account is saved.
+    JSON.stringify({
+      ok: true,
+      state: "stopped",
+      peers: [],
+      accountSaved: true,
+      canSignOut: false,
+      generation: 4,
+    }),
+    // Android completion envelope for this exact logout request.
+    JSON.stringify({
+      ok: true,
+      completed: true,
+      generation: 5,
+      state: "stopped",
+      failure: "signed-out",
+      remoteRevoked: true,
+    }),
+    // Authoritative status from the same generation, after removal.
+    JSON.stringify({
+      ok: true,
+      state: "stopped",
+      peers: [],
+      accountSaved: false,
+      canSignOut: false,
+      failure: "signed-out",
+      generation: 5,
+    }),
   ];
   const savedMacs: string[] = [];
   const native = {
@@ -50,12 +76,9 @@ it("shows sign-out for a signed-in account and only reports sign-out after statu
   });
 
   const read = await management.readStatus();
-  expect(read).toEqual({
-    kind: "status",
-    status: { state: "running", account: "alex@example.com", name: "Galaxy" },
-  });
   if (read.kind !== "status") throw new Error("expected status");
   expect(accountStateOf(read.status)).toBe("signed-in");
+  expect(signOutAvailable(read.status)).toBe(true);
 
   const outcome = await management.signOut();
   expect(outcome.kind).toBe("signed-out");
@@ -72,24 +95,63 @@ it("shows sign-out for a signed-in account and only reports sign-out after statu
   expect(savedMacs).toEqual([]);
 });
 
-it("reports unavailable or failed native without inventing an account or a sign-out", async () => {
+it("preserves the account on failed removal and never confirms without matching evidence", async () => {
+  const replies = [
+    // Android terminal failure: local removal failed, account kept.
+    JSON.stringify({ ok: false, error: "logout-state", completed: true, generation: 9 }),
+    JSON.stringify({
+      ok: true,
+      state: "error",
+      peers: [],
+      accountSaved: true,
+      canSignOut: true,
+      failure: "logout-state",
+      generation: 9,
+    }),
+    // Apple-style bare acknowledgement, then an ambiguous stopped status.
+    JSON.stringify({ ok: true }),
+    JSON.stringify({ ok: true, state: "stopped", peers: [] }),
+    // A completed request whose reread is an older generation is stale.
+    JSON.stringify({ ok: true, completed: true, generation: 12 }),
+    JSON.stringify({
+      ok: true,
+      state: "stopped",
+      peers: [],
+      failure: "signed-out",
+      generation: 11,
+    }),
+    // A completed request with no readable authoritative answer.
+    JSON.stringify({ ok: true, completed: true, generation: 13 }),
+    "not-json",
+  ];
+  const management = createAppShareNetworkManagement(() => ({
+    call: async () =>
+      replies.shift() ?? JSON.stringify({ ok: false, error: "unexpected" }),
+  }));
+
+  const failed = await management.signOut();
+  expect(failed.kind).toBe("failed");
+  if (failed.kind !== "failed") throw new Error("expected failed");
+  expect(failed.status).not.toBeNull();
+  expect(failed.status && accountStateOf(failed.status)).toBe("unknown");
+  // The native retry stays reachable even though the account label is unknown.
+  expect(signOutAvailable(failed.status)).toBe(true);
+
+  // Neither a bare acknowledgement nor an old generation may become success.
+  expect((await management.signOut()).kind).toBe("pending");
+  expect((await management.signOut()).kind).toBe("pending");
+  expect((await management.signOut()).kind).toBe("pending");
+});
+
+it("treats a missing or unsupported native API as unavailable", async () => {
   const absent = createAppShareNetworkManagement(() => undefined);
   expect(absent.isAvailable()).toBe(false);
   expect(await absent.readStatus()).toEqual({ kind: "unavailable" });
   expect(await absent.signOut()).toEqual({ kind: "unavailable" });
 
-  const broken = createAppShareNetworkManagement(() => ({
-    call: async (request: string) =>
-      request === JSON.stringify({ op: "logout" })
-        ? JSON.stringify({ ok: true, acknowledged: true })
-        : "not-json",
+  const unsupported = createAppShareNetworkManagement(() => ({
+    call: async () => JSON.stringify({ ok: false, error: "unsupported-os" }),
   }));
-  expect(broken.isAvailable()).toBe(true);
-
-  const read = await broken.readStatus();
-  expect(read.kind).toBe("failed");
-
-  // A logout acknowledgement with an unreadable status is not a sign-out.
-  const outcome = await broken.signOut();
-  expect(outcome.kind).toBe("failed");
+  expect(await unsupported.readStatus()).toEqual({ kind: "unavailable" });
+  expect(await unsupported.signOut()).toEqual({ kind: "unavailable" });
 });

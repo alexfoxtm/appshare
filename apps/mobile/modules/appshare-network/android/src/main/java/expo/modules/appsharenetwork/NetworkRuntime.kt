@@ -204,8 +204,9 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
       authURL = null
       coordinator.cancelAll("logged-out")
       dialer.cancelPending()
-      controller.logout()
-      acknowledged()
+      // Waits boundedly for this exact request's terminal evidence; a queued
+      // acknowledgement is never returned as a completed logout.
+      controller.logout().toPayload()
     }
     else -> PairingCodes.failureMap(NetworkCallPolicy.NOT_ALLOWED)
   }
@@ -232,6 +233,7 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
 
   private fun statusPayload(): Map<String, Any?> {
     val status = snapshotStatus()
+    val facts = controller.managementStatus(consent.exists())
     return linkedMapOf<String, Any?>(
       "ok" to true,
       "state" to status.state,
@@ -242,6 +244,13 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
       "account" to status.account,
       "authURL" to status.authURL,
       "remoteRevoked" to status.remoteRevoked,
+      // A stopped node is not a signed-out node: local presence, the native
+      // sign-out marker and this snapshot's generation are reported apart
+      // from `state` so JS never has to infer them.
+      "accountSaved" to facts.accountSaved,
+      "canSignOut" to facts.canSignOut,
+      "failure" to facts.failure,
+      "generation" to facts.generation,
     ).filterValues { it != null }
   }
 
