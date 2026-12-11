@@ -19,46 +19,16 @@ struct MirrorLayerEligibility {
   }
 }
 
-/// Real renderer-driver logic for the Apple mirror (W3).
-///
-/// No UIKit, no main actor, no session: the owning view assigns the image on
-/// main and confirms; the driver owns the grant/sequence/slot/ack contract.
-/// The macOS offline harness tests this file directly with a stand-in image
-/// object; production passes `CGImage`.
-///
-/// Contract:
-/// - One attachment identity: every successful bind mints a fresh nonce.
-///   Offers, commits and ACKs carry it; anything with a stale nonce is
-///   rejected. A rebind of the same grant after revoke is a new attachment,
-///   so media, cleanup and ACKs from the old attachment can never act on
-///   the new one — even across a same-grant rehost.
-/// - Duplicate bind of the currently attached grant is idempotent (returns
-///   the current nonce, keeps watermark and image).
-/// - One latest bounded UI slot: `offer` replaces the pending image (the
-///   older image is released by the replace); per-offer main jobs are never
-///   queued — at most one scheduled drain exists (`claimDrain`), so a
-///   blocked main thread accumulates nothing.
-/// - ACK from actual assignment only: `offer` never reports readiness. The
-///   caller assigns the taken image to the layer, then `confirmCommit`
-///   revalidates the exact token + nonce + grant + sequence and returns the
-///   ack payload only when the assignment is still current. The caller
-///   invokes the session ack outside this lock.
-/// - Revoke is exact: only the currently attached (grant, nonce) pair
-///   clears. A stale detach returns false and changes nothing.
-/// - Failed conversion counts and preserves: a nil image leaves the policy
-///   and the pending slot untouched, so a rejected/failed newer conversion
-///   never clears an older accepted image and never ACKs.
-/// - No sync UIKit work from private serialization: every method only
-///   touches lock-protected values and returns. Layer mutation happens on
-///   main, outside the lock, between take and confirm.
-final class MirrorRenderDriver {
+/// Holds one pending image and metadata for the latest confirmed assignment.
+/// The main thread owns layer mutation. The lock covers attachment, sequence
+/// and drain ownership across the decoder and main queues.
+final class MirrorRenderDriver: @unchecked Sendable {
   struct Commit {
     let grant: MirrorPictureGrantTag
     let nonce: UInt64
     let sequence: UInt64
     let size: MirrorGeometry.Size
     let image: AnyObject
-    let token: UInt64
   }
 
   struct Ack {
@@ -70,8 +40,9 @@ final class MirrorRenderDriver {
 
   private let lock = NSLock()
   private var policy = MirrorPicturePolicy()
-  private var attachToken: UInt64 = 0
+  private var attachToken: UInt64?
   private var pending: Commit?
+  private var ready: Ack?
   private var drainScheduled = false
   private var _conversionFailures = 0
   private var _confirmedAcks = 0
@@ -80,19 +51,7 @@ final class MirrorRenderDriver {
   var confirmedAcks: Int { lock.withLock { _confirmedAcks } }
   var hasPending: Bool { lock.withLock { pending != nil } }
   var activeGrant: MirrorPictureGrantTag? { lock.withLock { policy.activeGrant } }
-  var currentToken: UInt64 { lock.withLock { attachToken } }
-  /// The current attachment nonce, adopted from the lifecycle owner's bind.
-  /// Revoke advances it past the revoked nonce so outstanding commits fail
-  /// their checks; the next bind adopts the lifecycle's fresh nonce.
-  var attachmentNonce: UInt64 { lock.withLock { attachToken } }
-
-  /// Bind a grant under an attachment nonce minted by the lifecycle owner
-  /// (`MirrorIngressAdmission`). Idempotent: rebinding the current
-  /// (grant, nonce) pair returns false and keeps the watermark and image.
-  /// Otherwise adopts the new attachment: drops the pending image,
-  /// restarts the watermark and records the nonce, so media, cleanup and
-  /// ACKs from the old attachment can never act on the new one — even
-  /// across a same-grant rehost, which carries a fresh nonce.
+  /// Adopt the ingress nonce. A duplicate bind preserves the existing image.
   @discardableResult
   func bind(tag: MirrorPictureGrantTag, nonce: UInt64) -> Bool {
     lock.withLock {
@@ -100,30 +59,23 @@ final class MirrorRenderDriver {
       policy.revokeAll()
       _ = policy.attach(grant: tag)
       pending = nil
+      ready = nil
       attachToken = nonce
       return true
     }
   }
 
-  /// Revoke only when the expected (grant, nonce) pair is still the current
-  /// attachment. A stale detach returns false and changes nothing, so it
-  /// can never clear a replacement — including a same-grant rehost, which
-  /// carries a fresh nonce.
+  /// A stale cleanup cannot clear a replacement.
   @discardableResult
   func revoke(expectedTag: MirrorPictureGrantTag, expectedNonce: UInt64) -> Bool {
     lock.withLock {
       guard policy.activeGrant == expectedTag, attachToken == expectedNonce else { return false }
       policy.revokeAll()
       pending = nil
-      attachToken &+= 1
+      ready = nil
+      attachToken = nil
       return true
     }
-  }
-
-  /// True only while revoked (no active grant) at exactly this token: a
-  /// stale cleanup whose token no longer matches must not clear the layer.
-  func isCleared(token: UInt64) -> Bool {
-    lock.withLock { policy.activeGrant == nil && attachToken == token }
   }
 
   /// Offer an already-converted image for an attachment. False when the
@@ -143,7 +95,7 @@ final class MirrorRenderDriver {
       }
       guard nonce == attachToken else { return false }
       guard policy.offer(grant: tag, sequence: sequence) else { return false }
-      pending = Commit(grant: tag, nonce: nonce, sequence: sequence, size: size, image: image, token: attachToken)
+      pending = Commit(grant: tag, nonce: nonce, sequence: sequence, size: size, image: image)
       return true
     }
   }
@@ -175,29 +127,56 @@ final class MirrorRenderDriver {
   /// attachment, grant and latest sequence before touching the layer.
   func checkCommit(_ commit: Commit) -> Bool {
     lock.withLock {
-      commit.token == attachToken
-        && commit.nonce == attachToken
+      commit.nonce == attachToken
         && policy.activeGrant == commit.grant
         && policy.lastSequence == commit.sequence
     }
   }
 
-  /// Post-assignment confirmation: returns the ack payload only when the
-  /// assignment is still the current attachment, grant and latest sequence.
-  /// The caller invokes the session ack outside this lock.
+  /// Keep only the last confirmed assignment for when the host becomes ready.
+  @discardableResult
   func confirmCommit(_ commit: Commit) -> Ack? {
     lock.withLock {
-      guard commit.token == attachToken,
-        commit.nonce == attachToken,
-        policy.activeGrant == commit.grant,
+      guard commit.nonce == attachToken, policy.activeGrant == commit.grant,
         policy.lastSequence == commit.sequence
-      else {
-        drainScheduled = pending != nil
-        return nil
-      }
+      else { return nil }
       _confirmedAcks += 1
-      drainScheduled = pending != nil
-      return Ack(grant: commit.grant, nonce: commit.nonce, sequence: commit.sequence, size: commit.size)
+      let ack = Ack(grant: commit.grant, nonce: commit.nonce, sequence: commit.sequence, size: commit.size)
+      ready = ack
+      return ack
+    }
+  }
+
+  func takeReadyCandidate() -> Ack? {
+    lock.withLock {
+      guard let ready, isLatest(ready) else { return nil }
+      self.ready = nil
+      return ready
+    }
+  }
+
+  func deferReadyCandidate(_ ack: Ack) {
+    lock.withLock {
+      guard isLatest(ack), ready == nil else { return }
+      ready = ack
+    }
+  }
+
+  private func isLatest(_ ack: Ack) -> Bool {
+    ack.nonce == attachToken && policy.activeGrant == ack.grant && policy.lastSequence == ack.sequence
+  }
+
+  /// Superseded commits count toward the same budget as successful ones.
+  /// Keep the claim for the successor turn, or release it when the slot is empty.
+  func drainTurn(_ apply: (Commit) -> Void) -> Bool {
+    for _ in 0..<4 {
+      guard let commit = takeCommit() else { return false }
+      apply(commit)
+    }
+    return lock.withLock {
+      if pending != nil { return true }
+      drainScheduled = false
+      return false
     }
   }
 }

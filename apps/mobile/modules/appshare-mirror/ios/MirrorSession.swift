@@ -44,6 +44,7 @@ final class MirrorSession {
   var onFirstFrame: ((Int, MirrorGeometry.Size, AppShareMirrorView.ShareTarget) -> Void)?
   var onPictureSizeChanged: ((Int, MirrorGeometry.Size) -> Void)?
   var onShareEnded: (() -> Void)?
+  var viewCallbackOwner: UUID?
 
   var onCapturePointerRelease: (() -> Data?)?
   private(set) var lastFrame: (id: Int, size: MirrorGeometry.Size, target: AppShareMirrorView.ShareTarget)?
@@ -92,9 +93,16 @@ final class MirrorSession {
   private var reservedGeneration: String?
   private var desiredViewport: MirrorViewportMessage?
   private var committedViewport: MirrorViewportMessage?
+  private var updatePictureBinding: (@MainActor (PictureGrant?) -> Bool)?
 
   init(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
     self.decoder = decoder
+  }
+
+  // One owner for this session's lifetime, including all connection epochs.
+  func installPictureBinding(_ update: @escaping @MainActor (PictureGrant?) -> Bool) {
+    precondition(updatePictureBinding == nil && connectEpoch == 0)
+    updatePictureBinding = update
   }
 
   func connect(macId: String, macName: String) async throws -> [String: String] {
@@ -185,6 +193,7 @@ final class MirrorSession {
     reservedGeneration = nil
     let hadPicture = lastFrame != nil
     runningPicture = nil
+    _ = updatePictureBinding?(nil)
     lastFrame = nil
     pictureSequence = nil
     committedViewport = nil
@@ -222,31 +231,36 @@ final class MirrorSession {
 
   private func applyHostState(_ modes: MirrorViewerModeState, owner: Int) {
     let mirror = modes.active == "mirror" ? modes.mirror : nil
-    if let pending = pendingShare, pending.sent,
+    if let accepted = pendingShare?.grant, mirror?.pictureScope != accepted.scope {
+      // A positive replacement already retired the running attachment.
+      closeConnection(expectedEpoch: owner, reason: "refused", error: .notOffered)
+      return
+    }
+    if let pending = pendingShare, pending.grant == nil, pending.sent,
       ContinuousClock.now < pending.deadline, modes.generation != pending.request.generation
     {
-      if let mirror, matches(mirror, request: pending.request) {
-        if let grant = pending.grant, mirror.pictureScope != grant.scope {
-          closeConnection(expectedEpoch: owner, reason: "refused", error: .notOffered)
-          return
-        }
-        pendingShare?.grant = mirror.pictureScope.map {
-          PictureGrant(owner: owner, generation: pending.generation, scope: $0)
-        }
-      } else if modes.note != nil {
-        if mirror != nil, runningPicture == nil || mirror?.pictureScope != runningPicture?.scope {
+      if modes.note != nil {
+        guard mirror?.pictureScope == runningPicture?.scope, mirror == nil || runningPicture != nil else {
           closeConnection(expectedEpoch: owner, reason: "refused", error: .notOffered)
           return
         }
         settleShare(.notOffered)
-        if runningPicture == nil {
-          share = .none
-        } else {
+        if let runningPicture {
+          if updatePictureBinding?(runningPicture) == false {
+            closeConnection(expectedEpoch: owner, reason: "refused", error: .notOffered)
+            return
+          }
           enqueueViewport(replay: true)
+        } else {
+          share = .none
         }
-      } else if pending.grant != nil {
-        closeConnection(expectedEpoch: owner, reason: "refused", error: .notOffered)
-        return
+      } else if let mirror, let scope = mirror.pictureScope, matches(mirror, request: pending.request) {
+        let grant = PictureGrant(owner: owner, generation: pending.generation, scope: scope)
+        pendingShare?.grant = grant
+        if updatePictureBinding?(grant) == false {
+          closeConnection(expectedEpoch: owner, reason: "refused", error: .notOffered)
+          return
+        }
       }
     }
     if let pending = pendingRegrant, pending.sent, pending.picture == runningPicture,
@@ -271,6 +285,7 @@ final class MirrorSession {
   func shareScreen(displayId: String?, control: Bool? = nil) async throws {
     try await performShareOperation { id, continuation in
       guard link != nil else { throw MirrorModuleError.notConnected }
+      guard pendingShare?.grant == nil else { throw MirrorModuleError.notOffered }
       guard let list = windowList, mirrorEligibility(list).share == .viewerMode,
         let request = mirrorViewerModeRequest(windowList: list, displayId: displayId, control: control ?? false),
         let payload = try? JSONEncoder().encode(request),
@@ -412,6 +427,12 @@ final class MirrorSession {
     }
   }
 
+  func requestKeyframe(origin: PictureGrant, isCurrent: @escaping @MainActor () -> Bool) {
+    enqueueWrite(.keyframeRequest, payload: nil, authorize: { session, _ in
+      session.pictureGrant(owner: origin.owner) == origin && isCurrent()
+    })
+  }
+
   /// The adapter may tag new media only with a grant from this owner; the
   /// surface acknowledges that exact tag after accepting a decoded pixel.
   func pictureGrant(owner: Int) -> PictureGrant? {
@@ -426,10 +447,11 @@ final class MirrorSession {
     return runningPicture?.scope == scope ? runningPicture : nil
   }
 
-  func surfaceAccepted(_ grant: PictureGrant, sequence: UInt64, size: MirrorGeometry.Size) {
+  @discardableResult
+  func surfaceAccepted(_ grant: PictureGrant, sequence: UInt64, size: MirrorGeometry.Size) -> Bool {
     guard pictureGrant(owner: grant.owner) == grant,
       size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0
-    else { return }
+    else { return false }
     if pendingShare != nil {
       let target = AppShareMirrorView.ShareTarget.screen
       let id = frameId
@@ -437,17 +459,19 @@ final class MirrorSession {
       runningPicture = grant
       pictureSequence = sequence
       lastFrame = (id, size, target)
-      share = .sharingScreen(picture: size)
       settleShare(nil)
+      share = .sharingScreen(picture: size)
+      guard pictureGrant(owner: grant.owner) == grant else { return true }
       enqueueViewport(replay: true)
       onFirstFrame?(id, size, target)
     } else if let last = lastFrame, let pictureSequence, sequence > pictureSequence {
       self.pictureSequence = sequence
-      guard last.size != size else { return }
+      guard last.size != size else { return true }
       lastFrame = (last.id, size, last.target)
       share = last.target == .window ? .sharingWindow(app: "", title: "", picture: size) : .sharingScreen(picture: size)
-      onPictureSizeChanged?(last.id, size)
+      if pictureGrant(owner: grant.owner) == grant { onPictureSizeChanged?(last.id, size) }
     }
+    return true
   }
 
   func paneDidChange(_ pane: MirrorGeometry.Size, fps: Int, localCursor: Bool) {
