@@ -3,11 +3,13 @@ import type { NativeSyntheticEvent, ViewProps } from "react-native";
 
 import type { Hinge, HingeOrientation } from "./AndroidHingeObserver";
 
-interface NativeHinge {
+/** One `onHingeChange` payload: dp geometry in view space plus the window-space origin. */
+export interface NativeHinge {
   readonly orientation?: HingeOrientation;
   readonly x?: number;
   readonly y?: number;
   readonly windowX?: number;
+  readonly windowY?: number;
   readonly width?: number;
   readonly height?: number;
 }
@@ -18,8 +20,16 @@ interface ObserverProps extends ViewProps {
 
 const Observer = requireNativeView<ObserverProps>("T3FoldPosture");
 
-function toHinge(event: NativeHinge): Hinge | null {
-  const { orientation, x, y, width, height } = event;
+/**
+ * The callback adaptation: one native payload becomes the view-space hinge and, when the
+ * window-space axes are present, the window-space hinge. Both rectangles keep the orientation
+ * and only differ in their origin. A clear payload (`{}`) maps both to null.
+ */
+export function hingeFromNativeEvent(event: NativeHinge): {
+  readonly hinge: Hinge | null;
+  readonly windowHinge: Hinge | null;
+} {
+  const { orientation, x, y, width, height, windowX, windowY } = event;
   if (
     orientation === undefined ||
     x === undefined ||
@@ -27,9 +37,14 @@ function toHinge(event: NativeHinge): Hinge | null {
     width === undefined ||
     height === undefined
   ) {
-    return null;
+    return { hinge: null, windowHinge: null };
   }
-  return { orientation, x, y, width, height };
+  const hinge = { orientation, x, y, width, height };
+  return {
+    hinge,
+    windowHinge:
+      windowX === undefined || windowY === undefined ? null : { ...hinge, x: windowX, y: windowY },
+  };
 }
 
 /**
@@ -44,9 +59,8 @@ export function AndroidHingeObserver(props: {
     <Observer
       pointerEvents="none"
       onHingeChange={({ nativeEvent }) => {
-        const hinge = toHinge(nativeEvent);
-        const windowX = nativeEvent.windowX;
-        props.onChange(hinge, hinge && windowX !== undefined ? { ...hinge, x: windowX } : null);
+        const { hinge, windowHinge } = hingeFromNativeEvent(nativeEvent);
+        props.onChange(hinge, windowHinge);
       }}
       style={{ position: "absolute", top: 0, bottom: 0, left: 0, right: 0 }}
     />

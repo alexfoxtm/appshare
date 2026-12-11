@@ -142,8 +142,9 @@ class T3FoldPostureView(
 
 /**
  * The fold-to-event mapping, kept free of Android types so the JVM test can call it directly.
- * Coordinates are dp in the observing view's space; `windowX` is the crease's left edge in
- * window space, which overlays anchored to the window need.
+ * Coordinates are dp in the observing view's space; `windowX` and `windowY` are the crease's
+ * position in window space, taken from the same bounds snapshot, which overlays anchored to the
+ * window need.
  */
 internal object T3FoldPosture {
   /** A hinge sensor reports the angle; without one, the platform's half-opened state decides. */
@@ -164,6 +165,7 @@ internal object T3FoldPosture {
     "x" to (left - originX) / density,
     "y" to (top - originY) / density,
     "windowX" to left / density,
+    "windowY" to top / density,
     "width" to (right - left) / density,
     "height" to (bottom - top) / density
   )

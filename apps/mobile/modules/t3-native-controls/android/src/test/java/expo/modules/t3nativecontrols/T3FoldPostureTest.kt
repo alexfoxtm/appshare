@@ -23,13 +23,15 @@ class T3FoldPostureTest {
     val tabletop = T3FoldPosture.hingeEvent(
       orientation = "horizontal",
       left = 0, top = 1200, right = 1080, bottom = 1240,
-      originX = 0, originY = 0, density = 3f
+      originX = 40, originY = 100, density = 2f
     )
     assertEquals("horizontal", tabletop.getValue("orientation"))
-    assertEquals(0f, tabletop.getValue("x") as Float, 0.001f)
-    assertEquals(400f, tabletop.getValue("y") as Float, 0.001f)
-    assertEquals(360f, tabletop.getValue("width") as Float, 0.001f)
-    assertEquals(40f / 3f, tabletop.getValue("height") as Float, 0.001f)
+    assertEquals(-20f, tabletop.getValue("x") as Float, 0.001f)
+    assertEquals(550f, tabletop.getValue("y") as Float, 0.001f)
+    assertEquals(0f, tabletop.getValue("windowX") as Float, 0.001f)
+    assertEquals(600f, tabletop.getValue("windowY") as Float, 0.001f)
+    assertEquals(540f, tabletop.getValue("width") as Float, 0.001f)
+    assertEquals(20f, tabletop.getValue("height") as Float, 0.001f)
   }
 
   @Test
