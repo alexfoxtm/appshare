@@ -72,15 +72,23 @@ Expo surface (all safe; no raw secrets, tokens or URLs cross):
 - `getMacs() -> String`: JSON array of `{peer, macId, name}`. Labels and
   stable IDs only.
 - `pairingState() -> String`: `{phase, code?, mac?, error?}` for the native
-  compare card. `code` is the six-digit comparison (shown openly on the Mac
-  too); it is UI text, not a secret. The single-use prompt ID the card
-  answers with is native-only (`PairingCoordinator.currentPrompt()` /
-  `answer(prompt:accepted:)`): it never crosses the Expo boundary, and a
-  stale ID answers nothing.
-- `acceptComparison()`, `declineComparison()`, `cancelPairing()`: the
-  person's answer and cancellation. Booleans only; late answers are dropped.
+  compare card. Diagnostics only. `code` is the six-digit comparison (shown
+  openly on the Mac too); it is UI text, not a secret.
 - `forgetPairing(peer:)`, `resetPairings()`: record removal (reset also
-  forgets the device key and cancels any attempt).
+  forgets the device key and cancels any attempt). A forget naming the
+  live attempt's peer cancels it and settles its observer `cancelled`:
+  a forget beats an in-flight pair.
+
+There is deliberately no JS answer or cancel path (both platforms use
+native-owned confirmation): the person's answer and dismissal are
+native-only, through the single-use prompt ID. The T2 scanner screen reads
+the live card and its answer ID atomically (`currentCard()`), answers once
+(`answerCard(prompt:accepted:)`), and dismisses bound to the originating
+attempt (`dismissCard(attempt:)`). A pairing started from a natively
+scanned link (`startNativePairing`) resolves once through an attempt-scoped
+observer with the safe envelope after the durable save, or a safe code
+(`cancelled` for a superseded, forgotten or reset attempt). No raw QR,
+secret, token or key material crosses; prompt authority stays native.
 
 QR intake is native-only: no Expo function takes a pairing URL. The future
 native scanner passes a parsed `EmbeddedPairLink` straight into
@@ -207,8 +215,9 @@ the 4097 B bound, HMAC proofs and comparison digits, the full exchange
 retry bound, pre-TLS-start cancellation, never-answer deadline,
 cancel/reset races, safe late results), in-memory key→certificate identity,
 and coordinator lifecycle (atomic install+publish, cancellable decision,
-single-use prompt ID with stale-answer rejection, atomic start,
-generation fence). Expo/Security/Network-backed live paths (live bridge
+single-use prompt ID with stale-answer rejection, atomic start, atomic
+card+ID read with attempt-bound dismissal, peer retirement on terminal
+outcome, generation fence). Expo/Security/Network-backed live paths (live bridge
 dial, TLS handshake, Keychain I/O) are structured but unexecuted offline.
 See `~/orca/tmp/appshare-mobile-070/network-apple/proof/` (`harness.swift`,
 `consumer.swift`, `fixtures/`, `output.log`) and `round-3-receipt.md`. The
