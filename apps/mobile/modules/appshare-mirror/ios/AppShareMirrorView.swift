@@ -40,11 +40,15 @@ final class AppShareMirrorView: ExpoView {
   private var didDeliverInitial = false
   private var appliedFrameId = -1
   /**
-   * The cover on the last drawable pane. A zero pane never forgets it: when
-   * the pane becomes positive again the view is still at cover, and §5.5
-   * moves it to the new cover instead of keeping a stale zoom.
+   * The last drawable pane with its cover. A zero pane never forgets them:
+   * when the pane becomes positive again the cover and the pan scale are
+   * preserved the way section 5.5 says. Null until the first drawable pane.
    */
-  private var lastCover: Double?
+  private struct LastDrawable {
+    var pane: MirrorGeometry.Size
+    var cover: Double
+  }
+  private var lastDrawable: LastDrawable?
   private var activeTouches: [UITouch: CGPoint] = [:]
   private var strokeMode: StrokeMode = .none
   private var strokeStart = Stroke(zoom: MirrorGeometry.minZoom, pan: .zero)
@@ -89,6 +93,7 @@ final class AppShareMirrorView: ExpoView {
         self?.applyPictureSizeChanged(id: id, size: size)
       }
       session.onShareEnded = { [weak self] in self?.clearPicture() }
+      session.onFlushPointerRelease = { [weak self] in await self?.flushPointerRelease() }
       // A re-attach with unchanged bounds runs no layout: consume here what
       // the layout pass would, emitting at most once.
       deliverForLayout(paneChanged: false)
@@ -100,6 +105,7 @@ final class AppShareMirrorView: ExpoView {
       session.onFirstFrame = nil
       session.onPictureSizeChanged = nil
       session.onShareEnded = nil
+      session.onFlushPointerRelease = nil
     }
   }
 
@@ -131,7 +137,7 @@ final class AppShareMirrorView: ExpoView {
       } else {
         zoom = MirrorGeometry.coverZoom(pane: pane, picture: size)
       }
-      lastCover = MirrorGeometry.coverZoom(pane: pane, picture: size)
+      lastDrawable = LastDrawable(pane: pane, cover: MirrorGeometry.coverZoom(pane: pane, picture: size))
       pan = .zero
       gesture = "idle"
       sendViewportChange()
@@ -147,18 +153,18 @@ final class AppShareMirrorView: ExpoView {
       guard session.lastFrame?.id == id, let current = picture else { return }
       picture = size
       guard MirrorGeometry.isDrawable(pane: pane, picture: size) else {
-        // No drawable pane: keep the zoom and the remembered cover untouched.
+        // No drawable pane: keep the zoom and the remembered pane untouched.
         // The next positive layout resolves under §5.5. Still announce.
         sendViewportChange()
         return
       }
       let oldCover = MirrorGeometry.isDrawable(pane: pane, picture: current)
         ? MirrorGeometry.coverZoom(pane: pane, picture: current)
-        : lastCover
+        : lastDrawable?.cover
       let resolved = resolveGeometry(pane: pane, picture: size, oldCover: oldCover, oldPane: pane)
       zoom = resolved.zoom
       pan = resolved.pan
-      lastCover = MirrorGeometry.coverZoom(pane: pane, picture: size)
+      lastDrawable = LastDrawable(pane: pane, cover: MirrorGeometry.coverZoom(pane: pane, picture: size))
       sendViewportChange()
     }
   }
@@ -331,21 +337,26 @@ final class AppShareMirrorView: ExpoView {
   private func updatePane(_ next: MirrorGeometry.Size) {
     let oldPane = pane
     // A collapsed old pane compares against the remembered cover, not a
-    // cover computed on the zero pane.
+    // cover computed on the zero pane — and the pan scales from the
+    // remembered pane.
     let oldCover: Double? = {
       guard let picture else { return nil }
-      guard MirrorGeometry.isDrawable(pane: oldPane, picture: picture) else { return lastCover }
+      guard MirrorGeometry.isDrawable(pane: oldPane, picture: picture) else { return lastDrawable?.cover }
       return MirrorGeometry.coverZoom(pane: oldPane, picture: picture)
+    }()
+    let scalePane: MirrorGeometry.Size = {
+      guard oldPane.width > 0, oldPane.height > 0 else { return lastDrawable?.pane ?? oldPane }
+      return oldPane
     }()
     pane = next
     guard let picture, MirrorGeometry.isDrawable(pane: next, picture: picture) else {
       // No drawable picture: keep the zoom and pan untouched.
       return
     }
-    let resolved = resolveGeometry(pane: next, picture: picture, oldCover: oldCover, oldPane: oldPane)
+    let resolved = resolveGeometry(pane: next, picture: picture, oldCover: oldCover, oldPane: scalePane)
     zoom = resolved.zoom
     pan = resolved.pan
-    lastCover = MirrorGeometry.coverZoom(pane: next, picture: picture)
+    lastDrawable = LastDrawable(pane: next, cover: MirrorGeometry.coverZoom(pane: next, picture: picture))
   }
 
   /// One emission per layout pass. A pending current frame is consumed first
@@ -653,7 +664,8 @@ final class AppShareMirrorView: ExpoView {
 
   /// The release: cancel the hold, then send `leftUp` with what the press
   /// returns — the clamped point, or the cached fraction when the point is
-  /// nil. The only place the press is cleared.
+  /// nil. The only place the press is cleared, besides the connect flush
+  /// below (which uses the same cached fraction and also clears).
   private func releasePointer(at point: MirrorGeometry.Point?) {
     cancelHoldTimer()
     let raw: MirrorGeometry.Point?
@@ -667,6 +679,17 @@ final class AppShareMirrorView: ExpoView {
     MainActor.assumeIsolated {
       session.sendInput(MirrorInput.pointer(action: "leftUp", x: frac.x, y: frac.y).payload())
     }
+  }
+
+  /// Sends a held pointer's release, if any, and waits until the transport
+  /// write finished. `connect` calls this on the old connection before the
+  /// replacement opens, so the old Mac never keeps the button down. The only
+  /// other place the press clears is the matching release moment above.
+  func flushPointerRelease() async {
+    cancelHoldTimer()
+    guard let frac = press.release(nil) else { return }
+    let payload = MirrorInput.pointer(action: "leftUp", x: frac.x, y: frac.y).payload()
+    await session.sendInputAndWait(payload)
   }
 
   private func sendScroll(from: MirrorGeometry.Point, to: MirrorGeometry.Point) {

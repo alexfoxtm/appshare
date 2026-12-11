@@ -37,11 +37,11 @@ export type MirrorViewState = {
   pan: Point;
   gesture: "idle" | "pinching";
   /**
-   * The cover on the last drawable pane. A zero pane never forgets it: when
-   * the pane becomes positive again the cover is preserved the way §5.5
-   * says. Null until the first drawable pane.
+   * The last drawable pane with its cover. A zero pane never forgets them:
+   * when the pane becomes positive again the cover and the pan scale are
+   * preserved the way section 5.5 says. Null until the first drawable pane.
    */
-  lastCover: number | null;
+  lastDrawable: { pane: Size; cover: number } | null;
 };
 
 export function initialMirrorViewState(
@@ -56,7 +56,7 @@ export function initialMirrorViewState(
     zoom: MIRROR_MIN_ZOOM,
     pan: { x: 0, y: 0 },
     gesture: "idle",
-    lastCover: null,
+    lastDrawable: null,
   };
 }
 
@@ -86,9 +86,9 @@ export function applyFirstFrame(
     zoom: startZoom,
     pan: { x: 0, y: 0 },
     gesture: "idle",
-    lastCover: isDrawablePaneAndPicture(state.pane, picture)
-      ? coverZoomFor(state.pane, picture)
-      : state.lastCover,
+    lastDrawable: isDrawablePaneAndPicture(state.pane, picture)
+      ? { pane: { ...state.pane }, cover: coverZoomFor(state.pane, picture) }
+      : state.lastDrawable,
   };
 }
 
@@ -251,22 +251,26 @@ export function applyGeometryChange(
   const pane = next.pane ? { ...next.pane } : oldPane;
   const picture = next.picture ? { ...next.picture } : state.picture;
   if (!isDrawablePaneAndPicture(pane, picture)) {
-    // No drawable pane or picture: keep the zoom and the remembered cover
+    // No drawable pane or picture: keep the zoom and the remembered pane
     // untouched. The next positive layout resolves under §5.5.
     return { ...state, pane, picture };
   }
+  const scalePane = oldPane.width > 0 && oldPane.height > 0
+    ? oldPane
+    : state.lastDrawable?.pane;
   // A collapsed old pane compares against the remembered cover, not a cover
-  // computed on the zero pane.
+  // computed on the zero pane — and the pan scales from the remembered pane.
   const oldCover = isDrawablePaneAndPicture(oldPane, oldPicture)
     ? coverZoomFor(oldPane, oldPicture)
-    : (state.lastCover ?? null);
+    : (state.lastDrawable?.cover ?? null);
   const { coverZoom, maxZoom } = zoomRange(pane, picture);
-  const scaleX = oldPane.width > 0 ? pane.width / oldPane.width : 1;
-  const scaleY = oldPane.height > 0 ? pane.height / oldPane.height : 1;
+  const lastDrawable: { pane: Size; cover: number } = { pane: { ...pane }, cover: coverZoom };
+  const scaleX = scalePane && scalePane.width > 0 ? pane.width / scalePane.width : 1;
+  const scaleY = scalePane && scalePane.height > 0 ? pane.height / scalePane.height : 1;
   const scaledPan = { x: state.pan.x * scaleX, y: state.pan.y * scaleY };
   const fitted = fittedSize(pane, picture);
   if (state.zoom === MIRROR_MIN_ZOOM) {
-    return { ...state, pane, picture, zoom: MIRROR_MIN_ZOOM, pan: { x: 0, y: 0 }, lastCover: coverZoom };
+    return { ...state, pane, picture, zoom: MIRROR_MIN_ZOOM, pan: { x: 0, y: 0 }, lastDrawable };
   }
   if (oldCover !== null && state.zoom === oldCover) {
     return {
@@ -275,12 +279,12 @@ export function applyGeometryChange(
       picture,
       zoom: coverZoom,
       pan: clampPan(scaledPan, panLimits(pane, fitted, coverZoom)),
-      lastCover: coverZoom,
+      lastDrawable,
     };
   }
   const zoom = clampZoom(state.zoom, maxZoom);
   if (zoom === MIRROR_MIN_ZOOM) {
-    return { ...state, pane, picture, zoom, pan: { x: 0, y: 0 }, lastCover: coverZoom };
+    return { ...state, pane, picture, zoom, pan: { x: 0, y: 0 }, lastDrawable };
   }
   return {
     ...state,
@@ -288,7 +292,7 @@ export function applyGeometryChange(
     picture,
     zoom,
     pan: clampPan(scaledPan, panLimits(pane, fitted, zoom)),
-    lastCover: coverZoom,
+    lastDrawable,
   };
 }
 

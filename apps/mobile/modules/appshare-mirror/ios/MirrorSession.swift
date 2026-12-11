@@ -6,9 +6,11 @@ import Foundation
 /// is the only place a kind 9 goes out, and only on a pane, frame-rate or
 /// pointer-flag change — never from a zoom, pinch or pan (§6).
 ///
-/// Main-actor confined: every state touch, every observer call and both
-/// wire sends run on the main thread, so `onShareEnded` reaches the view
-/// there and a stop that follows a start is never overtaken.
+/// Main-actor confined: every state touch and every observer call runs on
+/// the main thread, so `onShareEnded` reaches the view there. Share start
+/// and stop transport writes share one ordered stream (`wireTurn`): each
+/// position is reserved synchronously at admission or invalidation, and a
+/// later write waits for the earlier transport write to finish.
 @MainActor
 final class MirrorSession {
   enum Connection: Equatable {
@@ -52,6 +54,11 @@ final class MirrorSession {
   var onPictureSizeChanged: ((Int, MirrorGeometry.Size) -> Void)?
   var onShareEnded: (() -> Void)?
 
+  /// Flushes a held pointer's release on the current connection. The view
+  /// sets this in `attach` (and clears it in `detach`); `connect` awaits it
+  /// on the old connection before the replacement opens.
+  var onFlushPointerRelease: (() async -> Void)?
+
   /// The first frame of the live share, kept so a view that mounts onto a
   /// running share gets both events with no new frame needed (§4.4).
   var lastFrame: (id: Int, size: MirrorGeometry.Size, target: AppShareMirrorView.ShareTarget)?
@@ -75,6 +82,13 @@ final class MirrorSession {
   private var localCursor = true
   private var fps = 60
 
+  /// Ordered stream of share start and stop transport writes. Each position
+  /// is reserved synchronously at admission (`openShare`) or invalidation
+  /// (`stopSharing`): the write in a position waits for the earlier
+  /// transport write to finish before starting its own. Waiter cancellation
+  /// stays immediate and never waits on a write.
+  private var wireTurn: Task<Void, Never>?
+
   init(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
     self.decoder = decoder
   }
@@ -90,11 +104,24 @@ final class MirrorSession {
 
   func connect(macId: String, macName: String) async throws -> [String: String] {
     let transport = try requireTransport()
-    let (epoch, displaced, hadShare) = openEpoch(macId: macId)
-    displaced?.resume(throwing: MirrorModuleError.cancelled)
-    if hadShare {
-      onShareEnded?()
+    // Flush a held pointer first: while the old connection still owns the
+    // state, the view's cached release is sent — and awaited — on it.
+    // Publishing `connecting` first would drop the release at the
+    // connection check, leaving the old Mac's button down. The epoch bump in
+    // `openEpoch` retires the share atomically with admission closing.
+    let shareLive: Bool = {
+      if pendingShare != nil { return true }
+      if case .none = share { return false }
+      return true
+    }()
+    if shareLive {
+      await onFlushPointerRelease?()
     }
+    let (epoch, displaced) = openEpoch(macId: macId)
+    displaced?.resume(throwing: MirrorModuleError.cancelled)
+    // The view is already cleared by the flush when a share was live — the
+    // press included — and the retire above dropped its waiter, callbacks
+    // and cache. Nothing left to clear here.
     do {
       try await transport.open(macId: macId)
     } catch let error as MirrorModuleError {
@@ -111,19 +138,14 @@ final class MirrorSession {
   /// `connecting`, all under the lock. A second connect ends the current
   /// share in the same critical section as the epoch bump, before any I/O.
   private func openEpoch(macId: String) -> (
-    epoch: Int, displaced: CheckedContinuation<Void, Error>?, hadShare: Bool
+    epoch: Int, displaced: CheckedContinuation<Void, Error>?
   ) {
     shareLock.lock()
     defer { shareLock.unlock() }
     connectEpoch += 1
-    let hadShare: Bool = {
-      if pendingShare != nil { return true }
-      if case .none = share { return false }
-      return true
-    }()
     let displaced = retireShareLocked()
     connection = .connecting(macId: macId)
-    return (connectEpoch, displaced, hadShare)
+    return (connectEpoch, displaced)
   }
 
   /// Success step: throw `superseded` when the epoch moved, otherwise
@@ -190,6 +212,19 @@ final class MirrorSession {
     connection = .closed(macId: macId, reason: "userDisconnected", message: nil, willRetry: false)
   }
 
+  /// Reserve the next position on the ordered wire stream and run `work`
+  /// after every earlier transport write finished. Synchronous: call at
+  /// admission or invalidation so positions follow call order.
+  private func enqueueWireWrite(_ work: @escaping () async -> Void) -> Task<Void, Never> {
+    let gate = wireTurn
+    let turn = Task { @MainActor in
+      await gate?.value
+      await work()
+    }
+    wireTurn = turn
+    return turn
+  }
+
   // MARK: - Sharing (§4.3)
 
   private func beginShare(target: String, send: @escaping (MirrorTransport) async throws -> Void) async throws {
@@ -201,24 +236,26 @@ final class MirrorSession {
     // current. The unlocked connection check above is gone. A late send
     // never touches the waiter's slot again — completion and invalidation
     // both take it under the lock.
+    //
+    // The start write reserves its position on the ordered wire stream
+    // synchronously at admission (inside `openShare`): a stop that follows
+    // the start waits for this transport write to finish first.
+    let startWrite: (Int) async -> Void = { generation in
+      do {
+        try await send(transport)
+      } catch {
+        // The send failed: reject that same waiter, unless a replacement
+        // already took the slot.
+        failShare(matching: generation, error: MirrorModuleError.timeout)
+      }
+    }
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-      switch openShare(target: target, continuation: continuation) {
+      switch openShare(target: target, continuation: continuation, startWrite: startWrite) {
       case .refused:
         continuation.resume(throwing: MirrorModuleError.notConnected)
-      case let .opened(generation, superseded):
+      case let .opened(_, superseded):
         superseded?.resume(throwing: MirrorModuleError.superseded)
         onShareEnded?()
-        // The send runs on the main actor, the same ordered queue as
-        // `stopSharing`: a stop that follows a start is never overtaken.
-        Task { @MainActor in
-          do {
-            try await send(transport)
-          } catch {
-            // The send failed: reject that same waiter, unless a replacement
-            // already took the slot.
-            failShare(matching: generation, error: MirrorModuleError.timeout)
-          }
-        }
       }
     }
   }
@@ -229,9 +266,13 @@ final class MirrorSession {
   }
 
   /// Opens a share generation: admission test first, then the waiter
-  /// registration, all in one synchronous critical section.
+  /// registration, all in one synchronous critical section. The start write
+  /// reserves its position on the ordered wire stream here too, so a later
+  /// stop waits for this transport write to finish.
   private func openShare(
-    target: String, continuation: CheckedContinuation<Void, Error>
+    target: String,
+    continuation: CheckedContinuation<Void, Error>,
+    startWrite: @escaping (Int) async -> Void
   ) -> OpenShare {
     shareLock.lock()
     defer { shareLock.unlock() }
@@ -257,6 +298,7 @@ final class MirrorSession {
       guard let self else { return }
       Task { @MainActor in self.didChangePictureSize(size, generation: generation) }
     }
+    enqueueWireWrite { await startWrite(generation) }
     return .opened(generation: generation, superseded: superseded)
   }
 
@@ -282,11 +324,12 @@ final class MirrorSession {
 
   func stopSharing() async {
     // Invalidate the generation, the cache and the view before teardown I/O.
-    // This runs on the main actor, the same ordered queue as the share send
-    // in `beginShare`, so a stop that follows a start is never overtaken.
+    // The teardown write takes the next position on the ordered wire stream,
+    // after any earlier transport write finished. The waiter above was
+    // already failed immediately.
     invalidateShare(MirrorModuleError.cancelled)
     if let transport = transport {
-      try? await transport.send(kind: .selectSource, payload: nil)
+      await enqueueWireWrite { try? await transport.send(kind: .selectSource, payload: nil) }.value
     }
   }
 
@@ -407,6 +450,15 @@ final class MirrorSession {
   func sendInput(_ payload: Data?) {
     guard case .connected = connection else { return }
     Task { try? await self.transport?.send(kind: .input, payload: payload) }
+  }
+
+  /// Send one input payload on the current connection and wait until the
+  /// transport write finished. `connect` flushes a held pointer's release
+  /// through here on the old connection before the replacement opens, so the
+  /// send is awaited — not detached.
+  func sendInputAndWait(_ payload: Data?) async {
+    guard case .connected = connection, let transport = transport else { return }
+    try? await transport.send(kind: .input, payload: payload)
   }
 }
 

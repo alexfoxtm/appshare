@@ -80,11 +80,43 @@ export type AppShareMirrorModule = {
   ) => { remove: () => void };
 };
 
-let cachedModule: AppShareMirrorModule | undefined;
+let cachedNativeModule: AppShareMirrorModule | undefined;
 
+function nativeModule(): AppShareMirrorModule {
+  cachedNativeModule ??= requireNativeModule<AppShareMirrorModule>("AppShareMirror");
+  return cachedNativeModule;
+}
+
+let cachedModuleFacade: AppShareMirrorModule | undefined;
+
+/**
+ * The native module with every promise rejection normalized to a bare
+ * `{ code, message }` (see `normalizeMirrorError`). `addListener` stays
+ * forwarded on the native receiver: spreading the module into a plain
+ * object would drop the emitter prototype's `addListener`.
+ */
 export function getAppShareMirror(): AppShareMirrorModule {
-  cachedModule ??= requireNativeModule<AppShareMirrorModule>("AppShareMirror");
-  return cachedModule;
+  const native = nativeModule();
+  cachedModuleFacade ??= {
+    startDiscovery: () => call(() => native.startDiscovery()),
+    stopDiscovery: () => call(() => native.stopDiscovery()),
+    getMacs: () => call(() => native.getMacs()),
+    connect: (macId) => call(() => native.connect(macId)),
+    disconnect: () => call(() => native.disconnect()),
+    getConnectionState: () => call(() => native.getConnectionState()),
+    getSources: () => call(() => native.getSources()),
+    shareScreen: (opts) => call(() => native.shareScreen(opts)),
+    requestWindowChoices: (opts) => call(() => native.requestWindowChoices(opts)),
+    shareWindowChoice: (opts) => call(() => native.shareWindowChoice(opts)),
+    shareWindowId: (opts) => call(() => native.shareWindowId(opts)),
+    stopSharing: () => call(() => native.stopSharing()),
+    getShareState: () => call(() => native.getShareState()),
+    addListener: <E extends keyof MirrorNativeEvents>(
+      eventName: E,
+      listener: (event: Parameters<MirrorNativeEvents[E]>[0]["nativeEvent"]) => void,
+    ) => native.addListener(eventName, listener),
+  };
+  return cachedModuleFacade;
 }
 
 export type AppShareMirrorViewProps = ViewProps & {
@@ -135,13 +167,9 @@ export type AppShareMirrorApi = AppShareMirrorModule & {
 };
 
 function bindAppShareMirror(): AppShareMirrorApi {
-  // Forwarded on the native receiver: spreading the module into a plain
-  // object would drop the emitter prototype's `addListener`.
-  const native = getAppShareMirror();
-  const call = <T>(fn: () => Promise<T>): Promise<T> =>
-    fn().catch((error: unknown) => {
-      throw normalizeMirrorError(error);
-    });
+  // Single wrap: `native` here is the raw module, so each promise is
+  // normalized exactly once. `addListener` stays on the native receiver.
+  const native = nativeModule();
   return {
     startDiscovery: () => call(() => native.startDiscovery()),
     stopDiscovery: () => call(() => native.stopDiscovery()),
@@ -174,6 +202,22 @@ export const AppShareMirror: AppShareMirrorApi = bindAppShareMirror();
 /** The documented view value: the native view that draws the picture (§4.4). */
 export const AppShareMirrorView: ComponentType<AppShareMirrorViewProps> = getAppShareMirrorView();
 
+/**
+ * The promise methods on a mounted `<AppShareMirrorView>` ref, with every
+ * rejection normalized to a bare `{ code, message }` (see
+ * `normalizeMirrorError`). Pass `ref.current` once the view is mounted: the
+ * ref itself always points at the native view, whose rejections carry Expo's
+ * decoration.
+ */
+export function getAppShareMirrorViewCommands(view: AppShareMirrorViewHandle): AppShareMirrorViewHandle {
+  return {
+    getViewport: () => call(() => view.getViewport()),
+    fit: (opts) => call(() => view.fit(opts)),
+    setZoom: (zoom, opts) => call(() => view.setZoom(zoom, opts)),
+    zoomBy: (factor, opts) => call(() => view.zoomBy(factor, opts)),
+  };
+}
+
 /** Re-thrown so callers can narrow on `code` without importing expo types. */
 export function isMirrorError(value: unknown): value is MirrorError {
   if (typeof value !== "object" || value === null) return false;
@@ -202,4 +246,11 @@ export function normalizeMirrorError(error: unknown): MirrorError {
 function lastCauseLine(message: string): string {
   const tail = message.split("Caused by:").pop();
   return (tail ?? message).trim();
+}
+
+/** Run a module or view promise, normalizing its rejection (see above). */
+function call<T>(fn: () => Promise<T>): Promise<T> {
+  return fn().catch((error: unknown) => {
+    throw normalizeMirrorError(error);
+  });
 }

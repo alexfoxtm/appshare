@@ -44,11 +44,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var pan = MirrorGeometry.Point.ZERO
   private var gesture = "idle"
   /**
-   * The cover on the last drawable pane. A zero pane never forgets it: when
-   * the pane becomes positive again the view is still at cover, and §5.5
-   * moves it to the new cover instead of keeping a stale zoom.
+   * The last drawable pane with its cover. A zero pane never forgets them:
+   * when the pane becomes positive again the cover and the pan scale are
+   * preserved the way §5.5 says. Null until the first drawable pane.
    */
-  private var lastCover: Double? = null
+  private data class LastDrawable(val pane: MirrorGeometry.Size, val cover: Double)
+  private var lastDrawable: LastDrawable? = null
 
   private var didDeliverInitial = false
   private var appliedFrameId = -1
@@ -91,6 +92,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     }
     session.onPictureSizeChanged = { id, size -> applyPictureSizeChanged(id, size) }
     session.onShareEnded = { clearPicture() }
+    session.onFlushPointerRelease = { flushPointerRelease() }
     // A re-attach with unchanged bounds runs no layout: consume here what
     // the layout pass would, emitting at most once.
     deliverForLayout(paneChanged = false)
@@ -100,6 +102,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     session.onFirstFrame = null
     session.onPictureSizeChanged = null
     session.onShareEnded = null
+    session.onFlushPointerRelease = null
   }
 
   override fun onAttachedToWindow() {
@@ -131,7 +134,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     } else {
       MirrorGeometry.coverZoom(pane, size)
     }
-    lastCover = MirrorGeometry.coverZoom(pane, size)
+    lastDrawable = LastDrawable(pane, MirrorGeometry.coverZoom(pane, size))
     pan = MirrorGeometry.Point.ZERO
     gesture = "idle"
     sendViewportChange()
@@ -156,7 +159,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (session.lastFrame?.first != id || current == null) return
     picture = size
     if (!MirrorGeometry.isDrawable(pane, size)) {
-      // No drawable pane: keep the zoom and the remembered cover untouched.
+      // No drawable pane: keep the zoom and the remembered pane untouched.
       // The next positive layout resolves under §5.5. Still announce.
       sendViewportChange()
       return
@@ -164,12 +167,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val oldCover = if (MirrorGeometry.isDrawable(pane, current)) {
       MirrorGeometry.coverZoom(pane, current)
     } else {
-      lastCover
+      lastDrawable?.cover
     }
     val resolved = resolveGeometry(pane, size, oldCover, pane)
     zoom = resolved.zoom
     pan = resolved.pan
-    lastCover = MirrorGeometry.coverZoom(pane, size)
+    lastDrawable = LastDrawable(pane, MirrorGeometry.coverZoom(pane, size))
     sendViewportChange()
   }
 
@@ -343,17 +346,24 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     } else {
       // The pane collapsed earlier: compare against the remembered cover,
       // not a cover computed on the zero pane.
-      lastCover
+      lastDrawable?.cover
+    }
+    // A collapsed old pane scales the pan from the remembered pane, not
+    // from the zero pane with a scale of 1.
+    val scalePane = if (oldPane.width > 0 && oldPane.height > 0) {
+      oldPane
+    } else {
+      lastDrawable?.pane ?: oldPane
     }
     pane = next
     if (picture == null || !MirrorGeometry.isDrawable(next, picture)) {
       // No drawable picture: keep the zoom and pan untouched.
       return
     }
-    val resolved = resolveGeometry(next, picture, oldCover, oldPane)
+    val resolved = resolveGeometry(next, picture, oldCover, scalePane)
     zoom = resolved.zoom
     pan = resolved.pan
-    lastCover = MirrorGeometry.coverZoom(next, picture)
+    lastDrawable = LastDrawable(next, MirrorGeometry.coverZoom(next, picture))
   }
 
   /**
@@ -659,7 +669,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   /**
    * The release: cancel the hold, then send `leftUp` with what the press
    * returns — the clamped point, or the cached fraction when the point is
-   * nil. The only place the press is cleared.
+   * nil. The only place the press is cleared, besides the connect flush
+   * below (which uses the same cached fraction and also clears).
    */
   private fun releasePointer(x: Double?, y: Double?) {
     cancelHold()
@@ -671,6 +682,18 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     }
     val frac = press.release(raw) ?: return
     session.sendInput(MirrorInput.Pointer("leftUp", frac.x, frac.y).payload())
+  }
+
+  /**
+   * Sends a held pointer's release, if any, and waits until the transport
+   * write finished. `connect` calls this on the old connection before the
+   * replacement opens, so the old Mac never keeps the button down. The only
+   * other place the press clears is the matching release moment above.
+   */
+  suspend fun flushPointerRelease() {
+    cancelHold()
+    val frac = press.release(null) ?: return
+    session.sendInputAndWait(MirrorInput.Pointer("leftUp", frac.x, frac.y).payload())
   }
 
   /** Convenience for a lift at a known point. */

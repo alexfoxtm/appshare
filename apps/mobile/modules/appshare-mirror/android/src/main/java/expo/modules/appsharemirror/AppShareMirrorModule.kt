@@ -1,5 +1,7 @@
 package expo.modules.appsharemirror
 
+import android.os.Handler
+import android.os.Looper
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
@@ -42,13 +44,13 @@ class AppShareMirrorModule : Module() {
     // Every session call runs on the main queue: the session calls the view
     // from there, and the view reads the session state there too.
 
-    AsyncFunction("connect") Coroutine { macId: String ->
+    AsyncFunction("connect").Coroutine { macId: String ->
       // The saved name for this Mac resolves here (round 4); today the id
       // stands in so the state machine is testable without the store.
       session.connect(macId, macId)
     }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("disconnect") Coroutine { ->
+    AsyncFunction("disconnect").Coroutine { ->
       session.disconnect()
     }.runOnQueue(Queues.MAIN)
 
@@ -58,7 +60,7 @@ class AppShareMirrorModule : Module() {
 
     AsyncFunction("getSources") { sourcesPayload() }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("shareScreen") Coroutine { options: Map<String, Any?>? ->
+    AsyncFunction("shareScreen").Coroutine { options: Map<String, Any?>? ->
       session.shareScreen(options?.get("displayId") as? String)
     }.runOnQueue(Queues.MAIN)
 
@@ -73,7 +75,7 @@ class AppShareMirrorModule : Module() {
       )
     }
 
-    AsyncFunction("shareWindowChoice") Coroutine { options: Map<String, Any?> ->
+    AsyncFunction("shareWindowChoice").Coroutine { options: Map<String, Any?> ->
       val offerId = options["offerId"] as? String
       val choiceId = options["choiceId"] as? String
       if (offerId == null || choiceId == null) {
@@ -82,7 +84,7 @@ class AppShareMirrorModule : Module() {
       session.shareWindow(offerId, choiceId)
     }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("shareWindowId") Coroutine { options: Map<String, Any?> ->
+    AsyncFunction("shareWindowId").Coroutine { options: Map<String, Any?> ->
       val windowId = (options["windowId"] as? Number)?.toInt()
       if (windowId == null) {
         throw MirrorModuleError("notOffered", "Not connected to this Mac.")
@@ -90,7 +92,7 @@ class AppShareMirrorModule : Module() {
       session.shareWindowId(windowId)
     }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("stopSharing") Coroutine { ->
+    AsyncFunction("stopSharing").Coroutine { ->
       session.stopSharing()
     }.runOnQueue(Queues.MAIN)
 
@@ -122,9 +124,14 @@ class AppShareMirrorModule : Module() {
     }
 
     OnCreate {
-      session.onConnection = { sendEvent("onConnectionStateChanged", connectionPayload()) }
-      session.onShare = { sendEvent("onShareStateChanged", sharePayload()) }
-      session.onSources = { sendEvent("onSourcesChanged", sourcesPayload()) }
+      // The session calls its observers on the main queue: register them
+      // there, before any state transition can fire. OnCreate itself runs on
+      // the initialization thread, outside the queues above.
+      Handler(Looper.getMainLooper()).post {
+        session.onConnection = { sendEvent("onConnectionStateChanged", connectionPayload()) }
+        session.onShare = { sendEvent("onShareStateChanged", sharePayload()) }
+        session.onSources = { sendEvent("onSourcesChanged", sourcesPayload()) }
+      }
     }
   }
 

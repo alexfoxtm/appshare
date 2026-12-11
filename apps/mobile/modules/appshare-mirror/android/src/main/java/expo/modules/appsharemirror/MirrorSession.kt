@@ -83,6 +83,13 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
   var onShareEnded: (() -> Unit)? = null
 
   /**
+   * Flushes a held pointer's release on the current connection. The view
+   * sets this in `attach` (and clears it in `detach`); `connect` awaits it
+   * on the old connection before the replacement opens.
+   */
+  var onFlushPointerRelease: (suspend () -> Unit)? = null
+
+  /**
    * The first frame of the live share, kept so a view that mounts onto a
    * running share gets both events with no new frame needed (§4.4).
    */
@@ -124,20 +131,27 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
 
   suspend fun connect(macId: String, macName: String): Map<String, String> {
     val transport = requireTransport()
-    val (epoch, displaced, hadShare) = shareMutex.withLock {
+    // Flush a held pointer first: while the old connection still owns the
+    // state, the view's cached release is sent — and awaited — on it.
+    // Publishing `connecting` first would drop the release at the
+    // connection check, leaving the old Mac's button down. The epoch bump
+    // below retires the share atomically with admission closing.
+    if (shareMutex.withLock { share != Share.None || pendingShare != null }) {
+      onFlushPointerRelease?.invoke()
+    }
+    val (epoch, displaced) = shareMutex.withLock {
       connectEpoch += 1
       // A second connect retires the current share in the same critical
       // section as the epoch bump: admission closes and the share is gone
       // together, before any I/O.
-      val hadShare = share != Share.None || pendingShare != null
       val displaced = retireShareLocked()
       connection = Connection.Connecting(macId)
-      Triple(connectEpoch, displaced, hadShare)
+      Pair(connectEpoch, displaced)
     }
     displaced?.completeExceptionally(MirrorModuleError("cancelled", "Cancelled."))
-    if (hadShare) {
-      onShareEnded?.invoke()
-    }
+    // The view is already cleared by the flush when a share was live — the
+    // press included — and the retire above dropped its waiter, callbacks
+    // and cache. Nothing left to clear here.
     try {
       transport.open(macId)
     } catch (error: MirrorModuleError) {
@@ -396,6 +410,24 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
   fun sendInput(payload: ByteArray?) {
     if (connection !is Connection.Connected) return
     sendDetached(transport, MirrorWireKind.INPUT, payload)
+  }
+
+  /**
+   * Sends one input payload on the current connection and waits until the
+   * transport write finished. `connect` flushes a held pointer's release
+   * through here on the old connection before the replacement opens, so the
+   * send is awaited — not detached.
+   */
+  suspend fun sendInputAndWait(payload: ByteArray?) {
+    val active = transport
+    if (active == null || connection !is Connection.Connected) return
+    try {
+      active.send(MirrorWireKind.INPUT, payload)
+    } catch (error: CancellationException) {
+      throw error
+    } catch (error: Throwable) {
+      // Dropped: the share already ended locally.
+    }
   }
 
   /**
