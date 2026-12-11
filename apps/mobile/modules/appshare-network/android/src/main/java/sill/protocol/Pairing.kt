@@ -213,11 +213,16 @@ object Pairing {
         }
     }
 
-    /** Pairs with a `appshare://pair` link (the Mac's QR code), pinned to the link's key. */
+    /**
+     * Pairs with a `appshare://pair` link (the Mac's QR code), pinned to the link's key.
+     * [persist] runs after the Mac's proof checked and before the one-use secret is
+     * finished: a throw releases the secret and reports no success.
+     */
     fun pairWithLink(host: String, port: Int, identity: DeviceIdentity, deviceName: String, model: String?,
-                     link: PairLink, compare: ((PairComparison) -> Unit)? = null): Pair<PairedMac?, PairResult> {
+                     link: PairLink, compare: ((PairComparison) -> Unit)? = null,
+                     persist: ((PairedMac) -> Unit)? = null): Pair<PairedMac?, PairResult> {
         if (!NetAddress.allowsDirect(host)) throw Failed("no local path")
-        return redeeming(link.secret) {
+        return redeeming(link.secret, persist) {
             val conn = Tls.connect(host, port, identity, Tls.PAIRING_ALPN, link.fingerprint)
             conn.socket.use { s ->
                 val macFp = conn.macFingerprint ?: throw Failed("no Mac key")
@@ -233,8 +238,9 @@ object Pairing {
      * The caller releases [bridge]. This method does not.
      */
     fun pairWithLink(bridge: NetBridge, identity: DeviceIdentity, deviceName: String, model: String?,
-                     link: PairLink, compare: ((PairComparison) -> Unit)? = null): Pair<PairedMac?, PairResult> {
-        return redeeming(link.secret) {
+                     link: PairLink, compare: ((PairComparison) -> Unit)? = null,
+                     persist: ((PairedMac) -> Unit)? = null): Pair<PairedMac?, PairResult> {
+        return redeeming(link.secret, persist) {
             val raw = LoopbackDial.open(bridge.port, bridge.proof, Tls.EMBEDDED_HANDSHAKE_MS)
             try {
                 val conn = Tls.handshake(raw, identity, Tls.PAIRING_ALPN, link.fingerprint, Tls.EMBEDDED_HANDSHAKE_MS)
@@ -254,12 +260,17 @@ object Pairing {
      * One scan of a QR secret. A second call while this one is in progress, or after it saved a
      * Mac, throws. A failure releases the secret so the same code can try its next address.
      * Codes Match is unchanged: [prove] still waits for it, and a Mac is saved only when it agrees.
+     * [persist] runs before the secret is finished, so a storage failure leaves the secret
+     * releasable (the Mac may still have consumed it; a retry is refused by the Mac, not here).
      */
-    private fun redeeming(secret: ByteArray, body: () -> Pair<PairedMac?, PairResult>): Pair<PairedMac?, PairResult> {
+    private fun redeeming(secret: ByteArray, persist: ((PairedMac) -> Unit)? = null,
+                          body: () -> Pair<PairedMac?, PairResult>): Pair<PairedMac?, PairResult> {
         if (!OneUsePairCode.claim(secret)) throw Failed("That code was already used.")
         try {
             val result = body()
-            OneUsePairCode.finish(secret, result.first != null)
+            val mac = result.first
+            if (mac != null && persist != null) persist(mac)
+            OneUsePairCode.finish(secret, mac != null)
             return result
         } catch (e: Exception) {
             OneUsePairCode.finish(secret, false)
@@ -389,11 +400,18 @@ object Pairing {
         val got = r.proof?.let { B64u.decode(it) } ?: throw Failed("The Mac sent no proof.")
         if (!Crypto.equal(got, want)) throw Failed("The Mac's proof does not check.")
         if (r.macID != MacId.make(macFp)) throw Failed("The Mac's ID does not match its key.")
+        // The host always names itself and sends its recognition key with a grant
+        // (RemoteAccess.swift at 612a9efd). A malformed or missing one would leave a
+        // record that cannot be recognized later, so it is refused before saving.
+        val name = SafeText.label(r.name ?: "")
+        if (name.isBlank()) throw Failed("The Mac did not name itself.")
+        val recognitionKey = r.recognitionKey?.let { B64u.decode(it) }?.takeIf { it.size == 32 }
+            ?: throw Failed("The Mac did not identify itself.")
         return PairedMac(
             macID = r.macID!!,
-            name = r.name ?: "Mac",
+            name = name,
             fingerprint = macFp,
-            recognitionKey = r.recognitionKey?.let { B64u.decode(it) }?.takeIf { it.size == 32 },
+            recognitionKey = recognitionKey,
         )
     }
 

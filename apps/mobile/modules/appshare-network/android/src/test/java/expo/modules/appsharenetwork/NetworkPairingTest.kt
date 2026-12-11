@@ -1,7 +1,9 @@
 package expo.modules.appsharenetwork
 
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import sill.protocol.B64u
@@ -10,120 +12,193 @@ import sill.protocol.Json
 import sill.protocol.Kind
 import sill.protocol.MacId
 import sill.protocol.MessageReader
+import sill.protocol.PairResult
+import sill.protocol.PairedMac
+import sill.protocol.Pairing
+import sill.protocol.PairingCompareCode
 import sill.protocol.PairingProof
 import sill.protocol.Tls
 import sill.protocol.TokenProof
 import sill.protocol.Wire
+import java.net.Socket
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Verified save, refused proof and one-use reset, against a loopback TLS
- * door. No real Mac, key or device is involved.
+ * The exchange boundary against a loopback TLS door: comparison requested,
+ * early refusal, legacy grant and decline. No real Mac, key or device.
  */
 class NetworkPairingTest {
   private val node = "Mac-_" + "7".repeat(120)
-  private val proofHex = "12".repeat(32)
+  private val bridgeProofHex = "12".repeat(32)
+  private val recognition = B64u.encode(ByteArray(32) { 7 })
 
   private fun pinHex(mac: DeviceIdentity): String =
     mac.fingerprint.joinToString("") { "%02x".format(it) }
 
-  private fun invitation(mac: DeviceIdentity, secretHex: String): String =
-    "appshare://network-pair?v=1&node=$node&pin=${pinHex(mac)}&secret=$secretHex"
+  private fun invitation(mac: DeviceIdentity, secretHex: String): NetworkPairInvite =
+    requireNotNull(NetworkPairInvite.parse("appshare://network-pair?v=1&node=$node&pin=${pinHex(mac)}&secret=$secretHex"))
 
-  private fun answer(socket: java.net.Socket, mac: DeviceIdentity, phone: DeviceIdentity, secretHex: String, goodProof: Boolean) {
+  private fun engine(port: Int): FixtureEngine =
+    FixtureEngine(port, TokenProof.decode(bridgeProofHex)!!, runningStatus(node))
+
+  private fun firstRequest(socket: Socket, secretHex: String, phone: DeviceIdentity, mac: DeviceIdentity): Map<String, Any?> {
     val request = requireNotNull(MessageReader(socket.getInputStream()).next())
     assertEquals(Kind.PAIR_REQUEST, request.kind)
     val fields = requireNotNull(Json.parseObject(request.payload))
     val key = requireNotNull(TokenProof.decode(secretHex))
     assertEquals("qr", fields["method"])
+    assertEquals(true, fields["compare"])
     assertEquals(B64u.encode(PairingProof.deviceProof(key, phone.fingerprint, mac.fingerprint)), fields["proof"])
-    val proof = if (goodProof) {
-      PairingProof.macProof(key, mac.fingerprint, phone.fingerprint)
-    } else {
-      ByteArray(32) { 1 }
-    }
-    socket.getOutputStream().write(Wire.encodeJson(Kind.PAIR_RESULT, linkedMapOf(
+    return fields
+  }
+
+  private fun grant(mac: DeviceIdentity, phone: DeviceIdentity, secretHex: String, compared: Boolean): Map<String, Any?> {
+    val key = requireNotNull(TokenProof.decode(secretHex))
+    return linkedMapOf(
       "ok" to true,
       "macID" to MacId.make(mac.fingerprint),
       "name" to "Fixture Mac",
-      "proof" to B64u.encode(proof),
-    )))
+      "recognitionKey" to recognition,
+      "proof" to B64u.encode(PairingProof.macProof(key, mac.fingerprint, phone.fingerprint)),
+      "compared" to if (compared) true else null,
+    )
   }
 
   @Test
-  fun aVerifiedProofSavesTheMacNativelyAndReleasesTheBridge() {
+  fun anOlderMacsImmediateGrantStillSaves() {
     val phone = DeviceIdentity.generate()
     val mac = DeviceIdentity.generate()
     val secretHex = "cd".repeat(32)
+    val saved = AtomicReference<PairedMac?>()
     TlsFixture(mac, phone, Tls.PAIRING_ALPN).use { fixture ->
-      val engine = FixtureEngine(fixture.port, TokenProof.decode(proofHex)!!, runningStatus(node))
-      val store = PairedMacs(MapStore())
-      val exchange = fixture.serve { socket -> answer(socket, mac, phone, secretHex, goodProof = true) }
-
-      val reply = NetworkPairing(engine, phone, "Fixture Fold", null, store).pair(invitation(mac, secretHex))
-      exchange.get(20, TimeUnit.SECONDS)
-
-      assertEquals(true, reply["ok"])
-      assertEquals(node, reply["peer"])
-      assertEquals(B64u.encode(mac.fingerprint), reply["macKey"])
-      assertEquals(MacId.make(mac.fingerprint), reply["appId"])
-      assertEquals(MacId.make(mac.fingerprint), reply["environmentId"])
-      val saved = store.list().single()
-      assertEquals(node, saved.nodeID)
-      assertArrayEquals(mac.fingerprint, saved.fingerprint)
-      assertEquals(1, engine.releases)
-      assertEquals(node, engine.lastPeer)
+      val door = fixture.serve { socket ->
+        firstRequest(socket, secretHex, phone, mac)
+        socket.getOutputStream().write(Wire.encodeJson(Kind.PAIR_RESULT, grant(mac, phone, secretHex, compared = false)))
+      }
+      val result = PairingExchange(engine(fixture.port), { phone }, "Fixture Fold", null)
+        .redeem(invitation(mac, secretHex), compare = {}, persist = { saved.set(it) })
+      door.get(20, TimeUnit.SECONDS)
+      assertTrue(result.ok)
+      val macRecord = saved.get()
+      assertNotNull(macRecord)
+      assertEquals(node, macRecord!!.nodeID)
+      assertEquals(32, macRecord.recognitionKey?.size)
     }
   }
 
   @Test
-  fun aRefusedProofSavesNothingAndReleasesTheBridge() {
+  fun aComparedGrantSavesOnlyAfterThePersonAccepts() {
     val phone = DeviceIdentity.generate()
     val mac = DeviceIdentity.generate()
     val secretHex = "ce".repeat(32)
+    val saved = AtomicReference<PairedMac?>()
+    val shownCode = AtomicReference<String?>()
     TlsFixture(mac, phone, Tls.PAIRING_ALPN).use { fixture ->
-      val engine = FixtureEngine(fixture.port, TokenProof.decode(proofHex)!!, runningStatus(node))
-      val store = PairedMacs(MapStore())
-      val exchange = fixture.serve { socket -> answer(socket, mac, phone, secretHex, goodProof = false) }
-
-      val reply = NetworkPairing(engine, phone, "Fixture Fold", null, store).pair(invitation(mac, secretHex))
-      exchange.get(20, TimeUnit.SECONDS)
-
-      assertEquals(false, reply["ok"])
-      assertEquals("refused", reply["error"])
-      assertTrue(store.list().isEmpty())
-      assertEquals(1, engine.releases)
+      val door = fixture.serve { socket ->
+        firstRequest(socket, secretHex, phone, mac)
+        val answer = requireNotNull(MessageReader(socket.getInputStream()).next())
+        val fields = requireNotNull(Json.parseObject(answer.payload))
+        assertEquals(true, fields["accepted"])
+        socket.getOutputStream().write(Wire.encodeJson(Kind.PAIR_RESULT, grant(mac, phone, secretHex, compared = true)))
+      }
+      val result = PairingExchange(engine(fixture.port), { phone }, "Fixture Fold", null)
+        .redeem(
+          invitation(mac, secretHex),
+          compare = { line ->
+            shownCode.set(line.code)
+            line.accept()
+          },
+          persist = { saved.set(it) },
+        )
+      door.get(20, TimeUnit.SECONDS)
+      assertTrue(result.ok)
+      assertNotNull(saved.get())
+      val key = requireNotNull(TokenProof.decode(secretHex))
+      assertEquals(
+        PairingCompareCode.code(PairingProof.macProof(key, mac.fingerprint, phone.fingerprint)),
+        shownCode.get(),
+      )
     }
   }
 
   @Test
-  fun aFailedAttemptMayTryAgainButASavedPairIsSpent() {
+  fun anEarlyRefusalEndsWhileTheComparisonIsShown() {
     val phone = DeviceIdentity.generate()
     val mac = DeviceIdentity.generate()
     val secretHex = "cf".repeat(32)
+    val shown = AtomicReference<String?>()
     TlsFixture(mac, phone, Tls.PAIRING_ALPN).use { fixture ->
-      val engine = FixtureEngine(fixture.port, TokenProof.decode(proofHex)!!, runningStatus(node))
-      val store = PairedMacs(MapStore())
-      val pairing = NetworkPairing(engine, phone, "Fixture Fold", null, store)
-      val url = invitation(mac, secretHex)
+      val door = fixture.serve { socket ->
+        firstRequest(socket, secretHex, phone, mac)
+        socket.getOutputStream().write(Wire.encodeJson(Kind.PAIR_RESULT, linkedMapOf("ok" to false, "reason" to "busy")))
+      }
+      val result = PairingExchange(engine(fixture.port), { phone }, "Fixture Fold", null)
+        .redeem(invitation(mac, secretHex), compare = { shown.set(it.code) }, persist = { error("saved") })
+      door.get(20, TimeUnit.SECONDS)
+      assertFalse(result.ok)
+      assertEquals("busy", result.reason)
+      assertEquals(6, shown.get()!!.length)
+    }
+  }
 
-      val refusedDoor = fixture.serve { socket -> answer(socket, mac, phone, secretHex, goodProof = false) }
-      assertEquals("refused", pairing.pair(url)["error"])
-      refusedDoor.get(20, TimeUnit.SECONDS)
-      assertTrue(store.list().isEmpty())
+  @Test
+  fun dontMatchClosesTheDoorAndSavesNothing() {
+    val phone = DeviceIdentity.generate()
+    val mac = DeviceIdentity.generate()
+    val secretHex = "d0".repeat(32)
+    TlsFixture(mac, phone, Tls.PAIRING_ALPN).use { fixture ->
+      val door = fixture.serve { socket ->
+        firstRequest(socket, secretHex, phone, mac)
+        // The device's Don't Match closes the connection instead of sending an answer.
+        assertEquals(null, MessageReader(socket.getInputStream()).next())
+      }
+      assertThrows(Pairing.Declined::class.java) {
+        PairingExchange(engine(fixture.port), { phone }, "Fixture Fold", null)
+          .redeem(invitation(mac, secretHex), compare = { it.decline() }, persist = { error("saved") })
+      }
+      door.get(20, TimeUnit.SECONDS)
+    }
+  }
 
-      // A failed attempt released the one-use secret: the same code may try again.
-      val goodDoor = fixture.serve { socket -> answer(socket, mac, phone, secretHex, goodProof = true) }
-      assertEquals(true, pairing.pair(url)["ok"])
-      goodDoor.get(20, TimeUnit.SECONDS)
-      assertEquals(1, store.list().size)
+  @Test
+  fun aGrantWithoutARecognitionKeyIsRefusedBeforeSaving() {
+    val phone = DeviceIdentity.generate()
+    val mac = DeviceIdentity.generate()
+    val secretHex = "d1".repeat(32)
+    TlsFixture(mac, phone, Tls.PAIRING_ALPN).use { fixture ->
+      val door = fixture.serve { socket ->
+        firstRequest(socket, secretHex, phone, mac)
+        val answer = grant(mac, phone, secretHex, compared = false).toMutableMap()
+        answer.remove("recognitionKey")
+        socket.getOutputStream().write(Wire.encodeJson(Kind.PAIR_RESULT, answer))
+      }
+      assertThrows(Pairing.Failed::class.java) {
+        PairingExchange(engine(fixture.port), { phone }, "Fixture Fold", null)
+          .redeem(invitation(mac, secretHex), compare = {}, persist = { error("saved") })
+      }
+      door.get(20, TimeUnit.SECONDS)
+    }
+  }
 
-      // A saved pair is spent: a second scan is refused before any new exchange.
-      val replay = pairing.pair(url)
-      assertEquals(false, replay["ok"])
-      assertEquals("already-used", replay["error"])
-      assertEquals(1, store.list().size)
-      assertEquals(3, engine.releases)
+  @Test
+  fun aSavedPairIsSpentForTheNextScan() {
+    val phone = DeviceIdentity.generate()
+    val mac = DeviceIdentity.generate()
+    val secretHex = "d3".repeat(32)
+    TlsFixture(mac, phone, Tls.PAIRING_ALPN).use { fixture ->
+      val exchange = PairingExchange(engine(fixture.port), { phone }, "Fixture Fold", null)
+      val door = fixture.serve { socket ->
+        firstRequest(socket, secretHex, phone, mac)
+        socket.getOutputStream().write(Wire.encodeJson(Kind.PAIR_RESULT, grant(mac, phone, secretHex, compared = false)))
+      }
+      exchange.redeem(invitation(mac, secretHex), compare = {}, persist = {})
+      door.get(20, TimeUnit.SECONDS)
+
+      val refused = assertThrows(Pairing.Failed::class.java) {
+        exchange.redeem(invitation(mac, secretHex), compare = {}, persist = { error("saved") })
+      }
+      assertEquals("That code was already used.", refused.message)
     }
   }
 
@@ -131,25 +206,22 @@ class NetworkPairingTest {
   fun anOfflinePeerIsRefusedWithoutADial() {
     val phone = DeviceIdentity.generate()
     val mac = DeviceIdentity.generate()
-    val secretHex = "d0".repeat(32)
-    val engine = FixtureEngine(9, TokenProof.decode(proofHex)!!, runningStatus("another-node"))
-    val store = PairedMacs(MapStore())
-
-    val reply = NetworkPairing(engine, phone, "Fixture Fold", null, store).pair(invitation(mac, secretHex))
-
-    assertEquals(false, reply["ok"])
-    assertEquals("peer-offline", reply["error"])
+    val engine = FixtureEngine(9, TokenProof.decode(bridgeProofHex)!!, runningStatus("another-node"))
+    val error = assertThrows(sill.protocol.NetError::class.java) {
+      PairingExchange(engine, { phone }, "Fixture Fold", null)
+        .redeem(invitation(mac, "d2".repeat(32)), compare = {}, persist = { error("saved") })
+    }
+    assertEquals("peer-offline", error.code)
     assertEquals(0, engine.dials)
-    assertTrue(store.list().isEmpty())
   }
 
   @Test
-  fun anInvalidInvitationIsRefusedWithoutADial() {
-    val engine = FixtureEngine(9, ByteArray(32), runningStatus(node))
-    val reply = NetworkPairing(engine, DeviceIdentity.generate(), "Fold", null, PairedMacs(MapStore()))
-      .pair("appshare://network-pair?v=1&node=n1")
-    assertEquals(false, reply["ok"])
-    assertEquals("invalid-code", reply["error"])
-    assertEquals(0, engine.dials)
+  fun aPairReplyStillCarriesNoSecret() {
+    val result = PairResult(linkedMapOf("ok" to false, "reason" to "code", "triesLeft" to 4L))
+    assertEquals("code", PairingCodes.refusal(result))
+    assertEquals(
+      linkedMapOf<String, Any?>("ok" to false, "error" to "code"),
+      PairingCodes.failureMap(PairingCodes.refusal(result)),
+    )
   }
 }

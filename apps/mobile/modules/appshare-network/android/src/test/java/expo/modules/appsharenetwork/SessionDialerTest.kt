@@ -15,16 +15,24 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** The dial seam: pin, ALPN, and one release on success and on every failure. */
+/** The dial seam: existing identity only, pin, ALPN, and one release on success and failure. */
 class SessionDialerTest {
   private val proofHex = "12".repeat(32)
+
+  private class TestScheduler : DeadlineScheduler {
+    var closed = 0
+      private set
+
+    override fun schedule(delayMs: Long, task: () -> Unit): AutoCloseable =
+      AutoCloseable { closed += 1 }
+  }
 
   private fun savedMac(identity: DeviceIdentity, nodeID: String? = "node-1"): PairedMac =
     PairedMac(
       macID = MacId.make(identity.fingerprint),
       name = "Studio",
       fingerprint = identity.fingerprint,
-      recognitionKey = null,
+      recognitionKey = ByteArray(32) { 5 },
       nodeID = nodeID,
     )
 
@@ -32,20 +40,20 @@ class SessionDialerTest {
   fun dialsThePinnedMacOnTheSessionAlpnAndReleasesOnce() {
     val phone = DeviceIdentity.generate()
     val mac = DeviceIdentity.generate()
+    val scheduler = TestScheduler()
     TlsFixture(mac, phone, Tls.SESSION_ALPN).use { fixture ->
       val engine = FixtureEngine(fixture.port, TokenProof.decode(proofHex)!!, runningStatus("node-1"))
-      val store = PairedMacs(MapStore()).apply {
-        save(savedMac(mac), verifiedNode = true, newPairing = true)
-      }
+      val store = PairedMacs(MapStore()).apply { save(savedMac(mac)) }
       val done = CountDownLatch(1)
       val arrived = fixture.serve { socket ->
         assertTrue(socket.applicationProtocol == Tls.SESSION_ALPN)
         done.await(20, TimeUnit.SECONDS)
       }
 
-      val session = SessionDialer(store, phone, engine).dial(MacId.make(mac.fingerprint))
+      val session = SessionDialer(store, { phone }, engine, scheduler).dial("node-1")
       assertFalse(session.socket.isClosed)
       assertEquals(0, engine.releases)
+      assertTrue(scheduler.closed >= 1)
       session.release()
       assertTrue(session.socket.isClosed)
       assertEquals(1, engine.releases)
@@ -63,14 +71,12 @@ class SessionDialerTest {
     val other = DeviceIdentity.generate()
     TlsFixture(mac, phone, Tls.SESSION_ALPN).use { fixture ->
       val engine = FixtureEngine(fixture.port, TokenProof.decode(proofHex)!!, runningStatus("node-1"))
-      val store = PairedMacs(MapStore()).apply {
-        save(savedMac(other), verifiedNode = true, newPairing = true)
-      }
+      val store = PairedMacs(MapStore()).apply { save(savedMac(other)) }
       val reachedApp = AtomicBoolean(false)
       val arrived = fixture.serve { reachedApp.set(true) }
 
       assertThrows(Tls.PinRefused::class.java) {
-        SessionDialer(store, phone, engine).dial(MacId.make(other.fingerprint))
+        SessionDialer(store, { phone }, engine, TestScheduler()).dial("node-1")
       }
 
       assertEquals(1, engine.releases)
@@ -85,14 +91,12 @@ class SessionDialerTest {
     val mac = DeviceIdentity.generate()
     TlsFixture(mac, phone, alpn = null).use { fixture ->
       val engine = FixtureEngine(fixture.port, TokenProof.decode(proofHex)!!, runningStatus("node-1"))
-      val store = PairedMacs(MapStore()).apply {
-        save(savedMac(mac), verifiedNode = true, newPairing = true)
-      }
+      val store = PairedMacs(MapStore()).apply { save(savedMac(mac)) }
       val done = CountDownLatch(1)
       val held = fixture.serve { done.await(20, TimeUnit.SECONDS) }
 
       assertThrows(Tls.AlpnRefused::class.java) {
-        SessionDialer(store, phone, engine).dial(MacId.make(mac.fingerprint))
+        SessionDialer(store, { phone }, engine, TestScheduler()).dial("node-1")
       }
 
       assertEquals(1, engine.releases)
@@ -102,22 +106,36 @@ class SessionDialerTest {
   }
 
   @Test
-  fun anUnknownMacIsNotPairedAndAnUnverifiedNodeHasNoPath() {
+  fun aMissingKeyNeverMintsOneForASession() {
+    val mac = DeviceIdentity.generate()
+    val engine = FixtureEngine(9, TokenProof.decode(proofHex)!!, runningStatus("node-1"))
+    val store = PairedMacs(MapStore()).apply { save(savedMac(mac)) }
+
+    val missing = assertThrows(NetError::class.java) {
+      SessionDialer(store, { null }, engine, TestScheduler()).dial("node-1")
+    }
+
+    assertEquals("identity-unavailable", missing.code)
+    assertEquals(0, engine.dials)
+  }
+
+  @Test
+  fun anUnknownPeerOrUnverifiedNodeHasNoPath() {
     val phone = DeviceIdentity.generate()
     val mac = DeviceIdentity.generate()
     val engine = FixtureEngine(9, TokenProof.decode(proofHex)!!, runningStatus("node-1"))
     val store = PairedMacs(MapStore())
 
     val unknown = assertThrows(NetError::class.java) {
-      SessionDialer(store, phone, engine).dial(MacId.make(mac.fingerprint))
+      SessionDialer(store, { phone }, engine, TestScheduler()).dial("node-1")
     }
     assertEquals("not-paired", unknown.code)
 
-    store.save(savedMac(mac, nodeID = null), verifiedNode = false, newPairing = true)
-    val noPath = assertThrows(NetError::class.java) {
-      SessionDialer(store, phone, engine).dial(MacId.make(mac.fingerprint))
+    store.save(savedMac(mac, nodeID = null))
+    val noNode = assertThrows(NetError::class.java) {
+      SessionDialer(store, { phone }, engine, TestScheduler()).dial("node-1")
     }
-    assertEquals("no-path", noPath.code)
+    assertEquals("not-paired", noNode.code)
     assertEquals(0, engine.dials)
   }
 }

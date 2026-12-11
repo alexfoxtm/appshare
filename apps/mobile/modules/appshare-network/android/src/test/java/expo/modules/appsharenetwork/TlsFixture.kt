@@ -20,11 +20,14 @@ import javax.net.ssl.X509TrustManager
 /** An in-memory [KeyValueStore], so the store logic runs without Android. */
 class MapStore(initial: Map<String, String> = emptyMap()) : KeyValueStore {
   val values = LinkedHashMap(initial)
+  var failWrites = false
 
   override fun getString(key: String): String? = values[key]
 
-  override fun putString(key: String, value: String?) {
+  override fun putString(key: String, value: String?): Boolean {
+    if (failWrites) return false
     if (value == null) values.remove(key) else values[key] = value
+    return true
   }
 }
 

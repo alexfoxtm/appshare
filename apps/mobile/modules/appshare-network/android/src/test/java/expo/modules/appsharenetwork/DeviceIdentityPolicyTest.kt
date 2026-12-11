@@ -7,19 +7,33 @@ import org.junit.Test
 
 class DeviceIdentityPolicyTest {
   @Test
-  fun theNativeAliasIsReusedOnlyForTheNativeIdentity() {
-    assertEquals(DeviceIdentityPolicy.NATIVE_ALIAS, DeviceIdentityPolicy.aliasFor("dev.appshare.android"))
-    assertTrue(DeviceIdentityPolicy.reusesNativeIdentity("dev.appshare.android"))
+  fun theNativeAliasIsReusedOnlyForTheNativeIdentities() {
+    assertEquals(DeviceIdentityPolicy.NATIVE_ALIAS, DeviceIdentityPolicy.aliasFor("dev.appshare.android", null))
+    assertTrue(DeviceIdentityPolicy.usesNativeAlias("dev.appshare.android", null))
 
-    listOf("dev.appshare.android.dev", "com.example.appshare", "dev.appshare.ipad").forEach { name ->
-      assertEquals(name, DeviceIdentityPolicy.FORK_ALIAS, DeviceIdentityPolicy.aliasFor(name))
-      assertFalse(name, DeviceIdentityPolicy.reusesNativeIdentity(name))
-    }
+    // The genuine same-app 318 debug upgrade, inside its own keystore namespace.
+    assertEquals(
+      DeviceIdentityPolicy.NATIVE_ALIAS,
+      DeviceIdentityPolicy.aliasFor("dev.appshare.android.debug", DeviceIdentityPolicy.SIGNER_318),
+    )
   }
 
   @Test
-  fun savedMacsLiveInThisAppsOwnPreferences() {
-    assertEquals("appshare-network", DeviceIdentityPolicy.PREFS)
-    assertTrue(DeviceIdentityPolicy.PREFS != "sill")
+  fun theEnvironmentIdRuleMatchesA1() {
+    assertEquals("appshare-node-1", EnvironmentIdentity.environmentId("node-1"))
+  }
+
+  @Test
+  fun unrelatedPreviewAndDevelopmentPackagesStayIsolated() {
+    listOf(
+      "dev.appshare.android.debug" to "another-signer",
+      "dev.appshare.android.debug" to null,
+      "dev.appshare.android.preview" to DeviceIdentityPolicy.SIGNER_318,
+      "dev.appshare.android.dev" to DeviceIdentityPolicy.SIGNER_318,
+      "com.example.appshare" to null,
+    ).forEach { (name, signer) ->
+      assertEquals(name, DeviceIdentityPolicy.FORK_ALIAS, DeviceIdentityPolicy.aliasFor(name, signer))
+      assertFalse(name, DeviceIdentityPolicy.usesNativeAlias(name, signer))
+    }
   }
 }

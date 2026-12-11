@@ -11,6 +11,7 @@ android {
   defaultConfig {
     minSdkVersion rootProject.ext.minSdkVersion
     targetSdkVersion rootProject.ext.targetSdkVersion
+    consumerProguardFiles 'consumer-rules.pro'
   }
 }
 
@@ -20,9 +21,10 @@ dependencies {
 }
 
 // The engine slices are P0 build outputs, not source: they are staged from the
-// hash-verified P0 directory and never committed. See scripts/stage-network-libs.sh.
+// hash-verified P0 directory and never committed (scripts/stage-network-libs.sh).
 def networkLibsDir = providers.environmentVariable('APPSHARE_NETWORK_LIBS')
   .orElse(new File(System.getProperty('user.home'), 'orca/tmp/appshare-mobile-070/network-libs/android').absolutePath)
+def stageScript = file('scripts/stage-network-libs.sh')
 
 tasks.register('stageAppShareNetworkLibs', Exec) {
   description = 'Stages the P0 libappshare_net.so ABIs and Go notices, hash-verified.'
@@ -30,34 +32,29 @@ tasks.register('stageAppShareNetworkLibs', Exec) {
   onlyIf {
     providers.environmentVariable('APPSHARE_NETWORK_LIBS').isPresent() || file(networkLibsDir.get()).exists()
   }
-  commandLine 'bash', file('scripts/stage-network-libs.sh').absolutePath
+  commandLine 'bash', stageScript.absolutePath
   environment 'APPSHARE_NETWORK_LIBS', networkLibsDir.get()
+}
+
+// Every packaging path that consumes this library's native slices or notices
+// verifies all three hashes (both ABIs and the notice), not just their names.
+tasks.register('verifyAppShareNetworkLibs', Exec) {
+  description = 'Verifies the staged engine slices and notices against the P0 hashes.'
+  group = 'appshare'
+  dependsOn 'stageAppShareNetworkLibs'
+  commandLine 'bash', stageScript.absolutePath, '--check'
+}
+
+tasks.matching { task ->
+  (task.name.startsWith('merge') && (task.name.contains('JniLibFolders') || task.name.contains('Assets'))) ||
+    (task.name.startsWith('package') && task.name.contains('Assets')) ||
+    (task.name.startsWith('bundle') && task.name.endsWith('Aar'))
+}.configureEach {
+  dependsOn 'verifyAppShareNetworkLibs'
 }
 
 tasks.matching { it.name == 'preBuild' }.configureEach {
   dependsOn 'stageAppShareNetworkLibs'
-}
-
-tasks.register('verifyAppShareNetworkLibs') {
-  description = 'Fails when the native engine slices were not staged.'
-  group = 'appshare'
-  doLast {
-    ['arm64-v8a', 'x86_64'].each { abi ->
-      def so = file("src/main/jniLibs/${abi}/libappshare_net.so")
-      if (!so.exists()) {
-        throw new GradleException(
-          "Missing ${so}. Run :appshare-network:stageAppShareNetworkLibs with " +
-            "APPSHARE_NETWORK_LIBS pointing at the P0 output.",
-        )
-      }
-    }
-  }
-}
-
-tasks.matching {
-  it.name.startsWith('assembleRelease') || it.name.startsWith('bundleRelease')
-}.configureEach {
-  dependsOn 'verifyAppShareNetworkLibs'
 }
 
 tasks.withType(Test).configureEach {

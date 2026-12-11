@@ -7,6 +7,7 @@ import sill.protocol.MacId
 import sill.protocol.NetBridge
 import sill.protocol.NetError
 import sill.protocol.NetStatus
+import sill.protocol.PairComparison
 import sill.protocol.PairLink
 import sill.protocol.PairResult
 import sill.protocol.PairedMac
@@ -30,18 +31,25 @@ interface PairingEngine {
   fun release(handle: String)
 }
 
+/** A pairing attempt lost its ownership before its outcome could be kept. */
+class AttemptCancelled : Exception("cancelled")
+
 /**
  * One scanned `appshare://network-pair` invitation: the Mac's node id, its
- * pinned TLS key and the one-use secret. Ported from the native client's
- * `NetworkPairQr` (612a9efd, `app/.../embedded/NetworkPairQr.kt`), with the
- * same canonical-field rules. No address is ever taken from it.
+ * pinned TLS key, the one-use secret and the moment the held offer expires.
+ * Ported from the native client's `NetworkPairQr` (612a9efd,
+ * `app/.../embedded/NetworkPairQr.kt`) with the same canonical-field rules.
+ * No address is ever taken from it.
  */
 class NetworkPairInvite private constructor(
   val nodeID: String,
   val fingerprint: ByteArray,
   private var secret: ByteArray?,
+  val expiresAt: Long,
 ) : AutoCloseable {
   val macID: String = MacId.make(fingerprint)
+
+  fun isExpired(now: Long): Boolean = now >= expiresAt
 
   internal fun secretForPairing(): ByteArray = synchronized(this) {
     secret ?: throw IllegalStateException("the invitation was already closed")
@@ -60,10 +68,14 @@ class NetworkPairInvite private constructor(
   companion object {
     private const val PREFIX = "appshare://network-pair?"
     private const val MAX_LENGTH = 302
+
+    /** The native client holds a scanned offer this long (MainActivity.OFFER_MS). */
+    const val OFFER_MS = 90_000L
+
     private val nodeFormat = Regex("[A-Za-z0-9_-]{1,128}")
     private val fields = setOf("v", "node", "pin", "secret")
 
-    fun parse(text: String): NetworkPairInvite? {
+    fun parse(text: String, now: Long = System.currentTimeMillis()): NetworkPairInvite? {
       if (text.length > MAX_LENGTH || !text.startsWith(PREFIX)) return null
       val query = mutableMapOf<String, String>()
       for (part in text.substring(PREFIX.length).split('&')) {
@@ -76,34 +88,32 @@ class NetworkPairInvite private constructor(
       val nodeID = query["node"]?.takeIf(nodeFormat::matches) ?: return null
       val fingerprint = TokenProof.decode(query["pin"]) ?: return null
       val secret = TokenProof.decode(query["secret"]) ?: return null
-      return NetworkPairInvite(nodeID, fingerprint, secret)
+      return NetworkPairInvite(nodeID, fingerprint, secret, now + OFFER_MS)
     }
   }
 }
 
 /**
- * Native QR redemption. The Mac's proof is checked inside
- * [Pairing.pairWithLink] before anything is saved; the save is in-process and
- * the JavaScript reply carries only the Mac's public identity.
+ * One QR redemption over a fresh engine bridge. The Mac's proof is checked
+ * inside [Pairing.pairWithLink]; [persist] runs after that check and before
+ * the one-use secret is finished. The bridge is released in `finally`.
  */
-class NetworkPairing(
+class PairingExchange(
   private val engine: PairingEngine,
-  private val identity: DeviceIdentity,
+  private val identity: () -> DeviceIdentity,
   private val deviceName: String,
   private val model: String?,
-  private val store: PairedMacs,
 ) {
-  fun pair(pairingUrl: String): Map<String, Any?> {
-    val invite = NetworkPairInvite.parse(pairingUrl) ?: return failure("invalid-code")
-    return invite.use { redeem(it) }
-  }
-
-  private fun redeem(invite: NetworkPairInvite): Map<String, Any?> {
-    val status = try { engine.status() } catch (_: Exception) { return failure("unavailable") }
-    if (status.state != "running") return failure("not-running")
+  fun redeem(
+    invite: NetworkPairInvite,
+    compare: (PairComparison) -> Unit,
+    persist: (PairedMac) -> Unit,
+  ): PairResult {
+    val status = engine.status()
+    if (status.state != "running") throw NetError("not-running")
     val peer = status.peers.singleOrNull { it.id == invite.nodeID }
-    if (peer == null || !peer.online) return failure("peer-offline")
-    val bridge = engine.dial(invite.nodeID) ?: return failure("no-path")
+    if (peer == null || !peer.online) throw NetError("peer-offline")
+    val bridge = engine.dial(invite.nodeID) ?: throw NetError("no-path")
     try {
       val link = PairLink(
         invite.macID,
@@ -113,38 +123,32 @@ class NetworkPairing(
         bridge.port,
         emptyList(),
       )
-      val (paired, result) = Pairing.pairWithLink(bridge, identity, deviceName, model, link)
-      if (paired == null) return failure(refusalCode(result))
-      val saved = paired.copy(nodeID = invite.nodeID)
-      store.save(saved, verifiedNode = true, newPairing = true)
-      return linkedMapOf(
-        "ok" to true,
-        "peer" to invite.nodeID,
-        "appId" to saved.macID,
-        "macKey" to B64u.encode(saved.fingerprint),
-        "environmentId" to saved.macID,
+      // The identity is created here, after the bridge is held, never for an
+      // invalid invite, an offline peer or a session dial.
+      val (_, result) = Pairing.pairWithLink(
+        bridge = bridge,
+        identity = identity(),
+        deviceName = deviceName,
+        model = model,
+        link = link,
+        compare = compare,
+        persist = { mac -> persist(mac.copy(nodeID = invite.nodeID)) },
       )
-    } catch (e: Tls.PinRefused) {
-      return failure("identity-mismatch")
-    } catch (e: Tls.AlpnRefused) {
-      return failure("alpn-refused")
-    } catch (e: SocketTimeoutException) {
-      return failure("timeout")
-    } catch (e: Pairing.Failed) {
-      return failure(if (e.message == "That code was already used.") "already-used" else "refused")
-    } catch (e: Pairing.Declined) {
-      return failure("declined")
-    } catch (e: NetError) {
-      return failure(e.code.takeIf(::safeCode) ?: "no-path")
-    } catch (_: Exception) {
-      return failure("pairing-failed")
+      return result
     } finally {
       bridge.wipe()
       engine.release(bridge.handle)
     }
   }
+}
 
-  private fun refusalCode(result: PairResult): String = when (result.reason) {
+/** Safe codes for a pairing outcome. No Mac message, path or token passes through. */
+object PairingCodes {
+  private val format = Regex("[a-z0-9-]{1,32}")
+
+  fun isSafe(code: String): Boolean = format.matches(code)
+
+  fun refusal(result: PairResult): String = when (result.reason) {
     PairResult.DECLINED -> "declined"
     PairResult.CODE -> "code"
     PairResult.CLOSED -> "closed"
@@ -157,12 +161,27 @@ class NetworkPairing(
     else -> "refused"
   }
 
-  companion object {
-    private val safeCodeFormat = Regex("[a-z0-9-]{1,32}")
-
-    fun safeCode(code: String): Boolean = safeCodeFormat.matches(code)
-
-    fun failure(code: String): Map<String, Any?> =
-      linkedMapOf("ok" to false, "error" to if (safeCode(code)) code else "error")
+  fun failure(error: Throwable): String = when (error) {
+    is AttemptCancelled -> "cancelled"
+    is Pairing.Declined -> "declined"
+    is Tls.PinRefused -> "identity-mismatch"
+    is Tls.AlpnRefused -> "alpn-refused"
+    is SocketTimeoutException -> "timeout"
+    is Pairing.Failed ->
+      if (error.message == "That code was already used.") "already-used" else "refused"
+    is NetError -> error.code.takeIf(::isSafe) ?: "no-path"
+    else -> "pairing-failed"
   }
+
+  fun failureMap(code: String): Map<String, Any?> =
+    linkedMapOf("ok" to false, "error" to if (isSafe(code)) code else "error")
+}
+
+/**
+ * The cross-platform environment id rule shared with A1: one Mac environment
+ * per stable peer, `appshare-<peer>`. Kept here so the Android and Apple
+ * surfaces cannot drift.
+ */
+object EnvironmentIdentity {
+  fun environmentId(peer: String): String = "appshare-$peer"
 }

@@ -1,6 +1,7 @@
 package expo.modules.appsharenetwork
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -12,10 +13,12 @@ class NetworkPairInviteTest {
 
   @Test
   fun parsesTheCanonicalInvitation() {
-    val invite = requireNotNull(NetworkPairInvite.parse("appshare://network-pair?v=1&node=n123&pin=$pin&secret=$secret"))
+    val invite = requireNotNull(NetworkPairInvite.parse("appshare://network-pair?v=1&node=n123&pin=$pin&secret=$secret", now = 1_000))
     assertEquals("n123", invite.nodeID)
     assertEquals(32, invite.fingerprint.size)
     assertNotNull(invite.secretSnapshot())
+    assertFalse(invite.isExpired(1_000 + NetworkPairInvite.OFFER_MS - 1))
+    assertTrue(invite.isExpired(1_000 + NetworkPairInvite.OFFER_MS))
     invite.close()
     assertNull(invite.secretSnapshot())
   }

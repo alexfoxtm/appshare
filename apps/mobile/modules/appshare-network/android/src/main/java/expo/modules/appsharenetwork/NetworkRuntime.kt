@@ -8,21 +8,25 @@ import sill.android.embedded.NativeNode
 import sill.protocol.AccountSnapshot
 import sill.protocol.EmbeddedController
 import sill.protocol.Json
-import sill.protocol.str
 import sill.protocol.NetBridge
-import sill.protocol.NetDir
 import sill.protocol.NetStatus
 import sill.protocol.NodeLinks
 import sill.protocol.OfficialLogin
+import sill.protocol.str
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermission
+import java.util.concurrent.Executors
 
 /**
- * The one embedded node for this process: the engine, the saved Macs and the
- * device key. JavaScript reaches it through [AppShareNetworkModule].
+ * The one embedded node for this process: the engine, the pairing coordinator,
+ * the saved Macs and the device key.
  *
- * `start`/`status`/`login`/`stop`/`logout` are the only operations the module
- * forwards. `dial` and `close` stay here: a bridge token or handle never
- * enters JavaScript.
+ * JavaScript reaches only the safe surface: `call` (the management
+ * allowlist), `getMacs`, `pairingState`, `acceptComparison`,
+ * `declineComparison`, `cancelPairing`, `forgetPairing`, `resetPairings`.
+ * QR intake is native-only through [startNativePairing]; no Expo function
+ * takes a pairing URL and no bridge token or handle enters JavaScript.
  */
 class NetworkRuntime private constructor(context: Context) : PairingEngine {
   private val app = context.applicationContext
@@ -30,14 +34,24 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
   private val consent = File(app.noBackupFilesDir, "appshare-network-enabled")
   private val links = NativeInterfaces(app)
   private val keys = DeviceKeyStore(app)
-  private val store = PairedMacs(SharedPreferencesStore(app))
+  private val store = PairedMacs(NoBackupStore(app))
+  private val pairingExecutor = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "appshare-pairing").apply { isDaemon = true }
+  }
+  private val answerExecutor = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "appshare-pairing-answer").apply { isDaemon = true }
+  }
+
+  /** Set by the Expo module; receives every safe pairing state change. */
+  @Volatile
+  var onPairingState: ((PairingState) -> Unit)? = null
 
   @Volatile
   private var authURL: String? = null
 
   private val controller = EmbeddedController(
     prepare = {
-      NetDir.prepare(app.noBackupFilesDir)
+      prepareStateDir()
       NativeNode.load()
     },
     transport = { request -> NativeNode.call(request) },
@@ -52,17 +66,26 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
     displayName = Build.MODEL,
   )
 
-  private val pairing: NetworkPairing by lazy {
-    NetworkPairing(
-      engine = this,
-      identity = keys.identity,
-      deviceName = deviceName,
-      model = model,
-      store = store,
-    )
-  }
+  private val coordinator = PairingCoordinator(
+    executor = pairingExecutor,
+    exchange = { invite, compare, persist ->
+      PairingExchange(
+        engine = this,
+        identity = { keys.identity() },
+        deviceName = deviceName,
+        model = model,
+      ).redeem(invite, compare, persist)
+    },
+    persist = { mac -> store.save(mac) },
+    publish = { state -> onPairingState?.invoke(state) },
+    answers = answerExecutor,
+  )
 
-  private val sessionDialer: SessionDialer by lazy { SessionDialer(store, keys.identity, this) }
+  private val dialer = SessionDialer(
+    store = store,
+    identity = { keys.identityIfPresent() },
+    engine = this,
+  )
 
   init {
     controller.onLoginUrl = { url, _ ->
@@ -92,51 +115,101 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
 
   override fun release(handle: String) = controller.release(handle)
 
+  // MARK: - Native scanner intake (never JavaScript)
+
+  /**
+   * Starts one redemption from an already parsed, natively scanned invite.
+   * [selectedPeer] is the Mac the person chose; a different node in the code
+   * is refused, as is an expired held offer. Consent is the caller's UI: this
+   * seam is only reachable from native code after the person confirmed.
+   */
+  fun startNativePairing(invite: NetworkPairInvite, selectedPeer: String?): Boolean {
+    val label = selectedPeer?.let { peer -> store.find(peer)?.name } ?: selectedPeer ?: invite.nodeID
+    return coordinator.start(invite, selectedPeer, label)
+  }
+
   // MARK: - JavaScript surface
 
   fun callEnvelope(request: String): String {
     val parsed = try { Json.parse(request) as? Map<String, Any?> } catch (_: Exception) { null }
-      ?: return Json.write(linkedMapOf("ok" to false, "error" to "invalid-request"))
+      ?: return Json.write(PairingCodes.failureMap(NetworkCallPolicy.INVALID_REQUEST))
     val op = parsed.str("op")
-      ?: return Json.write(linkedMapOf("ok" to false, "error" to "invalid-request"))
-    return Json.write(call(op))
+    NetworkCallPolicy.refusal(op, parsed.keys)?.let {
+      return Json.write(PairingCodes.failureMap(it))
+    }
+    return Json.write(call(op!!))
   }
 
-  fun pairEnvelope(pairingUrl: String): String = Json.write(pairing.pair(pairingUrl))
+  fun getMacsJson(): String = Json.write(
+    store.list().map { mac ->
+      linkedMapOf<String, Any?>(
+        "peer" to mac.nodeID,
+        "macId" to mac.macID,
+        "name" to mac.name,
+      )
+    },
+  )
 
-  /**
-   * The session seam Mirror uses: a pinned `appshare/1` socket to a saved
-   * Mac. The caller owns the result and must release it.
-   */
-  fun dialSession(macID: String): DialedSession = sessionDialer.dial(macID)
+  fun pairingStateJson(): String = Json.write(coordinator.snapshot().toMap())
 
-  fun macs(): List<Map<String, Any?>> = store.list().map { mac ->
-    linkedMapOf<String, Any?>("macID" to mac.macID, "name" to mac.name)
+  fun acceptComparison(): Boolean = coordinator.accept()
+
+  fun declineComparison(): Boolean = coordinator.decline()
+
+  fun cancelPairing(): Boolean = coordinator.cancel()
+
+  fun forgetPairing(peer: String): String =
+    Json.write(coordinator.forget(peer) { store.forget(peer) })
+
+  fun resetPairings(): String =
+    Json.write(coordinator.reset(clear = { store.forgetAll() }, forgetKey = { keys.delete() }))
+
+  /** Mirror's native seam: pinned session to [peer], released exactly once by the caller. */
+  fun dialSession(peer: String): DialedSession = dialer.dial(peer)
+
+  private fun call(op: String): Map<String, Any?> = when (op) {
+    "start" -> {
+      prepareStateDir()
+      // An explicit start is consent to restore this account later.
+      if (!consent.exists()) consent.writeBytes(byteArrayOf(1))
+      controller.foreground(stateDir.absolutePath)
+      acknowledged()
+    }
+    "status" -> statusPayload()
+    "login" -> {
+      controller.requestLogin()
+      acknowledged()
+    }
+    "stop" -> {
+      authURL = null
+      controller.background()
+      acknowledged()
+    }
+    "logout" -> {
+      authURL = null
+      controller.logout()
+      acknowledged()
+    }
+    else -> PairingCodes.failureMap(NetworkCallPolicy.NOT_ALLOWED)
   }
 
-  private fun call(op: String): Map<String, Any?> {
-    NetworkCallPolicy.refusal(op)?.let { return failure(it) }
-    return when (op) {
-      "start" -> {
-        controller.foreground(stateDir.absolutePath)
-        linkedMapOf("ok" to true)
-      }
-      "status" -> statusPayload()
-      "login" -> {
-        controller.requestLogin()
-        linkedMapOf("ok" to true)
-      }
-      "stop" -> {
-        authURL = null
-        controller.background()
-        linkedMapOf("ok" to true)
-      }
-      "logout" -> {
-        authURL = null
-        controller.logout()
-        linkedMapOf("ok" to true)
-      }
-      else -> failure(NetworkCallPolicy.NOT_ALLOWED)
+  private fun acknowledged(): Map<String, Any?> =
+    linkedMapOf("ok" to true, "acknowledged" to true)
+
+  /** 0700 on the directory the engine really uses, not a sibling. */
+  private fun prepareStateDir() {
+    stateDir.mkdirs()
+    try {
+      Files.setPosixFilePermissions(
+        stateDir.toPath(),
+        setOf(
+          PosixFilePermission.OWNER_READ,
+          PosixFilePermission.OWNER_WRITE,
+          PosixFilePermission.OWNER_EXECUTE,
+        ),
+      )
+    } catch (_: Exception) {
+      // The engine reports an unusable directory itself.
     }
   }
 
@@ -167,8 +240,6 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
       remoteRevoked = snapshot.remoteRevoked,
     )
   }
-
-  private fun failure(code: String): Map<String, Any?> = NetworkPairing.failure(code)
 
   companion object {
     @Volatile

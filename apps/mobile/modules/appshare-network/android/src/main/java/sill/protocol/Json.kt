@@ -125,6 +125,8 @@ object Json {
                 if (i >= s.length || s[i] != ':') throw ParseError("expected ':' at $i")
                 i++
                 skipWs()
+                // Strict on the boundary: a repeated key is ambiguous, not last-wins.
+                if (m.containsKey(k)) throw ParseError("duplicate key '$k' at $i")
                 m[k] = value(depth + 1)
                 skipWs()
                 if (i >= s.length) throw ParseError("unexpected end in object")
