@@ -170,10 +170,16 @@ export interface DirectDpopConnection {
 export interface AppShareConnectionDetails {
   /** The Mac's stable AppShare peer id. */
   readonly peer: string;
+  /** The one-client bridge port from `dial`. */
+  readonly port: number;
   /** The one-client bridge handle from `dial`. */
   readonly handle: string;
   /** 64 hex characters: the proof presented before AppShare TLS. */
   readonly proof: string;
+  /** The paired app identity saved at pairing. */
+  readonly appId: string;
+  /** The Mac's pinned public key identity saved at pairing. */
+  readonly macKey: string;
 }
 
 export interface PreparedConnection {

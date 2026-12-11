@@ -167,6 +167,7 @@ const ReplyEnvelope = Schema.Struct({
   session: Schema.optionalKey(Schema.String),
   peer: Schema.optionalKey(Schema.String),
   appId: Schema.optionalKey(Schema.String),
+  macKey: Schema.optionalKey(Schema.String),
   environmentId: Schema.optionalKey(Schema.String),
   reply: Schema.optionalKey(Schema.Unknown),
 });
@@ -297,9 +298,15 @@ export const layerUnavailable = (detail: string) =>
 
 export interface AppShareSessionDetails {
   readonly peer: string;
+  /** The one-client bridge port returned by `dial`. */
+  readonly port: number;
   readonly handle: string;
   /** 64 hex characters: the decoded proof presented before TLS. */
   readonly proof: string;
+  /** The paired app identity saved at pairing. */
+  readonly appId: string;
+  /** The Mac's pinned public key identity saved at pairing. */
+  readonly macKey: string;
 }
 
 export interface AppShareSessionHandle {
@@ -339,6 +346,24 @@ const fromNative = <A>(op: string, run: () => Promise<A>) =>
       }),
   });
 
+/** Decodes the 64-hex proof into the 32 bytes the bridge consumes before TLS. */
+export function decodeProof(proof: string): Effect.Effect<Uint8Array, AppShareError> {
+  return Effect.gen(function* () {
+    if (!/^[0-9a-fA-F]{64}$/.test(proof)) {
+      return yield* new AppShareError({
+        op: "openSession",
+        code: "invalid-proof",
+        detail: "The AppShare proof must be 32 bytes of hex.",
+      });
+    }
+    const bytes = new Uint8Array(32);
+    for (let index = 0; index < 32; index += 1) {
+      bytes[index] = Number.parseInt(proof.slice(index * 2, index * 2 + 2), 16);
+    }
+    return bytes;
+  });
+}
+
 function sessionReply(op: string, raw: string): unknown {
   const envelope = decodeEnvelope(raw);
   if (envelope === null) {
@@ -360,13 +385,40 @@ export const makeSessionService = (
 ): AppShareSessionService => ({
   open: (details) =>
     Effect.gen(function* () {
-      const raw = yield* fromNative("openSession", () => native.open(JSON.stringify(details)));
+      const proof = yield* decodeProof(details.proof);
+      const raw = yield* fromNative("openSession", () =>
+        native.open(
+          JSON.stringify({
+            peer: details.peer,
+            port: details.port,
+            handle: details.handle,
+            proof: Array.from(proof),
+            appId: details.appId,
+            macKey: details.macKey,
+          }),
+        ),
+      );
       const envelope = decodeEnvelope(raw);
       if (envelope === null || !envelope.ok || envelope.session === undefined) {
         return yield* new AppShareError({
           op: "openSession",
           code: envelope?.error ?? "invalid-reply",
           detail: "AppShare could not open a session to this Mac.",
+        });
+      }
+      // The transport must prove which Mac answered before any RPC runs on it.
+      if (envelope.macKey === undefined) {
+        return yield* new AppShareError({
+          op: "openSession",
+          code: "invalid-reply",
+          detail: "The AppShare session did not report the Mac identity.",
+        });
+      }
+      if (envelope.macKey !== details.macKey) {
+        return yield* new AppShareError({
+          op: "openSession",
+          code: "identity-mismatch",
+          detail: "The Mac that answered is not the paired Mac.",
         });
       }
       const sessionId = envelope.session;
@@ -454,6 +506,8 @@ export const layerSessionUnavailable = (detail: string) =>
 export interface AppSharePairingResult {
   readonly peer: string;
   readonly appId: string;
+  /** The Mac's pinned public key identity. */
+  readonly macKey: string;
   readonly environmentId: string;
 }
 
@@ -477,6 +531,7 @@ export const makePairingService = (
         !envelope.ok ||
         envelope.peer === undefined ||
         envelope.appId === undefined ||
+        envelope.macKey === undefined ||
         envelope.environmentId === undefined
       ) {
         return yield* new AppShareError({
@@ -488,6 +543,7 @@ export const makePairingService = (
       return {
         peer: envelope.peer,
         appId: envelope.appId,
+        macKey: envelope.macKey,
         environmentId: envelope.environmentId,
       };
     }),

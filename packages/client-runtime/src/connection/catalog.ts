@@ -42,6 +42,7 @@ export class BearerConnectionProfile extends Schema.TaggedClass<BearerConnection
       Schema.Struct({
         peer: Schema.String,
         appId: Schema.String,
+        macKey: Schema.String,
       }),
     ),
   },

@@ -7,7 +7,7 @@ import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { Sheet } from "../../components/ui/Sheet";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
-import { buildPairingUrl, parsePairingUrl } from "./pairing";
+import { buildPairingUrl, parsePairingUrl, readAppSharePairingOffer } from "./pairing";
 
 /** Pairs this app with an environment from a pairing link, or an address and code. */
 export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
@@ -23,8 +23,15 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
     // or its query (which holds the target) would be cleared.
     const entered = address.trim();
     const unwrapped = readPairingAppLink(entered) ?? entered;
-    const parsed = parsePairingUrl(unwrapped);
-    const pairingUrl = buildPairingUrl(parsed.host, code.trim() || parsed.code);
+    // An AppShare offer carries node, fingerprint and secret in its query. Pass it
+    // through intact instead of rebuilding it from host and code.
+    const appShareOffer = readAppSharePairingOffer(unwrapped);
+    const pairingUrl =
+      appShareOffer ??
+      (() => {
+        const parsed = parsePairingUrl(unwrapped);
+        return buildPairingUrl(parsed.host, code.trim() || parsed.code);
+      })();
     if (!pairingUrl || busy) return;
     setBusy(true);
     setError(null);

@@ -106,7 +106,7 @@ describe("AppShare connection seam", () => {
     const native: AppShare.AppShareNativeSession = {
       open: async (request) => {
         requests.push(request);
-        return JSON.stringify({ ok: true, session: "s1" });
+        return JSON.stringify({ ok: true, session: "s1", macKey: "key-1" });
       },
       request: async (session, request) => {
         requests.push(`${session}:${request}`);
@@ -119,32 +119,58 @@ describe("AppShare connection seam", () => {
       const handle = yield* AppShare.AppShareSession.pipe(
         Effect.provide(AppShare.layerSessionFromNative(native)),
         Effect.flatMap((sessions) =>
-          sessions.open({ peer: "mac-1", handle: "h1", proof: "ab".repeat(32) }),
+          sessions.open({
+            peer: "mac-1",
+            port: 50123,
+            handle: "h1",
+            proof: "ab".repeat(32),
+            appId: "app-1",
+            macKey: "key-1",
+          }),
         ),
         Effect.scoped,
       );
       expect(yield* handle.request("serverGetConfig", {})).toEqual({ value: 1 });
       expect(requests[0]).toBe(
-        JSON.stringify({ peer: "mac-1", handle: "h1", proof: "ab".repeat(32) }),
+        JSON.stringify({
+          peer: "mac-1",
+          port: 50123,
+          handle: "h1",
+          proof: Array.from({ length: 32 }, () => 0xab),
+          appId: "app-1",
+          macKey: "key-1",
+        }),
       );
       expect(requests[1]).toBe('s1:{"method":"serverGetConfig","payload":{}}');
     });
   });
 
   it.effect("pairs through AppShare and returns the Mac's stable identity", () => {
+    const offers: Array<string> = [];
     const native: AppShare.AppShareNativePairing = {
-      pair: async () =>
-        JSON.stringify({ ok: true, peer: "mac-1", appId: "app-1", environmentId: "env-1" }),
+      pair: async (offer) => {
+        offers.push(offer);
+        return JSON.stringify({
+          ok: true,
+          peer: "mac-1",
+          appId: "app-1",
+          macKey: "key-1",
+          environmentId: "env-1",
+        });
+      },
     };
     return Effect.gen(function* () {
       const pairing = yield* AppShare.AppSharePairing.pipe(
         Effect.provide(AppShare.layerPairingFromNative(native)),
       );
-      expect(yield* pairing.pair("appshare://pair?x=1")).toEqual({
+      const offer = "appshare://network-pair?v=1&node=mac-1&pin=482913&secret=s3cret";
+      expect(yield* pairing.pair(offer)).toEqual({
         peer: "mac-1",
         appId: "app-1",
+        macKey: "key-1",
         environmentId: "env-1",
       });
+      expect(offers).toEqual([offer]);
     });
   });
 

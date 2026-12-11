@@ -288,7 +288,7 @@ export const registerAppSharePairing = Effect.fn(
       label: paired.peer,
       httpBaseUrl: `https://${paired.peer}`,
       wsBaseUrl: `wss://${paired.peer}`,
-      appShare: { peer: paired.peer, appId: paired.appId },
+      appShare: { peer: paired.peer, appId: paired.appId, macKey: paired.macKey },
     }),
     credential: new BearerConnectionCredential({ token: paired.appId }),
   });

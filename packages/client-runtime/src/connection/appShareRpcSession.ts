@@ -1,6 +1,8 @@
 import { WS_METHODS, type ServerConfig } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import { RpcSchema } from "effect/rpc";
 import * as Stream from "effect/Stream";
 
 import * as AppShare from "./appshare.ts";
@@ -10,6 +12,7 @@ import {
   type ConnectionAttemptError,
   type PreparedConnection,
 } from "./model.ts";
+import { WsRpcClientGroup } from "../rpc/clientGroup.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import * as RpcSession from "../rpc/session.ts";
 
@@ -19,6 +22,13 @@ import * as RpcSession from "../rpc/session.ts";
  * instead of an Effect WebSocket. There is no `Socket.WebSocketConstructor` in
  * this path, and no loopback URL.
  */
+
+/** RPC tags whose success schema is a stream, so the client returns a Stream. */
+const streamingMethods: ReadonlySet<string> = new Set(
+  [...WsRpcClientGroup.requests].flatMap(([tag, rpc]) =>
+    Option.isSome(RpcSchema.getStreamSchemas(rpc.successSchema)) ? [tag] : [],
+  ),
+);
 
 const mapError = (error: AppShare.AppShareError): ConnectionAttemptError =>
   error.code === "bridge-unavailable"
@@ -51,12 +61,16 @@ export const make = Effect.gen(function* () {
     const call = (method: string, payload?: unknown) =>
       handle.request(method, payload).pipe(Effect.mapError(mapError));
 
-    // Every client method is one AppShare request. Streams are reached through
-    // `subscribeServerConfig`, which has its own subscription below.
+    // Every client method is one AppShare call. Streaming methods return a
+    // Stream from `handle.subscribe`; unary methods return an Effect from
+    // `handle.request`, so the typed client contract is preserved.
     const client = new Proxy({} as WsRpcProtocolClient, {
       get: (_target, property) => {
         if (typeof property !== "string" || property === "then") return undefined;
-        return (payload?: unknown) => call(property, payload);
+        return (payload?: unknown) =>
+          streamingMethods.has(property)
+            ? handle.subscribe(property, payload)
+            : call(property, payload);
       },
     });
 

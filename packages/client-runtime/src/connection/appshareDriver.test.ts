@@ -31,7 +31,7 @@ const ENTRY: ConnectionCatalogEntry = {
       label: "Studio",
       httpBaseUrl: "https://mac-1.appshare.local",
       wsBaseUrl: "wss://mac-1.appshare.local",
-      appShare: { peer: "mac-1-node", appId: "app-1" },
+      appShare: { peer: "mac-1-node", appId: "app-1", macKey: "key-1" },
     }),
   ),
   enabled: true,
@@ -74,8 +74,11 @@ describe("AppShare connection driver", () => {
       expect(lease.prepared.socketUrl).toBe("appshare://mac-1-node");
       expect(lease.prepared.appShare).toEqual({
         peer: "mac-1-node",
+        port: 50123,
         handle: "bridge-1",
         proof: "ab".repeat(32),
+        appId: "app-1",
+        macKey: "key-1",
       });
       expect(lease.refusedRouteIds).toEqual([]);
       expect(progress.map((event) => event.stage)).toEqual([
@@ -116,7 +119,7 @@ describe("AppShare connection driver", () => {
             label: "Elsewhere",
             httpBaseUrl: "https://mac-2.appshare.local",
             wsBaseUrl: "wss://mac-2.appshare.local",
-            appShare: { peer: "mac-2-node", appId: "app-2" },
+            appShare: { peer: "mac-2-node", appId: "app-2", macKey: "key-2" },
           }),
         ),
       };

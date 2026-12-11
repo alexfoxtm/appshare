@@ -1,9 +1,7 @@
 import { EnvironmentId, WS_METHODS } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as Socket from "effect/socket/Socket";
 
@@ -28,65 +26,104 @@ const PREPARED: PreparedConnection = {
   socketUrl: "appshare://mac-1-node",
   httpAuthorization: null,
   target: TARGET,
-  appShare: { peer: "mac-1-node", handle: "bridge-1", proof: "ab".repeat(32) },
+  appShare: {
+    peer: "mac-1-node",
+    port: 50123,
+    handle: "bridge-1",
+    proof: "ab".repeat(32),
+    appId: "app-1",
+    macKey: "key-1",
+  },
 };
 
 describe("AppShare RPC session", () => {
-  it.effect("opens the AppShare session and never constructs an upstream WebSocket", () => {
-    const calls: Array<readonly [string, unknown]> = [];
-    const opened: Array<AppShare.AppShareSessionDetails> = [];
-    const layerSession = Layer.succeed(
-      AppShare.AppShareSession,
-      AppShare.AppShareSession.of({
-        open: (details) => {
-          opened.push(details);
-          return Effect.succeed({
-            sessionId: "session-1",
-            request: (method, payload) => {
-              calls.push([method, payload]);
-              return Effect.succeed({});
-            },
-            subscribe: () => Stream.empty,
-            inboundFrames: Effect.succeed(0),
-            awaitingReply: Effect.succeed(false),
-            closed: Effect.never,
-            close: Effect.void,
-          });
+  it.effect("drives the mobile composition through the native opener, never a WebSocket", () => {
+    const opens: Array<string> = [];
+    const requests: Array<string> = [];
+    const subscriptions: Array<string> = [];
+    let webSockets = 0;
+    const native: AppShare.AppShareNativeModule = {
+      session: {
+        open: async (request) => {
+          opens.push(request);
+          return JSON.stringify({ ok: true, session: "s1", macKey: "key-1" });
         },
-      }),
+        request: async (_session, request) => {
+          requests.push(request);
+          return JSON.stringify({ ok: true, reply: {} });
+        },
+        subscribe: (_session, request, listener) => {
+          subscriptions.push(request);
+          listener(JSON.stringify({ ok: true, reply: 1 }));
+          return () => {};
+        },
+        close: async () => JSON.stringify({ ok: true }),
+      },
+    };
+    const layerWebSocket = Layer.succeed(
+      Socket.WebSocketConstructor,
+      (() => {
+        webSockets += 1;
+        throw new Error("the upstream WebSocket must not be constructed");
+      }) as unknown as Socket.WebSocketConstructor["Service"],
     );
     return Effect.gen(function* () {
       const factory = yield* RpcSession.RpcSessionFactory.pipe(
         Effect.provide(AppShareRpcSession.layer),
-        Effect.provide(layerSession),
+        Effect.provide(AppShare.layerFromNative(native)),
+        Effect.provide(layerWebSocket),
       );
       const session = yield* factory.connect(PREPARED).pipe(Effect.scoped);
-      expect(opened).toEqual([PREPARED.appShare]);
       yield* session.probe;
-      expect(calls).toContainEqual([WS_METHODS.serverProbe, {}]);
-      // Nothing in this context can build a WebSocket, so an upstream attempt would fail.
-      expect(Option.isNone(yield* Effect.serviceOption(Socket.WebSocketConstructor))).toBe(true);
-      const upstream = yield* RpcSession.layer({}).pipe(Layer.build, Effect.exit);
-      expect(Exit.isFailure(upstream)).toBe(true);
+      const attach = session.client[WS_METHODS.terminalAttach] as unknown as (
+        input: unknown,
+      ) => Stream.Stream<unknown>;
+      const events = yield* Stream.runCollect(attach({ terminalId: "terminal-1" }).pipe(Stream.take(1)));
+      expect(Array.from(events)).toEqual([1]);
+      expect(opens).toHaveLength(1);
+      expect(requests).toHaveLength(1);
+      expect(subscriptions).toHaveLength(1);
+      expect(webSockets).toBe(0);
     });
   });
 
   it.effect("reports a Mac with no AppShare bridge as configuration", () => {
-    const layerSession = Layer.succeed(
-      AppShare.AppShareSession,
-      AppShare.AppShareSession.of({
-        open: () => Effect.never,
-      }),
-    );
+    const native: AppShare.AppShareNativeModule = {
+      session: {
+        open: async () => JSON.stringify({ ok: true, session: "s1", macKey: "key-1" }),
+        request: async () => JSON.stringify({ ok: true, reply: null }),
+        subscribe: () => () => {},
+        close: async () => JSON.stringify({ ok: true }),
+      },
+    };
     return Effect.gen(function* () {
       const factory = yield* RpcSession.RpcSessionFactory.pipe(
         Effect.provide(AppShareRpcSession.layer),
-        Effect.provide(layerSession),
+        Effect.provide(AppShare.layerFromNative(native)),
       );
       const error = yield* factory
         .connect({ ...PREPARED, appShare: undefined })
         .pipe(Effect.scoped, Effect.flip);
       expect(error._tag).toBe("ConnectionBlockedError");
+    });
+  });
+
+  it.effect("rejects a session for a different Mac identity", () => {
+    const native: AppShare.AppShareNativeModule = {
+      session: {
+        open: async () => JSON.stringify({ ok: true, session: "s1", macKey: "other-key" }),
+        request: async () => JSON.stringify({ ok: true, reply: null }),
+        subscribe: () => () => {},
+        close: async () => JSON.stringify({ ok: true }),
+      },
+    };
+    return Effect.gen(function* () {
+      const factory = yield* RpcSession.RpcSessionFactory.pipe(
+        Effect.provide(AppShareRpcSession.layer),
+        Effect.provide(AppShare.layerFromNative(native)),
+      );
+      const error = yield* factory.connect(PREPARED).pipe(Effect.scoped, Effect.flip);
+      expect(error._tag).toBe("ConnectionTransientError");
     });
   });
 });

@@ -16,15 +16,24 @@ import {
 import { connectionRoutes } from "./routes.ts";
 import * as RpcSession from "../rpc/session.ts";
 
+export interface AppShareSavedIdentity {
+  readonly peer: string;
+  readonly appId: string;
+  readonly macKey: string;
+}
+
 /**
- * The stable Mac id saved by AppShare pairing. It is never derived from a
- * hostname: an address can move, and a name is not an authorization.
+ * The stable Mac id and paired identity saved by AppShare pairing. They are
+ * never derived from a hostname: an address can move, and a name is not an
+ * authorization.
  */
-export function appSharePeerForEntry(entry: ConnectionCatalogEntry): string | null {
+export function appShareIdentityForEntry(
+  entry: ConnectionCatalogEntry,
+): AppShareSavedIdentity | null {
   for (const route of connectionRoutes(entry)) {
     const profile = Option.getOrNull(route.profile);
     if (profile?._tag === "BearerConnectionProfile" && profile.appShare !== undefined) {
-      return profile.appShare.peer;
+      return profile.appShare;
     }
   }
   return null;
@@ -70,26 +79,33 @@ export const make = Effect.gen(function* () {
       "connection.seam": "appshare",
     });
     yield* reportProgress({ stage: "preparing" });
-    const peer = appSharePeerForEntry(entry);
-    if (peer === null) {
+    const identity = appShareIdentityForEntry(entry);
+    if (identity === null) {
       return yield* new ConnectionBlockedError({
         reason: "configuration",
         ...translatableDetail(msg`This saved Mac has no AppShare peer id. Pair it again.`),
         hop: "device",
       });
     }
-    const bridge = yield* appShare.dial(peer).pipe(Effect.mapError(mapAppShareError));
+    const bridge = yield* appShare.dial(identity.peer).pipe(Effect.mapError(mapAppShareError));
     yield* Effect.addFinalizer(() =>
       appShare.close(bridge.handle).pipe(Effect.catch(() => Effect.void)),
     );
     const prepared: PreparedConnection = {
       environmentId: target.environmentId,
       label: target.label,
-      httpBaseUrl: `https://${peer}`,
-      socketUrl: `appshare://${peer}`,
+      httpBaseUrl: `https://${identity.peer}`,
+      socketUrl: `appshare://${identity.peer}`,
       httpAuthorization: null,
       target,
-      appShare: { peer, handle: bridge.handle, proof: bridge.token },
+      appShare: {
+        peer: identity.peer,
+        port: bridge.port,
+        handle: bridge.handle,
+        proof: bridge.token,
+        appId: identity.appId,
+        macKey: identity.macKey,
+      },
     };
     yield* reportProgress({ stage: "opening", prepared });
     const session = yield* sessions.connect(prepared);
@@ -106,11 +122,11 @@ export const make = Effect.gen(function* () {
     entry: ConnectionCatalogEntry,
     _route: ConnectionRoute,
   ): Effect.Effect<ConnectionDriver.RoutePreflight> => {
-    const peer = appSharePeerForEntry(entry);
-    if (peer === null) return Effect.succeed("unchecked");
+    const identity = appShareIdentityForEntry(entry);
+    if (identity === null) return Effect.succeed("unchecked");
     return appShare.status().pipe(
       Effect.map((status): ConnectionDriver.RoutePreflight =>
-        status.peers.some((candidate) => candidate.id === peer && candidate.online)
+        status.peers.some((candidate) => candidate.id === identity.peer && candidate.online)
           ? "ready"
           : "silent",
       ),
