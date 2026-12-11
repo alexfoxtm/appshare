@@ -241,7 +241,12 @@ let nativeMirrorView: ComponentType<AppShareMirrorViewProps> | null | undefined;
 function optionalNativeView(): ComponentType<AppShareMirrorViewProps> | null {
   if (nativeMirrorView === undefined) {
     try {
-      nativeMirrorView = requireNativeView<AppShareMirrorViewProps>("AppShareMirror", "Mirror");
+      // Expo can return a wrapper for an unregistered native view.
+      const config = globalThis.expo?.getViewConfig?.("AppShareMirror", "Mirror");
+      nativeMirrorView =
+        config == null
+          ? null
+          : requireNativeView<AppShareMirrorViewProps>("AppShareMirror", "Mirror");
     } catch {
       nativeMirrorView = null;
     }
@@ -292,6 +297,10 @@ let cachedView: ComponentType<AppShareMirrorViewProps> | undefined;
 export function getAppShareMirrorView(): ComponentType<AppShareMirrorViewProps> {
   cachedView ??= AppShareMirrorViewWithCommands;
   return cachedView;
+}
+
+export function getOptionalAppShareMirrorView(): ComponentType<AppShareMirrorViewProps> | null {
+  return optionalNativeView() === null ? null : getAppShareMirrorView();
 }
 
 export type ShareWindowOptions = { offerId: string; choiceId: string } | { windowId: number };

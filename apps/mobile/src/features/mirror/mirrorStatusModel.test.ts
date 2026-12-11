@@ -1,0 +1,95 @@
+/**
+ * Vectors for `mirrorStatusModel`: every status the Mirror stage can show
+ * today has its own kind and fixed local copy, and the in-picture chip exists
+ * only while an initial start waits for its first frame.
+ */
+
+import { describe, expect, test } from "vite-plus/test";
+
+import type { ConnectionState } from "../../../modules/appshare-mirror/src/index.ts";
+import { describeCloseReason } from "./mirrorCopy.ts";
+import {
+  mirrorStatusModel,
+  pendingShareStatus,
+  type MirrorStatusInput,
+  type MirrorStatusKind,
+} from "./mirrorStatusModel.ts";
+
+const MAC = "mac-a";
+const connected: ConnectionState = {
+  phase: "connected",
+  macId: MAC,
+  macName: "Studio",
+  route: "network",
+};
+
+const base: MirrorStatusInput = {
+  loading: false,
+  connection: connected,
+  share: { phase: "none" },
+  error: null,
+  foreignMac: false,
+  closedReason: null,
+  shareEndedReason: null,
+};
+
+const fixtures: ReadonlyArray<readonly [MirrorStatusKind, MirrorStatusInput]> = [
+  ["checking", { ...base, loading: true }],
+  ["connecting", { ...base, connection: { phase: "connecting", macId: MAC } }],
+  ["waitingForShare", base],
+  ["startingShare", { ...base, share: { phase: "starting", target: "screen" } }],
+  [
+    "closed",
+    {
+      ...base,
+      connection: { phase: "closed", macId: MAC, reason: "timeout", willRetry: false },
+      closedReason: "The Mac did not answer in time.",
+    },
+  ],
+  ["foreign", { ...base, foreignMac: true }],
+  ["error", { ...base, error: "Could not load the session. Some controls may be stale." }],
+];
+
+function fixture(kind: MirrorStatusKind): MirrorStatusInput {
+  return fixtures.find(([candidate]) => candidate === kind)![1];
+}
+
+describe("mirrorStatusModel", () => {
+  test("every live state has its own kind and the start line stays generic", () => {
+    const kinds = fixtures.map(([expected, input]) => {
+      const model = mirrorStatusModel(input);
+      expect(model.kind).toBe(expected);
+      return model.kind;
+    });
+    expect(new Set(kinds).size).toBe(fixtures.length);
+
+    const starting = mirrorStatusModel(fixture("startingShare"));
+    expect(starting.title).toBe("Starting the share…");
+    expect(mirrorStatusModel(fixture("connecting")).title).not.toBe(
+      mirrorStatusModel(fixture("waitingForShare")).title,
+    );
+  });
+
+  test("never surfaces a bridge message and never leaves the pending chip behind", () => {
+    const closed = mirrorStatusModel({
+      ...base,
+      connection: {
+        phase: "closed",
+        macId: MAC,
+        reason: "timeout",
+        message: "raw bridge detail",
+        willRetry: false,
+      },
+      closedReason: describeCloseReason("timeout"),
+    });
+    expect(closed.title).toBe("The Mac did not answer in time.");
+    expect(closed.title).not.toContain("raw bridge detail");
+
+    expect(pendingShareStatus({ phase: "starting", target: "window" })).toBe(true);
+    expect(
+      pendingShareStatus({ phase: "sharing", target: "screen", picture: { width: 1, height: 1 } }),
+    ).toBe(false);
+    expect(pendingShareStatus({ phase: "none" })).toBe(false);
+    expect(pendingShareStatus(null)).toBe(false);
+  });
+});

@@ -66,6 +66,22 @@ export function describeMirrorError(code: string): string {
   return errorCopy[code as MirrorError["code"]]?.() ?? m(msg("Something went wrong."));
 }
 
+/**
+ * Fixed local copy for the Mirror status line, keyed by the status kind. A
+ * pending start is generic on purpose: the share state and the sources arrive
+ * independently, so a retained share's name may be stale.
+ */
+export const mirrorStatusCopy = {
+  checking: () => m(msg("Connecting to the mirror…")),
+  connecting: () => m(msg("Connecting to the Mac…")),
+  waitingForShare: () => m(msg("Waiting for the Mac to share…")),
+  startingShare: () => m(msg("Starting the share…")),
+  pictureUnavailable: () => m(msg("This build can’t display the shared picture.")),
+  foreignMac: () =>
+    m(msg("This route opened a different Mac. Go back and open the right one.")),
+  sharingEnded: () => m(msg("Sharing ended.")),
+} as const;
+
 const shareEndReasonCopy: Record<string, () => string> = {
   stopped: () => m(msg("Sharing stopped.")),
   windowClosed: () => m(msg("The shared window closed.")),

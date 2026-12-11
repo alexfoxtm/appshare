@@ -58,6 +58,21 @@ it("imports and stays inert without the optional native module", async () => {
   expect(typeof subscription.remove).toBe("function");
 });
 
+it("reports a missing named view even when Expo can return a React wrapper", async () => {
+  const getViewConfig = vi.fn(() => null);
+  expo.viewThrows = false;
+  vi.stubGlobal("expo", { getViewConfig });
+  try {
+    const mirror = await loadMirror();
+    expect(mirror.AppShareMirrorView).toBeDefined();
+    expect(mirror.getOptionalAppShareMirrorView()).toBeNull();
+    expect(getViewConfig).toHaveBeenCalledExactlyOnceWith("AppShareMirror", "Mirror");
+  } finally {
+    expo.viewThrows = true;
+    vi.unstubAllGlobals();
+  }
+});
+
 it("keeps the legacy bridge callable when the native route methods are absent", async () => {
   const connect = vi.fn(async () => ({ macId: "mac-1", macName: "Studio" }));
   const stopSharing = vi.fn(async () => {});

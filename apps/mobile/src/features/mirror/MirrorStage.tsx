@@ -40,11 +40,12 @@ import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
+import { GlassSurface } from "../../components/ui/GlassSurface";
 import type {
   AppShareMirrorViewHandle,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import {
-  getAppShareMirrorView,
+  getOptionalAppShareMirrorView,
   isMirrorError,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import {
@@ -66,7 +67,13 @@ import {
   type MirrorSpaceAdmission,
   type MirrorSpaceRequest,
 } from "./mirrorSpaces.ts";
-import { describeCloseReason, describeMirrorError, describeShareEndReason } from "./mirrorCopy";
+import {
+  describeCloseReason,
+  describeMirrorError,
+  describeShareEndReason,
+  mirrorStatusCopy,
+} from "./mirrorCopy";
+import { mirrorStatusModel, pendingShareStatus } from "./mirrorStatusModel";
 import { useMirrorPosture } from "./useMirrorPosture";
 import { useMirrorSession, type MirrorActionResult } from "./useMirrorSession";
 
@@ -195,6 +202,21 @@ export function MirrorStage(props: {
       ? "Fit window"
       : "Fit screen";
 
+  const closedReasonText = describeCloseReason(closedReason);
+  const shareEndedReason = describeShareEndReason(
+    session.share?.phase === "ended" ? (session.share.reason ?? "ended") : null,
+  );
+  // Not memoized: the copy resolves in the language on screen at call time.
+  const status = mirrorStatusModel({
+    loading: session.loading,
+    connection: session.connection,
+    share: session.share,
+    error: showChrome ? null : session.error,
+    foreignMac,
+    closedReason: closedReasonText,
+    shareEndedReason,
+  });
+
   // Latest session for the removal guard below (the guard must not go stale).
   const sessionRef = useRef(session);
   const macNameRef = useRef(macName);
@@ -276,13 +298,12 @@ export function MirrorStage(props: {
     return () => subscription.remove();
   }, [popoverOpen]);
 
-  const MirrorView = useMemo(() => {
-    try {
-      return getAppShareMirrorView();
-    } catch {
-      return null;
-    }
-  }, []);
+  const MirrorView = useMemo(getOptionalAppShareMirrorView, []);
+
+  // The chip belongs over the native view only: without it the fallback panel
+  // states the same line, and the status must never be drawn twice.
+  const showPendingStatus =
+    showPicture && MirrorView !== null && pendingShareStatus(session.share);
 
   const restoreDisplayFocus = () => {
     try {
@@ -640,19 +661,36 @@ export function MirrorStage(props: {
           />
         ) : (
           <InactiveMirrorPanel
+            title={
+              showPicture && MirrorView === null
+                ? mirrorStatusCopy.pictureUnavailable()
+                : status.title
+            }
             loading={session.loading}
             error={showChrome ? null : session.error}
             foreignMac={foreignMac}
-            closedReason={describeCloseReason(closedReason)}
+            closedReason={closedReasonText}
             shareEnded={shareEnded}
-            shareEndedReason={describeShareEndReason(
-              session.share?.phase === "ended" ? (session.share.reason ?? "ended") : null,
-            )}
             topInset={insets.top}
             onRetry={session.reload}
             onExit={props.onClose}
           />
         )}
+        {showPendingStatus ? (
+          <View
+            pointerEvents="none"
+            className="absolute inset-0 items-center justify-center px-6"
+          >
+            <GlassSurface
+              glassEffectStyle="regular"
+              className="max-w-full flex-row items-center px-4 py-2.5"
+            >
+              <AppText className="text-center text-base font-t3-medium text-foreground">
+                {status.title}
+              </AppText>
+            </GlassSurface>
+          </View>
+        ) : null}
       </View>
 
       {/* Posture observers take no touches. Both mount at the stage root, so
@@ -670,27 +708,16 @@ export function MirrorStage(props: {
 }
 
 function InactiveMirrorPanel(props: {
+  readonly title: string;
   readonly loading: boolean;
   readonly error: string | null;
   readonly foreignMac: boolean;
   readonly closedReason: string | null;
   readonly shareEnded: boolean;
-  readonly shareEndedReason: string | null;
   readonly topInset: number;
   readonly onRetry: () => void;
   readonly onExit: () => void;
 }) {
-  const title = props.loading
-    ? "Connecting to the mirror…"
-    : props.error !== null
-      ? props.error
-      : props.foreignMac
-        ? "This route opened a different Mac. Go back and open the right one."
-        : props.closedReason !== null
-          ? props.closedReason
-          : props.shareEnded
-            ? (props.shareEndedReason ?? "Sharing ended.")
-            : "Waiting for the Mac to share…";
   return (
     <View
       collapsable={false}
@@ -700,7 +727,7 @@ function InactiveMirrorPanel(props: {
       {props.loading ? (
         <ActivityIndicator accessibilityLabel="Loading the mirror session" color="#ffffff" />
       ) : null}
-      <AppText className="text-center text-sm text-white/70">{title}</AppText>
+      <AppText className="text-center text-lg text-white">{props.title}</AppText>
       {/* Loading always offers an exit: leaving never waits on hung getters,
           and the removal guard confirms owned sessions while letting foreign,
           idle or failed ones go without teardown. */}
