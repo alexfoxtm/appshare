@@ -10,8 +10,6 @@ import type { Pose } from "./poses.ts";
 
 export const DEV_IOS_ID = "dev.appshare.ipad.dev";
 export const DEV_ANDROID_ID = "dev.appshare.android.dev";
-/** Layout checks in journey.ts run on the iOS pose. */
-export const BUNDLE_ID = DEV_IOS_ID;
 
 export interface RunResult {
   readonly code: number;
@@ -84,6 +82,12 @@ export const poolError = (message: string) =>
 
 export class Device {
   readonly pose: Pose;
+
+  /** The app id the pose runs: the iOS bundle id or the Android package. */
+  get appId(): string {
+    return this.pose.platform === "android" ? DEV_ANDROID_ID : DEV_IOS_ID;
+  }
+
   readonly session: string;
   readonly pool: Pool;
 
@@ -183,7 +187,7 @@ export class Device {
     await this.agent(
       [
         "open",
-        this.pose.platform === "android" ? DEV_ANDROID_ID : DEV_IOS_ID,
+        this.appId,
         `appshare-dev://expo-development-client/?url=${url}&disableOnboarding=1&disableFab=1&disableAutoLaunch=1`,
         // A real keyboard, so the layout under it is what people see.
         ...(this.pose.platform === "android" ? ["--no-test-ime"] : []),
@@ -210,7 +214,7 @@ export class Device {
   }
 
   async openUrl(url: string) {
-    await this.agent(["open", this.pose.platform === "android" ? DEV_ANDROID_ID : DEV_IOS_ID, url]);
+    await this.agent(["open", this.appId, url]);
     await this.acceptOpenPrompt();
   }
 
