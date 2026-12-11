@@ -1,6 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Stream from "effect/Stream";
 
 import * as AppShare from "./appshare.ts";
 
@@ -273,6 +275,80 @@ describe("AppShare connection seam", () => {
       resolveOpen(JSON.stringify({ ok: true, session: "late", macKey: "key-1", port: 50123 }));
       yield* Effect.promise(() => pending.then(() => undefined));
       expect(closes).toEqual(["late"]);
+    });
+  });
+
+  it.effect("closes a session id carried with a malformed extra field", () => {
+    const closes: Array<string> = [];
+    const native: AppShare.AppShareNativeSession = {
+      open: async () => JSON.stringify({ ok: true, session: "s1", error: 42 }),
+      request: async () => JSON.stringify({ ok: true, reply: null }),
+      subscribe: () => () => {},
+      close: async (id) => {
+        closes.push(id);
+        return JSON.stringify({ ok: true });
+      },
+    };
+    return Effect.gen(function* () {
+      const error = yield* AppShare.AppShareSession.pipe(
+        Effect.provide(AppShare.layerSessionFromNative(native)),
+        Effect.flatMap((sessions) =>
+          sessions.open({
+            peer: "mac-1",
+            port: 50123,
+            handle: "h1",
+            proof: "ab".repeat(32),
+            appId: "app-1",
+            macKey: "key-1",
+          }),
+        ),
+        Effect.scoped,
+        Effect.flip,
+      );
+      expect(error.code).toBe("identity-unverified");
+      expect(closes).toEqual(["s1"]);
+    });
+  });
+
+  it.effect("completes a clean stream end and fails a transport loss", () => {
+    const make = (event: string): AppShare.AppShareNativeSession => ({
+      open: async () =>
+        JSON.stringify({ ok: true, session: "s1", macKey: "key-1", port: 50123 }),
+      request: async () => JSON.stringify({ ok: true, reply: null }),
+      subscribe: (_session, _request, listener) => {
+        listener(event);
+        return () => {};
+      },
+      close: async () => JSON.stringify({ ok: true }),
+    });
+    const details = {
+      peer: "mac-1",
+      port: 50123,
+      handle: "h1",
+      proof: "ab".repeat(32),
+      appId: "app-1",
+      macKey: "key-1",
+    };
+    return Effect.gen(function* () {
+      const ended = yield* AppShare.AppShareSession.pipe(
+        Effect.provide(AppShare.layerSessionFromNative(make(JSON.stringify({ ok: true, end: true })))),
+        Effect.flatMap((sessions) => sessions.open(details)),
+        Effect.scoped,
+      );
+      expect(Array.from(yield* ended.subscribe("m").pipe(Stream.runCollect))).toEqual([]);
+
+      const lost = yield* AppShare.AppShareSession.pipe(
+        Effect.provide(
+          AppShare.layerSessionFromNative(
+            make(JSON.stringify({ ok: false, error: "session-closed", end: true })),
+          ),
+        ),
+        Effect.flatMap((sessions) => sessions.open(details)),
+        Effect.scoped,
+      );
+      const streamExit = yield* lost.subscribe("m").pipe(Stream.runDrain, Effect.exit);
+      expect(Exit.isFailure(streamExit)).toBe(true);
+      expect(Exit.isFailure(yield* lost.closed.pipe(Effect.exit))).toBe(true);
     });
   });
 

@@ -79,7 +79,6 @@ private class LinkSessions(
         sessions[sessionId] = Session(transport)
         pending[sessionId] = mutableMapOf()
       }
-      transport.start()
       promise.resolve(
         envelope(
           true,
@@ -91,6 +90,8 @@ private class LinkSessions(
           ),
         ),
       )
+      // Published first, so an immediate EOF reaches this handle.
+      transport.start()
     } catch (error: PinRefused) {
       promise.resolve(envelope(false, "identity-mismatch"))
     } catch (error: AlpnRefused) {
@@ -118,7 +119,17 @@ private class LinkSessions(
     }
     var id = -1
     synchronized(lock) {
-      val entry = sessions[session] ?: return
+      val entry = sessions[session]
+      if (entry == null) {
+        emit(
+          mapOf(
+            "session" to session,
+            "subscription" to subscription,
+            "event" to "{\"ok\":false,\"error\":\"session-closed\",\"end\":true}",
+          ),
+        )
+        return
+      }
       nextId += 1
       id = nextId
       entry.subscriptions[id] = subscription
@@ -222,10 +233,12 @@ private class LinkSessions(
       promise = pending[session]?.remove(id)
       if (json.optBoolean("end", false)) sessions[session]?.subscriptions?.remove(id)
     }
-    val reply = JSONObject().put("ok", json.optBoolean("ok", false))
+    val isEnd = json.optBoolean("end", false)
+    val ok = if (json.has("ok")) json.optBoolean("ok") else isEnd
+    val reply = JSONObject().put("ok", ok)
     json.opt("reply")?.let { reply.put("reply", it) }
     json.opt("error")?.let { reply.put("error", it) }
-    json.opt("end")?.let { reply.put("end", it) }
+    if (isEnd) reply.put("end", true)
     val encoded = reply.toString()
     val target = promise
     if (target != null) {
@@ -238,13 +251,25 @@ private class LinkSessions(
   private fun end(session: String) {
     var waiting: Map<Int, Promise> = emptyMap()
     var transport: LinkTransport? = null
+    var subscriptions: List<String> = emptyList()
     synchronized(lock) {
-      transport = sessions.remove(session)?.transport
+      val entry = sessions.remove(session)
+      transport = entry?.transport
+      subscriptions = entry?.subscriptions?.values?.toList() ?: emptyList()
       waiting = pending.remove(session) ?: emptyMap()
     }
     transport?.close()
     for (promise in waiting.values) {
       promise.resolve(envelope(false, "session-closed"))
+    }
+    for (subscription in subscriptions) {
+      emit(
+        mapOf(
+          "session" to session,
+          "subscription" to subscription,
+          "event" to "{\"ok\":false,\"error\":\"session-closed\",\"end\":true}",
+        ),
+      )
     }
   }
 

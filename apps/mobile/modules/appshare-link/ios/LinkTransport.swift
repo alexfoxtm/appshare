@@ -151,6 +151,23 @@ enum LinkTLS {
     }
 }
 
+/// One owned mutable buffer for the proof. The module hands this to the framer
+/// instead of a second `Data`, so wiping it clears the only copy.
+final class ProofToken {
+    private var bytes: Data
+
+    init(_ bytes: Data) {
+        self.bytes = bytes
+    }
+
+    func consume() -> Data {
+        let value = bytes
+        bytes.resetBytes(in: 0..<bytes.count)
+        bytes = Data()
+        return value
+    }
+}
+
 /// Writes the 32 proof bytes before handing the socket to TLS, as the host's
 /// bridge consumes them locally before it forwards anything to the Mac.
 final class ProofFramer: NWProtocolFramerImplementation {
@@ -160,7 +177,7 @@ final class ProofFramer: NWProtocolFramerImplementation {
     private static let tlsKey = "tls"
 
     static func parameters(
-        token: Data,
+        token: ProofToken,
         tls: NWProtocolTLS.Options,
         tcp: NWProtocolTCP.Options
     ) -> NWParameters {
@@ -176,7 +193,7 @@ final class ProofFramer: NWProtocolFramerImplementation {
 
     func start(framer: NWProtocolFramer.Instance) -> NWProtocolFramer.StartResult {
         framer.async {
-            guard var token = framer.options[Self.tokenKey] as? Data, token.count == 32,
+            guard let token = framer.options[Self.tokenKey] as? ProofToken,
                   let tls = framer.options[Self.tlsKey] as? NWProtocolTLS.Options
             else {
                 framer.markFailed(error: .posix(.EINVAL))
@@ -189,8 +206,13 @@ final class ProofFramer: NWProtocolFramerImplementation {
                 framer.markFailed(error: .posix(.EPROTO))
                 return
             }
-            framer.writeOutput(data: token)
-            token.resetBytes(in: 0..<token.count)
+            var proof = token.consume()
+            guard proof.count == 32 else {
+                framer.markFailed(error: .posix(.EINVAL))
+                return
+            }
+            framer.writeOutput(data: proof)
+            proof.resetBytes(in: 0..<proof.count)
             framer.passThroughInput()
             framer.passThroughOutput()
             framer.markReady()
@@ -253,23 +275,25 @@ final class LinkTransport {
             }
         }
 
-        func settle(_ result: Result<Void, Error>) {
+        @discardableResult
+        func settle(_ result: Result<Void, Error>) -> Bool {
             lock.lock()
             guard settled == nil else {
                 lock.unlock()
-                return
+                return false
             }
             settled = result
             let next = continuation
             continuation = nil
             lock.unlock()
             next?.resume(with: result)
+            return true
         }
     }
 
     static func open(
         port: UInt16,
-        proof: Data,
+        proof: ProofToken,
         expectedFingerprint: String,
         identity: SecIdentity,
         queue: DispatchQueue,
@@ -310,17 +334,15 @@ final class LinkTransport {
                 } else {
                     gate.settle(.success(()))
                 }
+            case .waiting(let error):
+                // A pin mismatch arrives as waiting(-9808); a no-overlap ALPN as -9838.
+                if isTerminalTLS(error) {
+                    connection.cancel()
+                    gate.settle(.failure(classify(error, verification)))
+                }
             case .failed(let error):
                 connection.cancel()
-                if case .tls(let status) = error, status == -9838 {
-                    gate.settle(.failure(LinkError.alpnRefused))
-                } else if let _ = verification.presented {
-                    gate.settle(.failure(verification.matched ? LinkError.tlsFailed : LinkError.identityMismatch))
-                } else if case .tls = error {
-                    gate.settle(.failure(LinkError.identityUnverified))
-                } else {
-                    gate.settle(.failure(LinkError.bridgeRefused))
-                }
+                gate.settle(.failure(classify(error, verification)))
             case .cancelled:
                 gate.settle(.failure(LinkError.closed))
             default:
@@ -328,9 +350,9 @@ final class LinkTransport {
             }
         }
         // One monotonic deadline covers TCP, the proof and the whole TLS handshake.
+        // It cancels only when it wins a still-pending open.
         queue.asyncAfter(deadline: .now() + deadlineSeconds) {
-            connection.cancel()
-            gate.settle(.failure(LinkError.timeout))
+            if gate.settle(.failure(LinkError.timeout)) { connection.cancel() }
         }
         connection.start(queue: queue)
         try await gate.wait()
@@ -341,8 +363,24 @@ final class LinkTransport {
         return LinkTransport(connection: connection, queue: queue, onFrame: onFrame, onEnd: onEnd)
     }
 
-    /// Starts the reader. The owner installs the session first, so an immediate
-    /// EOF can never run against an empty table.
+    private static func isTerminalTLS(_ error: NWError) -> Bool {
+        if case .tls = error { return true }
+        return false
+    }
+
+    private static func classify(_ error: NWError, _ verification: LinkVerification) -> LinkError {
+        if case .tls(let status) = error {
+            if status == -9838 { return .alpnRefused }
+            if let _ = verification.presented {
+                return verification.matched ? .tlsFailed : .identityMismatch
+            }
+            return .identityUnverified
+        }
+        return .bridgeRefused
+    }
+
+    /// Starts the reader after open success is published. The owner installs the
+    /// session first, so an immediate EOF reaches that handle.
     func start() {
         read()
     }

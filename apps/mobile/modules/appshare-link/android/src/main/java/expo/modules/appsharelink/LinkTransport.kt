@@ -101,6 +101,16 @@ class LinkTransport private constructor(
       val deadline = System.nanoTime() + HANDSHAKE_MS * 1_000_000L
       fun remaining(): Int = (((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(1)).toInt()
       val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
+      val watchdog = Thread {
+        try {
+          Thread.sleep(remaining().toLong())
+          timedOut.set(true)
+          raw.close()
+        } catch (_: Exception) {
+        }
+      }
+      watchdog.isDaemon = true
+      watchdog.start()
       try {
         raw.tcpNoDelay = true
         raw.connect(InetSocketAddress("127.0.0.1", port), remaining())
@@ -115,16 +125,6 @@ class LinkTransport private constructor(
         val context = SSLContext.getInstance("TLSv1.3")
         context.init(arrayOf(IdentityKeyManager(identity)), arrayOf(trust), null)
         val socket = context.socketFactory.createSocket(raw, SERVER_NAME, port, true) as SSLSocket
-        val watchdog = Thread {
-          try {
-            Thread.sleep(remaining().toLong())
-            timedOut.set(true)
-            raw.close()
-          } catch (_: Exception) {
-          }
-        }
-        watchdog.isDaemon = true
-        watchdog.start()
         try {
           val parameters = socket.sslParameters
           parameters.protocols = arrayOf("TLSv1.3")
@@ -137,7 +137,7 @@ class LinkTransport private constructor(
         } catch (error: Exception) {
           trust.refused?.let { throw PinRefused(it) }
           if (isNoAlpn(error)) throw AlpnRefused(null)
-          if (trust.unverified) throw IdentityUnverified()
+          if (trust.unverified || isMissingCertificate(error)) throw IdentityUnverified()
           throw error
         } finally {
           watchdog.interrupt()
@@ -159,6 +159,7 @@ class LinkTransport private constructor(
         socket.soTimeout = 0
         return LinkTransport(socket, onFrame, onEnd)
       } catch (error: Exception) {
+        watchdog.interrupt()
         try {
           raw.close()
         } catch (_: Exception) {
@@ -171,6 +172,12 @@ class LinkTransport private constructor(
     internal fun fingerprint(certificate: X509Certificate): String {
       val digest = MessageDigest.getInstance("SHA-256").digest(certificate.publicKey.encoded)
       return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+    }
+
+    private fun isMissingCertificate(error: Exception): Boolean {
+      val text = "${error.message} ${error.cause?.message}"
+      return error is java.security.cert.CertificateException ||
+        text.contains("no certificate", ignoreCase = true)
     }
 
     private fun isNoAlpn(error: Exception): Boolean {

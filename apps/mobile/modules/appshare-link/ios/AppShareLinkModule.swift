@@ -43,7 +43,7 @@ private final class LinkSessions {
             promise.resolve(envelope(ok: false, error: "identity-mismatch"))
             return
         }
-        let proof = Data(proofValues.map { UInt8($0) })
+        let proof = ProofToken(Data(proofValues.map { UInt8($0) }))
         let sessionId = UUID().uuidString
         Task {
             do {
@@ -60,15 +60,22 @@ private final class LinkSessions {
                 sessions[sessionId] = Session(transport: transport)
                 pending[sessionId] = [:]
                 lock.unlock()
-                transport.start()
                 promise.resolve(envelope(ok: true, extra: [
                     "session": sessionId,
                     "macKey": record.fingerprint,
                     "port": port,
                     "handle": handle,
                 ]))
+                // Published first, so an immediate EOF reaches this handle.
+                transport.start()
             } catch LinkError.alpnRefused {
                 promise.resolve(envelope(ok: false, error: "alpn-refused"))
+            } catch LinkError.identityMismatch {
+                promise.resolve(envelope(ok: false, error: "identity-mismatch"))
+            } catch LinkError.identityUnverified {
+                promise.resolve(envelope(ok: false, error: "identity-unverified"))
+            } catch LinkError.timeout {
+                promise.resolve(envelope(ok: false, error: "timeout"))
             } catch LinkError.bridgeRefused {
                 promise.resolve(envelope(ok: false, error: "bridge-refused"))
             } catch {
@@ -107,6 +114,11 @@ private final class LinkSessions {
         lock.lock()
         guard sessions[session] != nil else {
             lock.unlock()
+            emit("onEvent", [
+                "session": session,
+                "subscription": subscription,
+                "event": "{\"ok\":false,\"error\":\"session-closed\",\"end\":true}",
+            ])
             return
         }
         nextId += 1
@@ -171,10 +183,11 @@ private final class LinkSessions {
             sessions[session]?.subscriptions.removeValue(forKey: id)
         }
         lock.unlock()
-        var reply: [String: Any] = ["ok": object["ok"] ?? false]
+        let isEnd = object["end"] as? Bool == true
+        var reply: [String: Any] = ["ok": object["ok"] as? Bool ?? isEnd]
         if let value = object["reply"] { reply["reply"] = value }
         if let error = object["error"] { reply["error"] = error }
-        if let end = object["end"] { reply["end"] = end }
+        if isEnd { reply["end"] = true }
         let encoded = (try? JSONSerialization.data(withJSONObject: reply))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{\"ok\":false,\"error\":\"invalid-reply\"}"
         if let promise {
@@ -186,12 +199,19 @@ private final class LinkSessions {
 
     private func end(session: String) {
         lock.lock()
-        let transport = sessions.removeValue(forKey: session)?.transport
+        let entry = sessions.removeValue(forKey: session)
         let waiting = pending.removeValue(forKey: session) ?? [:]
         lock.unlock()
-        transport?.close()
+        entry?.transport.close()
         for promise in waiting.values {
             promise.resolve(envelope(ok: false, error: "session-closed"))
+        }
+        for subscription in entry?.subscriptions.values ?? [] {
+            emit("onEvent", [
+                "session": session,
+                "subscription": subscription,
+                "event": "{\"ok\":false,\"error\":\"session-closed\",\"end\":true}",
+            ])
         }
     }
 
