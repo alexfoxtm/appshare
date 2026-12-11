@@ -45,18 +45,23 @@ export function appShareLink(): AppShareConnection.AppShareNativeSession | undef
   const waiting = new Map<string, Set<() => void>>();
   let pendingOpens = 0;
 
-  const dispatch = (session: string) => {
-    endedOnce.add(session);
+  // Delivers once to whoever is already waiting, or leaves one replay for the
+  // first listener. The event is consumed either way.
+  const settle = (session: string) => {
     const listeners = waiting.get(session);
     waiting.delete(session);
-    for (const listener of listeners ?? []) listener();
+    if (listeners !== undefined && listeners.size > 0) {
+      for (const listener of listeners) listener();
+    } else {
+      endedOnce.add(session);
+    }
   };
 
   native.addListener("onEvent", (event) => {
     if (event.subscription !== SESSION_TERMINAL) return;
     if (!event.event.includes("session-closed")) return;
     if (live.has(event.session)) {
-      dispatch(event.session);
+      settle(event.session);
     } else if (pendingOpens > 0) {
       early.add(event.session);
     }
@@ -74,10 +79,11 @@ export function appShareLink(): AppShareConnection.AppShareNativeSession | undef
             const session = parsed.session;
             live.add(session);
             // Keep only the early event that matches this open's id. Other
-            // pending opens keep theirs until the last one settles.
+            // pending opens keep theirs until the last one settles. A listener
+            // may already be attached, so deliver now instead of only replaying.
             if (early.has(session)) {
               early.delete(session);
-              endedOnce.add(session);
+              settle(session);
             }
           }
         } catch {

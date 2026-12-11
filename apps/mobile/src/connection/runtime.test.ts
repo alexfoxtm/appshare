@@ -11,21 +11,33 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Queue from "effect/Queue";
+import * as PubSub from "effect/PubSub";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
+
+import { layerConnection } from "./runtime";
+
+type Waiter = { readonly promise: Promise<void>; readonly resolve: () => void };
+
+const makeWaiter = (): Waiter => {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+};
 
 const shared = vi.hoisted(() => ({
   opens: [] as Array<string>,
   requests: [] as Array<string>,
   log: [] as Array<string>,
-  wakeups: undefined as unknown,
-  network: undefined as unknown,
   webSockets: 0,
   dialPort: 50123,
   openMacKey: "key-1",
+  openWaiter: undefined as Waiter | undefined,
+  probeWaiter: undefined as Waiter | undefined,
+  wakeups: undefined as unknown,
 }));
 
 vi.mock("react-native", () => ({
@@ -77,6 +89,7 @@ vi.mock("expo", () => ({
           open: async (request: string) => {
             shared.opens.push(request);
             shared.log.push("open");
+            shared.openWaiter?.resolve();
             return JSON.stringify({
               ok: true,
               session: "s1",
@@ -84,9 +97,15 @@ vi.mock("expo", () => ({
               port: shared.dialPort,
             });
           },
-          // Never resolves: the attempt stays in synchronizing.
           request: (_session: string, request: string) => {
-            shared.requests.push(request);
+            const parsed = JSON.parse(request) as { method?: string };
+            shared.requests.push(parsed.method ?? "");
+            if (parsed.method === "server.getConfig") {
+              return Promise.resolve(JSON.stringify({ ok: true, reply: {} }));
+            }
+            if (parsed.method === "server.probe") {
+              shared.probeWaiter?.resolve();
+            }
             return new Promise<string>(() => {});
           },
           subscribe: () => {},
@@ -135,79 +154,78 @@ vi.mock("../lib/runtime", async () => {
     import("effect/http/HttpClient").then((m) => m.HttpClient),
     import("@t3tools/client-runtime/connection").then((m) => m.ProfileStore),
     import("@t3tools/client-runtime/connection").then((m) => m.CredentialStore),
-    import("@t3tools/client-runtime/connection").then((m) => m.makePullRequestRoutingPermissions),
+    import("@t3tools/client-runtime/connection").then(
+      (m) => m.makePullRequestRoutingPermissions,
+    ),
   ]);
 
-  const targets = yield0(Ref.make<ReadonlyArray<ConnectionTarget>>([]));
-  const disabled = yield0(Ref.make(new Set()));
-  const pinned = yield0(Ref.make(new Set()));
-  const profiles = yield0(Ref.make(new Map()));
-  const credentials = yield0(Ref.make(new Map()));
-  const tokens = yield0(Ref.make(new Map()));
+  // Everything mutable is allocated when the graph is built, so a second case
+  // never inherits the first case's saved target or platform state.
+  const makeFoundation = Effect.gen(function* () {
+    const targets = yield* Ref.make<ReadonlyArray<ConnectionTarget>>([]);
+    const disabled = yield* Ref.make<Set<EnvironmentId>>(new Set());
+    const pinned = yield* Ref.make<Set<EnvironmentId>>(new Set());
+    const profiles = yield* Ref.make(new Map<string, unknown>());
+    const credentials = yield* Ref.make(new Map<string, unknown>());
 
-  function yield0<A>(effect: Effect.Effect<A>): A {
-    return Effect.runSync(effect);
-  }
+    const targetStore = Persistence.ConnectionTargetStore.of({
+      list: Ref.get(targets),
+      listDisabled: Ref.get(disabled).pipe(Effect.map((ids) => [...ids])),
+      listRemoved: Effect.succeed([]),
+      listPinned: Ref.get(pinned).pipe(Effect.map((ids) => [...ids])),
+    });
+    const registrationStore = Persistence.ConnectionRegistrationStore.of({
+      register: (registration, routes) =>
+        Ref.update(targets, (current) => [
+          ...current.filter((target) => target.environmentId !== registration.target.environmentId),
+          ...routes,
+        ]),
+      setRoutes: (environmentId, routes) =>
+        Ref.update(targets, (current) => [
+          ...current.filter((target) => target.environmentId !== environmentId),
+          ...routes,
+        ]),
+      remove: () => Effect.void,
+      setEnabled: (environmentId, enabled) =>
+        Ref.update(disabled, (current) => {
+          const next = new Set(current);
+          if (enabled) next.delete(environmentId);
+          else next.add(environmentId);
+          return next;
+        }),
+      forgetRemoved: Effect.void,
+      setPinned: () => Effect.void,
+    });
+    const profileStore = {
+      get: (connectionId: string) =>
+        Ref.get(profiles).pipe(
+          Effect.map((current) => Option.fromUndefinedOr(current.get(connectionId))),
+        ),
+      put: (profile: { readonly connectionId: string }) =>
+        Ref.update(profiles, (current) => new Map(current).set(profile.connectionId, profile)),
+      remove: (connectionId: string) =>
+        Ref.update(profiles, (current) => {
+          const next = new Map(current);
+          next.delete(connectionId);
+          return next;
+        }),
+    };
+    const credentialStore = {
+      get: (connectionId: string) =>
+        Ref.get(credentials).pipe(
+          Effect.map((current) => Option.fromUndefinedOr(current.get(connectionId))),
+        ),
+      put: (connectionId: string, credential: unknown) =>
+        Ref.update(credentials, (current) => new Map(current).set(connectionId, credential)),
+      remove: (connectionId: string) =>
+        Ref.update(credentials, (current) => {
+          const next = new Map(current);
+          next.delete(connectionId);
+          return next;
+        }),
+    };
 
-  const targetStore = Persistence.ConnectionTargetStore.of({
-    list: Ref.get(targets),
-    listDisabled: Ref.get(disabled).pipe(Effect.map((ids) => [...ids])),
-    listRemoved: Effect.succeed([]),
-    listPinned: Ref.get(pinned).pipe(Effect.map((ids) => [...ids])),
-  });
-  const registrationStore = Persistence.ConnectionRegistrationStore.of({
-    register: (registration, routes) =>
-      Ref.update(targets, (current) => [
-        ...current.filter((target) => target.environmentId !== registration.target.environmentId),
-        ...routes,
-      ]),
-    setRoutes: (environmentId, routes) =>
-      Ref.update(targets, (current) => [
-        ...current.filter((target) => target.environmentId !== environmentId),
-        ...routes,
-      ]),
-    remove: () => Effect.void,
-    setEnabled: (environmentId, enabled) =>
-      Ref.update(disabled, (current) => {
-        const next = new Set(current);
-        if (enabled) next.delete(environmentId);
-        else next.add(environmentId);
-        return next;
-      }),
-    forgetRemoved: Effect.void,
-    setPinned: () => Effect.void,
-  });
-  const profileStore = {
-    get: (connectionId: string) =>
-      Ref.get(profiles).pipe(
-        Effect.map((current) => Option.fromUndefinedOr(current.get(connectionId))),
-      ),
-    put: (profile: { readonly connectionId: string }) =>
-      Ref.update(profiles, (current) => new Map(current).set(profile.connectionId, profile)),
-    remove: (connectionId: string) =>
-      Ref.update(profiles, (current) => {
-        const next = new Map(current);
-        next.delete(connectionId);
-        return next;
-      }),
-  };
-  const credentialStore = {
-    get: (connectionId: string) =>
-      Ref.get(credentials).pipe(
-        Effect.map((current) => Option.fromUndefinedOr(current.get(connectionId))),
-      ),
-    put: (connectionId: string, credential: unknown) =>
-      Ref.update(credentials, (current) => new Map(current).set(connectionId, credential)),
-    remove: (connectionId: string) =>
-      Ref.update(credentials, (current) => {
-        const next = new Map(current);
-        next.delete(connectionId);
-        return next;
-      }),
-  };
-
-  return {
-    layer: Layer.mergeAll(
+    return Layer.mergeAll(
       Layer.succeed(Persistence.ConnectionTargetStore, targetStore),
       Layer.succeed(Persistence.ConnectionRegistrationStore, registrationStore),
       Layer.mock(Persistence.EnvironmentCacheStore, {}),
@@ -219,7 +237,7 @@ vi.mock("../lib/runtime", async () => {
       Layer.mock(ManagedRelay.ManagedRelayClient, {}),
       Layer.mock(ManagedRelay.ManagedRelayDpopSigner, {}),
       Layer.mock(TokenStore.RemoteDpopAccessTokenStore, {}),
-      Layer.mock(HttpClient.HttpClient, {}),
+      Layer.mock(HttpClient, {}),
       Layer.succeed(ProfileStore.ConnectionProfileStore, profileStore as never),
       Layer.succeed(CredentialStore.ConnectionCredentialStore, credentialStore as never),
       Layer.effect(
@@ -234,48 +252,61 @@ vi.mock("../lib/runtime", async () => {
         nextIntUnsafe: () => 0,
       } as never),
       NativeWebSocket.layer,
-    ),
-  };
+    );
+  });
+
+  return { layer: Layer.unwrapEffect(makeFoundation) };
 });
 
 vi.mock("./platform", async () => {
-  const [Layer, SubscriptionRef, Stream, Connectivity, Wakeups, PlatformConnectionSource, Queue] =
-    await Promise.all([
-      import("effect/Layer"),
-      import("effect/SubscriptionRef"),
-      import("effect/Stream"),
-      import("@t3tools/client-runtime/connection").then((m) => m.Connectivity),
-      import("@t3tools/client-runtime/connection").then((m) => m.Wakeups),
-      import("@t3tools/client-runtime/platform").then((m) => m.PlatformConnectionSource),
-      import("effect/Queue"),
-    ]);
-  const network = SubscriptionRef.make<"online" | "offline">("online");
-  const wakeups = Queue.unbounded<"application-active-long" | "network-changed">();
-  const [networkRef, wakeupQueue] = [
-    await import("effect/Effect").then((m) => m.runSync(network)),
-    await import("effect/Effect").then((m) => m.runSync(wakeups)),
-  ];
-  shared.network = networkRef;
-  shared.wakeups = wakeupQueue;
-  return {
-    layer: Layer.mergeAll(
+  const [
+    Effect,
+    Layer,
+    SubscriptionRef,
+    Stream,
+    PubSub,
+    Connectivity,
+    Wakeups,
+    PlatformConnectionSource,
+  ] = await Promise.all([
+    import("effect/Effect"),
+    import("effect/Layer"),
+    import("effect/SubscriptionRef"),
+    import("effect/Stream"),
+    import("effect/PubSub"),
+    import("@t3tools/client-runtime/connection").then((m) => m.Connectivity),
+    import("@t3tools/client-runtime/connection").then((m) => m.Wakeups),
+    import("@t3tools/client-runtime/platform").then((m) => m.PlatformConnectionSource),
+  ]);
+
+  const makePlatform = Effect.gen(function* () {
+    const network = yield* SubscriptionRef.make<"online" | "offline">("online");
+    // A broadcast hub: relay discovery and the supervisor each receive every
+    // wakeup, unlike a queue where one consumer takes the item.
+    const wakeups = yield* PubSub.unbounded<
+      "application-active-long" | "network-changed"
+    >();
+    shared.wakeups = wakeups;
+    return Layer.mergeAll(
       Layer.succeed(
         Connectivity.Connectivity,
         Connectivity.Connectivity.of({
-          status: SubscriptionRef.get(networkRef),
-          changes: SubscriptionRef.changes(networkRef),
+          status: SubscriptionRef.get(network),
+          changes: SubscriptionRef.changes(network),
         }),
       ),
       Layer.succeed(
         Wakeups.ConnectionWakeups,
-        Wakeups.ConnectionWakeups.of({ changes: Stream.fromQueue(wakeupQueue) }),
+        Wakeups.ConnectionWakeups.of({ changes: Stream.fromPubSub(wakeups) }),
       ),
       Layer.succeed(
         PlatformConnectionSource.PlatformConnectionSource,
         PlatformConnectionSource.PlatformConnectionSource.of({ registrations: Stream.empty }),
       ),
-    ),
-  };
+    );
+  });
+
+  return { layer: Layer.unwrapEffect(makePlatform) };
 });
 
 vi.mock("./background-activity", async () => {
@@ -313,19 +344,6 @@ const withWebSocketSpy = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       }),
   );
 
-const awaitCondition = (condition: () => boolean) =>
-  Effect.gen(function* () {
-    for (let turn = 0; turn < 200 && !condition(); turn += 1) yield* Effect.yieldNow();
-    if (!condition()) return yield* Effect.die(new Error("condition was not reached"));
-  });
-
-const resetRecorded = () => {
-  shared.opens.length = 0;
-  shared.requests.length = 0;
-  shared.log.length = 0;
-  shared.webSockets = 0;
-};
-
 const OFFER = "appshare://network-pair?v=1&node=mac-1-node&pin=482913&secret=s3cret";
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
 
@@ -334,6 +352,7 @@ const awaitState = (
   predicate: (state: {
     readonly phase: string;
     readonly stage: string | null;
+    readonly attempt: number;
     readonly lastFailure: { readonly _tag: string; readonly reason?: string } | null;
   }) => boolean,
 ) =>
@@ -342,6 +361,15 @@ const awaitState = (
     Stream.runHead,
     Effect.map(Option.getOrThrow),
   );
+
+const resetRecorded = () => {
+  shared.opens.length = 0;
+  shared.requests.length = 0;
+  shared.log.length = 0;
+  shared.webSockets = 0;
+  shared.openWaiter = undefined;
+  shared.probeWaiter = undefined;
+};
 
 describe("mobile connection runtime", () => {
   it.effect(
@@ -358,8 +386,15 @@ describe("mobile connection runtime", () => {
           Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
         );
         yield* awaitState(registry, (state) => state.stage === "synchronizing");
-        // The driver reports synchronizing before the session's first request.
-        yield* awaitCondition(() => shared.requests.length > 0);
+        yield* awaitState(registry, (state) => state.phase === "connected");
+
+        // The probe starts only from a connected-session signal.
+        shared.probeWaiter = makeWaiter();
+        yield* PubSub.publish(
+          shared.wakeups as PubSub.PubSub<"application-active-long">,
+          "application-active-long",
+        );
+        yield* Effect.promise(() => shared.probeWaiter!.promise);
 
         expect(shared.opens).toHaveLength(1);
         const body = JSON.parse(shared.opens[0]!) as {
@@ -372,6 +407,7 @@ describe("mobile connection runtime", () => {
         expect(body.port).toBe(shared.dialPort);
         expect(body.appId).toBe("app-1");
         expect(body.macKey).toBe("key-1");
+        expect(shared.requests).toContain("server.probe");
         expect(shared.webSockets).toBe(0);
         expect(shared.log).toEqual(["open"]);
 
@@ -399,17 +435,20 @@ describe("mobile connection runtime", () => {
         );
         expect(shared.log).toEqual(["open", "session:s1", "engine:bridge-1"]);
 
-        const wakeups = shared.wakeups as Queue.Queue<
+        const wakeups = shared.wakeups as PubSub.PubSub<
           "application-active-long" | "network-changed"
         >;
-        yield* Queue.offer(wakeups, "application-active-long");
-        yield* Queue.offer(wakeups, "network-changed");
-        yield* TestClock.adjust("1 hour");
+        yield* PubSub.publish(wakeups, "application-active-long");
+        yield* PubSub.publish(wakeups, "network-changed");
         yield* Effect.yieldNow();
+        yield* Effect.yieldNow();
+        yield* TestClock.adjust("1 hour");
         expect(shared.opens).toHaveLength(1);
 
+        shared.openWaiter = makeWaiter();
         yield* registry.retryNow(ENVIRONMENT_ID);
-        yield* awaitCondition(() => shared.opens.length === 2);
+        yield* Effect.promise(() => shared.openWaiter!.promise);
+        expect(shared.opens).toHaveLength(2);
         yield* Scope.close(scope, Exit.void);
         shared.openMacKey = "key-1";
       }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
