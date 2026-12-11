@@ -147,8 +147,8 @@ final class MirrorSession {
       onShareEnded?()
     }
     // The one await in `connect`: its own turn's outcome. Nothing else.
-    // A cancelled caller only stops waiting; the turn lives in the session
-    // so the stream never stalls.
+    // A cancelled caller continues waiting for the session-owned turn's
+    // outcome; the turn lives in the session so the stream never stalls.
     switch await turn.value {
     case let .success(result):
       return result

@@ -3,7 +3,6 @@ package expo.modules.appsharemirror
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -145,6 +144,15 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
   /** The share request waiting on its first drawn frame (§4.3). */
   private var pendingShare: CompletableDeferred<Unit>? = null
   private var pendingShareGeneration = 0
+
+  /**
+   * The tail of the ordered share write stream: the most recently reserved
+   * start or stop write. A turn starts only after the turn before it has
+   * completely finished, so a stop that follows a suspended start waits for
+   * the start write instead of overtaking it on the wire. Local retirement
+   * and waiter cancellation stay immediate and never wait on a write.
+   */
+  private var wireTurn: Job? = null
   private var pane = MirrorGeometry.Size.ZERO
   private var localCursor = true
   private var fps = 60
@@ -184,8 +192,8 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
       onShareEnded?.invoke()
     }
     // The one await in `connect`: its own turn's outcome. Nothing else.
-    // A cancelled caller only stops waiting; the turn lives in the session
-    // so the stream never stalls.
+    // A cancelled caller continues waiting for the session-owned turn's
+    // outcome; the turn lives in the session so the stream never stalls.
     return withContext(NonCancellable) { entry.turn.await() }.getOrThrow()
   }
 
@@ -327,6 +335,25 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
 
   // MARK: - Sharing (§4.3)
 
+  /**
+   * Reserve the next position on the ordered share write stream and run
+   * `work` after the previous turn completely finished. Synchronous: call
+   * in the admission critical section or right after invalidation so
+   * positions follow call order. The body runs on Dispatchers.Main — never
+   * inline — so it starts only after the caller reaches its await, and a
+   * predecessor's failure is absorbed by join() instead of leaking into
+   * this turn.
+   */
+  private fun enqueueWireWrite(work: suspend () -> Unit): Job {
+    val previous = wireTurn
+    val turn = scope.launch(Dispatchers.Main) {
+      previous?.join()
+      work()
+    }
+    wireTurn = turn
+    return turn
+  }
+
   private suspend fun beginShare(target: String, send: suspend (MirrorTransport) -> Unit) {
     val transport = requireTransport()
     // The waiter is registered before the send, in the same critical
@@ -334,7 +361,7 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
     // send still finds its waiter. Admission is the first statement here:
     // a share may start only while the connected epoch is current.
     val deferred = CompletableDeferred<Unit>()
-    val generation = shareMutex.withLock {
+    shareMutex.withLock {
       if (connectedEpoch == 0 || connectedEpoch != connectEpoch) {
         throw MirrorModuleError("notConnected", "Not connected to this Mac.")
       }
@@ -353,26 +380,30 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
       // delivery order behind anything already queued.
       decoder.onFirstFrame = { size -> scope.launch(Dispatchers.Main) { didDrawFirstFrame(size, generation) } }
       decoder.onPictureSizeChanged = { size -> scope.launch(Dispatchers.Main) { didChangePictureSize(size, generation) } }
-      generation
-    }
-    onShareEnded?.invoke()
-    // The send owns one right: to fail the waiter of the generation it was
-    // launched for. It never cancels the send and never rethrows what the
-    // send threw: the waiter carries the outcome. The failure is enqueued
-    // on Dispatchers.Main behind any first-frame callback already queued,
-    // so the two claims serialize in delivery order. Main.immediate would
-    // let a failure that resumes on main overtake a queued callback.
-    scope.launch(start = CoroutineStart.UNDISPATCHED) {
-      try {
-        send(transport)
-      } catch (error: CancellationException) {
-        throw error
-      } catch (error: Throwable) {
-        scope.launch(Dispatchers.Main) {
-          failShare(generation, MirrorModuleError("timeout", "The Mac did not answer in time.", error))
+      // Reserve the start write on the ordered wire stream, synchronously
+      // at admission: a stop that follows the start waits for this write
+      // instead of overtaking it. The body runs on Dispatchers.Main, never
+      // inline, so nothing starts under this mutex.
+      enqueueWireWrite {
+        // The send owns one right: to fail the waiter of the generation it
+        // was launched for. It never cancels the send and never rethrows
+        // what the send threw: the waiter carries the outcome. The failure
+        // is enqueued on Dispatchers.Main behind any first-frame callback
+        // already queued, so the two claims serialize in delivery order.
+        // Main.immediate would let a failure that resumes on main overtake
+        // a queued callback.
+        try {
+          send(transport)
+        } catch (error: CancellationException) {
+          throw error
+        } catch (error: Throwable) {
+          scope.launch(Dispatchers.Main) {
+            failShare(generation, MirrorModuleError("timeout", "The Mac did not answer in time.", error))
+          }
         }
       }
     }
+    onShareEnded?.invoke()
     deferred.await()
   }
 
@@ -392,13 +423,21 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
 
   suspend fun stopSharing() {
     // Invalidate the generation, the cache and the view before teardown I/O.
+    // The teardown write takes the next position on the ordered wire
+    // stream, after any earlier transport write finished. Local retirement
+    // and waiter cancellation above stay immediate and never wait on a write.
     invalidateShare(MirrorModuleError("cancelled", "Cancelled."))
-    try {
-      transport?.send(MirrorWireKind.SELECT_SOURCE, null)
-    } catch (error: CancellationException) {
-      throw error
-    } catch (error: Exception) {
-      // Resolved anyway: the share already ended locally.
+    val active = transport
+    if (active != null) {
+      enqueueWireWrite {
+        try {
+          active.send(MirrorWireKind.SELECT_SOURCE, null)
+        } catch (error: CancellationException) {
+          throw error
+        } catch (error: Exception) {
+          // Resolved anyway: the share already ended locally.
+        }
+      }.join()
     }
   }
 
