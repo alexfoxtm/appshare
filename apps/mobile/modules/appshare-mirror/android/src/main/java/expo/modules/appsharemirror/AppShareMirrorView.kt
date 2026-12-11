@@ -35,7 +35,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     }
   var pinchEnabled: Boolean = true
 
-  private val session: MirrorSession get() = MirrorSessionStore.session
+  private val session: MirrorSession get() = MirrorSessionStore.get(context)
   private val mainHandler = Handler(Looper.getMainLooper())
 
   private var pane = MirrorGeometry.Size.ZERO
@@ -822,9 +822,4 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     holdRunnable?.let { mainHandler.removeCallbacks(it) }
     holdRunnable = null
   }
-}
-
-/** One connection at a time, one mirror view attached to it at a time (§2). */
-object MirrorSessionStore {
-  val session = MirrorSession()
 }
