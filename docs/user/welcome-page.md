@@ -27,7 +27,7 @@ Projects and the phone open once one agent is ready. Click **Start** then, or **
 
 ## Phone
 
-Select **Set up** to scan the QR code for iOS or Android. If the QR code isn't available, pair with a code from **Settings → Sharing & access**.
+Select **Set up** to scan the QR code for iOS or Android. You can also pair with a code from **Settings → Sharing & access**.
 
 ## Projects and conversation import
 
