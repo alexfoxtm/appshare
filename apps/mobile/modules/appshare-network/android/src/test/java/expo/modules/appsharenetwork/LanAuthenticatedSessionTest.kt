@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import sill.protocol.DeviceIdentity
 import sill.protocol.MacId
@@ -15,6 +16,8 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class LanAuthenticatedSessionTest {
   private val phone = DeviceIdentity.generate()
@@ -86,6 +89,46 @@ class LanAuthenticatedSessionTest {
 
     LanSessionAttempt(route(1, current = { false }), pair, { pair }, { true }, { phone }).use {
       assertEquals(Reason.NO_PATH, assertThrows(LanSessionOpenError::class.java) { it.open() }.reason)
+    }
+  }
+
+  @Test fun deadlineClosesTheSocketWhileFinalSavedReadIsBlocked() {
+    TlsFixture(mac, phone, Tls.SESSION_ALPN, bridgePreamble = false).use { door ->
+      // Locate the final read through the public open path so this exercises
+      // the same interleaving even when the earlier validation stages change.
+      var finalRead = 0
+      door.serve { }
+      LanSessionAttempt(route(door.port), pair, { finalRead++; pair }, { true }, { phone })
+        .open().close()
+
+      door.serve { }
+      val reading = CountDownLatch(1)
+      val allowReturn = CountDownLatch(1)
+      val deadline = CompletableFuture<() -> Unit>()
+      val timer = DeadlineScheduler { _, fire -> deadline.complete(fire); AutoCloseable {} }
+      var raw: Socket? = null
+      val bound = route(door.port, bind = { raw = it })
+      var reads = 0
+      val readSaved = {
+        if (++reads == finalRead) {
+          reading.countDown()
+          allowReturn.await()
+        }
+        pair
+      }
+      LanSessionAttempt(bound, pair, readSaved, { true }, { phone }, timer).use { attempt ->
+        val result = CompletableFuture.supplyAsync {
+          assertThrows(LanSessionOpenError::class.java) { attempt.open().close() }.reason
+        }
+        try {
+          assertTrue("open reached its final saved-record read", reading.await(10, TimeUnit.SECONDS))
+          deadline.get().invoke()
+          assertEquals("deadline closed the pending TCP socket during the store read", true, raw?.isClosed)
+        } finally {
+          allowReturn.countDown()
+        }
+        assertEquals(Reason.TIMEOUT, result.get(10, TimeUnit.SECONDS))
+      }
     }
   }
 

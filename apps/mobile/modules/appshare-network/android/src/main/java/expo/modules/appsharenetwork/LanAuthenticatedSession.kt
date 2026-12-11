@@ -60,7 +60,8 @@ internal class LanSessionAttempt(
   private val raw = LanTcpSocket { source -> checkCurrent(source) }
   private var started = false
   private var stopped: Reason? = null
-  private var ready: SSLSocket? = null
+  private var tlsSocket: SSLSocket? = null
+  private var ready = false
 
   fun open(): LanAuthenticatedSession {
     synchronized(lock) {
@@ -86,24 +87,27 @@ internal class LanSessionAttempt(
       val handshakeBudget = deadline - System.nanoTime()
       if (handshakeBudget <= 0) throw LanSessionOpenError(Reason.TIMEOUT)
       raw.soTimeout = TimeUnit.NANOSECONDS.toMillis(handshakeBudget).toInt().coerceAtLeast(1)
-      val socket = LanPinnedTls.handshake(raw, identity, selected.fingerprint)
-      try {
-        checkCurrent(socket.localAddress)
-        synchronized(lock) {
-          stopped?.let { throw LanSessionOpenError(it) }
-          if (System.nanoTime() >= deadline) throw LanSessionOpenError(Reason.TIMEOUT)
-          ready = socket
-        }
-      } catch (error: Exception) {
-        closeQuietly(raw)
-        closeQuietly(socket)
-        throw error
+      val tls = LanPinnedTls.handshake(raw, identity, selected.fingerprint)
+      val alreadyStopped = synchronized(lock) {
+        stopped.also { if (it == null) tlsSocket = tls }
       }
-      checkCurrent(socket.localAddress)
-      return LanAuthenticatedSession(socket, {
-        synchronized(lock) { stopped == null } && currentOwner() && route.isCurrent(socket.localAddress) &&
+      if (alreadyStopped != null) {
+        closeQuietly(raw)
+        closeQuietly(tls)
+        throw LanSessionOpenError(alreadyStopped)
+      }
+
+      val session = LanAuthenticatedSession(tls, {
+        synchronized(lock) { stopped == null } && currentOwner() && route.isCurrent(tls.localAddress) &&
           synchronized(lock) { stopped == null }
       }, ::close)
+      checkCurrent(tls.localAddress)
+      synchronized(lock) {
+        stopped?.let { throw LanSessionOpenError(it) }
+        if (deadline - System.nanoTime() <= 0) throw LanSessionOpenError(Reason.TIMEOUT)
+        ready = true
+      }
+      return session
     } catch (error: Exception) {
       val reason = when (error) {
         is LanSessionOpenError -> error.reason
@@ -120,9 +124,9 @@ internal class LanSessionAttempt(
 
   private fun stop(reason: Reason, pendingOnly: Boolean = false) {
     val socket = synchronized(lock) {
-      if (stopped != null || (pendingOnly && ready != null)) return
+      if (stopped != null || (pendingOnly && ready)) return
       stopped = reason
-      ready.also { ready = null }
+      tlsSocket.also { tlsSocket = null }
     }
     closeQuietly(raw)
     socket?.let(::closeQuietly)
