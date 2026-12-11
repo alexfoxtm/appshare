@@ -2,13 +2,13 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import type * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-
-import { readPairingAppLink } from "@t3tools/shared/remote";
 
 /**
  * The AppShare embedded network seam.
@@ -181,13 +181,30 @@ export const isNetworkPairUrl = (value: string): boolean => {
 
 const APP_LINK_PROTOCOL = /^appshare(?:-[a-z]+)?:$/;
 const MAX_APP_LINK_DEPTH = 3;
+const MAX_PAIRING_INPUT_LENGTH = 8_192;
+const CLASSIFY_BUDGET = 32;
+const APP_SHARE_TEXT = /appshare/i;
 
-const isAppLinkWrapper = (value: string): boolean => {
+interface ClassifyBudget {
+  remaining: number;
+}
+
+/**
+ * Every non-empty `pairingUrl` payload on a recognized wrapper, or null when
+ * the value is not an app-link wrapper at all. An empty list means a wrapper
+ * with no usable payload.
+ */
+const pairingPayloads = (value: string): Array<string> | null => {
   try {
     const url = new URL(value.trim());
-    return APP_LINK_PROTOCOL.test(url.protocol) && url.host === "pair";
+    if (!APP_LINK_PROTOCOL.test(url.protocol) || url.host !== "pair") return null;
+    if (url.pathname !== "" && url.pathname !== "/") return [];
+    return url.searchParams
+      .getAll("pairingUrl")
+      .map((payload) => payload.trim())
+      .filter((payload) => payload.length > 0);
   } catch {
-    return false;
+    return null;
   }
 };
 
@@ -195,47 +212,86 @@ const classifyLink = (value: string): PairingInputVerdict => {
   let current = value.trim();
   for (let depth = 0; depth < MAX_APP_LINK_DEPTH; depth += 1) {
     if (isNetworkPairUrl(current)) return "app-share-offer";
-    if (!isAppLinkWrapper(current)) return "ordinary";
-    const inner = readPairingAppLink(current);
-    // A recognized wrapper without a readable payload cannot be resolved.
-    if (inner === null) return "unresolved-wrapper";
-    current = inner.trim();
+    const payloads = pairingPayloads(current);
+    if (payloads === null) return "ordinary";
+    if (payloads.length === 0) return "unresolved-wrapper";
+    // Duplicate pairingUrl parameters with different payloads are ambiguous:
+    // refuse rather than trust only the first one.
+    if (new Set(payloads).size > 1) return "unresolved-wrapper";
+    current = payloads[0]!;
   }
   if (isNetworkPairUrl(current)) return "app-share-offer";
   // Still a wrapper at the bound: fail closed instead of treating it as text.
-  return isAppLinkWrapper(current) ? "unresolved-wrapper" : "ordinary";
+  return pairingPayloads(current) === null ? "ordinary" : "unresolved-wrapper";
 };
 
-const classifyToken = (token: string): PairingInputVerdict => {
-  const direct = classifyLink(token);
-  if (direct !== "ordinary" || !token.includes("%")) return direct;
-  try {
-    return classifyLink(decodeURIComponent(token));
-  } catch {
-    return "ordinary";
+/**
+ * Classifies one value: a link, a token, or text, including nested query or
+ * fragment values and percent-encoded forms. The budget bounds the walk; when
+ * it runs out, anything that could still carry an AppShare offer is refused.
+ */
+const classifyText = (value: string, budget: ClassifyBudget): PairingInputVerdict => {
+  if (budget.remaining <= 0) {
+    return APP_SHARE_TEXT.test(value) ? "unresolved-wrapper" : "ordinary";
   }
+  budget.remaining -= 1;
+  const trimmed = value.trim();
+  const direct = classifyLink(trimmed);
+  if (direct !== "ordinary") return direct;
+
+  // An ordinary URL can carry a nested value in its query or fragment.
+  try {
+    const url = new URL(trimmed);
+    const hash = url.hash.slice(1);
+    const hashParts = hash.includes("=") ? [...new URLSearchParams(hash).values()] : [hash];
+    const nested = [...url.searchParams.values(), ...hashParts].filter((part) => part.length > 0);
+    for (const part of nested) {
+      const verdict = classifyText(part, budget);
+      if (verdict !== "ordinary") return verdict;
+    }
+  } catch {}
+
+  if (!trimmed.includes("%")) return "ordinary";
+  // A recognized wrapper was already walked by classifyLink, and its payloads
+  // were scanned above. Decoding the whole wrapper again would flatten the
+  // nesting into an ambiguous chain, so only standalone text is decoded.
+  if (pairingPayloads(trimmed) !== null) return "ordinary";
+  let once: string;
+  try {
+    once = decodeURIComponent(trimmed);
+  } catch {
+    // Cannot decode: an AppShare-bearing string is refused, other text stays.
+    return APP_SHARE_TEXT.test(trimmed) ? "unresolved-wrapper" : "ordinary";
+  }
+  return once === trimmed ? "ordinary" : classifyText(once, budget);
 };
 
 /**
  * How a pairing input is classified before it is used.
  *
  * - `ordinary`: a plain address, code or link that may go through the normal T3 flow.
- * - `app-share-offer`: an AppShare QR offer, plain or wrapped. It carries a
- *   one-use secret, so JS refuses it.
- * - `unresolved-wrapper`: a recognized app-link wrapper that is malformed or
- *   still wraps another link at the depth bound. Its payload cannot be read
- *   safely, so it is refused too.
+ * - `app-share-offer`: an AppShare QR offer, plain, encoded, nested or wrapped.
+ *   It carries a one-use secret, so JS refuses it.
+ * - `unresolved-wrapper`: an AppShare-bearing input that is malformed,
+ *   ambiguous, over the length bound or still wrapped at the depth bound. It
+ *   cannot be read safely, so it is refused too.
  */
 export type PairingInputVerdict = "ordinary" | "app-share-offer" | "unresolved-wrapper";
 
 export const classifyPairingInput = (value: string): PairingInputVerdict => {
-  const direct = classifyLink(value);
+  const trimmed = value.trim();
+  if (trimmed.length > MAX_PAIRING_INPUT_LENGTH) {
+    // Over the bound: refuse what could carry an offer, leave ordinary text.
+    return APP_SHARE_TEXT.test(trimmed) ? "unresolved-wrapper" : "ordinary";
+  }
+  const budget: ClassifyBudget = { remaining: CLASSIFY_BUDGET };
+  const direct = classifyText(trimmed, budget);
   if (direct !== "ordinary") return direct;
   // Text pasted around an offer must not smuggle it into a bearer fragment.
-  const tokens = value.split(/\s+/).filter((token) => token.length > 0);
+  const tokens = trimmed.split(/\s+/).filter((token) => token.length > 0);
   if (tokens.length < 2) return "ordinary";
   for (const token of tokens) {
-    const verdict = classifyToken(token);
+    const verdict = classifyText(token, budget);
     if (verdict !== "ordinary") return verdict;
   }
   return "ordinary";
@@ -252,9 +308,9 @@ export const isRefusedPairingInput = (value: string): boolean =>
 export const unwrapPairingAppLink = (value: string): string => {
   let current = value.trim();
   for (let depth = 0; depth < MAX_APP_LINK_DEPTH; depth += 1) {
-    const inner = readPairingAppLink(current);
-    if (inner === null) return current;
-    current = inner.trim();
+    const payloads = pairingPayloads(current);
+    if (payloads === null || payloads.length === 0 || new Set(payloads).size > 1) return current;
+    current = payloads[0]!;
   }
   return current;
 };
@@ -867,6 +923,7 @@ const SAFE_PAIRING_ERRORS: ReadonlySet<string> = new Set([
   "bridge-unavailable",
   "identity-unavailable",
   "busy",
+  "refused",
   "refused-code",
   "refused-closed",
   "refused-expired",
@@ -890,6 +947,20 @@ const PairingFailureEnvelope = Schema.Struct({
   ok: Schema.Literal(false),
   error: Schema.String,
 });
+
+/**
+ * A pin is the canonical base64url encoding of the Mac's 32-byte SPKI
+ * fingerprint. Any 43 characters decode, so re-encoding is the only check that
+ * the last sextet's padding bits are zero (the producer always emits this form).
+ */
+const isCanonicalPin = (value: string): boolean => {
+  const decoded = Base64Url.decode(value);
+  return (
+    Result.isSuccess(decoded) &&
+    decoded.success.length === 32 &&
+    Base64Url.encode(decoded.success) === value
+  );
+};
 
 export type PairingReply =
   | { readonly _tag: "paired"; readonly result: AppSharePairingResult }
@@ -923,7 +994,7 @@ export function decodePairingReply(raw: string): PairingReply {
   const value = success.value;
   // The presenter derives the environment id from the peer. Any other value
   // could overwrite an unrelated saved environment, so it is refused.
-  if (value.environmentId !== `appshare-${value.peer}`) {
+  if (value.environmentId !== `appshare-${value.peer}` || !isCanonicalPin(value.macKey)) {
     return { _tag: "failure", code: "invalid-reply" };
   }
   return {

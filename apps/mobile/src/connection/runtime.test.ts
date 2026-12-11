@@ -1,6 +1,7 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import {
   AppShareConnection,
+  ConnectionBlockedError,
   ConnectionOnboarding,
   EnvironmentRegistry,
 } from "@t3tools/client-runtime/connection";
@@ -54,6 +55,7 @@ const shared = vi.hoisted(() => ({
   lastSession: "",
   wakeupSubscribers: 0,
   deliveries: [] as Array<Array<string>>,
+  pairingAvailable: true,
   scanCalls: [] as Array<unknown>,
   scanReply: JSON.stringify({
     ok: true,
@@ -96,7 +98,7 @@ vi.mock("expo", () => ({
           }
           return JSON.stringify({ ok: true });
         },
-        isPairingAvailable: () => true,
+        isPairingAvailable: () => shared.pairingAvailable,
         scanAndPair: async (options: unknown) => {
           shared.scanCalls.push(options);
           return shared.scanReply;
@@ -418,6 +420,7 @@ const resetRecorded = () => {
   shared.lastSession = "";
   shared.wakeupSubscribers = 0;
   shared.deliveries.length = 0;
+  shared.pairingAvailable = true;
   shared.scanCalls.length = 0;
   shared.scanReply = SCAN_SUCCESS;
 };
@@ -523,32 +526,73 @@ describe("mobile connection runtime", () => {
 
   it.effect("rejects a plausible but out-of-contract scan reply before any save", () =>
     Effect.gen(function* () {
+      const replies = [
+        // Every field is a string and `ok` is true, but the environment id is
+        // not derived from the peer: the old lax decoder saved it.
+        JSON.stringify({
+          ok: true,
+          peer: "mac-1-node",
+          appId: APP_ID,
+          macKey: MAC_KEY,
+          environmentId: "appshare-other",
+        }),
+        // A 43-character pin whose final sextet has nonzero padding bits:
+        // decodes to 32 bytes but re-encodes differently, so the producer
+        // could not have emitted it.
+        JSON.stringify({
+          ok: true,
+          peer: "mac-1-node",
+          appId: APP_ID,
+          macKey: `${"A".repeat(42)}B`,
+          environmentId: "appshare-mac-1-node",
+        }),
+      ];
+      for (const reply of replies) {
+        resetRecorded();
+        shared.scanReply = reply;
+        const scope = yield* Scope.make();
+        const context = yield* Layer.buildWithScope(layerConnection, scope);
+        const registry = Context.get(context, EnvironmentRegistry.EnvironmentRegistry);
+        const pairing = Context.get(context, AppShareConnection.AppSharePairing);
+        const error = yield* pairing.scan().pipe(
+          Effect.flatMap((paired) => ConnectionOnboarding.registerAppSharePairing(paired)),
+          Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
+          Effect.flip,
+        );
+        expect(Schema.is(AppShareConnection.AppShareError)(error) ? error.code : undefined).toBe(
+          "invalid-reply",
+        );
+        // The registration never ran: a lax decode would have saved here.
+        expect((yield* SubscriptionRef.get(registry.entries)).size).toBe(0);
+        yield* Scope.close(scope, Exit.void);
+      }
+    }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("reads the real capability for disabled copy while the service exists", () =>
+    Effect.gen(function* () {
       resetRecorded();
-      // Every field is a string and `ok` is true: the old lax decoder accepted
-      // this and saved `appshare-other`. Only the producer-format check refuses it.
-      shared.scanReply = JSON.stringify({
-        ok: true,
-        peer: "mac-1-node",
-        appId: APP_ID,
-        macKey: MAC_KEY,
-        environmentId: "appshare-other",
-      });
-      const scope = yield* Scope.make();
-      const context = yield* Layer.buildWithScope(layerConnection, scope);
-      const registry = Context.get(context, EnvironmentRegistry.EnvironmentRegistry);
-      const pairing = Context.get(context, AppShareConnection.AppSharePairing);
-      const error = yield* pairing.scan().pipe(
-        Effect.flatMap((paired) => ConnectionOnboarding.registerAppSharePairing(paired)),
-        Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
-        Effect.flip,
+      shared.pairingAvailable = false;
+      const registry = AtomRegistry.make();
+      const result = yield* Effect.promise(() =>
+        runAtomCommand(
+          registry,
+          connectPairingUrl,
+          { pairingUrl: "https://mac.example#token=bearer-secret" },
+          { reportFailure: false },
+        ),
       );
-      expect(error._tag).toBe("AppShareError");
-      expect(Schema.is(AppShareConnection.AppShareError)(error) ? error.code : undefined).toBe(
-        "invalid-reply",
-      );
-      // The registration never ran: a lax decode would have saved here.
-      expect((yield* SubscriptionRef.get(registry.entries)).size).toBe(0);
-      yield* Scope.close(scope, Exit.void);
+      expect(result._tag).toBe("Failure");
+      if (result._tag === "Failure") {
+        const error: unknown = Cause.squash(result.cause);
+        expect(Schema.is(ConnectionBlockedError)(error)).toBe(true);
+        if (Schema.is(ConnectionBlockedError)(error)) {
+          // Scan is hidden in this state, so the refusal must not name it.
+          expect(error.detail).not.toContain("Scan");
+          expect(error.detail.length).toBeGreaterThan(0);
+        }
+      }
+      registry.dispose();
     }).pipe(withWebSocketSpy, Effect.provide(TestClock.layer())),
   );
 

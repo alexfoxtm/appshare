@@ -67,6 +67,17 @@ describe("pairingFieldValue", () => {
     expect(pairingFieldValue(wrapped)).toBeNull();
     expect(pairingFieldValue(nest(offer, 4))).toBeNull();
     expect(pairingFieldValue(`prefix ${offer}`)).toBeNull();
+    // Standalone encoded forms and offers nested in an ordinary URL are refused
+    // too, so neither field can retain them.
+    expect(pairingFieldValue(encodeURIComponent(offer))).toBeNull();
+    expect(pairingFieldValue(encodeURIComponent(encodeURIComponent(offer)))).toBeNull();
+    expect(pairingFieldValue(`https://mac.example/#token=${offer}`)).toBeNull();
+    expect(
+      pairingFieldValue(
+        `appshare://pair?pairingUrl=${encodeURIComponent("https://mac.example")}&pairingUrl=${encodeURIComponent(offer)}`,
+      ),
+    ).toBeNull();
+    expect(pairingFieldValue("100% done")).toBe("100% done");
     expect(pairingFieldValue("")).toBe("");
     return Effect.void;
   });
@@ -92,6 +103,9 @@ describe("assemblePairingUrl", () => {
     expect(assemblePairingUrl(nest(offer, 4), "")).toEqual({ _tag: "refused" });
     expect(assemblePairingUrl("https://mac.example", offer)).toEqual({ _tag: "refused" });
     expect(assemblePairingUrl("https://mac.example", `x ${offer}`)).toEqual({
+      _tag: "refused",
+    });
+    expect(assemblePairingUrl("https://mac.example", encodeURIComponent(offer))).toEqual({
       _tag: "refused",
     });
     return Effect.void;
@@ -132,6 +146,7 @@ describe("appSharePairingErrorText", () => {
     expect(appSharePairingErrorText("busy")).toContain("busy");
     expect(appSharePairingErrorText("refused-busy")).toContain("busy");
     expect(appSharePairingErrorText("refused-declined")).toContain("declined");
+    expect(appSharePairingErrorText("refused")).toContain("refused");
     expect(appSharePairingErrorText("pairing-unavailable")).toContain("available");
     expect(appSharePairingErrorText("something-native")).toBe("Pairing didn't finish. Try again.");
     return Effect.void;

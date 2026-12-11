@@ -13,7 +13,7 @@ import * as Option from "effect/Option";
 import { msg } from "gt-react-native";
 
 import { m } from "../i18n/messages";
-import { connectionAtomRuntime } from "./runtime";
+import { connectionAtomRuntime, isAppSharePairingAvailable } from "./runtime";
 
 const onboardingScheduler = createAtomCommandScheduler();
 
@@ -93,8 +93,10 @@ export const connectPairingUrl = createRuntimeCommand(connectionAtomRuntime, {
     readonly pairingUrl: string;
     readonly expectedEnvironmentId?: EnvironmentId;
   }) {
-    const appShare = yield* Effect.serviceOption(AppShareConnection.AppSharePairing);
-    const scanAvailable = Option.isSome(appShare);
+    // The layer still provides a pairing service when the presenter is
+    // disabled, so availability comes from the capability function, not from
+    // the presence of the service. The sheet uses the same one.
+    const scanAvailable = isAppSharePairingAvailable();
     if (AppShareConnection.isRefusedPairingInput(input.pairingUrl)) {
       return yield* new ConnectionBlockedError({
         reason: "configuration",

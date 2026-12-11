@@ -259,6 +259,9 @@ describe("AppShare connection seam", () => {
         );
       };
       expect((yield* version(JSON.stringify({ ok: false, error: "busy" }))).code).toBe("busy");
+      expect((yield* version(JSON.stringify({ ok: false, error: "refused" }))).code).toBe(
+        "refused",
+      );
       expect((yield* version(JSON.stringify({ ok: false, error: "refused-busy" }))).code).toBe(
         "refused-busy",
       );
@@ -289,6 +292,9 @@ describe("AppShare connection seam", () => {
       pairedReply({ appId: "0123456789ABCDEI" }),
       pairedReply({ macKey: "key-1" }),
       pairedReply({ macKey: "A".repeat(44) }),
+      // 43 chars, 32 bytes, but the final sextet has nonzero padding bits:
+      // re-encoding yields 43 A's, so the producer could not emit it.
+      pairedReply({ macKey: `${"A".repeat(42)}B` }),
       JSON.stringify({ ok: true, peer: PEER, appId: APP_ID, macKey: MAC_KEY }),
       JSON.stringify({ ok: true }),
       "not-json",
@@ -361,6 +367,48 @@ describe("AppShare connection seam", () => {
         `text ${encodeURIComponent("appshare://network-pair?secret=s3cret")}`,
       ),
     ).toBe("app-share-offer");
+
+    // A standalone encoded offer is refused without needing surrounding text.
+    expect(
+      AppShare.classifyPairingInput(encodeURIComponent("appshare://network-pair?secret=s3cret")),
+    ).toBe("app-share-offer");
+    expect(
+      AppShare.classifyPairingInput(
+        encodeURIComponent(encodeURIComponent("appshare://network-pair?secret=s3cret")),
+      ),
+    ).toBe("app-share-offer");
+    // An ordinary URL carrying an offer in its query or fragment.
+    expect(
+      AppShare.classifyPairingInput(
+        `https://mac.example/?next=${encodeURIComponent("appshare://network-pair?secret=s3cret")}`,
+      ),
+    ).toBe("app-share-offer");
+    expect(
+      AppShare.classifyPairingInput(
+        "https://mac.example/#token=appshare://network-pair?secret=s3cret",
+      ),
+    ).toBe("app-share-offer");
+    // Duplicate pairingUrl parameters: ambiguity is refused, identical values
+    // are resolved by their payload.
+    const one = encodeURIComponent("appshare://network-pair?secret=s3cret");
+    expect(
+      AppShare.classifyPairingInput(
+        `appshare://pair?pairingUrl=${encodeURIComponent("https://mac.example")}&pairingUrl=${one}`,
+      ),
+    ).toBe("unresolved-wrapper");
+    expect(
+      AppShare.classifyPairingInput(`appshare://pair?pairingUrl=${one}&pairingUrl=${one}`),
+    ).toBe("app-share-offer");
+    // Undecodable AppShare-bearing text fails closed; other text keeps its %.
+    expect(AppShare.classifyPairingInput("appshare%ZZ")).toBe("unresolved-wrapper");
+    expect(AppShare.classifyPairingInput("100% done")).toBe("ordinary");
+    // Over the length bound only what could carry an offer is refused.
+    expect(AppShare.classifyPairingInput(`appshare://network-pair?${"a".repeat(9_000)}`)).toBe(
+      "unresolved-wrapper",
+    );
+    expect(AppShare.classifyPairingInput(`https://mac.example/${"a".repeat(9_000)}`)).toBe(
+      "ordinary",
+    );
 
     expect(AppShare.classifyPairingInput("https://mac.example#token=abc")).toBe("ordinary");
     expect(AppShare.classifyPairingInput("ABC123")).toBe("ordinary");

@@ -11,7 +11,7 @@ import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { Sheet } from "../../components/ui/Sheet";
 import { appShareOfferRefusalText, scanPairing } from "../../connection/onboarding";
-import { appSharePairingAvailable } from "../../connection/runtime";
+import { isAppSharePairingAvailable } from "../../connection/runtime";
 import { m } from "../../i18n/messages";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
@@ -20,6 +20,7 @@ import { appSharePairingErrorText, assemblePairingUrl, pairingFieldValue } from 
 /** Pairs this app with an environment from a pairing link, or an address and code. */
 export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
   const gt = useGT();
+  const scanAvailable = isAppSharePairingAvailable();
   const { onConnectPress } = useRemoteConnections();
   const scanPairingMutation = useAtomCommand(scanPairing, { reportFailure: false });
   const [address, setAddress] = useState("");
@@ -33,7 +34,7 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
   const changeField = (next: string, set: (value: string) => void): void => {
     const accepted = pairingFieldValue(next);
     if (accepted === null) {
-      setError(appShareOfferRefusalText(appSharePairingAvailable));
+      setError(appShareOfferRefusalText(scanAvailable));
       return;
     }
     set(accepted);
@@ -45,7 +46,7 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
     const assembly = assemblePairingUrl(address, code);
     if (assembly._tag === "empty") return;
     if (assembly._tag === "refused") {
-      setError(appShareOfferRefusalText(appSharePairingAvailable));
+      setError(appShareOfferRefusalText(scanAvailable));
       return;
     }
     setBusy(true);
@@ -91,7 +92,7 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
   return (
     <Sheet title={gt`Add environment`} onClose={props.onClose} dismissDisabled={busy || scanning}>
       <View collapsable={false} className="gap-5 bg-sheet-solid p-5">
-        {appSharePairingAvailable ? (
+        {scanAvailable ? (
           <View collapsable={false} className="gap-2">
             <Button
               disabled={busy || scanning}
@@ -113,7 +114,7 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
           </View>
         ) : null}
         <Text className="text-sm leading-5 text-foreground-muted">
-          {appSharePairingAvailable ? (
+          {scanAvailable ? (
             <T>Or paste a pairing link from the machine you want to reach.</T>
           ) : (
             <T>
@@ -166,7 +167,7 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
           onPress={() => {
             void submit();
           }}
-          tone={appSharePairingAvailable ? "secondary" : "primary"}
+          tone={scanAvailable ? "secondary" : "primary"}
         />
       </View>
     </Sheet>

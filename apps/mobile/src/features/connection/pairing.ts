@@ -184,6 +184,8 @@ export function appSharePairingErrorText(code: string): string | null {
       return m(msg("Your Mac is busy pairing with another device. Wait a moment and try again."));
     case "refused-declined":
       return m(msg("Your Mac declined the pairing."));
+    case "refused":
+      return m(msg("Your Mac refused the pairing. Try again."));
     case "refused-expired":
       return m(msg("The code expired. Show a new code on your Mac."));
     case "refused-stopped":
