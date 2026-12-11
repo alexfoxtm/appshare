@@ -1,13 +1,18 @@
 import CryptoKit
 import Foundation
 
-// Offline fixture for the native LAN browse/resolve seam (R1/3).
+// Offline fixture for the native LAN browse/resolve seam (R2/3).
 //
 // Compiles the exact module sources (no stubs, no Bonjour, no sockets, no
-// Keychain, no devices) and drives LANBrowseSeam + the hardened
-// LANDiscoverySeam through synthetic resolve events, cancel/generation
-// rotation, duplicate TXT + rename handling, numeric address picks, and the
-// R2-N1 hardening (stray-colon IPv6, embedded NUL, canonical dedup).
+// Keychain, no devices) and drives LANBrowseSeam + LANTxtWire + the hardened
+// LANDiscoverySeam through synthetic resolve events with per-service/
+// interface keys and resolve IDs, tombstoned late-resolve rejection, ingress
+// bounding, active-generation fencing, network-loss cancel, raw-TXT
+// null-vs-empty provenance, dotted IPv6 tails, canonical dedup,
+// match-before-cap paired candidates with deterministic order, and the
+// service-name unescape. The adapter (LANBrowseAdapter) is covered by the
+// iphonesimulator SDK typecheck; it is never instantiated here and performs
+// no browsing on this machine.
 //
 // Build + run (from the repo root):
 //   swiftc -o /tmp/lan-browse-proof \
@@ -15,6 +20,7 @@ import Foundation
 //     apps/mobile/modules/appshare-network/ios/PairedMacs.swift \
 //     apps/mobile/modules/appshare-network/ios/LANDiscoverySeam.swift \
 //     apps/mobile/modules/appshare-network/ios/LANBrowseSeam.swift \
+//     apps/mobile/modules/appshare-network/ios/LANBrowseAdapter.swift \
 //     apps/mobile/modules/appshare-network/ios/LANBrowseProof/main.swift \
 //   && /tmp/lan-browse-proof
 //
@@ -51,23 +57,42 @@ func iface(_ name: String = "en0", _ kind: String = "wifi") -> LANInterfaceIdent
     LANInterfaceIdentity(name: name, kind: kind)
 }
 func endpoint(host: String = "192.168.1.20", port: Int = 7455,
-              entries: [LANTXTEntry]? = nil, map: [String: String]? = nil,
-              name: String = "Studio", ifaceName: String = "en0", kind: String = "wifi") -> LANResolvedEndpoint {
-    LANResolvedEndpoint(serviceName: name, hostLiteral: host, port: port,
+              entries: [LANTXTEntry]? = [LANTXTEntry(key: "r", value: tagA), LANTXTEntry(key: "p", value: "1")],
+              map: [String: String] = [:],
+              name: String = "Studio", type: String = "_appshare._tcp", domain: String = "local.",
+              ifaceName: String = "en0", kind: String = "wifi", resolveId: Int64 = 0) -> LANResolvedEndpoint {
+    LANResolvedEndpoint(serviceName: name, serviceType: type, domain: domain,
+                        hostLiteral: host, port: port,
                         iface: iface(ifaceName, kind),
-                        txtEntries: entries ?? [LANTXTEntry(key: "r", value: tagA), LANTXTEntry(key: "p", value: "1")],
-                        txtMap: map ?? [:])
+                        txtEntries: entries, txtMap: map, resolveId: resolveId)
+}
+func resolved(name: String = "Studio", host: String = "192.168.1.20",
+              ifaceName: String = "en0", resolveId: Int64 = 1) -> LANResolvedEndpoint {
+    endpoint(host: host, name: name, ifaceName: ifaceName, resolveId: resolveId)
 }
 
 // Valid endpoint normalizes.
 let hit = LANBrowseSeam.normalizeEndpoint(endpoint())
 check("valid-endpoint-normalizes", hit?.hostHint == "192.168.1.20" && hit?.door == .pairingRequired && hit?.tag == tagA)
 
+// Observed service/domain are checked verbatim.
+check("observed-service-rejected", LANBrowseSeam.normalizeEndpoint(endpoint(type: "_sill._tcp")) == nil)
+check("observed-domain-rejected", LANBrowseSeam.normalizeEndpoint(endpoint(domain: "example.com.")) == nil)
+check("bad-port-rejected", LANBrowseSeam.normalizeEndpoint(endpoint(port: 0)) == nil)
+
 // Raw entries win over the lossy Map.
 let rawWins = LANBrowseSeam.normalizeEndpoint(endpoint(
     entries: [LANTXTEntry(key: "r", value: tagA), LANTXTEntry(key: "p", value: "1")],
     map: ["r": tagA, "p": "0"]))
 check("raw-entries-win-over-lossy-map", rawWins?.door == .pairingRequired)
+
+// Unavailable raw (nil) falls back to the Map.
+check("unavailable-raw-falls-back-to-map",
+      LANBrowseSeam.normalizeEndpoint(endpoint(entries: nil, map: ["r": tagA, "p": "0"]))?.door == .open)
+
+// Authoritative empty raw ignores a populated Map (plain door, never binds).
+check("authoritative-empty-raw-ignores-map",
+      LANBrowseSeam.normalizeEndpoint(endpoint(entries: [], map: ["r": tagA, "p": "1"])) == nil)
 
 // Case-variant duplicates reject where detectable; unrelated keys ignored.
 check("ambiguous-raw-r-rejected",
@@ -92,16 +117,17 @@ check("interface-kind-mapping", LANBrowseSeam.interfaceKind(forNWType: "wifi") =
       LANBrowseSeam.interfaceKind(forNWType: "cellular") == nil &&
       LANBrowseSeam.interfaceKind(forNWType: "other") == nil)
 
-// Service/domain/port strictness.
-check("wrong-service-rejected", LANBrowseSeam.normalizeEndpoint(endpoint(), expectedServiceType: "_sill._tcp") == nil)
-check("wrong-domain-rejected", LANBrowseSeam.normalizeEndpoint(endpoint(), domain: "example.com.") == nil)
-check("bad-port-rejected", LANBrowseSeam.normalizeEndpoint(endpoint(port: 0)) == nil)
-
-// Stray-colon IPv6 rejected (R2 N1); canonical form passes.
+// Stray-colon IPv6 rejected; canonical form passes.
 check("leading-colon-rejected", LANBrowseSeam.normalizeEndpoint(endpoint(host: ":fd00::5")) == nil)
 check("triple-colon-rejected", LANBrowseSeam.normalizeEndpoint(endpoint(host: "fd00:::5")) == nil)
 check("trailing-colon-rejected", LANBrowseSeam.normalizeEndpoint(endpoint(host: "fd00::5:")) == nil)
 check("canonical-ula-passes", LANBrowseSeam.normalizeEndpoint(endpoint(host: "fd00::5"))?.hostHint == "fd00::5")
+
+// Dotted IPv6 tails: swift inet_pton parity (valid embedded ULA passes).
+check("dotted-ula-passes",
+      LANBrowseSeam.normalizeEndpoint(endpoint(host: "fd00::192.0.2.1"))?.hostHint == "fd00::c000:201")
+check("dotted-triple-colon-rejected",
+      LANBrowseSeam.normalizeEndpoint(endpoint(host: "fd00:::192.0.2.1")) == nil)
 
 // Embedded NUL rejects everywhere.
 check("nul-host-rejected", LANBrowseSeam.normalizeEndpoint(endpoint(host: "192.168.1.20\0")) == nil)
@@ -131,52 +157,172 @@ check("missing-zone-materialized",
 check("wrong-zone-rejected",
       LANBrowseSeam.normalizeEndpoint(endpoint(host: "fe80::1%en1", ifaceName: "en0")) == nil)
 
-// Address pick: IPv4 first, then IPv6, never names.
+// Address pick: IPv4 first, then IPv6, never names; NUL never wins.
 check("pick-prefers-ipv4", LANBrowseSeam.pickNumericHost(["fd00::5", "192.168.1.20"]) == "192.168.1.20")
 check("pick-ipv6", LANBrowseSeam.pickNumericHost(["fd00::5"]) == "fd00::5")
 check("pick-rejects-name", LANBrowseSeam.pickNumericHost(["mac-mini.local"]) == nil)
 check("pick-rejects-bracketed", LANBrowseSeam.pickNumericHost(["[fd00::5]"]) == nil)
+check("pick-rejects-nul", LANBrowseSeam.pickNumericHost(["fd00::5\0", "192.168.1.20"]) == "192.168.1.20")
 
-// Bind to saved: exactly one complete record; no pin in the target.
-if let h = LANBrowseSeam.normalizeEndpoint(endpoint()) {
-    let bound = LANBrowseSeam.bindToSaved(h, saved: [macA])
-    check("bind-carries-ids-and-route", bound?.macID == macA.macID && bound?.route == "local" && bound?.interfaceName == "en0")
+// Eligible pick skips VPN/public literals instead of masking a usable ULA.
+let base = endpoint(host: "", port: 7455)
+if let (winner, ehit) = LANBrowseSeam.normalizeFirst(["100.64.0.5", "fd00::5"], base: base) {
+    check("eligible-pick-skips-vpn", ehit.hostHint == "fd00::5" && winner.hostLiteral == "fd00::5")
+} else {
+    check("eligible-pick-skips-vpn", false)
+}
+check("eligible-pick-all-vpn-nil", LANBrowseSeam.normalizeFirst(["100.64.0.5", "8.8.8.8"], base: base) == nil)
+
+// Service-name unescape is display-only; matching keys on the raw name.
+check("unescape-display", LANBrowseSeam.unescapeServiceName("Mac\\032Mini") == "Mac Mini" &&
+      LANBrowseSeam.unescapeServiceName("Mac") == "Mac")
+check("unescape-raw-name-normalizes",
+      LANBrowseSeam.normalizeEndpoint(endpoint(name: "Mac\\032Mini"))?.serviceName == "Mac\\032Mini")
+
+// TXT wire parser: length-prefixed, case + order + duplicates preserved.
+let wire = Data([3, UInt8(ascii: "r"), UInt8(ascii: "="), UInt8(ascii: "x"),
+                 1, UInt8(ascii: "p"),
+                 3, UInt8(ascii: "r"), UInt8(ascii: "="), UInt8(ascii: "y")])
+if let parsed = LANTxtWire.parse(wire) {
+    check("txt-wire-order-and-dups", parsed == [LANTXTEntry(key: "r", value: "x"),
+                                                LANTXTEntry(key: "p", value: ""),
+                                                LANTXTEntry(key: "r", value: "y")])
+} else {
+    check("txt-wire-order-and-dups", false)
+}
+check("txt-wire-empty-record", LANTxtWire.parse(Data()) == [])
+check("txt-wire-truncated-nil", LANTxtWire.parse(Data([5, UInt8(ascii: "a")])) == nil)
+
+// Generation zero and stale generations reject; snapshots stay empty.
+do {
+    let session = LANBrowseSeam.BrowseSession()
+    check("gen0-found-rejected", !session.onFound(generation: 0, endpoint: endpoint()))
+    check("gen0-resolved-rejected", !session.onResolved(generation: 0, endpoint: resolved()))
+    check("gen0-lost-rejected", !session.onLost(generation: 0, serviceName: "Studio", interfaceName: "en0"))
+    check("gen0-snapshots-empty", session.snapshotHits().isEmpty && session.snapshotPairedCandidates(saved: [macA]).isEmpty)
+    let g1 = session.start()
+    check("stale-generation-ignored", !session.onFound(generation: g1 - 1, endpoint: endpoint(host: "192.168.1.99", name: "Stale")) &&
+          !session.onLost(generation: g1 - 1, serviceName: "Studio", interfaceName: "en0"))
+    check("session-found", session.onFound(generation: g1, endpoint: endpoint(host: "192.168.1.21", name: "Mac 1")))
+    check("session-resolved", session.onResolved(generation: g1, endpoint: resolved(name: "Mac 2", host: "192.168.1.22")))
+    check("session-two-pending", session.pendingCount() == 2 && session.snapshotHits().count == 2)
+}
+
+// Per-interface keys: same name on Wi-Fi + wired are two rows; one loss
+// keeps the survivor.
+do {
+    let session = LANBrowseSeam.BrowseSession()
+    let g = session.start()
+    check("per-interface-two-rows",
+          session.onFound(generation: g, endpoint: endpoint(host: "192.168.1.21", name: "Mac", ifaceName: "en0", kind: "wifi")) &&
+          session.onFound(generation: g, endpoint: endpoint(host: "192.168.1.21", name: "Mac", ifaceName: "eth0", kind: "wiredEthernet")))
+    check("per-interface-pending-two", session.pendingCount() == 2)
+    check("loss-keeps-survivor",
+          session.onLost(generation: g, serviceName: "Mac", interfaceName: "en0") &&
+          session.pendingCount() == 1 && session.snapshotHits().count == 1 &&
+          session.snapshotHits().first?.interfaceName == "eth0")
+}
+
+// Lost-service tombstone: found -> lost -> delayed resolve is rejected;
+// re-announce clears it and a newer resolve lands.
+do {
+    let session = LANBrowseSeam.BrowseSession()
+    let g = session.start()
+    check("tombstone-found", session.onFound(generation: g, endpoint: endpoint()))
+    check("tombstone-lost", session.onLost(generation: g, serviceName: "Studio", interfaceName: "en0"))
+    check("tombstone-pending-zero", session.pendingCount() == 0)
+    check("late-resolve-rejected", !session.onResolved(generation: g, endpoint: resolved(resolveId: 7)))
+    check("late-resolve-no-hit", session.snapshotHits().isEmpty)
+    check("reannounce-clears", session.onFound(generation: g, endpoint: endpoint()))
+    check("newer-resolve-lands", session.onResolved(generation: g, endpoint: resolved(resolveId: 8)) &&
+          session.snapshotHits().count == 1)
+}
+
+// Resolve IDs must increase; zero/stale/duplicates reject.
+do {
+    let session = LANBrowseSeam.BrowseSession()
+    let g = session.start()
+    check("resolve-needs-id", session.onFound(generation: g, endpoint: endpoint()) &&
+          !session.onResolved(generation: g, endpoint: resolved(resolveId: 0)))
+    check("resolve-id-2-lands", session.onResolved(generation: g, endpoint: resolved(resolveId: 2)))
+    check("stale-id-rejected", !session.onResolved(generation: g, endpoint: resolved(resolveId: 1)))
+    check("dup-id-rejected", !session.onResolved(generation: g, endpoint: resolved(resolveId: 2)))
+    check("newer-id-lands", session.onResolved(generation: g, endpoint: resolved(resolveId: 3)) &&
+          session.snapshotHits().count == 1)
+}
+
+// Stop and network loss cancel all pending.
+do {
+    let session = LANBrowseSeam.BrowseSession()
+    let g = session.start()
+    check("close-setup", session.onFound(generation: g, endpoint: endpoint(name: "Mac 1")) &&
+          session.onResolved(generation: g, endpoint: resolved(name: "Mac 1", resolveId: 1)))
+    session.close()
+    check("close-drops", session.closed && !session.onFound(generation: g, endpoint: endpoint(host: "192.168.1.97", name: "Late")) &&
+          !session.onResolved(generation: g, endpoint: resolved(name: "Late", resolveId: 9)) &&
+          session.snapshotHits().isEmpty && session.snapshotPairedCandidates(saved: [macA]).isEmpty)
+    let g2 = session.restart()
+    check("restart-found", session.onFound(generation: g2, endpoint: endpoint()))
+    session.onNetworkLoss()
+    check("network-loss-cancels", session.closed && !session.onFound(generation: g2, endpoint: endpoint(host: "192.168.1.96", name: "Later")) &&
+          session.pendingCount() == 0)
+}
+
+// Ingress bound: oldest keys evicted first.
+do {
+    let session = LANBrowseSeam.BrowseSession(maxEndpoints: 1024)
+    let g = session.start()
+    for i in 1...(LANBrowseSeam.maxPending + 5) {
+        _ = session.onFound(generation: g, endpoint: endpoint(host: "192.168.2.\(i % 250 + 1)", name: "Mac \(i)"))
+    }
+    check("ingress-bound", session.pendingCount() == LANBrowseSeam.maxPending)
+}
+
+// Paired candidates match before the cap, in insertion order: 16 junk tags
+// first, then the valid Mac — the valid Mac survives.
+do {
+    let session = LANBrowseSeam.BrowseSession()
+    let g = session.start()
+    for i in 1...16 {
+        let junk = endpoint(host: "192.168.1.\(i)",
+                            entries: [LANTXTEntry(key: "r", value: "AAAAAAAAAAAAAAAA"), LANTXTEntry(key: "p", value: "1")],
+                            name: "Junk \(i)", resolveId: Int64(i))
+        check("junk-\(i)-lands", session.onResolved(generation: g, endpoint: junk))
+    }
+    check("valid-lands", session.onResolved(generation: g, endpoint: resolved(name: "Studio", host: "192.168.1.99", resolveId: 17)))
+    check("hits-cap-sixteen", session.snapshotHits().count == 16)
+    let paired = session.snapshotPairedCandidates(saved: [macA])
+    check("paired-match-before-cap", paired.count == 1 && paired.first?.macID == macA.macID &&
+          paired.first?.hostHint == "192.168.1.99")
+    check("paired-deterministic", session.snapshotPairedCandidates(saved: [macA]) == paired)
+}
+
+// Paired cap at sixteen after match; renames share one slot.
+do {
+    let capped = LANBrowseSeam.BrowseSession()
+    let gc = capped.start()
+    for i in 1...20 {
+        _ = capped.onResolved(generation: gc, endpoint: resolved(name: "Mac \(i)", host: "192.168.1.\(i)", resolveId: Int64(i)))
+    }
+    check("paired-cap-sixteen", capped.snapshotPairedCandidates(saved: [macA]).count == 16)
+    let renames = LANBrowseSeam.BrowseSession()
+    let gr = renames.start()
+    _ = renames.onResolved(generation: gr, endpoint: resolved(name: "Mac", host: "192.168.1.9", resolveId: 1))
+    _ = renames.onResolved(generation: gr, endpoint: resolved(name: "Mac (2)", host: "192.168.1.9", resolveId: 2))
+    check("rename-no-extra-slot", renames.snapshotPairedCandidates(saved: [macA]).count == 1)
+}
+
+// Paired candidates need exactly one usable saved record.
+do {
+    let session = LANBrowseSeam.BrowseSession()
+    let g = session.start()
+    _ = session.onResolved(generation: g, endpoint: resolved(resolveId: 1))
+    check("paired-one-record", session.snapshotPairedCandidates(saved: [macA]).count == 1)
+    check("paired-empty-records", session.snapshotPairedCandidates(saved: []).isEmpty)
     let macA2 = PairedMac(peer: "node-a2", macID: macA.macID, fingerprint: macA.fingerprint,
                            recognitionKey: macA.recognitionKey, name: "Studio 2")
-    check("ambiguous-bind-rejected", LANBrowseSeam.bindToSaved(h, saved: [macA, macA2]) == nil)
-    check("empty-bind-rejected", LANBrowseSeam.bindToSaved(h, saved: []) == nil)
-} else {
-    check("bind-carries-ids-and-route", false)
+    check("paired-ambiguous-records", session.snapshotPairedCandidates(saved: [macA, macA2]).isEmpty)
 }
-
-// Session: bounded, cancelable, generation-retired.
-let session = LANBrowseSeam.BrowseSession()
-let g1 = session.start()
-check("session-found", session.onFound(generation: g1, endpoint: endpoint(host: "192.168.1.21", name: "Mac 1")))
-check("session-resolved", session.onResolved(generation: g1, endpoint: endpoint(host: "192.168.1.22", name: "Mac 2")))
-check("session-two-pending", session.pendingCount() == 2 && session.snapshotHits().count == 2)
-check("stale-generation-ignored", !session.onFound(generation: g1 - 1, endpoint: endpoint(host: "192.168.1.99", name: "Stale")) &&
-      !session.onLost(generation: g1 - 1, serviceName: "Mac 1"))
-check("lost-removes", session.onLost(generation: g1, serviceName: "Mac 1") && session.snapshotHits().count == 1)
-let g2 = session.restart()
-check("restart-retires-old", !session.onFound(generation: g1, endpoint: endpoint(host: "192.168.1.98", name: "Old")) &&
-      session.onFound(generation: g2, endpoint: endpoint()))
-check("restart-one-hit", session.snapshotHits().count == 1)
-session.close()
-check("close-drops", session.closed && !session.onFound(generation: g2, endpoint: endpoint(host: "192.168.1.97", name: "Late")) && session.snapshotHits().isEmpty)
-
-// Cap at sixteen canonical targets; renames do not add slots.
-let capped = LANBrowseSeam.BrowseSession()
-let gc = capped.start()
-for i in 1...20 {
-    _ = capped.onFound(generation: gc, endpoint: endpoint(host: "192.168.1.\(i)", name: "Mac \(i)"))
-}
-check("cap-sixteen", capped.snapshotHits().count == 16)
-let renames = LANBrowseSeam.BrowseSession()
-let gr = renames.start()
-_ = renames.onFound(generation: gr, endpoint: endpoint(host: "192.168.1.9", name: "Mac"))
-_ = renames.onFound(generation: gr, endpoint: endpoint(host: "192.168.1.9", name: "Mac (2)"))
-check("rename-no-extra-slot", renames.snapshotHits().count == 1)
 
 // Selector hardening (NUL / stray colon / canonical) still holds end to end.
 func advert(host: String, txt: [String: String]? = nil, name: String = "Studio") -> LANAdvertisement {
