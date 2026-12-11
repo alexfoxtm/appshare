@@ -72,6 +72,7 @@ sealed class MirrorDecoderError {
  */
 class MirrorHevcDecoder(
   private val main: Handler = Handler(Looper.getMainLooper()),
+  private val attachmentLedger: MirrorAttachmentLedger = MirrorAttachmentLedger.shared,
 ) : MirrorFrameDecoder, MirrorSurfaceSink<Surface>, MirrorSink {
   private val lock = Any()
   private val tokens = OwnerTokens()
@@ -174,10 +175,22 @@ class MirrorHevcDecoder(
    */
   override fun attachSurface(attachment: Any, surface: Surface): Boolean = synchronized(lock) {
     if (ended) return false
+    // No new borrower is admitted once a failed release could no longer be
+    // retained: safety never depends on dropping an unresolved resource.
+    if (!releaseFailures.admits()) return false
+    val previous = tokens.surfaceOwner
     val changed = tokens.attachSurface(attachment)
     if (!changed && this.surface === surface) return false
     this.surface = surface
-    retireLocked(clearSets = false, completion = null)
+    val completion: ((Boolean) -> Unit)? = previous?.let { superseded ->
+      { released -> attachmentLedger.released(superseded, released) }
+    }
+    val scheduled = retireLocked(
+      clearSets = false,
+      completion = completion,
+      fence = previous,
+    )
+    if (completion != null && !scheduled) attachmentLedger.released(previous!!, false)
     if (sets != null) requestConfigureLocked()
     true
   }
@@ -1329,6 +1342,15 @@ internal class ReleaseLedger(private val capacity: Int = 16) {
   /** True when [token] still has an unresolved release failure. */
   @Synchronized
   fun failed(token: Any): Boolean = saturated || failures.containsKey(token)
+
+  /**
+   * Whether a new borrower may be admitted. False once any record was dropped
+   * or the ledger is full: admitting more would make a later fence unable to
+   * prove that everything released.
+   */
+  @Synchronized
+  fun admits(): Boolean =
+    !saturated && failures.size < capacity && failures.values.all { it.size < MAX_BORROWERS }
 
   /** True while any attachment still has an unresolved release failure. */
   @Synchronized

@@ -4,7 +4,7 @@ package expo.modules.appsharemirror
  * The subset of the HEVC sink the dormant grant bridge drives. [MirrorHevcDecoder]
  * implements it; the offline fixture fakes it so no Android codec is needed.
  */
-interface MirrorSink {
+internal interface MirrorSink {
   fun beginShare(share: Any)
   fun endShare(share: Any): Boolean
   fun submit(share: Any, kind: MirrorWireKind, payload: ByteArray, keyframe: Boolean?): Boolean
@@ -16,6 +16,28 @@ interface MirrorSink {
 }
 
 /**
+ * One immutable share identity. The decoder compares share tokens by
+ * reference, so this object, never a grant or a boxed id, is what it sees.
+ * The sequence lets a consumer order identities without reading mutable state.
+ */
+internal class MirrorShareIdentity(val sequence: Long) {
+  override fun toString(): String = "MirrorShareIdentity($sequence)"
+}
+
+/**
+ * One genuine render, scoped to the share identity and the grant captured when
+ * that share began. [sequence] is monotonic for the bridge's lifetime, so it
+ * survives a grant rotation (the session's picture sequence is per
+ * connection, not per share).
+ */
+internal data class MirrorRender<G : Any>(
+  val share: MirrorShareIdentity,
+  val grant: G,
+  val sequence: Long,
+  val size: MirrorGeometry.Size,
+)
+
+/**
  * Dormant bridge between one session picture grant and the HEVC sink. Nothing
  * in the module or the view constructs it: a later adapter owns it, together
  * with the inbound routing and the owned link.
@@ -24,14 +46,17 @@ interface MirrorSink {
  * the W1 grant is folded; the combined integration check instantiates it with
  * the real `PictureGrant`.
  *
- * - The decoder compares share tokens by reference, so the bridge allocates
- *   one stable object per grant epoch and never passes a grant or a boxed id.
- * - Inbound kind 0/1 carries the wire header's actual keyframe flag.
- * - Acceptance is returned only from a rendered callback, with the grant
- *   captured when that share began, never a fresh one, and only while it is
- *   still current. A callback from a replaced share is dropped by token.
- * - Kind 44 is not sent here: [sendKeyframeRequest] is the adapter's owned-link
- *   send, and the bridge calls it only while its grant is still current.
+ * Consumer obligations, where production binding is still unowned:
+ * - `currentGrant` must be a synchronous snapshot of the session's authoritative
+ *   grant for this connection, taken under the session's own fence. The W1
+ *   methods are suspend and mutex-guarded; the adapter must supply the snapshot
+ *   or drive this bridge from a coroutine on the session's dispatcher.
+ * - `accept` is the session's `surfaceAccepted(grant, sequence, size)`. It must
+ *   be called with this bridge's captured grant, never a fresh read.
+ * - `sendKeyframeRequest` must launch on an IO scope and call the owning
+ *   `MirrorLink.send(KEYFRAME_REQUEST, null) { session.pictureGrant(owner) == grant }`.
+ *   It must not block the main thread.
+ * - `onRender` is a display notification only; it never replaces `accept`.
  */
 internal class MirrorSinkBridge<G : Any>(
   private val sink: MirrorSink,
@@ -40,11 +65,13 @@ internal class MirrorSinkBridge<G : Any>(
   private val accept: (G, Long, MirrorGeometry.Size) -> Unit,
   private val sendKeyframeRequest: (G) -> Unit = {},
   private val onTerminalError: (MirrorDecoderError) -> Unit = {},
+  private val onRender: (MirrorRender<G>) -> Unit = {},
 ) {
   private val lock = Any()
   private var grant: G? = null
-  private var share: Any? = null
-  private var sequence = 0L
+  private var share: MirrorShareIdentity? = null
+  private var shareSequence = 0L
+  private var renderSequence = 0L
   private var closed = false
 
   init {
@@ -57,44 +84,56 @@ internal class MirrorSinkBridge<G : Any>(
 
   /**
    * Binds the decoder share to [next], the grant the session currently owns.
-   * An equal grant keeps the same share object; a different one ends the old
-   * share and starts a new epoch with a new token and sequence. Callbacks are
-   * bound before the share starts.
+   * An equal grant keeps the same share identity; a grant that is no longer
+   * current is ignored, so a delayed callback cannot displace or revive a
+   * newer share. Callbacks are bound before the share starts.
    */
   fun onGrant(next: G?): Boolean = synchronized(lock) {
     if (closed) return false
-    val current = grant
     if (next == null) {
       share?.let { sink.endShare(it) }
       share = null
       grant = null
-      sequence = 0
       unbindRendered()
       return true
     }
-    if (current != null && sameGrant(current, next)) {
-      // Same picture epoch: keep the token the decoder already knows.
-      grant = next
+    // The session is the authority: never bind a grant it has already moved.
+    if (currentGrant()?.let { sameGrant(it, next) } != true) return false
+    val bound = grant
+    if (bound != null && sameGrant(bound, next)) {
+      // Same picture epoch: keep the identity and the original grant instance.
       return true
     }
     share?.let { sink.endShare(it) }
-    val token = Any()
-    share = token
+    val identity = MirrorShareIdentity(++shareSequence)
+    share = identity
     grant = next
-    sequence = 0
-    bindRendered(token)
-    sink.beginShare(token)
+    bindRendered(identity)
+    sink.beginShare(identity)
     true
   }
 
   /**
-   * One inbound kind 0/1 with the header's keyframe flag. False when no grant
-   * share is bound or the kind is not media.
+   * One inbound kind 0/1. [grant] is the grant that traveled with the packet
+   * (the transport captured it before reading the body), not a fresh lookup.
+   * The payload is admitted only to the exact share bound to that grant, so
+   * held or stale media can neither enter a newer share nor revive an old one.
    */
-  fun inbound(kind: MirrorWireKind, payload: ByteArray, isKeyframe: Boolean): Boolean {
+  fun inbound(
+    grant: G,
+    kind: MirrorWireKind,
+    payload: ByteArray,
+    isKeyframe: Boolean,
+  ): Boolean {
     if (kind != MirrorWireKind.PARAMETER_SETS && kind != MirrorWireKind.FRAME) return false
-    val token = synchronized(lock) { share } ?: return false
-    return sink.submit(token, kind, payload, isKeyframe)
+    val identity = synchronized(lock) {
+      if (closed) return false
+      val bound = this.grant ?: return false
+      if (!sameGrant(bound, grant)) return false
+      if (currentGrant()?.let { sameGrant(it, grant) } != true) return false
+      share
+    } ?: return false
+    return sink.submit(identity, kind, payload, isKeyframe)
   }
 
   /** Ends the share and unbinds every callback this bridge installed. */
@@ -112,9 +151,9 @@ internal class MirrorSinkBridge<G : Any>(
     sink.onTerminalError = null
   }
 
-  private fun bindRendered(token: Any) {
-    sink.onFirstFrame = { size -> rendered(token, size) }
-    sink.onPictureSizeChanged = { size -> rendered(token, size) }
+  private fun bindRendered(identity: MirrorShareIdentity) {
+    sink.onFirstFrame = { size -> rendered(identity, size) }
+    sink.onPictureSizeChanged = { size -> rendered(identity, size) }
   }
 
   private fun unbindRendered() {
@@ -126,28 +165,32 @@ internal class MirrorSinkBridge<G : Any>(
     currentGrant()?.let { sameGrant(it, captured) } == true
 
   /**
-   * The only acceptance path: a rendered callback whose share token is still
-   * the current one. The original grant is returned, never a fresh read, and
-   * the sequence is monotonic inside the share.
+   * The only acceptance path: a rendered callback whose share identity is
+   * still current. The original grant is returned, never a fresh read, and
+   * the sequence is monotonic for the bridge's lifetime.
    */
-  private fun rendered(token: Any, size: MirrorGeometry.Size) {
+  private fun rendered(identity: MirrorShareIdentity, size: MirrorGeometry.Size) {
     if (!size.width.isFinite() || !size.height.isFinite() ||
       size.width <= 0 || size.height <= 0
     ) {
       return
     }
     val captured = synchronized(lock) {
-      if (closed || share !== token) return
+      if (closed || share !== identity) return
       grant ?: return
     }
     if (!isCurrent(captured)) return
-    val accepted = synchronized(lock) {
-      if (closed || share !== token) return
+    val render = synchronized(lock) {
+      if (closed || share !== identity) return
       val live = grant ?: return
       if (!sameGrant(live, captured)) return
-      sequence += 1
-      sequence
+      renderSequence += 1
+      MirrorRender(identity, captured, renderSequence, size)
     }
-    accept(captured, accepted, size)
+    // A genuine render on this attachment, even at an unchanged size: a
+    // replacement view can become ready where the session's size branch
+    // would return. This is a notification, never readiness by itself.
+    onRender(render)
+    accept(render.grant, render.sequence, render.size)
   }
 }
