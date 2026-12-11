@@ -1,2 +1,4 @@
-# Provisioned build artifact (hash-verified, never committed).
+# Provisioned build artifacts (hash-verified, never committed).
+# The script re-copies and re-verifies them before pod install.
 CAppShareNetwork.xcframework/
+NetworkNotices.txt

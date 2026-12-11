@@ -12,7 +12,7 @@ import Foundation
 // Ported from AppShare's Apache-2.0 sources at 612a9efd5acbb0de3a5f366f1fd5fa4bd4728e02:
 //   vendor/sill/iOSClient/StreamClient+Remote.swift (`pairEmbedded(peer:link:)`,
 //     exchange, showComparison/accept/decline/endComparison, afterComparison,
-//     paired, comparisonReplyDeadline hold)
+//     paired, comparison hold, busy retry)
 //   vendor/sill/iOSClient/RemoteConnector.swift (pairing dial: one address at
 //     a time, pinned to the link's key; a relay is refused before a byte is
 //     sent; `appshare-pair/1`)
@@ -22,20 +22,42 @@ import Foundation
 //     Remote.swift (PairRequest/PairResult/PairCompareAnswer)
 // See this module's README for the notice.
 //
-// Lifecycle (upstream `exchange` QR path + `afterComparison`):
-// kind 19 (proof_D, compare: true) → show the six digits → the person's
-// Codes Match/Don't Match → accept sends PairCompareAnswer → read the held
-// kind 20 (75 s) → check ok, proof_M, derived Mac ID, 32-byte recognition
-// key → save only when accepted (or at once for an older Mac whose kind 20
-// carries no `compared`). Decline, mismatch, refusal or timeout closes the
-// channel and saves nothing.
+// Lifecycle (upstream `exchange` QR path + `afterComparison`): kind 19
+// (proof_D, `compare: true`) goes out, the kind-20 read is armed at once,
+// and the six digits show while both are in flight. Whichever finishes
+// first drives:
+// - Host first: a refusal surfaces its reason (one bounded `busy` retry on a
+//   fresh channel); `ok` without `compared` (an older Mac) saves at once;
+//   `ok` with `compared` needs the local accept, else `denied`.
+// - User first: Codes Match sends `PairCompareAnswer` only while no result
+//   is in (a send failure falls back to one final read, so a buffered result
+//   is never overridden); Don't Match closes and sends nothing.
+// Decline, mismatch, refusal, timeout, expiry or cancel closes the channel
+// and saves nothing. One end-to-end deadline covers header, body and user
+// wait; task cancellation closes the channel, which reclaims every
+// suspended receive and decision without a user tap.
 //
 // `PairingExchange.run` is parameterized over `PairingChannel`: production
 // uses the NW pairing channel in SessionDialer.swift; the offline proof uses
-// `FakePairingChannel` with scripted kind-20 payloads. Save/no-save rules
-// live in `validate`, which the proof calls directly as well.
+// a scripted fake with the same contract (order-aware: results can arrive
+// before, during or after the decision). Save/no-save rules live in
+// `validate`, which the proof calls directly as well.
 //
 // No Expo import, so the simulator-SDK typecheck covers this file.
+
+// MARK: - Exchange bounds
+
+/// One end-to-end deadline (`overall`, covering frame header, body and user
+/// wait) plus the read backup (`read`). Production values mirror upstream
+/// (`comparisonReplyDeadline`); the proof injects short ones.
+struct PairingTimeouts: Equatable {
+    var overall: TimeInterval
+    var read: TimeInterval
+    static let production = PairingTimeouts(overall: PairingWire.comparisonReplyDeadline,
+                                            read: PairingWire.comparisonReplyDeadline)
+}
+
+// MARK: - Channel
 
 /// What the pinned pairing session must do. Production: dial the peer's
 /// bridge, complete TLS `appshare-pair/1` pinned to the link key, exchange
@@ -44,10 +66,10 @@ protocol PairingChannel {
     /// The Mac's key as the TLS session saw it (the pin). Checked against the
     /// link key before a byte is sent.
     var tlsPin: Data { get }
-    /// This device's key fingerprint as the session built it.
+    /// This device's key fingerprint as the session saw it.
     var deviceFingerprint: Data { get }
     func sendPairRequest(_ request: PairRequest) async throws
-    /// The held kind 20. Throws on timeout, refusal-by-transport, or cancel.
+    /// The held kind 20. Throws on timeout, refusal-by-transport, or close.
     func readResult(deadline: TimeInterval) async throws -> PairResult
     func sendCompareAnswer(_ answer: PairCompareAnswer) async throws
     func close()
@@ -79,8 +101,8 @@ enum NetworkPairing {
     }
 
     /// The UI-safe pairing state. `code` is the six-digit comparison for the
-    /// native compare card (shown openly on the Mac too); it is not a secret.
-    /// Everything else is phases and names.
+    /// native compare card (shown openly on the Mac too); `mac` names the Mac
+    /// the code belongs to. No secrets, tokens, URLs or key material.
     struct ViewState: Equatable {
         enum Phase: String, Equatable { case idle, waiting, comparing, failed, succeeded }
         var phase: Phase = .idle
@@ -103,8 +125,8 @@ enum NetworkPairing {
     ///   ID the Mac claims.
     /// - `result.recognitionKey` must decode to 32 bytes.
     /// - `result.compared == true` requires `localAccepted` (both people
-    ///   said yes); a kind 20 without `compared` (an older Mac) saves at once,
-    ///   as before.
+    ///   said yes, mirroring `afterComparison`); a kind 20 without `compared`
+    ///   (an older Mac) saves at once, as before.
     static func validate(result: PairResult,
                          key: SymmetricKey,
                          pin: Data,
@@ -148,10 +170,15 @@ enum NetworkPairing {
     /// the caller's to wipe; this function never stores it.
     ///
     /// - `open`: dials the bridge and completes pinned TLS; nil means the
-    ///   peer is unreachable (safe `not-paired`, nothing written).
-    /// - `decide`: shows `code` for `mac` on the native compare card and
-    ///   returns the person's answer. The proof injects its decision.
+    ///   peer is unreachable (safe `not-paired`, nothing written). A throw
+    ///   from a cancelled task maps to `cancelled`; any other throw means
+    ///   the peer is unreachable.
+    /// - `decide`: shows `code` for `macLabel` on the native compare card
+    ///   and returns the person's answer. Started concurrently with the
+    ///   kind-20 read; a send or decision that loses the race is dropped.
     /// - `existing`: the current store, for the saved-conflict refusal.
+    /// - `timeouts`: the single end-to-end bound (production: 75 s).
+    /// - `retriesLeft`: the one bounded `busy` retry, on a fresh channel.
     /// - `note`: state updates for the UI-safe `pairingState`.
     static func run(link: EmbeddedPairLink,
                     selectedPeer: String?,
@@ -159,23 +186,40 @@ enum NetworkPairing {
                     environmentID: (String) -> String,
                     deviceName: String,
                     deviceModel: String?,
+                    macLabel: String,
                     open: (EmbeddedPairLink) async throws -> (any PairingChannel)?,
                     decide: @escaping (String, String) async -> Bool,
-                    note: (ViewState) -> Void = { _ in }) async -> Result<VerifiedPairing, Failure> {
+                    note: (ViewState) -> Void = { _ in },
+                    timeouts: PairingTimeouts = .production,
+                    retriesLeft: Int = 1) async -> Result<VerifiedPairing, Failure> {
         if let selectedPeer, selectedPeer != link.node {
             return .failure(.peerMismatch(expected: selectedPeer))
         }
         if PairedMacs.conflicts(peer: link.node, fingerprint: link.fingerprint, in: existing) {
             return .failure(.pinMismatch)
         }
-        guard let channel = try? await open(link) else {
+        let channel: (any PairingChannel)?
+        do {
+            channel = try await open(link)
+        } catch is CancellationError {
+            return .failure(.cancelled)
+        } catch let engineError as DialError where engineError == .cancelled {
+            // Pre-TLS-start cancellation inside the production open path.
+            return .failure(.cancelled)
+        } catch let engineError as DialError where engineError == .timeout {
+            // The whole-open bound elapsed before TLS was ready.
+            return .failure(.timeout)
+        } catch {
             return .failure(.unverifiedPeer)
         }
-        defer { channel.close() }
-        if Task.isCancelled { return .failure(.cancelled) }
+        guard let channel else {
+            return .failure(.unverifiedPeer)
+        }
+        if Task.isCancelled { channel.close(); return .failure(.cancelled) }
         // The pin is the whole of trust: a relay presenting its own key is
         // refused before a byte is sent.
         guard channel.tlsPin == link.fingerprint else {
+            channel.close()
             return .failure(.pinMismatch)
         }
         let key = PairingProof.qrKey(secret: link.secret)
@@ -188,8 +232,10 @@ enum NetworkPairing {
                                                           model: deviceModel,
                                                           compare: true))
         } catch is CancellationError {
+            channel.close()
             return .failure(.cancelled)
         } catch {
+            channel.close()
             return .failure(.unverifiedPeer)
         }
         // The six digits both screens show, computed locally from the
@@ -197,35 +243,120 @@ enum NetworkPairing {
         let expectedM = PairingProof.macProof(key: key, macFingerprint: link.fingerprint,
                                               deviceFingerprint: channel.deviceFingerprint)
         let code = PairingCompareCode.code(macProof: expectedM)
-        note(ViewState(phase: .comparing, code: code, mac: nil, error: nil))
-        let accepted: Bool
-        do {
-            accepted = try await withTimeout(seconds: PairingWire.comparisonReplyDeadline) {
-                await decide(code, "")
+        let outcome = await race(link: link, channel: channel, key: key, code: code,
+                                 macLabel: macLabel, decide: decide, note: note,
+                                 environmentID: environmentID,
+                                 timeouts: timeouts)
+        channel.close()
+        // One bounded `busy` retry, on a freshly opened channel: the host
+        // closed the first connection within 250 ms of its kind 20.
+        if case .failure(.refused("busy")) = outcome, retriesLeft > 0 {
+            return await run(link: link, selectedPeer: selectedPeer, existing: existing,
+                             environmentID: environmentID, deviceName: deviceName,
+                             deviceModel: deviceModel, macLabel: macLabel, open: open,
+                             decide: decide, note: note, timeouts: timeouts,
+                             retriesLeft: retriesLeft - 1)
+        }
+        return outcome
+    }
+
+    /// The concurrent race: the held kind 20 against the person's answer,
+    /// under one end-to-end deadline. Task cancellation closes the channel,
+    /// which reclaims both suspended children without a user tap.
+    private static func race(link: EmbeddedPairLink,
+                             channel: any PairingChannel,
+                             key: SymmetricKey,
+                             code: String,
+                             macLabel: String,
+                             decide: @escaping (String, String) async -> Bool,
+                             note: (ViewState) -> Void,
+                             environmentID: (String) -> String,
+                             timeouts: PairingTimeouts) async -> Result<VerifiedPairing, Failure> {
+        enum Event { case result(PairResult); case accepted(Bool); case expired }
+        note(ViewState(phase: .comparing, code: nil, mac: macLabel, error: nil))
+        return await withTaskCancellationHandler(operation: {
+            await withThrowingTaskGroup(of: Event.self) { group in
+                group.addTask { .result(try await channel.readResult(deadline: timeouts.read)) }
+                group.addTask { .accepted(await decide(code, macLabel)) }
+                group.addTask {
+                    try await Task.sleep(nanoseconds: UInt64(timeouts.overall * 1_000_000_000))
+                    return .expired
+                }
+                var decided: Bool?
+                // A send failure must not override a result already received:
+                // the host closes within 250 ms of kind 20, so a final read
+                // still catches a buffered refusal or grant.
+                func finalRead() async -> PairResult? {
+                    try? await channel.readResult(deadline: 5)
+                }
+                do {
+                    while let event = try await group.next() {
+                        switch event {
+                        case .accepted(let yes):
+                            decided = yes
+                            guard yes else {
+                                group.cancelAll()
+                                return .failure(.denied)
+                            }
+                            do {
+                                try await channel.sendCompareAnswer(PairCompareAnswer(accepted: true))
+                            } catch is CancellationError {
+                                group.cancelAll()
+                                return .failure(.cancelled)
+                            } catch {
+                                group.cancelAll()
+                                if let late = await finalRead() {
+                                    return process(link: link, channel: channel, key: key,
+                                                   result: late, decided: true,
+                                                   environmentID: environmentID)
+                                }
+                                return .failure(.unverifiedPeer)
+                            }
+                        case .result(let result):
+                            group.cancelAll()
+                            return process(link: link, channel: channel, key: key,
+                                           result: result, decided: decided,
+                                           environmentID: environmentID)
+                        case .expired:
+                            group.cancelAll()
+                            return .failure(.timeout)
+                        }
+                    }
+                } catch is CancellationError {
+                    group.cancelAll()
+                    return .failure(.cancelled)
+                } catch {
+                    group.cancelAll()
+                    if error is PairingTimeoutError { return .failure(.timeout) }
+                    if Task.isCancelled { return .failure(.cancelled) }
+                    return .failure(.unverifiedPeer)
+                }
+                if Task.isCancelled { return .failure(.cancelled) }
+                return .failure(.timeout)
             }
-        } catch {
-            return .failure(error is CancellationError ? .cancelled : .timeout)
-        }
-        guard accepted else {
-            return .failure(.denied)
-        }
-        do {
-            try await channel.sendCompareAnswer(PairCompareAnswer(accepted: true))
-        } catch is CancellationError {
-            return .failure(.cancelled)
-        } catch {
-            return .failure(.unverifiedPeer)
-        }
-        let result: PairResult
-        do {
-            result = try await channel.readResult(deadline: PairingWire.comparisonReplyDeadline)
-        } catch is CancellationError {
-            return .failure(.cancelled)
-        } catch {
-            return .failure(.timeout)
+        }, onCancel: {
+            channel.close()
+        })
+    }
+
+    /// One held kind 20, processed with upstream `afterComparison` semantics.
+    /// `decided` is the person's answer when it arrived before the result
+    /// (nil when the host answered first). Immediate refusals surface their
+    /// reason, including a host-side decline; an `ok` without `compared` (an
+    /// older Mac that granted and closed at once) saves without any tap.
+    private static func process(link: EmbeddedPairLink,
+                                channel: any PairingChannel,
+                                key: SymmetricKey,
+                                result: PairResult,
+                                decided: Bool?,
+                                environmentID: (String) -> String) -> Result<VerifiedPairing, Failure> {
+        if !result.ok {
+            if let reason = result.reason, isKnownRefusal(reason) { return .failure(.refused(reason)) }
+            return .failure(.refused("refused"))
         }
         switch validate(result: result, key: key, pin: link.fingerprint,
-                        deviceFingerprint: channel.deviceFingerprint, localAccepted: true) {
+                        deviceFingerprint: channel.deviceFingerprint,
+                        localAccepted: decided ?? false) {
         case .failure(let failure):
             return .failure(failure)
         case .success(let checked):
@@ -236,6 +367,13 @@ enum NetworkPairing {
                                             environmentID: environmentID(link.node), mac: mac))
         }
     }
+
+    /// Thrown by `readResult` when the held kind 20 outlives its deadline.
+    /// Any other read failure means the peer is unreachable.
+    struct PairingTimeoutError: Error {}
+
+
+    // MARK: - Safe replies
 
     /// The safe reply: stable IDs and the public pin only. No identity,
     /// proof, token, secret, handle or login URL.
@@ -269,24 +407,6 @@ enum NetworkPairing {
         case .cancelled: return "cancelled"
         }
     }
-
-    // MARK: - Timeout helper
-
-    /// Runs `work` with a wall-clock deadline. A task that outlives the
-    /// deadline is cancelled and the waiter throws `TimeoutError`.
-    struct TimeoutError: Error {}
-    static func withTimeout<T>(seconds: TimeInterval, work: @escaping () async -> T) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { await work() }
-            group.addTask {
-                try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                throw TimeoutError()
-            }
-            guard let value = try await group.next() else { throw TimeoutError() }
-            group.cancelAll()
-            return value
-        }
-    }
 }
 
 /// Display-label hygiene for names the Mac reports. Labels are UI text, never
@@ -304,15 +424,22 @@ enum SafeLabel {
 
 // MARK: - Pairing coordinator (native compare lifecycle, UI-safe surface)
 
-/// Owns one pairing attempt for the native compare card. The scanner starts
-/// it; the card answers through `answer(_:)`; `cancel()` ends it. All state
-/// reads are lock-guarded and carry no secrets.
+// Owns one pairing attempt for the native compare card. The scanner starts
+// it; the card answers through `answer(_:)`; `cancel()` ends it. The decision
+// continuation is installed atomically with the prompt publication, so a
+// prompt answer can never be lost; the decision is cancellable, so the
+// end-to-end deadline and task cancellation both end the comparison without
+// a user tap. All state reads are lock-guarded and carry no secrets.
+//
+// Fencing: persistence and UI success go through the module's single
+// serialized boundary, which calls `isCurrent(_:)` before saving and
+// `publishOutcome(_:)` after. A stale attempt (cancelled, reset, or
+// superseded) can neither save nor flip the card.
 final class PairingCoordinator {
     private let lock = NSLock()
     private var state = NetworkPairing.ViewState()
     private var task: Task<Void, Never>?
     private var decision: CheckedContinuation<Bool, Never>?
-    private var cancelledGeneration = 0
     private var generation = 0
 
     func snapshot() -> NetworkPairing.ViewState {
@@ -323,44 +450,90 @@ final class PairingCoordinator {
         lock.withLock { state = next }
     }
 
-    /// The person's answer to the six digits. Late answers (after cancel or
-    /// completion) are dropped.
+    /// Whether `attempt` is still the live one. The persistence boundary
+    /// calls this before saving.
+    func isCurrent(_ attempt: Int) -> Bool {
+        lock.withLock { attempt == generation }
+    }
+
+    /// Publishes the verified outcome to the card. Called only from the
+    /// persistence boundary after a current-attempt save decision.
+    func publishOutcome(success: Bool, error: String?) {
+        lock.withLock {
+            state = NetworkPairing.ViewState(
+                phase: success ? .succeeded : .failed,
+                code: nil, mac: nil, error: success ? nil : error)
+        }
+    }
+
+    /// The person's answer to the six digits. Late answers (after cancel,
+    /// completion, or supersede) find no continuation and are dropped.
     func answer(_ accepted: Bool) {
-        let continuation: CheckedContinuation<Bool, Never>? = lock.withLock {
+        let pending: CheckedContinuation<Bool, Never>? = lock.withLock {
             let pending = decision
             decision = nil
             return pending
         }
-        continuation?.resume(returning: accepted)
+        pending?.resume(returning: accepted)
     }
 
     /// Ends the attempt: no save, no further callbacks drive state. Bumps the
-    /// generation so an in-flight exchange outcome is dropped (never saved).
+    /// generation so an in-flight exchange outcome is dropped before it can
+    /// persist or flip the card. Task cancellation and the pending decision
+    /// resume OUTSIDE the lock: task cancellation can synchronously re-enter
+    /// this lock through the decision's cancellation handler, so calling it
+    /// under the lock deadlocks.
     func cancel() {
-        lock.withLock {
+        let (task, pending): (Task<Void, Never>?, CheckedContinuation<Bool, Never>?) = lock.withLock {
             generation += 1
-            cancelledGeneration += 1
-            task?.cancel()
+            let running = task
             task = nil
-            if let pending = decision {
-                decision = nil
-                pending.resume(returning: false)
-            }
+            let waiting = decision
+            decision = nil
             state = NetworkPairing.ViewState(phase: .idle, code: nil, mac: nil, error: nil)
+            return (running, waiting)
         }
+        task?.cancel()
+        pending?.resume(returning: false)
+    }
+
+    /// The cancellable decision behind the card: installs the continuation
+    /// and publishes the prompt in one critical section, then suspends. A
+    /// task that is already cancelled never installs (it resumes at once),
+    /// and mid-suspension cancellation resumes `false` — so the end-to-end
+    /// deadline and task cancellation both end the comparison without a tap
+    /// and no suspended child can wedge the exchange.
+    private func decide(code: String, mac: String) async -> Bool {
+        await withTaskCancellationHandler(operation: {
+            await withCheckedContinuation { (next: CheckedContinuation<Bool, Never>) in
+                let install = lock.withLock { () -> Bool in
+                    if Task.isCancelled { return false }
+                    decision = next
+                    state = NetworkPairing.ViewState(phase: .comparing, code: code, mac: mac, error: nil)
+                    return true
+                }
+                if !install { next.resume(returning: false) }
+            }
+        }, onCancel: {
+            answer(false)
+        })
     }
 
     /// Starts one attempt. A running attempt is cancelled first. The link
     /// secret is the caller's to wipe; `onVerified` runs with the outcome and
-    /// persists only on success.
+    /// persists only on success, fenced by `isCurrent(_:)`.
+    @discardableResult
     func start(link: EmbeddedPairLink,
                selectedPeer: String?,
                existing: [PairedMac],
                environmentID: @escaping (String) -> String,
                deviceName: String,
                deviceModel: String?,
+               macLabel: String,
                open: @escaping (EmbeddedPairLink) async throws -> (any PairingChannel)?,
-               onVerified: @escaping (Result<VerifiedPairing, NetworkPairing.Failure>) -> Void) {
+               timeouts: PairingTimeouts = .production,
+               retriesLeft: Int = 1,
+               onVerified: @escaping (Result<VerifiedPairing, NetworkPairing.Failure>, Int) -> Void) -> Int {
         cancel()
         let attempt: Int = lock.withLock {
             generation += 1
@@ -374,31 +547,17 @@ final class PairingCoordinator {
             let outcome = await NetworkPairing.run(
                 link: owned, selectedPeer: selectedPeer, existing: existing,
                 environmentID: environmentID, deviceName: deviceName, deviceModel: deviceModel,
-                open: open,
-                decide: { code, _ in
-                    let current: Int = self.lock.withLock { self.generation }
-                    guard current == attempt else { return false }
-                    self.setState(NetworkPairing.ViewState(phase: .comparing, code: code, mac: nil, error: nil))
-                    return await withCheckedContinuation { (next: CheckedContinuation<Bool, Never>) in
-                        let mine: Bool = self.lock.withLock {
-                            guard self.generation == attempt else { return false }
-                            self.decision = next
-                            return true
-                        }
-                        if !mine { next.resume(returning: false) }
-                    }
+                macLabel: macLabel, open: open,
+                decide: { [weak self] code, mac in
+                    guard let self else { return false }
+                    return await self.decide(code: code, mac: mac)
                 },
-                note: { _ in })
+                note: { _ in },
+                timeouts: timeouts, retriesLeft: retriesLeft)
             let current: Int = lock.withLock { self.generation }
             guard current == attempt else { return }
-            switch outcome {
-            case .success:
-                setState(NetworkPairing.ViewState(phase: .succeeded, code: nil, mac: nil, error: nil))
-            case .failure(let failure):
-                setState(NetworkPairing.ViewState(phase: .failed, code: nil, mac: nil,
-                                                  error: NetworkPairing.safeCode(failure)))
-            }
-            onVerified(outcome)
+            onVerified(outcome, attempt)
         }
+        return attempt
     }
 }

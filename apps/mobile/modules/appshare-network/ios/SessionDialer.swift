@@ -3,13 +3,14 @@ import Foundation
 import Network
 import Security
 
-// Pinned session + pairing dial seam for the mirror module and the pairing
-// exchange (both Swift-only; no JavaScript reaches this file). One dial per
-// call: resolve the peer through the embedded engine, present the one-use
-// proof to the local bridge, then run TLS 1.3 pinned to the saved fingerprint
-// with this device's certificate-backed identity. Session connections send
-// kind 23 (hello) first; pairing connections speak `appshare-pair/1` with
-// kind 19 out and kind 20 back, then close.
+// Pinned session + pairing dial seam: the narrow cross-pod Swift API for the
+// mirror transport (A2) and the pairing exchange. No JavaScript reaches this
+// file. One dial per call: resolve the peer through the embedded engine,
+// present the one-use proof to the local bridge, then run TLS 1.3 pinned to
+// the saved fingerprint with this device's certificate-backed identity.
+// Session connections send kind 23 (hello) first — enforced: any other first
+// frame throws `helloRequired`. Pairing connections speak `appshare-pair/1`
+// with kind 19 out and kind 20 back, then close.
 //
 // Ported from AppShare's Apache-2.0 sources at 612a9efd5acbb0de3a5f366f1fd5fa4bd4728e02:
 //   vendor/sill/iOSClient/RemoteConnector.swift (session `.session` pin,
@@ -26,19 +27,26 @@ import Security
 // - Session dials read the identity (`DeviceIdentity.existing()`) and never
 //   mint a key; the pairing path creates it (`loadOrCreate()`) only after it
 //   holds a live bridge, just before TLS.
-// - Every callback captures its attempt id: a new dial of the same kind
-//   cancels older pending attempts first, teardown bumps shared state, and a
-//   stale callback can never drive a newer session. `close`/`release` are
-//   idempotent.
+// - Every callback captures its attempt id: a new dial cancels older pending
+//   attempts first, teardown is exact-once, and a stale callback can never
+//   drive a newer session. `close`/`release` are idempotent.
+// - One lock-guarded owner per attempt exists before the task handler, so
+//   cancellation that lands before the connection exists still settles
+//   exactly once and every later step refuses to proceed. A session handed
+//   to a cancelled caller is released before the throw.
 // - Swift Task cancellation cancels the connection and settles with
-//   `CancellationError`; a session handed to a cancelled caller is released
-//   before the throw.
+//   `DialError.cancelled`.
 // - Settlement is lock-guarded, so any caller queue (serial or not) is safe.
 //
+// Public cross-pod surface (verified from a distinct importing module — see
+// the round-3 receipt): `SessionDialer`, `SessionDialerSession`,
+// `DialError`. Pairing-channel types stay internal to this pod.
 // No Expo import, so the simulator-SDK typecheck covers this file.
 
+// MARK: - Public cross-pod API
+
 /// Swift-only dial errors. The Expo boundary maps these to safe codes.
-enum DialError: Error {
+public enum DialError: Error, Equatable {
     case notPaired
     case bridgeUnavailable
     case identityUnavailable
@@ -47,42 +55,36 @@ enum DialError: Error {
     case alpnMismatch
     case timeout
     case cancelled
+    /// A non-hello frame was sent before the mandatory first kind 23.
+    case helloRequired
 }
 
 /// One live session: the pinned connection, hello/frame senders, and the
-/// exact-once release. `release` closes the bridge and cancels the
-/// connection; the mirror transport (A2) calls it exactly once.
-struct SessionDialerSession {
-    let connection: NWConnection
-    let attempt: Int
-    private let state: SessionDialerState
+/// exact-once release. Constructed only by `SessionDialer.dial`; the first
+/// send must be `sendHello` (kind 23), enforced below. The mirror transport
+/// (A2) owns the returned instance and calls `release()` exactly once, which
+/// closes the bridge and cancels the connection.
+public final class SessionDialerSession {
+    /// The pinned connection, for the mirror frame loop. Read-only.
+    public var connection: NWConnection { state.connection }
+    private let state: SessionDialerSessionState
 
-    fileprivate init(connection: NWConnection, attempt: Int, state: SessionDialerState) {
-        self.connection = connection
-        self.attempt = attempt
-        self.state = state
+    internal init(connection: NWConnection, bridge: NetworkEngine.Bridge) {
+        self.state = SessionDialerSessionState(connection: connection, bridge: bridge)
     }
 
     /// Idempotent release. Safe to call twice and from any queue.
-    func release() { state.release(connection: connection) }
+    public func release() { state.release() }
 
     /// Sends kind 23 first, before anything else on a session connection.
-    func sendHello(_ hello: SessionHello) async throws {
-        try await sendFrame(kind: PairingWireKind.hello.rawValue, payload: Wire.encode(hello))
+    public func sendHello(_ hello: SessionHello) async throws {
+        try await state.sendHello(Wire.encode(hello))
     }
 
     /// One framed message out (mirror kinds 8/9/…, keyframe requests, …).
-    func sendFrame(kind: UInt8, payload: Data) async throws {
-        guard payload.count <= StreamFrameHeaderLimits.maxClientPayload else {
-            throw DialError.tlsFailed
-        }
-        let bytes = StreamFrame.serialize(kind: kind, payload: payload)
-        try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void, Error>) in
-            connection.send(content: bytes, completion: .contentProcessed { error in
-                if let error { next.resume(throwing: error) }
-                else { next.resume() }
-            })
-        }
+    /// Throws `helloRequired` until `sendHello` has gone out.
+    public func sendFrame(kind: UInt8, payload: Data) async throws {
+        try await state.sendFrame(kind: kind, payload: payload)
     }
 }
 
@@ -90,15 +92,24 @@ enum StreamFrameHeaderLimits {
     static let maxClientPayload = 4 * 1024 * 1024
 }
 
-/// Lock-guarded exact-once release shared by a session and its dial.
-final class SessionDialerState {
+/// Lock-guarded session state: exact-once release plus hello-first
+/// enforcement. The mirror transport cannot emit a session frame before the
+/// host has judged its hello.
+final class SessionDialerSessionState {
     private let lock = NSLock()
-    private var released = false
+    let connection: NWConnection
     private let bridge: NetworkEngine.Bridge
+    private var released = false
+    private var helloSent = false
 
-    init(bridge: NetworkEngine.Bridge) { self.bridge = bridge }
+    init(connection: NWConnection, bridge: NetworkEngine.Bridge) {
+        self.connection = connection
+        self.bridge = bridge
+    }
 
-    func release(connection: NWConnection) {
+    var currentConnection: NWConnection { connection }
+
+    func release() {
         let first = lock.withLock {
             guard !released else { return false }
             released = true
@@ -109,23 +120,45 @@ final class SessionDialerState {
         bridge.close()
     }
 
-    func takeOver() -> Bool {
-        lock.withLock {
-            guard !released else { return false }
-            released = true
-            return true
+    func sendHello(_ payload: Data) async throws {
+        let bytes = StreamFrame.serialize(kind: PairingWireKind.hello.rawValue, payload: payload)
+        try await send(bytes: bytes)
+        lock.withLock { helloSent = true }
+    }
+
+    func sendFrame(kind: UInt8, payload: Data) async throws {
+        let allowed = lock.withLock { helloSent && !released }
+        guard allowed else {
+            let gone = lock.withLock { released }
+            throw gone ? DialError.cancelled : DialError.helloRequired
+        }
+        guard payload.count <= StreamFrameHeaderLimits.maxClientPayload else {
+            throw DialError.tlsFailed
+        }
+        try await send(bytes: StreamFrame.serialize(kind: kind, payload: payload))
+    }
+
+    private func send(bytes: Data) async throws {
+        try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void, Error>) in
+            connection.send(content: bytes, completion: .contentProcessed { error in
+                if let error { next.resume(throwing: error) }
+                else { next.resume() }
+            })
         }
     }
 }
 
-enum SessionDialer {
-    // MARK: - Attempt registry (stale attempts never drive newer sessions)
+// MARK: - Dial entry points
+
+/// The narrow cross-pod dialer. Session dials read the existing identity and
+/// never mint a key; the pairing path creates it only after holding a live
+/// bridge, just before TLS.
+public enum SessionDialer {
+    // MARK: Attempt registry (stale attempts never drive newer sessions)
 
     private static let registryLock = NSLock()
     private static var sessionAttempt = 0
-    private static var pairingAttempt = 0
     private static var pendingSession: [Int: () -> Void] = [:]
-    private static var pendingPairing: [Int: () -> Void] = [:]
 
     private static func beginSessionAttempt(cancel: @escaping () -> Void) -> Int {
         registryLock.lock(); defer { registryLock.unlock() }
@@ -146,7 +179,7 @@ enum SessionDialer {
         return pendingSession[id] != nil
     }
 
-    // MARK: - Session dial
+    // MARK: Session dial
 
     /// Dial `mac.peer` pinned to its saved fingerprint. Reads only this
     /// module's `PairedMacs` store (no legacy migration) and the existing
@@ -154,10 +187,10 @@ enum SessionDialer {
     /// `identityUnavailable` instead of minting a key the Mac never saw.
     /// Throws a safe error without a live peer; never synthesizes one. The
     /// whole dial (bridge + TLS) is bounded by `timeout`.
-    static func dial(peer: String,
-                     in list: [PairedMac],
-                     queue: DispatchQueue,
-                     timeout: TimeInterval = PairingWire.wholeDial) async throws -> SessionDialerSession {
+    public static func dial(peer: String,
+                            in list: [PairedMac],
+                            queue: DispatchQueue,
+                            timeout: TimeInterval = PairingWire.wholeDial) async throws -> SessionDialerSession {
         guard let mac = list.first(where: { $0.peer == peer }),
               let pin = Base64URL.decode(mac.fingerprint), pin.count == 32 else {
             throw DialError.notPaired
@@ -169,22 +202,34 @@ enum SessionDialer {
                                     alpn: PairingWire.sessionALPN, queue: queue, timeout: timeout)
     }
 
-    private static func dialBridge(peer: String,
-                                   pin: Data,
-                                   identity: RemoteIdentity,
-                                   alpn: String,
-                                   queue: DispatchQueue,
-                                   timeout: TimeInterval) async throws -> SessionDialerSession {
-        let connectionBox = ConnectionBox()
-        let attempt = beginSessionAttempt { connectionBox.cancel() }
+    static func dialBridge(peer: String,
+                           pin: Data,
+                           identity: RemoteIdentity,
+                           alpn: String,
+                           queue: DispatchQueue,
+                           timeout: TimeInterval) async throws -> SessionDialerSession {
+        // One lock-guarded owner for this attempt's terminal state. It is
+        // created before the task handler, so cancellation that lands before
+        // the connection exists still settles exactly once and every later
+        // step refuses to proceed.
+        let pending = PendingDial()
+        let attempt = beginSessionAttempt { pending.cancel() }
         defer { endSessionAttempt(attempt) }
         do {
-            return try await withTaskCancellationHandler(operation: {
+            let session = try await withTaskCancellationHandler(operation: {
                 try await withCheckedThrowingContinuation { (next: CheckedContinuation<SessionDialerSession, Error>) in
+                    // A task that is already cancelled never installs (it
+                    // resumes at once) instead of suspending with no one to
+                    // settle it.
+                    if pending.cancelled || Task.isCancelled {
+                        next.resume(throwing: CancellationError())
+                        return
+                    }
                     let settler = Settler(next: next, attempt: attempt)
+                    pending.setSettler(settler)
                     NetworkEngine.queue.async {
-                        guard isSessionCurrent(attempt) else {
-                            settler.settle(.failure(DialError.cancelled))
+                        guard !pending.cancelled, isSessionCurrent(attempt), !settler.isSettled else {
+                            pending.cancel()
                             return
                         }
                         guard let bridge = NetworkEngine.dial(peerID: peer) else {
@@ -193,35 +238,41 @@ enum SessionDialer {
                         }
                         queue.async {
                             startTLS(bridge: bridge, peer: peer, pin: pin, identity: identity,
-                                     alpn: alpn, queue: queue, timeout: timeout,
-                                     attempt: attempt, settler: settler, connectionBox: connectionBox)
+                                     alpn: alpn, queue: queue,
+                                     attempt: attempt, settler: settler, pending: pending)
                         }
                     }
                     queue.asyncAfter(deadline: .now() + timeout) {
-                        if settler.settleTimeout(DialError.timeout) { connectionBox.cancel() }
+                        if settler.settleTimeout(DialError.timeout) { pending.cancelConnection() }
                     }
                 }
             }, onCancel: {
-                connectionBox.cancel()
+                pending.cancel()
             })
+            // A session handed to a cancelled caller is released, never kept.
+            if pending.cancelled || Task.isCancelled {
+                session.release()
+                throw DialError.cancelled
+            }
+            return session
         } catch {
             if error is CancellationError { throw DialError.cancelled }
             throw error
         }
     }
 
-    private static func startTLS(bridge: NetworkEngine.Bridge,
-                                 peer: String,
-                                 pin: Data,
-                                 identity: RemoteIdentity,
-                                 alpn: String,
-                                 queue: DispatchQueue,
-                                 timeout: TimeInterval,
-                                 attempt: Int,
-                                 settler: Settler<SessionDialerSession>,
-                                 connectionBox: ConnectionBox) {
-        guard isSessionCurrent(attempt), !settler.isSettled else {
+    static func startTLS(bridge: NetworkEngine.Bridge,
+                         peer: String,
+                         pin: Data,
+                         identity: RemoteIdentity,
+                         alpn: String,
+                         queue: DispatchQueue,
+                         attempt: Int,
+                         settler: Settler<SessionDialerSession>,
+                         pending: PendingDial) {
+        guard !pending.cancelled, isSessionCurrent(attempt), !settler.isSettled else {
             bridge.close()
+            _ = pending.cancel()
             return
         }
         let verification = Verification()
@@ -242,11 +293,11 @@ enum SessionDialer {
             return
         }
         let connection = NWConnection(host: NWEndpoint.Host("127.0.0.1"), port: endpointPort, using: parameters)
-        connectionBox.connection = connection
+        pending.setConnection(connection)
         connection.stateUpdateHandler = { state in
             switch state {
             case .ready:
-                guard isSessionCurrent(attempt), !settler.isSettled else {
+                guard !pending.cancelled, isSessionCurrent(attempt), !settler.isSettled else {
                     connection.cancel()
                     return
                 }
@@ -262,8 +313,7 @@ enum SessionDialer {
                     settler.settle(.failure(DialError.alpnMismatch))
                     return
                 }
-                let state = SessionDialerState(bridge: bridge)
-                settler.settle(.success(SessionDialerSession(connection: connection, attempt: attempt, state: state)))
+                settler.settle(.success(SessionDialerSession(connection: connection, bridge: bridge)))
             case .waiting(let error):
                 if isTerminal(error) {
                     connection.cancel()
@@ -289,14 +339,16 @@ enum SessionDialer {
     /// Opens the pinned `appshare-pair/1` channel for `link`: bridge dial,
     /// then TLS pinned to the link key with this device's identity. The key
     /// is created here (`loadOrCreate`) only after the bridge is held, just
-    /// before TLS — never on a failed lookup. The whole open is bounded by
-    /// `PairingWire.wholeDial`, which starts before the engine dial.
+    /// before TLS — never on a failed lookup. The whole-open bound starts
+    /// before the engine dial.
     static func openPairingChannel(link: EmbeddedPairLink,
                                    queue: DispatchQueue,
                                    timeout: TimeInterval = PairingWire.wholeDial) async throws -> NWPairingChannel {
+        let started = Date()
         guard let bridge = await withCheckedContinuation({ (next: CheckedContinuation<NetworkEngine.Bridge?, Never>) in
             NetworkEngine.queue.async { next.resume(returning: NetworkEngine.dial(peerID: link.node)) }
         }) else { throw DialError.bridgeUnavailable }
+        // Pre-TLS-start cancellation: reclaim the bridge and never mint a key.
         if Task.isCancelled { bridge.close(); throw DialError.cancelled }
         let identity: RemoteIdentity
         do {
@@ -305,8 +357,10 @@ enum SessionDialer {
             bridge.close()
             throw DialError.identityUnavailable
         }
+        let remaining = timeout - Date().timeIntervalSince(started)
+        guard remaining > 0 else { bridge.close(); throw DialError.timeout }
         return try await NWPairingChannel.open(bridge: bridge, pin: link.fingerprint,
-                                               identity: identity, queue: queue, timeout: timeout)
+                                               identity: identity, queue: queue, timeout: remaining)
     }
 
     // MARK: - TLS
@@ -476,18 +530,45 @@ final class Settler<T>: @unchecked Sendable {
     }
 }
 
-/// Holds a dial's connection for cross-thread cancellation.
-final class ConnectionBox: @unchecked Sendable {
+/// One attempt's terminal state, created before the task handler so
+/// cancellation that lands before the connection exists still settles exactly
+/// once and every later step refuses to proceed. Lock-guarded: any queue is
+/// safe. Only real cancellation sets the flag; the whole-dial timeout settles
+/// through the settler and cancels the connection without setting it.
+final class PendingDial: @unchecked Sendable {
     private let lock = NSLock()
+    private var _cancelled = false
+    private var _settler: Settler<SessionDialerSession>?
     private var _connection: NWConnection?
 
-    var connection: NWConnection? {
-        get { lock.withLock { _connection } }
-        set { lock.withLock { _connection = newValue } }
+    var cancelled: Bool { lock.withLock { _cancelled } }
+
+    func setSettler(_ settler: Settler<SessionDialerSession>) {
+        lock.withLock { _settler = settler }
     }
 
-    func cancel() {
-        let connection = lock.withLock { _connection }
+    func setConnection(_ connection: NWConnection) {
+        lock.withLock { _connection = connection }
+    }
+
+    /// Real cancellation: flags, settles once with `.cancelled`, and cancels
+    /// any installed connection. Returns whether this call settled.
+    @discardableResult
+    func cancel() -> Bool {
+        let (settler, connection): (Settler<SessionDialerSession>?, NWConnection?) = lock.withLock {
+            _cancelled = true
+            return (_settler, _connection)
+        }
+        var settled = false
+        if let settler { settled = settler.settle(.failure(DialError.cancelled)) }
+        connection?.cancel()
+        return settled
+    }
+
+    /// Cancels the installed connection without flagging or settling (the
+    /// whole-dial timeout path, which settles `.timeout` itself).
+    func cancelConnection() {
+        let connection: NWConnection? = lock.withLock { _connection }
         connection?.cancel()
     }
 }
@@ -514,7 +595,7 @@ final class Verification: @unchecked Sendable {
 
 /// The NW pairing channel: pinned `appshare-pair/1` to the link key, kind 19
 /// out and kind 20 back, then close. Conforms to `PairingChannel` for
-/// `PairingExchange.run`. Reads are deadline-raced against the connection:
+/// `NetworkPairing.run`. Reads are deadline-raced against the connection:
 /// a read that outlives its deadline cancels the connection (the exchange
 /// closes the channel on timeout anyway), so no continuation leaks.
 final class NWPairingChannel: PairingChannel, @unchecked Sendable {
@@ -579,6 +660,10 @@ final class NWPairingChannel: PairingChannel, @unchecked Sendable {
 
     private func waitReady(deadline: TimeInterval, verification: Verification) async throws {
         try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void, Error>) in
+            if Task.isCancelled {
+                next.resume(throwing: DialError.cancelled)
+                return
+            }
             let settler = Settler<Void>(next: next, attempt: 0)
             connection.stateUpdateHandler = { [weak self] state in
                 guard let self else { return }
@@ -663,9 +748,9 @@ final class NWPairingChannel: PairingChannel, @unchecked Sendable {
             group.addTask {
                 try await Task.sleep(nanoseconds: UInt64(deadline * 1_000_000_000))
                 self.connection.cancel()
-                throw ChannelError.timeout
+                throw NetworkPairing.PairingTimeoutError()
             }
-            guard let first = try await group.next() else { throw ChannelError.timeout }
+            guard let first = try await group.next() else { throw NetworkPairing.PairingTimeoutError() }
             group.cancelAll()
             return first
         }

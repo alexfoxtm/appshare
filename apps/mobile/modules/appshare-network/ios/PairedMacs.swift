@@ -16,18 +16,25 @@ import Foundation
 
 /// One verified pairing: the stable embedded-network peer, the Mac ID derived
 /// from its pin, the pin itself, the recognition key and the chooser label.
-struct PairedMac: Codable, Equatable {
+/// Public so the cross-pod session seam can carry the saved list; every field
+/// is stable IDs, the public pin or a label — never secrets.
+public struct PairedMac: Codable, Equatable {
     /// Stable embedded-network node ID (`EmbeddedPairLink.node`).
-    var peer: String
+    public var peer: String
     /// `MacID.make(fingerprint)`: keyed by the pin, never by name.
-    var macID: String
+    public var macID: String
     /// base64url SHA-256 of the Mac's SPKI (the pin). Canonical: no padding.
-    var fingerprint: String
+    public var fingerprint: String
     /// base64url of 32 bytes that resolve the Mac's Bonjour TXT tag. Checked
     /// at save; sent nowhere else.
-    var recognitionKey: String
+    public var recognitionKey: String
     /// Display label only; never authorization.
-    var name: String
+    public var name: String
+
+    public init(peer: String, macID: String, fingerprint: String, recognitionKey: String, name: String) {
+        self.peer = peer; self.macID = macID; self.fingerprint = fingerprint
+        self.recognitionKey = recognitionKey; self.name = name
+    }
 }
 
 /// What a pairing attempt found. `saved` is the only path that writes.

@@ -20,32 +20,34 @@ import Foundation
 
 // MARK: - Transport constants
 
-enum PairingWire {
+/// The wire constants both doors share. Public: the mirror transport and the
+/// pairing exchange agree on these with the host, so they are part of the
+public enum PairingWire {
     /// A session: the catalog, frames and input. Offered exactly once per
     /// session connection; pairing never offers it.
-    static let sessionALPN = "appshare/1"
+    public static let sessionALPN = "appshare/1"
     /// Pairing: exactly one kind 19 from the device and one kind 20 back,
     /// then close. Offered exactly once per pairing connection.
-    static let pairingALPN = "appshare-pair/1"
+    public static let pairingALPN = "appshare-pair/1"
     /// What a host offers, both doors, for good (the compatibility floor).
-    static let serverALPNs = [sessionALPN, pairingALPN]
+    public static let serverALPNs = [sessionALPN, pairingALPN]
     /// The SNI every client sends, so no dynamic name crosses in clear.
-    static let serverName = "appshare"
+    public static let serverName = "appshare"
     /// A device's TCP connect timeout for one attempt, seconds.
-    static let dialTimeout = 10
+    public static let dialTimeout = 10
     /// Attempts start this far apart, or at once when the one before fails.
-    static let stagger = 1.0
+    public static let stagger = 1.0
     /// The whole dial gives up after this.
-    static let wholeDial = 20.0
+    public static let wholeDial = 20.0
     /// A pairing connection's kind 20 must follow its kind 19 within this.
-    static let pairingReplyDeadline = 15.0
+    public static let pairingReplyDeadline = 15.0
     /// The same for a proof sent with `compare`: a Mac that compares holds
     /// kind 20 until its person accepts (up to 60 s), so the device waits a
     /// little longer than that.
-    static let comparisonReplyDeadline = 75.0
+    public static let comparisonReplyDeadline = 75.0
 
     /// The protocol generation of the first public build, frozen with it.
-    static let wireVersion = 1
+    public static let wireVersion = 1
 }
 
 // MARK: - Message kinds (subset this module speaks)
@@ -206,13 +208,18 @@ struct PairResult: Codable, Sendable {
 
 /// Kind 23: the first message of every session connection, before anything
 /// else, so a host can judge the device before it sends it anything. Never on
-/// a pairing connection. Every field is optional: `{}` decodes.
-struct SessionHello: Codable, Sendable, Equatable {
-    var appVersion: String?
-    var build: String?
+/// a pairing connection. Every field is optional: `{}` decodes. Public: the
+/// mirror transport constructs it for `sendHello`.
+public struct SessionHello: Codable, Sendable, Equatable {
+    public var appVersion: String?
+    public var build: String?
     /// The JSON key is "protocol".
-    var `protocol`: Int?
-    var device: String?
+    public var `protocol`: Int?
+    public var device: String?
+
+    public init(appVersion: String? = nil, build: String? = nil, protocol version: Int? = nil, device: String? = nil) {
+        self.appVersion = appVersion; self.build = build; self.protocol = version; self.device = device
+    }
 
     enum CodingKeys: String, CodingKey {
         case appVersion, build

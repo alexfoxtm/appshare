@@ -9,39 +9,48 @@ import UIKit
 //   allowlisted `op` (+ an optional length-capped `displayName`) is honored.
 //   The engine receives a canonically built native request with the fixed
 //   app-private dir and `role: "ipad"`; the caller's JSON never reaches it.
-//   Replies are projected per operation (status keeps chooser labels, the
-//   self ID and a validated login URL; tokens, ports and ingress internals
-//   are dropped). `dial`/`close`/`serve`/`claimIngress`/`unserve` return
-//   `not-allowed` without touching the engine.
+//   Replies are projected per operation. `dial`/`close`/`serve`/
+//   `claimIngress`/`unserve` return `not-allowed` without touching the engine.
 // - `getMacs()`: the chooser list. Stable IDs and labels only.
 // - `pairingState()`: the UI-safe pairing phase for the native compare card
-//   (`idle`/`waiting`/`comparing`/`failed`/`succeeded`, the six-digit code and
-//   the Mac name). No secrets, tokens or URLs.
+//   (`idle`/`waiting`/`comparing`/`failed`/`succeeded`, the six-digit code,
+//   the Mac name, a safe error). No secrets, tokens, URLs or key material.
 // - `acceptComparison()`, `declineComparison()`, `cancelPairing()`: the
-//   person's answer to the six digits, and cancellation. Booleans only.
-// - `forgetPairing(peer:)`, `resetPairings()`: record removal; reset also
-//   forgets the device key.
+//   person's answer and cancellation. Booleans only; late answers are dropped.
+// - `forgetPairing(peer:)`, `resetPairings()`: record removal (reset also
+//   forgets the device key and cancels any attempt).
 //
-// QR intake is native-only: there is deliberately no function taking a pairing
-// URL. The link enters as a parsed `EmbeddedPairLink` from the future native
-// scanner straight into `PairingCoordinator`; a JS string cannot be wiped, so
-// none is accepted. Typed-code (PAKE) redemption is not offered: the UI must
-// not offer it until a later round lands it.
+// QR intake is native-only: there is deliberately no function taking a
+// pairing URL. The future native scanner passes a parsed `EmbeddedPairLink`
+// straight into `startNativePairing(link:selectedPeer:)` (in-process; the
+// secret is wiped in `defer` at every scope it crosses). No caller exists yet:
+// until the scanner lane lands, pairing cannot start and `pairingState`
+// stays `idle`. Typed-code (PAKE) redemption is not offered: the UI must not
+// offer it until a later round lands it.
+//
+// One serialized ownership boundary: every store read-modify-write (save,
+// forget, reset, load) and every UI-success publication runs on `boundary`,
+// fenced by the coordinator generation. A cancel/reset/forget that lands
+// before the fence drops the stale outcome: no save, no success card.
+// Lock order is always boundary → coordinator, never the reverse.
 //
 // Secrets stay native: identity, dial/close tokens and the raw QR secret
 // never cross this boundary. This file is a thin adapter; all logic lives in
 // the simulator-SDK-typechecked files beside it.
 
 public final class AppShareNetworkModule: Module {
-    private let storeQueue = DispatchQueue(label: "dev.appshare.network-store")
+    /// The single serialized ownership boundary for the store and for UI
+    /// success. All `cachedMacs` access happens here.
+    private let boundary = DispatchQueue(label: "dev.appshare.network-boundary")
     private var cachedMacs: [PairedMac]?
+    private var didReconcileRestore = false
     private let coordinator = PairingCoordinator()
 
     public func definition() -> ModuleDefinition {
         Name("AppShareNetwork")
 
         AsyncFunction("call") { (request: String, promise: Promise) in
-            let reply = Self.handleCall(request)
+            let reply = EngineBoundary.handleCall(request, deviceName: UIDevice.current.name)
             promise.resolve(reply)
         }
 
@@ -73,82 +82,119 @@ public final class AppShareNetworkModule: Module {
         }
 
         Function("cancelPairing") {
-            self.coordinator.cancel()
+            self.boundary.sync { self.coordinator.cancel() }
         }
 
         Function("forgetPairing") { (peer: String) -> String in
-            var list = self.loadMacs()
-            list.removeAll(where: { $0.peer == peer })
-            self.persist(list)
+            self.boundary.sync {
+                var list = self.loadLocked()
+                list.removeAll(where: { $0.peer == peer })
+                self.persistLocked(list)
+            }
             return "{\"ok\":true}"
         }
 
         Function("resetPairings") { () -> String in
-            self.persist(PairedMacs.reset())
+            self.boundary.sync {
+                self.persistLocked(PairedMacs.reset())
+                self.coordinator.cancel()
+            }
             DeviceIdentity.forget()
-            self.coordinator.cancel()
             return "{\"ok\":true}"
         }
     }
 
-    // MARK: - Engine management (canonical, native-owned)
+    // MARK: - Store (single boundary; no legacy migration)
 
-    static func handleCall(_ request: String) -> String {
-        EngineBoundary.handleCall(request, deviceName: UIDevice.current.name)
+    private func loadMacs() -> [PairedMac] {
+        boundary.sync { loadLocked() }
     }
 
-    // MARK: - Store (this module only; no legacy migration)
+    /// Reads the store, clearing pins whose key is provably gone (a restore
+    /// from a backup: the ThisDeviceOnly key did not travel, `knownMissing`).
+    /// Runs once; later loads use the cache.
+    private func loadLocked() -> [PairedMac] {
+        if let cachedMacs { return cachedMacs }
+        var list = PairedMacs.decode(UserDefaults.standard.string(forKey: PairedMacs.storageKey))
+        if !didReconcileRestore {
+            didReconcileRestore = true
+            if !list.isEmpty && DeviceIdentity.knownMissing() {
+                list = []
+            }
+        }
+        persistLocked(list)
+        cachedMacs = list
+        return list
+    }
 
-    func loadMacs() -> [PairedMac] {
-        storeQueue.sync {
-            if let cachedMacs { return cachedMacs }
-            let text = UserDefaults.standard.string(forKey: PairedMacs.storageKey)
-            let list = PairedMacs.decode(text)
-            cachedMacs = list
-            return list
+    private func persistLocked(_ list: [PairedMac]) {
+        UserDefaults.standard.set(PairedMacs.encode(list), forKey: PairedMacs.storageKey)
+        cachedMacs = list
+    }
+
+    // MARK: - Verified-save fence (the boundary)
+
+    private func handleVerified(_ result: Result<VerifiedPairing, NetworkPairing.Failure>, attempt: Int) {
+        boundary.sync {
+            guard coordinator.isCurrent(attempt) else { return }
+            switch result {
+            case .success(let verified):
+                guard let fp = Base64URL.decode(verified.mac.fingerprint), fp.count == 32 else {
+                    coordinator.publishOutcome(success: false, error: "invalid-request")
+                    return
+                }
+                var list = loadLocked()
+                if PairedMacs.conflicts(peer: verified.peer, fingerprint: fp, in: list) {
+                    coordinator.publishOutcome(success: false, error: "identity-mismatch")
+                    return
+                }
+                list = PairedMacs.saving(verified.mac, in: list)
+                persistLocked(list)
+                coordinator.publishOutcome(success: true, error: nil)
+            case .failure(let failure):
+                coordinator.publishOutcome(success: false, error: NetworkPairing.safeCode(failure))
+            }
         }
     }
 
-    func persist(_ list: [PairedMac]) {
-        storeQueue.sync {
-            cachedMacs = list
-            UserDefaults.standard.set(PairedMacs.encode(list), forKey: PairedMacs.storageKey)
-        }
-    }
+    // MARK: - Native scanner seam (future; no JS, no caller yet)
 
-    // MARK: - Native scanner seam (future; no JS)
-
-    /// Starts one QR redemption from a natively scanned link. Called by the
-    /// future native scanner, never by JavaScript. The secret is wiped in
-    /// `defer`; only a verified + accepted outcome persists.
+    /// Starts one QR redemption from a natively scanned link. Planned
+    /// scanner entry point: currently nothing calls it, so pairing cannot
+    /// start and the card stays `idle`. The secret is wiped in `defer`;
+    /// only a verified + accepted outcome reaches `handleVerified`, which
+    /// saves under the single boundary.
     func startNativePairing(link: EmbeddedPairLink, selectedPeer: String?) {
         var mutableLink = link
         defer { EmbeddedPairLink.wipe(&mutableLink.secret) }
+        let label = boundary.sync { self.labelLocked(for: link.node, selected: selectedPeer) }
         coordinator.start(link: mutableLink, selectedPeer: selectedPeer, existing: loadMacs(),
                           environmentID: { "appshare-\($0)" },
                           deviceName: UIDevice.current.name,
                           deviceModel: Self.deviceModel(),
+                          macLabel: label,
                           open: { link in
-                              try? await SessionDialer.openPairingChannel(
-                                  link: link, queue: NetworkEngine.queue)
-                          },
-                          onVerified: { [weak self] result in
-                              guard let self else { return }
-                              switch result {
-                              case .success(let verified):
-                                  let current = self.loadMacs()
-                                  // Re-check the saved conflict under the store
-                                  // lock: another pairing may have landed first.
-                                  if PairedMacs.conflicts(peer: verified.peer,
-                                                          fingerprint: link.fingerprint,
-                                                          in: current) {
-                                      return
-                                  }
-                                  self.persist(PairedMacs.saving(verified.mac, in: current))
-                              case .failure:
-                                  break
+                              do {
+                                  return try await SessionDialer.openPairingChannel(
+                                      link: link, queue: NetworkEngine.queue)
+                              } catch is CancellationError {
+                                  throw CancellationError()
+                              } catch {
+                                  return nil
                               }
+                          },
+                          onVerified: { [weak self] result, attempt in
+                              self?.handleVerified(result, attempt: attempt)
                           })
+    }
+
+    /// The card label for a peer: the saved name when known, else the
+    /// selected id, else the node. Labels only, never authorization.
+    private func labelLocked(for node: String, selected: String?) -> String {
+        if let saved = (cachedMacs ?? []).first(where: { $0.peer == node }), !saved.name.isEmpty {
+            return saved.name
+        }
+        return selected ?? node
     }
 
     private static func deviceModel() -> String? {
