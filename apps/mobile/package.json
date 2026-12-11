@@ -185,6 +185,11 @@
         "expo-network",
         "expo-sharing"
       ],
+      "android": {
+        "exclude": [
+          "t3-voice-transcription"
+        ]
+      },
       "ios": {
         "exclude": [
           "react-native-pdf-jsi"
