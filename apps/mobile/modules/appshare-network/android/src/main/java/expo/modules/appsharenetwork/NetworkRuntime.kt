@@ -170,7 +170,7 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
     Json.write(PairingCodes.failureMap(PairingCodes.failure(error)))
   }
 
-  fun pairingStateJson(): String = Json.write(coordinator.snapshot().toMap())
+  fun pairingStateJson(): String = Json.write(PairingScanPolicy.observable(coordinator.snapshot()))
 
   fun forgetPairing(peer: String): String =
     Json.write(coordinator.forget(peer) { store.forget(peer) })
@@ -279,6 +279,10 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
   companion object {
     @Volatile
     private var instance: NetworkRuntime? = null
+
+    // Production activation needs an attempt-scoped coordinator result containing
+    // the record saved by that attempt. The global state event cannot supply it.
+    internal fun scannerProvider(): PairingScanProvider? = null
 
     /** Throws [NetError] with `unsupported-os` before accessing runtime dependencies. */
     fun get(context: Context): NetworkRuntime {

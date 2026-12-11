@@ -3,7 +3,9 @@ package expo.modules.appsharenetwork
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Coroutine
+import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import sill.protocol.Json
@@ -14,20 +16,20 @@ import sill.protocol.Json
  * Safe JavaScript surface only:
  * - `call(request)`: the engine management allowlist, as a JSON envelope.
  * - `getMacs()`: JSON `[{peer, macId, name}]`, safe IDs and labels only.
- * - `pairingState()`: JSON `{phase, code?, mac?, error?, attempt?}`.
+ * - `pairingState()`: JSON `{phase, error?}`.
+ * - `isPairingAvailable()`, `scanAndPair(options)`: dormant native presentation.
  * - `forgetPairing(peer)`, `resetPairings()`.
  *
- * No Expo function takes a pairing URL or answers the comparison. The future
- * native scanner/confirmation screen owns both: it parses the QR and calls
- * `NetworkRuntime.startNativePairing`, then `acceptComparison`,
- * `declineComparison` or `cancelPairing` with the displayed attempt id.
+ * No Expo function takes a pairing URL or answers the comparison. The
+ * native provider owns QR intake and comparison for one admitted attempt.
  *
- * Below API 30 (the pinned native client's floor) every function answers
- * `unsupported-os` and the runtime is never constructed. The app's minSdk
+ * Below API 30 (the pinned native client's floor) engine functions answer
+ * `unsupported-os`, and the scanner reports unavailable before runtime access. The app's minSdk
  * stays 24.
  */
 class AppShareNetworkModule : Module() {
   private val main = Handler(Looper.getMainLooper())
+  private val pairing = AppSharePairingPresentation { NetworkRuntime.scannerProvider() }
   private var networkRuntime: NetworkRuntime? = null
 
   private fun supported(): Boolean = AndroidSupport.isSupported(Build.VERSION.SDK_INT)
@@ -39,7 +41,8 @@ class AppShareNetworkModule : Module() {
         ?: throw IllegalStateException("The Android context is unavailable.")
       NetworkRuntime.get(context).also { network ->
         network.onPairingState = { state ->
-          main.post { sendEvent("onPairingChanged", state.toMap()) }
+          val observable = PairingScanPolicy.observable(state)
+          main.post { sendEvent("onPairingChanged", observable) }
         }
         networkRuntime = network
       }
@@ -66,6 +69,14 @@ class AppShareNetworkModule : Module() {
       if (!supported()) Json.write(AndroidSupport.unsupportedPairingState()) else network().pairingStateJson()
     }
 
+    Function("isPairingAvailable") { pairing.available { appContext.reactContext } }
+
+    AsyncFunction("scanAndPair") { options: Any?, promise: Promise ->
+      pairing.present(appContext, options) { promise.resolve(it) }
+    }.runOnQueue(Queues.MAIN)
+
+    View(AppSharePairingAnchorView::class) { Name("PairingAnchor") }
+
     Function("forgetPairing") { peer: String ->
       if (!supported()) Json.write(AndroidSupport.unsupportedReply()) else network().forgetPairing(peer)
     }
@@ -74,6 +85,9 @@ class AppShareNetworkModule : Module() {
       if (!supported()) Json.write(AndroidSupport.unsupportedReply()) else network().resetPairings()
     }
 
-    OnDestroy { networkRuntime?.onPairingState = null }
+    OnDestroy {
+      pairing.destroy()
+      networkRuntime?.onPairingState = null
+    }
   }
 }
