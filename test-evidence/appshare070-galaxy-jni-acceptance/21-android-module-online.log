@@ -1,0 +1,324 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.4.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+Invalid Java installation found at '/Library/Java/JavaVirtualMachines/jdk-14.0.2.jdk/Contents/Home' (MacOS java_home) auto-detected. It will be re-checked in the next build. This might have performance impact if it keeps failing. Run the 'javaToolchains' task for more details.
+> Task :expo-gradle-plugin:expo-autolinking-plugin-shared:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :expo-gradle-plugin:expo-autolinking-settings-plugin:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :gradle-plugin:settings-plugin:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :gradle-plugin:shared:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :expo-gradle-plugin:expo-autolinking-settings-plugin:pluginDescriptors UP-TO-DATE
+> Task :gradle-plugin:settings-plugin:pluginDescriptors UP-TO-DATE
+> Task :expo-gradle-plugin:expo-autolinking-settings-plugin:processResources UP-TO-DATE
+> Task :gradle-plugin:settings-plugin:processResources UP-TO-DATE
+> Task :expo-gradle-plugin:expo-autolinking-plugin-shared:compileKotlin UP-TO-DATE
+> Task :gradle-plugin:shared:compileKotlin UP-TO-DATE
+> Task :expo-gradle-plugin:expo-autolinking-plugin-shared:compileJava NO-SOURCE
+> Task :gradle-plugin:shared:compileJava NO-SOURCE
+> Task :gradle-plugin:shared:processResources NO-SOURCE
+> Task :expo-gradle-plugin:expo-autolinking-plugin-shared:processResources NO-SOURCE
+> Task :gradle-plugin:shared:classes UP-TO-DATE
+> Task :expo-gradle-plugin:expo-autolinking-plugin-shared:classes UP-TO-DATE
+> Task :gradle-plugin:shared:jar UP-TO-DATE
+> Task :expo-gradle-plugin:expo-autolinking-plugin-shared:jar UP-TO-DATE
+> Task :gradle-plugin:settings-plugin:compileKotlin UP-TO-DATE
+> Task :gradle-plugin:settings-plugin:compileJava NO-SOURCE
+> Task :gradle-plugin:settings-plugin:classes UP-TO-DATE
+> Task :gradle-plugin:settings-plugin:jar UP-TO-DATE
+> Task :expo-gradle-plugin:expo-autolinking-settings-plugin:compileKotlin UP-TO-DATE
+> Task :expo-gradle-plugin:expo-autolinking-settings-plugin:compileJava NO-SOURCE
+> Task :expo-gradle-plugin:expo-autolinking-settings-plugin:classes UP-TO-DATE
+> Task :expo-gradle-plugin:expo-autolinking-settings-plugin:jar UP-TO-DATE
+> Task :expo-gradle-plugin:expo-autolinking-plugin:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :expo-gradle-plugin:expo-max-sdk-override-plugin:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :expo-dev-launcher-gradle-plugin:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :gradle-plugin:react-native-gradle-plugin:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :expo-module-gradle-plugin:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :expo-updates-gradle-plugin:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :expo-module-gradle-plugin:pluginDescriptors UP-TO-DATE
+> Task :expo-dev-launcher-gradle-plugin:pluginDescriptors UP-TO-DATE
+> Task :expo-updates-gradle-plugin:pluginDescriptors UP-TO-DATE
+> Task :expo-dev-launcher-gradle-plugin:processResources UP-TO-DATE
+> Task :expo-module-gradle-plugin:processResources UP-TO-DATE
+> Task :expo-updates-gradle-plugin:processResources UP-TO-DATE
+> Task :expo-gradle-plugin:expo-max-sdk-override-plugin:compileKotlin UP-TO-DATE
+> Task :expo-gradle-plugin:expo-max-sdk-override-plugin:compileJava NO-SOURCE
+> Task :expo-gradle-plugin:expo-max-sdk-override-plugin:pluginDescriptors UP-TO-DATE
+> Task :expo-gradle-plugin:expo-max-sdk-override-plugin:processResources UP-TO-DATE
+> Task :expo-gradle-plugin:expo-max-sdk-override-plugin:classes UP-TO-DATE
+> Task :expo-gradle-plugin:expo-autolinking-plugin:compileKotlin UP-TO-DATE
+> Task :expo-gradle-plugin:expo-max-sdk-override-plugin:jar UP-TO-DATE
+> Task :expo-gradle-plugin:expo-autolinking-plugin:compileJava NO-SOURCE
+> Task :expo-gradle-plugin:expo-autolinking-plugin:pluginDescriptors UP-TO-DATE
+> Task :expo-gradle-plugin:expo-autolinking-plugin:processResources UP-TO-DATE
+> Task :expo-gradle-plugin:expo-autolinking-plugin:classes UP-TO-DATE
+> Task :expo-gradle-plugin:expo-autolinking-plugin:jar UP-TO-DATE
+> Task :gradle-plugin:react-native-gradle-plugin:compileKotlin UP-TO-DATE
+> Task :gradle-plugin:react-native-gradle-plugin:compileJava NO-SOURCE
+> Task :gradle-plugin:react-native-gradle-plugin:pluginDescriptors UP-TO-DATE
+> Task :gradle-plugin:react-native-gradle-plugin:processResources UP-TO-DATE
+> Task :gradle-plugin:react-native-gradle-plugin:classes UP-TO-DATE
+> Task :gradle-plugin:react-native-gradle-plugin:jar UP-TO-DATE
+> Task :expo-dev-launcher-gradle-plugin:compileKotlin UP-TO-DATE
+> Task :expo-dev-launcher-gradle-plugin:compileJava NO-SOURCE
+> Task :expo-dev-launcher-gradle-plugin:classes UP-TO-DATE
+> Task :expo-updates-gradle-plugin:compileKotlin UP-TO-DATE
+> Task :expo-module-gradle-plugin:compileKotlin UP-TO-DATE
+> Task :expo-dev-launcher-gradle-plugin:jar UP-TO-DATE
+> Task :expo-updates-gradle-plugin:compileJava NO-SOURCE
+> Task :expo-updates-gradle-plugin:classes UP-TO-DATE
+> Task :expo-module-gradle-plugin:compileJava NO-SOURCE
+> Task :expo-module-gradle-plugin:classes UP-TO-DATE
+> Task :expo-updates-gradle-plugin:jar UP-TO-DATE
+> Task :expo-module-gradle-plugin:jar UP-TO-DATE
+
+> Configure project :app
+WARNING: The option setting 'android.builtInKotlin=false' is deprecated.
+The current default is 'true'.
+It will be removed in version 10.0 of the Android Gradle plugin.
+WARNING: The option setting 'android.newDsl=false' is deprecated.
+The current default is 'true'.
+It will be removed in version 10.0 of the Android Gradle plugin.
+ ℹ️  [33mApplying gradle plugin[0m '[32mexpo-max-sdk-override-plugin[0m'
+  [expo-max-sdk-override-plugin] This plugin will find all permissions declared with `android:maxSdkVersion`. If there exists a declaration with the `android:maxSdkVersion` annotation and another one without, the plugin will remove the annotation from the final merged manifest. In order to see a log with the changes run a clean build of the app.
+WARNING: API 'applicationVariants' is obsolete and has been replaced with 'AndroidComponentsExtension'.
+It will be removed in version 10.0 of the Android Gradle plugin.
+The legacy variant API is disabled by default in AGP 9.0, but can be re-enabled by adding 
+    android.newDsl=false
+to this project's gradle.properties file.
+For more information, see http://developer.android.com/build/r/new-dsl.
+
+To determine what is calling applicationVariants, use -Pandroid.debug.obsoleteApi=true on the command line to display more information.
+WARNING: API 'testVariants' is obsolete and has been replaced with 'AndroidComponentsExtension'.
+It will be removed in version 10.0 of the Android Gradle plugin.
+The legacy variant API is disabled by default in AGP 9.0, but can be re-enabled by adding 
+    android.newDsl=false
+to this project's gradle.properties file.
+For more information, see http://developer.android.com/build/r/new-dsl.
+
+To determine what is calling testVariants, use -Pandroid.debug.obsoleteApi=true on the command line to display more information.
+WARNING: API 'unitTestVariants' is obsolete and has been replaced with 'AndroidComponentsExtension'.
+It will be removed in version 10.0 of the Android Gradle plugin.
+The legacy variant API is disabled by default in AGP 9.0, but can be re-enabled by adding 
+    android.newDsl=false
+to this project's gradle.properties file.
+For more information, see http://developer.android.com/build/r/new-dsl.
+
+To determine what is calling unitTestVariants, use -Pandroid.debug.obsoleteApi=true on the command line to display more information.
+ ℹ️  [33mApplying gradle plugin[0m '[32mexpo-dev-launcher-gradle-plugin[0m'
+ ℹ️  [33mApplying gradle plugin[0m '[32mexpo-updates-gradle-plugin[0m'
+
+> Configure project :
+[32m[ExpoRootProject][0m The Kotlin Gradle plugin used by this build is [32m2.2.10[0m, but the version catalog declares [33m2.2.0[0m. Using the plugin version.
+[32m[ExpoRootProject][0m Using the following versions:
+  - buildTools:  [32m37.0.0[0m
+  - minSdk:      [32m24[0m
+  - compileSdk:  [32m37[0m
+  - targetSdk:   [32m36[0m
+  - ndk:         [32m27.1.12297006[0m
+  - kotlin:      [32m2.2.10[0m
+  - ksp:         [32m2.2.10-2.0.2[0m
+
+> Configure project :appshare-network
+WARNING: API 'libraryVariants' is obsolete and has been replaced with 'AndroidComponentsExtension'.
+It will be removed in version 10.0 of the Android Gradle plugin.
+The legacy variant API is disabled by default in AGP 9.0, but can be re-enabled by adding 
+    android.newDsl=false
+to this project's gradle.properties file.
+For more information, see http://developer.android.com/build/r/new-dsl.
+
+To determine what is calling libraryVariants, use -Pandroid.debug.obsoleteApi=true on the command line to display more information.
+
+> Configure project :expo-modules-core
+Linking react-native-worklets native libs into expo-modules-core build tasks
+task ':react-native-worklets:mergeDebugNativeLibs'
+task ':react-native-worklets:mergeReleaseNativeLibs'
+
+> Configure project :expo
+
+Using expo modules
+  - [32mexpo-dom-webview[0m (58.0.2)
+  - [32mexpo-log-box[0m (58.0.15)
+  - [32mexpo-ui[0m (58.0.29)
+  - [32mt3tools-mobile-review-diff-native[0m (0.0.0)
+  - [32mt3tools-mobile-terminal-native[0m (0.0.0)
+  - [32mexpo-audio[0m (58.0.12)
+  - [32mexpo-constants[0m (58.0.16)
+  - [32mexpo-dev-client[0m (58.0.21)
+  - [32mexpo-dev-launcher[0m (58.0.21)
+  - [32mexpo-dev-menu[0m (58.0.13)
+  - [32mexpo-dev-menu-interface[0m (58.0.2)
+  - [32mexpo-eas-client[0m (58.0.2)
+  - [32mexpo-json-utils[0m (58.0.1)
+  - [32mexpo-manifests[0m (58.0.1)
+  - [32mexpo-modules-core[0m (58.1.0)
+  - [32mexpo-network[0m (58.0.5)
+  - [32mexpo-notifications[0m (58.1.9)
+  - [32mexpo-paste-input[0m (0.7.6)
+  - [32mexpo-quick-actions[0m (1.0.0)
+  - [32mexpo-sharing[0m (58.0.23)
+  - [32mexpo-structured-headers[0m (58.0.1)
+  - [32mexpo-updates[0m (58.0.22)
+  - [32mexpo-updates-interface[0m (58.0.1)
+  - [32mexpo-video[0m (58.0.14)
+  - [33m[📦][0m [32mexpo-app-metrics[0m (58.0.15)
+  - [33m[📦][0m [32mexpo-application[0m (58.1.2)
+  - [33m[📦][0m [32mexpo-asset[0m (58.0.21)
+  - [33m[📦][0m [32mexpo-blur[0m (58.0.6)
+  - [33m[📦][0m [32mexpo-camera[0m (58.0.14)
+  - [33m[📦][0m [32mexpo-clipboard[0m (58.0.4)
+  - [33m[📦][0m [32mexpo-crypto[0m (58.0.8)
+  - [33m[📦][0m [32mexpo-device[0m (58.0.5)
+  - [33m[📦][0m [32mexpo-document-picker[0m (58.0.5)
+  - [33m[📦][0m [32mexpo-file-system[0m (58.0.14)
+  - [33m[📦][0m [32mexpo-font[0m (58.0.12)
+  - [33m[📦][0m [32mexpo-haptics[0m (58.0.8)
+  - [33m[📦][0m [32mexpo-image[0m (58.0.18)
+  - [33m[📦][0m [32mexpo-image-loader[0m (58.0.3)
+  - [33m[📦][0m [32mexpo-image-manipulator[0m (58.0.16)
+  - [33m[📦][0m [32mexpo-image-picker[0m (58.0.10)
+  - [33m[📦][0m [32mexpo-keep-awake[0m (58.0.4)
+  - [33m[📦][0m [32mexpo-linking[0m (58.0.17)
+  - [33m[📦][0m [32mexpo-observe[0m (58.0.19)
+  - [33m[📦][0m [32mexpo-secure-store[0m (58.0.3)
+  - [33m[📦][0m [32mexpo-sensors[0m (58.0.5)
+  - [33m[📦][0m [32mexpo-speech[0m (58.0.4)
+  - [33m[📦][0m [32mexpo-splash-screen[0m (58.0.14)
+  - [33m[📦][0m [32mexpo-sqlite[0m (58.0.18)
+  - [33m[📦][0m [32mexpo-web-browser[0m (58.1.0)
+
+
+> Configure project :react-native-nitro-modules
+[NitroModules] 🔥 Your app is boosted by nitro modules!
+
+> Configure project :react-native-pdf-jsi
+[NitroModules] 🔥 NitroPdfJsi is boosted by nitro!
+
+> Configure project :t3tools_mobile-highlights-native
+[NitroModules] 🔥 t3highlights is boosted by nitro!
+
+> Task :react-native-worklets:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :expo-modules-core:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :appshare-network:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :react-native-worklets:assertMinimalReactNativeVersionTask
+> Task :react-native-worklets:generateCodegenSchemaFromJavaScript
+> Task :expo-modules-core:decompressPrebuiltNativeLibs
+> Task :expo-modules-core:preBuild
+> Task :expo-modules-core:preDebugBuild
+> Task :expo-modules-core:generateDebugBuildConfig
+
+> Task :appshare-network:stageAppShareNetworkLibs
+jniLibs/arm64-v8a/libappshare_net.so: OK
+jniLibs/x86_64/libappshare_net.so: OK
+assets/NetworkNotices.txt: OK
+jniLibs/arm64-v8a/libappshare_net.so: OK
+jniLibs/x86_64/libappshare_net.so: OK
+assets/NetworkNotices.txt: OK
+Staged and verified 3 files from /Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/network-libs/android
+
+> Task :appshare-network:preBuild
+> Task :appshare-network:preDebugBuild
+> Task :expo-modules-core:generateDebugResources
+> Task :appshare-network:generateDebugResources
+> Task :appshare-network:packageDebugResources
+> Task :expo-modules-core:packageDebugResources
+> Task :appshare-network:processDebugNavigationResources
+> Task :expo-modules-core:processDebugNavigationResources
+> Task :react-native-worklets:generateCodegenArtifactsFromSchema
+> Task :react-native-worklets:prepareWorkletsHeadersForPrefabs
+> Task :react-native-worklets:preBuild
+> Task :react-native-worklets:preDebugBuild
+> Task :react-native-worklets:generateDebugBuildConfig
+> Task :react-native-worklets:generateDebugResources
+> Task :react-native-worklets:packageDebugResources
+> Task :react-native-worklets:processDebugNavigationResources
+> Task :expo-modules-core:javaPreCompileDebug
+> Task :expo-modules-core:writeDebugAarMetadata
+> Task :expo-modules-core:parseDebugLocalResources
+> Task :appshare-network:parseDebugLocalResources
+> Task :react-native-worklets:javaPreCompileDebug
+> Task :react-native-worklets:writeDebugAarMetadata
+> Task :react-native-worklets:parseDebugLocalResources
+> Task :expo-modules-core:generateDebugRFile
+> Task :react-native-worklets:generateDebugRFile
+
+> Task :appshare-network:verifyAppShareNetworkLibs
+jniLibs/arm64-v8a/libappshare_net.so: OK
+jniLibs/x86_64/libappshare_net.so: OK
+assets/NetworkNotices.txt: OK
+
+> Task :appshare-network:generateDebugRFile
+> Task :appshare-network:mergeDebugJniLibFolders
+> Task :appshare-network:generateDebugAssets UP-TO-DATE
+> Task :appshare-network:mergeDebugAssets
+> Task :appshare-network:extractDeepLinksForAarDebug
+> Task :appshare-network:javaPreCompileDebug
+> Task :appshare-network:prepareDebugArtProfile
+> Task :appshare-network:checkDebugAarMetadata
+> Task :appshare-network:prepareLintJarForPublish
+> Task :appshare-network:writeDebugAarMetadata
+> Task :appshare-network:processDebugManifest
+> Task :react-native-worklets:compileDebugKotlin
+> Task :appshare-network:mergeDebugNativeLibs
+> Task :appshare-network:stripDebugDebugSymbols
+> Task :appshare-network:copyDebugJniLibsProjectAndLocalJars
+> Task :react-native-worklets:compileDebugJavaWithJavac
+> Task :react-native-worklets:bundleLibCompileToJarDebug
+
+> Task :expo-modules-core:compileDebugKotlin
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/CppType.kt:42:23 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/JavaCallback.kt:38:10 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/JavaCallback.kt:96:45 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:49:15 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:64:30 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:66:14 'constructor(byteBuffer: ByteBuffer): NativeArrayBuffer' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:74:39 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:75:7 'constructor(byteBuffer: ByteBuffer): NativeArrayBuffer' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:80:37 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:86:47 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:92:23 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:92:43 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:95:41 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:105:14 'constructor(byteBuffer: ByteBuffer): NativeArrayBuffer' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/types/ColorCompat.kt:115:5 This annotation is currently applied to the value parameter only, but in the future it will also be applied to field.
+- To opt in to applying to both value parameter and field, add '-Xannotation-default-target=param-property' to your compiler arguments.
+- To keep applying to the value parameter only, use the '@param:' annotation target.
+
+See https://youtrack.jetbrains.com/issue/KT-73255 for more details.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/types/JSTypeConverter.kt:7:8 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/types/JSTypeConverter.kt:245:55 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/types/JSTypeConverter.kt:247:19 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/types/ReturnType.kt:6:8 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/types/ReturnType.kt:45:5 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/types/TypeConverterProvider.kt:19:8 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/node_modules/.pnpm/expo@58.0.26_2f244cd234ddbc01c81ee2dc9f97dd36/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/types/TypeConverterProvider.kt:254:7 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+
+> Task :expo-modules-core:compileDebugJavaWithJavac
+Note: Some input files use or override a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+
+> Task :expo-modules-core:bundleLibCompileToJarDebug
+
+> Task :appshare-network:compileDebugKotlin
+w: file:///Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/galaxy-jni-acceptance/tree/apps/mobile/modules/appshare-network/android/src/main/java/expo/modules/appsharenetwork/NetworkRuntime.kt:149:44 Unchecked cast of 'Any?' to 'Map<String, Any?>'.
+w: file:///Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/galaxy-jni-acceptance/tree/apps/mobile/modules/appshare-network/android/src/main/java/expo/modules/appsharenetwork/PairingCoordinator.kt:249:31 The corresponding parameter in the supertype 'AttemptIo' is named 'bridge'. This may cause problems when calling this function with named arguments.
+w: file:///Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/galaxy-jni-acceptance/tree/apps/mobile/modules/appshare-network/android/src/main/java/expo/modules/appsharenetwork/PairingCoordinator.kt:260:31 The corresponding parameter in the supertype 'AttemptIo' is named 'socket'. This may cause problems when calling this function with named arguments.
+w: file:///Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/galaxy-jni-acceptance/tree/apps/mobile/modules/appshare-network/android/src/main/java/sill/protocol/EmbeddedNet.kt:673:45 Unchecked cast of 'Any?' to 'Map<String, Any?>'.
+
+> Task :appshare-network:extractDebugAnnotations
+> Task :appshare-network:compileDebugJavaWithJavac
+> Task :appshare-network:mergeDebugGeneratedProguardFiles
+> Task :appshare-network:mergeDebugConsumerProguardFiles
+> Task :appshare-network:processDebugJavaRes
+> Task :appshare-network:mergeDebugJavaResource
+> Task :appshare-network:syncDebugLibJars
+> Task :appshare-network:bundleDebugAar
+
+[Incubating] Problems report is available at: file:///Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/galaxy-jni-acceptance/android-check/android/build/reports/problems/problems-report.html
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/9.4.1/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD SUCCESSFUL in 27s
+91 actionable tasks: 55 executed, 36 up-to-date

@@ -1,0 +1,36 @@
+# License inputs at 5f3c7c25
+root LICENSE: 935d8f2af0c703f9c39517ee57cc4930b19d02d533be930b63f0e82f93614b43 (MIT License)
+module third_party/sill/LICENSE: 305198af8b46be777061e467376e54a631a82f03b20ed717cba50fab27e10be0 (                                  Apache License                            Vers)
+module third_party/sill/NOTICE: 4034d7d5c524a5eb817a1c629d11e18c26d5caa7309c70f281d852caa4f2037f
+staged NetworkNotices.txt: 78f619f629f7d5f3ee69c689f728ed82c8d99d1ae13eb69f366dc7f1e9decb1a (  164830 bytes)
+
+# Every Go dep in the .so buildinfo appears in NetworkNotices.txt
+OK   filippo.io/edwards25519
+OK   github.com/fxamacker/cbor/v2
+OK   github.com/gaissmai/bart
+OK   github.com/go-json-experiment/json
+OK   github.com/golang/groupcache
+OK   github.com/google/btree
+OK   github.com/hdevalence/ed25519consensus
+OK   github.com/klauspost/compress
+OK   github.com/mdlayher/socket
+OK   github.com/pires/go-proxyproto
+OK   github.com/tailscale/peercred
+OK   github.com/tailscale/wireguard-go
+OK   github.com/x448/float16
+OK   go4.org/mem
+OK   go4.org/netipx
+OK   golang.org/x/crypto
+OK   golang.org/x/exp
+OK   golang.org/x/net
+OK   golang.org/x/oauth2
+OK   golang.org/x/sync
+OK   golang.org/x/sys
+OK   golang.org/x/term
+OK   golang.org/x/text
+OK   golang.org/x/time
+OK   gvisor.dev/gvisor
+OK   tailscale.com
+
+# App notices manifest association (does it list appshare-network?)
+0

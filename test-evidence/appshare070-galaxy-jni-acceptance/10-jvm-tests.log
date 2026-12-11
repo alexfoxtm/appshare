@@ -1,0 +1,174 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.6.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+Invalid Java installation found at '/Library/Java/JavaVirtualMachines/jdk-14.0.2.jdk/Contents/Home' (MacOS java_home) auto-detected. It will be re-checked in the next build. If the configuration cache is enabled, the re-check will happen only after the cache is invalidated. This might have performance impact if it keeps failing. Run the 'javaToolchains' task for more details.
+> Task :checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :processResources NO-SOURCE
+> Task :processTestResources NO-SOURCE
+
+> Task :compileKotlin
+w: file:///Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/galaxy-jni-acceptance/tree/apps/mobile/modules/appshare-network/android/src/main/java/expo/modules/appsharenetwork/PairingCoordinator.kt:249:31 The corresponding parameter in the supertype 'AttemptIo' is named 'bridge'. This may cause problems when calling this function with named arguments.
+w: file:///Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/galaxy-jni-acceptance/tree/apps/mobile/modules/appshare-network/android/src/main/java/expo/modules/appsharenetwork/PairingCoordinator.kt:260:31 The corresponding parameter in the supertype 'AttemptIo' is named 'socket'. This may cause problems when calling this function with named arguments.
+w: file:///Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/galaxy-jni-acceptance/tree/apps/mobile/modules/appshare-network/android/src/main/java/sill/protocol/EmbeddedNet.kt:673:45 Unchecked cast of 'Any?' to 'Map<String, Any?>'.
+
+> Task :compileJava
+> Task :classes
+> Task :jar
+> Task :compileTestKotlin
+> Task :compileTestJava
+> Task :testClasses
+
+> Task :test
+
+NativeRegistrationTest > thereIsNoStaticInitializerSoClassLoadDoesNotLoadTheLibrary PASSED
+
+NativeRegistrationTest > theCallEntryIsAPublicStaticNativeStringToString PASSED
+
+NativeRegistrationTest > loadExistsButIsNotCalled PASSED
+
+AndroidSupportTest > theUnsupportedRepliesAreSafe PASSED
+
+AndroidSupportTest > api30IsTheFloor PASSED
+
+AndroidSupportTest > api24Through29AreUnsupported PASSED
+
+DeviceIdentityPolicyTest > theEnvironmentIdRuleMatchesA1 PASSED
+
+DeviceIdentityPolicyTest > unrelatedPreviewAndDevelopmentPackagesStayIsolated PASSED
+
+DeviceIdentityPolicyTest > theNativeAliasIsReusedOnlyForTheNativeIdentities PASSED
+
+LanDiscoverySeamTest > ambiguousCaseVariantKeysRejectTheRow PASSED
+
+LanDiscoverySeamTest > zonesBindToLinkLocalAndObservedInterface PASSED
+
+LanDiscoverySeamTest > txtKeysAreCaseInsensitiveWhenUnambiguous PASSED
+
+LanDiscoverySeamTest > ambiguousTagsNeverDial PASSED
+
+LanDiscoverySeamTest > serviceNameIsNeverTrusted PASSED
+
+LanDiscoverySeamTest > strictLiteralFormsAreRejected PASSED
+
+LanDiscoverySeamTest > validIpv4WifiMatchesSavedMac PASSED
+
+LanDiscoverySeamTest > barePStaysPairingRequired PASSED
+
+LanDiscoverySeamTest > wiredMatchesLikeWifi PASSED
+
+LanDiscoverySeamTest > openDoorMatchesButPlainNeverDoes PASSED
+
+LanDiscoverySeamTest > ipv6UlaAndLinkLocalPassLoopbackNeedsOptIn PASSED
+
+LanDiscoverySeamTest > wrongUnknownMissingAndMalformedTagsAreRejected PASSED
+
+LanDiscoverySeamTest > repeatsDedupAndDistinctRowsCapAtSixteen PASSED
+
+LanDiscoverySeamTest > unrelatedDuplicateCaseKeysAreIgnored PASSED
+
+LanDiscoverySeamTest > damagedRecordsAreDropped PASSED
+
+LanDiscoverySeamTest > tagSanitySelfMadeTagMatchesOnlyItsKey PASSED
+
+LanDiscoverySeamTest > hostPolicyRejectsVpnPublicBadPortAndWrongRoute PASSED
+
+NetworkCallPolicyTest > onlyEngineManagementIsAllowed PASSED
+
+NetworkCallPolicyTest > dialAndCloseAreNotInTheAllowlist PASSED
+
+NetworkCallPolicyTest > unexpectedFieldsAreRejected PASSED
+
+NetworkPairInviteTest > theSecretIsZeroedOnCloseEvenAfterUse PASSED
+
+NetworkPairInviteTest > rejectsAmbiguousOrNonCanonicalInvitations PASSED
+
+NetworkPairInviteTest > parsesTheCanonicalInvitation PASSED
+
+NetworkPairingTest > aSavedPairIsSpentForTheNextScan PASSED
+
+NetworkPairingTest > dontMatchClosesTheDoorAndSavesNothing PASSED
+
+NetworkPairingTest > aGrantWithoutARecognitionKeyIsRefusedBeforeSaving PASSED
+
+NetworkPairingTest > anEarlyRefusalEndsWhileTheComparisonIsShown PASSED
+
+NetworkPairingTest > aPairReplyStillCarriesNoSecret PASSED
+
+NetworkPairingTest > aComparedGrantSavesOnlyAfterThePersonAccepts PASSED
+
+NetworkPairingTest > anOlderMacsImmediateGrantStillSaves PASSED
+
+NetworkPairingTest > anOfflinePeerIsRefusedWithoutADial PASSED
+
+NetworkPairingTest > aBlockedOpenThatWasRetiredNeverMintsOrSends PASSED
+
+PairedMacsTest > refusesARecordWithoutIdentityFields PASSED
+
+PairedMacsTest > savesAndLoadsAVerifiedMac PASSED
+
+PairedMacsTest > aMalformedStoreFailsClosedInsteadOfReadingEmpty PASSED
+
+PairedMacsTest > refusesAnUnverifiedNodeId PASSED
+
+PairedMacsTest > refusesARecordWhoseIdIsNotItsKey PASSED
+
+PairedMacsTest > doesNotReadAnotherAppsStore PASSED
+
+PairedMacsTest > anUnreadableFileFailsClosedInsteadOfReadingEmpty PASSED
+
+PairedMacsTest > forgetRemovesOnlyThatMac PASSED
+
+PairedMacsTest > aNewPinOnASavedNodeIsAConflict PASSED
+
+PairedMacsTest > aDurableWriteFailureIsReportedAndSavesNothing PASSED
+
+PairingCoordinatorTest > theDeadlineClosesTheAttemptOnce PASSED
+
+PairingCoordinatorTest > anEarlyDeclineSettlesOnceAndSavesNothing PASSED
+
+PairingCoordinatorTest > forgetAndResetReportTheirDurableOutcome PASSED
+
+PairingCoordinatorTest > aSupersededAttemptPublishesNoLateSuccess PASSED
+
+PairingCoordinatorTest > aFailedDurableWriteIsNotASuccess PASSED
+
+PairingCoordinatorTest > aStalePromptCannotAcceptTheNewerAttempt PASSED
+
+PairingCoordinatorTest > anExpiredOrMisaddressedInviteDoesNotChangeTheVisibleState PASSED
+
+PairingCoordinatorTest > onlyTheNewestQueuedAttemptRuns PASSED
+
+PairingCoordinatorTest > aBlockedOpenIsSettledByTheDeadlineAndMintsNothing PASSED
+
+PairingCoordinatorTest > aBlockedOpenIsSettledByCancel PASSED
+
+PairingCoordinatorTest > aCancelBeforeTheSaveWinsAndSavesNothing PASSED
+
+PairingCoordinatorTest > aComparedGrantSavesInsideTheFence PASSED
+
+PairingVectorsTest > x25519IsRfc7748 PASSED
+
+PairingVectorsTest > saveRulesFollowTheMethodAndTheComparison PASSED
+
+PairingVectorsTest > pakeGeneratorAndKeysMatchTheSwiftVectors PASSED
+
+PairingVectorsTest > sixDigitsMatchTheMacsVectors PASSED
+
+SessionDialerTest > aDoorWithoutTheSessionAlpnIsRefusedAndTheBridgeIsReleased PASSED
+
+SessionDialerTest > aWrongPinIsRefusedAndTheBridgeIsReleased PASSED
+
+SessionDialerTest > anUnknownPeerOrUnverifiedNodeHasNoPath PASSED
+
+SessionDialerTest > aDeadlineDuringTheEngineDialIsATimeoutAndReleasesTheLateBridge PASSED
+
+SessionDialerTest > dialsThePinnedMacOnTheSessionAlpnAndReleasesOnce PASSED
+
+SessionDialerTest > aMissingKeyNeverMintsOneForASession PASSED
+
+StrictJsonTest > ordinaryObjectsStillParse PASSED
+
+StrictJsonTest > duplicateKeysAreRejected PASSED
+
+BUILD SUCCESSFUL in 8s
+6 actionable tasks: 6 executed
+Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.6.1/userguide/configuration_cache_enabling.html
