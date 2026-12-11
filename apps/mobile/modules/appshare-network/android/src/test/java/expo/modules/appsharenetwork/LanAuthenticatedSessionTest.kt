@@ -34,11 +34,11 @@ class LanAuthenticatedSessionTest {
         attempt.open().use { session ->
           val socket = session.socketIfCurrent()
           assertNotNull(socket)
-          assertEquals(Tls.SESSION_ALPN, remote.get())
           val differentPin = pair.fingerprint.copyOf().apply { this[31] = (this[31].toInt() xor 1).toByte() }
           saved = saved.copy(fingerprint = differentPin)
           assertNull(session.socketIfCurrent())
           assertEquals(true, socket?.isClosed)
+          assertEquals(Tls.SESSION_ALPN, remote.get(10, TimeUnit.SECONDS))
         }
       }
     }
