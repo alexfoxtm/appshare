@@ -235,11 +235,6 @@ export function createAppShareNetworkManagement(
     return { kind: "status", status: statusFromReply(reply) };
   };
 
-  const readAccountStatus = async (): Promise<AppShareAccountStatus | null> => {
-    const next = await readStatus();
-    return next.kind === "status" ? next.status : null;
-  };
-
   const signOut = async (): Promise<AppShareSignOutResult> => {
     const native = resolveNative();
     if (typeof native?.call !== "function") return { kind: "unavailable" };
@@ -247,10 +242,19 @@ export function createAppShareNetworkManagement(
     if (!acknowledgement) return { kind: "failed", code: "invalid-reply", status: null };
     if (!acknowledgement.ok) {
       if (acknowledgement.error === "unsupported-os") return { kind: "unavailable" };
-      return { kind: "failed", code: acknowledgement.error, status: await readAccountStatus() };
+      const read = await readStatus();
+      // Keep an unavailable reread unavailable instead of collapsing it to a
+      // null status, so the page can settle straight to Unavailable.
+      if (read.kind === "unavailable") return { kind: "unavailable" };
+      return {
+        kind: "failed",
+        code: acknowledgement.error,
+        status: read.kind === "status" ? read.status : null,
+      };
     }
 
-    const status = await readAccountStatus();
+    const read = await readStatus();
+    const status = read.kind === "status" ? read.status : null;
     const ticket = acknowledgement.generation;
     if (ticket !== null && status !== null && status.generation !== null) {
       if (status.generation > ticket) {
@@ -268,6 +272,7 @@ export function createAppShareNetworkManagement(
 
     // Apple answers only {ok}, and Android can time out: a bare
     // acknowledgement is never completion evidence.
+    if (read.kind === "unavailable") return { kind: "unavailable" };
     if (ticket === null) {
       return status
         ? { kind: "not-signed-out", status }
@@ -285,13 +290,17 @@ export type PendingSignOutRecovery =
   | { readonly kind: "confirmed"; readonly status: AppShareAccountStatus }
   | { readonly kind: "failed"; readonly status: AppShareAccountStatus }
   | { readonly kind: "superseded"; readonly status: AppShareAccountStatus }
+  /** A ticketless acknowledgement can never be correlated; the request is settled, not claimed. */
+  | { readonly kind: "unconfirmed"; readonly status: AppShareAccountStatus }
   | { readonly kind: "waiting"; readonly status: AppShareAccountStatus };
 
 /**
  * Resolves a retained logout ticket against a status read. Only terminal
  * evidence at the exact generation confirms or fails it; a newer generation
  * is reported as superseded (authoritative, but not this request's success)
- * and anything else keeps waiting. `needsLogin` alone never confirms.
+ * and anything else keeps waiting. `needsLogin` alone never confirms. A
+ * ticketless acknowledgement (Apple's bare `{ok}`) settles as unconfirmed on
+ * any readable status, because no generation can attribute the outcome to it.
  */
 export function recoverPendingSignOut(
   generation: number | null,
@@ -300,7 +309,8 @@ export function recoverPendingSignOut(
   if (read.kind === "unavailable") return { kind: "unavailable" };
   if (read.kind === "failed") return { kind: "unreadable" };
   const status = read.status;
-  if (generation !== null && status.generation !== null) {
+  if (generation === null) return { kind: "unconfirmed", status };
+  if (status.generation !== null) {
     if (status.generation > generation) return { kind: "superseded", status };
     if (status.generation === generation) {
       if (isTerminalRemoval(status.signOutFailure)) return { kind: "confirmed", status };
