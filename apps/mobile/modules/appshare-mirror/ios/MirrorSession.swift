@@ -82,6 +82,8 @@ final class MirrorSession {
 
   private struct ConnectionOwner {
     var epoch = 0
+    /// The opaque route attempt that admitted this connection, if any.
+    var attempt: String?
     var admission: MirrorModuleLifecycle.Admission?
   }
 
@@ -114,9 +116,11 @@ final class MirrorSession {
   }
 
   @discardableResult
-  private func advanceEpoch(admission: MirrorModuleLifecycle.Admission? = nil) -> Int {
+  private func advanceEpoch(admission: MirrorModuleLifecycle.Admission? = nil,
+                            attempt: String? = nil) -> Int {
     connectionOwner.withLock { owner in
       owner.epoch += 1
+      owner.attempt = attempt
       owner.admission = admission
       return owner.epoch
     }
@@ -135,12 +139,20 @@ final class MirrorSession {
     return true
   }
 
-  func connect(macId: String, macName: String, admission: MirrorModuleLifecycle.Admission? = nil)
+  func connect(macId: String, macName: String, attempt: String? = nil,
+               admission: MirrorModuleLifecycle.Admission? = nil)
     async throws -> [String: String]
   {
     guard let transport else { throw MirrorModuleError.notConnected }
     if let failure = admission?.failure { throw failure }
-    let owner = advanceEpoch(admission: admission)
+    // Atomic admission: only an idle or closed session starts an attempt.
+    // A live connection (this route's or a newer viewer's) is never retired
+    // by a queued caller; the caller must wait for its own close.
+    switch connection {
+    case .idle, .closed: break
+    case .connecting, .connected, .reconnecting: throw MirrorModuleError.superseded
+    }
+    let owner = advanceEpoch(admission: admission, attempt: attempt)
     closing = false
     _ = retireConnection(error: .cancelled)
     connection = .connecting(macId: macId)
@@ -190,21 +202,27 @@ final class MirrorSession {
     }
   }
 
-  func disconnect(expectedEpoch: Int? = nil) async {
-    await closeConnection(expectedEpoch: expectedEpoch, reason: "userDisconnected")?.value
+  func disconnect(expectedEpoch: Int? = nil, expectedAttempt: String? = nil) async {
+    await closeConnection(expectedEpoch: expectedEpoch, reason: "userDisconnected",
+                          expectedAttempt: expectedAttempt)?.value
   }
 
-  func stopSharing(expectedEpoch: Int? = nil) async {
+  func stopSharing(expectedEpoch: Int? = nil, expectedAttempt: String? = nil) async {
     guard pendingShare != nil || runningPicture != nil else { return }
-    await closeConnection(expectedEpoch: expectedEpoch, reason: "userDisconnected")?.value
+    await closeConnection(expectedEpoch: expectedEpoch, reason: "userDisconnected",
+                          expectedAttempt: expectedAttempt)?.value
   }
 
   @discardableResult
   private func closeConnection(
     expectedEpoch: Int?, reason: String, message: String? = nil,
-    error: MirrorModuleError = .cancelled
+    error: MirrorModuleError = .cancelled, expectedAttempt: String? = nil
   ) -> Task<Void, Never>? {
-    guard !closing, expectedEpoch == nil || connectEpoch == expectedEpoch else { return nil }
+    let current = connectionOwner.withLock { $0 }
+    guard !closing,
+          expectedEpoch == nil || current.epoch == expectedEpoch,
+          expectedAttempt == nil || current.attempt == expectedAttempt
+    else { return nil }
     let macId: String
     switch connection {
     case let .connecting(id), let .connected(id, _, _), let .reconnecting(id, _): macId = id

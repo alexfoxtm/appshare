@@ -23,7 +23,9 @@ export function SavedMacMirrorSection() {
   useEffect(() => {
     let alive = true;
     void (async () => {
-      if (!(await isHomeMirrorAvailable())) return;
+      const available = await isHomeMirrorAvailable();
+      // Cancellation or the off gate wins: never read the saved list after.
+      if (!alive || !available) return;
       const saved = readSavedMacs();
       if (alive) setMacs(saved);
     })();

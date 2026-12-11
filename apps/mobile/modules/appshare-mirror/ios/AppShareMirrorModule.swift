@@ -56,7 +56,7 @@ public final class AppShareMirrorModule: Module {
 
     // MARK: - Connect (§4.2)
 
-    AsyncFunction("connect") { (macId: String, promise: Promise) in
+    AsyncFunction("connect") { (macId: String, attempt: String?, promise: Promise) in
       let requested = Self.lifecycle.admission(for: self.ownerID)
       Task { @MainActor in
         do {
@@ -71,7 +71,8 @@ public final class AppShareMirrorModule: Module {
           } else {
             admission = nil
           }
-          let result = try await store.session.connect(macId: macId, macName: macId, admission: admission)
+          let result = try await store.session.connect(
+            macId: macId, macName: macId, attempt: attempt, admission: admission)
           promise.resolve(result)
         } catch {
           let failure = MirrorModuleError.connectFailure(error)
@@ -80,9 +81,11 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
-    AsyncFunction("disconnect") { (promise: Promise) in
+    AsyncFunction("disconnect") { (options: [String: Any]?, promise: Promise) in
       Task { @MainActor in
-        if self.ownsSession { await self.session.disconnect() }
+        if self.ownsSession {
+          await self.session.disconnect(expectedAttempt: options?["attempt"] as? String)
+        }
         promise.resolve()
       }
     }
@@ -161,9 +164,11 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
-    AsyncFunction("stopSharing") { (promise: Promise) in
+    AsyncFunction("stopSharing") { (options: [String: Any]?, promise: Promise) in
       Task { @MainActor in
-        if self.ownsSession { await self.session.stopSharing() }
+        if self.ownsSession {
+          await self.session.stopSharing(expectedAttempt: options?["attempt"] as? String)
+        }
         promise.resolve()
       }
     }

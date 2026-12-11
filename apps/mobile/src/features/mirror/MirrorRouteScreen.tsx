@@ -28,6 +28,7 @@ export function MirrorRouteScreen(props: {
 
   return (
     <MirrorStage
+      key={props.route.params.macId}
       macId={props.route.params.macId}
       active={isFocused && appActive}
       onClose={() => {
