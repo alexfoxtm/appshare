@@ -11,6 +11,7 @@ import { RelayConnectionTarget } from "./model.ts";
 
 import * as ConnectionResolver from "./resolver.ts";
 import * as ConnectionDriver from "./driver.ts";
+import * as AppShareDriver from "./appshareDriver.ts";
 import * as EnvironmentRegistry from "./registry.ts";
 import * as ConnectionOnboarding from "./onboarding.ts";
 import { connectionRoutes, hasRelayRoute, isRelayLearnedRoute } from "./routes.ts";
@@ -157,6 +158,30 @@ export function layerWithOptions(options: ConnectionLayerOptions) {
       ),
     ),
   );
+  return layerWithDriver(options, layerDriver);
+}
+
+/**
+ * The fork's connection graph. It keeps the registry, supervisor and pairing
+ * services the app is built on, but its driver reaches the Mac through the
+ * AppShare embedded network seam instead of the upstream server's routes.
+ */
+export function layerWithAppShare(options: ConnectionLayerOptions) {
+  const layerDriver = AppShareDriver.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        RpcSession.layer(options),
+        Layer.succeed(ConnectionDriver.ConnectionRouteOrder, options.routeOrder ?? "responsive"),
+      ),
+    ),
+  );
+  return layerWithDriver(options, layerDriver);
+}
+
+function layerWithDriver<E, R>(
+  options: ConnectionLayerOptions,
+  layerDriver: Layer.Layer<ConnectionDriver.ConnectionDriver, E, R>,
+) {
   const layerRegistry = EnvironmentRegistry.layer.pipe(Layer.provide(layerDriver));
   const layerOnboarding = ConnectionOnboarding.layer.pipe(Layer.provide(layerRegistry));
   const layerConnectionServices = Layer.mergeAll(
