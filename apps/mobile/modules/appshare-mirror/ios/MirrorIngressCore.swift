@@ -1,20 +1,7 @@
 import Foundation
 
-/// Testable core of the live picture ingress (W3). Pure Foundation: no
-/// UIKit, session, transport or decoder imports, so the macOS offline
-/// harness exercises the real admission logic.
-///
-/// The traveling grant is captured once at wire-header admission and carried
-/// with every frame through payload reads. This core never rereads a newer
-/// grant: admission, decode submission and acceptance all use the traveling
-/// grant. A regrant or revoke that lands after admission cannot redirect
-/// the in-flight frame.
-///
-/// One attachment identity: every attach of a new grant mints a fresh nonce.
-/// Media, cleanup and ACKs carry (tag, nonce); anything with a stale nonce
-/// is rejected — including across a same-grant rehost, which mints a fresh
-/// nonce for the same tag. Duplicate attach of the currently attached grant
-/// is idempotent and keeps the existing nonce.
+/// One immutable attachment per session grant. The nonce additionally fences
+/// local callbacks. Moving the surface between views preserves both identities.
 final class MirrorIngressAdmission {
   struct Binding: Equatable {
     let tag: MirrorPictureGrantTag
@@ -24,13 +11,20 @@ final class MirrorIngressAdmission {
   private let lock = NSLock()
   private var bound: Binding?
   private var nextNonce: UInt64 = 0
+  // An ingress serves one session. Share generations increase for that
+  // session's lifetime, even across reconnects; an owner can never go back.
+  private var highest: MirrorPictureGrantTag?
 
   /// Attach a grant. Idempotent: re-attaching the current tag returns the
   /// existing binding (same nonce, nothing reset).
-  func attach(tag: MirrorPictureGrantTag) -> Binding {
+  func attach(tag: MirrorPictureGrantTag) -> Binding? {
     lock.withLock {
       if let bound, bound.tag == tag { return bound }
-      nextNonce &+= 1
+      if let highest {
+        guard tag.owner >= highest.owner, tag.generation > highest.generation else { return nil }
+      }
+      highest = tag
+      nextNonce += 1
       let binding = Binding(tag: tag, nonce: nextNonce)
       bound = binding
       return binding
@@ -63,7 +57,7 @@ final class MirrorIngressAdmission {
   /// Conditional revoke: only clears when the expected (tag, nonce) pair
   /// is still the current attachment. A stale detach — old grant or old
   /// nonce — returns false and changes nothing, so it can never clear a
-  /// replacement or a same-grant rehost.
+  /// replacement. A host move leaves the binding untouched.
   @discardableResult
   func revoke(expectedTag: MirrorPictureGrantTag, expectedNonce: UInt64) -> Bool {
     lock.withLock {
@@ -74,17 +68,8 @@ final class MirrorIngressAdmission {
   }
 }
 
-/// The kind-44 hook bound to the originating whole attachment (W3 R3).
-///
-/// The sender installed into the decoder captures the full binding. On fire
-/// it revalidates the binding against the admission, then passes the
-/// originating identity — tag and nonce — to the downstream writer. The
-/// downstream is the future immutable link writer, which checks the
-/// identity again at serialized write admission; a replacement link never
-/// receives a retired ask. The downstream sends nothing else, and nothing
-/// today (no socket changes): the default is absent. The decoder's own
-/// coalesced ask gate (generation + chain currency) runs first; this gate
-/// adds attachment binding and handoff safety.
+/// The decoder's recovery hook forwards the originating binding to the session
+/// writer, which checks it again when the owned link admits the write.
 final class MirrorKeyframeGate {
   private let lock = NSLock()
   private weak var admission: MirrorIngressAdmission?
