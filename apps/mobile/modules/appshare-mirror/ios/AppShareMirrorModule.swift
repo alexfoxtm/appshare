@@ -8,7 +8,13 @@ import ExpoModulesCore
 /// Session calls run on the main actor (see `MirrorSession`): the session
 /// calls the view from there, and the view reads the session state there too.
 public final class AppShareMirrorModule: Module {
+  private let ownerID = UUID()
   @MainActor private var session: MirrorSession { MirrorSessionStore.shared.session }
+
+  @MainActor private var ownsSession: Bool {
+    let store = MirrorSessionStore.shared
+    return store.home == nil || store.moduleOwner == ownerID
+  }
 
   public func definition() -> ModuleDefinition {
     Name("AppShareMirror")
@@ -43,6 +49,7 @@ public final class AppShareMirrorModule: Module {
       // stands in so the state machine is testable without the store.
       Task { @MainActor in
         do {
+          guard self.ownsSession else { throw MirrorModuleError.cancelled }
           let result = try await self.session.connect(macId: macId, macName: macId)
           promise.resolve(result)
         } catch let error as MirrorModuleError {
@@ -55,7 +62,7 @@ public final class AppShareMirrorModule: Module {
 
     AsyncFunction("disconnect") { (promise: Promise) in
       Task { @MainActor in
-        await self.session.disconnect()
+        if self.ownsSession { await self.session.disconnect() }
         promise.resolve()
       }
     }
@@ -77,6 +84,7 @@ public final class AppShareMirrorModule: Module {
     AsyncFunction("shareScreen") { (options: [String: Any]?, promise: Promise) in
       Task { @MainActor in
         do {
+          guard self.ownsSession else { throw MirrorModuleError.cancelled }
           let displayId = options?["displayId"] as? String
           let control = options?["control"] as? Bool
           try await self.session.shareScreen(displayId: displayId, control: control)
@@ -135,7 +143,7 @@ public final class AppShareMirrorModule: Module {
 
     AsyncFunction("stopSharing") { (promise: Promise) in
       Task { @MainActor in
-        await self.session.stopSharing()
+        if self.ownsSession { await self.session.stopSharing() }
         promise.resolve()
       }
     }
@@ -198,12 +206,37 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
-    OnCreate {
+    OnCreate { [weak self] in
       // The observer properties are main-actor isolated: install them there.
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        let store = MirrorSessionStore.shared
+        let replacing = store.home != nil && store.moduleOwner != nil && store.moduleOwner != self.ownerID
+        store.moduleOwner = self.ownerID
+        if replacing { await store.session.disconnect() }
+        guard store.moduleOwner == self.ownerID else { return }
+        store.session.onConnection = { [weak self] state in self?.sendConnection(state) }
+        store.session.onShare = { [weak self] state in self?.sendShare(state) }
+        store.session.onSources = { [weak self] state in self?.sendSources(state) }
+      }
+    }
+
+    OnDestroy {
+      let owner = self.ownerID
       Task { @MainActor in
-        self.session.onConnection = { [weak self] state in self?.sendConnection(state) }
-        self.session.onShare = { [weak self] state in self?.sendShare(state) }
-        self.session.onSources = { [weak self] state in self?.sendSources(state) }
+        let store = MirrorSessionStore.shared
+        guard store.moduleOwner == owner else { return }
+        store.moduleOwner = nil
+        if store.home != nil { await store.session.disconnect() }
+      }
+    }
+
+    OnAppEntersBackground {
+      let owner = self.ownerID
+      Task { @MainActor in
+        let store = MirrorSessionStore.shared
+        guard store.home != nil, store.moduleOwner == owner else { return }
+        await store.session.disconnect()
       }
     }
   }

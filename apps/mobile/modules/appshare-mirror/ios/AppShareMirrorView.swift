@@ -82,6 +82,7 @@ final class AppShareMirrorView: ExpoView {
 
   @MainActor
   private var canAttachToSession: Bool {
+    if liveSession == nil, MirrorSessionStore.shared.home != nil { return false }
     let host = session.liveViewHost
     return (host == nil || host === self) && liveSurface?.isIntendedHost(self) != false
   }
@@ -137,10 +138,15 @@ final class AppShareMirrorView: ExpoView {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    // A view put back in a window with no prop change never runs
-    // OnViewDidUpdateProps again: attach when the window is not nil so the
-    // session callbacks are registered again.
-    if window == nil { detach() } else { attach() }
+    MainActor.assumeIsolated {
+      if let home = MirrorSessionStore.shared.home {
+        home.windowChanged(for: self)
+      } else if window == nil {
+        detach()
+      } else {
+        attach()
+      }
+    }
   }
 
   // MARK: - State
@@ -757,6 +763,13 @@ final class AppShareMirrorView: ExpoView {
 @MainActor
 final class MirrorSessionStore {
   static let shared = MirrorSessionStore()
-  let session = MirrorSession()
-  private init() {}
+  let session = MirrorSession(viewOnly: true)
+  let home: MirrorHomeBinding?
+  var moduleOwner: UUID?
+
+  private init() {
+    home = MirrorHomeBinding.install(
+      session: session, info: Bundle.main.infoDictionary ?? [:], device: UIDevice.current.model,
+      dial: MirrorHomeBinding.dial)
+  }
 }

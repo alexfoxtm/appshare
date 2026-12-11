@@ -3,7 +3,36 @@ import Network
 
 /// The dialer transfers one ready, authenticated paired-LAN connection with no app bytes exchanged.
 /// It owns any resources that it has not yet returned, including when its deadline or task expires.
-typealias MirrorLocalDialer = @MainActor (String, ContinuousClock.Instant) async throws -> NWConnection
+typealias MirrorLocalDialer = @MainActor (
+  String, ContinuousClock.Instant, @escaping @Sendable () -> Bool
+) async throws -> MirrorAuthenticatedConnection
+
+final class MirrorAuthenticatedConnection: @unchecked Sendable {
+  let connection: NWConnection
+  let isCurrent: @Sendable () -> Bool
+  private let lock = NSLock()
+  private var dispose: (@Sendable () -> Void)?
+
+  init(
+    connection: NWConnection, isCurrent: @escaping @Sendable () -> Bool = { true },
+    close: @escaping @Sendable () -> Void
+  ) {
+    self.connection = connection
+    self.isCurrent = isCurrent
+    self.dispose = close
+  }
+
+  func close() {
+    let close = lock.withLock {
+      let close = dispose
+      dispose = nil
+      return close
+    }
+    close?()
+  }
+
+  deinit { close() }
+}
 
 struct MirrorNegotiatedHello: Encodable {
   var appVersion: String?
@@ -36,6 +65,7 @@ enum MirrorLiveTransportError: Error {
 @MainActor
 final class MirrorLiveTransport: MirrorTransport {
   private let dial: MirrorLocalDialer
+  private let isCurrentOwner: @Sendable (Int) -> Bool
   private let hello: MirrorNegotiatedHello
   private let pictureSink: MirrorLivePictureSink?
   private let openTimeout: Duration
@@ -43,11 +73,12 @@ final class MirrorLiveTransport: MirrorTransport {
 
   init(
     dial: @escaping MirrorLocalDialer, hello: MirrorNegotiatedHello,
-    pictureSink: MirrorLivePictureSink? = nil,
+    pictureSink: MirrorLivePictureSink? = nil, isCurrentOwner: @escaping @Sendable (Int) -> Bool = { _ in true },
     openTimeout: Duration = .seconds(8), writeTimeout: Duration = .seconds(3)
   ) {
     self.dial = dial
     self.hello = hello
+    self.isCurrentOwner = isCurrentOwner
     self.pictureSink = pictureSink
     self.openTimeout = openTimeout
     self.writeTimeout = writeTimeout
@@ -61,9 +92,10 @@ final class MirrorLiveTransport: MirrorTransport {
     let payload = try JSONEncoder().encode(hello)
     let deadline = ContinuousClock.now.advanced(by: openTimeout)
     let attempt = MirrorLiveDialAttempt()
+    let isCurrent: @Sendable () -> Bool = { [isCurrentOwner] in isCurrentOwner(owner) }
     let connection = try await withTaskCancellationHandler {
       try Task.checkCancellation()
-      return try await attempt.open(dial, macId: macId, deadline: deadline)
+      return try await attempt.open(dial, macId: macId, deadline: deadline, isCurrent: isCurrent)
     } onCancel: {
       Task { @MainActor in attempt.finish(.failure(CancellationError())) }
     }
@@ -71,8 +103,9 @@ final class MirrorLiveTransport: MirrorTransport {
       connection: connection, owner: owner, writeTimeout: writeTimeout,
       pictureSink: pictureSink, onMessage: onMessage, onClose: onClose)
     do {
-      try await link.sendHello(payload, deadline: deadline)
+      try await link.sendHello(payload, deadline: deadline) { isCurrent() && connection.isCurrent() }
       try Task.checkCancellation()
+      guard isCurrent() else { throw MirrorLiveTransportError.unauthorized }
       link.startReading()
       return link
     } catch {
@@ -84,17 +117,18 @@ final class MirrorLiveTransport: MirrorTransport {
 
 @MainActor
 private final class MirrorLiveDialAttempt {
-  private var continuation: CheckedContinuation<NWConnection, Error>?
+  private var continuation: CheckedContinuation<MirrorAuthenticatedConnection, Error>?
   private var worker: Task<Void, Never>?
   private var timer: Task<Void, Never>?
 
-  func open(_ dial: @escaping MirrorLocalDialer, macId: String, deadline: ContinuousClock.Instant)
-    async throws -> NWConnection
-  {
+  func open(
+    _ dial: @escaping MirrorLocalDialer, macId: String, deadline: ContinuousClock.Instant,
+    isCurrent: @escaping @Sendable () -> Bool
+  ) async throws -> MirrorAuthenticatedConnection {
     try await withCheckedThrowingContinuation { continuation in
       self.continuation = continuation
       worker = Task {
-        do { finish(.success(try await dial(macId, deadline))) }
+        do { finish(.success(try await dial(macId, deadline, isCurrent))) }
         catch { finish(.failure(error)) }
       }
       timer = Task {
@@ -105,9 +139,9 @@ private final class MirrorLiveDialAttempt {
     }
   }
 
-  func finish(_ result: Result<NWConnection, Error>) {
+  func finish(_ result: Result<MirrorAuthenticatedConnection, Error>) {
     guard let continuation else {
-      if case let .success(connection) = result { connection.forceCancel() }
+      if case let .success(connection) = result { connection.close() }
       return
     }
     self.continuation = nil
@@ -150,7 +184,8 @@ private final class MirrorLiveSocket: MirrorLink {
   private static let headerLength = 14
   private static let maxClientPayload = 1 << 20
 
-  private let connection: NWConnection
+  private let authenticated: MirrorAuthenticatedConnection
+  private var connection: NWConnection { authenticated.connection }
   private let owner: Int
   private let writeTimeout: Duration
   private let pictureSink: MirrorLivePictureSink?
@@ -163,11 +198,11 @@ private final class MirrorLiveSocket: MirrorLink {
   private var closed = false
 
   init(
-    connection: NWConnection, owner: Int, writeTimeout: Duration,
+    connection: MirrorAuthenticatedConnection, owner: Int, writeTimeout: Duration,
     pictureSink: MirrorLivePictureSink?, onMessage: @escaping @MainActor (MirrorInbound) -> Void,
     onClose: @escaping @MainActor (MirrorGoodbye) -> Void
   ) {
-    self.connection = connection
+    self.authenticated = connection
     self.owner = owner
     self.writeTimeout = writeTimeout
     self.pictureSink = pictureSink
@@ -175,8 +210,10 @@ private final class MirrorLiveSocket: MirrorLink {
     self.onClose = onClose
   }
 
-  func sendHello(_ payload: Data, deadline: ContinuousClock.Instant) async throws {
-    try await write(kind: .hello, payload: payload, deadline: deadline, authorize: { true })
+  func sendHello(
+    _ payload: Data, deadline: ContinuousClock.Instant, authorize: @escaping @MainActor () -> Bool
+  ) async throws {
+    try await write(kind: .hello, payload: payload, deadline: deadline, authorize: authorize)
   }
 
   func startReading() {
@@ -305,7 +342,7 @@ private final class MirrorLiveSocket: MirrorLink {
   private func terminate(_ error: Error) -> Bool {
     guard !closed else { return false }
     closed = true
-    connection.forceCancel()
+    authenticated.close()
     timer?.cancel()
     timer = nil
     active?.completion.resume(throwing: error)
