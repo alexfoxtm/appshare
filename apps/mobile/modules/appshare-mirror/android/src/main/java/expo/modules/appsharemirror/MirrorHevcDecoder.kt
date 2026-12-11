@@ -13,7 +13,6 @@ import android.view.Surface
 import java.nio.ByteBuffer
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 
@@ -73,7 +72,7 @@ sealed class MirrorDecoderError {
  */
 class MirrorHevcDecoder(
   private val main: Handler = Handler(Looper.getMainLooper()),
-) : MirrorFrameDecoder {
+) : MirrorFrameDecoder, MirrorSurfaceSink<Surface> {
   private val lock = Any()
   private val tokens = OwnerTokens()
   private val driver = DriverLane()
@@ -87,6 +86,10 @@ class MirrorHevcDecoder(
   private var outputSize: MirrorGeometry.Size? = null
   private var lastPresentationUs = 0L
   private var lastAskAt: Long? = null
+  private var ended = false
+
+  /** Release failures per Surface attachment until its final detach fence. */
+  private val releaseFailures = ReleaseLedger()
 
   @Volatile
   private var picture: MirrorGeometry.Size? = null
@@ -134,6 +137,7 @@ class MirrorHevcDecoder(
     var recoveryCheck: Runnable? = null
     var firstReported = false
     var lastSize: MirrorGeometry.Size? = null
+    var lastRenderedUs = Long.MIN_VALUE
     var consecutiveErrors = 0
     var recoverableErrors = 0
     var inputThread: Thread? = null
@@ -146,13 +150,16 @@ class MirrorHevcDecoder(
    * Starts one share, retiring the previous one: codec, queued work,
    * parameter sets and readiness. The Surface attachment is untouched.
    */
-  fun beginShare(share: Any) = synchronized(lock) {
-    tokens.beginShare(share)
-    retireLocked(clearSets = true, completion = null)
+  override fun beginShare(share: Any) {
+    synchronized(lock) {
+      if (ended) return
+      tokens.beginShare(share)
+      retireLocked(clearSets = true, completion = null)
+    }
   }
 
   /** Ends [share] if it is still the current one; a late old end does nothing. */
-  fun endShare(share: Any): Boolean = synchronized(lock) {
+  override fun endShare(share: Any): Boolean = synchronized(lock) {
     if (!tokens.endShare(share)) return false
     retireLocked(clearSets = true, completion = null)
     true
@@ -163,7 +170,8 @@ class MirrorHevcDecoder(
    * codec and reconfigures, even when Android hands back the same Surface
    * object; an identical token and object is a no-op.
    */
-  fun attachSurface(attachment: Any, surface: Surface): Boolean = synchronized(lock) {
+  override fun attachSurface(attachment: Any, surface: Surface): Boolean = synchronized(lock) {
+    if (ended) return false
     val changed = tokens.attachSurface(attachment)
     if (!changed && this.surface === surface) return false
     this.surface = surface
@@ -180,9 +188,9 @@ class MirrorHevcDecoder(
    * or the release work could not be scheduled (the driver is shut down):
    * nothing was promised and the completion will not run.
    */
-  fun detachSurface(
+  override fun detachSurface(
     attachment: Any,
-    onDetached: ((released: Boolean) -> Unit)? = null,
+    onDetached: ((released: Boolean) -> Unit)?,
   ): Boolean = synchronized(lock) {
     if (!tokens.isSurface(attachment)) return false
     tokens.detachSurface(attachment)
@@ -190,13 +198,17 @@ class MirrorHevcDecoder(
     retireLocked(clearSets = false, completion = onDetached)
   }
 
+  /** Convenience for callers that do not need the detach completion. */
+  fun detachSurface(attachment: Any): Boolean = detachSurface(attachment, null)
+
   /**
    * Ends the decoder. The codec is released off-lock; [onReleased] runs on
    * main after it, with true when release succeeded, and only then may the
    * caller release the Surface. Queued driver work finishes first. False
    * means the completion could not be scheduled (already shut down).
    */
-  fun shutdown(onReleased: ((released: Boolean) -> Unit)? = null): Boolean = synchronized(lock) {
+  override fun shutdown(onReleased: ((released: Boolean) -> Unit)?): Boolean = synchronized(lock) {
+    ended = true
     tokens.clear()
     surface = null
     val scheduled = retireLocked(clearSets = true, completion = onReleased)
@@ -207,6 +219,9 @@ class MirrorHevcDecoder(
     driver.shutdown()
     scheduled
   }
+
+  /** Convenience for callers that do not need the release completion. */
+  fun shutdown(): Boolean = shutdown(null)
 
   // MARK: - Input
 
@@ -260,20 +275,27 @@ class MirrorHevcDecoder(
       if (!tokens.isShare(share)) return false
       sets ?: return false
     }
+    // One validated split decides every boundary the codec will see: Annex B
+    // conversion, in-band parameter-set inspection and IRAP recognition all
+    // read the same NAL list, so they cannot disagree about the unit.
+    val units = MirrorHevc.nalUnits(payload, params.nalLength) ?: run {
+      synchronized(lock) { if (tokens.isShare(share) && sets === params) owner?.let { loseSyncLocked(it) } }
+      return false
+    }
     // Conversion allocates; it runs outside the lock. Admission is rechecked
     // on the parameter-set identity and share token, not the codec
     // generation: a Surface swap must not drop a fresh keyframe.
-    val annexB = MirrorHevc.toAnnexB(payload, params.nalLength) ?: run {
+    val annexB = MirrorHevc.toAnnexB(payload, units) ?: run {
       synchronized(lock) { if (tokens.isShare(share) && sets === params) owner?.let { loseSyncLocked(it) } }
       return false
     }
     // In-band VPS/SPS/PPS that differ from the tracked kind 0 would change the
     // codec's configuration behind it: refuse the unit and recover.
-    if (MirrorHevc.untrackedParameterSets(payload, params.nalLength, params)) {
+    if (MirrorHevc.untrackedParameterSets(payload, units, params)) {
       synchronized(lock) { if (tokens.isShare(share) && sets === params) owner?.let { loseSyncLocked(it) } }
       return false
     }
-    val isKeyframe = keyframe ?: MirrorHevc.hasIrap(payload, params.nalLength)
+    val isKeyframe = keyframe ?: MirrorHevc.hasIrap(payload, units)
     synchronized(lock) {
       if (!tokens.isShare(share) || sets !== params) return false
       val active = owner ?: return false
@@ -309,8 +331,11 @@ class MirrorHevcDecoder(
     completion: ((Boolean) -> Unit)?,
   ): Boolean {
     if (target == null) {
-      if (completion == null) return true
-      return driver.execute { main.post { completion(true) } }
+      if (completion == null) return !driver.isShutdown()
+      // Nothing is installed, but an earlier borrower may have failed to
+      // release a Surface. The driver is serial, so this reads every release
+      // outcome recorded before this fence.
+      return driver.execute { main.post { completion(!releaseFailures.any()) } }
     }
     return driver.execute { releaseOnDriver(target, completion) }
   }
@@ -345,7 +370,16 @@ class MirrorHevcDecoder(
           candidate.configure(format, snapshot.surface, null, 0)
         },
         start = { it.start() },
-        release = { it.release() },
+        release = { failed ->
+          try {
+            failed.release()
+          } catch (error: Exception) {
+            // A refused candidate that cannot be released may still hold the
+            // Surface: the attachment's later detach must not report success.
+            releaseFailures.record(snapshot.attachment)
+            throw error
+          }
+        },
       )) {
         is DecoderOpen.Started -> {
           opened = result.codec
@@ -386,7 +420,10 @@ class MirrorHevcDecoder(
     }
     if (stale) {
       runCatching { codec.stop() }.onFailure { Log.w(TAG, "stale stop: $it") }
-      runCatching { codec.release() }.onFailure { Log.w(TAG, "stale release: $it") }
+      runCatching { codec.release() }.onFailure {
+        Log.w(TAG, "stale release: $it")
+        releaseFailures.record(snapshot.attachment)
+      }
       return
     }
     val target = installed ?: return
@@ -408,7 +445,20 @@ class MirrorHevcDecoder(
       if (stopError != null) Log.w(TAG, "stop: $stopError")
       val releaseError = runCatching { target.codec.release() }.exceptionOrNull()
       if (releaseError != null) Log.w(TAG, "release: $releaseError")
-      released = releaseError == null
+      val clean = releaseError == null
+      if (completion != null) {
+        // The final fence for this attachment: an earlier borrower whose
+        // release failed means the Surface may still be referenced.
+        val priorFailure = releaseFailures.consume(target.surfaceToken)
+        released = clean && !priorFailure
+        // A false completion means the caller keeps the Surface; the
+        // unresolved failure must survive for the next fence to see it.
+        if (!released) releaseFailures.record(target.surfaceToken)
+      } else if (!clean) {
+        // No completion was asked for (a share ended, a codec was replaced):
+        // remember the failure for the attachment's eventual detach.
+        releaseFailures.record(target.surfaceToken)
+      }
     }
     if (completion != null) main.post { completion(released) }
   }
@@ -500,17 +550,22 @@ class MirrorHevcDecoder(
               continue
             }
             buffer.put(unit.data)
-            owner.codec.queueInputBuffer(
-              index,
-              0,
-              unit.data.size,
-              unit.presentationUs,
-              if (unit.keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0,
-            )
-            // Actual admission: the epoch is stamped here, not when the
-            // output later leaves the codec, so pre-loss pictures can never
-            // clear a newer ask.
-            owner.ledger.onInputAdmitted(unit.presentationUs, unit.keyframe)
+            // Record admission before the codec can render the frame: a fast
+            // rendered callback must find its correlation entry instead of
+            // being discarded. The entry is rolled back if submission fails.
+            owner.ledger.onInputAdmitted(unit.presentationUs, unit.keyframe, take.chain)
+            try {
+              owner.codec.queueInputBuffer(
+                index,
+                0,
+                unit.data.size,
+                unit.presentationUs,
+                if (unit.keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0,
+              )
+            } catch (error: Exception) {
+              owner.ledger.discard(unit.presentationUs)
+              throw error
+            }
           } catch (error: Exception) {
             if (owner.revoked) return
             handleCodecError(owner, error)
@@ -563,21 +618,23 @@ class MirrorHevcDecoder(
             // A platform call and its parsing stay off the shared lock; only
             // the bounded result is published under it.
             val format = owner.codec.outputFormat
-            val width = cropWidth(format)
-            val height = cropHeight(format)
-            val bounded = width in 1..MirrorHevc.MAX_DIMENSION &&
-              height in 1..MirrorHevc.MAX_DIMENSION &&
-              width.toLong() * height.toLong() <= MirrorHevc.MAX_CODED_PIXELS
-            var formatError: MirrorDecoderError? = null
-            synchronized(lock) {
-              if (!isCurrentLocked(owner)) return@synchronized
-              if (bounded) {
-                outputSize = MirrorGeometry.Size(width.toDouble(), height.toDouble())
-              } else {
-                formatError = MirrorDecoderError.CodecFailed(true, 0, "output size ${width}x$height")
+            val parsed = parseOutputSize(format)
+            if (parsed == null) {
+              fail(
+                owner,
+                MirrorDecoderError.CodecFailed(
+                  true,
+                  0,
+                  "output size ${format.intOrNull(MediaFormat.KEY_WIDTH)}x" +
+                    "${format.intOrNull(MediaFormat.KEY_HEIGHT)}",
+                ),
+              )
+            } else {
+              synchronized(lock) {
+                if (!isCurrentLocked(owner)) return@synchronized
+                outputSize = parsed
               }
             }
-            formatError?.let { fail(owner, it) }
           }
         }
       } catch (error: Exception) {
@@ -587,23 +644,26 @@ class MirrorHevcDecoder(
     }
   }
 
-  private fun cropWidth(format: MediaFormat): Int =
-    if (format.containsKey("crop-right") && format.containsKey("crop-left")) {
-      format.getInteger("crop-right") - format.getInteger("crop-left") + 1
-    } else if (format.containsKey(MediaFormat.KEY_WIDTH)) {
-      format.getInteger(MediaFormat.KEY_WIDTH)
-    } else {
-      0
-    }
+  /**
+   * The output picture from a codec format, or null when it cannot be trusted.
+   * The coded size is checked first, then crop bounds must be ordered and
+   * contained in it, and every sum is widened: `right - left + 1` in Int can
+   * wrap, and a small crop must not mask an invalid coded size.
+   */
+  private fun parseOutputSize(format: MediaFormat): MirrorGeometry.Size? = validatedOutputSize(
+    codedWidth = format.intOrNull(MediaFormat.KEY_WIDTH),
+    codedHeight = format.intOrNull(MediaFormat.KEY_HEIGHT),
+    cropLeft = format.intOrNull("crop-left"),
+    cropRight = format.intOrNull("crop-right"),
+    cropTop = format.intOrNull("crop-top"),
+    cropBottom = format.intOrNull("crop-bottom"),
+  )
 
-  private fun cropHeight(format: MediaFormat): Int =
-    if (format.containsKey("crop-bottom") && format.containsKey("crop-top")) {
-      format.getInteger("crop-bottom") - format.getInteger("crop-top") + 1
-    } else if (format.containsKey(MediaFormat.KEY_HEIGHT)) {
-      format.getInteger(MediaFormat.KEY_HEIGHT)
-    } else {
-      0
-    }
+  private fun MediaFormat.intOrNull(key: String): Int? = try {
+    if (containsKey(key)) getInteger(key) else null
+  } catch (_: Exception) {
+    null
+  }
 
   // MARK: - Rendered acknowledgment
 
@@ -633,9 +693,15 @@ class MirrorHevcDecoder(
     var first = false
     var size: MirrorGeometry.Size? = null
     var callback: ((MirrorGeometry.Size) -> Unit)? = null
-    var share: Any? = null
     synchronized(lock) {
+      // Exact owner: the codec, the share and the Surface attachment this
+      // callback belongs to must all still be the current ones. A callback
+      // from a replaced share or attachment changes nothing.
       if (!isCurrentLocked(owner)) return
+      // The codec reports frames in order; a duplicate, batched or late
+      // callback never rewinds the acknowledgment.
+      if (presentationUs <= owner.lastRenderedUs) return
+      owner.lastRenderedUs = presentationUs
       // Progress on the post-loss chain only: the ledger stamped this pts at
       // input admission, so a picture from before the loss cannot clear it.
       if (!owner.ledger.onRendered(presentationUs)) return
@@ -644,7 +710,6 @@ class MirrorHevcDecoder(
       val current = outputSize
         ?: spsSize?.let { MirrorGeometry.Size(it.width.toDouble(), it.height.toDouble()) }
         ?: return
-      share = tokens.shareOwner
       if (!owner.firstReported) {
         owner.firstReported = true
         owner.lastSize = current
@@ -663,7 +728,7 @@ class MirrorHevcDecoder(
     val recipient = callback ?: return
     main.post {
       val current = synchronized(lock) {
-        isCurrentLocked(owner) && tokens.isShare(share) &&
+        isCurrentLocked(owner) &&
           (if (first) onFirstFrame else onPictureSizeChanged) === recipient
       }
       if (current) recipient.invoke(delivered)
@@ -688,8 +753,10 @@ class MirrorHevcDecoder(
 
   private fun loseSyncLocked(owner: CodecOwner) {
     if (!isCurrentLocked(owner)) return
-    owner.ledger.onLoss()
-    owner.feed.onParameterSets()
+    // The chain moves before the ledger records the loss: a keyframe already
+    // polled by the feeder carries the old chain and cannot arm the floor.
+    val chain = owner.feed.onParameterSets()
+    owner.ledger.onLoss(chain)
     owner.recovery.onLoss(SystemClock.uptimeMillis(), 0)
     scheduleRecoveryLocked(owner)
   }
@@ -852,7 +919,8 @@ class MirrorHevcDecoder(
   }
 
   private fun isCurrentLocked(candidate: CodecOwner): Boolean =
-    owner === candidate && !candidate.revoked
+    owner === candidate && !candidate.revoked &&
+      tokens.isShare(candidate.share) && tokens.isSurface(candidate.surfaceToken)
 
   private data class ConfigureSnapshot(
     val surface: Surface,
@@ -892,35 +960,53 @@ internal class AccessUnit(val data: ByteArray, val keyframe: Boolean, val presen
  * One codec's own bounded feed: capacity, byte budget, keyframe gating and a
  * close that wakes a waiting feeder. Being per codec is what stops a retired
  * feeder from taking the replacement's keyframe.
+ *
+ * Every queued unit is stamped with the queue's loss chain when it is
+ * offered. A loss (parameter sets, overflow, close of the reference chain)
+ * bumps the chain and empties the queue under the same monitor, so a unit
+ * polled before the loss can never clear the wait or arm the render floor
+ * after it. Dequeue, byte accounting, reset and offer all run under that one
+ * monitor: a concurrent reset cannot leave [queuedBytes] understated.
  */
 internal class FeedQueue(private val capacity: Int, private val byteBudget: Int) {
   sealed interface Take {
-    data class Frame(val unit: AccessUnit) : Take
+    /** [chain] is the loss chain the unit was offered in. */
+    data class Frame(val unit: AccessUnit, val chain: Int) : Take
     data object Empty : Take
     data object Closed : Take
   }
 
   enum class Offer { QUEUED, OVERFLOW, CLOSED }
 
-  private val queue = LinkedBlockingQueue<Any>(capacity)
-  private val closedMarker = Any()
+  private class Queued(val unit: AccessUnit, val chain: Int)
 
-  @Volatile
+  private val monitor = Object()
+  private val queue = ArrayDeque<Queued>()
   private var closed = false
+  private var chain = 0
 
-  /** Guarded by [this]; take runs on the feeder, offer on the caller. */
+  /** Guarded by [monitor]; volatile so the feeder and tests can read it. */
+  @Volatile
   var needKeyframe = true
     private set
+  @Volatile
   var queuedBytes = 0
     private set
+  @Volatile
   var dropped = 0
     private set
 
-  @Synchronized
-  fun onParameterSets() {
+  /**
+   * A loss of the reference chain: everything queued belongs to the old one.
+   * Returns the new chain, which the render ledger records with the loss.
+   */
+  fun onParameterSets(): Int = synchronized(monitor) {
+    chain += 1
     queue.clear()
     queuedBytes = 0
     needKeyframe = true
+    monitor.notifyAll()
+    chain
   }
 
   /**
@@ -928,8 +1014,7 @@ internal class FeedQueue(private val capacity: Int, private val byteBudget: Int)
    * keyframe is still queued ahead of it. Only the feeder filters while it
    * waits for a keyframe, so an ordered delta behind an admitted IDR is kept.
    */
-  @Synchronized
-  fun offer(unit: AccessUnit): Offer {
+  fun offer(unit: AccessUnit): Offer = synchronized(monitor) {
     if (closed) return Offer.CLOSED
     val bytes = unit.data.size
     if (unit.keyframe) {
@@ -940,8 +1025,9 @@ internal class FeedQueue(private val capacity: Int, private val byteBudget: Int)
         needKeyframe = true
         return Offer.OVERFLOW
       }
-      queue.offer(unit)
+      queue.addLast(Queued(unit, chain))
       queuedBytes = bytes
+      monitor.notifyAll()
       return Offer.QUEUED
     }
     if (queue.size >= capacity || queuedBytes + bytes > byteBudget) {
@@ -951,39 +1037,44 @@ internal class FeedQueue(private val capacity: Int, private val byteBudget: Int)
       needKeyframe = true
       return Offer.OVERFLOW
     }
-    queue.offer(unit)
+    queue.addLast(Queued(unit, chain))
     queuedBytes += bytes
+    monitor.notifyAll()
     return Offer.QUEUED
   }
 
-  fun take(timeoutMs: Long): Take {
-    val item = queue.poll(timeoutMs, TimeUnit.MILLISECONDS) ?: return Take.Empty
-    if (item === closedMarker) {
-      // Keep the marker for any later poll; a closed queue never blocks.
-      queue.offer(closedMarker)
-      return Take.Closed
-    }
-    val unit = item as AccessUnit
-    synchronized(this) {
-      queuedBytes = (queuedBytes - unit.data.size).coerceAtLeast(0)
-      if (needKeyframe && !unit.keyframe) {
-        // Waiting for a keyframe: this reference has no current chain. The
-        // loss that set the wait owns recovery; the feeder never feeds it.
-        dropped += 1
+  fun take(timeoutMs: Long): Take = synchronized(monitor) {
+    val deadline = System.currentTimeMillis() + timeoutMs
+    while (queue.isEmpty() && !closed) {
+      val wait = deadline - System.currentTimeMillis()
+      if (wait <= 0) return Take.Empty
+      try {
+        monitor.wait(wait)
+      } catch (_: InterruptedException) {
         return Take.Empty
       }
-      if (unit.keyframe) needKeyframe = false
     }
-    return Take.Frame(unit)
+    if (queue.isEmpty()) return Take.Closed
+    val item = queue.removeFirst()
+    queuedBytes -= item.unit.data.size
+    if (needKeyframe && !item.unit.keyframe) {
+      // Waiting for a keyframe: this reference has no current chain. The
+      // loss that set the wait owns recovery; the feeder never feeds it.
+      dropped += 1
+      return Take.Empty
+    }
+    // Only a keyframe from the chain the wait belongs to clears it. A
+    // keyframe polled before a loss stays in the old chain and leaves the
+    // wait for the fresh one the recovery ask will bring.
+    if (item.unit.keyframe && item.chain == chain) needKeyframe = false
+    return Take.Frame(item.unit, item.chain)
   }
 
-  fun close() {
+  fun close() = synchronized(monitor) {
     closed = true
-    synchronized(this) {
-      queue.clear()
-      queuedBytes = 0
-      queue.offer(closedMarker)
-    }
+    queue.clear()
+    queuedBytes = 0
+    monitor.notifyAll()
   }
 }
 
@@ -1056,8 +1147,11 @@ internal class OwnerTokens {
  * its rendered callbacks. An entry is stamped at input admission with the
  * loss epoch of that moment; a rendered pts clears recovery only when its
  * epoch is still current and it lies at or after the first keyframe admitted
- * after the loss. The map is capped, so a best-effort (or absent) rendered
- * callback can never retain an unbounded ledger.
+ * after the loss *from the loss's own feed chain*. A keyframe the feeder
+ * polled before the loss carries the old chain, so it can neither arm the
+ * floor nor cancel the retry the fresh chain still needs. The map is capped,
+ * so a best-effort (or absent) rendered callback can never retain an
+ * unbounded ledger.
  */
 internal class RenderLedger(private val capacity: Int = 64) {
   private class Entry(val epoch: Int)
@@ -1065,20 +1159,28 @@ internal class RenderLedger(private val capacity: Int = 64) {
   private val entries = LinkedHashMap<Long, Entry>()
   private var floorPts: Long? = null
   private var epoch = 0
+  private var lossChain: Int? = null
 
   var droppedUnacked = 0
     private set
 
+  /** [chain] is the feed's loss chain at the moment of the loss. */
   @Synchronized
-  fun onLoss() {
+  fun onLoss(chain: Int) {
     epoch++
     floorPts = null
+    lossChain = chain
   }
 
-  /** A unit was actually queued to the codec: correlate its pts now. */
+  /**
+   * A unit was actually queued to the codec: correlate its pts now. Only a
+   * keyframe from the chain the last loss recorded may establish the floor.
+   */
   @Synchronized
-  fun onInputAdmitted(presentationUs: Long, keyframe: Boolean) {
-    if (keyframe && floorPts == null) floorPts = presentationUs
+  fun onInputAdmitted(presentationUs: Long, keyframe: Boolean, chain: Int) {
+    if (keyframe && floorPts == null && (lossChain == null || chain == lossChain)) {
+      floorPts = presentationUs
+    }
     entries[presentationUs] = Entry(epoch)
     while (entries.size > capacity) {
       entries.remove(entries.keys.first())
@@ -1095,14 +1197,94 @@ internal class RenderLedger(private val capacity: Int = 64) {
     return presentationUs >= floor
   }
 
+  /**
+   * The unit was never queued to the codec after all: forget its correlation
+   * and, if it was the floor, reopen the wait for a keyframe.
+   */
+  @Synchronized
+  fun discard(presentationUs: Long) {
+    entries.remove(presentationUs) ?: return
+    if (floorPts == presentationUs) floorPts = null
+  }
+
   @Synchronized
   fun clear() {
     entries.clear()
     floorPts = null
+    lossChain = null
   }
 
   @Synchronized
   fun tracked(): Int = entries.size
+}
+
+/**
+ * Validates one codec output format without Android types: coded size first,
+ * then ordered and contained crop bounds, all sums widened to Long. A partial
+ * crop, a wrapped extent or a crop that hides an invalid coded size is null.
+ */
+internal fun validatedOutputSize(
+  codedWidth: Int?,
+  codedHeight: Int?,
+  cropLeft: Int?,
+  cropRight: Int?,
+  cropTop: Int?,
+  cropBottom: Int?,
+): MirrorGeometry.Size? {
+  if (codedWidth != null && codedHeight != null) {
+    if (codedWidth !in 1..MirrorHevc.MAX_DIMENSION) return null
+    if (codedHeight !in 1..MirrorHevc.MAX_DIMENSION) return null
+    if (codedWidth.toLong() * codedHeight.toLong() > MirrorHevc.MAX_CODED_PIXELS) return null
+  }
+  val anyCrop = cropLeft != null || cropRight != null || cropTop != null || cropBottom != null
+  val hasCrop = cropLeft != null && cropRight != null && cropTop != null && cropBottom != null
+  if (anyCrop && !hasCrop) return null
+  val width: Long
+  val height: Long
+  if (hasCrop) {
+    if (codedWidth == null || codedHeight == null) return null
+    val left = cropLeft!!
+    val right = cropRight!!
+    val top = cropTop!!
+    val bottom = cropBottom!!
+    if (left < 0 || top < 0 || right < left || bottom < top) return null
+    if (right >= codedWidth || bottom >= codedHeight) return null
+    width = right.toLong() - left.toLong() + 1
+    height = bottom.toLong() - top.toLong() + 1
+  } else {
+    if (codedWidth == null || codedHeight == null) return null
+    width = codedWidth.toLong()
+    height = codedHeight.toLong()
+  }
+  val max = MirrorHevc.MAX_DIMENSION.toLong()
+  if (width !in 1..max || height !in 1..max) return null
+  if (width * height > MirrorHevc.MAX_CODED_PIXELS) return null
+  return MirrorGeometry.Size(width.toDouble(), height.toDouble())
+}
+
+/**
+ * Codec release failures keyed by Surface attachment, kept until that
+ * attachment's final detach fence. A failed release means the codec may still
+ * reference the Surface, so a later detach must not report success. Bounded:
+ * an old failure beyond the cap is already past any fence this module sees.
+ */
+internal class ReleaseLedger(private val capacity: Int = 16) {
+  private val failures = LinkedHashMap<Any, Unit>()
+
+  @Synchronized
+  fun record(token: Any) {
+    failures.remove(token)
+    failures[token] = Unit
+    while (failures.size > capacity) failures.remove(failures.keys.first())
+  }
+
+  /** Removes [token] and reports whether an unresolved release failure had it. */
+  @Synchronized
+  fun consume(token: Any): Boolean = failures.remove(token) != null
+
+  /** True while any attachment still has an unresolved release failure. */
+  @Synchronized
+  fun any(): Boolean = failures.isNotEmpty()
 }
 
 /**
@@ -1122,6 +1304,8 @@ internal class DriverLane(
   } catch (_: RejectedExecutionException) {
     false
   }
+
+  fun isShutdown(): Boolean = executor.isShutdown
 
   fun shutdown() {
     executor.shutdown()

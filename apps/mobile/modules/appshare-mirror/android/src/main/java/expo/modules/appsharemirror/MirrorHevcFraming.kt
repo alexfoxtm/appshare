@@ -75,9 +75,10 @@ class MirrorHevcParameterSets private constructor(
 
     /**
      * Parses one kind 0 payload. Null when it is not exactly the host's
-     * encoding: a bad length prefix, an empty set, a set with its NAL header's
-     * forbidden bit set, a truncated set, or bytes left over after the
-     * announced sets. The caller keeps its previous sets.
+     * encoding: a bad length prefix, an empty or one-byte set, a set whose
+     * two-byte NAL header is invalid or that hides an unescaped start code, a
+     * truncated set, or bytes left over after the announced sets. The caller
+     * keeps its previous sets.
      */
     fun decode(payload: ByteArray): MirrorHevcParameterSets? {
       if (payload.size < 2 || payload.size > MirrorHevc.MAX_OTHER_PAYLOAD) return null
@@ -92,7 +93,7 @@ class MirrorHevcParameterSets private constructor(
           (payload[offset + 1].toInt() and 0xFF)
         offset += 2
         if (length == 0 || payload.size < offset + length) return null
-        if (payload[offset].toInt() and 0x80 != 0) return null
+        if (!MirrorHevc.isValidNal(payload, offset, length)) return null
         sets.add(payload.copyOfRange(offset, offset + length))
         offset += length
       }
@@ -173,17 +174,45 @@ object MirrorHevc {
   data class Size(val width: Int, val height: Int, val codedWidth: Int, val codedHeight: Int)
 
   /**
-   * Rewrites one length-prefixed access unit as Annex B, into a new array of
-   * the exact size. Null if malformed: empty input, a bad prefix width, a
-   * zero or truncated NAL, a forbidden-bit header, too many NAL units, or an
-   * output over the frame cap. Nothing is allocated before the whole unit
-   * validates.
+   * One NAL unit inside a length-prefixed access unit: where its bytes start
+   * and how many there are. Produced only by [nalUnits] after validation.
    */
-  fun toAnnexB(frame: ByteArray, nalLength: Int): ByteArray? {
+  class NalUnit internal constructor(val offset: Int, val length: Int)
+
+  /**
+   * True when one NAL has the two-byte header the codec will parse and no
+   * byte sequence the codec would split on: at least two bytes, forbidden bit
+   * clear, `temporal_id_plus1` nonzero, and no unescaped `00 00 01` anywhere
+   * in it. A NAL failing this can make MediaCodec see a different NAL
+   * sequence than the one this module validated.
+   */
+  fun isValidNal(data: ByteArray, offset: Int, length: Int): Boolean {
+    if (length < 2 || offset < 0 || offset.toLong() + length > data.size) return false
+    if (data[offset].toInt() and 0x80 != 0) return false
+    if (data[offset + 1].toInt() and 0x07 == 0) return false
+    var zeros = 0
+    val end = offset + length
+    var index = offset
+    while (index < end) {
+      val byte = data[index].toInt() and 0xFF
+      if (zeros >= 2 && byte == 1) return false
+      zeros = if (byte == 0) zeros + 1 else 0
+      index++
+    }
+    return true
+  }
+
+  /**
+   * Splits one length-prefixed access unit into NALs after validating every
+   * decoder-visible boundary with [isValidNal]. Null if malformed: empty
+   * input, a bad prefix width, a zero, one-byte or truncated NAL, an invalid
+   * header, an internal start code, or more than [maxUnits] NALs. The codec
+   * then sees exactly the NALs whose extent this module checked.
+   */
+  fun nalUnits(frame: ByteArray, nalLength: Int, maxUnits: Int = MAX_NAL_UNITS): List<NalUnit>? {
     if (frame.isEmpty() || nalLength !in 1..4) return null
     var offset = 0
-    var count = 0
-    var outSize = 0L
+    val units = ArrayList<NalUnit>()
     while (offset < frame.size) {
       if (offset + nalLength > frame.size) return null
       var length = 0L
@@ -191,27 +220,40 @@ object MirrorHevc {
         length = (length shl 8) or (frame[offset + i].toLong() and 0xFF)
       }
       offset += nalLength
-      if (length <= 0 || offset + length > frame.size) return null
-      if (frame[offset].toInt() and 0x80 != 0) return null
-      count++
-      if (count > MAX_NAL_UNITS) return null
-      outSize += START_CODE.size + length
-      if (outSize > MAX_FRAME_PAYLOAD.toLong()) return null
-      offset += length.toInt()
+      if (length < 2 || offset + length > frame.size) return null
+      val size = length.toInt()
+      if (!isValidNal(frame, offset, size)) return null
+      units.add(NalUnit(offset, size))
+      if (units.size > maxUnits) return null
+      offset += size
     }
-    if (count == 0) return null
+    return units.takeIf { it.isNotEmpty() }
+  }
+
+  /**
+   * Rewrites one length-prefixed access unit as Annex B, into a new array of
+   * the exact size. Null if malformed: empty input, a bad prefix width, a
+   * zero, one-byte or truncated NAL, an invalid two-byte header, an internal
+   * start code, too many NAL units, or an output over the frame cap. Nothing
+   * is allocated before the whole unit validates.
+   */
+  fun toAnnexB(frame: ByteArray, nalLength: Int): ByteArray? =
+    nalUnits(frame, nalLength)?.let { toAnnexB(frame, it) }
+
+  /** [toAnnexB] over already validated [units]. */
+  fun toAnnexB(frame: ByteArray, units: List<NalUnit>): ByteArray? {
+    var outSize = 0L
+    for (unit in units) {
+      outSize += START_CODE.size + unit.length
+      if (outSize > MAX_FRAME_PAYLOAD.toLong()) return null
+    }
     val out = ByteArray(outSize.toInt())
-    var read = 0
     var write = 0
-    while (read < frame.size) {
-      var length = 0
-      for (i in 0 until nalLength) length = (length shl 8) or (frame[read + i].toInt() and 0xFF)
-      read += nalLength
+    for (unit in units) {
       START_CODE.copyInto(out, write)
       write += START_CODE.size
-      frame.copyInto(out, write, read, read + length)
-      write += length
-      read += length
+      frame.copyInto(out, write, unit.offset, unit.offset + unit.length)
+      write += unit.length
     }
     return out
   }
@@ -219,29 +261,28 @@ object MirrorHevc {
   /**
    * True when one access unit carries a VPS/SPS/PPS that is not exactly one
    * of the configured sets. In-band parameter sets would change the codec's
-   * configuration behind the tracked kind 0, so such a unit is refused.
+   * configuration behind the tracked kind 0, so such a unit is refused. The
+   * same validated boundaries as [toAnnexB] are used, so this inspects only
+   * NALs the codec will see as such.
    */
   fun untrackedParameterSets(
     frame: ByteArray,
     nalLength: Int,
     configured: MirrorHevcParameterSets,
+  ): Boolean = nalUnits(frame, nalLength)?.let { untrackedParameterSets(frame, it, configured) } ?: true
+
+  /** [untrackedParameterSets] over already validated [units]. */
+  fun untrackedParameterSets(
+    frame: ByteArray,
+    units: List<NalUnit>,
+    configured: MirrorHevcParameterSets,
   ): Boolean {
-    if (nalLength !in 1..4) return true
-    var offset = 0
-    while (offset < frame.size) {
-      if (offset + nalLength > frame.size) return true
-      var length = 0L
-      for (i in 0 until nalLength) {
-        length = (length shl 8) or (frame[offset + i].toLong() and 0xFF)
-      }
-      offset += nalLength
-      if (length <= 0 || offset + length > frame.size) return true
-      val type = (frame[offset].toInt() shr 1) and 0x3F
+    for (unit in units) {
+      val type = (frame[unit.offset].toInt() shr 1) and 0x3F
       if (type in 32..34) {
-        val nal = frame.copyOfRange(offset, offset + length.toInt())
+        val nal = frame.copyOfRange(unit.offset, unit.offset + unit.length)
         if (configured.sets.none { it.contentEquals(nal) }) return true
       }
-      offset += length.toInt()
     }
     return false
   }
@@ -251,24 +292,15 @@ object MirrorHevc {
    * This only recognizes a keyframe; it never promotes a non-IRAP picture.
    * The wire header's keyframe flag stays authoritative when the caller has it.
    */
-  fun hasIrap(frame: ByteArray, nalLength: Int): Boolean {
-    if (frame.isEmpty() || nalLength !in 1..4) return false
-    var offset = 0
-    while (offset < frame.size) {
-      if (offset + nalLength > frame.size) return false
-      var length = 0L
-      for (i in 0 until nalLength) {
-        length = (length shl 8) or (frame[offset + i].toLong() and 0xFF)
-      }
-      offset += nalLength
-      if (length <= 0 || offset + length > frame.size) return false
-      if (frame[offset].toInt() and 0x80 != 0) return false
-      val type = (frame[offset].toInt() shr 1) and 0x3F
-      if (type in NAL_TYPE_IRAP_MIN..NAL_TYPE_IRAP_MAX) return true
-      offset += length.toInt()
+  fun hasIrap(frame: ByteArray, nalLength: Int): Boolean =
+    nalUnits(frame, nalLength)?.let { hasIrap(frame, it) } ?: false
+
+  /** [hasIrap] over already validated [units]. */
+  fun hasIrap(frame: ByteArray, units: List<NalUnit>): Boolean =
+    units.any { unit ->
+      val type = (frame[unit.offset].toInt() shr 1) and 0x3F
+      type in NAL_TYPE_IRAP_MIN..NAL_TYPE_IRAP_MAX
     }
-    return false
-  }
 
   /**
    * The picture's displayed size from an SPS NAL unit (with its 2-byte

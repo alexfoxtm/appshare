@@ -53,6 +53,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   private var didDeliverInitial = false
   private var appliedFrameId = -1
+  private var surfaceController: MirrorSurfaceController? = null
   private var strokeMode = StrokeMode.NONE
   private var strokeZoom = MirrorGeometry.MIN_ZOOM
   private var strokePan = MirrorGeometry.Point.ZERO
@@ -108,9 +109,20 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     attach()
+    // Live only: the manifest switch is absent in this slice, so no texture is
+    // created and the default UnavailableFrameDecoder is never linked to one.
+    if (surfaceController == null && MirrorLiveActivation.enabled(context)) {
+      val decoder = session.decoder as? MirrorHevcDecoder
+      if (decoder != null) {
+        surfaceController = MirrorSurfaceController(this, mainHandler, decoder).also { it.start() }
+      }
+    }
   }
 
   override fun onDetachedFromWindow() {
+    // The Surface detach is asynchronous: the TextureView listener owns it and
+    // this thread never waits. The controller is kept for a re-attach; the
+    // session owner, not this view, ends the decoder.
     detach()
     super.onDetachedFromWindow()
   }
@@ -250,6 +262,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   private fun sendViewportChange() {
+    surfaceController?.applyTransform(pane, picture, zoom, pan, density)
     onViewportChange(currentViewport())
   }
 

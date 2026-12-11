@@ -12,11 +12,12 @@ import org.junit.Test
 
 /**
  * Offline checks for the Android HEVC slice: kind 0/1 parsing and the
- * ownership, feed and recovery policies the decoder runs. The fixture is a
- * real 64x64 HEVC stream from libx265, so the input is genuine wire-shaped
- * data; this is not a hardware decode and proves no Surface render. The
- * MediaCodec boundary is compiled against the Android SDK but needs a device
- * to run, so the tests exercise the extracted policies instead.
+ * ownership, feed, recovery and Surface-release policies the decoder runs.
+ * The fixture is a real 64x64 HEVC stream from libx265, so the input is
+ * genuine wire-shaped data; this is not a hardware decode and proves no
+ * Surface render. The MediaCodec boundary is compiled against the Android SDK
+ * but needs a device to run, so the tests exercise the extracted policies
+ * instead. The Surface lifecycle cases drive a fake sink, not a view or codec.
  */
 class MirrorHevcDecoderTest {
   // 64x64, 4-byte length prefixes: VPS, SPS, PPS as kind 0.
@@ -72,6 +73,28 @@ class MirrorHevcDecoderTest {
     assertNull(MirrorHevcParameterSets.decode(byteArrayOf(4, 0)))
     assertNull(MirrorHevcParameterSets.decode(kind0.copyOf().also { it[0] = 5 }))
     assertNull(MirrorHevc.spsSize(byteArrayOf(0x42, 0x01, 0x01)))
+    // A one-byte set has no second header byte for the codec to parse.
+    assertNull(MirrorHevcParameterSets.decode(byteArrayOf(4, 1, 0, 1, 0x40)))
+    // temporal_id_plus1 == 0 is not a valid HEVC NAL header.
+    assertNull(MirrorHevcParameterSets.decode(byteArrayOf(4, 1, 0, 2, 0x40, 0x00)))
+    // An unescaped start code inside the set would split it for the codec.
+    assertNull(MirrorHevcParameterSets.decode(byteArrayOf(4, 1, 0, 5, 0x40, 0x01, 0x00, 0x00, 0x01)))
+  }
+
+  @Test
+  fun nalBoundariesAreValidatedBeforeTheCodecSeesThem() {
+    // One-byte NAL: no second header byte.
+    assertNull(MirrorHevc.toAnnexB(byteArrayOf(0, 0, 0, 1, 0x26), 4))
+    // temporal_id_plus1 == 0.
+    assertNull(MirrorHevc.toAnnexB(byteArrayOf(0, 0, 0, 2, 0x26, 0x00), 4))
+    // An internal unescaped start code would make the codec split the NAL.
+    assertNull(MirrorHevc.toAnnexB(byteArrayOf(0, 0, 0, 5, 0x26, 0x01, 0x00, 0x00, 0x01), 4))
+    // A valid two-byte header still converts.
+    assertNotNull(MirrorHevc.toAnnexB(byteArrayOf(0, 0, 0, 2, 0x26, 0x01), 4))
+    // Every consumer shares those boundaries: no looser in-band inspection.
+    val sets = MirrorHevcParameterSets.decode(kind0)!!
+    assertTrue(MirrorHevc.untrackedParameterSets(byteArrayOf(0, 0, 0, 1, 0x26), 4, sets))
+    assertFalse(MirrorHevc.hasIrap(byteArrayOf(0, 0, 0, 1, 0x26), 4))
   }
 
   @Test
@@ -161,22 +184,87 @@ class MirrorHevcDecoderTest {
   @Test
   fun preLossFrameCannotClearNewerRecovery() {
     val ledger = RenderLedger(capacity = 4)
-    ledger.onInputAdmitted(100, keyframe = true)
-    ledger.onLoss()
+    ledger.onInputAdmitted(100, keyframe = true, chain = 0)
+    ledger.onLoss(chain = 1)
     assertFalse("a frame admitted before the loss must not clear it", ledger.onRendered(100))
-    ledger.onInputAdmitted(110, keyframe = false)
+    ledger.onInputAdmitted(110, keyframe = false, chain = 1)
     assertFalse("no post-loss keyframe yet", ledger.onRendered(110))
-    ledger.onInputAdmitted(120, keyframe = true)
+    ledger.onInputAdmitted(120, keyframe = true, chain = 1)
     assertTrue("post-loss chain progress", ledger.onRendered(120))
     assertFalse("a delta before the post-loss keyframe is not progress", ledger.onRendered(110))
   }
 
   @Test
+  fun keyframeTakenBeforeLossCannotClearTheNewerRecovery() {
+    val queue = FeedQueue(capacity = 3, byteBudget = 1024)
+    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(byteArrayOf(1), true, 100)))
+    // The feeder polls the keyframe, then a loss bumps the chain before the
+    // unit reaches admission (codec backpressure is exactly that window).
+    val stale = queue.take(0) as FeedQueue.Take.Frame
+    assertEquals(0, stale.chain)
+    val chain = queue.onParameterSets()
+    assertEquals(1, chain)
+    assertTrue("a pre-loss keyframe does not clear the wait", queue.needKeyframe)
+
+    val ledger = RenderLedger(capacity = 4)
+    ledger.onLoss(chain)
+    ledger.onInputAdmitted(stale.unit.presentationUs, stale.unit.keyframe, stale.chain)
+    assertFalse("a pre-loss keyframe must not arm the floor", ledger.onRendered(100))
+
+    // The keyframe from the loss chain clears the wait and the floor.
+    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(byteArrayOf(2), true, 200)))
+    val fresh = queue.take(0) as FeedQueue.Take.Frame
+    assertEquals(1, fresh.chain)
+    assertFalse(queue.needKeyframe)
+    ledger.onInputAdmitted(fresh.unit.presentationUs, fresh.unit.keyframe, fresh.chain)
+    assertTrue(ledger.onRendered(200))
+  }
+
+  @Test
+  fun queuedByteAccountingFollowsResetAndTake() {
+    val queue = FeedQueue(capacity = 3, byteBudget = 10)
+    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(6), false, 1)))
+    assertEquals(6, queue.queuedBytes)
+    queue.onParameterSets()
+    assertEquals(0, queue.queuedBytes)
+    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(4), true, 2)))
+    assertEquals(4, queue.queuedBytes)
+    queue.take(0)
+    assertEquals(0, queue.queuedBytes)
+    assertTrue(queue.queuedBytes <= 10)
+  }
+
+  @Test
+  fun discardedAdmissionCannotArmTheFloor() {
+    val ledger = RenderLedger(capacity = 4)
+    ledger.onInputAdmitted(100, keyframe = true, chain = 0)
+    ledger.discard(100)
+    assertFalse("a unit that never reached the codec cannot acknowledge", ledger.onRendered(100))
+
+    ledger.onInputAdmitted(110, keyframe = true, chain = 0)
+    ledger.onInputAdmitted(120, keyframe = false, chain = 0)
+    ledger.discard(120)
+    assertTrue("discarding a delta leaves the keyframe floor", ledger.onRendered(110))
+  }
+
+  @Test
+  fun releaseFailureIsCarriedToTheAttachmentFinalFence() {
+    val ledger = ReleaseLedger()
+    val attachment = Any()
+    ledger.record(attachment)
+    assertTrue(ledger.any())
+    assertTrue("the final detach must learn about the failed borrower", ledger.consume(attachment))
+    assertFalse(ledger.any())
+    assertFalse("consumed once", ledger.consume(attachment))
+    assertFalse("a clean attachment reports success", ledger.consume(Any()))
+  }
+
+  @Test
   fun renderLedgerIsBoundedWhenCallbacksNeverArrive() {
     val ledger = RenderLedger(capacity = 2)
-    ledger.onInputAdmitted(1, keyframe = true)
-    ledger.onInputAdmitted(2, keyframe = false)
-    ledger.onInputAdmitted(3, keyframe = false)
+    ledger.onInputAdmitted(1, keyframe = true, chain = 0)
+    ledger.onInputAdmitted(2, keyframe = false, chain = 0)
+    ledger.onInputAdmitted(3, keyframe = false, chain = 0)
     assertEquals(2, ledger.tracked())
     assertEquals(1, ledger.droppedUnacked)
     assertFalse("an evicted pts cannot clear recovery", ledger.onRendered(1))
@@ -202,6 +290,7 @@ class MirrorHevcDecoderTest {
     assertTrue(done.await(2, TimeUnit.SECONDS))
     lane.shutdown()
     assertTrue(lane.awaitTermination(2_000))
+    assertTrue(lane.isShutdown())
     assertFalse("nothing is promised after shutdown", lane.execute { })
   }
 
@@ -262,6 +351,151 @@ class MirrorHevcDecoderTest {
     assertEquals(1_000L, reset.onLoss(1_000, 0))
     assertTrue(reset.take(1_000))
     assertEquals(3_000L, reset.nextAskAt())
+  }
+
+  @Test
+  fun outputSizeValidationWidensBeforeItCaps() {
+    assertEquals(MirrorGeometry.Size(64.0, 64.0), validatedOutputSize(64, 64, null, null, null, null))
+    assertEquals(MirrorGeometry.Size(64.0, 64.0), validatedOutputSize(64, 64, 0, 63, 0, 63))
+    // Int subtraction would wrap to a small positive width here.
+    assertNull(validatedOutputSize(64, 64, -1, Int.MAX_VALUE, 0, 63))
+    assertNull(validatedOutputSize(64, 64, 10, 9, 0, 63)) // unordered
+    assertNull(validatedOutputSize(64, 64, 0, 64, 0, 63)) // right outside coded
+    assertNull(validatedOutputSize(64, 64, 0, 63, 0, null)) // partial crop
+    assertNull(validatedOutputSize(8192, 8192, null, null, null, null)) // area cap
+    assertNull(validatedOutputSize(0, 64, null, null, null, null))
+    assertNull(validatedOutputSize(null, null, 0, 1, 0, 1)) // crop with no coded size
+  }
+
+  @Test
+  fun surfaceReleaseIsDelayedAndReplacementWaits() {
+    val rig = SurfaceRig()
+    assertTrue(rig.lifecycle.onSurfaceAvailable("s1"))
+    assertEquals(MirrorSurfaceLifecycle.Destroyed.KEPT_PENDING, rig.lifecycle.onSurfaceDestroyed())
+    assertTrue("no release on the UI thread", rig.released.isEmpty())
+
+    // A new handle during the detach waits for it, never attaches over it.
+    assertFalse(rig.lifecycle.onSurfaceAvailable("s2"))
+    assertFalse(rig.sink.events.contains("attach:s2"))
+
+    rig.sink.detachCompletion!!.invoke(true)
+    assertTrue("nothing releases before the posted completion", rig.released.isEmpty())
+    rig.runPosted()
+    assertEquals(listOf("s1"), rig.released)
+    assertTrue(rig.sink.events.contains("attach:s2"))
+  }
+
+  @Test
+  fun refusedDetachKeepsTheSurfaceAndPromisesNoCompletion() {
+    val rig = SurfaceRig()
+    rig.sink.detachScheduled = false
+    rig.lifecycle.onSurfaceAvailable("s1")
+    assertEquals(MirrorSurfaceLifecycle.Destroyed.KEPT_UNRESOLVED, rig.lifecycle.onSurfaceDestroyed())
+    assertNull(rig.sink.detachCompletion)
+    assertTrue(rig.released.isEmpty())
+
+    // A later attempt can still be scheduled and release.
+    rig.sink.detachScheduled = true
+    assertEquals(MirrorSurfaceLifecycle.Destroyed.KEPT_PENDING, rig.lifecycle.onSurfaceDestroyed())
+    rig.sink.detachCompletion!!.invoke(true)
+    rig.runPosted()
+    assertEquals(listOf("s1"), rig.released)
+  }
+
+  @Test
+  fun failedReleaseIsNotSuccessAndShutdownCanRetry() {
+    val rig = SurfaceRig()
+    rig.lifecycle.onSurfaceAvailable("s1")
+    rig.lifecycle.onSurfaceDestroyed()
+    rig.sink.detachCompletion!!.invoke(false)
+    rig.runPosted()
+    assertTrue("a failed release must not free the handle", rig.released.isEmpty())
+
+    rig.lifecycle.shutdown()
+    rig.sink.shutdownCompletion!!.invoke(true)
+    rig.runPosted()
+    assertEquals(listOf("s1"), rig.released)
+  }
+
+  @Test
+  fun shutdownRunsOnceAndWaitsForTheInFlightDetach() {
+    val rig = SurfaceRig()
+    rig.lifecycle.onSurfaceAvailable("s1")
+    rig.lifecycle.onSurfaceDestroyed()
+    rig.lifecycle.shutdown()
+    assertEquals(0, rig.sink.events.count { it == "shutdown" })
+
+    rig.sink.detachCompletion!!.invoke(true)
+    rig.runPosted()
+    assertEquals(listOf("s1"), rig.released)
+    assertEquals(1, rig.sink.events.count { it == "shutdown" })
+
+    rig.lifecycle.shutdown()
+    assertEquals(1, rig.sink.events.count { it == "shutdown" })
+  }
+
+  @Test
+  fun shareTokensAreStableAndSeparateFromTheAttachment() {
+    val rig = SurfaceRig()
+    rig.lifecycle.onSurfaceAvailable("s1")
+    val first = rig.lifecycle.beginShare()
+    val second = rig.lifecycle.beginShare()
+    assertFalse("a late old end does nothing", rig.lifecycle.endShare(first))
+    assertTrue(rig.lifecycle.endShare(second))
+    assertFalse(rig.lifecycle.endShare(second))
+    assertEquals(listOf("begin", "end", "begin", "end"), rig.sink.events.filter { it == "begin" || it == "end" })
+    val attachment = rig.sink.lastAttachment
+    assertNotNull(attachment)
+    assertFalse(attachment === first || attachment === second)
+  }
+
+  private class FakeSurfaceSink : MirrorSurfaceSink<String> {
+    val events = mutableListOf<String>()
+    var lastAttachment: Any? = null
+    var detachScheduled = true
+    var detachCompletion: ((Boolean) -> Unit)? = null
+    var shutdownScheduled = true
+    var shutdownCompletion: ((Boolean) -> Unit)? = null
+
+    override fun beginShare(share: Any) {
+      events += "begin"
+    }
+
+    override fun endShare(share: Any): Boolean {
+      events += "end"
+      return true
+    }
+
+    override fun attachSurface(attachment: Any, surface: String): Boolean {
+      lastAttachment = attachment
+      events += "attach:$surface"
+      return true
+    }
+
+    override fun detachSurface(attachment: Any, onDetached: ((Boolean) -> Unit)?): Boolean {
+      events += "detach"
+      if (!detachScheduled) return false
+      detachCompletion = onDetached
+      return true
+    }
+
+    override fun shutdown(onReleased: ((Boolean) -> Unit)?): Boolean {
+      events += "shutdown"
+      if (!shutdownScheduled) return false
+      shutdownCompletion = onReleased
+      return true
+    }
+  }
+
+  private class SurfaceRig {
+    val sink = FakeSurfaceSink()
+    val posted = ArrayDeque<Runnable>()
+    val released = mutableListOf<String>()
+    val lifecycle = MirrorSurfaceLifecycle(sink, { released += it }, { posted += it })
+
+    fun runPosted() {
+      while (posted.isNotEmpty()) posted.removeFirst().run()
+    }
   }
 
   private fun wire(kind: Int, keyframe: Boolean, payload: ByteArray): ByteArray =
