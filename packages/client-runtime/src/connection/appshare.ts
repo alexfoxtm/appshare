@@ -122,6 +122,12 @@ export interface AppShareNativePairing {
 export interface AppShareNativeModule {
   readonly call?: (request: string) => Promise<string>;
   readonly pairing?: AppShareNativePairing;
+  /**
+   * The saved-Mac chooser list as a JSON string: `[{ peer, macId, name }]`.
+   * Stable identifiers and a display label only; no pin, key, token or
+   * connection state. Absent on a module that does not expose it.
+   */
+  readonly getMacs?: () => string;
 }
 
 /**

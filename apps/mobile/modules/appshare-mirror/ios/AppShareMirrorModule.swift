@@ -41,6 +41,16 @@ public final class AppShareMirrorModule: Module {
       [] // Saved Macs first, then found Macs, each Mac once (round 3).
     }
 
+    /// Read-only configuration check for the JS entry: true only when the
+    /// Home binding installed (the `AppShareMirrorLiveEnabled` flag and the
+    /// bundle versions are present and the live handoff was made). It reads
+    /// the process singleton and touches no Mac, route or network.
+    AsyncFunction("isHomeMirrorAvailable") { (promise: Promise) in
+      Task { @MainActor in
+        promise.resolve(MirrorSessionStore.shared.home != nil)
+      }
+    }
+
     // The session observer below is the sole publisher of transitions: these
     // calls only resolve or reject. The matching getters serve late screens.
 

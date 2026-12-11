@@ -14,6 +14,7 @@ import { LocalEnvironmentList } from "./LocalEnvironmentList";
 import { LinkedEnvironmentsSection } from "./LinkedEnvironmentsSection";
 import { LinkSeveralEnvironmentsAction } from "./LinkSeveralEnvironments";
 import { PairEnvironmentSheet } from "./PairEnvironmentSheet";
+import { SavedMacMirrorSection } from "./SavedMacMirrorSection";
 
 export function ConnectionsRouteScreen() {
   const gt = useGT();
@@ -125,6 +126,7 @@ export function ConnectionsRouteScreen() {
             </View>
           ) : null}
         </View>
+        <SavedMacMirrorSection />
         {connectedEnvironments
           .filter((environment) => environment.connectionState === "connected")
           .map((environment) => (

@@ -43,6 +43,8 @@ const mocks = vi.hoisted(() => ({
   api: null as {
     emit: (event: string, payload: unknown) => void;
     calls: string[];
+    flags: { active: boolean };
+    rejectShare: { value: unknown };
     live: { connection: ConnectionState | null };
     snapshot: {
       connection: Deferred<ConnectionState>;
@@ -95,6 +97,8 @@ function makeApi() {
     onShareStateChanged: [],
   };
   const calls: string[] = [];
+  const flags = { active: true };
+  const rejectShare: { value: unknown } = { value: null };
   const live: { connection: ConnectionState | null } = { connection: null };
   const snapshot = {
     connection: deferred<ConnectionState>(),
@@ -113,7 +117,10 @@ function makeApi() {
     startDiscovery: async () => {},
     stopDiscovery: async () => {},
     getMacs: async () => [],
-    connect: async () => ({ macId: MAC_A, macName: "Studio" }),
+    connect: async () => {
+      calls.push("connect");
+      return { macId: MAC_A, macName: "Studio" };
+    },
     disconnect: async () => {
       calls.push("disconnect");
       await gates.disconnect.promise;
@@ -126,6 +133,7 @@ function makeApi() {
     getSources: () => snapshot.sources.promise,
     shareScreen: async () => {
       calls.push("shareScreen");
+      if (rejectShare.value !== null) throw rejectShare.value;
       await gates.shareScreen.promise;
     },
     requestWindowChoices: async () => ({
@@ -154,6 +162,8 @@ function makeApi() {
       for (const listener of listeners[event] ?? []) listener(payload as never);
     },
     calls,
+    flags,
+    rejectShare,
     live,
     snapshot,
     gates,
@@ -181,7 +191,7 @@ function setup() {
   const root = createRoot(container as unknown as HTMLElement);
   let latest: ReturnType<UseMirrorSession> | null = null;
   function Probe() {
-    latest = useMirrorSession(MAC_A);
+    latest = useMirrorSession(MAC_A, api.flags.active);
     return null;
   }
   return {
@@ -195,6 +205,11 @@ function setup() {
       ({ useMirrorSession } = await import("./useMirrorSession"));
     },
     async render() {
+      await act(async () => {
+        root.render(<Probe />);
+      });
+    },
+    async rerender() {
       await act(async () => {
         root.render(<Probe />);
       });
@@ -309,9 +324,12 @@ it("starts no teardown for a foreign connection while snapshot getters hang", as
   harness.api.live.connection = foreignB;
   let stopResult: unknown;
   await harness.settle(
-    harness.latest().stopAndDisconnect().then((result) => {
-      stopResult = result;
-    }),
+    harness
+      .latest()
+      .stopAndDisconnect()
+      .then((result) => {
+        stopResult = result;
+      }),
   );
   expect(stopResult).toBe("This Mac is no longer connected. Nothing was sent.");
   expect(harness.api.calls).toEqual([]);
@@ -364,5 +382,83 @@ it("survives one rejected getter: the others load and listeners stay live", asyn
     harness.api.emit("onShareStateChanged", { phase: "switching" } as ShareState);
   });
   expect(harness.latest().share).toEqual({ phase: "switching" });
+  await harness.dispose();
+});
+
+const idle: ConnectionState = { phase: "idle" };
+
+it("connects once after the mount snapshot while active", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api, connection: idle });
+  expect(harness.api.calls.filter((call) => call === "connect")).toHaveLength(1);
+  harness.api.flags.active = false;
+  await harness.rerender();
+  harness.api.flags.active = true;
+  await harness.rerender();
+  // No reconnect on activity changes: one attempt per mount.
+  expect(harness.api.calls.filter((call) => call === "connect")).toHaveLength(1);
+  await harness.dispose();
+});
+
+it("does not connect while inactive, then connects once on foreground", async () => {
+  const harness = setup();
+  await harness.ready();
+  harness.api.flags.active = false;
+  await harness.render();
+  await resolveSnapshot({ api: harness.api, connection: idle });
+  expect(harness.api.calls).not.toContain("connect");
+  harness.api.flags.active = true;
+  await harness.rerender();
+  expect(harness.api.calls.filter((call) => call === "connect")).toHaveLength(1);
+  await harness.dispose();
+});
+
+it("releases the exact owner when the route unmounts", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  harness.api.gates.stopSharing.resolve();
+  harness.api.gates.disconnect.resolve();
+  await harness.dispose();
+  expect(harness.api.calls).toContain("stopSharing");
+  expect(harness.api.calls).toContain("disconnect");
+});
+
+it("leaves a newer viewer alone when the route unmounts", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = foreignB;
+  await harness.dispose();
+  expect(harness.api.calls).not.toContain("stopSharing");
+  expect(harness.api.calls).not.toContain("disconnect");
+});
+
+it("shows fixed local copy instead of a bridge message", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  harness.api.rejectShare.value = { code: "homePinMismatch", message: "RAW BRIDGE TEXT" };
+  let result: unknown;
+  await act(async () => {
+    void harness
+      .latest()
+      .shareScreen("d1")
+      .then((value) => {
+        result = value;
+      });
+  });
+  expect(result).toEqual({
+    ok: false,
+    message: "The Mac’s identity does not match the saved pairing.",
+  });
+  expect(JSON.stringify(result)).not.toContain("RAW BRIDGE TEXT");
   await harness.dispose();
 });

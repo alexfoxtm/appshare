@@ -64,6 +64,7 @@ import {
   type MirrorSpaceAdmission,
   type MirrorSpaceRequest,
 } from "./mirrorSpaces.ts";
+import { describeCloseReason, describeMirrorError, describeShareEndReason } from "./mirrorCopy";
 import { useMirrorPosture } from "./useMirrorPosture";
 import { useMirrorSession } from "./useMirrorSession";
 
@@ -85,6 +86,8 @@ function useScreenReaderEnabled(): boolean {
 
 export function MirrorStage(props: {
   readonly macId: string;
+  /** The app and route are in front; a session connects only then. */
+  readonly active?: boolean;
   readonly onClose: () => void;
   /**
    * Owner-bound Spaces handoff. Absent in this lane: no native input is
@@ -113,7 +116,7 @@ export function MirrorStage(props: {
   const [fitAvailable, setFitAvailable] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const session = useMirrorSession(props.macId);
+  const session = useMirrorSession(props.macId, props.active ?? true);
   /** Getter-failure lines dismiss independently of action notices. */
   const [errorDismissed, setErrorDismissed] = useState(false);
   useEffect(() => {
@@ -327,13 +330,12 @@ export function MirrorStage(props: {
         if (screenReader) AccessibilityInfo.announceForAccessibility("Fit");
       })
       .catch((error: unknown) => {
-        // Newer bases normalize rejections to plain {code, message} objects.
+        // Newer bases normalize rejections to plain {code, message} objects;
+        // the code picks fixed local copy, never the bridge message.
         setNotice(
           isMirrorError(error)
-            ? error.message
-            : error instanceof Error
-              ? error.message
-              : "Fit is not available right now.",
+            ? describeMirrorError(error.code)
+            : "Fit is not available right now.",
         );
       });
   };
@@ -646,11 +648,11 @@ export function MirrorStage(props: {
             loading={session.loading}
             error={fatalError ? session.error : null}
             foreignMac={foreignMac}
-            closedReason={closedReason}
+            closedReason={describeCloseReason(closedReason)}
             shareEnded={shareEnded}
-            shareEndedReason={
-              session.share?.phase === "ended" ? (session.share.reason ?? "ended") : null
-            }
+            shareEndedReason={describeShareEndReason(
+              session.share?.phase === "ended" ? (session.share.reason ?? "ended") : null,
+            )}
             topInset={insets.top}
             onRetry={session.reload}
             onExit={props.onClose}
@@ -690,9 +692,9 @@ function InactiveMirrorPanel(props: {
       : props.foreignMac
         ? "This route opened a different Mac. Go back and open the right one."
         : props.closedReason !== null
-          ? `The connection closed (${props.closedReason}).`
+          ? props.closedReason
           : props.shareEnded
-            ? `Sharing ended (${props.shareEndedReason ?? "ended"}).`
+            ? (props.shareEndedReason ?? "Sharing ended.")
             : "Waiting for the Mac to share…";
   return (
     <View

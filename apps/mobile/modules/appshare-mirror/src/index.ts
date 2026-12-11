@@ -62,6 +62,12 @@ export type AppShareMirrorModule = {
   startDiscovery: () => Promise<void>;
   stopDiscovery: () => Promise<void>;
   getMacs: () => Promise<Mac[]>;
+  /**
+   * Read-only configuration check for the Home Mirror entry. True only on a
+   * build where the native Home binding installed (its flag is on and the
+   * platform supports it); absent where the platform has no Home Mirror.
+   */
+  isHomeMirrorAvailable?: () => Promise<boolean>;
   connect: (macId: string) => Promise<{ macId: string; macName: string }>;
   disconnect: () => Promise<void>;
   getConnectionState: () => Promise<ConnectionState>;
@@ -103,6 +109,10 @@ export function getAppShareMirror(): AppShareMirrorModule {
     startDiscovery: () => call(() => native.startDiscovery()),
     stopDiscovery: () => call(() => native.stopDiscovery()),
     getMacs: () => call(() => native.getMacs()),
+    isHomeMirrorAvailable:
+      native.isHomeMirrorAvailable === undefined
+        ? () => Promise.resolve(false)
+        : () => call(() => native.isHomeMirrorAvailable!()),
     connect: (macId) => call(() => native.connect(macId)),
     disconnect: () => call(() => native.disconnect()),
     getConnectionState: () => call(() => native.getConnectionState()),
@@ -119,6 +129,19 @@ export function getAppShareMirror(): AppShareMirrorModule {
     ) => native.addListener(eventName, listener),
   };
   return cachedModuleFacade;
+}
+
+/**
+ * Whether this build has the native Home Mirror installed. False when the
+ * module or the function is absent, so the JS entry stays disabled by
+ * default and never queries status or saved Macs first.
+ */
+export async function isHomeMirrorAvailable(): Promise<boolean> {
+  try {
+    return (await getAppShareMirror().isHomeMirrorAvailable?.()) ?? false;
+  } catch {
+    return false;
+  }
 }
 
 export type AppShareMirrorViewProps = ViewProps & {
@@ -219,6 +242,10 @@ function bindAppShareMirror(): AppShareMirrorApi {
     startDiscovery: () => call(() => native.startDiscovery()),
     stopDiscovery: () => call(() => native.stopDiscovery()),
     getMacs: () => call(() => native.getMacs()),
+    isHomeMirrorAvailable:
+      native.isHomeMirrorAvailable === undefined
+        ? () => Promise.resolve(false)
+        : () => call(() => native.isHomeMirrorAvailable!()),
     connect: (macId) => call(() => native.connect(macId)),
     disconnect: () => call(() => native.disconnect()),
     getConnectionState: () => call(() => native.getConnectionState()),

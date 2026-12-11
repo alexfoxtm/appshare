@@ -44,7 +44,13 @@ export type CloseReason =
   | "busy"
   | "networkLost"
   | "refused"
-  | "timeout";
+  | "timeout"
+  // The Apple Home lifecycle reasons (`MirrorModuleError.connectionReason`).
+  | "appBackgrounded"
+  | "moduleInactive"
+  | "moduleReplaced"
+  | "moduleDestroyed"
+  | "cancelled";
 
 export type Display = { id: string; name: string };
 
@@ -169,8 +175,19 @@ export type MirrorError = {
     | "denied"
     | "macLocked"
     | "noPicture"
-    | "superseded";
-  /** Safe to show. */
+    | "superseded"
+    // The Apple Home route and lifecycle codes (`MirrorModuleError.code`).
+    | "homeRouteUnavailable"
+    | "homeRouteAmbiguous"
+    | "homeIdentityUnavailable"
+    | "homePinMismatch"
+    | "homeProtocolMismatch"
+    | "connectionFailed"
+    | "appBackgrounded"
+    | "moduleInactive"
+    | "moduleReplaced"
+    | "moduleDestroyed";
+  /** Safe to show; the UI prefers fixed local copy keyed by `code`. */
   message: string;
 };
 
