@@ -10,7 +10,7 @@ Bring your own: Claude Code, Codex, Grok Build, OpenCode, Google Antigravity, Ki
 
 - **Bring your own subscription**: Use Claude, Codex, and every other agent you already have installed in one place.
 - **Remote-first**: Run `t3 up` on any box and drive it from anywhere.
-- **Native mobile app**: Approve steps, review PRs, and steer threads from iOS and Android.
+- **Native mobile app**: Approve steps, review PRs, and steer threads from your phone (no public store listing).
 - **Open source (MIT)**: Fork the source code under your own branding if you ever want something different.
 
 ## Can I use T3 Code with my Claude Code subscription?
@@ -35,11 +35,11 @@ Since v0.1.7, Claude in T3 Code drains your 5-hour limit at the same rate as Cla
 
 ## How do I use T3 Code remotely?
 
-Your agents run wherever the T3 Code server runs (desktop, server, or VPS). Run `t3 up` on that machine and connect via T3 Connect, LAN, Tailscale, or [app.t3.codes](https://app.t3.codes). See [Remote access](./remote-access.md).
+Your agents run wherever the T3 Code server runs (desktop, server, or VPS). Run `t3 up` on that machine and connect via T3 Connect, LAN, or Tailscale. See [Remote access](./remote-access.md).
 
 ## How do I use T3 Code on my phone?
 
-This fork has no public App Store or Play listing yet. Install the iOS or Android app and connect it to your computer with T3 Connect or a pairing link. The phone is a remote control—your host computer runs the agents and must stay on. See [Mobile app](./install.md#mobile-app) and [Remote access](./remote-access.md).
+This fork has no public App Store or Play listing yet. The phone is a remote control—your host computer runs the agents and must stay on. See [Mobile app](./install.md#mobile-app) and [Remote access](./remote-access.md).
 
 ## Why does T3 Connect keep disconnecting?
 
@@ -73,7 +73,7 @@ Enable automatic cleanup or run **Delete now** in **Settings → Worktrees → C
 
 ## Is there voice input?
 
-Yes—on-device speech on iOS, Android, and macOS 26+ desktop, or via a paired environment on web/desktop/mobile. See [Voice input](./voice-input.md).
+Yes—on-device speech on the phone and macOS 26+ desktop, or via a paired environment on web/desktop/mobile. There is no public store listing for the phone app; see [Mobile app](./install.md#mobile-app) and [Voice input](./voice-input.md).
 
 ## Does it work on Windows, Mac, and Linux?
 
