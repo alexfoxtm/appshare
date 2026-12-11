@@ -75,6 +75,7 @@ export const ConnectionBlockedReason = Schema.Literals([
   "configuration",
   "permission",
   "unsupported",
+  "identity",
 ]);
 export type ConnectionBlockedReason = typeof ConnectionBlockedReason.Type;
 

@@ -30,18 +30,36 @@ const streamingMethods: ReadonlySet<string> = new Set(
   ),
 );
 
-const mapError = (error: AppShare.AppShareError): ConnectionAttemptError =>
-  error.code === "bridge-unavailable"
-    ? new ConnectionBlockedError({
+const mapError = (error: AppShare.AppShareError): ConnectionAttemptError => {
+  switch (error.code) {
+    case "bridge-unavailable":
+    case "not-paired":
+      return new ConnectionBlockedError({
         reason: "configuration",
         detail: error.detail,
         hop: "device",
-      })
-    : new ConnectionTransientError({
+      });
+    case "identity-mismatch":
+    case "identity-unverified":
+      return new ConnectionBlockedError({
+        reason: "identity",
+        detail: error.detail,
+        hop: "device",
+      });
+    case "alpn-refused":
+      return new ConnectionBlockedError({
+        reason: "unsupported",
+        detail: error.detail,
+        hop: "device",
+      });
+    default:
+      return new ConnectionTransientError({
         reason: "transport",
         detail: error.detail,
         hop: "device",
       });
+  }
+};
 
 export const make = Effect.gen(function* () {
   const sessions = yield* AppShare.AppShareSession;

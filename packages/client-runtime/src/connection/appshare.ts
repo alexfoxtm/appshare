@@ -115,10 +115,9 @@ export interface AppShareNativePairing {
   readonly pair: (pairingUrl: string) => Promise<string>;
 }
 
-/** The object a native module exposes before JSON encoding is applied. */
+/** The engine object a native module exposes before JSON encoding is applied. */
 export interface AppShareNativeModule {
   readonly call?: (request: string) => Promise<string>;
-  readonly session?: AppShareNativeSession;
   readonly pairing?: AppShareNativePairing;
 }
 
@@ -335,9 +334,9 @@ export class AppShareSession extends Context.Service<AppShareSession, AppShareSe
   "@t3tools/client-runtime/connection/appshare/AppShareSession",
 ) {}
 
-const fromNative = <A>(op: string, run: () => Promise<A>) =>
+const fromNative = <A>(op: string, run: (signal: AbortSignal) => Promise<A>) =>
   Effect.tryPromise({
-    try: run,
+    try: (signal) => run(signal),
     catch: (cause) =>
       new AppShareError({
         op,
@@ -386,17 +385,23 @@ export const makeSessionService = (
   open: (details) =>
     Effect.gen(function* () {
       const proof = yield* decodeProof(details.proof);
-      const raw = yield* fromNative("openSession", () =>
-        native.open(
-          JSON.stringify({
-            peer: details.peer,
-            port: details.port,
-            handle: details.handle,
-            proof: Array.from(proof),
-            appId: details.appId,
-            macKey: details.macKey,
-          }),
-        ),
+      const payload = JSON.stringify({
+        peer: details.peer,
+        port: details.port,
+        handle: details.handle,
+        proof: Array.from(proof),
+        appId: details.appId,
+        macKey: details.macKey,
+      });
+      const raw = yield* fromNative("openSession", (signal) =>
+        native.open(payload).then((reply) => {
+          // An interrupted open still owns the id it is about to receive.
+          if (signal.aborted) {
+            const late = decodeEnvelope(reply);
+            if (late?.ok && late.session !== undefined) void native.close(late.session);
+          }
+          return reply;
+        }),
       );
       const envelope = decodeEnvelope(raw);
       if (envelope === null || !envelope.ok || envelope.session === undefined) {
@@ -404,21 +409,6 @@ export const makeSessionService = (
           op: "openSession",
           code: envelope?.error ?? "invalid-reply",
           detail: "AppShare could not open a session to this Mac.",
-        });
-      }
-      // The transport must prove which Mac answered before any RPC runs on it.
-      if (envelope.macKey === undefined) {
-        return yield* new AppShareError({
-          op: "openSession",
-          code: "invalid-reply",
-          detail: "The AppShare session did not report the Mac identity.",
-        });
-      }
-      if (envelope.macKey !== details.macKey) {
-        return yield* new AppShareError({
-          op: "openSession",
-          code: "identity-mismatch",
-          detail: "The Mac that answered is not the paired Mac.",
         });
       }
       const sessionId = envelope.session;
@@ -437,7 +427,32 @@ export const makeSessionService = (
           }),
         ).pipe(Effect.ignore);
       });
+      // Own the id before reading any other field, so every rejection below closes it.
       yield* Effect.addFinalizer(() => close);
+      if (envelope.macKey === undefined) {
+        yield* close;
+        return yield* new AppShareError({
+          op: "openSession",
+          code: "identity-unverified",
+          detail: "The AppShare session did not report the Mac identity.",
+        });
+      }
+      if (envelope.macKey !== details.macKey) {
+        yield* close;
+        return yield* new AppShareError({
+          op: "openSession",
+          code: "identity-mismatch",
+          detail: "The Mac that answered is not the paired Mac.",
+        });
+      }
+      if (envelope.port !== details.port) {
+        yield* close;
+        return yield* new AppShareError({
+          op: "openSession",
+          code: "invalid-reply",
+          detail: "The AppShare session answered for another bridge port.",
+        });
+      }
       const request = (method: string, payload?: unknown) =>
         Effect.gen(function* () {
           state.awaiting = true;
@@ -563,18 +578,22 @@ export const layerPairingUnavailable = (detail: string) =>
 // ---------------------------------------------------------------------------
 
 /**
- * The whole seam from one native module. A missing engine, session or pairing
- * surface leaves only that service unavailable; it never falls back to the
- * upstream server.
+ * The whole seam from the engine object and the AppShare link module. A missing
+ * engine, link or pairing surface leaves only that service unavailable; it
+ * never falls back to the upstream server.
  */
-export const layerFromNative = (native: AppShareNativeModule | undefined) => {
-  const bridge = bridgeFromNative(native);
-  const session = native?.session;
-  const pairing = native?.pairing;
+export const layerFromNative = (native: {
+  readonly engine: AppShareNativeModule | undefined;
+  readonly link: AppShareNativeSession | undefined;
+}) => {
+  const bridge = bridgeFromNative(native.engine);
+  const pairing = native.engine?.pairing;
   const unavailable = "The AppShare network module is not available in this build.";
   return Layer.mergeAll(
     bridge === null ? layerUnavailable(unavailable) : layerFromBridge(bridge),
-    session === undefined ? layerSessionUnavailable(unavailable) : layerSessionFromNative(session),
+    native.link === undefined
+      ? layerSessionUnavailable(unavailable)
+      : layerSessionFromNative(native.link),
     pairing === undefined
       ? layerPairingUnavailable(unavailable)
       : layerPairingFromNative(pairing),

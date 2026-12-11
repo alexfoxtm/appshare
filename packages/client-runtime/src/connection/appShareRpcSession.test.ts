@@ -37,28 +37,26 @@ const PREPARED: PreparedConnection = {
 };
 
 describe("AppShare RPC session", () => {
-  it.effect("drives the mobile composition through the native opener, never a WebSocket", () => {
+  it.effect("opens through the native link and never constructs a WebSocket", () => {
     const opens: Array<string> = [];
     const requests: Array<string> = [];
     const subscriptions: Array<string> = [];
     let webSockets = 0;
-    const native: AppShare.AppShareNativeModule = {
-      session: {
-        open: async (request) => {
-          opens.push(request);
-          return JSON.stringify({ ok: true, session: "s1", macKey: "key-1" });
-        },
-        request: async (_session, request) => {
-          requests.push(request);
-          return JSON.stringify({ ok: true, reply: {} });
-        },
-        subscribe: (_session, request, listener) => {
-          subscriptions.push(request);
-          listener(JSON.stringify({ ok: true, reply: 1 }));
-          return () => {};
-        },
-        close: async () => JSON.stringify({ ok: true }),
+    const link: AppShare.AppShareNativeSession = {
+      open: async (request) => {
+        opens.push(request);
+        return JSON.stringify({ ok: true, session: "s1", macKey: "key-1", port: 50123 });
       },
+      request: async (_session, request) => {
+        requests.push(request);
+        return JSON.stringify({ ok: true, reply: {} });
+      },
+      subscribe: (_session, request, listener) => {
+        subscriptions.push(request);
+        listener(JSON.stringify({ ok: true, reply: 1 }));
+        return () => {};
+      },
+      close: async () => JSON.stringify({ ok: true }),
     };
     const layerWebSocket = Layer.succeed(
       Socket.WebSocketConstructor,
@@ -70,7 +68,7 @@ describe("AppShare RPC session", () => {
     return Effect.gen(function* () {
       const factory = yield* RpcSession.RpcSessionFactory.pipe(
         Effect.provide(AppShareRpcSession.layer),
-        Effect.provide(AppShare.layerFromNative(native)),
+        Effect.provide(AppShare.layerFromNative({ engine: undefined, link })),
         Effect.provide(layerWebSocket),
       );
       const session = yield* factory.connect(PREPARED).pipe(Effect.scoped);
@@ -78,7 +76,9 @@ describe("AppShare RPC session", () => {
       const attach = session.client[WS_METHODS.terminalAttach] as unknown as (
         input: unknown,
       ) => Stream.Stream<unknown>;
-      const events = yield* Stream.runCollect(attach({ terminalId: "terminal-1" }).pipe(Stream.take(1)));
+      const events = yield* Stream.runCollect(
+        attach({ terminalId: "terminal-1" }).pipe(Stream.take(1)),
+      );
       expect(Array.from(events)).toEqual([1]);
       expect(opens).toHaveLength(1);
       expect(requests).toHaveLength(1);
@@ -88,18 +88,16 @@ describe("AppShare RPC session", () => {
   });
 
   it.effect("reports a Mac with no AppShare bridge as configuration", () => {
-    const native: AppShare.AppShareNativeModule = {
-      session: {
-        open: async () => JSON.stringify({ ok: true, session: "s1", macKey: "key-1" }),
-        request: async () => JSON.stringify({ ok: true, reply: null }),
-        subscribe: () => () => {},
-        close: async () => JSON.stringify({ ok: true }),
-      },
+    const link: AppShare.AppShareNativeSession = {
+      open: async () => JSON.stringify({ ok: true, session: "s1", macKey: "key-1", port: 50123 }),
+      request: async () => JSON.stringify({ ok: true, reply: null }),
+      subscribe: () => () => {},
+      close: async () => JSON.stringify({ ok: true }),
     };
     return Effect.gen(function* () {
       const factory = yield* RpcSession.RpcSessionFactory.pipe(
         Effect.provide(AppShareRpcSession.layer),
-        Effect.provide(AppShare.layerFromNative(native)),
+        Effect.provide(AppShare.layerFromNative({ engine: undefined, link })),
       );
       const error = yield* factory
         .connect({ ...PREPARED, appShare: undefined })
@@ -108,22 +106,21 @@ describe("AppShare RPC session", () => {
     });
   });
 
-  it.effect("rejects a session for a different Mac identity", () => {
-    const native: AppShare.AppShareNativeModule = {
-      session: {
-        open: async () => JSON.stringify({ ok: true, session: "s1", macKey: "other-key" }),
-        request: async () => JSON.stringify({ ok: true, reply: null }),
-        subscribe: () => () => {},
-        close: async () => JSON.stringify({ ok: true }),
-      },
+  it.effect("blocks a session for a different Mac identity", () => {
+    const link: AppShare.AppShareNativeSession = {
+      open: async () => JSON.stringify({ ok: true, session: "s1", macKey: "other-key", port: 50123 }),
+      request: async () => JSON.stringify({ ok: true, reply: null }),
+      subscribe: () => () => {},
+      close: async () => JSON.stringify({ ok: true }),
     };
     return Effect.gen(function* () {
       const factory = yield* RpcSession.RpcSessionFactory.pipe(
         Effect.provide(AppShareRpcSession.layer),
-        Effect.provide(AppShare.layerFromNative(native)),
+        Effect.provide(AppShare.layerFromNative({ engine: undefined, link })),
       );
       const error = yield* factory.connect(PREPARED).pipe(Effect.scoped, Effect.flip);
-      expect(error._tag).toBe("ConnectionTransientError");
+      expect(error._tag).toBe("ConnectionBlockedError");
+      expect(error.reason).toBe("identity");
     });
   });
 });

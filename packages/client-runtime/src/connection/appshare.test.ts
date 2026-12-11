@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 
 import * as AppShare from "./appshare.ts";
 
@@ -106,7 +107,7 @@ describe("AppShare connection seam", () => {
     const native: AppShare.AppShareNativeSession = {
       open: async (request) => {
         requests.push(request);
-        return JSON.stringify({ ok: true, session: "s1", macKey: "key-1" });
+        return JSON.stringify({ ok: true, session: "s1", macKey: "key-1", port: 50123 });
       },
       request: async (session, request) => {
         requests.push(`${session}:${request}`);
@@ -174,26 +175,124 @@ describe("AppShare connection seam", () => {
     });
   });
 
-  it.effect("composes the whole seam from one native module", () => {
-    const native: AppShare.AppShareNativeModule = {
+  it.effect("composes the whole seam from the engine and the link module", () => {
+    const engine: AppShare.AppShareNativeModule = {
       call: async () => JSON.stringify({ ok: true, state: "running", peers: [] }),
-      session: {
-        open: async () => JSON.stringify({ ok: true, session: "s1" }),
-        request: async () => JSON.stringify({ ok: true, reply: null }),
-        subscribe: () => () => {},
-        close: async () => JSON.stringify({ ok: true }),
-      },
       pairing: {
         pair: async () =>
           JSON.stringify({ ok: true, peer: "mac-1", appId: "app-1", environmentId: "env-1" }),
       },
     };
+    const link: AppShare.AppShareNativeSession = {
+      open: async () => JSON.stringify({ ok: true, session: "s1", macKey: "key-1", port: 50123 }),
+      request: async () => JSON.stringify({ ok: true, reply: null }),
+      subscribe: () => () => {},
+      close: async () => JSON.stringify({ ok: true }),
+    };
     return Effect.gen(function* () {
-      const layer = AppShare.layerFromNative(native);
+      const layer = AppShare.layerFromNative({ engine, link });
       const network = yield* AppShare.AppShareNetwork.pipe(Effect.provide(layer));
       expect((yield* network.status()).state).toBe("running");
     });
   });
+
+  it.effect("closes an opened session before failing a key or port check", () => {
+    const closes: Array<string> = [];
+    const link = (macKey: string | undefined, port: number): AppShare.AppShareNativeSession => ({
+      open: async () =>
+        JSON.stringify({
+          ok: true,
+          session: "s1",
+          port,
+          ...(macKey === undefined ? {} : { macKey }),
+        }),
+      request: async () => JSON.stringify({ ok: true, reply: null }),
+      subscribe: () => () => {},
+      close: async (id) => {
+        closes.push(id);
+        return JSON.stringify({ ok: true });
+      },
+    });
+    const details = {
+      peer: "mac-1",
+      port: 50123,
+      handle: "h1",
+      proof: "ab".repeat(32),
+      appId: "app-1",
+      macKey: "key-1",
+    };
+    const open = (native: AppShare.AppShareNativeSession) =>
+      AppShare.AppShareSession.pipe(
+        Effect.provide(AppShare.layerSessionFromNative(native)),
+        Effect.flatMap((sessions) => sessions.open(details)),
+        Effect.scoped,
+      );
+    return Effect.gen(function* () {
+      expect((yield* open(link("other", 50123)).pipe(Effect.flip)).code).toBe("identity-mismatch");
+      expect((yield* open(link(undefined, 50123)).pipe(Effect.flip)).code).toBe(
+        "identity-unverified",
+      );
+      expect((yield* open(link("key-1", 50000)).pipe(Effect.flip)).code).toBe("invalid-reply");
+      expect(closes).toEqual(["s1", "s1", "s1"]);
+    });
+  });
+
+  it.effect("closes a reply that arrives after the open was interrupted", () => {
+    const closes: Array<string> = [];
+    let resolveOpen!: (reply: string) => void;
+    const pending = new Promise<string>((resolve) => {
+      resolveOpen = resolve;
+    });
+    const native: AppShare.AppShareNativeSession = {
+      open: () => pending,
+      request: async () => JSON.stringify({ ok: true, reply: null }),
+      subscribe: () => () => {},
+      close: async (id) => {
+        closes.push(id);
+        return JSON.stringify({ ok: true });
+      },
+    };
+    return Effect.gen(function* () {
+      const fiber = yield* AppShare.AppShareSession.pipe(
+        Effect.provide(AppShare.layerSessionFromNative(native)),
+        Effect.flatMap((sessions) =>
+          sessions.open({
+            peer: "mac-1",
+            port: 50123,
+            handle: "h1",
+            proof: "ab".repeat(32),
+            appId: "app-1",
+            macKey: "key-1",
+          }),
+        ),
+        Effect.scoped,
+        Effect.forkChild,
+      );
+      yield* Effect.yieldNow();
+      yield* Fiber.interrupt(fiber);
+      resolveOpen(JSON.stringify({ ok: true, session: "late", macKey: "key-1", port: 50123 }));
+      yield* Effect.promise(() => pending.then(() => undefined));
+      expect(closes).toEqual(["late"]);
+    });
+  });
+
+  it.effect("has no session when the link module is absent", () =>
+    Effect.gen(function* () {
+      const sessions = yield* AppShare.AppShareSession.pipe(
+        Effect.provide(AppShare.layerFromNative({ engine: undefined, link: undefined })),
+      );
+      const error = yield* sessions
+        .open({
+          peer: "mac-1",
+          port: 50123,
+          handle: "h1",
+          proof: "ab".repeat(32),
+          appId: "app-1",
+          macKey: "key-1",
+        })
+        .pipe(Effect.scoped, Effect.flip);
+      expect(error.code).toBe("bridge-unavailable");
+    }));
 
   it.effect("reports an unavailable bridge as configuration, not a network attempt", () => {
     return Effect.gen(function* () {

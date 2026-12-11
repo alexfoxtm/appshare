@@ -9,6 +9,7 @@ import type { FoundationHotModule } from "../lib/foundation-fast-refresh";
 import { hotSwappableAtomRuntime } from "../lib/hot-swappable-atom-runtime";
 import * as Runtime from "../lib/runtime";
 import { appAtomRegistry } from "../state/atom-registry";
+import { appShareLink } from "./appshare-link";
 import * as BackgroundActivity from "./background-activity";
 import * as ConnectionPlatform from "./platform";
 
@@ -25,7 +26,11 @@ const nativeAppShareNetwork = (
 
 export const appShareBridge = AppShareConnection.bridgeFromNative(nativeAppShareNetwork);
 
-const layerAppShare = AppShareConnection.layerFromNative(nativeAppShareNetwork);
+const layerAppShare = AppShareConnection.layerFromNative({
+  engine: nativeAppShareNetwork,
+  link: appShareLink(),
+});
+export { layerAppShare };
 
 const layerProvidedConnectionPlatform = ConnectionPlatform.layer.pipe(Layer.provide(Runtime.layer));
 
@@ -71,7 +76,7 @@ const layerProvidedClientConnection = layerSnapshotLoader.pipe(
   ),
 );
 
-const layerConnection = BackgroundActivity.layerReporter.pipe(
+export const layerConnection = BackgroundActivity.layerReporter.pipe(
   Layer.provideMerge(layerProvidedClientConnection),
 );
 
