@@ -168,6 +168,15 @@ function blockedIdentity() {
   });
 }
 
+function blockedUserAction() {
+  return new ConnectionBlockedError({
+    reason: "unsupported",
+    detail: "This Mac's AppShare version does not serve T3 Code sessions yet.",
+    hop: "device",
+    userActionRequired: true,
+  });
+}
+
 function hostRefusal() {
   return new ConnectionBlockedError({
     reason: "authentication",
@@ -636,6 +645,37 @@ describe("EnvironmentSupervisor", () => {
       expect(failed).toMatchObject({
         phase: "blocked",
         lastFailure: { _tag: "ConnectionBlockedError", reason: "identity" },
+      });
+
+      yield* harness.wake("credentials-changed");
+      yield* harness.wake("application-active-long");
+      yield* harness.setNetworkStatus("offline");
+      yield* harness.setNetworkStatus("online");
+      yield* supervisor.connect;
+      yield* TestClock.adjust("1 hour");
+      yield* Effect.yieldNow;
+      expect(yield* Ref.get(harness.prepareCount)).toBe(1);
+
+      yield* supervisor.retryNow;
+      yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+      expect(yield* Ref.get(harness.prepareCount)).toBe(2);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("holds a user-action block until the user retries", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        prepare: (attempt) =>
+          attempt === 1 ? Effect.fail(blockedUserAction()) : Effect.succeed(PREPARED_CONNECTION),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(TARGET_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+
+      const failed = yield* awaitState(supervisor.state, (state) => state.lastFailure !== null);
+      expect(failed).toMatchObject({
+        phase: "blocked",
+        lastFailure: { _tag: "ConnectionBlockedError", reason: "unsupported" },
       });
 
       yield* harness.wake("credentials-changed");

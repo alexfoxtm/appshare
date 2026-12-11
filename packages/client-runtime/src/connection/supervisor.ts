@@ -1650,9 +1650,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   );
 
   /**
-   * The identity hold. Only a user's retry or disconnect releases it; a wakeup,
-   * a network change, a connect request or a better route is consumed and
-   * ignored, and no timer is armed.
+   * The user-only hold. Only a user's retry or disconnect releases it; a
+   * wakeup, a network change, a connect request or a better route is consumed
+   * and ignored, and no timer is armed.
    */
   const waitForUserSignal = dropReplacement.pipe(
     Effect.andThen(
@@ -1782,7 +1782,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           retryAt: null,
           refusedRouteIds: NO_REFUSED_ROUTES,
         });
-        if (error.reason === "identity") {
+        if (error.reason === "identity" || error.userActionRequired === true) {
           yield* waitForUserSignal;
           continue;
         }

@@ -63,13 +63,15 @@ export function mapAppShareError(error: AppShare.AppShareError): ConnectionAttem
       reason: "unsupported",
       ...translatableDetail(msg`This Mac's AppShare version does not serve T3 Code sessions yet.`),
       hop: "device",
+      userActionRequired: true,
     });
   }
   if (error.code === "bridge-unavailable") {
     return new ConnectionBlockedError({
       reason: "configuration",
-      detail: error.detail,
+      ...translatableDetail(msg`AppShare is not available on this device.`),
       hop: "device",
+      userActionRequired: true,
     });
   }
   if (error.code === "not-found" || error.code === "offline" || error.code === "peer-offline") {
@@ -106,6 +108,7 @@ export const make = Effect.gen(function* () {
         reason: "configuration",
         ...translatableDetail(msg`This saved Mac has no AppShare peer id. Pair it again.`),
         hop: "device",
+        userActionRequired: true,
       });
     }
     const macs = yield* appShare.macs().pipe(
@@ -117,6 +120,7 @@ export const make = Effect.gen(function* () {
               msg`AppShare could not read this Mac's saved pairing. Pair it again.`,
             ),
             hop: "device",
+            userActionRequired: true,
           }),
       ),
     );
@@ -128,6 +132,7 @@ export const make = Effect.gen(function* () {
           msg`This Mac is not saved in AppShare on this device. Pair it again.`,
         ),
         hop: "device",
+        userActionRequired: true,
       });
     }
     if (match === "mismatch") {
@@ -137,6 +142,7 @@ export const make = Effect.gen(function* () {
           msg`This saved Mac does not match the Mac's AppShare identity. Pair it again.`,
         ),
         hop: "device",
+        userActionRequired: true,
       });
     }
     // The 0.7 host profile serves AppShare pairing and Home Mirror, but no T3
@@ -146,6 +152,7 @@ export const make = Effect.gen(function* () {
       reason: "unsupported",
       ...translatableDetail(msg`This Mac's AppShare version does not serve T3 Code sessions yet.`),
       hop: "device",
+      userActionRequired: true,
     });
   });
 

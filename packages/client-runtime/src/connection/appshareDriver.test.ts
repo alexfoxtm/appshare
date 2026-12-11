@@ -91,6 +91,7 @@ describe("AppShare connection driver", () => {
       expect(error._tag).toBe("ConnectionBlockedError");
       if (error._tag === "ConnectionBlockedError") {
         expect(error.reason).toBe("unsupported");
+        expect(error.userActionRequired).toBe(true);
         expect(error.detail).toContain("does not serve T3 Code sessions");
       }
       // The bridge is never called, so there is no dial, status or close, and
@@ -109,7 +110,10 @@ describe("AppShare connection driver", () => {
       );
       const error = yield* connect(driver);
       expect(error._tag).toBe("ConnectionBlockedError");
-      if (error._tag === "ConnectionBlockedError") expect(error.reason).toBe("configuration");
+      if (error._tag === "ConnectionBlockedError") {
+        expect(error.reason).toBe("configuration");
+        expect(error.userActionRequired).toBe(true);
+      }
       expect(calls).toEqual([]);
       expect(opens).toEqual([]);
     });
@@ -130,7 +134,10 @@ describe("AppShare connection driver", () => {
       );
       const error = yield* connect(driver);
       expect(error._tag).toBe("ConnectionBlockedError");
-      if (error._tag === "ConnectionBlockedError") expect(error.reason).toBe("identity");
+      if (error._tag === "ConnectionBlockedError") {
+        expect(error.reason).toBe("identity");
+        expect(error.userActionRequired).toBe(true);
+      }
       expect(calls).toEqual([]);
       expect(opens).toEqual([]);
     });
@@ -159,7 +166,10 @@ describe("AppShare connection driver", () => {
       new AppShare.AppShareError({ op: "dial", code: "not-allowed", detail: "not allowed" }),
     );
     expect(mapped._tag).toBe("ConnectionBlockedError");
-    if (mapped._tag === "ConnectionBlockedError") expect(mapped.reason).toBe("unsupported");
+    if (mapped._tag === "ConnectionBlockedError") {
+      expect(mapped.reason).toBe("unsupported");
+      expect(mapped.userActionRequired).toBe(true);
+    }
   });
 
   it.effect("refuses a saved Mac with no AppShare peer id instead of opening a socket", () => {

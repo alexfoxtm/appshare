@@ -24,7 +24,8 @@ declare const module: { readonly hot?: FoundationHotModule } | undefined;
 const nativeAppShareNetwork =
   requireOptionalNativeModule<AppShareConnection.AppShareNativeModule>("AppShareNetwork") ??
   undefined;
-const nativeGetMacs = nativeAppShareNetwork?.getMacs;
+// Expo module functions may rely on their module receiver, so keep it bound.
+const nativeGetMacs = nativeAppShareNetwork?.getMacs?.bind(nativeAppShareNetwork);
 
 export const appShareBridge = AppShareConnection.bridgeFromNative(nativeAppShareNetwork);
 
