@@ -3,17 +3,27 @@ import CoreVideo
 import Foundation
 import VideoToolbox
 
-// Ported from AppShare's Apache-2.0 sources at 612a9efd5acbb0de3a5f366f1fd5fa4bd4728e02:
+// Round 2. Ports the native hardware live-path design from AppShare's
+// Apache-2.0 sources at 612a9efd5acbb0de3a5f366f1fd5fa4bd4728e02:
 //   vendor/sill/iOSClient/HEVCDisplayView.swift (apply/enqueue/checkLayer:
 //     format dedupe, sample preparation, flush + wait-for-keyframe)
 //   vendor/sill/iOSClient/KeyframePicture.swift (formatDescription/
 //     sampleBuffer/decode: one frame through a VTDecompressionSession)
 //   vendor/sill/Sources/StreamProtocol/StreamMessage.swift (StreamMessageKind,
 //     StreamHeader, ParameterSets)
-// Display/zoom/cursor/PiP/input layers are out of scope for this slice.
+//   vendor/sill/iOSClient/StreamFit.swift (SampleGate: (grant, format)
+//     generations, bounded pending, overflow drops + keyframe recovery)
+// Display/zoom/cursor/PiP layers stay out of scope for this slice.
 //
-// No UIKit/Expo import, so the simulator-SDK typecheck and the macOS harness
-// cover this file.
+// Round 1 (f1bdddc4) decoded synchronously on the caller and timed the wait
+// after submission; the installed SDK's VTDecompressionSession.h states that
+// with both decode flags clear the callback runs before return, so that bound
+// was false and a slow submit held the queue. Round 2 removes the synchronous
+// path entirely: submission only admits, the decoder always decodes
+// asynchronously (kVTDecodeFrame_EnableAsynchronousDecompression), the
+// deadline runs from admission, and results publish later through a
+// generation gate. No UIKit/Expo import, so the simulator-SDK typecheck and
+// the macOS harness cover this file.
 
 /// HEVC parameter sets as the host sends them in kind 0
 /// (`ParameterSets.encoded()`: nalLen(1) count(1), then per set length(2)
@@ -62,118 +72,166 @@ struct MirrorHEVCParameterSets {
   }
 }
 
-/// The result gate for one synchronous decode: the VT callback runs on its
-/// own thread and only stores; every signal is raised by the waiting
-/// decoder thread after the bounded wait, so a late callback can never
-/// surface a picture from a flushed generation.
-private final class MirrorHEVCDecodeGate: @unchecked Sendable {
-  private let semaphore = DispatchSemaphore(value: 0)
-  private let lock = NSLock()
-  private var status: OSStatus = -1
-  private var image: CVImageBuffer?
-
-  func set(_ s: OSStatus, _ i: CVImageBuffer?) {
-    lock.withLock {
-      status = s
-      image = i
-    }
-    semaphore.signal()
-  }
-
-  func wait(timeout: DispatchTime) -> Bool {
-    semaphore.wait(timeout: timeout) == .success
-  }
-
-  func result() -> (OSStatus, CVImageBuffer?) {
-    lock.withLock { (status, image) }
-  }
+/// The owned decoded-pixel handoff: one hardware-decoded picture with the
+/// immutable identity bound at admission. `buffer` is a retained reference
+/// the consumer may hold; it must never modify the pixels (the decompressor
+/// may still reference them). `generation`/`sequence` let the future surface
+/// revalidate before display: pixels whose generation is not current are
+/// stale and must be dropped, never shown.
+struct MirrorHEVCDecodedPixel {
+  var buffer: CVPixelBuffer
+  var size: MirrorGeometry.Size
+  var sequence: UInt64
+  var generation: UInt64
 }
 
-/// Minimum real HEVC decoder for the mirror module (A2 slice, round 1/3).
+/// Minimum real HEVC decoder for the mirror module (A2 slice, round 2/3).
 ///
 /// What it ports from native, and nothing more:
 /// - kind 0 applies parameter sets into a `CMVideoFormatDescription`
 ///   (HEVCDisplayView.apply: dedupe by encoded bytes, new generation +
-///   flush on change, wait-for-keyframe until the first decode).
+///   session invalidation on change, wait-for-keyframe until the first
+///   decode; SampleGate.beginNewFormat/beginNewGrant: one counter bumped
+///   by every grant/format/failure invalidation).
 /// - kind 1 validates one length-prefixed HEVC access unit and prepares
-///   exactly the sample HEVCDisplayView.enqueue / KeyframePicture make
-///   (CMBlockBuffer + CMSampleBufferCreateReady + DisplayImmediately),
-///   then decodes it for real through a cached VTDecompressionSession
-///   (KeyframePicture.decode: Box + WaitForAsynchronousFrames becomes a
-///   bounded semaphore wait here).
-/// - `onFirstFrame` / `onPictureSizeChanged` fire only on a real
-///   successful decode; every other path returns false and signals nothing.
-/// - every flush bumps the generation, so a late decode result can never
-///   surface after `flushForNewGrant`, `clear`, a format failure, or a
-///   decode timeout (HEVCDisplayView.checkLayer / SampleGate generations).
-/// - bounded work: ported payload caps, a per-access-unit NAL cap, one
-///   frame at a time on a serial queue, and a bounded decode wait.
+///   exactly the sample HEVCDisplayView.enqueue makes (CMBlockBuffer +
+///   CMSampleBufferCreateReady + DisplayImmediately), then submits it to a
+///   cached VTDecompressionSession with asynchronous decompression, like
+///   the display layer native decodes through — never the synchronous
+///   one-frame thumbnail path (KeyframePicture is a tile-preview decoder:
+///   "made for one frame", never the live path).
+/// - admission binds immutable identity: sequence, grant/format
+///   generation, admitted size, and the installed callbacks. Publication
+///   rechecks sequence liveness, generation currency, and the
+///   admission-timestamped deadline, then delivers outside the serial
+///   queue — a late, revoked, or expired completion can never surface or
+///   misattribute another share's callbacks (SampleGate: drain only for
+///   the live generation).
+/// - accepted/decoded/displayed stay separated: `submitPayload` reports
+///   admission synchronously; `onDecodedPixel` delivers the owned buffer;
+///   display confirmation belongs to the future surface owner, which
+///   revalidates `generation` before showing. `onFirstFrame` /
+///   `onPictureSizeChanged` fire only from a delivered decode, for the
+///   existing `MirrorFrameDecoder` seam.
+/// - stale pixels are cleared on revoke: flush, clear, and format failure
+///   atomically bump the generation, invalidate the session, and nil the
+///   cached pixel and size, so no read can certify a retired picture.
+/// - recovery uses the header's actual keyframe flag: deltas never admit
+///   while waiting; every decode failure, expiry, or format-less wait asks
+///   again through the single throttled gate (1/s per interruption).
+/// - bounded work: ported payload caps, per-access-unit NAL cap, set-count
+///   cap, decoded-dimension cap, at most `maxInflightFrames` concurrent
+///   decodes (overflow declines at admission, like SampleGate overflow
+///   drops + recovery), one serial state queue, and a per-frame deadline
+///   from admission enforced at publication plus a reaper.
 ///
 /// Narrow handoff to the existing seams (the writer attaches these later;
 /// this file edits no other file):
 /// - conforms to `MirrorFrameDecoder`, so `MirrorSession(decoder:)` takes
 ///   it with no session change; the session's generation guard stays the
 ///   outer one.
-/// - `decodePayload(_:kind:isKeyframe:)` is the production entry: the
+/// - `submitPayload(_:kind:isKeyframe:)` is the production entry: the
 ///   writer parses the 14-byte StreamHeader and forwards kind + payload +
 ///   the header's actual `isKeyframe` flag. `MirrorTransport.onMessage`
 ///   carries kind + payload only today, so the legacy `decode(_:kind:)`
 ///   applies kind 0 and declines kind 1 (counted in
 ///   `droppedFramesMissingFlag`) rather than guess the flag.
-/// - share lifecycle for the writer: `clear()` when opening a share
-///   generation (re-arms first-frame), `flushForNewGrant()` on a grant
-///   change (waits for the next keyframe without re-arming, so a mid-share
-///   resize arrives as `onPictureSizeChanged`).
-/// - `onNeedsKeyframe` is the kind-44 sender: the writer binds it to
-///   `transport.send(kind: .keyframeRequest, ...)`; the decoder itself only
-///   throttles (1/s per interruption, like UnavailableFrameDecoder) and
-///   never touches the wire.
+/// - share lifecycle for the writer: `clear()` before the share-start write
+///   (re-arms first-frame), `flushForNewGrant()` on a grant change (waits
+///   for the next keyframe without re-arming, so a mid-share resize
+///   arrives as `onPictureSizeChanged`). A new share without `clear()`
+///   can never complete (fail-closed, no mock success).
+/// - `onDecodedPixel` is the owned-buffer handoff for the future
+///   surface owner (which drops non-current generations and reports
+///   display itself); `onNeedsKeyframe` is the kind-44 sender hook
+///   (writer binds it to `transport.send(kind: .keyframeRequest, …)`).
 ///
-/// Callbacks run on the decoder's serial queue and must not re-enter the
-/// decoder; MirrorSession already hops them to the main actor.
+/// Threading: all state lives on the private serial `work` queue; teardown
+/// (`VTDecompressionSessionInvalidate`) runs there too, never on the
+/// caller's thread. Submission is synchronous but brief (validation +
+/// submit); callbacks fire on the separate serial `callbacks` queue and
+/// must not be assumed re-entrant-safe by callers, though re-entering the
+/// decoder from them no longer deadlocks (`MirrorSession` already hops
+/// them to the main actor).
 final class MirrorHEVCDecoder: MirrorFrameDecoder {
   /// Ported caps (StreamMessage.maxFramePayload / maxOtherHostPayload).
   static let maxFramePayload = 32 << 20
   static let maxParameterSetsPayload = 4 << 20
-  /// Local bounds for this slice.
+  /// Local safety bounds for this slice.
   static let maxParameterSetCount = 32
   static let maxNALsPerAccessUnit = 256
+  static let maxImageDimension = 8192
+  /// Native SampleGate bounds retained decode input at 16 samples / 8 MiB;
+  /// in-flight hardware decodes are costlier, so this slice admits fewer.
+  static let maxInflightFrames = 4
+  /// Deadline per admitted frame, measured from admission (never from
+  /// submission return). Enforced at publication and by a reaper.
+  static let frameDeadline: TimeInterval = 1.0
   static let keyframeRequestInterval: TimeInterval = 1.0
-  static let decodeWait: TimeInterval = 1.0
 
+  /// Existing seam: kept for `MirrorSession`; fed only from delivered
+  /// decodes (see publish), never from admission.
   var onPictureSizeChanged: ((MirrorGeometry.Size) -> Void)?
   var onFirstFrame: ((MirrorGeometry.Size) -> Void)?
+  /// Owned-pixel handoff for the future surface owner.
+  var onDecodedPixel: ((MirrorHEVCDecodedPixel) -> Void)?
   /// Handoff: bound by the writer to the kind-44 send. Throttled here.
   var onNeedsKeyframe: (() -> Void)?
 
-  var pictureSize: MirrorGeometry.Size? {
-    work.sync { lastDecodedSize }
-  }
+  /// The latest delivered picture's stream size. Nil until a real decode
+  /// delivers, and nil again after any revoke: a size read never certifies
+  /// a retired picture.
+  var pictureSize: MirrorGeometry.Size? { work.sync { latestPixelOnQueue?.size } }
+  /// The latest delivered owned pixel, or nil when revoked/never decoded.
+  var latestPixel: MirrorHEVCDecodedPixel? { work.sync { latestPixelOnQueue } }
 
   /// Test/read-only state. Backed by `work`; safe to read off-queue.
   var isWaitingForKeyframe: Bool { work.sync { waitingForKeyframe } }
   var hasFormat: Bool { work.sync { format != nil } }
   var currentGeneration: UInt64 { work.sync { generation } }
+  var inflightCount: Int { work.sync { inflight.count } }
   var keyframeRequests: Int { work.sync { _keyframeRequests } }
   var droppedFramesMissingFlag: Int { work.sync { _droppedFramesMissingFlag } }
+  var declinedFrames: Int { work.sync { _declinedFrames } }
+  var admittedFrames: Int { work.sync { _admittedFrames } }
+  var decodedFrames: Int { work.sync { _decodedFrames } }
+  var droppedStaleCompletions: Int { work.sync { _droppedStaleCompletions } }
+  var expiredCompletions: Int { work.sync { _expiredCompletions } }
 
   private let work = DispatchQueue(label: "appshare.mirror.hevc-decode")
+  private let callbacks = DispatchQueue(label: "appshare.mirror.hevc-callbacks")
+
+  /// Immutable identity bound at admission and rechecked at publication.
+  private struct Admitted {
+    let sequence: UInt64
+    let generation: UInt64
+    let admittedAt: Date
+    let deadline: Date
+    let size: MirrorGeometry.Size
+    let onDecodedPixel: ((MirrorHEVCDecodedPixel) -> Void)?
+    let onFirstFrame: ((MirrorGeometry.Size) -> Void)?
+    let onPictureSizeChanged: ((MirrorGeometry.Size) -> Void)?
+  }
+
+  private var inflight: [UInt64: Admitted] = [:]
   private var format: CMVideoFormatDescription?
   private var session: VTDecompressionSession?
   private var lastParameterSetsData: Data?
   private var nalLength = 4
   private var waitingForKeyframe = true
   private var generation: UInt64 = 0
-  // Armed by clear() (and at init): the next real successful decode fires
-  // onFirstFrame and disarms. Format changes and flushes never re-arm, so
-  // a mid-share resize surfaces as onPictureSizeChanged — which is how
-  // MirrorSession updates a live share — while a share that never decoded
-  // can never complete (fail-closed, no mock success).
-  private var lastDecodedSize: MirrorGeometry.Size?
+  private var nextSequence: UInt64 = 0
   private var armedForFirstFrame = true
+  private var latestPixelOnQueue: MirrorHEVCDecodedPixel?
+  private var lastDecodedSize: MirrorGeometry.Size?
   private var lastKeyframeRequest = Date.distantPast
   private var _keyframeRequests = 0
   private var _droppedFramesMissingFlag = 0
+  private var _declinedFrames = 0
+  private var _admittedFrames = 0
+  private var _decodedFrames = 0
+  private var _droppedStaleCompletions = 0
+  private var _expiredCompletions = 0
 
   // MARK: - MirrorFrameDecoder seam (narrow handoff)
 
@@ -192,17 +250,19 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
     }
   }
 
-  /// The production entry. The writer parses the StreamHeader and forwards
-  /// the header's actual `isKeyframe` flag with kinds 0/1; other kinds are
-  /// declined (they never route to a decoder).
+  /// The production entry: admission is synchronous (true = admitted for
+  /// async decode, false = declined and never decoded). Decoded pixels and
+  /// size signals arrive later on the callbacks queue, only for frames that
+  /// pass the publication gate.
   @discardableResult
-  func decodePayload(_ data: Data, kind: MirrorWireKind, isKeyframe: Bool) -> Bool {
+  func submitPayload(_ data: Data, kind: MirrorWireKind, isKeyframe: Bool) -> Bool {
     switch kind {
     case .parameterSets:
       return applyParameterSets(data)
     case .frame:
-      return work.sync { decodeFrameOnQueue(data, isKeyframe: isKeyframe) }
+      return work.sync { submitFrameOnQueue(data, isKeyframe: isKeyframe) }
     default:
+      work.sync { _declinedFrames += 1 }
       return false
     }
   }
@@ -211,38 +271,38 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
     work.sync { askForKeyframeOnQueue() }
   }
 
-  // MARK: - Generation-scoped flush
+  // MARK: - Generation-scoped revoke
 
-  /// A new grant on the same format: keep the decoder, drop the picture,
-  /// wait for the next keyframe. Bumps the generation so in-flight results
-  /// can never surface (HEVCDisplayView.beginScopedPictureChange/clear).
-  /// Never re-arms onFirstFrame: the share's readiness already fired.
-  func flushForNewGrant() {
-    work.sync {
-      generation &+= 1
-      invalidateSessionOnQueue()
-      waitingForKeyframe = true
-      if let desc = format {
-        pendingSizeOnQueue = sizeOfFormat(desc)
-      }
-    }
-  }
-
-  /// A new share generation: forget the format too and re-arm first-frame;
-  /// the writer calls this when opening a share, the only path that makes
-  /// the next real decode complete a share (HEVCDisplayView.clear).
-
-  /// A new session: forget the format too; the source starts clean
-  /// (HEVCDisplayView.clear). Picture reads nil until a real decode.
-  func clear() {
-    work.sync {
-      generation &+= 1
-      invalidateSessionOnQueue()
+  /// Retires the current grant/format atomically: bumps the generation,
+  /// tears the session down on the work queue (never the caller), and
+  /// clears cached pixels, so in-flight completions publish as stale and
+  /// no read certifies the retired picture. In-flight slots stay tabled;
+  /// the publication gate drops them by generation.
+  private func revokeOnQueue(dropFormat: Bool) {
+    generation &+= 1
+    invalidateSessionOnQueue()
+    latestPixelOnQueue = nil
+    lastDecodedSize = nil
+    if dropFormat {
       format = nil
       lastParameterSetsData = nil
-      pendingSizeOnQueue = nil
-      lastDecodedSize = nil
-      waitingForKeyframe = true
+    }
+    waitingForKeyframe = true
+  }
+
+  /// A new grant on the same format: keep the decoder description, drop the
+  /// picture, wait for the next keyframe. Never re-arms onFirstFrame: the
+  /// share's readiness already fired.
+  func flushForNewGrant() {
+    work.sync { revokeOnQueue(dropFormat: false) }
+  }
+
+  /// A new share generation: forget the format too and re-arm first-frame.
+  /// The writer calls this before the share-start write; it is the only
+  /// path that lets the next real decode complete a share.
+  func clear() {
+    work.sync {
+      revokeOnQueue(dropFormat: true)
       armedForFirstFrame = true
     }
   }
@@ -254,14 +314,12 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
     work.sync { applyOnQueue(data) }
   }
 
-  private var pendingSizeOnQueue: MirrorGeometry.Size?
-
   private func applyOnQueue(_ data: Data) -> Bool {
     guard data.count <= Self.maxParameterSetsPayload,
           let ps = MirrorHEVCParameterSets(encoded: data),
           !ps.sets.isEmpty, ps.sets.allSatisfy({ !$0.isEmpty })
     else {
-      failFormatOnQueue()
+      revokeOnQueue(dropFormat: true)
       return false
     }
     // Repeats of the current sets keep playing (no new format, no flush).
@@ -281,103 +339,199 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
       parameterSetSizes: sizes, nalUnitHeaderLength: Int32(ps.nalUnitHeaderLength),
       extensions: nil, formatDescriptionOut: &desc)
     guard status == noErr, let desc else {
-      failFormatOnQueue()
+      revokeOnQueue(dropFormat: true)
       return false
     }
-    generation &+= 1
-    invalidateSessionOnQueue()
+    // Bound the codec allocation the wire can request: real Mac streams
+    // stay within display sizes; anything larger fails closed here.
+    let dims = CMVideoFormatDescriptionGetDimensions(desc)
+    guard dims.width > 0, dims.height > 0,
+          dims.width <= Self.maxImageDimension, dims.height <= Self.maxImageDimension
+    else {
+      revokeOnQueue(dropFormat: true)
+      return false
+    }
+    // Retire the old grant/format first so a racing completion can never
+    // publish under the new generation, then install the new description.
+    revokeOnQueue(dropFormat: false)
     format = desc
     lastParameterSetsData = data
     nalLength = ps.nalUnitHeaderLength
-    waitingForKeyframe = true
-    pendingSizeOnQueue = sizeOfFormat(desc)
     return true
   }
 
-  private func failFormatOnQueue() {
-    generation &+= 1
-    invalidateSessionOnQueue()
-    format = nil
-    lastParameterSetsData = nil
-    pendingSizeOnQueue = nil
-    waitingForKeyframe = true
-  }
+  // MARK: - Kind 1 admission (ported from enqueue, async)
 
-  // MARK: - Kind 1 (ported from enqueue + KeyframePicture.decode)
-
-  private func decodeFrameOnQueue(_ data: Data, isKeyframe: Bool) -> Bool {
-    guard let desc = format else { return false }
-    guard !data.isEmpty, data.count <= Self.maxFramePayload else { return false }
-    // Deltas decode to nothing while the picture waits for its keyframe.
-    if waitingForKeyframe, !isKeyframe { return false }
-    guard isValidAccessUnit(data, nalLength: nalLength) else { return false }
-    let gen = generation
-    guard let sample = makeSample(data, format: desc) else { return false }
+  /// Synchronous admission gate. True means the frame was submitted for
+  /// asynchronous hardware decode; its result — or its drop — is reported
+  /// later through the publication gate, never inline.
+  private func submitFrameOnQueue(_ data: Data, isKeyframe: Bool) -> Bool {
+    guard let desc = format else {
+      _declinedFrames += 1
+      // No format to decode with: if a picture is due, ask (throttled) so
+      // the host's repeated parameter sets can restart the stream.
+      if waitingForKeyframe { askForKeyframeOnQueue() }
+      return false
+    }
+    guard !data.isEmpty, data.count <= Self.maxFramePayload else {
+      _declinedFrames += 1
+      return false
+    }
+    // Deltas decode to nothing while the picture waits for its keyframe;
+    // the actual header flag (not a NAL sniff) decides, and the drop asks
+    // again through the single throttled gate.
+    if waitingForKeyframe, !isKeyframe {
+      _declinedFrames += 1
+      askForKeyframeOnQueue()
+      return false
+    }
+    guard isValidAccessUnit(data, nalLength: nalLength) else {
+      _declinedFrames += 1
+      return false
+    }
+    // Backlog policy: decline at admission instead of queueing without
+    // bound (SampleGate overflow drops + keyframe recovery, minus the
+    // layout-ack half that stays with the future surface owner).
+    guard inflight.count < Self.maxInflightFrames else {
+      _declinedFrames += 1
+      return false
+    }
+    guard let sample = makeSample(data, format: desc) else {
+      _declinedFrames += 1
+      return false
+    }
     if session == nil { session = makeSession(format: desc) }
-    guard let vt = session else { return false }
-    let gate = MirrorHEVCDecodeGate()
+    guard let vt = session else {
+      _declinedFrames += 1
+      waitingForKeyframe = true
+      askForKeyframeOnQueue()
+      return false
+    }
+    let now = Date()
+    let admitted = Admitted(
+      sequence: nextSequence, generation: generation,
+      admittedAt: now, deadline: now.addingTimeInterval(Self.frameDeadline),
+      size: sizeOfFormat(desc),
+      onDecodedPixel: onDecodedPixel,
+      onFirstFrame: onFirstFrame,
+      onPictureSizeChanged: onPictureSizeChanged)
+    nextSequence &+= 1
+    inflight[admitted.sequence] = admitted
+    _admittedFrames += 1
+    // The reaper runs from the admission timestamp: a frame the decoder
+    // never answers for still releases its in-flight slot within the bound.
+    let seq = admitted.sequence
+    work.asyncAfter(deadline: .now() + Self.frameDeadline) { [weak self] in
+      self?.expireOnQueue(seq)
+    }
     var info = VTDecodeInfoFlags()
     let submit = VTDecompressionSessionDecodeFrame(
-      vt, sampleBuffer: sample, flags: [], infoFlagsOut: &info
-    ) { status, flags, image, _, _ in
-      gate.set(status, flags.contains(.frameDropped) ? nil : image)
+      vt, sampleBuffer: sample, flags: [._EnableAsynchronousDecompression],
+      infoFlagsOut: &info
+    ) { [weak self] status, flags, image, _, _ in
+      // Never publish inline: only route to the state queue, where the
+      // generation gate runs. Synchronous or late, the result is checked
+      // there against the admission identity.
+      self?.handleDecodeResult(
+        sequence: seq, status: status,
+        image: flags.contains(.frameDropped) ? nil : image)
     }
     guard submit == noErr else {
-      // The session refused the frame: break it and wait for a keyframe,
-      // like checkLayer's flush on a failed layer.
+      // The session refused the frame: break it so the next admitted
+      // keyframe rebuilds, and wait for a keyframe like checkLayer's flush.
+      inflight.removeValue(forKey: seq)
       invalidateSessionOnQueue()
       waitingForKeyframe = true
       askForKeyframeOnQueue()
       return false
-    }
-    guard gate.wait(timeout: .now() + Self.decodeWait) else {
-      // Bounded: abandon the attempt. The generation bump drops the late
-      // callback's result when it lands; nothing signals from this frame.
-      generation &+= 1
-      invalidateSessionOnQueue()
-      waitingForKeyframe = true
-      askForKeyframeOnQueue()
-      return false
-    }
-    let (status, image) = gate.result()
-    guard status == noErr, image != nil, generation == gen else {
-      // A late result (or a real decode failure): no picture, no signals.
-      // Decoder-reported failures wait for a keyframe and ask once.
-      if status != noErr {
-        waitingForKeyframe = true
-        askForKeyframeOnQueue()
-      }
-      return false
-    }
-    // Real successful decode: the only place size signals come from.
-    // Armed (fresh share): complete readiness once, then disarm. Live
-    // share: a changed size updates through onPictureSizeChanged; an
-    // unchanged one resumes silently.
-    let size = sizeOfFormat(desc)
-    let previous = lastDecodedSize
-    lastDecodedSize = size
-    pendingSizeOnQueue = nil
-    waitingForKeyframe = false
-    if armedForFirstFrame {
-      armedForFirstFrame = false
-      let cb = onFirstFrame
-      cb?(size)
-    } else if previous != size {
-      let cb = onPictureSizeChanged
-      cb?(size)
     }
     return true
+  }
+
+  /// VT-thread entry: store nothing, decide nothing — hand the result to
+  /// the state queue. The captured image is retained by this hop until
+  /// publication runs or the hop is dropped with a dead decoder.
+  private func handleDecodeResult(sequence seq: UInt64, status: OSStatus, image: CVImageBuffer?) {
+    work.async { [weak self] in
+      self?.publishOnQueue(sequence: seq, status: status, image: image)
+    }
+  }
+
+  /// The single publication gate. Drops stale (revoked), expired (past the
+  /// admission deadline), and failed decodes without signals; delivers only
+  /// a current-generation success, outside the serial queue.
+  private func publishOnQueue(sequence seq: UInt64, status: OSStatus, image: CVImageBuffer?) {
+    guard let admitted = inflight.removeValue(forKey: seq) else {
+      // Reaped at its deadline, or revoked and already drained: a late
+      // completion that must never surface.
+      _droppedStaleCompletions += 1
+      return
+    }
+    guard admitted.generation == generation else {
+      // Revoked after admission (flush/clear/apply/failure): retired pixels
+      // stay retired.
+      _droppedStaleCompletions += 1
+      return
+    }
+    guard Date() <= admitted.deadline else {
+      _expiredCompletions += 1
+      if waitingForKeyframe { askForKeyframeOnQueue() }
+      return
+    }
+    guard status == noErr, let image else {
+      waitingForKeyframe = true
+      askForKeyframeOnQueue()
+      return
+    }
+    // Real successful decode: the only place pixels and size signals
+    // originate. Armed (fresh share): complete readiness once, then disarm.
+    // Live share: a changed size updates through onPictureSizeChanged; an
+    // unchanged one resumes silently with its owned pixel.
+    let pixel = MirrorHEVCDecodedPixel(
+      buffer: image, size: admitted.size, sequence: seq, generation: admitted.generation)
+    let previous = lastDecodedSize
+    latestPixelOnQueue = pixel
+    lastDecodedSize = admitted.size
+    _decodedFrames += 1
+    waitingForKeyframe = false
+    let fireFirst: Bool
+    if armedForFirstFrame {
+      armedForFirstFrame = false
+      fireFirst = true
+    } else {
+      fireFirst = false
+    }
+    let fireSize = !fireFirst && previous != admitted.size
+    callbacks.async {
+      admitted.onDecodedPixel?(pixel)
+      if fireFirst {
+        admitted.onFirstFrame?(admitted.size)
+      } else if fireSize {
+        admitted.onPictureSizeChanged?(admitted.size)
+      }
+    }
+  }
+
+  /// Deadline reaper: a slot the decoder never answered for releases its
+  /// in-flight budget within the bound. A later completion for it lands in
+  /// the stale branch of the publication gate.
+  private func expireOnQueue(_ seq: UInt64) {
+    guard inflight.removeValue(forKey: seq) != nil else { return }
+    _expiredCompletions += 1
+    if waitingForKeyframe { askForKeyframeOnQueue() }
   }
 
   // MARK: - Keyframe ask (ported from checkLayer's onNeedsKeyframe)
 
+  /// Single throttled recovery gate. Hops out before invoking: never called
+  /// back under the state queue's serialization.
   private func askForKeyframeOnQueue() {
     let now = Date()
     guard now.timeIntervalSince(lastKeyframeRequest) >= Self.keyframeRequestInterval else { return }
     lastKeyframeRequest = now
     _keyframeRequests += 1
     let cb = onNeedsKeyframe
-    cb?()
+    callbacks.async { cb?() }
   }
 
   // MARK: - Primitives
@@ -408,8 +562,10 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
     return count > 0
   }
 
-  /// Exactly the sample HEVCDisplayView.enqueue / KeyframePicture.sampleBuffer
-  /// make: block memory, replaced bytes, one ready sample, DisplayImmediately.
+  /// Exactly the sample HEVCDisplayView.enqueue makes: block memory,
+  /// replaced bytes, one ready sample, DisplayImmediately. The header's
+  /// keyframe flag gates admission and recovery; frame type itself comes
+  /// from the bitstream, as in native.
   private func makeSample(_ data: Data, format desc: CMVideoFormatDescription) -> CMSampleBuffer? {
     let count = data.count
     var block: CMBlockBuffer?
@@ -456,6 +612,10 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
     return made
   }
 
+  /// Blocking teardown stays on the state queue, never on the caller
+  /// (Round 1 held it inline on the submit path). The decoder is owned by
+  /// the session for the share lifetime; explicit clear()/flush paths run
+  /// this, so deinit performs no teardown of its own.
   private func invalidateSessionOnQueue() {
     if let s = session {
       VTDecompressionSessionInvalidate(s)
