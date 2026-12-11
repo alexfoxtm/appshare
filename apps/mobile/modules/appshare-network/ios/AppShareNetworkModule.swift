@@ -13,9 +13,9 @@ import UIKit
 //   `claimIngress`/`unserve` return `not-allowed` without touching the engine.
 // - `getMacs()`: the chooser list. Stable IDs and labels only.
 // - `pairingState()`: the UI-safe pairing phase for the native compare card
-//   (`idle`/`waiting`/`comparing`/`failed`/`succeeded`, the six-digit code,
-//   the Mac name, a safe error). Diagnostics only. No secrets, tokens, URLs
-//   or key material.
+//   (`idle`/`waiting`/`comparing`/`failed`/`succeeded`, plus a safe error).
+//   Diagnostics only: digits, label and prompt ID stay native. No secrets,
+//   tokens, URLs or key material.
 // - `forgetPairing(peer:)`, `resetPairings()`: record removal (reset also
 //   forgets the device key and cancels any attempt). A forget naming the
 //   live attempt's peer cancels it first: a forget beats an in-flight pair.
@@ -23,8 +23,10 @@ import UIKit
 // There is deliberately no JS answer or cancel path: the person's answer
 // and dismissal are native-only, through the single-use prompt ID
 // (`currentCard()` / `answerCard(prompt:accepted:)` /
-// `dismissCard(attempt:)`). The prompt ID never crosses this boundary, and
-// a stale ID or a stale attempt answers and dismisses nothing.
+// `dismissCard(attempt:)`) and the per-attempt card push
+// (`observeCard(for:onUpdate:)` / `unobserveCard(for:)`). The prompt ID
+// never crosses this boundary, and a stale ID or a stale attempt answers
+// and dismisses nothing.
 //
 // QR intake is native-only: there is deliberately no function taking a
 // pairing URL. The future native scanner passes a parsed `EmbeddedPairLink`
@@ -73,11 +75,12 @@ public final class AppShareNetworkModule: Module {
         }
 
         Function("pairingState") { () -> String in
+            // Diagnostics only: phase and safe error. Digits, label and
+            // prompt ID stay native (see `currentCard()`); they never enter
+            // a JS-visible projection.
             let state = self.coordinator.snapshot()
             let object: [String: Any] = [
                 "phase": state.phase.rawValue,
-                "code": state.code as Any,
-                "mac": state.mac as Any,
                 "error": state.error as Any,
             ]
             let data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{}".utf8)
@@ -96,6 +99,7 @@ public final class AppShareNetworkModule: Module {
                     let killed = self.coordinator.latestAttempt
                     self.coordinator.cancel()
                     self.settleResultLocked(for: killed, reply: NetworkPairing.safeError("cancelled"))
+                    self.settleCardLocked(for: killed, succeeded: false, code: "cancelled")
                 }
             }
             return "{\"ok\":true}"
@@ -112,6 +116,7 @@ public final class AppShareNetworkModule: Module {
                 // forgotten key can never serve a new attempt.
                 DeviceIdentity.forget()
                 self.settleResultLocked(for: killed, reply: NetworkPairing.safeError("cancelled"))
+                self.settleCardLocked(for: killed, succeeded: false, code: "cancelled")
             }
             return "{\"ok\":true}"
         }
@@ -155,6 +160,7 @@ public final class AppShareNetworkModule: Module {
                 guard let fp = Base64URL.decode(verified.mac.fingerprint), fp.count == 32 else {
                     coordinator.publishOutcome(success: false, error: "invalid-request")
                     settleResultLocked(for: attempt, reply: NetworkPairing.safeError("invalid-request"))
+                    settleCardLocked(for: attempt, succeeded: false, code: "invalid-request")
                     coordinator.retirePeer(attempt)
                     return
                 }
@@ -162,6 +168,7 @@ public final class AppShareNetworkModule: Module {
                 if PairedMacs.conflicts(peer: verified.peer, fingerprint: fp, in: list) {
                     coordinator.publishOutcome(success: false, error: "identity-mismatch")
                     settleResultLocked(for: attempt, reply: NetworkPairing.safeError("identity-mismatch"))
+                    settleCardLocked(for: attempt, succeeded: false, code: "identity-mismatch")
                     coordinator.retirePeer(attempt)
                     return
                 }
@@ -170,11 +177,13 @@ public final class AppShareNetworkModule: Module {
                 coordinator.publishOutcome(success: true, error: nil)
                 // Resolve-once, after the durable save: the safe envelope.
                 settleResultLocked(for: attempt, reply: NetworkPairing.safeReply(verified))
+                settleCardLocked(for: attempt, succeeded: true, code: nil)
                 coordinator.retirePeer(attempt)
             case .failure(let failure):
                 let code = NetworkPairing.safeCode(failure)
                 coordinator.publishOutcome(success: false, error: code)
                 settleResultLocked(for: attempt, reply: NetworkPairing.safeError(code))
+                settleCardLocked(for: attempt, succeeded: false, code: code)
                 coordinator.retirePeer(attempt)
             }
         }
@@ -193,6 +202,76 @@ public final class AppShareNetworkModule: Module {
     private func settleResultLocked(for attempt: Int, reply: String) {
         guard let handler = resultObservers.removeValue(forKey: attempt) else { return }
         handler(reply)
+    }
+
+    // MARK: - Native card event observation (push, per attempt)
+
+    /// Card and terminal pushes for the concurrent scanner writer.
+    /// `.card` carries the atomic displayed card (digits, label, single-use
+    /// prompt, originating attempt); it may repeat with a fresh prompt when
+    /// the one bounded busy retry re-asks. `.terminal` fires exactly once
+    /// per observed attempt and then the observer is removed. Handlers run
+    /// on `boundary` and must hop to the UI thread; they must not call back
+    /// into the module synchronously.
+    enum PairingCardUpdate: Equatable {
+        case card(PairingCoordinator.DisplayedCard)
+        case terminal(succeeded: Bool, code: String?)
+    }
+
+    /// Card observers by attempt, plus the latest pushed card per attempt so
+    /// a registration racing the install still learns the live card.
+    /// Boundary-owned only.
+    private var cardObservers: [Int: (PairingCardUpdate) -> Void] = [:]
+    private var lastCard: [Int: PairingCoordinator.DisplayedCard] = [:]
+
+    /// Installs the coordinator's card-appearance sink (idempotent). The
+    /// sink forwards on `boundary.async` — never under the coordinator lock
+    /// — and only while the card's attempt is still current, so a replaced
+    /// attempt's card can neither reach nor leak into a newer observation.
+    private func ensureCardSink() {
+        coordinator.cardSink = { [weak self] card in
+            guard let self else { return }
+            self.boundary.async {
+                self.lastCard[card.attempt] = card
+                guard self.coordinator.isCurrent(card.attempt),
+                      let handler = self.cardObservers[card.attempt] else { return }
+                handler(.card(card))
+            }
+        }
+    }
+
+    /// Observes one attempt's card and terminal pushes. If the card already
+    /// installed, the current card is delivered synchronously before return.
+    /// Replaces any previous observer for the attempt. Pair with
+    /// `unobserveCard(for:)` when the presentation goes away.
+    func observeCard(for attempt: Int, onUpdate: @escaping (PairingCardUpdate) -> Void) {
+        ensureCardSink()
+        boundary.sync {
+            cardObservers[attempt] = onUpdate
+            if let card = lastCard[attempt], coordinator.isCurrent(attempt) {
+                onUpdate(.card(card))
+            }
+        }
+    }
+
+    /// Cancels a card observation. Terminal delivery already removes the
+    /// observer; call this when the presentation goes away early.
+    func unobserveCard(for attempt: Int) {
+        boundary.sync {
+            cardObservers.removeValue(forKey: attempt)
+            lastCard.removeValue(forKey: attempt)
+        }
+    }
+
+    /// Delivers a terminal card push and drops all state for `attempt`.
+    /// Must be called on `boundary`.
+    private func settleCardLocked(for attempt: Int, succeeded: Bool, code: String?) {
+        guard let handler = cardObservers.removeValue(forKey: attempt) else {
+            lastCard.removeValue(forKey: attempt)
+            return
+        }
+        lastCard.removeValue(forKey: attempt)
+        handler(.terminal(succeeded: succeeded, code: code))
     }
 
     // MARK: - Native scanner seam (future; no JS, no caller yet)
@@ -219,6 +298,7 @@ public final class AppShareNetworkModule: Module {
         defer { EmbeddedPairLink.wipe(&mutableLink.secret) }
         return boundary.sync {
             let superseded = self.coordinator.latestAttempt
+            self.ensureCardSink()
             let label = self.labelLocked(for: mutableLink.node, selected: selectedPeer)
             let existing = self.loadLocked()
             let attempt = self.coordinator.start(link: mutableLink, selectedPeer: selectedPeer, existing: existing,
@@ -230,7 +310,7 @@ public final class AppShareNetworkModule: Module {
                                                      guard let self else { throw DialError.cancelled }
                                                      do {
                                                          return try await SessionDialer.openPairingChannel(
-                                                             link: link, queue: NetworkEngine.queue,
+                                                             link: link,
                                                              mintIdentity: { [weak self] in
                                                                  guard let self else { throw DialError.cancelled }
                                                                  return try self.boundary.sync {
@@ -263,11 +343,11 @@ public final class AppShareNetworkModule: Module {
                                                  onVerified: { [weak self] result, attempt in
                                                      self?.handleVerified(result, attempt: attempt)
                                                  })
-            // A replacement supersedes whatever was live: settle its observer
-            // instead of hanging it. Already-settled attempts are no-ops.
-            if superseded != attempt {
-                self.settleResultLocked(for: superseded, reply: NetworkPairing.safeError("cancelled"))
-            }
+            // A replacement supersedes whatever was live: settle its observers
+            // instead of hanging them. Settling a finished attempt is a
+            // no-op, so no condition is needed.
+            self.settleResultLocked(for: superseded, reply: NetworkPairing.safeError("cancelled"))
+            self.settleCardLocked(for: superseded, succeeded: false, code: "cancelled")
             self.resultObservers[attempt] = onResult
             return attempt
         }
@@ -289,13 +369,15 @@ public final class AppShareNetworkModule: Module {
     }
 
     /// Dismisses the card bound to the originating attempt, settling its
-    /// observer `cancelled`. A stale dismiss reports false and changes
-    /// nothing.
+    /// observers `cancelled`. A stale dismiss (a replaced, forgotten, reset
+    /// or already terminal attempt) reports false and changes nothing — it
+    /// never clears a completed result.
     @discardableResult
     func dismissCard(attempt: Int) -> Bool {
         boundary.sync {
             guard coordinator.cancelIfCurrent(attempt) else { return false }
             settleResultLocked(for: attempt, reply: NetworkPairing.safeError("cancelled"))
+            settleCardLocked(for: attempt, succeeded: false, code: "cancelled")
             return true
         }
     }
