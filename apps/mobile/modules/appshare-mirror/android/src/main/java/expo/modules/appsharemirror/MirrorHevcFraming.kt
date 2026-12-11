@@ -51,6 +51,24 @@ class MirrorHevcParameterSets private constructor(
     other != null && other.nalLength == nalLength && other.sets.size == sets.size &&
       sets.indices.all { sets[it].contentEquals(other.sets[it]) }
 
+  /**
+   * The stream size this kind 0 can safely configure, or null. Requires at
+   * least one VPS, one SPS and one PPS and no other NAL types, and every SPS
+   * must parse to the same capped size: MediaCodec may select any SPS it was
+   * handed, so checking only the first one would not bound the picture.
+   */
+  fun validatedSize(): MirrorHevc.Size? {
+    val types = sets.map { (it[0].toInt() shr 1) and 0x3F }
+    if (types.any { it !in 32..34 }) return null
+    if (32 !in types || 33 !in types || 34 !in types) return null
+    val sizes = sets.filterIndexed { index, _ -> types[index] == 33 }.map {
+      MirrorHevc.spsSize(it) ?: return null
+    }
+    val first = sizes.first()
+    if (sizes.any { it != first }) return null
+    return first
+  }
+
   companion object {
     /** The host sends VPS/SPS/PPS; the cap bounds a hostile or broken count. */
     const val MAX_SETS = 32
@@ -199,6 +217,36 @@ object MirrorHevc {
   }
 
   /**
+   * True when one access unit carries a VPS/SPS/PPS that is not exactly one
+   * of the configured sets. In-band parameter sets would change the codec's
+   * configuration behind the tracked kind 0, so such a unit is refused.
+   */
+  fun untrackedParameterSets(
+    frame: ByteArray,
+    nalLength: Int,
+    configured: MirrorHevcParameterSets,
+  ): Boolean {
+    if (nalLength !in 1..4) return true
+    var offset = 0
+    while (offset < frame.size) {
+      if (offset + nalLength > frame.size) return true
+      var length = 0L
+      for (i in 0 until nalLength) {
+        length = (length shl 8) or (frame[offset + i].toLong() and 0xFF)
+      }
+      offset += nalLength
+      if (length <= 0 || offset + length > frame.size) return true
+      val type = (frame[offset].toInt() shr 1) and 0x3F
+      if (type in 32..34) {
+        val nal = frame.copyOfRange(offset, offset + length.toInt())
+        if (configured.sets.none { it.contentEquals(nal) }) return true
+      }
+      offset += length.toInt()
+    }
+    return false
+  }
+
+  /**
    * True when one length-prefixed access unit contains an IRAP NAL (16-21).
    * This only recognizes a keyframe; it never promotes a non-IRAP picture.
    * The wire header's keyframe flag stays authoritative when the caller has it.
@@ -255,8 +303,8 @@ object MirrorHevc {
       chroma == 2 -> 2 to 1
       else -> 1 to 1
     }
-    val cropWidth = subWidth.toLong() * (left + right)
-    val cropHeight = subHeight.toLong() * (top + bottom)
+    val cropWidth = (left.toLong() + right.toLong()) * subWidth
+    val cropHeight = (top.toLong() + bottom.toLong()) * subHeight
     if (width <= cropWidth || height <= cropHeight) {
       null
     } else {
@@ -331,7 +379,10 @@ object MirrorHevc {
         zeros++
         if (zeros > 31) throw IndexOutOfBoundsException()
       }
-      return ((1 shl zeros) - 1) + bits(zeros)
+      // Long arithmetic: a 31-zero prefix plus its suffix can exceed Int.
+      val value = ((1L shl zeros) - 1L) + bits(zeros).toLong()
+      if (value > Int.MAX_VALUE) throw IndexOutOfBoundsException()
+      return value.toInt()
     }
   }
 }

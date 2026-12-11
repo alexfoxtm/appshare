@@ -129,19 +129,80 @@ class MirrorHevcDecoderTest {
   @Test
   fun feedBoundsByCountAndBytesAndCloses() {
     val queue = FeedQueue(capacity = 2, byteBudget = 10)
-    assertEquals(FeedQueue.Offer.DROPPED_WHILE_WAITING, queue.offer(AccessUnit(ByteArray(1), false, 1)))
+    // A delta is queued like native even while a keyframe is awaited; only the
+    // feeder filters it, so an ordered delta behind an admitted IDR survives.
+    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(1), false, 1)))
     assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(6), true, 2)))
     queue.take(0)
     assertFalse(queue.needKeyframe)
     assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(4), false, 3)))
     assertEquals(FeedQueue.Offer.OVERFLOW, queue.offer(AccessUnit(ByteArray(7), false, 4)))
     assertTrue(queue.needKeyframe)
-    assertEquals(3, queue.dropped)
+    assertEquals(2, queue.dropped)
     queue.onParameterSets()
     assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(ByteArray(1), true, 5)))
     queue.close()
     assertEquals(FeedQueue.Offer.CLOSED, queue.offer(AccessUnit(ByteArray(1), true, 6)))
     assertTrue(queue.take(0) is FeedQueue.Take.Closed)
+  }
+
+  @Test
+  fun orderedDeltaBehindAdmittedIdrIsKept() {
+    val queue = FeedQueue(capacity = 3, byteBudget = 1024)
+    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(byteArrayOf(1), true, 10)))
+    assertEquals(FeedQueue.Offer.QUEUED, queue.offer(AccessUnit(byteArrayOf(2), false, 11)))
+    val idr = queue.take(0) as FeedQueue.Take.Frame
+    assertTrue(idr.unit.keyframe)
+    val delta = queue.take(0) as FeedQueue.Take.Frame
+    assertFalse(delta.unit.keyframe)
+    assertEquals(11L, delta.unit.presentationUs)
+  }
+
+  @Test
+  fun preLossFrameCannotClearNewerRecovery() {
+    val ledger = RenderLedger(capacity = 4)
+    ledger.onInputAdmitted(100, keyframe = true)
+    ledger.onLoss()
+    assertFalse("a frame admitted before the loss must not clear it", ledger.onRendered(100))
+    ledger.onInputAdmitted(110, keyframe = false)
+    assertFalse("no post-loss keyframe yet", ledger.onRendered(110))
+    ledger.onInputAdmitted(120, keyframe = true)
+    assertTrue("post-loss chain progress", ledger.onRendered(120))
+    assertFalse("a delta before the post-loss keyframe is not progress", ledger.onRendered(110))
+  }
+
+  @Test
+  fun renderLedgerIsBoundedWhenCallbacksNeverArrive() {
+    val ledger = RenderLedger(capacity = 2)
+    ledger.onInputAdmitted(1, keyframe = true)
+    ledger.onInputAdmitted(2, keyframe = false)
+    ledger.onInputAdmitted(3, keyframe = false)
+    assertEquals(2, ledger.tracked())
+    assertEquals(1, ledger.droppedUnacked)
+    assertFalse("an evicted pts cannot clear recovery", ledger.onRendered(1))
+  }
+
+  @Test
+  fun driverOrdersCompletionBehindHeldConfigureAndReportsShutdown() {
+    val lane = DriverLane()
+    val started = CountDownLatch(1)
+    val held = CountDownLatch(1)
+    val done = CountDownLatch(1)
+    assertTrue(lane.execute {
+      started.countDown()
+      held.await(5, TimeUnit.SECONDS)
+    })
+    assertTrue(started.await(2, TimeUnit.SECONDS))
+    assertTrue(lane.execute { done.countDown() })
+    assertFalse(
+      "a detach completion must not overtake a held configure",
+      done.await(200, TimeUnit.MILLISECONDS),
+    )
+    held.countDown()
+    assertTrue(done.await(2, TimeUnit.SECONDS))
+    lane.shutdown()
+    assertTrue(lane.awaitTermination(2_000))
+    assertFalse("nothing is promised after shutdown", lane.execute { })
   }
 
   @Test
@@ -161,6 +222,12 @@ class MirrorHevcDecoderTest {
     tokens.beginShare(second)
     assertFalse(tokens.endShare(first))
     assertTrue(tokens.isShare(second))
+    // A delayed terminal callback carries the epoch it was produced under:
+    // any replacement configuration makes it stale.
+    val stale = tokens.epoch
+    tokens.bumpEpoch()
+    assertFalse(tokens.isEpoch(stale))
+    assertTrue(tokens.isEpoch(tokens.epoch))
     assertTrue(tokens.endShare(second))
     assertFalse(tokens.isShare(first))
   }

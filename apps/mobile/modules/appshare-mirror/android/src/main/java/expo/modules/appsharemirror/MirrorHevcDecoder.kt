@@ -76,9 +76,7 @@ class MirrorHevcDecoder(
 ) : MirrorFrameDecoder {
   private val lock = Any()
   private val tokens = OwnerTokens()
-  private val driver: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-    Thread(runnable, "appshare-hevc-driver").apply { isDaemon = true }
-  }
+  private val driver = DriverLane()
 
   private var driverTicket = 0
   private var generation = 0
@@ -126,21 +124,18 @@ class MirrorHevcDecoder(
     val recovery = RecoveryPolicy()
     val renderLock = Any()
 
-    /** Set under [lock]; read by the workers without it. */
+    /** Bounded pts correlation; stamps epochs at real input admission. */
+    val ledger = RenderLedger(MAX_IN_FLIGHT)
+
     /** Set under [lock]; read by the workers without it. */
     @Volatile
     var revoked = false
     var failed = false
     var recoveryCheck: Runnable? = null
-
-    /** Bumped on every loss; a rendered ack clears recovery only if no loss followed. */
-    var lossEpoch = 0
-
-    /** Presentation times handed to the Surface and not yet acknowledged, with their loss epoch. */
-    val inFlight = mutableMapOf<Long, Int>()
     var firstReported = false
     var lastSize: MirrorGeometry.Size? = null
     var consecutiveErrors = 0
+    var recoverableErrors = 0
     var inputThread: Thread? = null
     var outputThread: Thread? = null
   }
@@ -179,31 +174,38 @@ class MirrorHevcDecoder(
 
   /**
    * Unbinds the Surface attached by [attachment]. Ignored when a newer
-   * attachment owns it. [onDetached] runs on main after the codec no longer
-   * references that Surface; release it only then.
+   * attachment owns it. [onDetached] runs on main after the codec has
+   * finished with that Surface, with true when release succeeded; release
+   * the Surface only on true. False from this call means the token was stale
+   * or the release work could not be scheduled (the driver is shut down):
+   * nothing was promised and the completion will not run.
    */
-  fun detachSurface(attachment: Any, onDetached: (() -> Unit)? = null): Boolean = synchronized(lock) {
+  fun detachSurface(
+    attachment: Any,
+    onDetached: ((released: Boolean) -> Unit)? = null,
+  ): Boolean = synchronized(lock) {
     if (!tokens.isSurface(attachment)) return false
     tokens.detachSurface(attachment)
     surface = null
     retireLocked(clearSets = false, completion = onDetached)
-    true
   }
 
   /**
    * Ends the decoder. The codec is released off-lock; [onReleased] runs on
-   * main after it no longer references the Surface, which the caller may
-   * then release. Queued driver work finishes first.
+   * main after it, with true when release succeeded, and only then may the
+   * caller release the Surface. Queued driver work finishes first. False
+   * means the completion could not be scheduled (already shut down).
    */
-  fun shutdown(onReleased: (() -> Unit)? = null) = synchronized(lock) {
+  fun shutdown(onReleased: ((released: Boolean) -> Unit)? = null): Boolean = synchronized(lock) {
     tokens.clear()
     surface = null
-    retireLocked(clearSets = true, completion = onReleased)
+    val scheduled = retireLocked(clearSets = true, completion = onReleased)
     onFirstFrame = null
     onPictureSizeChanged = null
     onKeyframeRequest = null
     onTerminalError = null
-    if (!driver.isShutdown) driver.shutdown()
+    driver.shutdown()
+    scheduled
   }
 
   // MARK: - Input
@@ -238,10 +240,10 @@ class MirrorHevcDecoder(
 
   private fun applyParameterSets(share: Any, payload: ByteArray): Boolean {
     val decoded = MirrorHevcParameterSets.decode(payload) ?: return false
-    // A structurally valid kind 0 is not yet a usable configuration: the SPS
-    // must parse inside the dimension and coded-area caps before replacing
-    // what works now.
-    val size = decoded.sps()?.let(MirrorHevc::spsSize) ?: return false
+    // A structurally valid kind 0 is not yet a usable configuration: every
+    // SPS must parse to the same capped size, with VPS and PPS present,
+    // before replacing what works now.
+    val size = decoded.validatedSize() ?: return false
     synchronized(lock) {
       if (!tokens.isShare(share)) return false
       if (decoded.sameAs(sets)) return false
@@ -265,6 +267,12 @@ class MirrorHevcDecoder(
       synchronized(lock) { if (tokens.isShare(share) && sets === params) owner?.let { loseSyncLocked(it) } }
       return false
     }
+    // In-band VPS/SPS/PPS that differ from the tracked kind 0 would change the
+    // codec's configuration behind it: refuse the unit and recover.
+    if (MirrorHevc.untrackedParameterSets(payload, params.nalLength, params)) {
+      synchronized(lock) { if (tokens.isShare(share) && sets === params) owner?.let { loseSyncLocked(it) } }
+      return false
+    }
     val isKeyframe = keyframe ?: MirrorHevc.hasIrap(payload, params.nalLength)
     synchronized(lock) {
       if (!tokens.isShare(share) || sets !== params) return false
@@ -272,9 +280,8 @@ class MirrorHevcDecoder(
       if (active.revoked) return false
       val presentationUs = maxOf(System.nanoTime() / 1_000, lastPresentationUs + 1)
       lastPresentationUs = presentationUs
-      when (val offer = active.feed.offer(AccessUnit(annexB, isKeyframe, presentationUs))) {
+      when (active.feed.offer(AccessUnit(annexB, isKeyframe, presentationUs))) {
         FeedQueue.Offer.QUEUED -> return true
-        FeedQueue.Offer.DROPPED_WHILE_WAITING -> return false
         FeedQueue.Offer.OVERFLOW -> {
           loseSyncLocked(active)
           return false
@@ -288,23 +295,24 @@ class MirrorHevcDecoder(
 
   private fun requestConfigureLocked() {
     val ticket = ++driverTicket
-    executeDriver { configureOnDriver(ticket) }
+    driver.execute { configureOnDriver(ticket) }
   }
 
-  private fun requestReleaseLocked(target: CodecOwner?, completion: (() -> Unit)?) {
+  /**
+   * Orders [completion] behind every earlier driver task, including a
+   * configure that still borrows the Surface even when no codec is installed
+   * yet. Returns false when the driver is shut down: the completion will not
+   * run and nothing was promised.
+   */
+  private fun requestReleaseLocked(
+    target: CodecOwner?,
+    completion: ((Boolean) -> Unit)?,
+  ): Boolean {
     if (target == null) {
-      if (completion != null) main.post { completion() }
-      return
+      if (completion == null) return true
+      return driver.execute { main.post { completion(true) } }
     }
-    executeDriver { releaseOnDriver(target, completion) }
-  }
-
-  private fun executeDriver(work: () -> Unit) {
-    try {
-      driver.execute(work)
-    } catch (_: RejectedExecutionException) {
-      // Shutdown already ran; there is nothing left to configure or release.
-    }
+    return driver.execute { releaseOnDriver(target, completion) }
   }
 
   private fun configureOnDriver(ticket: Int) {
@@ -355,6 +363,7 @@ class MirrorHevcDecoder(
       return
     }
     var stale = false
+    var installed: CodecOwner? = null
     synchronized(lock) {
       if (driverTicket != ticket || surface !== snapshot.surface ||
         sets !== snapshot.params || !tokens.isShare(snapshot.share) ||
@@ -363,42 +372,56 @@ class MirrorHevcDecoder(
         stale = true
       } else {
         val gen = ++generation
-        val installed = CodecOwner(gen, codec, snapshot.share, snapshot.attachment)
-        owner = installed
+        val created = CodecOwner(gen, codec, snapshot.share, snapshot.attachment)
+        owner = created
         decoderName = openedName
         outputSize = null
         // A replacement codec always waits for a fresh keyframe: a cached IDR
         // from an earlier codec could be preceded by deltas this codec never saw.
-        installed.feed.onParameterSets()
-        startRecoveryLocked(installed, FIRST_FRAME_GRACE_MS)
-        if (observeRendered(installed)) startWorkers(installed)
+        created.feed.onParameterSets()
+        startRecoveryLocked(created, FIRST_FRAME_GRACE_MS)
+        installed = created
         Log.i(TAG, "decoder $openedName for ${width}x$height")
       }
     }
     if (stale) {
       runCatching { codec.stop() }.onFailure { Log.w(TAG, "stale stop: $it") }
       runCatching { codec.release() }.onFailure { Log.w(TAG, "stale release: $it") }
+      return
+    }
+    val target = installed ?: return
+    // Listener registration is a platform call: outside the shared lock. A
+    // failure retires this owner and reports a terminal error.
+    if (!observeRendered(target)) return
+    synchronized(lock) {
+      if (isCurrentLocked(target)) startWorkers(target)
     }
   }
 
-  private fun releaseOnDriver(target: CodecOwner, completion: (() -> Unit)?) {
+  private fun releaseOnDriver(target: CodecOwner, completion: ((Boolean) -> Unit)?) {
     // Wait for any in-flight render submission before the codec (and with it
     // the Surface reference) is torn down. The drain never holds the shared
     // lock while taking this one.
+    var released = false
     synchronized(target.renderLock) {
-      runCatching { target.codec.stop() }.onFailure { Log.w(TAG, "stop: $it") }
-      runCatching { target.codec.release() }.onFailure { Log.w(TAG, "release: $it") }
+      val stopError = runCatching { target.codec.stop() }.exceptionOrNull()
+      if (stopError != null) Log.w(TAG, "stop: $stopError")
+      val releaseError = runCatching { target.codec.release() }.exceptionOrNull()
+      if (releaseError != null) Log.w(TAG, "release: $releaseError")
+      released = releaseError == null
     }
-    if (completion != null) main.post { completion() }
+    if (completion != null) main.post { completion(released) }
   }
 
   /**
    * Retires the installed codec: fences the driver, revokes the owner, wakes
    * its feeder and hands stop/release to the driver. The Surface is untouched.
+   * Returns whether the release work (and its completion) was scheduled.
    */
-  private fun retireLocked(clearSets: Boolean, completion: (() -> Unit)?) {
+  private fun retireLocked(clearSets: Boolean, completion: ((Boolean) -> Unit)?): Boolean {
     driverTicket++
     generation++
+    tokens.bumpEpoch()
     val old = owner
     owner = null
     old?.let { retired ->
@@ -406,7 +429,7 @@ class MirrorHevcDecoder(
       retired.feed.close()
       retired.recoveryCheck?.let(main::removeCallbacks)
       retired.recoveryCheck = null
-      retired.inFlight.clear()
+      retired.ledger.clear()
     }
     outputSize = null
     picture = null
@@ -414,7 +437,7 @@ class MirrorHevcDecoder(
       sets = null
       spsSize = null
     }
-    requestReleaseLocked(old, completion)
+    return requestReleaseLocked(old, completion)
   }
 
   /** HEVC decoders, hardware first, those that accept the size before the rest. */
@@ -464,7 +487,12 @@ class MirrorHevcDecoder(
               loseSync(owner)
               continue
             }
-            val buffer = owner.codec.getInputBuffer(index) ?: continue
+            val buffer = owner.codec.getInputBuffer(index)
+            if (buffer == null) {
+              owner.codec.queueInputBuffer(index, 0, 0, 0, 0)
+              loseSync(owner)
+              continue
+            }
             buffer.clear()
             if (unit.data.size > buffer.capacity()) {
               owner.codec.queueInputBuffer(index, 0, 0, 0, 0)
@@ -479,6 +507,10 @@ class MirrorHevcDecoder(
               unit.presentationUs,
               if (unit.keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0,
             )
+            // Actual admission: the epoch is stamped here, not when the
+            // output later leaves the codec, so pre-loss pictures can never
+            // clear a newer ask.
+            owner.ledger.onInputAdmitted(unit.presentationUs, unit.keyframe)
           } catch (error: Exception) {
             if (owner.revoked) return
             handleCodecError(owner, error)
@@ -509,7 +541,6 @@ class MirrorHevcDecoder(
               if (!isCurrentLocked(owner)) {
                 false
               } else {
-                owner.inFlight[presentationUs] = owner.lossEpoch
                 owner.consecutiveErrors = 0
                 true
               }
@@ -520,24 +551,33 @@ class MirrorHevcDecoder(
             }
             synchronized(owner.renderLock) {
               if (owner.revoked) {
-                synchronized(lock) { owner.inFlight.remove(presentationUs) }
                 runCatching { owner.codec.releaseOutputBuffer(index, false) }
               } else {
                 runCatching { owner.codec.releaseOutputBuffer(index, true) }.onFailure { error ->
-                  synchronized(lock) { owner.inFlight.remove(presentationUs) }
                   handleCodecError(owner, error)
                 }
               }
             }
           }
-          index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> synchronized(lock) {
-            if (!isCurrentLocked(owner)) return@synchronized
+          index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+            // A platform call and its parsing stay off the shared lock; only
+            // the bounded result is published under it.
             val format = owner.codec.outputFormat
             val width = cropWidth(format)
             val height = cropHeight(format)
-            if (width > 0 && height > 0) {
-              outputSize = MirrorGeometry.Size(width.toDouble(), height.toDouble())
+            val bounded = width in 1..MirrorHevc.MAX_DIMENSION &&
+              height in 1..MirrorHevc.MAX_DIMENSION &&
+              width.toLong() * height.toLong() <= MirrorHevc.MAX_CODED_PIXELS
+            var formatError: MirrorDecoderError? = null
+            synchronized(lock) {
+              if (!isCurrentLocked(owner)) return@synchronized
+              if (bounded) {
+                outputSize = MirrorGeometry.Size(width.toDouble(), height.toDouble())
+              } else {
+                formatError = MirrorDecoderError.CodecFailed(true, 0, "output size ${width}x$height")
+              }
             }
+            formatError?.let { fail(owner, it) }
           }
         }
       } catch (error: Exception) {
@@ -596,16 +636,14 @@ class MirrorHevcDecoder(
     var share: Any? = null
     synchronized(lock) {
       if (!isCurrentLocked(owner)) return
-      val epoch = owner.inFlight.remove(presentationUs) ?: return
+      // Progress on the post-loss chain only: the ledger stamped this pts at
+      // input admission, so a picture from before the loss cannot clear it.
+      if (!owner.ledger.onRendered(presentationUs)) return
+      owner.recovery.onKeyframe()
+      cancelRecoveryCheckLocked(owner)
       val current = outputSize
         ?: spsSize?.let { MirrorGeometry.Size(it.width.toDouble(), it.height.toDouble()) }
         ?: return
-      // Progress, not admission: only a rendered frame clears recovery, and
-      // only when no loss followed its submission.
-      if (owner.lossEpoch == epoch) {
-        owner.recovery.onKeyframe()
-        cancelRecoveryCheckLocked(owner)
-      }
       share = tokens.shareOwner
       if (!owner.firstReported) {
         owner.firstReported = true
@@ -650,7 +688,7 @@ class MirrorHevcDecoder(
 
   private fun loseSyncLocked(owner: CodecOwner) {
     if (!isCurrentLocked(owner)) return
-    owner.lossEpoch += 1
+    owner.ledger.onLoss()
     owner.feed.onParameterSets()
     owner.recovery.onLoss(SystemClock.uptimeMillis(), 0)
     scheduleRecoveryLocked(owner)
@@ -731,7 +769,18 @@ class MirrorHevcDecoder(
       terminal = when (error) {
         is MediaCodec.CodecException ->
           if (error.isRecoverable || error.isTransient) {
-            null
+            // A codec that keeps demanding reconfiguration must settle: each
+            // recovery asks once, and the owner fails when the count runs out.
+            owner.recoverableErrors += 1
+            if (owner.recoverableErrors >= MAX_RECOVERABLE_ERRORS) {
+              MirrorDecoderError.CodecFailed(
+                fatal = true,
+                code = error.errorCode,
+                reason = error.diagnosticInfo ?: error.message ?: "codec exception",
+              )
+            } else {
+              null
+            }
           } else {
             MirrorDecoderError.CodecFailed(
               fatal = true,
@@ -762,33 +811,42 @@ class MirrorHevcDecoder(
     }
   }
 
-  /** One terminal event per owner, delivered only while its share is current. */
+  /**
+   * One terminal event per owner, delivered only while its share and
+   * configuration epoch are still current: a replacement configuration can
+   * never be failed by a delayed callback from the retired one.
+   */
   private fun fail(owner: CodecOwner, error: MirrorDecoderError) {
     var callback: ((MirrorDecoderError) -> Unit)? = null
     var share: Any? = null
+    var epoch = 0
     synchronized(lock) {
       if (!isCurrentLocked(owner) || owner.failed) return
       owner.failed = true
       callback = onTerminalError
       share = tokens.shareOwner
       retireLocked(clearSets = false, completion = null)
+      epoch = tokens.epoch
     }
     val recipient = callback
-    if (recipient != null) reportTerminal(recipient, share, error)
+    if (recipient != null) reportTerminal(recipient, share, epoch, error)
   }
 
   private fun reportTerminalLocked(error: MirrorDecoderError, share: Any?) {
     val recipient = onTerminalError ?: return
-    reportTerminal(recipient, share, error)
+    reportTerminal(recipient, share, tokens.epoch, error)
   }
 
   private fun reportTerminal(
     recipient: (MirrorDecoderError) -> Unit,
     share: Any?,
+    epoch: Int,
     error: MirrorDecoderError,
   ) {
     main.post {
-      val current = synchronized(lock) { onTerminalError === recipient && tokens.isShare(share) }
+      val current = synchronized(lock) {
+        onTerminalError === recipient && tokens.isShare(share) && tokens.isEpoch(epoch)
+      }
       if (current) recipient(error)
     }
   }
@@ -814,6 +872,8 @@ class MirrorHevcDecoder(
     private const val KEYFRAME_MIN_INTERVAL_MS = 1_000L
     private const val FIRST_FRAME_GRACE_MS = 250L
     private const val MAX_CODEC_ERRORS = 100
+    private const val MAX_RECOVERABLE_ERRORS = 5
+    private const val MAX_IN_FLIGHT = 64
     private const val DEFAULT_WIDTH = 1920
     private const val DEFAULT_HEIGHT = 1080
     private const val MIN_INPUT_BYTES = 2 shl 20
@@ -840,7 +900,7 @@ internal class FeedQueue(private val capacity: Int, private val byteBudget: Int)
     data object Closed : Take
   }
 
-  enum class Offer { QUEUED, DROPPED_WHILE_WAITING, OVERFLOW, CLOSED }
+  enum class Offer { QUEUED, OVERFLOW, CLOSED }
 
   private val queue = LinkedBlockingQueue<Any>(capacity)
   private val closedMarker = Any()
@@ -863,6 +923,11 @@ internal class FeedQueue(private val capacity: Int, private val byteBudget: Int)
     needKeyframe = true
   }
 
+  /**
+   * Queues like native `onFrame`: a delta is not refused here because a
+   * keyframe is still queued ahead of it. Only the feeder filters while it
+   * waits for a keyframe, so an ordered delta behind an admitted IDR is kept.
+   */
   @Synchronized
   fun offer(unit: AccessUnit): Offer {
     if (closed) return Offer.CLOSED
@@ -878,10 +943,6 @@ internal class FeedQueue(private val capacity: Int, private val byteBudget: Int)
       queue.offer(unit)
       queuedBytes = bytes
       return Offer.QUEUED
-    }
-    if (needKeyframe) {
-      dropped += 1
-      return Offer.DROPPED_WHILE_WAITING
     }
     if (queue.size >= capacity || queuedBytes + bytes > byteBudget) {
       dropped += queue.size + 1
@@ -906,6 +967,8 @@ internal class FeedQueue(private val capacity: Int, private val byteBudget: Int)
     synchronized(this) {
       queuedBytes = (queuedBytes - unit.data.size).coerceAtLeast(0)
       if (needKeyframe && !unit.keyframe) {
+        // Waiting for a keyframe: this reference has no current chain. The
+        // loss that set the wait owns recovery; the feeder never feeds it.
         dropped += 1
         return Take.Empty
       }
@@ -927,21 +990,27 @@ internal class FeedQueue(private val capacity: Int, private val byteBudget: Int)
 /**
  * Opaque share and Surface-attachment tokens. Identity is the token, never
  * `Surface == Surface`: Android may hand back the same Surface object for a
- * new attachment, and an old detach must not clear it.
+ * new attachment, and an old detach must not clear it. [epoch] moves on every
+ * ownership or configuration change; a delayed terminal callback carries the
+ * epoch it was produced under and is dropped when anything moved since.
  */
 internal class OwnerTokens {
   var shareOwner: Any? = null
     private set
   var surfaceOwner: Any? = null
     private set
+  var epoch = 0
+    private set
 
   fun beginShare(owner: Any) {
     shareOwner = owner
+    moved()
   }
 
   fun endShare(owner: Any): Boolean {
     if (shareOwner == null || shareOwner !== owner) return false
     shareOwner = null
+    moved()
     return true
   }
 
@@ -951,21 +1020,116 @@ internal class OwnerTokens {
   fun attachSurface(owner: Any): Boolean {
     if (surfaceOwner === owner) return false
     surfaceOwner = owner
+    moved()
     return true
   }
 
   fun detachSurface(owner: Any): Boolean {
     if (surfaceOwner == null || surfaceOwner !== owner) return false
     surfaceOwner = null
+    moved()
     return true
   }
 
   fun isSurface(owner: Any?): Boolean = owner != null && surfaceOwner === owner
 
+  /** A codec generation moved: pending callbacks of the old one are stale. */
+  fun bumpEpoch() {
+    moved()
+  }
+
+  fun isEpoch(captured: Int): Boolean = captured == epoch
+
   fun clear() {
     shareOwner = null
     surfaceOwner = null
+    moved()
   }
+
+  private fun moved() {
+    epoch++
+  }
+}
+
+/**
+ * Bounded correlation between access units actually queued to a codec and
+ * its rendered callbacks. An entry is stamped at input admission with the
+ * loss epoch of that moment; a rendered pts clears recovery only when its
+ * epoch is still current and it lies at or after the first keyframe admitted
+ * after the loss. The map is capped, so a best-effort (or absent) rendered
+ * callback can never retain an unbounded ledger.
+ */
+internal class RenderLedger(private val capacity: Int = 64) {
+  private class Entry(val epoch: Int)
+
+  private val entries = LinkedHashMap<Long, Entry>()
+  private var floorPts: Long? = null
+  private var epoch = 0
+
+  var droppedUnacked = 0
+    private set
+
+  @Synchronized
+  fun onLoss() {
+    epoch++
+    floorPts = null
+  }
+
+  /** A unit was actually queued to the codec: correlate its pts now. */
+  @Synchronized
+  fun onInputAdmitted(presentationUs: Long, keyframe: Boolean) {
+    if (keyframe && floorPts == null) floorPts = presentationUs
+    entries[presentationUs] = Entry(epoch)
+    while (entries.size > capacity) {
+      entries.remove(entries.keys.first())
+      droppedUnacked++
+    }
+  }
+
+  /** True when this rendered pts proves progress on the post-loss chain. */
+  @Synchronized
+  fun onRendered(presentationUs: Long): Boolean {
+    val entry = entries.remove(presentationUs) ?: return false
+    if (entry.epoch != epoch) return false
+    val floor = floorPts ?: return false
+    return presentationUs >= floor
+  }
+
+  @Synchronized
+  fun clear() {
+    entries.clear()
+    floorPts = null
+  }
+
+  @Synchronized
+  fun tracked(): Int = entries.size
+}
+
+/**
+ * The serial codec lane: every blocking MediaCodec lifecycle task runs here,
+ * in submission order, off the UI and the shared lock. [execute] reports
+ * whether the task was accepted; after [shutdown] it is not, so no completion
+ * is promised when it cannot run.
+ */
+internal class DriverLane(
+  private val executor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+    Thread(runnable, "appshare-hevc-driver").apply { isDaemon = true }
+  },
+) {
+  fun execute(work: () -> Unit): Boolean = try {
+    executor.execute(work)
+    true
+  } catch (_: RejectedExecutionException) {
+    false
+  }
+
+  fun shutdown() {
+    executor.shutdown()
+  }
+
+  /** Test/diagnostic only: waits for queued work to finish. */
+  fun awaitTermination(timeoutMs: Long): Boolean =
+    executor.awaitTermination(timeoutMs, TimeUnit.MILLISECONDS)
 }
 
 /**
