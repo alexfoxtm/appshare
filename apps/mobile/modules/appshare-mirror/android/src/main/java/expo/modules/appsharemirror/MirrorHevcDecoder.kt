@@ -92,7 +92,7 @@ internal class MirrorHevcDecoder(
   @Volatile
   override var onPictureSizeChanged: ((MirrorGeometry.Size) -> Unit)? = null
   @Volatile
-  override var onRendered: ((MirrorRendered) -> Unit)? = null
+  override var onRendered: MirrorRenderObserver? = null
 
   /**
    * Recovery ask for kind 44, invoked on [main] only while its owner is
@@ -132,8 +132,7 @@ internal class MirrorHevcDecoder(
     var revoked = false
     var failed = false
     var recoveryCheck: Runnable? = null
-    var firstReported = false
-    var lastSize: MirrorGeometry.Size? = null
+    val renderReports = MirrorRenderReports()
     var lastRenderedUs = Long.MIN_VALUE
     var consecutiveErrors = 0
     var recoverableErrors = 0
@@ -691,7 +690,7 @@ internal class MirrorHevcDecoder(
   }
 
   private fun onRendered(owner: CodecOwner, presentationUs: Long) {
-    val (recipient, delivered) = synchronized(lock) {
+    val (recipient, render) = synchronized(lock) {
       if (!isCurrentLocked(owner) || presentationUs <= owner.lastRenderedUs) return
       owner.lastRenderedUs = presentationUs
       // Only a real render from the post-loss input chain can clear recovery.
@@ -701,12 +700,11 @@ internal class MirrorHevcDecoder(
       val size = outputSize
         ?: spsSize?.let { MirrorGeometry.Size(it.width.toDouble(), it.height.toDouble()) }
         ?: return
-      val first = !owner.firstReported
-      if (!first && size == owner.lastSize) return
-      owner.firstReported = true
-      owner.lastSize = size
-      picture = size
       val recipient = onRendered
+      val ingressGeneration = recipient?.ingressGeneration?.invoke() ?: 0
+      val first = owner.renderReports.isFirst
+      if (!owner.renderReports.record(size, ingressGeneration)) return
+      picture = size
       if (recipient == null) {
         val legacy = if (first) onFirstFrame else onPictureSizeChanged
         main.post {
@@ -718,12 +716,12 @@ internal class MirrorHevcDecoder(
         }
         return
       }
-      recipient to size
+      val render = MirrorRendered(owner.share, owner.surfaceToken, size, ingressGeneration) {
+        synchronized(lock) { isCurrentLocked(owner) && onRendered === recipient }
+      }
+      recipient to render
     }
-    val render = MirrorRendered(owner.share, owner.surfaceToken, delivered) {
-      synchronized(lock) { isCurrentLocked(owner) && onRendered === recipient }
-    }
-    if (render.isCurrent()) recipient(render)
+    if (render.isCurrent()) recipient.deliver(render)
   }
 
   // MARK: - Recovery

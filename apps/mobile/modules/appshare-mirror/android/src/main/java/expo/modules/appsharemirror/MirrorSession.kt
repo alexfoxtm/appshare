@@ -93,7 +93,12 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
 
   data class PictureGrant(val owner: Int, val generation: Int, val scope: String)
 
-  internal data class PictureAccess(val ingress: PictureGrant?, val display: PictureGrant?)
+  internal data class PictureAccess(
+    val ingress: PictureGrant?,
+    val display: PictureGrant?,
+    val ingressGeneration: Long = 0,
+    val displayGeneration: Long = 0,
+  )
 
   @Volatile
   internal var pictureAccess = PictureAccess(null, null)
@@ -523,18 +528,32 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
       link != null && modes?.active == "mirror" && modes.mirror?.pictureScope == it.scope &&
         (ingress == null || ingress == it)
     }
-    val next = PictureAccess(ingress, display)
-    if (pictureAccess == next) return
-    if (pictureAccess.display != null && display == null) readyPresentation = null
-    pictureAccess = next
-    pictureBinding?.let { binding -> scope.launch { binding.reconcile() } }
+    val previous = pictureAccess
+    val ingressChanged = previous.ingress != ingress
+    val displayChanged = previous.display != display
+    if (!ingressChanged && !displayChanged) return
+    if (displayChanged) readyPresentation = null
+    // Publish the fences under the session lock before any main-thread reconciliation.
+    pictureAccess = PictureAccess(
+      ingress, display,
+      previous.ingressGeneration + if (ingressChanged) 1 else 0,
+      previous.displayGeneration + if (displayChanged) 1 else 0,
+    )
+    val binding = pictureBinding ?: return
+    if (Dispatchers.Main.immediate.isDispatchNeeded(scope.coroutineContext)) {
+      scope.launch { binding.reconcile() }
+    } else {
+      binding.reconcile()
+    }
   }
 
   internal fun acceptRendered(
     grant: PictureGrant, presentation: MirrorPresentation, sequence: Long, render: MirrorRendered,
   ) {
     scope.launch(Dispatchers.Main) {
-      surfaceAccepted(grant, sequence, render.size, presentation, render.isCurrent)
+      surfaceAccepted(grant, sequence, render.size, presentation) {
+        render.ingressGeneration == pictureAccess.ingressGeneration && render.isCurrent()
+      }
     }
   }
 
@@ -580,12 +599,12 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
         val target = ShareTarget.SCREEN
         val id = frameId++
         runningPicture = grant
-        readyPresentation = presentation
         pictureSequence = sequence
         lastFrame = Triple(id, size, target)
         share = Share.SharingScreen(size)
         settleShareLocked(null)
         publishPictureLocked()
+        readyPresentation = presentation
         enqueueViewportLocked(replay = true)
         deliverPictureLocked(grant, presentation, id, MirrorPictureNotice.Kind.FIRST, size, target)
       } else {
@@ -611,8 +630,9 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
     grant: PictureGrant, presentation: MirrorPresentation?, id: Int, kind: MirrorPictureNotice.Kind,
     size: MirrorGeometry.Size, target: ShareTarget,
   ) {
+    val displayGeneration = pictureAccess.displayGeneration
     if (presentation != null) {
-      val notice = MirrorPictureNotice(grant, presentation, id, kind, size, target)
+      val notice = MirrorPictureNotice(grant, presentation, id, kind, size, target, displayGeneration)
       scope.launch(Dispatchers.Main) {
         if (pictureBinding?.isCurrent(notice) == true) presentation.mount.deliver(notice)
       }
@@ -620,7 +640,9 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
       val first = onFirstFrame
       val resize = onPictureSizeChanged
       scope.launch(Dispatchers.Main) {
-        if (pictureBinding != null || lastFrame?.first != id || pictureAccess.display != grant) return@launch
+        if (pictureBinding != null || lastFrame?.first != id || pictureAccess.display != grant ||
+          pictureAccess.displayGeneration != displayGeneration
+        ) return@launch
         if (kind == MirrorPictureNotice.Kind.FIRST && onFirstFrame === first) {
           first?.invoke(id, size, target)
         } else if (kind == MirrorPictureNotice.Kind.RESIZE && onPictureSizeChanged === resize) {

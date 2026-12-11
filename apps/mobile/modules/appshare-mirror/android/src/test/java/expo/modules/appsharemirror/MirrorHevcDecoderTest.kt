@@ -379,20 +379,20 @@ class MirrorHevcDecoderTest {
 
     val size = MirrorGeometry.Size(64.0, 64.0)
     val attachment = Any()
-    sink.onRendered!!.invoke(MirrorRendered(identity2, attachment, size) { true })
+    sink.onRendered!!.deliver(MirrorRendered(identity2, attachment, size, 0) { true })
     assertEquals("g2", accepted.last().first)
     assertSame(attachment, accepted.last().third)
     val sequence = accepted.last().second
-    sink.onRendered!!.invoke(MirrorRendered(identity2, Any(), size) { true })
+    sink.onRendered!!.deliver(MirrorRendered(identity2, Any(), size, 0) { true })
     assertEquals(sequence + 1, accepted.last().second)
 
     current = "g3"
     bridge.reconcile { current }
-    sink.onRendered!!.invoke(MirrorRendered(sink.share!!, Any(), size) { true })
+    sink.onRendered!!.deliver(MirrorRendered(sink.share!!, Any(), size, 0) { true })
     assertTrue(accepted.last().second > sequence + 1)
     assertEquals("g3", accepted.last().first)
     val afterRotation = accepted.size
-    sink.onRendered!!.invoke(MirrorRendered(identity2, attachment, size) { true })
+    sink.onRendered!!.deliver(MirrorRendered(identity2, attachment, size, 0) { true })
     assertEquals(afterRotation, accepted.size)
 
     sink.onKeyframeRequest!!.invoke()
@@ -586,7 +586,7 @@ class MirrorHevcDecoderTest {
       return true
     }
 
-    override var onRendered: ((MirrorRendered) -> Unit)? = null
+    override var onRendered: MirrorRenderObserver? = null
     override var onKeyframeRequest: (() -> Unit)? = null
     override var onTerminalError: ((MirrorDecoderError) -> Unit)? = null
   }

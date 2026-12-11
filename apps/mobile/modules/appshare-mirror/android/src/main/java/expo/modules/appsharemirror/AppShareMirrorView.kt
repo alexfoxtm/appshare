@@ -196,7 +196,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       sendViewportChange()
     }
     presentedFrameId = notice.frameId
-    if (binding.expose(notice)) {
+    if (binding.isCurrent(notice)) {
       surfaceController?.showPicture(true)
       if (notice.kind != MirrorPictureNotice.Kind.RESIZE &&
         (newFrame || announcedPresentation !== notice.presentation)

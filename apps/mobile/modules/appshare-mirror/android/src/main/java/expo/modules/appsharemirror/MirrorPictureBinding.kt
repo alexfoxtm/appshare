@@ -17,6 +17,7 @@ internal data class MirrorPictureNotice(
   val kind: Kind,
   val size: MirrorGeometry.Size,
   val target: MirrorSession.ShareTarget,
+  val displayGeneration: Long,
 ) {
   enum class Kind { FIRST, REHOST, RESIZE }
 }
@@ -28,7 +29,8 @@ internal class MirrorReadinessStage {
   fun offer(notice: MirrorPictureNotice) {
     val old = pending
     pending = if (old != null && old.presentation === notice.presentation &&
-      old.frameId == notice.frameId && notice.kind == MirrorPictureNotice.Kind.RESIZE
+      old.frameId == notice.frameId && old.displayGeneration == notice.displayGeneration &&
+      notice.kind == MirrorPictureNotice.Kind.RESIZE
     ) notice.copy(kind = old.kind) else notice
   }
 
@@ -59,12 +61,13 @@ internal class MirrorPictureBinding(
   @Volatile
   var presentation: MirrorPresentation? = null
     private set
-  private var shownGrant: MirrorSession.PictureGrant? = null
+  private var reconciledDisplayGeneration = session.pictureAccess.displayGeneration
   private var closed = false
 
   private val bridge = MirrorSinkBridge(
     sink,
     currentGrant = { session.pictureAccess.ingress },
+    renderGeneration = { session.pictureAccess.ingressGeneration },
     accept = { grant, render, sequence ->
       presentation?.takeIf { it.attachment === render.attachment }?.let {
         session.acceptRendered(grant, it, sequence, render)
@@ -94,7 +97,11 @@ internal class MirrorPictureBinding(
 
   fun reconcile() {
     if (closed) return
-    if (shownGrant != null && shownGrant != session.pictureAccess.display) hidePicture()
+    val displayGeneration = session.pictureAccess.displayGeneration
+    if (reconciledDisplayGeneration != displayGeneration) {
+      reconciledDisplayGeneration = displayGeneration
+      hidePicture()
+    }
     bridge.reconcile { session.pictureAccess.let { it.ingress ?: it.display } }
   }
 
@@ -136,18 +143,13 @@ internal class MirrorPictureBinding(
     )
   }
 
-  fun isCurrent(notice: MirrorPictureNotice): Boolean =
-    presentation === notice.presentation && session.pictureAccess.display == notice.grant &&
-      session.lastFrame?.first == notice.frameId
-
-  fun expose(notice: MirrorPictureNotice): Boolean {
-    if (!isCurrent(notice)) return false
-    shownGrant = notice.grant
-    return true
+  fun isCurrent(notice: MirrorPictureNotice): Boolean {
+    val access = session.pictureAccess
+    return presentation === notice.presentation && access.display == notice.grant &&
+      access.displayGeneration == notice.displayGeneration && session.lastFrame?.first == notice.frameId
   }
 
   private fun hidePicture() {
-    shownGrant = null
     mount?.hide?.invoke()
   }
 

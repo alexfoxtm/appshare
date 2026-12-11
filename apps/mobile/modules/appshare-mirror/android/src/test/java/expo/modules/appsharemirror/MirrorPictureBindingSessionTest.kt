@@ -1,8 +1,10 @@
 package expo.modules.appsharemirror
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.MainCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -15,12 +17,13 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.coroutines.CoroutineContext
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MirrorPictureBindingSessionTest {
   @Test
   fun heldRenderCannotSettleReplacementAndEqualSizeRemountWaitsForLayout() = runTest {
-    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
     try {
       val rig = Rig()
       val link = rig.connect()
@@ -50,9 +53,8 @@ class MirrorPictureBindingSessionTest {
       assertTrue(replacement.notices.isEmpty())
       assertEquals(listOf(MirrorWireKind.VIEWER_MODE_REQUEST), link.writes)
 
-      var codecStillOwnsRender = true
-      rig.sink.render(size) { codecStillOwnsRender }
-      codecStillOwnsRender = false
+      rig.sink.render(size)
+      rig.sink.replaceCodec()
       runCurrent()
       assertFalse("the retired codec cannot settle its still-mounted attachment", starting.isCompleted)
 
@@ -111,7 +113,7 @@ class MirrorPictureBindingSessionTest {
 
   @Test
   fun abortFencesHeldKind44AndShutdownReleasesCleanAttachmentAfterFailedBorrow() = runTest {
-    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
     try {
       val rig = Rig()
       val old = rig.mount("A")
@@ -180,6 +182,164 @@ class MirrorPictureBindingSessionTest {
     }
   }
 
+  @Test
+  fun revokedDisplayRetiresStagedFirstAndQueuedResizeEvenAfterGrantRestoration() = runTest {
+    val main = FixtureMain(StandardTestDispatcher(testScheduler))
+    Dispatchers.setMain(main)
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      val mounted = rig.mount("A", MirrorGeometry.Size.ZERO)
+      link.list(offer(1, granted = false))
+      val starting = async { rig.session.shareScreen(null) }
+      runCurrent()
+      link.list(offer(2))
+      rig.sink.render(size)
+      starting.await()
+      runCurrent()
+      val staged = mounted.delivered.single()
+      assertEquals(MirrorPictureNotice.Kind.FIRST, staged.kind)
+      assertTrue(rig.binding.isCurrent(staged))
+      assertFalse(mounted.shown)
+
+      val resized = MirrorGeometry.Size(800.0, 600.0)
+      rig.session.onShare = {
+        if (it == MirrorSession.Share.SharingScreen(resized)) main.hold = true
+      }
+      rig.sink.render(resized)
+      runCurrent()
+      main.hold = false
+      rig.session.onShare = null
+      assertEquals(resized, rig.session.lastFrame?.second)
+      assertTrue("the resize was accepted and its delivery is queued", main.hasHeld)
+      assertEquals(listOf(staged), mounted.delivered)
+
+      val refused = async { runCatching { rig.session.shareScreen(externalDisplay) } }
+      runCurrent()
+      assertTrue(rig.binding.isCurrent(staged))
+      val beforeRevoke = mounted.hides
+      rig.session.onSources = {
+        if (rig.session.pictureAccess.display == null) {
+          assertEquals("the stage is cleared before host state publication leaves the session lock",
+            beforeRevoke + 1, mounted.hides)
+          assertFalse(rig.binding.isCurrent(staged))
+        }
+      }
+      link.list(offer(3, external = true))
+      rig.session.onSources = null
+      link.list(offer(4, rejected = true))
+      assertEquals("notOffered", (refused.await().exceptionOrNull() as MirrorModuleError).code)
+      assertEquals(staged.grant, rig.session.pictureAccess.display)
+      assertSame(staged.presentation, rig.binding.presentation)
+      assertEquals(staged.frameId, rig.session.lastFrame?.first)
+
+      main.releaseHeld()
+      runCurrent()
+      assertEquals(listOf(staged), mounted.delivered)
+      mounted.layout(size)
+      assertFalse(mounted.shown)
+      assertTrue(mounted.notices.isEmpty())
+      assertFalse(rig.binding.isCurrent(staged))
+
+      assertTrue(rig.sink.render(resized))
+      runCurrent()
+      assertTrue(mounted.shown)
+      assertEquals(resized, mounted.notices.single().size)
+      assertFalse(rig.sink.render(resized))
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun sameScopeRefusalRearmsActualEqualSizeRenderOnReplacementWithoutReplayingHeldAck() = runTest {
+    val main = FixtureMain(StandardTestDispatcher(testScheduler))
+    Dispatchers.setMain(main)
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      val original = rig.mount("A")
+      link.list(offer(1, granted = false))
+      val starting = async { rig.session.shareScreen(null) }
+      runCurrent()
+      link.list(offer(2))
+      rig.sink.render(size)
+      starting.await()
+      runCurrent()
+      assertTrue(original.shown)
+
+      val refused = async { runCatching { rig.session.shareScreen(externalDisplay) } }
+      runCurrent()
+      assertNull(rig.session.pictureAccess.ingress)
+      assertTrue("the host still authorizes the original picture", original.shown)
+      val replacement = rig.mount("B")
+      val codec = rig.sink.codec
+      rig.sink.finishReleases()
+      assertTrue(rig.sink.render(size))
+      assertFalse("the codec already reported this size during the pause", rig.sink.render(size))
+      runCurrent()
+      assertFalse(replacement.shown)
+
+      link.list(offer(3, rejected = true))
+      assertEquals("notOffered", (refused.await().exceptionOrNull() as MirrorModuleError).code)
+      assertSame("same-scope refusal keeps the installed codec", codec, rig.sink.codec)
+      assertFalse(replacement.shown)
+
+      // Queue an ACK, then pause and restore the same grant before it runs.
+      main.hold = true
+      assertTrue(rig.sink.render(size))
+      main.hold = false
+      assertTrue(main.hasHeld)
+      val secondRefusal = async { runCatching { rig.session.shareScreen(externalDisplay) } }
+      runCurrent()
+      link.list(offer(4, rejected = true))
+      assertEquals("notOffered", (secondRefusal.await().exceptionOrNull() as MirrorModuleError).code)
+      main.releaseHeld()
+      runCurrent()
+      assertFalse(replacement.shown)
+      assertTrue(replacement.delivered.isEmpty())
+
+      assertSame(codec, rig.sink.codec)
+      assertTrue("a new genuine equal-size render is eligible", rig.sink.render(size))
+      runCurrent()
+      assertTrue(replacement.shown)
+      assertEquals(MirrorPictureNotice.Kind.REHOST, replacement.notices.single().kind)
+      assertFalse(rig.sink.render(size))
+      runCurrent()
+      assertEquals(1, replacement.delivered.size)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  /** Main.immediate runs inline on the fixture thread, while Main queues normal delivery. */
+  private class FixtureMain(private val queued: CoroutineDispatcher) : MainCoroutineDispatcher() {
+    private val mainThread = Thread.currentThread()
+    private val held = ArrayDeque<Pair<CoroutineContext, Runnable>>()
+    var hold = false
+    val hasHeld get() = held.isNotEmpty()
+
+    override val immediate: MainCoroutineDispatcher = object : MainCoroutineDispatcher() {
+      override val immediate get() = this
+      override fun isDispatchNeeded(context: CoroutineContext) = Thread.currentThread() !== mainThread
+      override fun dispatch(context: CoroutineContext, block: Runnable) =
+        this@FixtureMain.dispatch(context, block)
+    }
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+      if (hold) held.addLast(context to block) else queued.dispatch(context, block)
+    }
+
+    fun releaseHeld() {
+      while (held.isNotEmpty()) {
+        val (context, block) = held.removeFirst()
+        queued.dispatch(context, block)
+      }
+    }
+  }
+
   private class Rig {
     val session = MirrorSession()
     val sink = FakeCodec()
@@ -212,15 +372,20 @@ class MirrorPictureBindingSessionTest {
 
   private class Mounted(private val rig: Rig, private var pane: MirrorGeometry.Size) {
     val notices = mutableListOf<MirrorPictureNotice>()
+    val delivered = mutableListOf<MirrorPictureNotice>()
+    var hides = 0
+      private set
     var shown = false
       private set
     private val stage = MirrorReadinessStage()
     val mount: MirrorMount = MirrorMount(
       deliver = {
+        delivered += it
         stage.offer(it)
         layout(pane)
       },
       hide = {
+        hides++
         shown = false
         stage.clear()
       },
@@ -237,7 +402,7 @@ class MirrorPictureBindingSessionTest {
     fun layout(pane: MirrorGeometry.Size) {
       this.pane = pane
       stage.take(pane, rig.binding::isCurrent)?.let {
-        assertTrue(rig.binding.expose(it))
+        assertTrue(rig.binding.isCurrent(it))
         shown = true
         notices += it
       }
@@ -270,12 +435,15 @@ class MirrorPictureBindingSessionTest {
     var attachment: Any? = null
       private set
     private var share: Any? = null
-    override var onRendered: ((MirrorRendered) -> Unit)? = null
+    var codec = MirrorRenderReports()
+      private set
+    override var onRendered: MirrorRenderObserver? = null
     override var onKeyframeRequest: (() -> Unit)? = null
     override var onTerminalError: ((MirrorDecoderError) -> Unit)? = null
 
     override fun beginShare(share: Any) {
       this.share = share
+      replaceCodec()
     }
 
     override fun endShare(share: Any): Boolean {
@@ -295,6 +463,7 @@ class MirrorPictureBindingSessionTest {
         releases += { attachmentLedger.released(old, !slots.failed(old)) }
       }
       this.attachment = attachment
+      replaceCodec()
       borrows += surface
       return true
     }
@@ -316,8 +485,21 @@ class MirrorPictureBindingSessionTest {
       return true
     }
 
-    fun render(size: MirrorGeometry.Size, isCurrent: () -> Boolean = { true }) {
-      onRendered?.invoke(MirrorRendered(requireNotNull(share), requireNotNull(attachment), size, isCurrent))
+    fun replaceCodec() {
+      codec = MirrorRenderReports()
+    }
+
+    fun render(size: MirrorGeometry.Size): Boolean {
+      val observer = onRendered ?: return false
+      val owner = codec
+      val grant = requireNotNull(share)
+      val surface = requireNotNull(attachment)
+      val generation = observer.ingressGeneration()
+      if (!owner.record(size, generation)) return false
+      observer.deliver(MirrorRendered(grant, surface, size, generation) {
+        owner === codec && grant === share && surface === attachment && observer === onRendered
+      })
+      return true
     }
 
     fun finishReleases() {

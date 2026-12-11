@@ -8,7 +8,7 @@ internal interface MirrorSink {
   fun endShare(share: Any): Boolean
   fun submit(share: Any, kind: MirrorWireKind, payload: ByteArray, keyframe: Boolean?): Boolean
 
-  var onRendered: ((MirrorRendered) -> Unit)?
+  var onRendered: MirrorRenderObserver?
   var onKeyframeRequest: (() -> Unit)?
   var onTerminalError: ((MirrorDecoderError) -> Unit)?
 }
@@ -18,13 +18,36 @@ internal class MirrorRendered(
   val share: Any,
   val attachment: Any,
   val size: MirrorGeometry.Size,
+  val ingressGeneration: Long,
   val isCurrent: () -> Boolean,
 )
+
+internal class MirrorRenderObserver(
+  // The observer reads the published snapshot without taking the bridge or session lock.
+  val ingressGeneration: () -> Long,
+  val deliver: (MirrorRendered) -> Unit,
+)
+
+/** Per-codec suppression of repeated sizes while render admission is uninterrupted. */
+internal class MirrorRenderReports {
+  private var size: MirrorGeometry.Size? = null
+  private var generation = Long.MIN_VALUE
+
+  val isFirst get() = size == null
+
+  fun record(renderedSize: MirrorGeometry.Size, ingressGeneration: Long): Boolean {
+    if (size == renderedSize && generation == ingressGeneration) return false
+    size = renderedSize
+    generation = ingressGeneration
+    return true
+  }
+}
 
 /** Translates the exact traveling grant into the decoder's reference identity. */
 internal class MirrorSinkBridge<G : Any>(
   private val sink: MirrorSink,
   private val currentGrant: () -> G?,
+  renderGeneration: () -> Long = { 0 },
   private val accept: (G, MirrorRendered, Long) -> Unit,
   private val sendKeyframeRequest: (G) -> Unit = {},
   private val onTerminalError: (G) -> Unit = {},
@@ -35,7 +58,7 @@ internal class MirrorSinkBridge<G : Any>(
   private var renderSequence = 0L
   private var closed = false
 
-  private val renderRecipient: (MirrorRendered) -> Unit = ::rendered
+  private val renderRecipient = MirrorRenderObserver(renderGeneration, ::rendered)
   private val keyframeRecipient: () -> Unit = {
     currentBoundGrant()?.let(sendKeyframeRequest)
   }
@@ -90,7 +113,7 @@ internal class MirrorSinkBridge<G : Any>(
     val (captured, sequence) = synchronized(lock) {
       if (closed || share !== render.share) return
       val bound = grant ?: return
-      if (currentGrant() != bound) return
+      if (currentGrant() != bound || render.ingressGeneration != renderRecipient.ingressGeneration()) return
       bound to ++renderSequence
     }
     accept(captured, render, sequence)
