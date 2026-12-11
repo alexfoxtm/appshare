@@ -515,6 +515,46 @@ do {
     }
 }
 
+// The replacement cannot use a held cancellation's slot, and stale
+// completion cannot take delivery ownership away from the replacement.
+do {
+    let admission = LANResolveAdmission()
+    for i in 1...9 { admission.enqueue("row \(i)") }
+    let initial = (1...8).compactMap { _ in admission.next(generation: 1) }
+    let first = initial[0]
+    admission.cancel(first.key)
+    admission.enqueue(first.key)
+    check("held-resolve-still-uses-slot", first.isCancelled && admission.next(generation: 1) == nil)
+    check("cancelled-resolve-cannot-deliver", !admission.finish(first))
+    let ninth = admission.next(generation: 1)
+    check("failure-releases-slot-to-next-row", ninth?.key == "row 9")
+    for op in initial.dropFirst() { _ = admission.finish(op) }
+    let replacement = admission.next(generation: 1)
+    check("retired-resolve-cannot-remove-replacement",
+          !admission.finish(first) && replacement.map { admission.finish($0) } == true)
+}
+
+do {
+    let old = LANRouteLifetime()
+    let replacement = LANRouteLifetime()
+    let closed = AtomicRouteCloseCount()
+    let unregister = old.observe { closed.increment(10) }
+    unregister?()
+    _ = old.observe { closed.increment(1) }
+    _ = replacement.observe { closed.increment(100) }
+    old.revoke()
+    old.revoke()
+    check("revoke-only-closes-attached-owner-once",
+          closed.value == 1 && !old.isCurrent && replacement.isCurrent && old.observe {} == nil)
+}
+
+final class AtomicRouteCloseCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func increment(_ amount: Int) { lock.withLock { count += amount } }
+}
+
 if failures == 0 {
     print("LAN browse proof: all checks passed")
 } else {

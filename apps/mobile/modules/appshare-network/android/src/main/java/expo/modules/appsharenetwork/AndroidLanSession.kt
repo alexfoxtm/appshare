@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
+import expo.modules.appsharenetwork.LanSessionOpenError.Reason
 import sill.protocol.DeviceIdentity
 import sill.protocol.PairedMac
 import java.net.Inet6Address
@@ -18,41 +19,38 @@ import java.net.NetworkInterface
 import java.net.Socket
 
 internal object AndroidLanSession {
-  /**
-   * The Network and interface must come from the same observation as the
-   * candidate. Keep the store read and generation check safe off the UI thread.
-   */
   fun attempt(
-    connectivity: ConnectivityManager,
-    network: Network,
-    candidate: LanMatchedCandidate,
-    selected: PairedMac,
+    lease: AndroidLanBrowse.Browser.RouteLease,
     readSaved: () -> PairedMac?,
     isCurrent: () -> Boolean,
     identityIfPresent: () -> DeviceIdentity?,
-  ): LanSessionAttempt? {
-    if (Build.VERSION.SDK_INT < 29 || !isCurrent() || candidate.door == LanDoor.PLAIN ||
-      candidate.macID != selected.macID || candidate.nodeID != selected.nodeID) return null
+  ): LanSessionAttempt {
+    val candidate = lease.candidate
+    val selected = lease.saved
+    if (!lease.isCurrent() || !isCurrent() ||
+      candidate.macID != selected.macID || candidate.nodeID != selected.nodeID
+    ) throw LanSessionOpenError(Reason.STALE)
 
     val interfaceName = candidate.interfaceName
-    if (interfaceName.isEmpty() || candidate.port !in 1..65535) return null
+    if (interfaceName.isEmpty() || candidate.port !in 1..65535 ||
+      candidate.interfaceIndex != lease.interfaceIndex || candidate.door == LanDoor.PLAIN
+    ) throw LanSessionOpenError(Reason.NO_PATH)
     val literal = LanDiscoverySeam.normalizedLinkLiteral(candidate.hostHint, interfaceName, allowLoopback = false)
-      ?: return null
-    val observed = NetworkInterface.getByName(interfaceName)?.takeIf { it.index > 0 } ?: return null
+      ?: throw LanSessionOpenError(Reason.NO_PATH)
     val bare = literal.substringBefore('%')
-    if (":::" in bare || (bare.startsWith(':') && !bare.startsWith("::")) ||
-      (bare.endsWith(':') && !bare.endsWith("::"))) return null
     val bytes = LanDiscoverySeam.parseIPv4(bare)
-      ?: LanDiscoverySeam.parseIPv6Strict(bare) ?: return null
+      ?: LanDiscoverySeam.parseIPv6Strict(bare) ?: throw LanSessionOpenError(Reason.NO_PATH)
     val address = if ('%' in literal) {
-      Inet6Address.getByAddress(null, bytes, observed.index)
+      Inet6Address.getByAddress(null, bytes, lease.interfaceIndex)
     } else {
       InetAddress.getByAddress(bytes)
     }
-    val route = BoundRoute(connectivity, network, interfaceName, observed.index,
+    val route = BoundRoute(lease.connectivity, lease.network, interfaceName, lease.interfaceIndex,
       InetSocketAddress(address, candidate.port))
-    if (!route.isCurrent()) return null
-    return LanSessionAttempt(route, selected, readSaved, isCurrent, identityIfPresent)
+    if (!lease.isCurrent()) throw LanSessionOpenError(Reason.STALE)
+    if (!route.isCurrent()) throw LanSessionOpenError(Reason.NO_PATH)
+    return LanSessionAttempt(route, selected, readSaved, { lease.isCurrent() && isCurrent() },
+      identityIfPresent, observeRevocation = lease::observeRevocation)
   }
 
   private class BoundRoute(

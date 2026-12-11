@@ -132,6 +132,42 @@ class LanAuthenticatedSessionTest {
     }
   }
 
+  @Test fun revocationClosesOnlyTheOwningPendingOrLiveAttempt() {
+    val live = LanRouteLifetime()
+    val pending = LanRouteLifetime()
+    TlsFixture(mac, phone, Tls.SESSION_ALPN, bridgePreamble = false).use { door ->
+      door.serve { it.applicationProtocol }
+      LanSessionAttempt(route(door.port), pair, { pair }, { live.isCurrent }, { phone },
+        observeRevocation = live::observe).use { liveAttempt ->
+        liveAttempt.open().use { session ->
+          val socket = session.socketIfCurrent()
+          assertNotNull(socket)
+
+          var raw: Socket? = null
+          var reads = 0
+          val readSaved = {
+            if (++reads == 3) {
+              pending.revoke()
+              assertEquals(true, raw?.isClosed)
+            }
+            pair
+          }
+          LanSessionAttempt(route(1, bind = { raw = it }), pair, readSaved,
+            { pending.isCurrent }, { phone }, observeRevocation = pending::observe).use { pendingAttempt ->
+            assertEquals(Reason.STALE, assertThrows(LanSessionOpenError::class.java) {
+              pendingAttempt.open()
+            }.reason)
+          }
+
+          assertTrue(session.socketIfCurrent() === socket)
+          live.revoke()
+          assertEquals(true, socket?.isClosed)
+          assertNull(session.socketIfCurrent())
+        }
+      }
+    }
+  }
+
   private fun route(port: Int, bind: (Socket) -> Unit = {}, current: () -> Boolean = { true }): LanSessionRoute =
     object : LanSessionRoute {
       override val endpoint = InetSocketAddress(loopback, port)

@@ -3,68 +3,8 @@ import dnssd
 import Foundation
 import Network
 
-// Thin live Bonjour browse/resolve adapter, R3/3: guarded entry objects over
-// the tested LANBrowseSeam event layer. No caller in this slice: nothing in
-// the pod instantiates these types, starts a browser, or opens a connection
-// here. It exists so the wiring round has exact, SDK-checked platform
-// boundaries instead of another claims-only seam.
-//
-// Live mapping (archived from pinned host 612a9efd, Apache-2.0):
-// - discovery: NWBrowser for descriptor .bonjour(type: "_appshare._tcp",
-//   domain: "local."); results map per (bound ?? interfaces) exactly like
-//   RemoteConnector.BonjourRoute.advertised, keeping only wifi/wiredEthernet
-//   interfaces and the local. domain. Repeated start() retires the
-//   predecessor browser first; every callback carries its generation and a
-//   stale browser can never close a replacement.
-// - resolve: interface-bound DNSServiceResolve with
-//   kDNSServiceFlagsForceMulticast on if_nametoindex(interface), polled to a
-//   per-route deadline, then DNSServiceGetAddrInfo (IPv4+IPv6) on the GENUINE
-//   SRV hosttarget — never the display instance name — with getnameinfo
-//   NI_NUMERICHOST numerics and the Add-flag gate (removal records never
-//   contribute literals). Replies must arrive on the advertising interface
-//   index or they are dropped; TXT comes from the resolve reply's wire bytes
-//   parsed by LANTxtWire (occurrence-counted, case-preserved, invalid-UTF8
-//   preserving occurrence). The RemoteConnector.resolve / resolveHost path,
-//   archived here with the wrong-host defect fixed.
-// - resolve operations are bounded and cancelable OFF the session queue: at
-//   most maxOps concurrent DNS jobs on a dedicated queue, each polling in
-//   short slices so cancel lands promptly; loss/eviction/close/network-loss
-//   cancels the exact op, and delivery rechecks op identity + generation +
-//   tombstones on the session queue before touching the session.
-// - address preference and TXT door/tag checks stay in LANBrowseSeam
-//   (pickNumericHost order + normalizeFirst eligibility); the adapter feeds
-//   raw literals and raw TXT, never decisions.
-// - network loss: the owner drives noteNetworkLoss() (from its path
-//   monitor), which cancels the browser, all ops, and retires the session;
-//   dial-time on-link egress re-proof stays with the downstream TLS opener
-//   (LANBoundRoute in LANAuthenticatedSession.swift).
-// - browser states, honestly: .waiting keeps rows pending (no failure is
-//   reported; local-network restriction also surfaces here — see the T5
-//   note below); .failed/.cancelled retires via noteNetworkLoss. A browser
-//   that never goes .ready reports no failure either: rows simply never
-//   resolve, which fails closed downstream.
-//
-// T5 app requirement (documented here; app.config.ts is OUTSIDE this
-// lane's scope, owned by the app config lane): iOS local-network browsing
-// of "_appshare._tcp" requires the Info.plist key NSBonjourServices =
-// ["_appshare._tcp"] plus a NSLocalNetworkUsageDescription string. Without
-// the services entry, discovery silently yields nothing (often observed as
-// a stuck .waiting browser); that is a packaging fact, not a seam defect,
-// and no code here can substitute for the entitlement.
-//
-// Observed data, never labels: rows carry the NWEndpoint.service name/type/
-// domain verbatim plus the reporting NWInterface (name/index/type). Resolve
-// uses the SRV hosttarget; the kind string is derived from NWInterface.type
-// by switch (unknown kinds reject); scope proof is the interface index
-// match at resolve time. Any row that cannot prove scope is dropped
-// (reported unavailable) — no stand-in interface is ever chosen.
-//
-// Ownership: this file only. No instantiation, no calls, no activation on
-// this machine. The proof exercises only LANTxtWire (pure) and the session;
-// this adapter is covered by the iphonesimulator SDK typecheck AND a full
-// object compile (which enforces the non-capturing C-callback rule that
-// typecheck alone misses).
-
+// Browsing is started only by an explicit native owner. Local-network discovery
+// requires the app's Info.plist to declare _appshare._tcp in NSBonjourServices.
 /// DNSService TXT wire bytes (RFC 6763 §6.1) parsed occurrence-counted.
 /// Each entry is <length><characters>; entries split at the first '=' BYTE.
 /// Keys/values keep their case and duplicates keep their order. Undecodable
@@ -104,23 +44,64 @@ struct LANBrowseRow {
     var interface: NWInterface
 }
 
-/// Cancellable handoff owner for T4's verified dial: the exact selected
-/// saved record plus the observed OS interface (handle, name, index) at
-/// bind time, with a thread-safe current token. The opener rechecks
-/// owner.current() (generation alive, interface still observed,
-/// readSaved() still equal) plus the full pin and on-link egress before
-/// any byte. This object never dials.
-struct LANBrowseOwner {
-    var candidate: LANMatchedCandidate
-    var tag: String
-    var saved: PairedMac
-    var interface: NWInterface
-    var generation: Int
-    var isCurrent: () -> Bool
+/// Only LANBrowseSource can issue this authorization from an accepted row.
+final class LANRouteLease: @unchecked Sendable {
+    let candidate: LANMatchedCandidate
+    let saved: PairedMac
+    let interface: NWInterface
+    let interfaceIndex: UInt32
+    let generation: Int
+    private let lifetime = LANRouteLifetime()
 
-    /// Revalidate route + generation + owner without touching the network.
-    func current() -> Bool {
-        isCurrent()
+    fileprivate init(candidate: LANMatchedCandidate, saved: PairedMac,
+                     interface: NWInterface, generation: Int) {
+        self.candidate = candidate
+        self.saved = saved
+        self.interface = interface
+        self.interfaceIndex = UInt32(interface.index)
+        self.generation = generation
+    }
+
+    var isCurrent: Bool {
+        lifetime.isCurrent && if_nametoindex(interface.name) == interfaceIndex && lifetime.isCurrent
+    }
+
+    func observeRevocation(_ close: @escaping @Sendable () -> Void) -> (@Sendable () -> Void)? {
+        lifetime.observe(close)
+    }
+
+    fileprivate func revoke() { lifetime.revoke() }
+}
+
+final class LANRouteLifetime: @unchecked Sendable {
+    private let lock = NSLock()
+    private var revoked = false
+    private var closers: [UUID: @Sendable () -> Void] = [:]
+
+    var isCurrent: Bool { lock.withLock { !revoked } }
+
+    func observe(_ close: @escaping @Sendable () -> Void) -> (@Sendable () -> Void)? {
+        let id = UUID()
+        guard lock.withLock({
+            guard !revoked else { return false }
+            closers[id] = close
+            return true
+        }) else { return nil }
+        return { [weak self] in self?.remove(id) }
+    }
+
+    private func remove(_ id: UUID) {
+        lock.withLock { _ = closers.removeValue(forKey: id) }
+    }
+
+    func revoke() {
+        let callbacks = lock.withLock {
+            revoked = true
+            let callbacks = Array(closers.values)
+            closers.removeAll()
+            return callbacks
+        }
+        callbacks.forEach { $0() }
     }
 }
 
@@ -169,10 +150,7 @@ enum LANDNSResolve {
         return (host, box.port, box.txt)
     }
 
-    /// Numeric host literals for a resolved SRV target, interface-checked.
-    /// Mirrors resolveHost: Add-flag records only (removals never contribute
-    /// literals), getnameinfo NI_NUMERICHOST, deduplicated, batch-complete
-    /// when MoreComing clears.
+    /// Return the numeric address set at the end of a complete DNS-SD batch.
     static func numericHosts(target: String,
                              interfaceIndex: UInt32,
                              isCancelled: () -> Bool,
@@ -196,14 +174,15 @@ enum LANDNSResolve {
                 guard let raw else { return }
                 let reply = Unmanaged<Box>.fromOpaque(raw).takeUnretainedValue()
                 guard interface == reply.expected else { return }
-                if error == kDNSServiceErr_NoError, let address,
-                   (flags & kDNSServiceFlagsAdd) != 0 {
+                if error == kDNSServiceErr_NoError, let address {
                     var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
                     if getnameinfo(address, socklen_t(address.pointee.sa_len),
                                    &name, socklen_t(name.count), nil, 0,
                                    NI_NUMERICHOST) == 0 {
                         let literal = String(cString: name)
-                        if !reply.hosts.contains(literal) {
+                        if (flags & kDNSServiceFlagsAdd) == 0 {
+                            reply.hosts.removeAll { $0 == literal }
+                        } else if !reply.hosts.contains(literal) {
                             reply.hosts.append(literal)
                         }
                     }
@@ -211,7 +190,7 @@ enum LANDNSResolve {
                 reply.complete = (flags & kDNSServiceFlagsMoreComing) == 0
             }, context)
         receive(lookup, status: status, isDone: { box.complete }, isCancelled: isCancelled, deadline: deadline)
-        return box.hosts
+        return box.complete && !isCancelled() ? box.hosts : []
     }
 
     private static func receive(_ ref: DNSServiceRef?, status: DNSServiceErrorType,
@@ -224,7 +203,10 @@ enum LANDNSResolve {
             guard left > 0 else { break }
             var descriptor = pollfd(fd: DNSServiceRefSockFD(ref),
                                     events: Int16(POLLIN), revents: 0)
-            guard poll(&descriptor, 1, Int32(min(left, pollSlice) * 1000)) > 0,
+            let status = poll(&descriptor, 1, max(1, Int32(min(left, pollSlice) * 1000)))
+            if status == 0 || (status < 0 && errno == EINTR) { continue }
+            guard status > 0, descriptor.revents & Int16(POLLIN) != 0,
+                  descriptor.revents & Int16(POLLERR | POLLHUP | POLLNVAL) == 0,
                   DNSServiceProcessResult(ref) == kDNSServiceErr_NoError else { break }
         }
     }
@@ -233,7 +215,7 @@ enum LANDNSResolve {
 /// One bounded, cancelable resolve operation. Cancel lands at the next
 /// short poll slice; delivery rechecks op identity + generation on the
 /// session queue before touching the session.
-final class LANResolveOp {
+final class LANResolveOp: @unchecked Sendable {
     let key: String
     let generation: Int
     let resolveId: Int64
@@ -249,268 +231,279 @@ final class LANResolveOp {
     var isCancelled: Bool { lock.withLock { cancelled } }
 }
 
-/// Live browser source: owns one NWBrowser, feeds a LANBrowseSeam session,
-/// resolves per service/interface with incrementing resolve IDs. Construct
-/// and start only in the wiring round. Session touches happen on `queue`
-/// only; DNS work runs on a bounded concurrent resolve queue and hops back.
-final class LANBrowseSource {
-    /// Cap on concurrent resolve operations (bounded owner admission).
-    static let maxOps = 8
-    /// Cap on announced keys for set-diff loss reporting (bounded).
-    static let maxAnnounced = 256
+/// Admission and delivery ownership are separate. A cancelled worker keeps
+/// its slot until it actually returns.
+final class LANResolveAdmission {
+    private let capacity: Int
+    private var waiting: [String] = []
+    private var current: [String: LANResolveOp] = [:]
+    private var slots: Set<ObjectIdentifier> = []
+    private var nextID: Int64 = 0
 
-    private let session: LANBrowseSeam.BrowseSession
-    private let queue: DispatchQueue
-    private let resolveQueue = DispatchQueue(label: "dev.appshare.lan-resolve", attributes: .concurrent)
-    private var browser: NWBrowser?
-    private var generation: Int = -1
-    private var nextResolveId: Int64 = 0
-    private var closed = false
-    /// Keys announced to the session (service + interface), for set-diff
-    /// loss reporting when a row disappears from browse results. Capped:
-    /// evicting an announced key only loses its loss report (the session
-    /// still bounds the row itself); re-announce re-adds it.
-    private var announced: [String] = []
-    private var announcedSet = Set<String>()
-    /// In-flight resolve operations by key (session queue only).
-    private var ops: [String: LANResolveOp] = [:]
+    init(capacity: Int = 8) { self.capacity = capacity }
 
-    init(session: LANBrowseSeam.BrowseSession, queue: DispatchQueue) {
-        self.session = session
-        self.queue = queue
+    func enqueue(_ key: String) {
+        cancel(key)
+        waiting.append(key)
     }
 
-    /// Start browsing on a fresh session generation, retiring any
-    /// predecessor browser/listeners/ops first. Safe to call repeatedly: a
-    /// stale generation's callbacks can never touch the session nor close
-    /// the replacement. No-op when closed.
+    func cancel(_ key: String) {
+        waiting.removeAll { $0 == key }
+        current.removeValue(forKey: key)?.cancel()
+    }
+
+    func retire() {
+        waiting.removeAll()
+        for op in current.values { op.cancel() }
+        current.removeAll()
+    }
+
+    func next(generation: Int) -> LANResolveOp? {
+        guard slots.count < capacity, !waiting.isEmpty else { return nil }
+        let key = waiting.removeFirst()
+        nextID += 1
+        let op = LANResolveOp(key: key, generation: generation, resolveId: nextID)
+        current[key] = op
+        slots.insert(ObjectIdentifier(op))
+        return op
+    }
+
+    func finish(_ op: LANResolveOp) -> Bool {
+        guard slots.remove(ObjectIdentifier(op)) != nil, current[op.key] === op else { return false }
+        current.removeValue(forKey: op.key)
+        return true
+    }
+}
+
+/// Owns all platform work and route issuance on its private serial queue.
+final class LANBrowseSource: @unchecked Sendable {
+    private struct SavedRecords: @unchecked Sendable {
+        let values: [PairedMac]
+    }
+
+    private struct Observation {
+        let row: LANBrowseRow
+        let found: LANResolvedEndpoint
+        var accepted: LANBrowseHit?
+        var lease: LANRouteLease?
+        var attempts = 0
+    }
+
+    private let session = LANBrowseSeam.BrowseSession()
+    private let queue = DispatchQueue(label: "dev.appshare.lan-browse")
+    private let resolveQueue = DispatchQueue(label: "dev.appshare.lan-resolve", attributes: .concurrent)
+    private var browser: NWBrowser?
+    private var monitor: NWPathMonitor?
+    private var generation = 0
+    private var closed = false
+    private var rows: [String: Observation] = [:]
+    private let admission = LANResolveAdmission()
+
+    deinit { retireBrowser() }
+
     func start() {
         queue.async { [self] in
             guard !closed else { return }
             retireBrowser()
             generation = session.start()
             let gen = generation
-            let descriptor = NWBrowser.Descriptor.bonjour(
-                type: LANBrowseSeam.serviceType, domain: "local.")
+            let descriptor = NWBrowser.Descriptor.bonjour(type: LANBrowseSeam.serviceType, domain: "local.")
             let parameters = NWParameters()
             parameters.includePeerToPeer = false
             let browser = NWBrowser(for: descriptor, using: parameters)
             self.browser = browser
             browser.stateUpdateHandler = { [weak self] state in
-                guard let self else { return }
+                guard let self, gen == generation else { return }
                 switch state {
-                case .failed:
-                    // Honest failure: retire everything via the owning
-                    // generation so a stale browser cannot kill a
-                    // replacement.
-                    queue.async { [weak self] in
-                        guard let self, gen == generation, !closed else { return }
-                        noteNetworkLoss()
-                    }
-                case .cancelled:
-                    break
+                case .failed, .cancelled:
+                    retireBrowser()
                 case .waiting:
-                    // Honest pending: no failure is reported and no rows are
-                    // dropped. A local-network restriction also surfaces
-                    // here — see the T5 NSBonjourServices note above.
-                    break
+                    for key in Array(rows.keys) { lose(key) }
                 default:
                     break
                 }
             }
-            browser.browseResultsChangedHandler = { [weak self] results, _ in
-                guard let self else { return }
-                queue.async { [weak self] in
-                    guard let self, gen == generation, !closed else { return }
-                    ingest(results: results, generation: gen)
-                }
+            browser.browseResultsChangedHandler = { [weak self] results, changes in
+                guard let self, gen == generation else { return }
+                ingest(results: results, changes: changes)
             }
+            let monitor = NWPathMonitor()
+            monitor.pathUpdateHandler = { [weak self] _ in
+                guard let self, gen == generation else { return }
+                let invalid = rows.filter { _, observation in
+                    if_nametoindex(observation.row.interface.name) != observation.found.iface.interfaceIndex
+                }
+                for key in invalid.keys { lose(key) }
+                pump()
+            }
+            self.monitor = monitor
+            monitor.start(queue: queue)
             browser.start(queue: queue)
         }
     }
 
-    /// Retire predecessor browser/listeners/ops. Session queue only.
     private func retireBrowser() {
-        if let browser {
-            browser.cancel()
-            self.browser = nil
+        generation = 0
+        browser?.cancel()
+        browser = nil
+        monitor?.cancel()
+        monitor = nil
+        admission.retire()
+        let retired = rows
+        rows.removeAll()
+        session.close()
+        for observation in retired.values { observation.lease?.revoke() }
+    }
+
+    private func key(_ row: LANBrowseRow) -> String { "\(row.serviceName)\u{1F}\(row.interface.name)" }
+
+    private func advertisedRows(_ result: NWBrowser.Result) -> [LANBrowseRow] {
+        guard case .service(let name, let type, let domain, let bound) = result.endpoint,
+              !name.isEmpty, !LANDiscoverySeam.hasNUL(name), LANBrowseSeam.isOurServiceType(type),
+              ["local.", "local"].contains(domain.lowercased()) else { return [] }
+        return (bound.map { [$0] } ?? result.interfaces).compactMap { interface in
+            guard interface.type == .wifi || interface.type == .wiredEthernet,
+                  interface.index > 0, if_nametoindex(interface.name) == interface.index else { return nil }
+            return LANBrowseRow(serviceName: name, serviceType: type, domain: domain, interface: interface)
         }
-        for op in ops.values { op.cancel() }
-        ops.removeAll()
-        announced.removeAll()
-        announcedSet.removeAll()
     }
 
-    private func announce(_ key: String) {
-        guard !announcedSet.contains(key) else { return }
-        announcedSet.insert(key)
-        announced.append(key)
-        while announced.count > LANBrowseSource.maxAnnounced, !announced.isEmpty {
-            announcedSet.remove(announced.removeFirst())
-        }
-    }
-
-    private func unannounce(_ key: String) {
-        announcedSet.remove(key)
-        announced.removeAll { $0 == key }
-    }
-
-    private func ingest(results: Set<NWBrowser.Result>, generation gen: Int) {
-        var seen = Set<String>()
-        for result in results {
-            guard case .service(let name, let type, let domain, let bound) = result.endpoint else { continue }
-            let interfaces = bound.map { [$0] } ?? result.interfaces
-            for interface in interfaces {
-                guard interface.type == .wifi || interface.type == .wiredEthernet else { continue }
-                let key = name + "\u{1F}" + interface.name
-                seen.insert(key)
-                if announcedSet.contains(key) {
-                    // Evicted while still advertised: the session dropped the
-                    // row under ingress pressure. Re-admit it as a fresh
-                    // found instead of suppressing it forever.
-                    if !session.isTracked(serviceName: name, interfaceName: interface.name) {
-                        unannounce(key)
-                        announce(key)
-                    } else { continue }
-                } else {
-                    announce(key)
-                }
-                let row = LANBrowseRow(serviceName: name, serviceType: type,
-                                       domain: domain, interface: interface)
-                found(row: row, generation: gen)
+    private func ingest(results: Set<NWBrowser.Result>, changes: Set<NWBrowser.Result.Change>) {
+        var observed: [String: LANBrowseRow] = [:]
+        var ambiguous = Set<String>()
+        for row in results.flatMap(advertisedRows) {
+            let key = key(row)
+            if let old = observed.updateValue(row, forKey: key),
+               old.interface != row.interface || old.serviceType != row.serviceType || old.domain != row.domain {
+                ambiguous.insert(key)
             }
         }
-        // Set-diff loss: rows announced before but absent now are lost per
-        // service/interface; survivors on other interfaces are untouched.
-        // Cancel the exact op so its late delivery cannot resurrect the row
-        // (the session tombstone is the second fence).
-        let lostKeys = announcedSet.subtracting(seen)
-        for key in lostKeys {
-            unannounce(key)
-            if let op = ops.removeValue(forKey: key) { op.cancel() }
-            let parts = key.split(separator: "\u{1F}", maxSplits: 1,
-                                  omittingEmptySubsequences: false).map(String.init)
-            guard parts.count == 2 else { continue }
-            _ = session.onLost(generation: gen, serviceName: parts[0], interfaceName: parts[1])
-        }
-    }
+        for key in ambiguous { observed.removeValue(forKey: key) }
+        for key in Array(rows.keys) where observed[key] == nil { lose(key) }
 
-    private func found(row: LANBrowseRow, generation gen: Int) {
-        let kind: String
-        switch row.interface.type {
-        case .wifi: kind = "wifi"
-        case .wiredEthernet: kind = "wiredEthernet"
-        default: return
-        }
-        let endpoint = LANResolvedEndpoint(
-            serviceName: row.serviceName, serviceType: row.serviceType, domain: row.domain,
-            hostLiteral: "", port: 0,
-            iface: LANInterfaceIdentity(name: row.interface.name, kind: kind,
-                                        interfaceIndex: UInt32(row.interface.index)),
-            txtEntries: nil, txtMap: [:], resolveId: 0)
-        guard session.onFound(generation: gen, endpoint: endpoint) else { return }
-        scheduleResolve(row: row, kind: kind, generation: gen)
-    }
+        let changed = Set(changes.flatMap { change -> [String] in
+            guard case .changed(let old, let new, _) = change else { return [] }
+            return (advertisedRows(old) + advertisedRows(new)).map(key)
+        })
 
-    private func scheduleResolve(row: LANBrowseRow, kind: String, generation gen: Int) {
-        let key = row.serviceName + "\u{1F}" + row.interface.name
-        // Bounded owner admission before scheduling: cancel-and-replace any
-        // previous op for this key; refuse new keys past the cap (the row
-        // stays found-only pending; re-announce reschedules).
-        if let old = ops[key] { old.cancel() }
-        guard ops.count < LANBrowseSource.maxOps else { return }
-        nextResolveId += 1
-        let op = LANResolveOp(key: key, generation: gen, resolveId: nextResolveId)
-        ops[key] = op
-        let sessionQueue = queue
-        resolveQueue.async { [self, op] in
-            guard !op.isCancelled else { return }
-            let index = if_nametoindex(row.interface.name)
-            guard index != 0, index == UInt32(row.interface.index), !op.isCancelled else { return }
-            let now = ProcessInfo.processInfo.systemUptime
-            // SRV hosttarget drives BOTH calls — never the display name.
-            guard let target = LANDNSResolve.resolveTarget(
-                name: row.serviceName, type: row.serviceType, domain: row.domain,
-                interfaceIndex: index,
-                isCancelled: { op.isCancelled },
-                deadline: now + LANBrowseSeam.resolveTimeoutSeconds) else { return }
-            guard !op.isCancelled else { return }
-            let hosts = LANDNSResolve.numericHosts(
-                target: target.host,
-                interfaceIndex: index,
-                isCancelled: { op.isCancelled },
-                deadline: now + 2 * LANBrowseSeam.resolveTimeoutSeconds)
-            // Corrupt TXT (nil) drops the resolve: raw parser rejection
-            // never falls back to any map at this layer.
-            guard let entries = LANTxtWire.parse(target.txt), !op.isCancelled else { return }
-            let endpoint = LANResolvedEndpoint(
+        for (key, row) in observed {
+            if let old = rows[key] {
+                if !changed.contains(key), old.row.interface == row.interface,
+                   old.row.serviceType == row.serviceType, old.row.domain == row.domain { continue }
+                lose(key)
+            }
+            // Admit at the same cap as the seam, so no tracked OS row is
+            // independently evicted by a second map.
+            guard rows.count < LANBrowseSeam.maxPending else { continue }
+            let kind = row.interface.type == .wifi ? "wifi" : "wiredEthernet"
+            let found = LANResolvedEndpoint(
                 serviceName: row.serviceName, serviceType: row.serviceType, domain: row.domain,
-                hostLiteral: "", port: Int(target.port),
+                hostLiteral: "", port: 0,
                 iface: LANInterfaceIdentity(name: row.interface.name, kind: kind,
-                                            interfaceIndex: index),
-                txtEntries: entries, txtMap: [:], resolveId: op.resolveId)
-            guard let (winner, _) = LANBrowseSeam.normalizeFirst(hosts, base: endpoint) else { return }
-            var resolved = winner
-            resolved.resolveId = op.resolveId
-            sessionQueue.async { [self, op, resolved] in
-                // Deliver only to the still-current owner: op identity +
-                // generation + liveness all rechecked on the session queue.
-                guard !closed, op.generation == generation,
-                      ops[op.key] === op else { return }
-                ops.removeValue(forKey: op.key)
-                _ = session.onResolved(generation: op.generation, endpoint: resolved)
+                                            interfaceIndex: UInt32(row.interface.index)))
+            guard session.onFound(generation: generation, endpoint: found) else { continue }
+            rows[key] = Observation(row: row, found: found)
+            admission.enqueue(key)
+        }
+        pump()
+    }
+
+    private func lose(_ key: String) {
+        admission.cancel(key)
+        guard let observation = rows.removeValue(forKey: key) else { return }
+        _ = session.onLost(generation: generation, serviceName: observation.row.serviceName,
+                           interfaceName: observation.row.interface.name)
+        observation.lease?.revoke()
+    }
+
+    private func pump() {
+        while let op = admission.next(generation: generation) {
+            guard var observation = rows[op.key] else {
+                _ = admission.finish(op)
+                continue
+            }
+            observation.attempts += 1
+            rows[op.key] = observation
+            let found = observation.found
+            resolveQueue.async { [self, op, found] in
+                let outcome = Self.resolve(found, op: op)
+                queue.async { [self] in finish(op, outcome: outcome) }
             }
         }
     }
 
-    /// Bind one paired candidate to its exact saved record and the observed
-    /// NWInterface for T4's verified dial. Null unless the pure predicate
-    /// holds on the live interface object (name + index). The owner carries
-    /// the exact OS handle plus a thread-safe current token combining the
-    /// source generation and the caller's liveness check; freshness, pin,
-    /// and egress stay with the opener. Never dials here.
-    static func bind(candidate: LANMatchedCandidate, tag: String,
-                     saved: PairedMac, interface: NWInterface,
-                     generation: Int, isCurrent: @escaping () -> Bool) -> LANBrowseOwner? {
-        guard interface.type == .wifi || interface.type == .wiredEthernet else { return nil }
-        guard candidate.interfaceName == interface.name else { return nil }
-        guard LANBrowseSeam.ownerMatches(candidate: candidate, tag: tag,
-                                         saved: saved,
-                                         interfaceName: interface.name) else { return nil }
-        return LANBrowseOwner(candidate: candidate, tag: tag, saved: saved,
-                              interface: interface, generation: generation,
-                              isCurrent: isCurrent)
+    private static func resolve(_ found: LANResolvedEndpoint, op: LANResolveOp) -> LANResolvedEndpoint? {
+        guard !op.isCancelled, let index = found.iface.interfaceIndex, index > 0,
+              if_nametoindex(found.iface.name) == index else { return nil }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let target = LANDNSResolve.resolveTarget(
+            name: found.serviceName, type: found.serviceType, domain: found.domain, interfaceIndex: index,
+            isCancelled: { op.isCancelled },
+            deadline: now + LANBrowseSeam.resolveTimeoutSeconds
+        ), !op.isCancelled, let entries = LANTxtWire.parse(target.txt) else { return nil }
+        let hosts = LANDNSResolve.numericHosts(
+            target: target.host, interfaceIndex: index, isCancelled: { op.isCancelled },
+            deadline: now + 2 * LANBrowseSeam.resolveTimeoutSeconds)
+        var endpoint = found
+        endpoint.port = Int(target.port)
+        endpoint.txtEntries = entries
+        endpoint.resolveId = op.resolveId
+        return LANBrowseSeam.normalizeFirst(hosts, base: endpoint)?.0
     }
 
-    /// Report one advertised row lost (per service/interface).
-    func noteLost(serviceName: String, interfaceName: String) {
-        queue.async { [self] in
-            guard !closed else { return }
-            let key = serviceName + "\u{1F}" + interfaceName
-            unannounce(key)
-            if let op = ops.removeValue(forKey: key) { op.cancel() }
-            _ = session.onLost(generation: generation,
-                               serviceName: serviceName, interfaceName: interfaceName)
+    private func finish(_ op: LANResolveOp, outcome: LANResolvedEndpoint?) {
+        defer { pump() }
+        guard admission.finish(op), generation == op.generation, var observation = rows[op.key] else { return }
+        if let outcome, let hit = LANBrowseSeam.normalizeEndpoint(outcome),
+           if_nametoindex(observation.row.interface.name) == observation.found.iface.interfaceIndex,
+           session.onResolved(generation: generation, endpoint: outcome) {
+            observation.accepted = hit
+            rows[op.key] = observation
+        } else if observation.attempts < 2 {
+            admission.enqueue(op.key)
         }
     }
 
-    /// Stop the browser, cancel all ops, and retire the session.
+    func routeLeases(saved: [PairedMac]) async -> [LANRouteLease] {
+        let records = SavedRecords(values: saved)
+        return await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                let saved = records.values
+                let leases = session.snapshotPairedCandidates(saved: saved).compactMap { candidate -> LANRouteLease? in
+                    let key = candidate.serviceName + "\u{1F}" + candidate.interfaceName
+                    guard var observation = rows[key], let hit = observation.accepted,
+                          let match = LANDiscoverySeam.matchSaved(tag: hit.tag, in: saved),
+                          let index = observation.found.iface.interfaceIndex, index > 0,
+                          candidate.interfaceIndex == index, if_nametoindex(candidate.interfaceName) == index,
+                          LANBrowseSeam.ownerMatches(candidate: candidate, tag: hit.tag, saved: match,
+                                                     interfaceName: hit.interfaceName, interfaceIndex: index) else { return nil }
+                    if let lease = observation.lease, lease.isCurrent, lease.saved == match { return lease }
+                    observation.lease?.revoke()
+                    let lease = LANRouteLease(candidate: candidate, saved: match,
+                                              interface: observation.row.interface, generation: generation)
+                    observation.lease = lease
+                    rows[key] = observation
+                    return lease
+                }
+                continuation.resume(returning: leases)
+            }
+        }
+    }
+
+    func revokeLeases(forMacID macID: String) {
+        queue.async { [self] in
+            for key in Array(rows.keys) where rows[key]?.lease?.saved.macID == macID {
+                let lease = rows[key]?.lease
+                rows[key]?.lease = nil
+                lease?.revoke()
+            }
+        }
+    }
+
     func stop() {
         queue.async { [self] in
             closed = true
             retireBrowser()
-            session.close()
-        }
-    }
-
-    /// Network loss/change: cancel the browser and all ops, retire
-    /// everything. The owner calls this from its path monitor; dial-time
-    /// egress re-proof stays downstream.
-    func noteNetworkLoss() {
-        queue.async { [self] in
-            closed = true
-            retireBrowser()
-            session.onNetworkLoss()
         }
     }
 }

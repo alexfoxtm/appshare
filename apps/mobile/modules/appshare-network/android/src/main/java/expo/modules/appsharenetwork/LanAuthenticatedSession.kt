@@ -51,6 +51,7 @@ internal class LanSessionAttempt(
   private val isCurrent: () -> Boolean,
   private val identityIfPresent: () -> DeviceIdentity?,
   private val schedule: DeadlineScheduler = DeadlineScheduler.default,
+  private val observeRevocation: ((() -> Unit) -> (() -> Unit)?)? = null,
 ) : AutoCloseable {
   private val selected = selected.copy(
     fingerprint = selected.fingerprint.copyOf(),
@@ -62,6 +63,7 @@ internal class LanSessionAttempt(
   private var stopped: Reason? = null
   private var tlsSocket: SSLSocket? = null
   private var ready = false
+  private var unobserve: (() -> Unit)? = null
 
   fun open(): LanAuthenticatedSession {
     synchronized(lock) {
@@ -74,6 +76,16 @@ internal class LanSessionAttempt(
       stop(Reason.TIMEOUT, pendingOnly = true)
     }
     try {
+      observeRevocation?.let { observe ->
+        val cleanup = observe { stop(Reason.STALE) } ?: throw LanSessionOpenError(Reason.STALE)
+        val attached = synchronized(lock) {
+          if (stopped == null) {
+            unobserve = cleanup
+            true
+          } else false
+        }
+        if (!attached) cleanup()
+      }
       checkCurrent()
       val identity = identityIfPresent() ?: throw LanSessionOpenError(Reason.IDENTITY_UNAVAILABLE)
       checkCurrent()
@@ -123,11 +135,15 @@ internal class LanSessionAttempt(
   override fun close() = stop(Reason.CANCELLED)
 
   private fun stop(reason: Reason, pendingOnly: Boolean = false) {
-    val socket = synchronized(lock) {
+    val (socket, cleanup) = synchronized(lock) {
       if (stopped != null || (pendingOnly && ready)) return
       stopped = reason
-      tlsSocket.also { tlsSocket = null }
+      val detached = tlsSocket to unobserve
+      tlsSocket = null
+      unobserve = null
+      detached
     }
+    cleanup?.invoke()
     closeQuietly(raw)
     socket?.let(::closeQuietly)
   }
@@ -143,11 +159,7 @@ internal class LanSessionAttempt(
     if (!isCurrent() || selected.fingerprint.size != 32 || selected.recognitionKey?.size != 32 ||
       selected.macID != MacId.make(selected.fingerprint)) return false
     val current = readSaved() ?: return false
-    // PairedMac.equals only compares the short Mac ID.
-    return selected.macID == current.macID && selected.nodeID == current.nodeID &&
-      selected.name == current.name && selected.lastHost == current.lastHost && selected.lastPort == current.lastPort &&
-      Crypto.equal(selected.fingerprint, current.fingerprint) &&
-      selected.recognitionKey.contentEquals(current.recognitionKey) && isCurrent()
+    return selected.exactlyMatches(current) && isCurrent()
   }
 
   private class LanTcpSocket(private val checkRoute: (InetAddress) -> Unit) : Socket(Proxy.NO_PROXY) {
@@ -167,3 +179,10 @@ internal class LanSessionAttempt(
     try { socket.close() } catch (_: IOException) {}
   }
 }
+
+
+// PairedMac.equals compares the short Mac ID only.
+internal fun PairedMac.exactlyMatches(other: PairedMac): Boolean =
+  macID == other.macID && nodeID == other.nodeID && name == other.name &&
+    lastHost == other.lastHost && lastPort == other.lastPort &&
+    Crypto.equal(fingerprint, other.fingerprint) && recognitionKey.contentEquals(other.recognitionKey)
