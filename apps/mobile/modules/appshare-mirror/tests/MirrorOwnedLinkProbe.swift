@@ -1,0 +1,255 @@
+import Foundation
+
+@MainActor
+private final class Signal {
+  private var ready = false
+  private var waiter: CheckedContinuation<Void, Never>?
+
+  func wait() async {
+    if !ready { await withCheckedContinuation { waiter = $0 } }
+  }
+
+  func fire() {
+    ready = true
+    waiter?.resume()
+    waiter = nil
+  }
+}
+
+@MainActor
+private final class FakeLink: MirrorLink {
+  let owner: Int
+  let receive: (MirrorInbound) -> Void
+  let attempted = Signal()
+  let closing = Signal()
+  let closeFinished = Signal()
+  let heldWriteEntered = Signal()
+  let writeFinished = Signal()
+  var holdWrites: Signal?
+  var holdClose: Signal?
+  var writes: [(MirrorWireKind, Data?)] = []
+  var didWrite: ((MirrorWireKind) -> Void)?
+  var closeStarts = 0
+  var closes = 0
+
+  init(owner: Int, receive: @escaping (MirrorInbound) -> Void) {
+    self.owner = owner
+    self.receive = receive
+  }
+
+  func send(
+    kind: MirrorWireKind, payload: Data?, authorize: @escaping @MainActor () -> Bool
+  ) async throws {
+    attempted.fire()
+    if let holdWrites {
+      heldWriteEntered.fire()
+      await holdWrites.wait()
+      writeFinished.fire()
+    }
+    guard authorize(), closeStarts == 0 else { return }
+    writes.append((kind, payload))
+    didWrite?(kind)
+  }
+
+  func close() async {
+    closeStarts += 1
+    closing.fire()
+    await holdClose?.wait()
+    precondition(!Task.isCancelled)
+    closes += 1
+    closeFinished.fire()
+  }
+
+  func list(_ json: String, owner: Int? = nil) {
+    receive(MirrorInbound(owner: owner ?? self.owner, kind: .windowList, payload: Data(json.utf8)))
+  }
+}
+
+@MainActor
+private final class FakeTransport: MirrorTransport {
+  var links: [FakeLink] = []
+  var opening: Signal?
+  var holdOpen: Signal?
+
+  func open(
+    macId: String, owner: Int,
+    onMessage: @escaping @MainActor (MirrorInbound) -> Void,
+    onClose: @escaping @MainActor (MirrorGoodbye) -> Void
+  ) async throws -> any MirrorLink {
+    let link = FakeLink(owner: owner, receive: onMessage)
+    links.append(link)
+    opening?.fire()
+    await holdOpen?.wait()
+    return link
+  }
+}
+
+private let displayA = "22222222-2222-4222-8222-222222222222"
+private let displayB = "33333333-3333-4333-8333-333333333333"
+private let picture = "55555555-5555-4555-8555-555555555555"
+private let size = MirrorGeometry.Size(width: 1440, height: 900)
+
+private func offer(_ revision: Int, active: Bool = true, note: Bool = false, control: Bool = false) -> String {
+  let scope = control ? "\"controlScope\":\"44444444-4444-4444-8444-444444444444\"," : ""
+  let grant = """
+    "active":"mirror",
+    "mirror":{"displays":[{"id":"\(displayA)","name":"Built-in"},{"id":"\(displayB)","name":"External"}],
+      "display":"\(displayA)","canControl":true,\(scope)"pictureScope":"\(picture)"},
+    """
+  return """
+    {"macName":"Fixture","windows":[],"viewerModes":{
+      \(active ? grant : "")\(note ? "\"note\":\"Rejected\"," : "")
+      "generation":"11111111-1111-4111-8111-11111111111\(revision)","offered":["mirror"]}}
+    """
+}
+
+@main
+@MainActor
+struct MirrorOwnedLinkProbe {
+  static var assertions = 0
+
+  static func check(_ condition: Bool, _ label: String) {
+    assertions += 1
+    precondition(condition, label)
+  }
+
+  private static func connected() async throws -> (MirrorSession, FakeTransport, FakeLink) {
+    let transport = FakeTransport()
+    let session = MirrorSession()
+    session.transport = transport
+    _ = try await session.connect(macId: "A", macName: "A")
+    return (session, transport, transport.links[0])
+  }
+
+  private static func runShare(_ session: MirrorSession, on link: FakeLink) async throws -> MirrorSession.PictureGrant {
+    link.list(offer(1, active: false))
+    let start = Task { try await session.shareScreen(displayId: nil) }
+    await link.attempted.wait()
+    let body = try JSONSerialization.jsonObject(with: link.writes[0].1!) as? [String: Any]
+    check(link.writes[0].0 == .viewerModeRequest && body?["control"] as? Bool == false, "Explicit view-only")
+    check(session.pictureGrant(owner: link.owner) == nil, "No grant before host acceptance")
+    link.list(offer(2))
+    let grant = session.pictureGrant(owner: link.owner)!
+    check(session.share == .starting(target: "screen") && session.lastFrame == nil, "Host grant is not surface readiness")
+    session.surfaceAccepted(.init(owner: grant.owner, generation: grant.generation - 1, scope: grant.scope),
+      sequence: 1, size: size)
+    check(session.lastFrame == nil, "Stale surface acknowledgment")
+    session.surfaceAccepted(grant, sequence: 1, size: size)
+    try await start.value
+    check(session.share == .sharingScreen(picture: size), "Current surface acknowledgment")
+    return grant
+  }
+
+  private static func errorCode(_ task: Task<Void, Error>) async -> String? {
+    do { try await task.value; return nil }
+    catch let failure as MirrorModuleError { return failure.code }
+    catch { return "unexpected" }
+  }
+
+  private static func mainPath() async throws {
+    let (session, transport, link) = try await connected()
+    let grant = try await runShare(session, on: link)
+    let firstFrame = session.lastFrame?.id
+    let regrantWritten = Signal()
+    link.didWrite = { _ in regrantWritten.fire() }
+    let regrant = Task { try await session.shareScreen(displayId: displayA, control: true) }
+    await regrantWritten.wait()
+    link.list(offer(3, control: true))
+    try await regrant.value
+    check(session.lastFrame?.id == firstFrame && session.pictureGrant(owner: link.owner) == grant,
+      "Matching Control regrant preserves the picture")
+    let switchWritten = Signal()
+    link.didWrite = { _ in switchWritten.fire() }
+    let change = Task { try await session.shareScreen(displayId: displayB) }
+    await switchWritten.wait()
+    session.surfaceAccepted(grant, sequence: 2, size: .init(width: 100, height: 200))
+    check(session.lastFrame?.size == size, "Old picture cannot acknowledge a switch")
+    link.list(offer(4, note: true, control: true))
+    check(await errorCode(change) == "notOffered", "Rejected display")
+    check(session.lastFrame?.id == firstFrame && session.pictureGrant(owner: link.owner) == grant,
+      "Rejected display preserves old picture and grant")
+
+    let holdWrite = Signal()
+    link.holdWrites = holdWrite
+    session.paneDidChange(.init(width: 700, height: 600), fps: 60, localCursor: true)
+    session.sendInput(Data([1]))
+    await link.heldWriteEntered.wait()
+    let holdClose = Signal()
+    link.holdClose = holdClose
+    let stop = Task { await session.stopSharing(expectedEpoch: link.owner) }
+    await link.closing.wait()
+    stop.cancel()
+    let opening = Signal()
+    let holdOpen = Signal()
+    transport.opening = opening
+    transport.holdOpen = holdOpen
+    let reconnect = Task { try await session.connect(macId: "B", macName: "B") }
+    await opening.wait()
+    let replacement = transport.links[1]
+    link.list(offer(5))
+    replacement.list(offer(5), owner: link.owner)
+    check(!session.sources.screenOffered, "Old owner cannot populate replacement offer")
+    holdWrite.fire()
+    holdClose.fire()
+    await link.writeFinished.wait()
+    await stop.value
+    holdOpen.fire()
+    _ = try await reconnect.value
+    check(link.closes == 1 && replacement.closes == 0, "Delayed cancelled Stop closes only A")
+    check(replacement.writes.isEmpty && link.writes.count == 3, "No stale viewport, input, or global none")
+    check(session.connection == .connected(macId: "B", macName: "B", route: "nearby"), "Old close cannot publish on B")
+  }
+
+  private static func failurePath() async throws {
+    let (session, _, link) = try await connected()
+    _ = try await runShare(session, on: link)
+    let blocked = Signal()
+    link.holdWrites = blocked
+    session.paneDidChange(.init(width: 700, height: 600), fps: 60, localCursor: true)
+    await link.heldWriteEntered.wait()
+    let control = Task { try await session.shareScreen(displayId: displayA, control: true) }
+
+    let (expiring, transport, expiringLink) = try await connected()
+    let holdClose = Signal()
+    expiringLink.holdClose = holdClose
+    expiringLink.list(offer(1, active: false))
+    let firstPicture = Task { try await expiring.shareScreen(displayId: nil) }
+    await expiringLink.attempted.wait()
+    let (timeoutSession, _, timeoutLink) = try await connected()
+    let timeoutPublished = Signal()
+    timeoutSession.onConnection = { connection in
+      if connection == .closed(macId: "A", reason: "timeout", message: nil, willRetry: false) {
+        timeoutPublished.fire()
+      }
+    }
+    timeoutLink.list(offer(1, active: false))
+    let timeOut = Task { try await timeoutSession.shareScreen(displayId: nil) }
+    check(await errorCode(control) == "timeout", "Queued regrant expires")
+    let drained = Signal()
+    link.didWrite = { [weak link] kind in
+      if kind == .viewport, link?.writes.filter({ $0.0 == .viewport }).count == 2 { drained.fire() }
+    }
+    blocked.fire()
+    session.paneDidChange(.init(width: 800, height: 600), fps: 60, localCursor: true)
+    await drained.wait()
+    link.didWrite = nil
+    check(link.writes.filter { $0.0 == .viewerModeRequest }.count == 1, "Expired regrant sends zero packets")
+    await session.stopSharing(expectedEpoch: link.owner)
+    check(await errorCode(firstPicture) == "timeout", "Start deadline")
+    await expiringLink.closing.wait()
+    _ = try await expiring.connect(macId: "B", macName: "B")
+    holdClose.fire()
+    await expiringLink.closeFinished.wait()
+    check(expiringLink.closes == 1 && transport.links[1].closes == 0, "Expiry closes only its link across reconnect")
+
+    check(await errorCode(timeOut) == "timeout", "Start deadline without reconnect")
+    await timeoutPublished.wait()
+    check(timeoutLink.closes == 1, "Closed timeout published after one close")
+  }
+
+  static func main() async throws {
+    try await mainPath()
+    try await failurePath()
+    print("OWNED LINK PROBE: \(assertions) assertions passed in main and failure cases")
+  }
+}
