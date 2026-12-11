@@ -5,7 +5,8 @@ import {
   EnvironmentRegistry,
 } from "@t3tools/client-runtime/connection";
 import type { ConnectionTarget } from "@t3tools/client-runtime/connection";
-import { describe, expect, it, vi } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -38,6 +39,9 @@ const shared = vi.hoisted(() => ({
   openWaiter: undefined as Waiter | undefined,
   probeWaiter: undefined as Waiter | undefined,
   wakeups: undefined as unknown,
+  lastSession: "",
+  wakeupSubscribers: 0,
+  deliveries: [] as Array<string>,
 }));
 
 vi.mock("react-native", () => ({
@@ -89,6 +93,7 @@ vi.mock("expo", () => ({
           open: async (request: string) => {
             shared.opens.push(request);
             shared.log.push("open");
+            shared.lastSession = "s1";
             shared.openWaiter?.resolve();
             return JSON.stringify({
               ok: true,
@@ -97,13 +102,13 @@ vi.mock("expo", () => ({
               port: shared.dialPort,
             });
           },
-          request: (_session: string, request: string) => {
+          request: (session: string, request: string) => {
             const parsed = JSON.parse(request) as { method?: string };
             shared.requests.push(parsed.method ?? "");
             if (parsed.method === "server.getConfig") {
               return Promise.resolve(JSON.stringify({ ok: true, reply: {} }));
             }
-            if (parsed.method === "server.probe") {
+            if (parsed.method === "server.probe" && session === shared.lastSession) {
               shared.probeWaiter?.resolve();
             }
             return new Promise<string>(() => {});
@@ -255,7 +260,7 @@ vi.mock("../lib/runtime", async () => {
     );
   });
 
-  return { layer: Layer.unwrapEffect(makeFoundation) };
+  return { layer: Layer.unwrap(makeFoundation) };
 });
 
 vi.mock("./platform", async () => {
@@ -297,7 +302,16 @@ vi.mock("./platform", async () => {
       ),
       Layer.succeed(
         Wakeups.ConnectionWakeups,
-        Wakeups.ConnectionWakeups.of({ changes: Stream.fromPubSub(wakeups) }),
+        Wakeups.ConnectionWakeups.of({
+          changes: Stream.fromPubSub(wakeups).pipe(
+            Stream.onStart(
+              Effect.sync(() => {
+                shared.wakeupSubscribers += 1;
+              }),
+            ),
+            Stream.tap((reason) => Effect.sync(() => shared.deliveries.push(reason))),
+          ),
+        }),
       ),
       Layer.succeed(
         PlatformConnectionSource.PlatformConnectionSource,
@@ -306,7 +320,7 @@ vi.mock("./platform", async () => {
     );
   });
 
-  return { layer: Layer.unwrapEffect(makePlatform) };
+  return { layer: Layer.unwrap(makePlatform) };
 });
 
 vi.mock("./background-activity", async () => {
@@ -344,6 +358,12 @@ const withWebSocketSpy = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       }),
   );
 
+const awaitCondition = (label: string, condition: () => boolean) =>
+  Effect.gen(function* () {
+    for (let turn = 0; turn < 500 && !condition(); turn += 1) yield* Effect.yieldNow;
+    if (!condition()) return yield* Effect.die(new Error(`condition was not reached: ${label}`));
+  });
+
 const OFFER = "appshare://network-pair?v=1&node=mac-1-node&pin=482913&secret=s3cret";
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
 
@@ -369,6 +389,9 @@ const resetRecorded = () => {
   shared.webSockets = 0;
   shared.openWaiter = undefined;
   shared.probeWaiter = undefined;
+  shared.lastSession = "";
+  shared.wakeupSubscribers = 0;
+  shared.deliveries.length = 0;
 };
 
 describe("mobile connection runtime", () => {
@@ -438,10 +461,17 @@ describe("mobile connection runtime", () => {
         const wakeups = shared.wakeups as PubSub.PubSub<
           "application-active-long" | "network-changed"
         >;
+        // Both consumers must be attached before the events are published.
+        yield* awaitCondition("wakeup subscribers", () => shared.wakeupSubscribers >= 2);
         yield* PubSub.publish(wakeups, "application-active-long");
         yield* PubSub.publish(wakeups, "network-changed");
-        yield* Effect.yieldNow();
-        yield* Effect.yieldNow();
+        yield* awaitCondition(
+          "wakeup deliveries",
+          () =>
+            shared.deliveries.filter((reason) => reason === "application-active-long").length >=
+              2 &&
+            shared.deliveries.filter((reason) => reason === "network-changed").length >= 2,
+        );
         yield* TestClock.adjust("1 hour");
         expect(shared.opens).toHaveLength(1);
 
