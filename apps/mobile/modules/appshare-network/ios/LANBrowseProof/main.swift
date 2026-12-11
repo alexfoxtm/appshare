@@ -528,10 +528,12 @@ do {
     check("cancelled-resolve-cannot-deliver", !admission.finish(first))
     let ninth = admission.next(generation: 1)
     check("failure-releases-slot-to-next-row", ninth?.key == "row 9")
+    admission.retire()
+    admission.enqueue("row 9")
     for op in initial.dropFirst() { _ = admission.finish(op) }
-    let replacement = admission.next(generation: 1)
+    let replacement = admission.next(generation: 2)
     check("retired-resolve-cannot-remove-replacement",
-          !admission.finish(first) && replacement.map { admission.finish($0) } == true)
+          ninth.map { !admission.finish($0) } == true && replacement.map { admission.finish($0) } == true)
 }
 
 do {
@@ -553,6 +555,23 @@ final class AtomicRouteCloseCount: @unchecked Sendable {
     private var count = 0
     var value: Int { lock.withLock { count } }
     func increment(_ amount: Int) { lock.withLock { count += amount } }
+}
+
+// Identical bytes on reinsert do not revive the removed authorization.
+do {
+    let publication = PairedMacs.Publication()
+    let closed = AtomicRouteCloseCount()
+    publication.publish([macA], text: "present")
+    let first = publication.capture { "present" }.first!
+    _ = first.observeRevocation { closed.increment(1) }
+    publication.publish([], text: "absent")
+    publication.publish([macA], text: "present")
+    check("saved-withdrawal-closes-old-owner-before-identical-reinsert", closed.value == 1 && !first.isCurrent)
+    check("saved-owner-waits-for-persisted-bytes", publication.capture { "absent" }.isEmpty)
+    let replacement = publication.capture { "present" }.first!
+    check("identical-saved-row-has-new-authorization", replacement !== first && replacement.isCurrent)
+    check("absent-backing-value-invalidates-current-authorization",
+          publication.capture { nil }.isEmpty && !replacement.isCurrent)
 }
 
 if failures == 0 {

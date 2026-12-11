@@ -2,6 +2,7 @@ package expo.modules.appsharenetwork
 
 import expo.modules.appsharenetwork.LanSessionOpenError.Reason
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -18,6 +19,8 @@ import java.net.Socket
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 
 class LanAuthenticatedSessionTest {
   private val phone = DeviceIdentity.generate()
@@ -29,7 +32,7 @@ class LanAuthenticatedSessionTest {
     TlsFixture(mac, phone, Tls.SESSION_ALPN, bridgePreamble = false).use { door ->
       val remote = door.serve { it.applicationProtocol }
       var saved = pair
-      val attempt = LanSessionAttempt(route(door.port), pair, { saved }, { true }, { phone })
+      val attempt = attempt(route(door.port), pair, { saved }, { true }, { phone })
       attempt.use {
         attempt.open().use { session ->
           val socket = session.socketIfCurrent()
@@ -53,7 +56,7 @@ class LanAuthenticatedSessionTest {
     )) {
       TlsFixture(server, phone, protocol, bridgePreamble = false).use { door ->
         door.serve { }
-        LanSessionAttempt(route(door.port), pair, { pair }, { true }, { phone }).use { attempt ->
+        attempt(route(door.port), pair, { pair }, { true }, { phone }).use { attempt ->
           assertEquals(reason, assertThrows(LanSessionOpenError::class.java) { attempt.open() }.reason)
         }
       }
@@ -63,13 +66,13 @@ class LanAuthenticatedSessionTest {
     lateinit var attempt: LanSessionAttempt
     var bound: Socket? = null
     val route = route(1, bind = { socket -> bound = socket; attempt.close() })
-    attempt = LanSessionAttempt(route, pair, { pair }, { true }, { phone })
+    attempt = attempt(route, pair, { pair }, { true }, { phone })
     assertEquals(Reason.CANCELLED, assertThrows(LanSessionOpenError::class.java) { attempt.open() }.reason)
     assertEquals(true, bound?.isClosed)
     attempt.close()
 
     ServerSocket(0, 1, loopback).use { stalled ->
-      LanSessionAttempt(route(stalled.localPort), pair, { pair }, { true }, { phone }).use { stalledAttempt ->
+      attempt(route(stalled.localPort), pair, { pair }, { true }, { phone }).use { stalledAttempt ->
         val result = CompletableFuture.supplyAsync {
           assertThrows(LanSessionOpenError::class.java) { stalledAttempt.open() }.reason
         }
@@ -83,11 +86,11 @@ class LanAuthenticatedSessionTest {
     lateinit var expire: () -> Unit
     val timer = DeadlineScheduler { _, fire -> expire = fire; AutoCloseable {} }
     val timed = route(1, bind = { expire() })
-    LanSessionAttempt(timed, pair, { pair }, { true }, { phone }, timer).use {
+    attempt(timed, pair, { pair }, { true }, { phone }, timer).use {
       assertEquals(Reason.TIMEOUT, assertThrows(LanSessionOpenError::class.java) { it.open() }.reason)
     }
 
-    LanSessionAttempt(route(1, current = { false }), pair, { pair }, { true }, { phone }).use {
+    attempt(route(1, current = { false }), pair, { pair }, { true }, { phone }).use {
       assertEquals(Reason.NO_PATH, assertThrows(LanSessionOpenError::class.java) { it.open() }.reason)
     }
   }
@@ -98,7 +101,7 @@ class LanAuthenticatedSessionTest {
       // the same interleaving even when the earlier validation stages change.
       var finalRead = 0
       door.serve { }
-      LanSessionAttempt(route(door.port), pair, { finalRead++; pair }, { true }, { phone })
+      attempt(route(door.port), pair, { finalRead++; pair }, { true }, { phone })
         .open().close()
 
       door.serve { }
@@ -116,7 +119,7 @@ class LanAuthenticatedSessionTest {
         }
         pair
       }
-      LanSessionAttempt(bound, pair, readSaved, { true }, { phone }, timer).use { attempt ->
+      attempt(bound, pair, readSaved, { true }, { phone }, timer).use { attempt ->
         val result = CompletableFuture.supplyAsync {
           assertThrows(LanSessionOpenError::class.java) { attempt.open().close() }.reason
         }
@@ -132,41 +135,95 @@ class LanAuthenticatedSessionTest {
     }
   }
 
-  @Test fun revocationClosesOnlyTheOwningPendingOrLiveAttempt() {
-    val live = LanRouteLifetime()
-    val pending = LanRouteLifetime()
+  @Test fun storeReplacementAndOverlappingBorrowShareTheOwningRawAbort() {
+    val prefs = MapStore()
+    val store = PairedMacs(prefs)
+    store.save(pair)
+    val old = store.currentAuthorizations().single()
     TlsFixture(mac, phone, Tls.SESSION_ALPN, bridgePreamble = false).use { door ->
       door.serve { it.applicationProtocol }
-      LanSessionAttempt(route(door.port), pair, { pair }, { live.isCurrent }, { phone },
-        observeRevocation = live::observe).use { liveAttempt ->
-        liveAttempt.open().use { session ->
-          val socket = session.socketIfCurrent()
-          assertNotNull(socket)
+      val rawAborting = CountDownLatch(1)
+      val allowAbort = CountDownLatch(1)
+      val abortCalls = AtomicInteger()
+      LanSessionAttempt(route(door.port), pair, { old.isCurrent }, { phone },
+        observeRevocation = old::observeRevocation, beforeRawAbort = {
+          abortCalls.incrementAndGet()
+          rawAborting.countDown()
+          assertTrue(allowAbort.await(10, TimeUnit.SECONDS))
+        }).use { live ->
+        live.open().use { session ->
+          val original = session.socketIfCurrent()
+          assertNotNull(original)
+          val reset = CompletableFuture.supplyAsync { store.forgetAll() }
+          try {
+            assertTrue(rawAborting.await(10, TimeUnit.SECONDS))
+            assertFalse(old.isCurrent)
+            val closing = CountDownLatch(2)
+            val mirrorClose = CompletableFuture.runAsync { closing.countDown(); session.close() }
+            val staleBorrow = CompletableFuture.supplyAsync { closing.countDown(); session.socketIfCurrent() }
+            assertTrue(closing.await(10, TimeUnit.SECONDS))
+            assertThrows(TimeoutException::class.java) { mirrorClose.get(50, TimeUnit.MILLISECONDS) }
+            assertThrows(TimeoutException::class.java) { staleBorrow.get(50, TimeUnit.MILLISECONDS) }
+            allowAbort.countDown()
+            assertTrue(reset.get(10, TimeUnit.SECONDS))
+            mirrorClose.get(10, TimeUnit.SECONDS)
+            assertNull(staleBorrow.get(10, TimeUnit.SECONDS))
+            assertEquals(true, original?.isClosed)
+            assertEquals(1, abortCalls.get())
 
-          var raw: Socket? = null
-          var reads = 0
-          val readSaved = {
-            if (++reads == 3) {
-              pending.revoke()
-              assertEquals(true, raw?.isClosed)
-            }
-            pair
+            store.save(pair)
+            val replacement = store.currentAuthorizations().single()
+            assertTrue(replacement !== old && replacement.isCurrent)
+            session.close()
+            assertTrue(replacement.isCurrent)
+          } finally {
+            allowAbort.countDown()
           }
-          LanSessionAttempt(route(1, bind = { raw = it }), pair, readSaved,
-            { pending.isCurrent }, { phone }, observeRevocation = pending::observe).use { pendingAttempt ->
-            assertEquals(Reason.STALE, assertThrows(LanSessionOpenError::class.java) {
-              pendingAttempt.open()
-            }.reason)
-          }
-
-          assertTrue(session.socketIfCurrent() === socket)
-          live.revoke()
-          assertEquals(true, socket?.isClosed)
-          assertNull(session.socketIfCurrent())
         }
       }
     }
+
+    val pending = store.currentAuthorizations().single()
+    var raw: Socket? = null
+    val heldRead = CountDownLatch(1)
+    val allowRead = CountDownLatch(1)
+    LanSessionAttempt(route(1, bind = { raw = it }), pair, {
+      if (raw != null) {
+        heldRead.countDown()
+        assertTrue(allowRead.await(10, TimeUnit.SECONDS))
+      }
+      pending.isCurrent
+    }, { phone }, observeRevocation = pending::observeRevocation).use { attempt ->
+      val opening = CompletableFuture.supplyAsync {
+        assertThrows(LanSessionOpenError::class.java) { attempt.open() }.reason
+      }
+      try {
+        assertTrue(heldRead.await(10, TimeUnit.SECONDS))
+        store.save(pair.copy(name = "Updated"))
+        assertEquals(true, raw?.isClosed)
+        assertFalse(pending.isCurrent)
+      } finally {
+        allowRead.countDown()
+      }
+      assertEquals(Reason.STALE, opening.get(10, TimeUnit.SECONDS))
+    }
+    val changed = store.currentAuthorizations().single()
+    prefs.values.remove(PairedMacs.KEY)
+    store.refreshAuthorizations()
+    assertFalse(changed.isCurrent)
+    assertTrue(store.currentAuthorizations().isEmpty())
   }
+
+  private fun attempt(
+    route: LanSessionRoute,
+    saved: PairedMac,
+    readSaved: () -> PairedMac?,
+    isCurrent: () -> Boolean,
+    identity: () -> DeviceIdentity?,
+    schedule: DeadlineScheduler = DeadlineScheduler.default,
+  ) = LanSessionAttempt(route, saved, {
+    isCurrent() && readSaved()?.let(saved::exactlyMatches) == true && isCurrent()
+  }, identity, schedule)
 
   private fun route(port: Int, bind: (Socket) -> Unit = {}, current: () -> Boolean = { true }): LanSessionRoute =
     object : LanSessionRoute {

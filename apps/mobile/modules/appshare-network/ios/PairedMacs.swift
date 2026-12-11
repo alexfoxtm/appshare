@@ -50,6 +50,64 @@ enum PairedMacs {
     static let storageKey = "AppShare.networkPairedMacs"
     static let cap = 16
 
+    final class Authorization: @unchecked Sendable {
+        let record: PairedMac
+        fileprivate let lifetime = LANRouteLifetime()
+
+        fileprivate init(_ record: PairedMac) { self.record = record }
+        var isCurrent: Bool { lifetime.isCurrent }
+
+        func observeRevocation(_ close: @escaping @Sendable () -> Void) -> (@Sendable () -> Void)? {
+            lifetime.observe(close)
+        }
+    }
+
+    final class Publication: @unchecked Sendable {
+        private let lock = NSLock()
+        private var text: String?
+        private var records: [PairedMac] = []
+        private var authorizations: [Authorization] = []
+
+        func capture(persistedText: () -> String?) -> [Authorization] {
+            let (captured, callbacks) = lock.withLock {
+                let persisted = persistedText()
+                guard let text, persisted == text else {
+                    // Between encode and UserDefaults.set, other records
+                    // still present in both versions keep their lifetimes.
+                    let present = PairedMacs.decode(persisted)
+                    let removed = authorizations.filter { !present.contains($0.record) }
+                    authorizations.removeAll { !present.contains($0.record) }
+                    return (authorizations, removed.flatMap { $0.lifetime.invalidate() })
+                }
+                let prior = authorizations
+                authorizations = records.map { record in
+                    prior.first { $0.record == record } ?? Authorization(record)
+                }
+                return (authorizations, [])
+            }
+            callbacks.forEach { $0() }
+            return captured
+        }
+
+        func publish(_ records: [PairedMac], text: String) {
+            let callbacks = lock.withLock {
+                let prior = authorizations
+                authorizations = prior.filter { records.contains($0.record) }
+                self.records = records
+                self.text = text
+                return prior.filter { owner in !records.contains(owner.record) }
+                    .flatMap { $0.lifetime.invalidate() }
+            }
+            callbacks.forEach { $0() }
+        }
+    }
+
+    private static let publication = Publication()
+
+    static func captureAuthorizations() -> [Authorization] {
+        publication.capture { UserDefaults.standard.string(forKey: storageKey) }
+    }
+
     // MARK: - List codec
 
     static func decode(_ text: String?) -> [PairedMac] {
@@ -72,7 +130,14 @@ enum PairedMacs {
     static func encode(_ list: [PairedMac]) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        return (try? encoder.encode(list)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        guard let data = try? encoder.encode(list), let text = String(data: data, encoding: .utf8) else {
+            publication.publish([], text: "[]")
+            return "[]"
+        }
+        // The serialized native store calls encode only at its write
+        // boundary. Invalidate before the new value can be persisted.
+        publication.publish(list.filter { isValid($0) }, text: text)
+        return text
     }
 
     // MARK: - Verified save
@@ -115,4 +180,37 @@ enum PairedMacs {
     /// Removes every record (Forget / reset). Secrets are never stored, so
     /// there is nothing else to wipe.
     static func reset() -> [PairedMac] { [] }
+}
+
+final class LANRouteLifetime: @unchecked Sendable {
+    private let lock = NSLock()
+    private var revoked = false
+    private var closers: [UUID: @Sendable () -> Void] = [:]
+
+    var isCurrent: Bool { lock.withLock { !revoked } }
+
+    func observe(_ close: @escaping @Sendable () -> Void) -> (@Sendable () -> Void)? {
+        let id = UUID()
+        guard lock.withLock({
+            guard !revoked else { return false }
+            closers[id] = close
+            return true
+        }) else { return nil }
+        return { [weak self] in self?.remove(id) }
+    }
+
+    private func remove(_ id: UUID) {
+        lock.withLock { _ = closers.removeValue(forKey: id) }
+    }
+
+    func invalidate() -> [@Sendable () -> Void] {
+        lock.withLock {
+            revoked = true
+            let callbacks = Array(closers.values)
+            closers.removeAll()
+            return callbacks
+        }
+    }
+
+    func revoke() { invalidate().forEach { $0() } }
 }

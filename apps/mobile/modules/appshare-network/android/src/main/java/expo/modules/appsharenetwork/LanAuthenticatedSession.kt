@@ -1,7 +1,6 @@
 package expo.modules.appsharenetwork
 
 import expo.modules.appsharenetwork.LanSessionOpenError.Reason
-import sill.protocol.Crypto
 import sill.protocol.DeviceIdentity
 import sill.protocol.MacId
 import sill.protocol.PairedMac
@@ -13,7 +12,7 @@ import java.net.Proxy
 import java.net.Socket
 import java.net.SocketAddress
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.CompletableFuture
 import javax.net.ssl.SSLSocket
 
 /** The native frame adapter owns this handle and closes it when authorization ends. */
@@ -43,22 +42,27 @@ internal class LanSessionOpenError(val reason: Reason) : IOException(reason.name
   enum class Reason { STALE, NO_PATH, IDENTITY_UNAVAILABLE, TIMEOUT, CANCELLED, PIN, ALPN, TRANSPORT }
 }
 
-/** Create once, open off the UI thread, and close to cancel pending TLS or a live session. */
+/**
+ * Open off the UI thread. The deadline aborts transport even when synchronous
+ * authorization or identity callbacks are held. The caller must bound those
+ * callbacks if it needs a wall-clock bound on open's return.
+ */
 internal class LanSessionAttempt(
   private val route: LanSessionRoute,
   selected: PairedMac,
-  private val readSaved: () -> PairedMac?,
   private val isCurrent: () -> Boolean,
   private val identityIfPresent: () -> DeviceIdentity?,
   private val schedule: DeadlineScheduler = DeadlineScheduler.default,
   private val observeRevocation: ((() -> Unit) -> (() -> Unit)?)? = null,
+  beforeRawAbort: () -> Unit = {},
 ) : AutoCloseable {
   private val selected = selected.copy(
     fingerprint = selected.fingerprint.copyOf(),
     recognitionKey = selected.recognitionKey?.copyOf(),
   )
   private val lock = Any()
-  private val raw = LanTcpSocket { source -> checkCurrent(source) }
+  private val raw = LanTcpSocket({ source -> checkCurrent(source) }, beforeRawAbort)
+  private val aborted = CompletableFuture<Unit>()
   private var started = false
   private var stopped: Reason? = null
   private var tlsSocket: SSLSocket? = null
@@ -69,7 +73,6 @@ internal class LanSessionAttempt(
     synchronized(lock) {
       check(!started)
       started = true
-      stopped?.let { throw LanSessionOpenError(it) }
     }
     val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Tls.DIAL_TIMEOUT_MS.toLong())
     val timer = schedule.schedule(Tls.DIAL_TIMEOUT_MS.toLong()) {
@@ -94,6 +97,7 @@ internal class LanSessionAttempt(
       val remaining = deadline - System.nanoTime()
       if (remaining <= 0) throw LanSessionOpenError(Reason.TIMEOUT)
       val timeoutMs = TimeUnit.NANOSECONDS.toMillis(remaining).toInt().coerceAtLeast(1)
+      raw.setSoLinger(false, 0)
       raw.tcpNoDelay = true
       raw.connect(route.endpoint, timeoutMs)
       val handshakeBudget = deadline - System.nanoTime()
@@ -135,17 +139,27 @@ internal class LanSessionAttempt(
   override fun close() = stop(Reason.CANCELLED)
 
   private fun stop(reason: Reason, pendingOnly: Boolean = false) {
-    val (socket, cleanup) = synchronized(lock) {
-      if (stopped != null || (pendingOnly && ready)) return
-      stopped = reason
-      val detached = tlsSocket to unobserve
-      tlsSocket = null
-      unobserve = null
-      detached
+    val closing = synchronized(lock) {
+      if (pendingOnly && ready) return
+      if (stopped == null) {
+        stopped = reason
+        val detached = tlsSocket to unobserve
+        tlsSocket = null
+        unobserve = null
+        detached
+      } else null
     }
-    cleanup?.invoke()
-    closeQuietly(raw)
-    socket?.let(::closeQuietly)
+    if (closing == null) {
+      aborted.join()
+      return
+    }
+    val (socket, cleanup) = closing
+    try {
+      closeQuietly(raw)
+      socket?.let(::closeQuietly)
+    } finally {
+      try { cleanup?.invoke() } finally { aborted.complete(Unit) }
+    }
   }
 
   private fun checkCurrent(source: InetAddress? = null) {
@@ -155,23 +169,26 @@ internal class LanSessionAttempt(
     synchronized(lock) { stopped?.let { throw LanSessionOpenError(it) } }
   }
 
-  private fun currentOwner(): Boolean {
-    if (!isCurrent() || selected.fingerprint.size != 32 || selected.recognitionKey?.size != 32 ||
-      selected.macID != MacId.make(selected.fingerprint)) return false
-    val current = readSaved() ?: return false
-    return selected.exactlyMatches(current) && isCurrent()
-  }
+  private fun currentOwner(): Boolean =
+    selected.fingerprint.size == 32 && selected.recognitionKey?.size == 32 &&
+      selected.macID == MacId.make(selected.fingerprint) && isCurrent()
 
-  private class LanTcpSocket(private val checkRoute: (InetAddress) -> Unit) : Socket(Proxy.NO_PROXY) {
-    private val closedOnce = AtomicBoolean()
+  private class LanTcpSocket(
+    private val checkRoute: (InetAddress) -> Unit,
+    private val beforeAbort: () -> Unit,
+  ) : Socket(Proxy.NO_PROXY) {
+    private var closedOnce = false
 
     override fun connect(endpoint: SocketAddress, timeout: Int) {
       super.connect(endpoint, timeout)
       checkRoute(localAddress)
     }
 
+    @Synchronized
     override fun close() {
-      if (closedOnce.compareAndSet(false, true)) super.close()
+      if (closedOnce) return
+      closedOnce = true
+      try { beforeAbort() } finally { super.close() }
     }
   }
 
@@ -179,10 +196,3 @@ internal class LanSessionAttempt(
     try { socket.close() } catch (_: IOException) {}
   }
 }
-
-
-// PairedMac.equals compares the short Mac ID only.
-internal fun PairedMac.exactlyMatches(other: PairedMac): Boolean =
-  macID == other.macID && nodeID == other.nodeID && name == other.name &&
-    lastHost == other.lastHost && lastPort == other.lastPort &&
-    Crypto.equal(fingerprint, other.fingerprint) && recognitionKey.contentEquals(other.recognitionKey)
