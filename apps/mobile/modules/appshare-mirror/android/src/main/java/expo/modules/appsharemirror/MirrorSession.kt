@@ -93,6 +93,19 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
 
   data class PictureGrant(val owner: Int, val generation: Int, val scope: String)
 
+  internal data class PictureAccess(val ingress: PictureGrant?, val display: PictureGrant?)
+
+  @Volatile
+  internal var pictureAccess = PictureAccess(null, null)
+    private set
+  internal var pictureBinding: MirrorPictureBinding? = null
+    private set
+
+  internal fun installPictureBinding(binding: MirrorPictureBinding) {
+    check(pictureBinding == null)
+    pictureBinding = binding
+  }
+
   private class PendingShare(
     val id: UUID,
     val generation: Int,
@@ -126,6 +139,7 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
   private var pendingShare: PendingShare? = null
   private var pendingRegrant: PendingRegrant? = null
   private var runningPicture: PictureGrant? = null
+  private var readyPresentation: MirrorPresentation? = null
   private var pictureSequence: Long? = null
   private var windowList: MirrorWindowList? = null
   private var reservedGeneration: String? = null
@@ -242,6 +256,8 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
     reservedGeneration = null
     val hadPicture = lastFrame != null
     runningPicture = null
+    readyPresentation = null
+    publishPictureLocked()
     lastFrame = null
     pictureSequence = null
     committedViewport = null
@@ -282,6 +298,7 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
       windowList = list
       if (modes.generation != reservedGeneration) reservedGeneration = null
       applyHostStateLocked(modes, inbound.owner)
+      publishPictureLocked()
       if (connectEpoch != inbound.owner) return
       sources = Sources(
         screenOffered = true, displayId = eligibility.displayId, displays = eligibility.displays,
@@ -412,6 +429,7 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
       }
     }
     pendingShare = PendingShare(id, shareGeneration, request, deadline, deferred, timeout)
+    publishPictureLocked()
     if (runningPicture == null) share = Share.Starting("screen")
     enqueueWriteLocked(MirrorWireKind.VIEWER_MODE_REQUEST, request.payload(), authorize = { committing ->
       val pending = pendingShare
@@ -487,39 +505,127 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
   /** The surface acknowledges the exact owner and grant of a decoded pixel. */
   suspend fun pictureGrant(owner: Int): PictureGrant? = shareMutex.withLock { pictureGrantLocked(owner) }
 
-  private fun pictureGrantLocked(owner: Int): PictureGrant? {
+  private fun pictureGrantLocked(owner: Int, checkDeadline: Boolean = true): PictureGrant? {
     if (connectEpoch != owner || link == null) return null
     val modes = windowList?.viewerModes ?: return null
     if (modes.active != "mirror") return null
     val scope = modes.mirror?.pictureScope ?: return null
     val pending = pendingShare ?: return runningPicture?.takeIf { it.scope == scope }
-    return pending.grant?.takeIf { it.scope == scope && beforeDeadline(pending.deadline) }
+    return pending.grant?.takeIf { it.scope == scope && (!checkDeadline || beforeDeadline(pending.deadline)) }
   }
 
-  suspend fun surfaceAccepted(grant: PictureGrant, sequence: Long, size: MirrorGeometry.Size) {
+  private fun publishPictureLocked() {
+    val ingress = pictureGrantLocked(connectEpoch, checkDeadline = false)
+    val modes = windowList?.viewerModes
+    // An ungranted switch pauses ingress while the host still owns the old
+    // picture. A changed scope (or an accepted new grant) revokes those pixels.
+    val display = runningPicture?.takeIf {
+      link != null && modes?.active == "mirror" && modes.mirror?.pictureScope == it.scope &&
+        (ingress == null || ingress == it)
+    }
+    val next = PictureAccess(ingress, display)
+    if (pictureAccess == next) return
+    if (pictureAccess.display != null && display == null) readyPresentation = null
+    pictureAccess = next
+    pictureBinding?.let { binding -> scope.launch { binding.reconcile() } }
+  }
+
+  internal fun acceptRendered(
+    grant: PictureGrant, presentation: MirrorPresentation, sequence: Long, render: MirrorRendered,
+  ) {
+    scope.launch(Dispatchers.Main) {
+      surfaceAccepted(grant, sequence, render.size, presentation, render.isCurrent)
+    }
+  }
+
+  internal fun requestPictureKeyframe(grant: PictureGrant, presentation: MirrorPresentation) {
+    scope.launch(Dispatchers.Main) {
+      shareMutex.withLock {
+        enqueueWriteLocked(MirrorWireKind.KEYFRAME_REQUEST, null, authorize = {
+          pictureGrantLocked(grant.owner) == grant && pictureBinding?.presentation === presentation
+        })
+      }
+    }
+  }
+
+  internal fun failPicture(grant: PictureGrant, presentation: MirrorPresentation) {
+    scope.launch(Dispatchers.Main) {
+      shareMutex.withLock {
+        if (pictureGrantLocked(grant.owner) == grant && pictureBinding?.presentation === presentation) {
+          val message = "The picture decoder stopped."
+          closeConnectionLocked(grant.owner, "refused", message, MirrorModuleError("noPicture", message))
+        }
+      }
+    }
+  }
+
+  suspend fun surfaceAccepted(grant: PictureGrant, sequence: Long, size: MirrorGeometry.Size) =
+    surfaceAccepted(grant, sequence, size, null) { true }
+
+  private suspend fun surfaceAccepted(
+    grant: PictureGrant,
+    sequence: Long,
+    size: MirrorGeometry.Size,
+    presentation: MirrorPresentation?,
+    isRenderCurrent: () -> Boolean,
+  ) {
     shareMutex.withLock {
-      if (pictureGrantLocked(grant.owner) != grant || sequence < 0 ||
-        !size.width.isFinite() || !size.height.isFinite() || size.width <= 0 || size.height <= 0
+      val binding = pictureBinding
+      if ((binding != null && presentation == null) || binding?.presentation !== presentation ||
+        pictureGrantLocked(grant.owner) != grant || sequence < 0 ||
+        !size.width.isFinite() || !size.height.isFinite() || size.width <= 0 || size.height <= 0 ||
+        !isRenderCurrent()
       ) return
       if (pendingShare != null) {
         val target = ShareTarget.SCREEN
         val id = frameId++
         runningPicture = grant
+        readyPresentation = presentation
         pictureSequence = sequence
         lastFrame = Triple(id, size, target)
         share = Share.SharingScreen(size)
         settleShareLocked(null)
+        publishPictureLocked()
         enqueueViewportLocked(replay = true)
-        scope.launch(Dispatchers.Main) { onFirstFrame?.invoke(id, size, target) }
+        deliverPictureLocked(grant, presentation, id, MirrorPictureNotice.Kind.FIRST, size, target)
       } else {
         val last = lastFrame ?: return
         val previous = pictureSequence ?: return
         if (sequence <= previous) return
         pictureSequence = sequence
-        if (last.second == size) return
-        lastFrame = Triple(last.first, size, last.third)
-        share = sharing(last.third, size)
-        scope.launch(Dispatchers.Main) { onPictureSizeChanged?.invoke(last.first, size) }
+        val rehost = presentation !== readyPresentation
+        readyPresentation = presentation
+        if (last.second != size) {
+          lastFrame = Triple(last.first, size, last.third)
+          share = sharing(last.third, size)
+        } else if (!rehost) {
+          return
+        }
+        val kind = if (rehost) MirrorPictureNotice.Kind.REHOST else MirrorPictureNotice.Kind.RESIZE
+        deliverPictureLocked(grant, presentation, last.first, kind, size, last.third)
+      }
+    }
+  }
+
+  private fun deliverPictureLocked(
+    grant: PictureGrant, presentation: MirrorPresentation?, id: Int, kind: MirrorPictureNotice.Kind,
+    size: MirrorGeometry.Size, target: ShareTarget,
+  ) {
+    if (presentation != null) {
+      val notice = MirrorPictureNotice(grant, presentation, id, kind, size, target)
+      scope.launch(Dispatchers.Main) {
+        if (pictureBinding?.isCurrent(notice) == true) presentation.mount.deliver(notice)
+      }
+    } else {
+      val first = onFirstFrame
+      val resize = onPictureSizeChanged
+      scope.launch(Dispatchers.Main) {
+        if (pictureBinding != null || lastFrame?.first != id || pictureAccess.display != grant) return@launch
+        if (kind == MirrorPictureNotice.Kind.FIRST && onFirstFrame === first) {
+          first?.invoke(id, size, target)
+        } else if (kind == MirrorPictureNotice.Kind.RESIZE && onPictureSizeChanged === resize) {
+          resize?.invoke(id, size)
+        }
       }
     }
   }

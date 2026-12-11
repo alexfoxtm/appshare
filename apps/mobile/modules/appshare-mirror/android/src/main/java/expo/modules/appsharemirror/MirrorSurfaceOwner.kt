@@ -5,7 +5,6 @@ import android.content.pm.PackageManager
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.os.Build
-import android.os.Handler
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -39,363 +38,121 @@ internal object MirrorLiveActivation {
  * [S] is the Surface handle: `android.view.Surface` in production and a fake
  * in the offline fixture.
  */
-interface MirrorSurfaceSink<S> {
-  /** Starts one share; the token is stable until the matching [endShare]. */
-  fun beginShare(share: Any)
-
-  /** Ends [share] if it is still current. */
-  fun endShare(share: Any): Boolean
-
+internal interface MirrorSurfaceSink<S> {
   /** Binds [surface] to the stable [attachment] token. */
   fun attachSurface(attachment: Any, surface: S): Boolean
 
-  /**
-   * Unbinds the Surface attached by [attachment]. [onDetached] runs once the
-   * decoder has finished with it, with true only when release succeeded.
-   * False means nothing was scheduled and no completion will run.
-   */
-  fun detachSurface(attachment: Any, onDetached: ((Boolean) -> Unit)? = null): Boolean
-
-  /** Ends the decoder; [onReleased] runs once with the release outcome. */
-  fun shutdown(onReleased: ((Boolean) -> Unit)? = null): Boolean
+  /** The decoder schedules the exact attachment outcome on its ledger. */
+  fun detachSurface(attachment: Any): Boolean
 }
 
-/**
- * Session-owned record of Surface attachments across view and controller
- * replacement. A controller registers its attachment token before borrowing;
- * when the decoder supersedes that attachment (a newer view attached), the
- * release outcome is kept here until the displaced owner takes it. A replaced
- * view therefore never lacks a completion, and a stale controller never sees a
- * newer attachment's outcome. The decoder, not a collectable view, is the
- * record's owner.
- */
-class MirrorAttachmentLedger {
-  private class Record {
-    var outcome: Boolean? = null
-    var waiter: ((Boolean) -> Unit)? = null
-  }
+/** One decoder's exact attachment outcomes and handles it still borrows. */
+internal class MirrorAttachmentLedger {
+  private val waiters = IdentityHashMap<Any, (Boolean) -> Unit>()
+  private val retained = IdentityHashMap<Any, Any>()
 
-  private val records = LinkedHashMap<Any, Record>()
-
-  /** Registers [onOutcome]; an outcome already known is delivered at once. */
-  @Synchronized
   fun register(token: Any, onOutcome: (Boolean) -> Unit) {
-    val record = records.getOrPut(token) { Record() }
-    val known = record.outcome
-    if (known != null) {
-      record.outcome = null
-      onOutcome(known)
-    } else {
-      record.waiter = onOutcome
-    }
+    check(waiters.put(token, onOutcome) == null)
   }
 
-  /** The decoder finished a release for [token]: deliver it or keep it. */
-  @Synchronized
   fun released(token: Any, success: Boolean) {
-    val record = records[token] ?: return
-    val waiter = record.waiter
-    if (waiter != null) {
-      record.waiter = null
-      waiter(success)
-    } else {
-      record.outcome = success
-    }
+    waiters.remove(token)?.invoke(success)
   }
 
-  /** The owner is done with this attachment; a later outcome is dropped. */
-  @Synchronized
   fun retire(token: Any) {
-    records.remove(token)
+    waiters.remove(token)
   }
 
-  @Synchronized
-  fun pending(token: Any): Boolean = records.containsKey(token)
-
-  companion object {
-    /**
-     * The one Mirror session in this process owns this ledger. Views and the
-     * decoder share it so a replacement notification outlives any controller.
-     */
-    val shared = MirrorAttachmentLedger()
+  fun retain(token: Any, handles: Any) {
+    retained[token] = handles
   }
+
+  fun pending(token: Any): Boolean = waiters.containsKey(token)
+  fun retained(token: Any): Any? = retained[token]
 }
 
 /**
- * Owns one Surface attachment and its share tokens without ever waiting on
- * the UI thread for a codec release.
- *
- * Decoder release and framework destruction are independent facts per exact
- * texture. The Surface is released when the decoder proves it is done; the
- * framework handle is released by the caller when it is still the framework's,
- * or by [releaseTexture] only after both facts hold. A duplicate availability
- * for the same handle is a no-op. A queued replacement that is destroyed is
- * cancelled and released. A failed release marks that attachment lost and
- * lets the next one proceed; a superseded attachment is resolved by the
- * session-owned [MirrorAttachmentLedger].
- *
- * Every call runs on the main thread, and completions are posted back there.
+ * Decoder release and framework destruction are separate facts. Release the
+ * wrapper only after the borrow ends, and release the texture here only if
+ * the framework already handed it over. Calls and completions run on main.
  */
-internal class MirrorSurfaceLifecycle<S>(
+internal class MirrorSurfaceLifecycle<S : Any>(
   private val sink: MirrorSurfaceSink<S>,
   private val ledger: MirrorAttachmentLedger,
   private val releaseSurface: (S) -> Unit,
   private val releaseTexture: (S) -> Unit,
-  private val post: (Runnable) -> Unit,
-  private val onTerminal: (Boolean) -> Unit = {},
+  private val onRetained: (Any, S) -> Unit,
+  private val onBorrowChanged: (Any, Boolean) -> Unit = { _, _ -> },
+  private val canBorrow: () -> Boolean = { true },
 ) {
-  enum class Destroyed {
-    /** The framework still owns the handle and may release it now. */
-    RELEASE_TEXTURE,
+  enum class Destroyed { RELEASE_TEXTURE, KEPT_PENDING, KEPT_UNRESOLVED }
 
-    /** The handle was released here; the framework must not release it. */
-    RELEASED,
-
-    /** A detach is queued; the handle is released from its completion. */
-    KEPT_PENDING,
-
-    /** The sink refused a release; keep the handle, no callback comes. */
-    KEPT_UNRESOLVED,
+  private class Asset<S>(val token: Any, val surface: S) {
+    var destroyed = false
+    var detaching = false
   }
 
-  private class Asset<S>(
-    val token: Any,
-    val surface: S,
-    var borrowed: Boolean = false,
-    var destroyed: Boolean = false,
-    var surfaceReleased: Boolean = false,
-    var decoderOutcome: Boolean? = null,
-  )
-
-  private var share: Any? = null
   private var current: Asset<S>? = null
-  private var waiting: Asset<S>? = null
-  private var detaching = false
-  private var detachToken: Any? = null
+  private var waiting: S? = null
 
-  /** Attachments whose decoder release is unresolved; their handles stay alive. */
-  private val lost = LinkedHashMap<Any, Asset<S>>()
-
-  private var shutdownRequested = false
-  private var shutdownStarted = false
-  private var shutdownPending = false
-  private var finished = false
-  private var terminal: Boolean? = null
-
-  /** Starts a share and returns its stable token. */
-  fun beginShare(): Any {
-    val token = Any()
-    share?.let { sink.endShare(it) }
-    share = token
-    sink.beginShare(token)
-    return token
-  }
-
-  /** Ends exactly [token]; a late old end does nothing. */
-  fun endShare(token: Any): Boolean {
-    if (share !== token) return false
-    share = null
-    return sink.endShare(token)
-  }
-
-  /**
-   * A Surface is available. Returns true when the decoder borrowed it. The
-   * same handle twice is a no-op; a new handle while one is live or detaching
-   * is queued, never attached over it and never released by a duplicate path.
-   */
   fun onSurfaceAvailable(surface: S): Boolean {
-    if (finished) return false
     val live = current
-    if (live?.surface === surface || waiting?.surface === surface) return false
-    val asset = Asset(Any(), surface)
-    if (live != null && !live.borrowed) {
-      // A phantom borrow: the decoder refused it and holds nothing. Drop it
-      // and let the real handle take its place.
-      releaseSurfaceOnce(live)
-      current = asset
-      return bind(asset)
-    }
-    if (live != null) {
-      if (!detaching) startDetach(live)
-      waiting?.let { superseded ->
-        // Never borrowed, and no longer the newest available handle.
-        releaseSurfaceOnce(superseded)
-      }
-      waiting = asset
+    if (live?.surface === surface || waiting === surface) return false
+    if (!canBorrow()) {
+      releaseSurface(surface)
       return false
     }
+    if (live != null) {
+      waiting?.let(releaseSurface)
+      waiting = surface
+      startDetach(live)
+      return false
+    }
+    val asset = Asset(Any(), surface)
     current = asset
-    return bind(asset)
-  }
-
-  private fun bind(asset: Asset<S>): Boolean {
-    ledger.register(asset.token) { released ->
-      post { finishSuperseded(asset.token, released) }
-    }
-    asset.borrowed = sink.attachSurface(asset.token, asset.surface)
-    if (!asset.borrowed) {
-      // No borrow means no completion is owed for this token.
+    ledger.register(asset.token) { released -> finish(asset, released) }
+    if (!sink.attachSurface(asset.token, surface)) {
       ledger.retire(asset.token)
+      current = null
+      releaseSurface(surface)
+      return false
     }
-    return asset.borrowed
+    onBorrowChanged(asset.token, true)
+    return true
   }
 
-  /**
-   * The caller's Surface handle is going away. Returns what the caller may do
-   * with it. Never blocks.
-   */
   fun onSurfaceDestroyed(surface: S): Destroyed {
-    val queued = waiting
-    if (queued != null && queued.surface === surface) {
+    if (waiting === surface) {
       waiting = null
-      releaseSurfaceOnce(queued)
+      releaseSurface(surface)
       return Destroyed.RELEASE_TEXTURE
     }
-    val asset = when {
-      current?.surface === surface -> current
-      else -> lost.values.firstOrNull { it.surface === surface }
-    } ?: return Destroyed.RELEASE_TEXTURE
+    val asset = current?.takeIf { it.surface === surface } ?: return Destroyed.RELEASE_TEXTURE
     asset.destroyed = true
-    val outcome = asset.decoderOutcome
-    if (outcome != null) {
-      return if (outcome) {
-        releaseSurfaceOnce(asset)
-        releaseTexture(asset.surface)
-        Destroyed.RELEASED
-      } else {
-        Destroyed.KEPT_UNRESOLVED
-      }
-    }
-    if (!asset.borrowed) {
-      releaseSurfaceOnce(asset)
-      return Destroyed.RELEASE_TEXTURE
-    }
-    if (detaching && detachToken === asset.token) return Destroyed.KEPT_PENDING
-    if (shutdownStarted) {
-      return if (shutdownPending) Destroyed.KEPT_PENDING else Destroyed.KEPT_UNRESOLVED
-    }
     startDetach(asset)
-    return if (detaching) Destroyed.KEPT_PENDING else Destroyed.KEPT_UNRESOLVED
+    return if (asset.detaching) Destroyed.KEPT_PENDING else Destroyed.KEPT_UNRESOLVED
   }
 
   private fun startDetach(asset: Asset<S>) {
-    detaching = true
-    detachToken = asset.token
-    val scheduled = sink.detachSurface(asset.token) { released ->
-      post { finishDetach(asset.token, released) }
-    }
-    if (!scheduled) {
-      detaching = false
-      detachToken = null
-    }
+    if (asset.detaching) return
+    onBorrowChanged(asset.token, false)
+    asset.detaching = sink.detachSurface(asset.token)
   }
 
-  private fun finishDetach(token: Any, released: Boolean) {
-    val asset = current?.takeIf { it.token === token } ?: lost[token] ?: return
-    if (detaching && detachToken === token) {
-      detaching = false
-      detachToken = null
-    }
-    resolve(asset, released)
-    ledger.retire(token)
-    advance()
-    if (shutdownRequested) shutdownNow()
-  }
-
-  /** The decoder superseded this attachment: its release outcome arrived here. */
-  private fun finishSuperseded(token: Any, released: Boolean) {
-    val asset = current?.takeIf { it.token === token } ?: lost[token]
-    if (asset == null) {
-      ledger.retire(token)
-      return
-    }
-    if (detaching && detachToken === token) {
-      detaching = false
-      detachToken = null
-    }
-    resolve(asset, released)
-    ledger.retire(token)
-    advance()
-    if (shutdownRequested) shutdownNow()
-  }
-
-  /** One attachment's decoder outcome: free only on proof, keep otherwise. */
-  private fun resolve(asset: Asset<S>, released: Boolean) {
-    asset.decoderOutcome = released
+  private fun finish(asset: Asset<S>, released: Boolean) {
+    if (current !== asset) return
+    current = null
+    onBorrowChanged(asset.token, false)
     if (released) {
-      releaseSurfaceOnce(asset)
+      releaseSurface(asset.surface)
       if (asset.destroyed) releaseTexture(asset.surface)
     } else {
-      // Lost, not freed: the decoder keeps the codec and Surface.
-      lost[asset.token] = asset
+      onRetained(asset.token, asset.surface)
     }
-    if (current === asset) current = null
-  }
-
-  private fun advance() {
-    if (shutdownRequested) return
-    val queued = waiting ?: return
+    val next = waiting ?: return
     waiting = null
-    onSurfaceAvailable(queued.surface)
+    onSurfaceAvailable(next)
   }
-
-  private fun releaseSurfaceOnce(asset: Asset<S>) {
-    if (asset.surfaceReleased) return
-    asset.surfaceReleased = true
-    releaseSurface(asset.surface)
-  }
-
-  /**
-   * Ends this owner exactly once. It is the session owner's call, never a
-   * view teardown: the controller does not expose it. A decoder-wide failure
-   * is reported to [onTerminal] and keeps the handle.
-   */
-  fun shutdown() {
-    shutdownRequested = true
-    share?.let { sink.endShare(it) }
-    share = null
-    if (!detaching) shutdownNow()
-  }
-
-  private fun shutdownNow() {
-    if (shutdownStarted) return
-    shutdownStarted = true
-    // Always ask for the completion, even with no local borrower: the decoder
-    // knows whether an earlier attachment is unresolved, and that is the
-    // terminal result. The old path discarded it and assumed true.
-    val scheduled = sink.shutdown { released ->
-      post { finishShutdown(released) }
-    }
-    shutdownPending = scheduled
-    if (!scheduled) {
-      finished = true
-      terminal = false
-      onTerminal(false)
-    }
-  }
-
-  private fun finishShutdown(released: Boolean) {
-    if (finished) return
-    finished = true
-    shutdownPending = false
-    terminal = released
-    val asset = current
-    if (released && asset != null) {
-      releaseSurfaceOnce(asset)
-      if (asset.destroyed) releaseTexture(asset.surface)
-      current = null
-    }
-    // A queued handle was never borrowed: its Surface can go, its texture
-    // stays with the framework.
-    waiting?.let { queued ->
-      releaseSurfaceOnce(queued)
-      waiting = null
-    }
-    onTerminal(released)
-  }
-
-  /** Test/diagnostic: the last decoder-wide terminal outcome, if any. */
-  fun terminalResult(): Boolean? = terminal
 }
 
 /**
@@ -411,18 +168,21 @@ internal class MirrorSurfaceLifecycle<S>(
  */
 internal class MirrorSurfaceController(
   private val host: ViewGroup,
-  private val main: Handler,
   sink: MirrorSurfaceSink<Surface>,
-  ledger: MirrorAttachmentLedger = MirrorAttachmentLedger.shared,
+  ledger: MirrorAttachmentLedger,
+  onBorrowChanged: (Any, Boolean) -> Unit,
+  canBorrow: () -> Boolean,
 ) : TextureView.SurfaceTextureListener {
   private class Record(
     val surface: Surface,
     val texture: SurfaceTexture,
     var surfaceReleased: Boolean = false,
+    var retained: Boolean = false,
   )
 
   private val texture = TextureView(host.context)
   private val records = IdentityHashMap<SurfaceTexture, Record>()
+  private var stopped = false
 
   private val lifecycle = MirrorSurfaceLifecycle(
     sink = sink,
@@ -432,10 +192,18 @@ internal class MirrorSurfaceController(
       surface.release()
     },
     releaseTexture = { surface -> releaseTextureFor(surface) },
-    post = { main.post(it) },
+    onRetained = { token, surface ->
+      recordFor(surface)?.let { record ->
+        record.retained = true
+        ledger.retain(token, record)
+      }
+    },
+    onBorrowChanged = onBorrowChanged,
+    canBorrow = { !stopped && canBorrow() },
   )
 
   fun start() {
+    texture.alpha = 0f
     texture.surfaceTextureListener = this
     // A rendering surface, not a control: touches stay with the Mirror view,
     // and it adds nothing for a screen reader.
@@ -452,6 +220,16 @@ internal class MirrorSurfaceController(
 
   // No share methods here: the grant bridge owns decoder shares. A second
   // share owner in the view would compete with it on the same decoder.
+
+  fun stop() {
+    stopped = true
+    showPicture(false)
+    host.removeView(texture)
+  }
+
+  fun showPicture(show: Boolean) {
+    texture.alpha = if (show && !stopped) 1f else 0f
+  }
 
   /**
    * Applies the view's zoom and pan to the picture, reusing the same geometry
@@ -491,7 +269,7 @@ internal class MirrorSurfaceController(
 
   override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
     // Duplicate availability for the same handle reuses the one wrapper.
-    if (records.containsKey(surfaceTexture)) return
+    if (stopped || records.containsKey(surfaceTexture)) return
     if (Build.VERSION.SDK_INT >= 26 && surfaceTexture.isReleased) return
     val surface = Surface(surfaceTexture)
     records[surfaceTexture] = Record(surface, surfaceTexture)
@@ -502,6 +280,7 @@ internal class MirrorSurfaceController(
 
   override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
     val record = records[surfaceTexture] ?: return true
+    if (record.retained) return false
     return when (lifecycle.onSurfaceDestroyed(record.surface)) {
       MirrorSurfaceLifecycle.Destroyed.RELEASE_TEXTURE -> {
         if (!record.surfaceReleased) {
@@ -511,9 +290,7 @@ internal class MirrorSurfaceController(
         records.remove(surfaceTexture)
         true
       }
-      // Released already by the lifecycle, or still owned; the framework must
-      // not release the texture.
-      MirrorSurfaceLifecycle.Destroyed.RELEASED,
+      // The decoder may still own the texture; release needs its fence.
       MirrorSurfaceLifecycle.Destroyed.KEPT_PENDING,
       MirrorSurfaceLifecycle.Destroyed.KEPT_UNRESOLVED,
       -> false

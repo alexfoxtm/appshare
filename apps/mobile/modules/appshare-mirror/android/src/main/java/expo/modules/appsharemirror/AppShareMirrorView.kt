@@ -8,6 +8,7 @@ import android.view.MotionEvent
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
+import java.lang.ref.WeakReference
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -54,6 +55,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var didDeliverInitial = false
   private var pendingFrame: Triple<Int, MirrorGeometry.Size, MirrorSession.ShareTarget>? = null
   private var surfaceController: MirrorSurfaceController? = null
+  private var pictureMount: MirrorMount? = null
+  private val readiness = MirrorReadinessStage()
+  private var presentedFrameId: Int? = null
+  private var announcedPresentation: MirrorPresentation? = null
   /** The callbacks this view installed, so a stale teardown clears only its own. */
   private var installedFirstFrame: ((Int, MirrorGeometry.Size, MirrorSession.ShareTarget) -> Unit)? = null
   private var installedSizeChanged: ((Int, MirrorGeometry.Size) -> Unit)? = null
@@ -103,11 +108,13 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         pendingFrame = Triple(id, size, target)
       }
     }
-    installedFirstFrame = firstFrame
-    session.onFirstFrame = firstFrame
-    val sizeChanged: (Int, MirrorGeometry.Size) -> Unit = { id, size -> applyPictureSizeChanged(id, size) }
-    installedSizeChanged = sizeChanged
-    session.onPictureSizeChanged = sizeChanged
+    if (pictureMount == null) {
+      installedFirstFrame = firstFrame
+      session.onFirstFrame = firstFrame
+      val sizeChanged: (Int, MirrorGeometry.Size) -> Unit = { id, size -> applyPictureSizeChanged(id, size) }
+      installedSizeChanged = sizeChanged
+      session.onPictureSizeChanged = sizeChanged
+    }
     val shareEnded: () -> Unit = { clearPicture() }
     installedShareEnded = shareEnded
     session.onShareEnded = shareEnded
@@ -120,10 +127,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   fun detach() {
-    // pendingFrame is kept: it belongs to this view instance and
-    // applyFirstFrame revalidates it against the live share on re-attach.
-    // Each listener is cleared only when it is still this view's: a stale
-    // view teardown must not clear a newer view's callbacks.
+    pendingFrame = null
+    readiness.clear()
+    // A stale view teardown must not clear a newer view's callbacks.
     if (session.onFirstFrame === installedFirstFrame) session.onFirstFrame = null
     if (session.onPictureSizeChanged === installedSizeChanged) session.onPictureSizeChanged = null
     if (session.onShareEnded === installedShareEnded) session.onShareEnded = null
@@ -136,40 +142,70 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
-    attach()
-    // Live only: the manifest switch is absent in this slice, so no texture is
-    // created and the default UnavailableFrameDecoder is never linked to one.
-    if (surfaceController == null && MirrorLiveActivation.enabled(context)) {
-      val decoder = session.decoder as? MirrorHevcDecoder
-      if (decoder != null) {
-        surfaceController = MirrorSurfaceController(this, mainHandler, decoder).also { it.start() }
+    val binding = session.pictureBinding
+    if (binding != null && MirrorLiveActivation.enabled(context)) {
+      val view = WeakReference(this)
+      val mount = MirrorMount(
+        deliver = { notice -> view.get()?.receiveBoundPicture(notice) },
+        hide = { view.get()?.hideBoundPicture() },
+      )
+      val controller = binding.surfaceHost(this, mount)
+      if (controller != null) {
+        pictureMount = mount
+        surfaceController = controller
+        binding.mount(mount)
+        controller.start()
       }
     }
+    attach()
   }
 
   override fun onDetachedFromWindow() {
-    // The Surface detach is asynchronous: the TextureView listener owns it and
-    // this thread never waits. The controller is kept for a re-attach; the
-    // session owner, not this view, ends the decoder.
+    pictureMount?.let { session.pictureBinding?.unmount(it) }
+    pictureMount = null
+    announcedPresentation = null
     detach()
+    surfaceController?.stop()
+    surfaceController = null
     super.onDetachedFromWindow()
   }
 
-  // MARK: - State
+  private fun receiveBoundPicture(notice: MirrorPictureNotice) {
+    if (pictureMount !== notice.presentation.mount || !isAttachedToWindow) return
+    readiness.offer(notice)
+    deliverBoundPicture()
+  }
 
-  /**
-   * A true render on this view's own Surface attachment under the current
-   * grant. The session emits a first frame only for a pending grant, and a
-   * same-size rehost just advances its sequence, so a replacement view would
-   * never become ready. The caller is the grant bridge's render notification,
-   * already scoped to this attachment and grant; the frame id is revalidated
-   * here against the live share before anything is announced.
-   */
-  fun onRendered() {
-    val last = session.lastFrame ?: return
-    if (MirrorGeometry.isDrawable(pane, last.second)) {
-      applyFirstFrame(last.first, last.second, last.third)
+  private fun hideBoundPicture() {
+    readiness.clear()
+    surfaceController?.showPicture(false)
+  }
+
+  private fun deliverBoundPicture(): Boolean {
+    val binding = session.pictureBinding ?: return false
+    val notice = readiness.take(pane) {
+      pictureMount === it.presentation.mount && isAttachedToWindow && binding.isCurrent(it)
+    } ?: return false
+    val newFrame = presentedFrameId != notice.frameId
+    if (notice.kind == MirrorPictureNotice.Kind.FIRST || newFrame) {
+      setFirstPicture(notice.size, notice.target)
+      sendViewportChange()
+    } else if (picture != notice.size) {
+      applyPictureSizeChanged(notice.frameId, notice.size)
+    } else if (notice.kind == MirrorPictureNotice.Kind.REHOST) {
+      sendViewportChange()
     }
+    presentedFrameId = notice.frameId
+    if (binding.expose(notice)) {
+      surfaceController?.showPicture(true)
+      if (notice.kind != MirrorPictureNotice.Kind.RESIZE &&
+        (newFrame || announcedPresentation !== notice.presentation)
+      ) {
+        announcedPresentation = notice.presentation
+        announcePicture(notice.size)
+      }
+    }
+    return true
   }
 
   private fun applyFirstFrame(id: Int, size: MirrorGeometry.Size, target: MirrorSession.ShareTarget) {
@@ -179,10 +215,17 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (session.lastFrame?.first != id) return
     if (!isAttachedToWindow) return
     if (!MirrorGeometry.isDrawable(pane, size)) return
+    setFirstPicture(size, target)
+    sendViewportChange()
+    post {
+      if (session.lastFrame?.first == id && isAttachedToWindow) announcePicture(size)
+    }
+  }
+
+  private fun setFirstPicture(size: MirrorGeometry.Size, target: MirrorSession.ShareTarget) {
     picture = size
     this.target = target
-    // A window share always starts at fit and ignores `startAt`; a screen
-    // share starts at `startAt`. Read once here, never on rotation (§5.5).
+    // A window share always starts at fit and ignores startAt.
     zoom = if (target == MirrorSession.ShareTarget.WINDOW || startAt == "fit") {
       MirrorGeometry.MIN_ZOOM
     } else {
@@ -191,16 +234,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     lastDrawable = LastDrawable(pane, MirrorGeometry.coverZoom(pane, size))
     pan = MirrorGeometry.Point.ZERO
     gesture = "idle"
-    sendViewportChange()
-    post {
-      // Revalidated inside the queued delivery: a replacement or disconnect
-      // before this runnable executes must not announce a stale picture.
-      if (session.lastFrame?.first == id && isAttachedToWindow) {
-        onPictureReady(
-          mapOf("picture" to mapOf("width" to size.width, "height" to size.height)),
-        )
-      }
-    }
+  }
+
+  private fun announcePicture(size: MirrorGeometry.Size) {
+    onPictureReady(mapOf("picture" to mapOf("width" to size.width, "height" to size.height)))
   }
 
   /**
@@ -235,6 +272,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     // one leftUp at the cached point before the view clears.
     releasePointer(null, null)
     pendingFrame = null
+    readiness.clear()
+    presentedFrameId = null
+    announcedPresentation = null
+    surfaceController?.showPicture(false)
     picture = null
     zoom = MirrorGeometry.MIN_ZOOM
     pan = MirrorGeometry.Point.ZERO
@@ -428,6 +469,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    * when the pane changed or the initial delivery is still due.
    */
   private fun deliverForLayout(paneChanged: Boolean) {
+    if (deliverBoundPicture()) {
+      didDeliverInitial = true
+      return
+    }
     val pending = pendingFrame
     if (pending != null && MirrorGeometry.isDrawable(pane, pending.second)) {
       pendingFrame = null
