@@ -269,22 +269,37 @@ class PairingCoordinatorTest {
   @Test
   fun onlyTheNewestQueuedAttemptRuns() {
     val queued = QueuedExecutor()
-    var exchanges = 0
+    var now = 1_000L
+    val retired = invite("aa".repeat(32), now = now)
+    val replacement = invite("bb".repeat(32), now = now)
+    val retiredSecret = retired.secretForPairing()
+    val replacementSecret = replacement.secretForPairing()
+    val exchanges = mutableListOf<NetworkPairInvite>()
+    var remaining: Long? = null
     val coordinator = coordinator(
       executor = queued,
-      exchange = { _, _, _, _ ->
-        exchanges += 1
+      exchange = { invite, _, _, io ->
+        exchanges += invite
+        remaining = io.dialTimeoutMs()
         PairResult(emptyMap())
       },
+      now = { now },
     )
 
-    assertTrue(coordinator.start(invite("aa".repeat(32)), "node-1", null))
-    assertTrue(coordinator.start(invite("bb".repeat(32)), "node-1", null))
+    assertTrue(coordinator.start(retired, "node-1", null))
+    assertTrue(coordinator.start(replacement, "node-1", null))
+    val waiting = coordinator.snapshot()
+    assertTrue(retiredSecret.all { it == 0.toByte() })
     assertEquals(2, queued.queue.size)
     queued.runNext()
+    assertEquals(waiting, coordinator.snapshot())
+    assertTrue(replacementSecret.all { it == 0xbb.toByte() })
+    now += 5_000
     queued.runNext()
 
-    assertEquals(1, exchanges)
+    assertEquals(listOf(replacement), exchanges)
+    assertEquals(PairingCoordinator.ATTEMPT_DEADLINE_MS - 5_000, remaining)
+    assertTrue(replacementSecret.all { it == 0.toByte() })
   }
 
   @Test
