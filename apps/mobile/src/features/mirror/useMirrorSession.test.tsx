@@ -14,6 +14,7 @@ import type {
   ShareState,
   Sources,
 } from "../../../modules/appshare-mirror/src/index.ts";
+import type { MirrorActionResult } from "./useMirrorSession";
 
 // NOTE: no static import of the hook module here. The contract caches the
 // native module in module state, so each test resets the registry and
@@ -152,7 +153,8 @@ function makeApi() {
       return connectionCalls === 1 ? snapshot.connection.promise : Promise.resolve(live.connection);
     },
     getSources: () => snapshot.sources.promise,
-    shareScreen: async () => {
+    shareRoute: async (owner: string) => {
+      if (owner !== currentAttempt) throw { code: "superseded" };
       calls.push("shareScreen");
       if (rejectShare.value !== null) throw rejectShare.value;
       await gates.shareScreen.promise;
@@ -280,7 +282,7 @@ it("keeps explicit teardown reachable while a share request awaits its first fra
   await act(async () => {
     void harness
       .latest()
-      .shareScreen("d1")
+      .shareRoute({ target: "screen", displayId: "d1" })
       .then((result) => {
         shareResult = result;
       });
@@ -304,9 +306,57 @@ it("keeps explicit teardown reachable while a share request awaits its first fra
   );
   expect(stopResult).toBeNull();
   // The share still completes afterwards instead of being cancelled.
-  expect(shareResult).toEqual({ ok: true, confirmed: { phase: "none" } });
+  expect(shareResult).toMatchObject({
+    ok: true,
+    confirmed: { phase: "none" },
+    token: { owner: "owner-a" },
+  });
   expect(harness.api.calls).toEqual(["shareScreen", "stopSharing", "disconnect"]);
   await harness.dispose();
+});
+
+it("drops a delayed share confirmation when focus or the same Mac's owner changes", async () => {
+  const sharing: ShareState = {
+    phase: "sharing",
+    target: "screen",
+    displayId: "d1",
+    picture: { width: 640, height: 480 },
+  };
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  let result: MirrorActionResult | undefined;
+  const startShare = () =>
+    act(async () => {
+      result = undefined;
+      void harness
+        .latest()
+        .shareRoute({ target: "screen", displayId: "d1" })
+        .then((value) => {
+          result = value;
+        });
+    });
+  try {
+    await startShare();
+    await act(async () => harness.api.gates.shareScreen.resolve());
+    harness.api.flags.active = false;
+    await harness.rerender();
+    harness.api.flags.active = true;
+    await harness.rerender();
+    await act(async () => harness.api.gates.confirmShare.resolve(sharing));
+    expect(result).toMatchObject({ ok: true, confirmed: null });
+
+    harness.api.gates.confirmShare = deferred<ShareState>();
+    await startShare();
+    // The native getter sees the replacement before the connection event arrives.
+    harness.api.live.connection = { ...connectedA, owner: "replacement" };
+    await act(async () => harness.api.gates.confirmShare.resolve(sharing));
+    expect(result).toMatchObject({ ok: true, confirmed: null });
+  } finally {
+    await harness.dispose();
+  }
 });
 
 it("lets an intervening event beat a delayed stale getter", async () => {
@@ -475,7 +525,7 @@ it("shows fixed local copy instead of a bridge message", async () => {
   await act(async () => {
     void harness
       .latest()
-      .shareScreen("d1")
+      .shareRoute({ target: "screen", displayId: "d1" })
       .then((value) => {
         result = value;
       });

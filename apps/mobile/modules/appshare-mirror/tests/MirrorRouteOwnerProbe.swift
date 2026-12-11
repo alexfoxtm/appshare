@@ -98,7 +98,14 @@ struct MirrorRouteOwnerProbe {
     check(session.ownerToken == replacement && replacement != first, "Same-Mac replacement gets a new owner")
 
     newLink.offerScreen()
-    let share = Task { try await session.shareScreen(displayId: nil) }
+    do {
+      try await session.shareScreen(displayId: nil, expectedOwner: first)
+      preconditionFailure("A stale choice reached the same-Mac replacement")
+    } catch let failure as MirrorModuleError {
+      check(failure.code == "superseded", "Replacement rejects the retired owner's share choice")
+    }
+    check(session.ownerToken == replacement && newLink.closes == 0, "Stale choice leaves the replacement intact")
+    let share = Task { try await session.shareScreen(displayId: nil, expectedOwner: replacement) }
     await newLink.wrote.wait()
 
     await session.releaseRoute(first)

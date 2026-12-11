@@ -84,6 +84,7 @@ it("passes required route arguments to a supporting native module", async () => 
   const prepareRoute = vi.fn(async () => "attempt-1");
   const connectRoute = vi.fn(async () => ({ macId: "mac-1", macName: "Studio" }));
   const releaseRoute = vi.fn(async () => {});
+  const shareRoute = vi.fn(async () => {});
   const stopSharingRoute = vi.fn(async () => {});
   const disconnectRoute = vi.fn(async () => {});
   expo.native = {
@@ -91,6 +92,7 @@ it("passes required route arguments to a supporting native module", async () => 
     prepareRoute,
     connectRoute,
     releaseRoute,
+    shareRoute,
     stopSharingRoute,
     disconnectRoute,
   };
@@ -100,11 +102,13 @@ it("passes required route arguments to a supporting native module", async () => 
   const attempt = await api.prepareRoute("mac-1");
   await api.connectRoute("mac-1", attempt);
   await api.releaseRoute(attempt);
+  await api.shareRoute("owner-1", { target: "screen", displayId: "display-1" });
   await api.stopSharingRoute("owner-1");
   await api.disconnectRoute("owner-1");
   expect(prepareRoute.mock.calls).toEqual([["mac-1"]]);
   expect(connectRoute.mock.calls).toEqual([["mac-1", "attempt-1"]]);
   expect(releaseRoute.mock.calls).toEqual([["attempt-1"]]);
+  expect(shareRoute.mock.calls).toEqual([["owner-1", { target: "screen", displayId: "display-1" }]]);
   expect(stopSharingRoute.mock.calls).toEqual([["owner-1"]]);
   expect(disconnectRoute.mock.calls).toEqual([["owner-1"]]);
 });
@@ -127,6 +131,7 @@ it.each(["disabled", "rejected", "missing"])(
       prepareRoute: routeCall,
       connectRoute: routeCall,
       releaseRoute: routeCall,
+      shareRoute: routeCall,
       stopSharingRoute: routeCall,
       disconnectRoute: routeCall,
     };

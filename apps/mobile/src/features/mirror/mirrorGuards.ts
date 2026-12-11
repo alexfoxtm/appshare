@@ -1,12 +1,6 @@
 /**
- * Pure ownership and labeling rules for the Mirror route (round 2/3).
- *
- * The `AppShareMirror` module is a live singleton with no native-side
- * generation ownership: this JS layer cannot make check-then-act atomic.
- * What it can do — and what these predicates enforce — is fail closed:
- * never start, switch, stop or disconnect a connection the route does not
- * currently own, and never announce a guess instead of the confirmed state.
- * True atomicity stays an integration dependency on the native side.
+ * Connection and labeling rules for the Mirror route. The native session
+ * checks the exact owner at share and teardown admission.
  */
 
 import type {

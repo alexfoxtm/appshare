@@ -50,6 +50,11 @@ export type {
 
 export type ShareTarget = "screen" | "window";
 
+export type RouteShareSelection =
+  | { target: "screen"; displayId?: string }
+  | { target: "windowId"; windowId: number }
+  | { target: "windowChoice"; offerId: string; choiceId: string };
+
 export type MirrorNativeEvents = {
   onMacsChanged: (event: NativeSyntheticEvent<{ macs: Mac[] }>) => void;
   onConnectionStateChanged: (event: NativeSyntheticEvent<ConnectionState>) => void;
@@ -72,6 +77,7 @@ export type AppShareMirrorModule = {
   prepareRoute: (macId: string) => Promise<string>;
   connectRoute: (macId: string, attempt: string) => Promise<{ macId: string; macName: string }>;
   releaseRoute: (attempt: string) => Promise<void>;
+  shareRoute: (owner: string, selection: RouteShareSelection) => Promise<void>;
   stopSharingRoute: (owner: string) => Promise<void>;
   disconnectRoute: (owner: string) => Promise<void>;
   getConnectionState: () => Promise<ConnectionState>;
@@ -147,6 +153,7 @@ export function getAppShareMirror(): AppShareMirrorModule {
     prepareRoute: (macId) => invoke("prepareRoute", [macId]),
     connectRoute: (macId, attempt) => invoke("connectRoute", [macId, attempt]),
     releaseRoute: (attempt) => invoke("releaseRoute", [attempt]),
+    shareRoute: (owner, selection) => invoke("shareRoute", [owner, selection]),
     stopSharingRoute: (owner) => invoke("stopSharingRoute", [owner]),
     disconnectRoute: (owner) => invoke("disconnectRoute", [owner]),
     getConnectionState: () => invoke("getConnectionState"),
@@ -184,6 +191,7 @@ export async function isHomeMirrorAvailable(): Promise<boolean> {
         "prepareRoute",
         "connectRoute",
         "releaseRoute",
+        "shareRoute",
         "stopSharingRoute",
         "disconnectRoute",
       ] as const
