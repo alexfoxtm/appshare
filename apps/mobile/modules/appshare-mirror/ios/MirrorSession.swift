@@ -54,10 +54,11 @@ final class MirrorSession {
   var onPictureSizeChanged: ((Int, MirrorGeometry.Size) -> Void)?
   var onShareEnded: (() -> Void)?
 
-  /// Flushes a held pointer's release on the current connection. The view
-  /// sets this in `attach` (and clears it in `detach`); `connect` awaits it
-  /// on the old connection before the replacement opens.
-  var onFlushPointerRelease: (() async -> Void)?
+  /// Captures a held pointer's release, if any, as a wire payload. The view
+  /// sets this in `attach` (and clears it in `detach`); `connect` captures
+  /// it together with the epoch bump, before any suspension, so an
+  /// overlapping replacement cannot miss it.
+  var onCapturePointerRelease: (() -> Data?)?
 
   /// The first frame of the live share, kept so a view that mounts onto a
   /// running share gets both events with no new frame needed (§4.4).
@@ -89,6 +90,11 @@ final class MirrorSession {
   /// stays immediate and never waits on a write.
   private var wireTurn: Task<Void, Never>?
 
+  /// The in-flight captured release send of a replacement. A newer
+  /// replacement waits for it before opening, so `open` never tears down
+  /// the transport under the release write.
+  private var releaseGate: Task<Void, Never>?
+
   init(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
     self.decoder = decoder
   }
@@ -104,24 +110,33 @@ final class MirrorSession {
 
   func connect(macId: String, macName: String) async throws -> [String: String] {
     let transport = try requireTransport()
-    // Flush a held pointer first: while the old connection still owns the
-    // state, the view's cached release is sent — and awaited — on it.
-    // Publishing `connecting` first would drop the release at the
-    // connection check, leaving the old Mac's button down. The epoch bump in
-    // `openEpoch` retires the share atomically with admission closing.
-    let shareLive: Bool = {
-      if pendingShare != nil { return true }
-      if case .none = share { return false }
-      return true
-    }()
-    if shareLive {
-      await onFlushPointerRelease?()
-    }
-    let (epoch, displaced) = openEpoch(macId: macId)
+    // Reserve the epoch and retire the share together, before any
+    // suspension, capturing the view's held release at that point. An
+    // overlapping second connect then sees the consumed press and the newer
+    // epoch: it waits for this release below instead of opening immediately,
+    // and this connect rechecks ownership before opening instead of winning
+    // by recency.
+    let (epoch, displaced, release, hadShare) = openEpoch(macId: macId)
     displaced?.resume(throwing: MirrorModuleError.cancelled)
-    // The view is already cleared by the flush when a share was live — the
-    // press included — and the retire above dropped its waiter, callbacks
-    // and cache. Nothing left to clear here.
+    // The retire cleared the share; now clear the mounted view. The press is
+    // already consumed above, so this sends no second release.
+    if hadShare {
+      onShareEnded?()
+    }
+    // Send the captured release on the still-old transport and wait for the
+    // write; a replacement waits on the same gate before opening.
+    if let release {
+      let gate = Task { await sendRelease(release) }
+      releaseGate = gate
+      await gate.value
+    } else {
+      await releaseGate?.value
+    }
+    // Recheck ownership: a replacement that reserved a newer epoch while
+    // the release was in flight owns the state now.
+    guard connectEpoch == epoch else {
+      throw MirrorModuleError.superseded
+    }
     do {
       try await transport.open(macId: macId)
     } catch let error as MirrorModuleError {
@@ -134,18 +149,26 @@ final class MirrorSession {
     return try publishConnected(epoch: epoch, macId: macId, macName: macName)
   }
 
-  /// Connect entry: bump the epoch, retire the share and publish
-  /// `connecting`, all under the lock. A second connect ends the current
-  /// share in the same critical section as the epoch bump, before any I/O.
+  /// Connect entry: bump the epoch, retire the share, capture the held
+  /// release and publish `connecting`, all under the lock and before any
+  /// suspension. A second connect ends the current share in the same
+  /// critical section as the epoch bump, and takes the release with it, so
+  /// an overlapping replacement cannot miss it.
   private func openEpoch(macId: String) -> (
-    epoch: Int, displaced: CheckedContinuation<Void, Error>?
+    epoch: Int, displaced: CheckedContinuation<Void, Error>?, release: Data?, hadShare: Bool
   ) {
     shareLock.lock()
     defer { shareLock.unlock() }
     connectEpoch += 1
+    let hadShare: Bool = {
+      if pendingShare != nil { return true }
+      if case .none = share { return false }
+      return true
+    }()
     let displaced = retireShareLocked()
+    let release = onCapturePointerRelease?()
     connection = .connecting(macId: macId)
-    return (connectEpoch, displaced)
+    return (connectEpoch, displaced, release, hadShare)
   }
 
   /// Success step: throw `superseded` when the epoch moved, otherwise
@@ -246,7 +269,7 @@ final class MirrorSession {
       } catch {
         // The send failed: reject that same waiter, unless a replacement
         // already took the slot.
-        failShare(matching: generation, error: MirrorModuleError.timeout)
+        self.failShare(matching: generation, error: MirrorModuleError.timeout)
       }
     }
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -452,12 +475,11 @@ final class MirrorSession {
     Task { try? await self.transport?.send(kind: .input, payload: payload) }
   }
 
-  /// Send one input payload on the current connection and wait until the
-  /// transport write finished. `connect` flushes a held pointer's release
-  /// through here on the old connection before the replacement opens, so the
-  /// send is awaited — not detached.
-  func sendInputAndWait(_ payload: Data?) async {
-    guard case .connected = connection, let transport = transport else { return }
+  /// Write one captured pointer release on the transport that is still the
+  /// old one: called strictly between the epoch bump and `open`, with no
+  /// connection check — the bump already moved the state to `connecting`.
+  private func sendRelease(_ payload: Data) async {
+    guard let transport = transport else { return }
     try? await transport.send(kind: .input, payload: payload)
   }
 }

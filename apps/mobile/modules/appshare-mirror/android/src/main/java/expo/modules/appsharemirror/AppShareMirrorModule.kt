@@ -1,7 +1,5 @@
 package expo.modules.appsharemirror
 
-import android.os.Handler
-import android.os.Looper
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
@@ -45,22 +43,31 @@ class AppShareMirrorModule : Module() {
     // from there, and the view reads the session state there too.
 
     AsyncFunction("connect").Coroutine { macId: String ->
+      ensureObservers()
       // The saved name for this Mac resolves here (round 4); today the id
       // stands in so the state machine is testable without the store.
       session.connect(macId, macId)
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("disconnect").Coroutine { ->
+      ensureObservers()
       session.disconnect()
     }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("getConnectionState") { connectionPayload() }.runOnQueue(Queues.MAIN)
+    AsyncFunction("getConnectionState") {
+      ensureObservers()
+      connectionPayload()
+    }.runOnQueue(Queues.MAIN)
 
     // MARK: - Share a screen, share an app window (§4.3)
 
-    AsyncFunction("getSources") { sourcesPayload() }.runOnQueue(Queues.MAIN)
+    AsyncFunction("getSources") {
+      ensureObservers()
+      sourcesPayload()
+    }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("shareScreen").Coroutine { options: Map<String, Any?>? ->
+      ensureObservers()
       session.shareScreen(options?.get("displayId") as? String)
     }.runOnQueue(Queues.MAIN)
 
@@ -76,6 +83,7 @@ class AppShareMirrorModule : Module() {
     }
 
     AsyncFunction("shareWindowChoice").Coroutine { options: Map<String, Any?> ->
+      ensureObservers()
       val offerId = options["offerId"] as? String
       val choiceId = options["choiceId"] as? String
       if (offerId == null || choiceId == null) {
@@ -85,6 +93,7 @@ class AppShareMirrorModule : Module() {
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("shareWindowId").Coroutine { options: Map<String, Any?> ->
+      ensureObservers()
       val windowId = (options["windowId"] as? Number)?.toInt()
       if (windowId == null) {
         throw MirrorModuleError("notOffered", "Not connected to this Mac.")
@@ -93,10 +102,14 @@ class AppShareMirrorModule : Module() {
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("stopSharing").Coroutine { ->
+      ensureObservers()
       session.stopSharing()
     }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("getShareState") { sharePayload() }.runOnQueue(Queues.MAIN)
+    AsyncFunction("getShareState") {
+      ensureObservers()
+      sharePayload()
+    }.runOnQueue(Queues.MAIN)
 
     // MARK: - View (§4.4)
 
@@ -123,16 +136,25 @@ class AppShareMirrorModule : Module() {
       }
     }
 
-    OnCreate {
-      // The session calls its observers on the main queue: register them
-      // there, before any state transition can fire. OnCreate itself runs on
-      // the initialization thread, outside the queues above.
-      Handler(Looper.getMainLooper()).post {
-        session.onConnection = { sendEvent("onConnectionStateChanged", connectionPayload()) }
-        session.onShare = { sendEvent("onShareStateChanged", sharePayload()) }
-        session.onSources = { sendEvent("onSourcesChanged", sourcesPayload()) }
-      }
-    }
+  }
+
+  private var observersInstalled = false
+
+  /**
+   * Installs the session observers on first use. Every call below runs on
+   * the main queue, and every session transition originates from one of
+   * them (decoder callbacks only fire during a share), so registration —
+   * on the same thread that later reads the observers — always precedes
+   * the first state transition. Posting this through a plain Handler would
+   * let it wait behind a synchronization barrier while a connect coroutine,
+   * on Expo's asynchronous main queue, publishes `connecting` first.
+   */
+  private fun ensureObservers() {
+    if (observersInstalled) return
+    observersInstalled = true
+    session.onConnection = { sendEvent("onConnectionStateChanged", connectionPayload()) }
+    session.onShare = { sendEvent("onShareStateChanged", sharePayload()) }
+    session.onSources = { sendEvent("onSourcesChanged", sourcesPayload()) }
   }
 
   private fun anchorOf(options: Map<String, Any?>?): MirrorGeometry.Point? {

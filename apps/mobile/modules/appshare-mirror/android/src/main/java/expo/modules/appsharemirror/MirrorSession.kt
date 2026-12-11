@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -83,11 +84,31 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
   var onShareEnded: (() -> Unit)? = null
 
   /**
-   * Flushes a held pointer's release on the current connection. The view
-   * sets this in `attach` (and clears it in `detach`); `connect` awaits it
-   * on the old connection before the replacement opens.
+   * Captures a held pointer's release, if any, as a wire payload. The view
+   * sets this in `attach` (and clears it in `detach`); `connect` captures
+   * it together with the epoch bump, before any suspension, so an
+   * overlapping replacement cannot miss it.
    */
-  var onFlushPointerRelease: (suspend () -> Unit)? = null
+  var onCapturePointerRelease: (() -> ByteArray?)? = null
+
+  /**
+   * One connect entry: the reserved epoch, the displaced waiter, the
+   * captured pointer release and whether a share was live — all taken in
+   * the same critical section, before any suspension.
+   */
+  private data class ConnectEntry(
+    val epoch: Int,
+    val displaced: CompletableDeferred<Unit>?,
+    val release: ByteArray?,
+    val hadShare: Boolean,
+  )
+
+  /**
+   * The in-flight captured release send of a replacement. A newer
+   * replacement waits for it before opening, so `open` never tears down
+   * the transport under the release write.
+   */
+  private var releaseGate: Job? = null
 
   /**
    * The first frame of the live share, kept so a view that mounts onto a
@@ -131,44 +152,60 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
 
   suspend fun connect(macId: String, macName: String): Map<String, String> {
     val transport = requireTransport()
-    // Flush a held pointer first: while the old connection still owns the
-    // state, the view's cached release is sent — and awaited — on it.
-    // Publishing `connecting` first would drop the release at the
-    // connection check, leaving the old Mac's button down. The epoch bump
-    // below retires the share atomically with admission closing.
-    if (shareMutex.withLock { share != Share.None || pendingShare != null }) {
-      onFlushPointerRelease?.invoke()
-    }
-    val (epoch, displaced) = shareMutex.withLock {
+    // Reserve the epoch and retire the share together, before any
+    // suspension, capturing the view's held release at that point. An
+    // overlapping second connect then sees the consumed press and the newer
+    // epoch: it waits for this release below instead of opening immediately,
+    // and this connect rechecks ownership before opening instead of winning
+    // by recency.
+    val entry = shareMutex.withLock {
       connectEpoch += 1
       // A second connect retires the current share in the same critical
       // section as the epoch bump: admission closes and the share is gone
       // together, before any I/O.
+      val hadShare = share != Share.None || pendingShare != null
       val displaced = retireShareLocked()
+      val release = onCapturePointerRelease?.invoke()
       connection = Connection.Connecting(macId)
-      Pair(connectEpoch, displaced)
+      ConnectEntry(connectEpoch, displaced, release, hadShare)
     }
-    displaced?.completeExceptionally(MirrorModuleError("cancelled", "Cancelled."))
-    // The view is already cleared by the flush when a share was live — the
-    // press included — and the retire above dropped its waiter, callbacks
-    // and cache. Nothing left to clear here.
+    entry.displaced?.completeExceptionally(MirrorModuleError("cancelled", "Cancelled."))
+    // The retire cleared the share; now clear the mounted view. The press is
+    // already consumed above, so this sends no second release.
+    if (entry.hadShare) {
+      onShareEnded?.invoke()
+    }
+    // Send the captured release on the still-old transport and wait for the
+    // write; a replacement waits on the same gate before opening.
+    val release = entry.release
+    if (release != null) {
+      releaseGate = scope.launch { sendRelease(release) }
+    }
+    releaseGate?.join()
+    // Recheck ownership: a replacement that reserved a newer epoch while
+    // the release was in flight owns the state now.
+    shareMutex.withLock {
+      if (connectEpoch != entry.epoch) {
+        throw MirrorModuleError("superseded", "A newer connect took its place.")
+      }
+    }
     try {
       transport.open(macId)
     } catch (error: MirrorModuleError) {
-      failOpen(epoch, macId)
+      failOpen(entry.epoch, macId)
       throw error
     } catch (error: Exception) {
-      failOpen(epoch, macId)
+      failOpen(entry.epoch, macId)
       throw MirrorModuleError("timeout", "The Mac did not answer in time.", error)
     }
     return shareMutex.withLock {
-      if (connectEpoch != epoch) {
+      if (connectEpoch != entry.epoch) {
         throw MirrorModuleError("superseded", "A newer connect took its place.")
       }
       // Published only after the transport confirms the connection, and the
       // admission opens together with it.
       connection = Connection.Connected(macId, macName, "nearby")
-      connectedEpoch = epoch
+      connectedEpoch = entry.epoch
       mapOf("macId" to macId, "macName" to macName)
     }
   }
@@ -413,20 +450,18 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
   }
 
   /**
-   * Sends one input payload on the current connection and waits until the
-   * transport write finished. `connect` flushes a held pointer's release
-   * through here on the old connection before the replacement opens, so the
-   * send is awaited — not detached.
+   * Write one captured pointer release on the transport that is still the
+   * old one: called strictly between the epoch bump and `open`, with no
+   * connection check — the bump already moved the state to `connecting`.
    */
-  suspend fun sendInputAndWait(payload: ByteArray?) {
-    val active = transport
-    if (active == null || connection !is Connection.Connected) return
+  private suspend fun sendRelease(payload: ByteArray) {
+    val active = transport ?: return
     try {
       active.send(MirrorWireKind.INPUT, payload)
     } catch (error: CancellationException) {
       throw error
     } catch (error: Throwable) {
-      // Dropped: the share already ended locally.
+      // Dropped: superseded before the replacement opened.
     }
   }
 

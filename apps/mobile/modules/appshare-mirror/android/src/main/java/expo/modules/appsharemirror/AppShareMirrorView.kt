@@ -92,7 +92,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     }
     session.onPictureSizeChanged = { id, size -> applyPictureSizeChanged(id, size) }
     session.onShareEnded = { clearPicture() }
-    session.onFlushPointerRelease = { flushPointerRelease() }
+    session.onCapturePointerRelease = { capturePointerRelease() }
     // A re-attach with unchanged bounds runs no layout: consume here what
     // the layout pass would, emitting at most once.
     deliverForLayout(paneChanged = false)
@@ -102,7 +102,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     session.onFirstFrame = null
     session.onPictureSizeChanged = null
     session.onShareEnded = null
-    session.onFlushPointerRelease = null
+    session.onCapturePointerRelease = null
   }
 
   override fun onAttachedToWindow() {
@@ -685,15 +685,15 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   /**
-   * Sends a held pointer's release, if any, and waits until the transport
-   * write finished. `connect` calls this on the old connection before the
-   * replacement opens, so the old Mac never keeps the button down. The only
-   * other place the press clears is the matching release moment above.
+   * Synchronously takes the held pointer's release, if any, as a wire
+   * payload. `connect` captures this together with the epoch bump, before
+   * any suspension, so an overlapping replacement cannot miss it. The press
+   * clears here; the matching release moment above is the only other place.
    */
-  suspend fun flushPointerRelease() {
+  fun capturePointerRelease(): ByteArray? {
     cancelHold()
-    val frac = press.release(null) ?: return
-    session.sendInputAndWait(MirrorInput.Pointer("leftUp", frac.x, frac.y).payload())
+    val frac = press.release(null) ?: return null
+    return MirrorInput.Pointer("leftUp", frac.x, frac.y).payload()
   }
 
   /** Convenience for a lift at a known point. */

@@ -93,7 +93,7 @@ final class AppShareMirrorView: ExpoView {
         self?.applyPictureSizeChanged(id: id, size: size)
       }
       session.onShareEnded = { [weak self] in self?.clearPicture() }
-      session.onFlushPointerRelease = { [weak self] in await self?.flushPointerRelease() }
+      session.onCapturePointerRelease = { [weak self] in self?.capturePointerRelease() }
       // A re-attach with unchanged bounds runs no layout: consume here what
       // the layout pass would, emitting at most once.
       deliverForLayout(paneChanged: false)
@@ -105,7 +105,7 @@ final class AppShareMirrorView: ExpoView {
       session.onFirstFrame = nil
       session.onPictureSizeChanged = nil
       session.onShareEnded = nil
-      session.onFlushPointerRelease = nil
+      session.onCapturePointerRelease = nil
     }
   }
 
@@ -681,15 +681,14 @@ final class AppShareMirrorView: ExpoView {
     }
   }
 
-  /// Sends a held pointer's release, if any, and waits until the transport
-  /// write finished. `connect` calls this on the old connection before the
-  /// replacement opens, so the old Mac never keeps the button down. The only
-  /// other place the press clears is the matching release moment above.
-  func flushPointerRelease() async {
+  /// Synchronously takes the held pointer's release, if any, as a wire
+  /// payload. `connect` captures this together with the epoch bump, before
+  /// any suspension, so an overlapping replacement cannot miss it. The press
+  /// clears here; the matching release moment is the only other place.
+  func capturePointerRelease() -> Data? {
     cancelHoldTimer()
-    guard let frac = press.release(nil) else { return }
-    let payload = MirrorInput.pointer(action: "leftUp", x: frac.x, y: frac.y).payload()
-    await session.sendInputAndWait(payload)
+    guard let frac = press.release(nil) else { return nil }
+    return MirrorInput.pointer(action: "leftUp", x: frac.x, y: frac.y).payload()
   }
 
   private func sendScroll(from: MirrorGeometry.Point, to: MirrorGeometry.Point) {

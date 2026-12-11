@@ -12,7 +12,8 @@
  * so a screen that mounts late never waits for an event.
  */
 
-import type { ComponentType, Ref } from "react";
+import { createElement, useImperativeHandle, useRef } from "react";
+import type { ComponentType, Ref, RefObject } from "react";
 import type { NativeSyntheticEvent, ViewProps } from "react-native";
 import { requireNativeModule, requireNativeView } from "expo";
 
@@ -146,10 +147,53 @@ export type AppShareMirrorViewHandle = {
   zoomBy: (factor: number, opts?: { anchor?: { x: number; y: number }; animated?: boolean }) => Promise<Viewport>;
 };
 
+let nativeMirrorView: ComponentType<AppShareMirrorViewProps> | undefined;
+
+function nativeView(): ComponentType<AppShareMirrorViewProps> {
+  nativeMirrorView ??= requireNativeView<AppShareMirrorViewProps>("AppShareMirror", "Mirror");
+  return nativeMirrorView;
+}
+
+/** Run a mounted view's promise, normalizing its rejection (see above). */
+function invokeView<T>(
+  ref: RefObject<AppShareMirrorViewHandle | null>,
+  fn: (view: AppShareMirrorViewHandle) => Promise<T>,
+): Promise<T> {
+  const view = ref.current;
+  if (view == null) {
+    return Promise.reject(
+      normalizeMirrorError({ code: "timeout", message: "The mirror view is not mounted." }),
+    );
+  }
+  return call(() => fn(view));
+}
+
+/**
+ * The public mirror view: the native view with the four ref commands
+ * exposed normalized (see `normalizeMirrorError`). The imperative ref
+ * carries `getViewport`, `fit`, `setZoom` and `zoomBy`; calling them needs
+ * no extra wrapper, unlike the bare native view.
+ */
+function AppShareMirrorViewWithCommands(props: AppShareMirrorViewProps) {
+  const { ref, ...rest } = props;
+  const innerRef = useRef<AppShareMirrorViewHandle | null>(null);
+  useImperativeHandle(
+    ref,
+    () => ({
+      getViewport: () => invokeView(innerRef, (view) => view.getViewport()),
+      fit: (opts) => invokeView(innerRef, (view) => view.fit(opts)),
+      setZoom: (zoom, opts) => invokeView(innerRef, (view) => view.setZoom(zoom, opts)),
+      zoomBy: (factor, opts) => invokeView(innerRef, (view) => view.zoomBy(factor, opts)),
+    }),
+    [ref],
+  );
+  return createElement(nativeView(), { ...rest, ref: innerRef });
+}
+
 let cachedView: ComponentType<AppShareMirrorViewProps> | undefined;
 
 export function getAppShareMirrorView(): ComponentType<AppShareMirrorViewProps> {
-  cachedView ??= requireNativeView<AppShareMirrorViewProps>("AppShareMirror", "Mirror");
+  cachedView ??= AppShareMirrorViewWithCommands;
   return cachedView;
 }
 
@@ -205,9 +249,9 @@ export const AppShareMirrorView: ComponentType<AppShareMirrorViewProps> = getApp
 /**
  * The promise methods on a mounted `<AppShareMirrorView>` ref, with every
  * rejection normalized to a bare `{ code, message }` (see
- * `normalizeMirrorError`). Pass `ref.current` once the view is mounted: the
- * ref itself always points at the native view, whose rejections carry Expo's
- * decoration.
+ * `normalizeMirrorError`). The component from `getAppShareMirrorView`
+ * already exposes these on its imperative ref; use this helper only for a
+ * view handle obtained another way.
  */
 export function getAppShareMirrorViewCommands(view: AppShareMirrorViewHandle): AppShareMirrorViewHandle {
   return {
