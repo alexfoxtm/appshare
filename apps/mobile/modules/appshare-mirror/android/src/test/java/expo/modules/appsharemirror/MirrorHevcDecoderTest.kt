@@ -10,6 +10,13 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.After
+import org.junit.Before
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 
 /**
  * Offline checks for the Android HEVC slice: kind 0/1 parsing and the
@@ -20,7 +27,18 @@ import org.junit.Test
  * but needs a device to run, so the tests exercise the extracted policies
  * instead. The Surface lifecycle cases drive a fake sink, not a view or codec.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class MirrorHevcDecoderTest {
+  @Before
+  fun setUpMain() {
+    Dispatchers.setMain(StandardTestDispatcher())
+  }
+
+  @After
+  fun resetMain() {
+    Dispatchers.resetMain()
+  }
+
   // 64x64, 4-byte length prefixes: VPS, SPS, PPS as kind 0.
   private val kind0 =
       (        "0403001740010c01ffff0408000003009fa800000300001eba024000274201010408000003009fa800000300001ea020" +
@@ -254,16 +272,11 @@ class MirrorHevcDecoderTest {
     val attachment = Any()
     val codec = Any()
     val surface = Any()
-    ledger.record(attachment, codec, surface)
+    requireNotNull(ledger.reserve(attachment)).retain(codec, surface)
     assertTrue(ledger.failed(attachment))
     assertTrue(ledger.any())
-    // The actual codec and Surface stay reachable, not just a token.
-    assertSame(codec, ledger.retained(attachment)!!.single().codec)
-    assertSame(surface, ledger.retained(attachment)!!.single().surface)
-    assertTrue("the final detach must learn about the failed borrower", ledger.consume(attachment))
-    assertFalse(ledger.any())
-    assertFalse("consumed once", ledger.consume(attachment))
-    assertFalse("a clean attachment reports success", ledger.consume(Any()))
+    assertSame(codec, ledger.retained(attachment).single().codec)
+    assertSame(surface, ledger.retained(attachment).single().surface)
   }
 
   @Test
@@ -271,12 +284,13 @@ class MirrorHevcDecoderTest {
     val ledger = ReleaseLedger()
     val first = Any()
     val second = Any()
-    ledger.record(first, Any(), Any())
-    ledger.record(second, Any(), Any())
+    val held = requireNotNull(ledger.reserve(first))
+    requireNotNull(ledger.reserve(second)).retain(Any(), Any())
     assertTrue(ledger.failed(first))
-    assertTrue(ledger.consume(first))
-    assertTrue("the other attachment's failure survives", ledger.any())
+    held.free()
+    assertFalse(ledger.failed(first))
     assertTrue(ledger.failed(second))
+    assertTrue(ledger.any())
   }
 
   @Test
@@ -284,16 +298,12 @@ class MirrorHevcDecoderTest {
     val ledger = ReleaseLedger()
     val a = Any()
     val b = Any()
-    ledger.record(a, "codecA", "surfaceA")
-    // B's own fence is clean even while A is unresolved.
-    assertTrue(ledger.settle(b, "codecB", "surfaceB", clean = true, decoderWide = false))
+    requireNotNull(ledger.reserve(a)).retain("codecA", "surfaceA")
+    requireNotNull(ledger.reserve(b)).free()
     assertFalse(ledger.failed(b))
-    // The decoder-wide fence is not, but it does not blame B.
-    assertFalse(ledger.settle(b, "codecB", "surfaceB", clean = true, decoderWide = true))
-    assertFalse(ledger.failed(b))
+    assertTrue(ledger.any())
     assertTrue(ledger.failed(a))
-    // A dirty B release records B itself.
-    assertFalse(ledger.settle(b, "codecB", "surfaceB", clean = false, decoderWide = false))
+    requireNotNull(ledger.reserve(b)).retain("codecB", "surfaceB")
     assertTrue(ledger.failed(b))
   }
 
@@ -302,83 +312,89 @@ class MirrorHevcDecoderTest {
     val ledger = ReleaseLedger()
     val token = Any()
     val firstCodec = Any()
-    ledger.record(token, firstCodec, "surface")
-    assertFalse(ledger.settle(token, "laterCodec", "surface", clean = true, decoderWide = false))
-    val kept = ledger.retained(token)!!
-    assertEquals(1, kept.size)
-    assertSame("the earlier unresolved borrower is still the one kept", firstCodec, kept.single().codec)
+    requireNotNull(ledger.reserve(token)).retain(firstCodec, "surface")
+    requireNotNull(ledger.reserve(token)).free()
+    assertTrue(ledger.failed(token))
+    assertSame(firstCodec, ledger.retained(token).single().codec)
   }
 
   @Test
-  fun releaseLedgerStopsAdmittingBeforeItDropsResources() {
-    val ledger = ReleaseLedger(capacity = 2)
-    assertTrue(ledger.admits())
-    ledger.record(Any(), Any(), Any())
-    assertTrue(ledger.admits())
-    ledger.record(Any(), Any(), Any())
-    assertFalse("full retention admits no new borrower", ledger.admits())
+  fun codecCandidateAcquisitionStopsAtBothCapsWithoutDroppingBorrowers() {
+    val ledger = ReleaseLedger(capacity = 9)
+    val attachment = Any()
+    val surface = Any()
+    fun refusedCandidate(token: Any, codec: Any) = openDecoderCandidate(
+      ledger, token, surface,
+      create = { codec },
+      configure = { error("fixture refuses configuration") },
+      start = { error("unexpected start") },
+      release = { error("fixture refuses release") },
+    )
+    val borrowers = List(8) { Any() }
+    borrowers.forEach { assertTrue(refusedCandidate(attachment, it) is DecoderOpen.Refused) }
+    assertSame(DecoderOpen.NoSlot, refusedCandidate(attachment, Any()))
+    assertEquals(borrowers, ledger.retained(attachment).map { it.codec })
+
+    val other = Any()
+    val opened = openDecoderCandidate(ledger, other, surface, { Any() }, {}, {}, {})
+      as DecoderOpen.Started
+    var creates = 0
+    assertSame(DecoderOpen.NoSlot, openDecoderCandidate(
+      ledger, Any(), surface, { creates++; Any() }, {}, {}, {},
+    ))
+    assertEquals(0, creates)
+    opened.slot.free()
+    assertFalse(ledger.failed(other))
     assertTrue(ledger.any())
-    // Past the cap a record is dropped, so no fence may invent success.
-    ledger.record(Any(), Any(), Any())
-    assertFalse(ledger.admits())
-    assertFalse(ledger.settle(Any(), null, null, clean = true, decoderWide = false))
   }
 
   @Test
   fun bridgeKeepsImmutableShareIdentityAndDropsStaleGrantMedia() {
     val sink = FakeMirrorSink()
     var current: String? = "g1"
-    val accepted = mutableListOf<Triple<String, Long, MirrorGeometry.Size>>()
-    val renders = mutableListOf<MirrorRender<String>>()
+    val accepted = mutableListOf<Triple<String, Long, Any>>()
     val asks = mutableListOf<String>()
     val bridge = MirrorSinkBridge(
       sink = sink,
       currentGrant = { current },
-      accept = { grant, sequence, size -> accepted += Triple(grant, sequence, size) },
+      accept = { grant, render, sequence -> accepted += Triple(grant, sequence, render.attachment) },
       sendKeyframeRequest = { grant -> asks += grant },
-      onRender = { renders += it },
     )
-    assertTrue(bridge.onGrant("g1"))
+    bridge.reconcile { current }
     assertTrue(bridge.inbound("g1", MirrorWireKind.FRAME, byteArrayOf(1), isKeyframe = true))
     val identity = sink.lastSubmit!!.first
-    assertTrue(identity is MirrorShareIdentity)
     assertEquals(true, sink.lastSubmit!!.third)
 
-    // An equal grant keeps the same immutable identity.
-    assertTrue(bridge.onGrant(String("g1".toCharArray())))
+    current = String("g1".toCharArray())
+    bridge.reconcile { current }
     assertTrue(bridge.inbound("g1", MirrorWireKind.FRAME, byteArrayOf(2), isKeyframe = false))
     assertSame(identity, sink.lastSubmit!!.first)
 
-    // A stale packet grant can neither bind nor revive a share.
     current = "g2"
     assertFalse(bridge.inbound("g1", MirrorWireKind.FRAME, byteArrayOf(3), isKeyframe = true))
-    assertTrue(bridge.onGrant("g2"))
-    assertFalse("a delayed old grant cannot displace the new one", bridge.onGrant("g1"))
+    bridge.reconcile { current }
     assertTrue(bridge.inbound("g2", MirrorWireKind.FRAME, byteArrayOf(4), isKeyframe = false))
     val identity2 = sink.lastSubmit!!.first
     assertFalse(identity2 === identity)
 
-    // A true render at an unchanged size is still a new render identity.
-    val oldCallback = sink.onFirstFrame!!
-    sink.onFirstFrame!!.invoke(MirrorGeometry.Size(64.0, 64.0))
+    val size = MirrorGeometry.Size(64.0, 64.0)
+    val attachment = Any()
+    sink.onRendered!!.deliver(MirrorRendered(identity2, attachment, size, 0) { true })
     assertEquals("g2", accepted.last().first)
-    val sequence = renders.last().sequence
-    sink.onFirstFrame!!.invoke(MirrorGeometry.Size(64.0, 64.0))
-    assertEquals(sequence + 1, renders.last().sequence)
+    assertSame(attachment, accepted.last().third)
+    val sequence = accepted.last().second
+    sink.onRendered!!.deliver(MirrorRendered(identity2, Any(), size, 0) { true })
+    assertEquals(sequence + 1, accepted.last().second)
 
-    // The sequence survives a grant rotation: the session's is per connection.
     current = "g3"
-    assertTrue(bridge.onGrant("g3"))
-    sink.onFirstFrame!!.invoke(MirrorGeometry.Size(64.0, 64.0))
-    assertTrue(renders.last().sequence > sequence + 1)
-    assertEquals("g3", renders.last().grant)
+    bridge.reconcile { current }
+    sink.onRendered!!.deliver(MirrorRendered(sink.share!!, Any(), size, 0) { true })
+    assertTrue(accepted.last().second > sequence + 1)
+    assertEquals("g3", accepted.last().first)
+    val afterRotation = accepted.size
+    sink.onRendered!!.deliver(MirrorRendered(identity2, attachment, size, 0) { true })
+    assertEquals(afterRotation, accepted.size)
 
-    // An old closure cannot accept once its identity was replaced.
-    oldCallback.invoke(MirrorGeometry.Size(16.0, 16.0))
-    val afterOld = renders.size
-    assertEquals(afterOld, renders.size)
-
-    // Kind 44 asks only for the grant the session still owns.
     sink.onKeyframeRequest!!.invoke()
     assertEquals(listOf("g3"), asks)
     current = "g4"
@@ -393,7 +409,6 @@ class MirrorHevcDecoderTest {
     // A newer handle supersedes s1 and starts its detach.
     assertFalse(rig.lifecycle.onSurfaceAvailable("s2"))
     rig.sink.detachCompletion!!.invoke(true)
-    rig.runPosted()
     assertEquals(listOf("s1"), rig.surfacesReleased)
     assertTrue("the framework still owns the texture", rig.texturesReleased.isEmpty())
     // Destruction is a separate fact and hands the texture back once.
@@ -409,12 +424,10 @@ class MirrorHevcDecoderTest {
     assertTrue(rig.surfacesReleased.isEmpty())
     val completion = rig.sink.detachCompletion!!
     completion.invoke(true)
-    rig.runPosted()
     assertEquals(listOf("s1"), rig.surfacesReleased)
     assertEquals(listOf("s1"), rig.texturesReleased)
     // A duplicate late completion releases nothing twice.
     completion.invoke(true)
-    rig.runPosted()
     assertEquals(listOf("s1"), rig.texturesReleased)
   }
 
@@ -436,7 +449,6 @@ class MirrorHevcDecoderTest {
     // Android destroys exactly s2 before the codec finishes with s1.
     assertEquals(MirrorSurfaceLifecycle.Destroyed.RELEASE_TEXTURE, rig.lifecycle.onSurfaceDestroyed("s2"))
     rig.sink.detachCompletion!!.invoke(true)
-    rig.runPosted()
 
     assertEquals(listOf("s2", "s1"), rig.surfacesReleased)
     assertFalse("a destroyed queued texture is never attached", rig.sink.events.contains("attach:s2"))
@@ -448,7 +460,6 @@ class MirrorHevcDecoderTest {
     rig.lifecycle.onSurfaceAvailable("s1")
     val token = rig.sink.lastToken!!
     rig.ledger.released(token, true)
-    rig.runPosted()
     assertEquals(listOf("s1"), rig.surfacesReleased)
     assertTrue("a live texture is not released with the Surface", rig.texturesReleased.isEmpty())
     assertEquals(MirrorSurfaceLifecycle.Destroyed.RELEASE_TEXTURE, rig.lifecycle.onSurfaceDestroyed("s1"))
@@ -461,7 +472,6 @@ class MirrorHevcDecoderTest {
     val token = rig.sink.lastToken!!
     assertEquals(MirrorSurfaceLifecycle.Destroyed.KEPT_PENDING, rig.lifecycle.onSurfaceDestroyed("s1"))
     rig.ledger.released(token, true)
-    rig.runPosted()
     assertEquals(listOf("s1"), rig.surfacesReleased)
     assertEquals(listOf("s1"), rig.texturesReleased)
   }
@@ -480,54 +490,53 @@ class MirrorHevcDecoderTest {
   fun cleanShutdownReleasesTheCurrentSurfaceOnce() {
     val rig = SurfaceRig()
     rig.lifecycle.onSurfaceAvailable("s1")
-    rig.lifecycle.shutdown()
-    rig.sink.shutdownCompletion!!.invoke(true)
-    rig.runPosted()
+    val token = rig.sink.lastToken!!
+    rig.shutdown()
+    rig.completeShutdown(token, attachmentClean = true, decoderClean = true)
     assertEquals(listOf("s1"), rig.surfacesReleased)
+    assertFalse(rig.ledger.pending(token))
     assertEquals(listOf(true), rig.terminals)
-    rig.lifecycle.shutdown()
+    rig.shutdown()
     assertEquals(1, rig.sink.events.count { it == "shutdown" })
   }
 
   @Test
   fun shutdownWithoutLocalBorrowerStillReportsTheDecoderWideResult() {
     val rig = SurfaceRig()
-    rig.lifecycle.shutdown()
+    rig.shutdown()
     assertEquals(1, rig.sink.events.count { it == "shutdown" })
-    rig.sink.shutdownCompletion!!.invoke(true)
-    rig.runPosted()
-    assertEquals(listOf(true), rig.terminals)
+    rig.sink.shutdownCompletion!!.invoke(false)
+    assertEquals(listOf(false), rig.terminals)
   }
 
   @Test
   fun shutdownKeepsHandleOnFailureAndIgnoresLateCallback() {
     val rig = SurfaceRig()
     rig.lifecycle.onSurfaceAvailable("s1")
-    rig.lifecycle.shutdown()
-    val completion = rig.sink.shutdownCompletion!!
-    completion.invoke(false)
-    rig.runPosted()
+    val token = rig.sink.lastToken!!
+    rig.shutdown()
+    rig.completeShutdown(token, attachmentClean = false, decoderClean = false)
+    rig.completeShutdown(token, attachmentClean = true, decoderClean = true)
     assertTrue(rig.surfacesReleased.isEmpty())
-    assertEquals(listOf(false), rig.terminals)
-    completion.invoke(true)
-    rig.runPosted()
-    assertTrue("a late callback after the terminal result changes nothing", rig.surfacesReleased.isEmpty())
+    assertEquals("s1", rig.ledger.retained(token))
+    assertFalse(rig.ledger.pending(token))
     assertEquals(listOf(false), rig.terminals)
   }
 
   @Test
-  fun decoderWideFailureKeepsTheCleanCurrentAttachment() {
+  fun decoderWideFailureStillReleasesTheCleanCurrentAttachment() {
     val rig = SurfaceRig()
     rig.lifecycle.onSurfaceAvailable("s1")
+    val older = rig.sink.lastToken!!
     rig.lifecycle.onSurfaceDestroyed("s1")
-    rig.sink.detachCompletion!!.invoke(false) // s1 lost
-    rig.runPosted()
+    rig.sink.detachCompletion!!.invoke(false)
     assertTrue(rig.lifecycle.onSurfaceAvailable("s2"))
-    rig.lifecycle.shutdown()
-    // The real decoder reports false while s1 is unresolved.
-    rig.sink.shutdownCompletion!!.invoke(false)
-    rig.runPosted()
-    assertTrue(rig.surfacesReleased.isEmpty())
+    val current = rig.sink.lastToken!!
+    rig.shutdown()
+    rig.completeShutdown(current, attachmentClean = true, decoderClean = false)
+    assertEquals(listOf("s2"), rig.surfacesReleased)
+    assertTrue(rig.texturesReleased.isEmpty())
+    assertEquals("s1", rig.ledger.retained(older))
     assertEquals(listOf(false), rig.terminals)
   }
 
@@ -535,26 +544,33 @@ class MirrorHevcDecoderTest {
   fun shareTokensAreStableAndSeparateFromTheAttachment() {
     val rig = SurfaceRig()
     rig.lifecycle.onSurfaceAvailable("s1")
-    val first = rig.lifecycle.beginShare()
-    val second = rig.lifecycle.beginShare()
-    assertFalse("a late old end does nothing", rig.lifecycle.endShare(first))
-    assertTrue(rig.lifecycle.endShare(second))
-    assertFalse(rig.lifecycle.endShare(second))
-    assertEquals(listOf("begin", "end", "begin", "end"), rig.sink.events.filter { it == "begin" || it == "end" })
-    val attachment = rig.sink.lastToken
-    assertNotNull(attachment)
-    assertFalse(attachment === first || attachment === second)
+    var grant = "old"
+    val bridge = MirrorSinkBridge(rig.sink, { grant }, accept = { _, _, _ -> })
+    bridge.reconcile { grant }
+    val first = rig.sink.share
+    grant = "new"
+    bridge.reconcile { grant }
+    val second = rig.sink.share
+    assertFalse(first === second)
+    assertFalse(rig.sink.lastToken === first || rig.sink.lastToken === second)
+    assertEquals(listOf("begin", "end", "begin"), rig.sink.events.filter { it == "begin" || it == "end" })
   }
 
-  private class FakeMirrorSink : MirrorSink {
+  private open class FakeMirrorSink : MirrorSink {
     val events = mutableListOf<String>()
     var lastSubmit: Triple<Any, MirrorWireKind, Boolean?>? = null
+    var share: Any? = null
+    var shutdownCompletion: ((Boolean) -> Unit)? = null
+    override val attachmentLedger = MirrorAttachmentLedger()
 
     override fun beginShare(share: Any) {
+      this.share = share
       events += "begin"
     }
 
     override fun endShare(share: Any): Boolean {
+      if (this.share !== share) return false
+      this.share = null
       events += "end"
       return true
     }
@@ -564,29 +580,21 @@ class MirrorHevcDecoderTest {
       return true
     }
 
-    override var onFirstFrame: ((MirrorGeometry.Size) -> Unit)? = null
-    override var onPictureSizeChanged: ((MirrorGeometry.Size) -> Unit)? = null
+    override fun shutdown(onReleased: ((Boolean) -> Unit)?): Boolean {
+      events += "shutdown"
+      shutdownCompletion = onReleased
+      return true
+    }
+
+    override var onRendered: MirrorRenderObserver? = null
     override var onKeyframeRequest: (() -> Unit)? = null
     override var onTerminalError: ((MirrorDecoderError) -> Unit)? = null
   }
 
-  private class FakeSurfaceSink : MirrorSurfaceSink<String> {
-    val events = mutableListOf<String>()
+  private class FakeSurfaceSink : FakeMirrorSink(), MirrorSurfaceSink<String> {
     var attachResult = true
     var lastToken: Any? = null
-    var detachScheduled = true
     var detachCompletion: ((Boolean) -> Unit)? = null
-    var shutdownScheduled = true
-    var shutdownCompletion: ((Boolean) -> Unit)? = null
-
-    override fun beginShare(share: Any) {
-      events += "begin"
-    }
-
-    override fun endShare(share: Any): Boolean {
-      events += "end"
-      return true
-    }
 
     override fun attachSurface(attachment: Any, surface: String): Boolean {
       lastToken = attachment
@@ -594,25 +602,17 @@ class MirrorHevcDecoderTest {
       return attachResult
     }
 
-    override fun detachSurface(attachment: Any, onDetached: ((Boolean) -> Unit)?): Boolean {
+    override fun detachSurface(attachment: Any): Boolean {
       events += "detach"
-      if (!detachScheduled) return false
-      detachCompletion = onDetached
-      return true
-    }
-
-    override fun shutdown(onReleased: ((Boolean) -> Unit)?): Boolean {
-      events += "shutdown"
-      if (!shutdownScheduled) return false
-      shutdownCompletion = onReleased
+      detachCompletion = { attachmentLedger.released(attachment, it) }
       return true
     }
   }
 
   private class SurfaceRig {
     val sink = FakeSurfaceSink()
-    val ledger = MirrorAttachmentLedger()
-    val posted = ArrayDeque<Runnable>()
+    val ledger = sink.attachmentLedger
+    private val binding = MirrorPictureBinding(MirrorSession(), sink)
     val surfacesReleased = mutableListOf<String>()
     val texturesReleased = mutableListOf<String>()
     val terminals = mutableListOf<Boolean>()
@@ -621,12 +621,17 @@ class MirrorHevcDecoderTest {
       ledger = ledger,
       releaseSurface = { surfacesReleased += it },
       releaseTexture = { texturesReleased += it },
-      post = { posted += it },
-      onTerminal = { terminals += it },
+      onRetained = { token, surface -> ledger.retain(token, surface) },
     )
 
-    fun runPosted() {
-      while (posted.isNotEmpty()) posted.removeFirst().run()
+    fun shutdown() {
+      binding.shutdown { terminals += it }
+    }
+
+    // Fake platform reports the current attachment's outcome before its global one.
+    fun completeShutdown(token: Any, attachmentClean: Boolean, decoderClean: Boolean) {
+      ledger.released(token, attachmentClean)
+      sink.shutdownCompletion!!.invoke(decoderClean)
     }
   }
 
