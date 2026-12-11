@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-// AppShare 0.7 native LAN discovery activation slice, round 1/3: paired-Mac
+// AppShare 0.7 native LAN discovery activation slice, round 2/3: paired-Mac
 // candidate seam only. No live connection, no Bonjour browse/resolve/scan,
 // no route activation, no host changes, no fallback to embedded Desktop.
 //
@@ -32,25 +32,41 @@ import Foundation
 // - TXT: "r" = 12-byte recognition tag (base64url, 16 chars: 6-byte nonce p
 //   || HMAC-SHA256(recognitionKey, "appshare-tag-v1" || p)[0..<6]).
 //   "p" = home door: absent -> plain (pre-pairing/test host, never a paired
-//   candidate); "0" -> open (TLS, any device); any other value -> pairing
-//   required (TLS, paired devices only). Keys case-insensitive (RFC 6763).
+//   candidate); "0" -> open (TLS, any device); any other present value,
+//   including a bare valueless p, -> pairing required (TLS, paired devices
+//   only). Keys case-insensitive (RFC 6763 6.4). A case-variant duplicate
+//   (r/R, p/P) is ambiguous and rejects the advertisement; unrelated keys
+//   are ignored and never trap. An ordinary [String: String] map already
+//   loses identical duplicate wire keys.
 // - Advertisement is a HINT only. TXT/name/address prove nothing. A
 //   candidate exists only when the tag matches a saved record's
 //   recognitionKey (constant-time 6-byte compare) AND the saved record is
-//   valid (PairedMacs.isValid: peer non-empty, macID == MacID(pin), pin 32B,
-//   recognitionKey 32B). The later verified TLS/ALPN dial pins the saved
+//   valid (peer non-empty, macID == MacID(pin), pin 32B, recognitionKey 32B,
+//   name non-blank). The later verified TLS/ALPN dial pins the saved
 //   fingerprint (never the advertisement) and speaks appshare/1 with a kind
-//   23 hello first.
+//   23 hello first. Eligibility on a private/link-local literal observed on
+//   wifi/wired is necessary but not sufficient: a separate next layer must
+//   still prove on-link egress and the pin + ALPN handshake.
 // - Host literal policy (fixture only, no DNS on this Mac in this round):
-//   private IPv4 (10/8, 172.16/12, 192.168/16, 169.254 link-local), ULA
-//   fc00::/7 or fe80::/10; loopback only when allowLoopback (DEBUG
-//   simulator). Never Tailscale (100.64/10, fd7a:115c:a1e0::/48,
-//   .ts.net), never public/external. Interface must be wifi/wiredEthernet.
-//   Port 1...65535. Zone scopes (%en0) pass through only for link-local
-//   IPv6 in the full dial; the fixture keeps the literal check pure.
+//   strict DNS-free parse. Private IPv4 (10/8, 172.16/12, 192.168/16,
+//   169.254 link-local), ULA fc00::/7, link-local fe80::/10; loopback only
+//   when allowLoopback (DEBUG simulator). Signed/hex/leading-zero/overlong
+//   IPv4 forms rejected. A zone (%) is rejected on IPv4 and on any
+//   non-link-local IPv6; a link-local literal must scope to the observed
+//   interface (present zone must equal it, absent zone is materialized from
+//   it, which must be non-empty). Never Tailscale (100.64/10,
+//   fd7a:115c:a1e0::/48, .ts.net), never public/external, never "localhost"
+//   or any name. Interface kind must be wifi/wiredEthernet with a non-empty
+//   interface name. Port 1...65535. The result carries the normalized
+//   (lower-cased, scope-materialized) literal plus the observed interface.
 // - Pins/recognition secrets never cross to JS: public chooser lists carry
 //   peer/macID/name only (PairedMacs.publicList). This seam returns the
 //   saved peer/macID plus the hint; the TLS layer re-pins the saved 32B pin.
+// - 0.7 keeps negotiated local Mirror as the objective
+//   (mirror-live-activation receipt, D1(b) home route): viewerModes 1 over
+//   an encrypted, paired local route with a kind 23 hello carrying no
+//   mirrorAutomaticControl. This slice enables no Mirror/Control/picture;
+//   the later dial round negotiates the offer before reporting availability.
 
 /// The home/LAN door a TXT record describes. Never authentication: anyone
 /// can advertise any p, which is why a saved Mac is always dialed pinned.
@@ -58,7 +74,8 @@ enum LANDoor: Equatable {
     /// No p: plain door (pre-pairing host or test host). Never a paired
     /// candidate in this slice.
     case plain
-    /// p=1 (or any value but "0"): TLS, paired devices only.
+    /// p=1 (or any present value but "0", including a bare p): TLS, paired
+    /// devices only.
     case pairingRequired
     /// p=0: TLS, any device.
     case open
@@ -98,7 +115,9 @@ struct LANAdvertisement {
     var serviceType: String
     var domain: String
     /// Raw TXT keys/values as observed (case preserved; lookup is
-    /// case-insensitive per RFC 6763 6.4).
+    /// case-insensitive per RFC 6763 6.4; a bare p arrives as an empty value).
+    /// A dictionary already collapses identical duplicate wire keys; a
+    /// case-variant r/R or p/P pair is ambiguous and rejects the row.
     var txt: [String: String]
     /// Numeric literal hint (no brackets, zone after % kept). Empty means
     /// "no literal in this fixture".
@@ -125,7 +144,10 @@ struct LANAdvertisement {
 
 /// A bounded candidate for a later verified TLS/ALPN dial from an already
 /// paired device. The pin itself is NOT carried: the dial re-pins the saved
-/// 32B fingerprint for peer/macID.
+/// 32B fingerprint for peer/macID. hostHint is the normalized scoped
+/// literal (lower-cased, link-local scope materialized) and interfaceName is
+/// the observed interface that scoped it; neither proves on-link egress —
+/// the next layer proves the route plus pin + ALPN.
 struct LANMatchedCandidate: Equatable {
     var peer: String
     var macID: String
@@ -142,17 +164,30 @@ enum LANDiscoverySeam {
     static let sessionALPN = "appshare/1"
     static let maxCandidates = 16
 
-    /// The door a TXT record describes. Lookup is case-insensitive ("p"/"P").
-    /// A valueless p (NWTXTRecord drops it) reads as pairingRequired.
-    static func door(_ txt: [String: String]) -> LANDoor {
-        let lowered = Dictionary(uniqueKeysWithValues: txt.map { ($0.key.lowercased(), $0.value) })
-        guard let value = lowered["p"] else { return .plain }
+    /// All values advertised under a case-insensitive key. More than one
+    /// entry for r/R or p/P is ambiguous (even with equal values); unrelated
+    /// keys are never consulted, so they can never trap. No Dictionary
+    /// construction here: building one from lowered keys would trap the
+    /// process on any case-variant duplicate.
+    static func txtValues(_ txt: [String: String], key: String) -> [String] {
+        txt.filter { $0.key.lowercased() == key }.map { $0.value }
+    }
+
+    /// The door a TXT record describes, or nil when p/P is ambiguous.
+    /// Absent p reads plain; "0" reads open; any other present value —
+    /// including a bare p (empty value) — reads pairingRequired.
+    static func door(_ txt: [String: String]) -> LANDoor? {
+        let values = txtValues(txt, key: "p")
+        guard values.count <= 1 else { return nil }
+        guard let value = values.first else { return .plain }
         return value == "0" ? .open : .pairingRequired
     }
 
+    /// The single advertised tag, or nil when absent, empty, or ambiguous.
     static func tag(_ txt: [String: String]) -> String? {
-        let lowered = Dictionary(uniqueKeysWithValues: txt.map { ($0.key.lowercased(), $0.value) })
-        return lowered["r"] ?? lowered["R"]
+        let values = txtValues(txt, key: "r")
+        guard values.count == 1, !values[0].isEmpty else { return nil }
+        return values[0]
     }
 
     /// Tailscale shapes: 100.64/10, fd7a:115c:a1e0::/48, .ts.net. Whatever
@@ -171,38 +206,82 @@ enum LANDiscoverySeam {
         return lower == "ts.net" || lower.hasSuffix(".ts.net") || lower.hasSuffix(".ts.net.")
     }
 
-    /// Numeric LAN literals only (no DNS). Mirrors RemoteDialPolicy
-    /// isLocalLiteral without the VPN carve-out duplicated: VPN refused
-    /// first, then RFC1918/link-local/ULA, loopback only when allowed.
-    static func isLocalLiteral(_ host: String, allowLoopback: Bool) -> Bool {
+    /// Split a literal into its bare address and optional zone. Nil when
+    /// malformed (more than one %, empty bare part).
+    static func splitZone(_ host: String) -> (bare: String, zone: String?)? {
         let parts = host.split(separator: "%", omittingEmptySubsequences: false)
-        guard let first = parts.first, parts.count <= 2 else { return false }
-        let literal = String(first)
-        guard !isVPNAddress(literal) else { return false }
-        if let v4 = parseIPv4(literal) {
-            return v4[0] == 10
-                || (v4[0] == 172 && v4[1] & 0xF0 == 16)
-                || (v4[0] == 192 && v4[1] == 168)
-                || (v4[0] == 169 && v4[1] == 254)
-                || (allowLoopback && v4[0] == 127)
+        guard parts.count <= 2, let first = parts.first, !first.isEmpty else { return nil }
+        if parts.count == 2 { return (String(first), String(parts[1])) }
+        return (String(first), nil)
+    }
+
+    static func isLinkLocalIPv6(_ addr: in6_addr) -> Bool {
+        withUnsafeBytes(of: addr) { $0[0] == 0xFE && ($0[1] & 0xC0) == 0x80 }
+    }
+
+    static func isUniqueLocalIPv6(_ addr: in6_addr) -> Bool {
+        withUnsafeBytes(of: addr) { $0[0] & 0xFE == 0xFC }
+    }
+
+    static func isLoopbackIPv6(_ addr: in6_addr) -> Bool {
+        withUnsafeBytes(of: addr) { $0.prefix(15).allSatisfy { $0 == 0 } && $0[15] == 1 }
+    }
+
+    static func isPrivateIPv4(_ bare: String, allowLoopback: Bool) -> Bool {
+        guard let v4 = parseIPv4(bare) else { return false }
+        return v4[0] == 10
+            || (v4[0] == 172 && v4[1] & 0xF0 == 16)
+            || (v4[0] == 192 && v4[1] == 168)
+            || (v4[0] == 169 && v4[1] == 254)
+            || (allowLoopback && v4[0] == 127)
+    }
+
+    /// Strict DNS-free validation + normalization. Returns the canonical
+    /// hint (IPv6 lower-cased; a link-local literal scoped to interfaceName,
+    /// materialized when the advertisement carries no zone), or nil.
+    /// A zone is rejected on IPv4 and on any non-link-local IPv6; a
+    /// link-local zone must equal the observed interface (non-empty).
+    static func normalizedLinkLiteral(_ host: String, interfaceName: String,
+                                      allowLoopback: Bool) -> String? {
+        guard let (bare, zone) = splitZone(host) else { return nil }
+        guard !isVPNAddress(bare) else { return nil }
+        if parseIPv4(bare) != nil {
+            guard zone == nil, isPrivateIPv4(bare, allowLoopback: allowLoopback) else { return nil }
+            return bare
         }
         var addr = in6_addr()
-        guard literal.withCString({ inet_pton(AF_INET6, $0, &addr) }) == 1 else { return false }
-        let linkLocal = withUnsafeBytes(of: &addr) { bytes -> Bool in
-            let uniqueLocal = bytes[0] & 0xFE == 0xFC
-            let link = bytes[0] == 0xFE && bytes[1] & 0xC0 == 0x80
-            let loop = bytes.prefix(15).allSatisfy { $0 == 0 } && bytes[15] == 1
-            return uniqueLocal || link || (allowLoopback && loop)
+        guard bare.withCString({ inet_pton(AF_INET6, $0, &addr) }) == 1 else { return nil }
+        let link = isLinkLocalIPv6(addr)
+        let ok = isUniqueLocalIPv6(addr) || link || (allowLoopback && isLoopbackIPv6(addr))
+        guard ok else { return nil }
+        let lowered = bare.lowercased()
+        if link {
+            guard !interfaceName.isEmpty else { return nil }
+            if let zone { return zone == interfaceName ? lowered + "%" + zone : nil }
+            return lowered + "%" + interfaceName
         }
-        guard linkLocal else { return false }
-        if parts.count == 2 {
-            // A zone is meaningful only on a link-local IPv6 literal.
-            var raw = in6_addr()
-            guard !parts[1].isEmpty,
-                  literal.withCString({ inet_pton(AF_INET6, $0, &raw) }) == 1,
-                  withUnsafeBytes(of: &raw, { $0[0] == 0xFE && ($0[1] & 0xC0) == 0x80 }) else { return false }
+        guard zone == nil else { return nil }
+        return lowered
+    }
+
+    /// Numeric LAN-literal shape only (no DNS, no interface binding): a zone
+    /// is accepted only on link-local IPv6 with a non-empty scope. Names
+    /// (including "localhost") never validate.
+    static func isLocalLiteral(_ host: String, allowLoopback: Bool) -> Bool {
+        guard let (bare, zone) = splitZone(host) else { return false }
+        guard !isVPNAddress(bare) else { return false }
+        if parseIPv4(bare) != nil {
+            guard zone == nil else { return false }
+            return isPrivateIPv4(bare, allowLoopback: allowLoopback)
         }
-        return true
+        var addr = in6_addr()
+        guard bare.withCString({ inet_pton(AF_INET6, $0, &addr) }) == 1 else { return false }
+        if isLinkLocalIPv6(addr) {
+            if zone != nil { return !(zone ?? "").isEmpty }
+            return true
+        }
+        guard zone == nil else { return false }
+        return isUniqueLocalIPv6(addr) || (allowLoopback && isLoopbackIPv6(addr))
     }
 
     static func validLinkLiteral(_ host: String, port: Int, allowLoopback: Bool) -> Bool {
@@ -218,41 +297,54 @@ enum LANDiscoverySeam {
 
     /// Pure candidate selection over fixtures. No DNS, no sockets, no
     /// Bonjour. Each advertisement must: exact service type, local. domain,
-    /// wifi/wired interface, valid port, LAN literal hint, non-plain door,
-    /// and a tag matching exactly one saved record's recognitionKey. The
-    /// advertisement never supplies trust: the returned hint carries the
-    /// saved peer/macID for a later pinned appshare/1 + hello dial.
+    /// wifi/wired interface with a non-empty observed name, valid port, a
+    /// normalized LAN literal hint scoped to that interface, an unambiguous
+    /// non-plain door, and a tag matching exactly one valid saved record
+    /// (non-blank name). Results are deduplicated on
+    /// peer|hostHint|port|interfaceName|serviceName so repeats cannot crowd
+    /// the cap; the advertisement never supplies trust.
     static func select(advertisements: [LANAdvertisement],
                        saved: [PairedMac],
                        allowLoopback: Bool = false) -> [LANMatchedCandidate] {
         var out: [LANMatchedCandidate] = []
+        var seen = Set<String>()
         for advert in advertisements {
             guard out.count < maxCandidates else { break }
             guard advert.serviceType == serviceType else { continue }
             let domain = advert.domain.lowercased()
             guard domain == "local." || domain == "local" else { continue }
             guard !advert.serviceName.isEmpty else { continue }
-            guard advert.interfaceKind == "wifi" || advert.interfaceKind == "wiredEthernet" else { continue }
-            guard validLinkLiteral(advert.hostLiteral, port: advert.port, allowLoopback: allowLoopback) else { continue }
-            let doorValue = door(advert.txt)
-            guard doorValue != .plain else { continue }
-            guard let tagValue = tag(advert.txt), !tagValue.isEmpty else { continue }
+            guard advert.interfaceKind == "wifi" || advert.interfaceKind == "wiredEthernet",
+                  !advert.interfaceName.isEmpty,
+                  (1...65535).contains(advert.port) else { continue }
+            guard let normalized = normalizedLinkLiteral(advert.hostLiteral,
+                                                         interfaceName: advert.interfaceName,
+                                                         allowLoopback: allowLoopback) else { continue }
+            guard let doorValue = door(advert.txt), doorValue != .plain else { continue }
+            guard let tagValue = tag(advert.txt) else { continue }
             guard let match = matchSaved(tag: tagValue, in: saved) else { continue }
-            out.append(LANMatchedCandidate(peer: match.peer, macID: match.macID, name: match.name,
-                                           serviceName: advert.serviceName, hostHint: advert.hostLiteral,
-                                           port: advert.port, interfaceName: advert.interfaceName,
-                                           door: doorValue))
+            let candidate = LANMatchedCandidate(peer: match.peer, macID: match.macID, name: match.name,
+                                               serviceName: advert.serviceName, hostHint: normalized,
+                                               port: advert.port, interfaceName: advert.interfaceName,
+                                               door: doorValue)
+            let key = [candidate.peer, candidate.hostHint, String(candidate.port),
+                       candidate.interfaceName, candidate.serviceName].joined(separator: "|")
+            guard seen.insert(key).inserted else { continue }
+            out.append(candidate)
         }
         return out
     }
 
-    /// The single saved record whose recognitionKey made this tag, else nil.
-    /// Zero or two-plus matches yield nil (ambiguous tags never dial).
+    /// The single valid saved record whose recognitionKey made this tag,
+    /// else nil. Zero or two-plus matches yield nil (ambiguous tags never
+    /// dial). Records need a non-blank display name as well as a valid
+    /// peer/derived MacID/pin/key.
     static func matchSaved(tag: String, in saved: [PairedMac]) -> PairedMac? {
         var hit: PairedMac?
         var count = 0
         for mac in saved {
             guard PairedMacs.isValid(mac),
+                  !mac.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   let key = Base64URL.decode(mac.recognitionKey), key.count == 32,
                   LANRecognitionTag.matches(tag, recognitionKey: key) else { continue }
             count += 1
@@ -262,14 +354,18 @@ enum LANDiscoverySeam {
         return hit
     }
 
-    // MARK: - IPv4
+    // MARK: - IPv4 (strict, DNS-free)
 
+    /// Four ASCII-digit parts, no signs, no hex, no leading zeros (beyond a
+    /// lone "0"), each 0...255. Rejects "+1", "-1", "0x..", "01", empty and
+    /// overlong parts.
     static func parseIPv4(_ host: String) -> [UInt8]? {
         let parts = host.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 4 else { return nil }
         var out: [UInt8] = []
         for part in parts {
             guard !part.isEmpty, part.count <= 3,
+                  part.allSatisfy({ $0.isASCII && $0.isNumber }),
                   (part.count == 1 || part.first != "0"),
                   let n = Int(part), (0...255).contains(n) else { return nil }
             out.append(UInt8(n))
