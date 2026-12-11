@@ -31,15 +31,49 @@ export function newMountToken(): string {
   return `pairing-anchor-${sessionPrefix}-${mountCounter}`;
 }
 
-// Look the module up first: a build without it must not throw at import time.
-const nativePairingModule = requireOptionalNativeModule("AppShareNetwork");
+interface ExpoGlobalWithViewConfig {
+  readonly expo?: {
+    getViewConfig?: (moduleName: string, viewName?: string) => unknown;
+  };
+}
 
 /**
- * The empty native anchor the Apple pairing presenter resolves its window and
- * responder chain from. It holds no input, shows nothing and starts nothing.
- * Android has no Apple pairing screen, so there is no anchor there.
+ * Whether Expo registered the named anchor view. The module's `ViewPrototypes`
+ * is not a presence check: it only lists views that export functions, and the
+ * anchor exports none. The runtime's view registry answers for a real view.
  */
-export const PairingAnchor: ComponentType<PairingAnchorProps> | null =
-  Platform.OS === "ios" && nativePairingModule !== null
-    ? requireNativeView<PairingAnchorProps>("AppShareNetwork", "PairingAnchor")
-    : null;
+function hasPairingAnchorView(): boolean {
+  try {
+    return (
+      (globalThis as typeof globalThis & ExpoGlobalWithViewConfig).expo?.getViewConfig?.(
+        "AppShareNetwork",
+        "PairingAnchor",
+      ) != null
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves the empty native anchor the pairing presenter takes its window,
+ * Fabric tag and mount token from. It holds no input, shows nothing and starts
+ * nothing. A missing module, or a partial one without the named view, stays
+ * inert instead of throwing at import or failing at render.
+ */
+function resolvePairingAnchor(): ComponentType<PairingAnchorProps> | null {
+  if (Platform.OS !== "ios" && Platform.OS !== "android") return null;
+  try {
+    // Look the module up first: a build without it must not throw at import time.
+    const nativePairingModule = requireOptionalNativeModule("AppShareNetwork");
+    if (nativePairingModule === null) return null;
+    // iOS has always registered the view together with the module. Android can
+    // link the module while the anchor view is absent, so require it there.
+    if (Platform.OS === "android" && !hasPairingAnchorView()) return null;
+    return requireNativeView<PairingAnchorProps>("AppShareNetwork", "PairingAnchor");
+  } catch {
+    return null;
+  }
+}
+
+export const PairingAnchor = resolvePairingAnchor();
