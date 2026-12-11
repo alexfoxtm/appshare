@@ -71,44 +71,54 @@ final class AppShareMirrorView: ExpoView {
   /// handoff attaches it. Nil in production today: the shared store still
   /// builds `UnavailableFrameDecoder` and no transport is assigned, so no
   /// production path constructs, attaches or drives a surface. The handoff
-  /// (`MirrorLiveHandoff.make`) owns the decoder/surface/sink triple; this
-  /// view only hosts the surface layer and forwards grant-scoped attach and
-  /// revoke. No old picture is accepted after revoke: the surface driver
-  /// rejects non-current grants and non-newer sequences, the ACK fires only
-  /// from an actual layer assignment, and the commit revalidates the exact
-  /// attachment token + grant + sequence on main.
+  /// (`MirrorLiveHandoff.make`) owns the decoder/surface/sink triple and
+  /// the ACK sink; this view only hosts the surface layer. Hosting is
+  /// independent of sink registration: attaching the view neither installs
+  /// nor clears the ack sink, so bind-then-host and host-then-bind behave
+  /// the same and hosting can never silently disable the ACK. Lifecycle
+  /// teardown (admission/decoder/surface revoke) is the handoff owner's
+  /// job; this view only unhosts. No old picture is accepted after revoke:
+  /// the surface driver rejects non-current attachments and non-newer
+  /// sequences, the ACK fires only from an actual layer assignment, and the
+  /// commit revalidates the exact attachment token + nonce + grant +
+  /// sequence on main.
   private var liveSurface: MirrorPictureSurface?
   private var liveGrant: MirrorPictureGrantTag?
+  /// Registration of the shared session callbacks below. The last attacher
+  /// owns them: an earlier view's detach never clears a later view's
+  /// callbacks on the singleton session.
+  private var callbackRegistration: UUID?
+  private static var sessionCallbackOwner: UUID?
 
-  /// Future wiring: host the live surface for the traveling grant. Not
-  /// called by any production path today. Duplicate attach of the same
-  /// surface + grant is idempotent; replacing the surface revokes the old
-  /// one with its own grant first, so a retained removed surface can never
-  /// accept or ACK afterwards.
+  /// Future wiring: host the live surface view. Not called by any
+  /// production path today. Duplicate hosting of the same surface + grant
+  /// is idempotent. Only removes a surface this view still actually hosts:
+  /// a stale detach after a rehost moved the surface elsewhere removes
+  /// nothing.
   func attachLiveSurface(_ surface: MirrorPictureSurface, grant: MirrorSession.PictureGrant) {
     let tag = MirrorPictureSurface.tag(grant)
     if liveSurface === surface, liveGrant == tag { return }
-    if let old = liveSurface, let oldGrant = liveGrant {
-      _ = old.revoke(expected: oldGrant)
+    if let old = liveSurface, old.superview == self {
       old.removeFromSuperview()
     }
     liveSurface = surface
     liveGrant = tag
-    surface.attach(tag: tag)
     insertSubview(surface, at: 0)
     surface.frame = bounds
     surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    surface.redrain()
   }
 
-  /// Future wiring: revoke (with the exact attached grant) and unhost the
-  /// live surface. A stale detach for an already-replaced surface is a
-  /// no-op. Not called by any production path today.
+  /// Future wiring: unhost the live surface view. Lifecycle teardown stays
+  /// with the handoff owner; this only removes the layer this view still
+  /// hosts. Not called by any production path today.
   func detachLiveSurface() {
-    guard let surface = liveSurface, let grant = liveGrant else { return }
+    guard let surface = liveSurface else { return }
     liveSurface = nil
     liveGrant = nil
-    _ = surface.revoke(expected: grant)
-    surface.removeFromSuperview()
+    if surface.superview == self {
+      surface.removeFromSuperview()
+    }
   }
 
   private var session: MirrorSession {
@@ -130,6 +140,11 @@ final class AppShareMirrorView: ExpoView {
       // Registration only. Nothing is applied or emitted here: the pane can
       // still be 0×0, and a cover computed now would stick at 1 under the
       // fit-first rule. The first real layout delivers once, in order (High 6).
+      // Last attacher owns the shared callbacks (singleton session): an
+      // earlier view's detach never clears a later view's registration.
+      let registration = UUID()
+      callbackRegistration = registration
+      Self.sessionCallbackOwner = registration
       session.onFirstFrame = { [weak self] id, size, target in
         guard let self else { return }
         guard pane.width > 0, pane.height > 0 else { return }
@@ -143,20 +158,41 @@ final class AppShareMirrorView: ExpoView {
       // A re-attach with unchanged bounds runs no layout: consume here what
       // the layout pass would, emitting at most once.
       deliverForLayout(paneChanged: false)
+      // Re-host the live surface after a window loss: the lifecycle owner
+      // still owns the attachment, this view only re-provides the host. A
+      // pending drain assigns the latest accepted image under the still
+      // current attachment; the ACK still requires an eligible layer.
+      if let surface = liveSurface {
+        if surface.superview != self {
+          insertSubview(surface, at: 0)
+          surface.frame = bounds
+          surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        }
+        surface.redrain()
+      }
     }
   }
 
   func detach() {
     MainActor.assumeIsolated {
-      session.onFirstFrame = nil
-      session.onPictureSizeChanged = nil
-      session.onShareEnded = nil
-      session.onCapturePointerRelease = nil
-      // A view leaving the window must not keep a live picture that could
-      // accept or ACK afterwards: revoke the exact attached grant. This is
-      // the same stale-safe path as detachLiveSurface (expected-grant
-      // revoke), so a replacement that already landed is never cleared.
-      detachLiveSurface()
+      // Clear the shared callbacks only while this view still owns them: a
+      // view superseded by a later attach leaves that registration alone.
+      if Self.sessionCallbackOwner == callbackRegistration {
+        session.onFirstFrame = nil
+        session.onPictureSizeChanged = nil
+        session.onShareEnded = nil
+        session.onCapturePointerRelease = nil
+        Self.sessionCallbackOwner = nil
+      }
+      callbackRegistration = nil
+      // Window loss unhosts the live layer but keeps the lifecycle
+      // attachment: teardown stays with the handoff owner, and the next
+      // attach re-hosts the still-current surface above. Removal happens
+      // only when this view is still the actual host, so a stale detach
+      // after a rehost removes nothing.
+      if let surface = liveSurface, surface.superview == self {
+        surface.removeFromSuperview()
+      }
     }
   }
 

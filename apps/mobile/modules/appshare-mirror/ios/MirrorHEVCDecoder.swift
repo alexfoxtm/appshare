@@ -129,12 +129,14 @@ struct MirrorHEVCDecodedPixel {
 /// - bounded work: ported payload caps, per-access-unit NAL cap, set-count
 ///   cap, decoded-dimension and area caps validated against the actual
 ///   buffer (not the description), at most `maxInflightFrames` concurrent
-///   VT submissions with outstanding-work accounting retained through
-///   revoke (the cap spans detached sessions until their callbacks drain),
-///   at most one pending pixel push, one coalesced signal slot, one serial
+///   VT submissions with exact outstanding-work accounting (charged admitted
+///   sequences, released once per draining callback, retained through
+///   revoke so the cap spans detached sessions), at most one pending pixel
+///   push, one coalesced signal slot, one coalesced ask slot, one serial
 ///   state queue, and a single monotonic admission deadline enforced at
-///   publication plus a reaper that revokes (invalidate + wait + ask) like
-///   checkLayer instead of silently freeing.
+///   publication and by the reaper through one shared epoch-aware decision:
+///   only a still-current chain retires the session, like checkLayer
+///   instead of silently freeing.
 ///
 /// Threading contract (exact): all state lives on the private serial
 /// `work` queue. Public calls block the caller only for brief bounded
@@ -287,11 +289,19 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
   private var generation: UInt64 = 0
   private var chainEpoch: UInt64 = 0
   private var nextSequence: UInt64 = 0
-  /// VT submissions accepted and not yet completed. Incremented only when VT
-  /// accepts a frame; decremented exactly once per accepted frame when its
-  /// callback drains (including stale/retired drains). Never cleared by
-  /// revoke, so the four-frame cap spans detached sessions.
-  private var outstandingDecodes = 0
+  /// VT submissions accepted and not yet completed, tracked by exact
+  /// admitted sequence. Inserted only when VT accepts a frame; removed
+  /// exactly once per accepted frame when its callback drains (including
+  /// stale/retired drains). Never cleared by revoke, so the cap spans
+  /// retirements. The set (not a bare counter) proves the draining callback
+  /// owns a charge: callbacks for never-charged sequences change nothing.
+  private var outstandingSequences: Set<UInt64> = []
+  private var outstandingDecodes: Int { outstandingSequences.count }
+  /// Once any grant has ever been bound, untagged submissions fail closed
+  /// even while no grant is currently attached (e.g. between flush and
+  /// re-attach). The legacy untagged path only admits on decoders that
+  /// never bound a grant.
+  private var grantBindingEverUsed = false
   /// Traveling grant bound at `attachForShare`, rechecked atomically at
   /// every kind 0/1 admission. A payload whose header-captured grant no
   /// longer equals this tag (a body arriving after a replacement) is
@@ -360,6 +370,15 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
     }
   }
 
+  /// Exact grant gate shared by both media kinds: the traveling tag must
+  /// equal the attached tag, and once any grant has ever been bound an
+  /// untagged payload fails closed even while detached.
+  private func grantMatches(_ traveling: MirrorPictureGrantTag?) -> Bool {
+    guard traveling == attachedGrant else { return false }
+    if traveling == nil, grantBindingEverUsed { return false }
+    return true
+  }
+
   /// The production entry: admission is synchronous (true = admitted for
   /// async decode, false = declined and never decoded). Decoded pixels and
   /// size signals arrive later on the callbacks queue, only for frames that
@@ -401,7 +420,27 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
       _onNeedsKeyframe = onNeedsKeyframe
       revokeOnQueue(dropFormat: true)
       attachedGrant = grantTag
+      if grantTag != nil { grantBindingEverUsed = true }
       armedForFirstFrame = true
+    }
+  }
+
+  /// Exact teardown of the decoder attachment: only tears down when the
+  /// expected grant is still the attached one. A stale teardown for an
+  /// already-replaced attachment returns false and changes nothing — it
+  /// can neither sweep the replacement's in-flight work nor clear its
+  /// binding. This is the decoder half of the lifecycle owner's conditional
+  /// revoke; the ingress checks admission first so all three latches
+  /// (admission, decoder, surface) retire the same exact registration.
+  @discardableResult
+  func invalidateAttachment(expected: MirrorPictureGrantTag?) -> Bool {
+    work.sync {
+      guard attachedGrant == expected else { return false }
+      // A nil expectation only matches a detached decoder; with the
+      // ever-used latch it still fails closed for untagged submissions.
+      revokeOnQueue(dropFormat: true)
+      attachedGrant = nil
+      return true
     }
   }
 
@@ -476,7 +515,7 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
     // after B) drops here. No revoke, no wait change, no ask: it is another
     // grant's bytes, not a break in this chain — and revoking would kill
     // the replacement's format.
-    guard grantTag == attachedGrant else {
+    guard grantMatches(grantTag) else {
       _droppedStaleCompletions += 1
       return false
     }
@@ -537,7 +576,7 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
     // state queue, so an A-body check racing a B-attach still drops at the
     // admission below. No wait change, no ask: another grant's frame is not
     // a break in this chain.
-    guard grantTag == attachedGrant else {
+    guard grantMatches(grantTag) else {
       _droppedStaleCompletions += 1
       return false
     }
@@ -632,7 +671,7 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
       enterWaitingAndAskOnQueue()
       return false
     }
-    outstandingDecodes += 1
+    outstandingSequences.insert(seq)
     _admittedFrames += 1
     return true
   }
@@ -646,23 +685,43 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
     }
   }
 
+  /// Shared overdue decision for the reaper and the late-publish path: only
+  /// a still-current chain in a still-current generation may retire the
+  /// session. Anything older drops its own slot (counted expired) and leaves
+  /// the new chain alone. Pure so the offline harness exercises both
+  /// orderings deterministically; both call sites run on the state queue.
+  static func revokeForOverdueDecision(
+    admittedGeneration: UInt64, admittedChain: UInt64,
+    currentGeneration: UInt64, currentChain: UInt64
+  ) -> Bool {
+    admittedGeneration == currentGeneration && admittedChain == currentChain
+  }
+
+  private func shouldRevokeForOverdue(_ admitted: Admitted) -> Bool {
+    Self.revokeForOverdueDecision(
+      admittedGeneration: admitted.generation, admittedChain: admitted.chainEpoch,
+      currentGeneration: generation, currentChain: chainEpoch)
+  }
+
   /// The single publication gate. Drops missing (reaped/retired), revoked,
   /// expired, and failed decodes; delivers only a current-generation
   /// success to the state cache and the bounded push. The actual decoded
   /// buffer — not the description — is validated and reported. Admission
   /// owns the wait: success never clears it here (native enqueue owns it),
   /// and completion-side failures change it only when their chain epoch is
-  /// still current.
+  /// still current. Charges release by exact admitted sequence: a callback
+  /// for a never-charged sequence changes no accounting.
   private func publishOnQueue(sequence seq: UInt64, status: OSStatus, image: CVImageBuffer?) {
     guard let admitted = inflight.removeValue(forKey: seq) else {
       // Reaped at the deadline, retired by a revoke, or refused at submit:
-      // a late completion that must never surface. This drains one
-      // outstanding VT submission held by a detached session.
-      if outstandingDecodes > 0 { outstandingDecodes -= 1 }
+      // a late completion that must never surface. Releases the charge only
+      // when this exact sequence owns one (a refused submit never charged,
+      // so a stray callback for it changes no accounting).
+      _ = outstandingSequences.remove(seq)
       _droppedStaleCompletions += 1
       return
     }
-    if outstandingDecodes > 0 { outstandingDecodes -= 1 }
+    _ = outstandingSequences.remove(seq)
     guard admitted.generation == generation else {
       // Revoked after admission (flush/clear/apply/failure): retired pixels
       // stay retired.
@@ -671,10 +730,14 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
     }
     guard DispatchTime.now() <= admitted.deadline else {
       // Past the monotonic admission deadline while still pending: count
-      // expired and recover through revoke (the session may be wedged;
-      // VT's backlog is then bounded by the invalidation).
+      // expired. Only a still-current chain retires the session — an
+      // overdue completion from an older chain (queued before the timer but
+      // running after the deadline) must never revoke the newer chain.
+      // Either way the healed keyframe is asked for under the current chain.
       _expiredCompletions += 1
-      revokeOnQueue(dropFormat: false)
+      if shouldRevokeForOverdue(admitted) {
+        revokeOnQueue(dropFormat: false)
+      }
       askForKeyframeOnQueue()
       return
     }
@@ -781,7 +844,9 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
     }
     // After one delivery (or one stale drop), re-enqueue only when more
     // work actually arrived; otherwise release the scheduled flag. The
-    // second gate handles a publish that landed during delivery.
+    // second gate handles a publish that landed during delivery. The flag
+    // is still set on the `more` path (it is only cleared on an empty
+    // take), so no re-set is needed.
     let more: Bool = work.sync {
       if pendingPush != nil {
         return true
@@ -790,7 +855,6 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
       return false
     }
     if more {
-      work.sync { pushScheduled = true }
       callbacks.async { [weak self] in self?.runPushOnCallbacks() }
     }
   }
@@ -819,8 +883,9 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
       signalScheduled = false
       return false
     }
+    // The flag is still set on the `more` path (cleared only on an empty
+    // take), so the loop re-queues without re-setting it.
     if more {
-      work.sync { signalScheduled = true }
       callbacks.async { [weak self] in self?.runSignalOnCallbacks() }
     }
   }
@@ -862,16 +927,16 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
     if resize { sized?(size) }
   }
 
-  /// Deadline reaper: a slot VT never answered for revokes the session
+  /// Deadline reaper: a slot VT never answered for retires the session
   /// (invalidate + wait + ask) instead of silently freeing budget — but
-  /// only when the timed-out slot still belongs to the current chain. An
-  /// older chain's deadline firing after a newer chain started only drops
-  /// its own slot (counted expired): it must never retire the new chain.
-  /// The timed-out job keeps its outstanding charge until its callback
-  /// drains or the retire sweep below removes it.
+  /// only through the shared overdue decision, so an older chain's deadline
+  /// firing after a newer chain started only drops its own slot (counted
+  /// expired) and never revokes the new chain. The timed-out job keeps its
+  /// outstanding charge until its callback drains or the retire sweep below
+  /// removes it.
   private func expireOnQueue(_ seq: UInt64) {
     guard let admitted = inflight[seq] else { return }
-    guard admitted.generation == generation, admitted.chainEpoch == chainEpoch else {
+    guard shouldRevokeForOverdue(admitted) else {
       inflight.removeValue(forKey: seq)
       _expiredCompletions += 1
       return
@@ -940,8 +1005,9 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
       askScheduled = false
       return false
     }
+    // The flag is still set on the `more` path (cleared only on an empty
+    // take), so the loop re-queues without re-setting it.
     if more {
-      work.sync { askScheduled = true }
       callbacks.async { [weak self] in self?.runAskOnCallbacks() }
     }
   }
