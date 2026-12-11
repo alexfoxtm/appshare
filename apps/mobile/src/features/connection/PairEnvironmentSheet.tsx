@@ -19,7 +19,7 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
 
   const submit = async () => {
-    // A `t3code://pair?pairingUrl=…` link wraps the real URL; parse only after unwrapping,
+    // A `appshare://pair?pairingUrl=…` link wraps the real URL; parse only after unwrapping,
     // or its query (which holds the target) would be cleared.
     const entered = address.trim();
     const unwrapped = readPairingAppLink(entered) ?? entered;
