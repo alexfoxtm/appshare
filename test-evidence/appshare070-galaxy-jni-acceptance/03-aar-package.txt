@@ -1,0 +1,37 @@
+# AAR: /Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/galaxy-jni-acceptance/tree/apps/mobile/modules/appshare-network/android/build/outputs/aar/appshare-network-debug.aar
+-rw-r--r--@ 1 AleksandrSlobodanyuk  staff  15313878 Dec 11 13:40 /Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/galaxy-jni-acceptance/tree/apps/mobile/modules/appshare-network/android/build/outputs/aar/appshare-network-debug.aar
+fd8c2b14127b79d5b6cbced3bc67ed06bfa1c3559a046e59d95e7db889105bca  /Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/galaxy-jni-acceptance/tree/apps/mobile/modules/appshare-network/android/build/outputs/aar/appshare-network-debug.aar
+
+# entries
+      357  02-01-1980 00:00   AndroidManifest.xml
+        0  02-01-1980 00:00   assets/
+   164830  02-01-1980 00:00   assets/NetworkNotices.txt
+        0  02-01-1980 00:00   jni/
+        0  02-01-1980 00:00   jni/arm64-v8a/
+ 18699800  02-01-1980 00:00   jni/arm64-v8a/libappshare_net.so
+        0  02-01-1980 00:00   jni/x86_64/
+ 20282488  02-01-1980 00:00   jni/x86_64/libappshare_net.so
+
+# payload hashes (post-AGP strip for .so; notices asset unchanged)
+3a0f0e13287120f4e632437f94d598d99fe00d6a03cce08c49ce4315f2e432ea  /Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/galaxy-jni-acceptance/aar-check.vo65/jni/arm64-v8a/libappshare_net.so
+389744a5ee197326d320f04f6c7fd2e1325777b2a227a65d33ebcfaecc67d44d  /Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/galaxy-jni-acceptance/aar-check.vo65/jni/x86_64/libappshare_net.so
+78f619f629f7d5f3ee69c689f728ed82c8d99d1ae13eb69f366dc7f1e9decb1a  /Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/galaxy-jni-acceptance/aar-check.vo65/assets/NetworkNotices.txt
+
+# merged intermediates are byte-identical to P0 inputs
+95d2e3d93475c4cf0a22c6788842af1519c528ef629f3f6e05be9cb749127225  /Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/galaxy-jni-acceptance/tree/apps/mobile/modules/appshare-network/android/build/intermediates/merged_jni_libs/debug/mergeDebugJniLibFolders/out/arm64-v8a/libappshare_net.so
+95d2e3d93475c4cf0a22c6788842af1519c528ef629f3f6e05be9cb749127225  /Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/galaxy-jni-acceptance/tree/apps/mobile/modules/appshare-network/android/build/intermediates/merged_native_libs/debug/mergeDebugNativeLibs/out/lib/arm64-v8a/libappshare_net.so
+95f63e1b21ff8cc5ea014d78f47c85af2b8e037bee663726188a18574b0584d3  /Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/galaxy-jni-acceptance/tree/apps/mobile/modules/appshare-network/android/build/intermediates/merged_jni_libs/debug/mergeDebugJniLibFolders/out/x86_64/libappshare_net.so
+95f63e1b21ff8cc5ea014d78f47c85af2b8e037bee663726188a18574b0584d3  /Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/galaxy-jni-acceptance/tree/apps/mobile/modules/appshare-network/android/build/intermediates/merged_native_libs/debug/mergeDebugNativeLibs/out/lib/x86_64/libappshare_net.so
+78f619f629f7d5f3ee69c689f728ed82c8d99d1ae13eb69f366dc7f1e9decb1a  /Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/galaxy-jni-acceptance/tree/apps/mobile/modules/appshare-network/android/build/intermediates/assets/debug/mergeDebugAssets/NetworkNotices.txt
+
+# AAR manifest
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="expo.modules.appsharenetwork" >
+
+    <uses-sdk android:minSdkVersion="24" />
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+</manifest>

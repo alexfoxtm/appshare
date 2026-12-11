@@ -1,0 +1,12 @@
+date: 2026-12-11T18:43:13Z
+owned worktree: /Users/AleksandrSlobodanyuk/orca/workspaces/appshare-fork-lanes-1210/docs-t3-json
+owned branch: t3/fork-docs-t3-json-1210
+owned HEAD: 81996a6987b00eee67a854f0735ecdc398a418b0
+owned status: 0 dirty paths
+top-level: /Users/AleksandrSlobodanyuk/orca/workspaces/appshare-fork-lanes-1210/docs-t3-json
+gitdir: /Users/AleksandrSlobodanyuk/orca/workspaces/appshare-t3-fork-1210/.git/worktrees/docs-t3-json
+lane base 84b4c53: 84b4c53dd897d031aef503e021cea87ec92c2b50
+B1 R3 merge 5f3c7c25: 5f3c7c259fcccda1fab009abce9a7f3bb04865f5
+5f3c parents: 84b4c53dd897d031aef503e021cea87ec92c2b50 36dc1d7a7d85343f2275303e5fac33fae4837a17
+B1 frozen 36dc: 36dc1d7a7d85343f2275303e5fac33fae4837a17
+integration tip at read time: 7f1b6da81b6c6af2633329fb205386d9ecfb44f2

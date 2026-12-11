@@ -1,0 +1,40 @@
+# P0 engine slices: source hashes vs module manifest
+jniLibs/arm64-v8a/libappshare_net.so: OK
+jniLibs/x86_64/libappshare_net.so: OK
+assets/NetworkNotices.txt: OK
+
+# go buildinfo (module deps)
+/Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/network-libs/android/jniLibs/arm64-v8a/libappshare_net.so: go1.27.5
+	path	appshare.local/embedded/bridge
+	mod	appshare.local/embedded	(devel)	
+	dep	filippo.io/edwards25519	v1.2.0	h1:crnVqOiS4jqYleHd9vaKZ+HKtHfllngJIiOpNpoJsjo=
+	dep	github.com/fxamacker/cbor/v2	v2.9.3	h1:oQBnFATpNdY8gJHTndDDv5Xl4QqNaz51G5LLEPhng3Q=
+	dep	github.com/gaissmai/bart	v0.29.0	h1:wO6HGE8g9YE0Wm0bCpYxwRzfQ4+fbJKOhL64e5ACGCI=
+
+# ELF + JNI exports
+== arm64-v8a ==
+/Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/network-libs/android/jniLibs/arm64-v8a/libappshare_net.so: ELF 64-bit LSB shared object, ARM aarch64, version 1 (SYSV), dynamically linked, Go BuildID=Ca85JaYcbQvNUWhJl7Zx/jHVQSeFXeOUqt0jQZa8c/Q5XJ7vUHEVsxHw1TnQrW/htqrpuoSGlZA14g9IG0m, BuildID[sha1]=be053659eaf773dcdf3b78e03e1d1b7339416cf7, stripped
+  Machine:                           AArch64
+  0x0000000000000001 (NEEDED)          Shared library: [liblog.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libdl.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libc.so]
+0000000000ecb574 T Java_sill_android_embedded_NativeInterfaces_publish
+0000000000ecb5dc T Java_sill_android_embedded_NativeNode_call
+0000000000e75340 T _cgoexp_b4eac58f4a18_Java_sill_android_embedded_NativeInterfaces_publish
+0000000000e753a0 T _cgoexp_b4eac58f4a18_Java_sill_android_embedded_NativeNode_call
+0x00000270 08000000 84000000 01000000 416e6472 ............Andr
+0x00000280 6f696400 1e000000 72323900 00000000 oid.....r29.....
+0x00000290 00000000 00000000 00000000 00000000 ................
+== x86_64 ==
+/Users/AleksandrSlobodanyuk/orca/tmp/appshare-mobile-070/network-libs/android/jniLibs/x86_64/libappshare_net.so: ELF 64-bit LSB shared object, x86-64, version 1 (SYSV), dynamically linked, Go BuildID=ErLuva94u-Mz7GX5tK9l/qkGNaWVQJy5IJgI4A8Ds/EN5s1eveFs7uGZFbMGL4/Ae6mp7867pAyHMxHZdXh, BuildID[sha1]=fd40d669f604a7dc693e0c81572f4175949de33f, stripped
+  Machine:                           Advanced Micro Devices X86-64
+  0x0000000000000001 (NEEDED)          Shared library: [liblog.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libdl.so]
+  0x0000000000000001 (NEEDED)          Shared library: [libc.so]
+000000000104db60 T Java_sill_android_embedded_NativeInterfaces_publish
+000000000104dbd0 T Java_sill_android_embedded_NativeNode_call
+0000000000fd8da0 T _cgoexp_b4eac58f4a18_Java_sill_android_embedded_NativeInterfaces_publish
+0000000000fd8e00 T _cgoexp_b4eac58f4a18_Java_sill_android_embedded_NativeNode_call
+0x00000270 08000000 84000000 01000000 416e6472 ............Andr
+0x00000280 6f696400 1e000000 72323900 00000000 oid.....r29.....
+0x00000290 00000000 00000000 00000000 00000000 ................
