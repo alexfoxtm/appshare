@@ -1,0 +1,67 @@
+apply plugin: 'com.android.library'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+group = 'dev.appshare.appsharenetwork'
+version = '0.0.0'
+
+android {
+  namespace 'expo.modules.appsharenetwork'
+  compileSdk rootProject.ext.compileSdkVersion
+
+  defaultConfig {
+    minSdkVersion rootProject.ext.minSdkVersion
+    targetSdkVersion rootProject.ext.targetSdkVersion
+  }
+}
+
+dependencies {
+  implementation project(':expo-modules-core')
+  testImplementation 'junit:junit:4.13.2'
+}
+
+// The engine slices are P0 build outputs, not source: they are staged from the
+// hash-verified P0 directory and never committed. See scripts/stage-network-libs.sh.
+def networkLibsDir = providers.environmentVariable('APPSHARE_NETWORK_LIBS')
+  .orElse(new File(System.getProperty('user.home'), 'orca/tmp/appshare-mobile-070/network-libs/android').absolutePath)
+
+tasks.register('stageAppShareNetworkLibs', Exec) {
+  description = 'Stages the P0 libappshare_net.so ABIs and Go notices, hash-verified.'
+  group = 'appshare'
+  onlyIf {
+    providers.environmentVariable('APPSHARE_NETWORK_LIBS').isPresent() || file(networkLibsDir.get()).exists()
+  }
+  commandLine 'bash', file('scripts/stage-network-libs.sh').absolutePath
+  environment 'APPSHARE_NETWORK_LIBS', networkLibsDir.get()
+}
+
+tasks.matching { it.name == 'preBuild' }.configureEach {
+  dependsOn 'stageAppShareNetworkLibs'
+}
+
+tasks.register('verifyAppShareNetworkLibs') {
+  description = 'Fails when the native engine slices were not staged.'
+  group = 'appshare'
+  doLast {
+    ['arm64-v8a', 'x86_64'].each { abi ->
+      def so = file("src/main/jniLibs/${abi}/libappshare_net.so")
+      if (!so.exists()) {
+        throw new GradleException(
+          "Missing ${so}. Run :appshare-network:stageAppShareNetworkLibs with " +
+            "APPSHARE_NETWORK_LIBS pointing at the P0 output.",
+        )
+      }
+    }
+  }
+}
+
+tasks.matching {
+  it.name.startsWith('assembleRelease') || it.name.startsWith('bundleRelease')
+}.configureEach {
+  dependsOn 'verifyAppShareNetworkLibs'
+}
+
+tasks.withType(Test).configureEach {
+  javaLauncher = javaToolchains.launcherFor {
+    languageVersion = JavaLanguageVersion.of(21)
+  }
+}

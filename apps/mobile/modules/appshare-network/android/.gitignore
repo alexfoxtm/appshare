@@ -1,0 +1,4 @@
+# Staged from the P0 build output by scripts/stage-network-libs.sh.
+# The engine slices are binaries and are never committed.
+src/main/jniLibs/
+src/main/assets/NetworkNotices.txt
