@@ -155,7 +155,7 @@ export function getAppShareMirror(): AppShareMirrorModule {
     prepareRoute: (macId) => invoke("prepareRoute", [macId]),
     connectRoute: (macId, attempt) => invoke("connectRoute", [macId, attempt]),
     releaseRoute: (attempt) => invoke("releaseRoute", [attempt]),
-    beginRouteFocus: (macId) => optionalNativeModule()?.beginRouteFocus?.(macId),
+    beginRouteFocus: (macId) => optionalNativeModule()?.beginRouteFocus?.(macId) ?? undefined,
     endRouteFocus: (focus) => optionalNativeModule()?.endRouteFocus?.(focus),
     shareRoute: (owner, focus, selection) => invoke("shareRoute", [owner, focus, selection]),
     stopSharingRoute: (owner) => invoke("stopSharingRoute", [owner]),

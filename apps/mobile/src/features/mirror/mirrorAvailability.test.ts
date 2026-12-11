@@ -143,6 +143,12 @@ it("passes required route arguments to a supporting native module", async () => 
   expect(await mirror.isHomeMirrorAvailable()).toBe(false);
 });
 
+it("normalizes a refused native focus lease to an absent ticket", async () => {
+  expo.native = { beginRouteFocus: () => null };
+  const mirror = await loadMirror();
+  expect(mirror.getAppShareMirror().beginRouteFocus("mac-1")).toBeUndefined();
+});
+
 it.each(["disabled", "rejected", "missing"])(
   "skips direct route admission and the saved Mac read when the Home gate is %s",
   async (mode) => {
