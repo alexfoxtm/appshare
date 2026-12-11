@@ -8,6 +8,8 @@ import type * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import { readPairingAppLink } from "@t3tools/shared/remote";
+
 /**
  * The AppShare embedded network seam.
  *
@@ -113,16 +115,87 @@ export interface AppShareNativeSession {
   readonly onClosed?: (session: string, listener: () => void) => () => void;
 }
 
-/** AppShare pairing: QR/pairing link redemptions return the Mac's stable identity. */
+/** Plain, non-secret copy for the native pairing screen. Native keeps its own defaults for keys it does not get. */
+export type AppSharePairingCopy = Readonly<Record<string, string>>;
+
+/**
+ * What JS may send to the native pairing screen. The caller never sends the QR
+ * payload, the comparison code or an answer: the screen owns all of them.
+ */
+export interface AppSharePairingOptions {
+  readonly selectedPeer?: string;
+  readonly copy?: AppSharePairingCopy;
+}
+
+/**
+ * AppShare pairing: the native screen scans the Mac's code, shows the
+ * six-digit comparison and takes the person's answer. JS receives only the
+ * safe projected envelope or a safe error code.
+ */
 export interface AppShareNativePairing {
-  readonly pair: (pairingUrl: string) => Promise<string>;
+  /** Configuration only, no camera or prompt. Absent, false or throwing means unavailable. */
+  readonly isPairingAvailable?: () => boolean;
+  /** Presents the native screen. Resolves the safe envelope or a safe code as JSON. */
+  readonly scanAndPair?: (options?: AppSharePairingOptions) => Promise<string>;
 }
 
 /** The engine object a native module exposes before JSON encoding is applied. */
-export interface AppShareNativeModule {
+export interface AppShareNativeModule extends AppShareNativePairing {
   readonly call?: (request: string) => Promise<string>;
-  readonly pairing?: AppShareNativePairing;
 }
+
+/**
+ * Whether this build can present the native pairing screen. Both the entry
+ * point and the configuration switch must be present; a switch that is false
+ * or throws is unavailable. This never probes the camera.
+ */
+export const pairingAvailable = (native: AppShareNativePairing | undefined): boolean => {
+  if (
+    typeof native?.scanAndPair !== "function" ||
+    typeof native.isPairingAvailable !== "function"
+  ) {
+    return false;
+  }
+  try {
+    return native.isPairingAvailable() === true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * An AppShare QR offer or deep link (`appshare://network-pair?…`, on any app
+ * channel scheme). It carries the one-use pairing secret, so JS refuses it
+ * instead of forwarding, saving or logging it: pairing happens only inside the
+ * native scan screen.
+ */
+export const isNetworkPairUrl = (value: string): boolean => {
+  try {
+    const url = new URL(value.trim());
+    // The same channel schemes `readPairingAppLink` accepts (shared/remote.ts).
+    return /^appshare(?:-[a-z]+)?:$/.test(url.protocol) && url.host === "network-pair";
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The payload of a nested `appshare://pair?pairingUrl=…` link (bounded), or the
+ * value itself. Used before refusing an AppShare offer, never to redeem one.
+ */
+export const unwrapPairingAppLink = (value: string): string => {
+  let current = value.trim();
+  for (let depth = 0; depth < 3; depth += 1) {
+    const inner = readPairingAppLink(current);
+    if (inner === null) return current;
+    current = inner.trim();
+  }
+  return current;
+};
+
+/** An AppShare network-pair offer, plain or wrapped in nesting app links. */
+export const isNetworkPairInput = (value: string): boolean =>
+  isNetworkPairUrl(unwrapPairingAppLink(value));
 
 /**
  * Builds the seam's bridge from a native module. Returns null when the module
@@ -697,16 +770,29 @@ export interface AppSharePairingResult {
 }
 
 export interface AppSharePairingService {
-  readonly pair: (pairingUrl: string) => Effect.Effect<AppSharePairingResult, AppShareError>;
+  readonly scan: (
+    options?: AppSharePairingOptions,
+  ) => Effect.Effect<AppSharePairingResult, AppShareError>;
 }
 
 export class AppSharePairing extends Context.Service<AppSharePairing, AppSharePairingService>()(
   "@t3tools/client-runtime/connection/appshare/AppSharePairing",
 ) {}
 
+const pairingUnavailable = () =>
+  new AppShareError({
+    op: "scanAndPair",
+    code: "pairing-unavailable",
+    detail: "The AppShare pairing screen is not available in this build.",
+  });
+
 export const makePairingService = (native: AppShareNativePairing): AppSharePairingService => ({
-  pair: Effect.fn("AppSharePairing.pair")(function* (pairingUrl) {
-    const raw = yield* fromNative("pair", () => native.pair(pairingUrl));
+  scan: Effect.fn("AppSharePairing.scan")(function* (options) {
+    // Checked here too: a build can lose the switch after the layer was built.
+    if (!pairingAvailable(native)) {
+      return yield* pairingUnavailable();
+    }
+    const raw = yield* fromNative("scanAndPair", () => native.scanAndPair!(options ?? {}));
     const envelope = decodeEnvelope(raw);
     if (
       envelope === null ||
@@ -717,7 +803,7 @@ export const makePairingService = (native: AppShareNativePairing): AppSharePairi
       envelope.environmentId === undefined
     ) {
       return yield* new AppShareError({
-        op: "pair",
+        op: "scanAndPair",
         code: envelope?.error ?? "invalid-reply",
         detail: "AppShare could not pair with this Mac.",
       });
@@ -738,8 +824,8 @@ export const layerPairingUnavailable = (detail: string) =>
   Layer.succeed(
     AppSharePairing,
     AppSharePairing.of({
-      pair: Effect.fn("AppSharePairing.pair")(() =>
-        Effect.fail(new AppShareError({ op: "pair", code: "bridge-unavailable", detail })),
+      scan: Effect.fn("AppSharePairing.scan")(() =>
+        Effect.fail(new AppShareError({ op: "scanAndPair", code: "bridge-unavailable", detail })),
       ),
     }),
   );
@@ -756,7 +842,7 @@ export const layerFromNative = (native: {
   readonly link: AppShareNativeSession | undefined;
 }) => {
   const bridge = bridgeFromNative(native.engine);
-  const pairing = native.engine?.pairing;
+  const pairing = pairingAvailable(native.engine) ? native.engine : undefined;
   const unavailable = "The AppShare network module is not available in this build.";
   return Layer.mergeAll(
     bridge === null ? layerUnavailable(unavailable) : layerFromBridge(bridge),

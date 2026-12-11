@@ -149,11 +149,12 @@ describe("AppShare connection seam", () => {
     });
   });
 
-  it.effect("pairs through AppShare and returns the Mac's stable identity", () => {
-    const offers: Array<string> = [];
+  it.effect("scans through the native screen and returns the Mac's stable identity", () => {
+    const calls: Array<AppShare.AppSharePairingOptions | undefined> = [];
     const native: AppShare.AppShareNativePairing = {
-      pair: async (offer) => {
-        offers.push(offer);
+      isPairingAvailable: () => true,
+      scanAndPair: async (options) => {
+        calls.push(options);
         return JSON.stringify({
           ok: true,
           peer: "mac-1",
@@ -167,24 +168,111 @@ describe("AppShare connection seam", () => {
       const pairing = yield* AppShare.AppSharePairing.pipe(
         Effect.provide(AppShare.layerPairingFromNative(native)),
       );
-      const offer = "appshare://network-pair?v=1&node=mac-1&pin=482913&secret=s3cret";
-      expect(yield* pairing.pair(offer)).toEqual({
+      expect(yield* pairing.scan({ copy: { cancel: "Cancel" } })).toEqual({
         peer: "mac-1",
         appId: "app-1",
         macKey: "key-1",
         environmentId: "env-1",
       });
-      expect(offers).toEqual([offer]);
+      // Only safe options cross: no QR payload, comparison code or answer.
+      expect(calls).toEqual([{ copy: { cancel: "Cancel" } }]);
     });
+  });
+
+  it.effect("fails closed with no native pairing entry point and never fakes success", () => {
+    const native: AppShare.AppShareNativePairing = { isPairingAvailable: () => true };
+    return Effect.gen(function* () {
+      const pairing = yield* AppShare.AppSharePairing.pipe(
+        Effect.provide(AppShare.layerPairingFromNative(native)),
+      );
+      const error = yield* pairing.scan().pipe(Effect.flip);
+      expect(error.code).toBe("pairing-unavailable");
+    });
+  });
+
+  it.effect("treats a missing, false or throwing availability switch as unavailable", () => {
+    const scanAndPair = async () => JSON.stringify({ ok: true });
+    expect(AppShare.pairingAvailable(undefined)).toBe(false);
+    expect(AppShare.pairingAvailable({ scanAndPair })).toBe(false);
+    expect(AppShare.pairingAvailable({ isPairingAvailable: () => false, scanAndPair })).toBe(false);
+    expect(
+      AppShare.pairingAvailable({
+        isPairingAvailable: () => {
+          throw new Error("not configured");
+        },
+        scanAndPair,
+      }),
+    ).toBe(false);
+    expect(AppShare.pairingAvailable({ isPairingAvailable: () => true, scanAndPair })).toBe(true);
+    return Effect.void;
+  });
+
+  it.effect("keeps pairing unavailable when the native switch is off", () =>
+    Effect.gen(function* () {
+      const pairing = yield* AppShare.AppSharePairing.pipe(
+        Effect.provide(
+          AppShare.layerFromNative({
+            engine: { isPairingAvailable: () => false, scanAndPair: async () => "{}" },
+            link: undefined,
+          }),
+        ),
+      );
+      const error = yield* pairing.scan().pipe(Effect.flip);
+      expect(error.code).toBe("bridge-unavailable");
+    }),
+  );
+
+  it.effect("surfaces a safe native code instead of a synthetic success", () => {
+    const native: AppShare.AppShareNativePairing = {
+      isPairingAvailable: () => true,
+      scanAndPair: async () => JSON.stringify({ ok: false, error: "pairing-unavailable" }),
+    };
+    return Effect.gen(function* () {
+      const pairing = yield* AppShare.AppSharePairing.pipe(
+        Effect.provide(AppShare.layerPairingFromNative(native)),
+      );
+      const error = yield* pairing.scan().pipe(Effect.flip);
+      expect(error.code).toBe("pairing-unavailable");
+    });
+  });
+
+  it.effect("rejects an incomplete pairing envelope", () => {
+    const native: AppShare.AppShareNativePairing = {
+      isPairingAvailable: () => true,
+      scanAndPair: async () =>
+        JSON.stringify({ ok: true, peer: "mac-1", appId: "app-1", environmentId: "env-1" }),
+    };
+    return Effect.gen(function* () {
+      const pairing = yield* AppShare.AppSharePairing.pipe(
+        Effect.provide(AppShare.layerPairingFromNative(native)),
+      );
+      const error = yield* pairing.scan().pipe(Effect.flip);
+      expect(error.code).toBe("invalid-reply");
+    });
+  });
+
+  it.effect("classifies AppShare network-pair offers on every app channel scheme", () => {
+    expect(AppShare.isNetworkPairUrl("appshare://network-pair?v=1&secret=s3cret")).toBe(true);
+    expect(AppShare.isNetworkPairUrl(" appshare-dev://network-pair?secret=s3cret ")).toBe(true);
+    expect(AppShare.isNetworkPairUrl("appshare-preview://network-pair")).toBe(true);
+    expect(AppShare.isNetworkPairUrl("appshare://pair?pairingUrl=https%3A%2F%2Fmac.example")).toBe(
+      false,
+    );
+    expect(AppShare.isNetworkPairUrl("https://mac.example#token=abc")).toBe(false);
+    expect(AppShare.isNetworkPairUrl("")).toBe(false);
+    const wrapped = `appshare://pair?pairingUrl=${encodeURIComponent("appshare://network-pair?secret=s3cret")}`;
+    expect(AppShare.isNetworkPairInput(wrapped)).toBe(true);
+    expect(AppShare.unwrapPairingAppLink(wrapped)).toBe("appshare://network-pair?secret=s3cret");
+    expect(AppShare.isNetworkPairInput("https://mac.example#token=abc")).toBe(false);
+    return Effect.void;
   });
 
   it.effect("composes the whole seam from the engine and the link module", () => {
     const engine: AppShare.AppShareNativeModule = {
       call: async () => JSON.stringify({ ok: true, state: "running", peers: [] }),
-      pairing: {
-        pair: async () =>
-          JSON.stringify({ ok: true, peer: "mac-1", appId: "app-1", environmentId: "env-1" }),
-      },
+      isPairingAvailable: () => true,
+      scanAndPair: async () =>
+        JSON.stringify({ ok: true, peer: "mac-1", appId: "app-1", environmentId: "env-1" }),
     };
     const link: AppShare.AppShareNativeSession = {
       open: async () => JSON.stringify({ ok: true, session: "s1", macKey: "key-1", port: 50123 }),

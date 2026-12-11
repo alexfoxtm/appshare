@@ -1,7 +1,8 @@
 import { AppShareConnection, Connection } from "@t3tools/client-runtime/connection";
 import { ShellSnapshotLoader } from "@t3tools/client-runtime/state/shell";
 import { BoundedThreadSnapshotLoader } from "@t3tools/client-runtime/state/threads";
-import { NativeModules, Platform } from "react-native";
+import { requireOptionalNativeModule } from "expo";
+import { Platform } from "react-native";
 import * as Layer from "effect/Layer";
 import { Atom } from "effect/reactivity";
 
@@ -16,15 +17,18 @@ import * as ConnectionPlatform from "./platform";
 declare const module: { readonly hot?: FoundationHotModule } | undefined;
 
 /**
- * The AppShare embedded network bridge. The Expo module lands with the mirror
- * module; until it is linked, the seam is unavailable and reports a
- * configuration error instead of opening any upstream socket.
+ * The AppShare embedded network bridge. Expo resolves this module only in a
+ * build that linked it; elsewhere the optional lookup returns null and the
+ * seam reports a configuration error instead of opening any upstream socket.
  */
-const nativeAppShareNetwork = (
-  NativeModules as Record<string, AppShareConnection.AppShareNativeModule | undefined>
-).AppShareNetwork;
+const nativeAppShareNetwork =
+  requireOptionalNativeModule<AppShareConnection.AppShareNativeModule>("AppShareNetwork") ??
+  undefined;
 
 export const appShareBridge = AppShareConnection.bridgeFromNative(nativeAppShareNetwork);
+
+/** The native pairing screen is offered only when the module exposes it and its switch is on. */
+export const appSharePairingAvailable = AppShareConnection.pairingAvailable(nativeAppShareNetwork);
 
 const layerAppShare = AppShareConnection.layerFromNative({
   engine: nativeAppShareNetwork,

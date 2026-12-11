@@ -1,3 +1,4 @@
+import { AppShareConnection } from "@t3tools/client-runtime/connection";
 import { readHostedPairingRequest } from "@t3tools/shared/remote";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-react-native";
@@ -75,23 +76,22 @@ export function parsePairingUrl(url: string): { host: string; code: string } {
   }
 }
 
-/**
- * An AppShare embedded offer keeps every query field it arrived with: the node
- * id, the TLS fingerprint and the one-use secret. Rebuilding it through
- * `parsePairingUrl` would clear the query and make it unredeemable.
- */
-export function readAppSharePairingOffer(entered: string): string | null {
-  const trimmed = entered.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "appshare:" ? trimmed : null;
-  } catch {
-    return null;
-  }
+/** Unwraps `appshare://pair?pairingUrl=…` links (bounded) to the payload they carry. */
+export function unwrapPairingInput(value: string): string {
+  return AppShareConnection.unwrapPairingAppLink(value);
 }
 
-export function extractPairingUrlFromQrPayload(payload: string): string {  const trimmed = payload.trim();
+/**
+ * An AppShare QR offer, pasted or deep-linked, wrapped or not. It carries the
+ * one-use pairing secret, so the UI refuses it and points at the native scan:
+ * it is never forwarded, saved, logged or turned into an operation key.
+ */
+export function isAppShareNetworkPairInput(value: string): boolean {
+  return AppShareConnection.isNetworkPairInput(value);
+}
+
+export function extractPairingUrlFromQrPayload(payload: string): string {
+  const trimmed = payload.trim();
   if (!trimmed) {
     throw new PairingQrPayloadEmptyError({});
   }
