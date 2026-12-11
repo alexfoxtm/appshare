@@ -7,8 +7,8 @@ import sill.protocol.NetBridge
 import sill.protocol.NetError
 import sill.protocol.Tls
 import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 
 /** A live `appshare/1` socket to one authenticated Mac, released exactly once. */
 class DialedSession internal constructor(
@@ -30,9 +30,11 @@ class DialedSession internal constructor(
  *
  * Reads an existing device identity only: a missing key (a restore from
  * backup) is `identity-unavailable`, never a newly minted key. One attempt is
- * active at a time; a newer dial cancels the older pending one. The bridge
- * proof, the Mac pin and the socket never cross into JavaScript. The caller
- * owns the returned session and must release it.
+ * active per peer; a newer dial for the same peer cancels the older pending
+ * one, and a stop/logout/reset cancels all. The engine dial is bounded by this
+ * attempt's deadline, so a replacement never waits on an unbounded
+ * `Future.get`. The bridge proof, the Mac pin and the socket never cross into
+ * JavaScript. The caller owns the returned session and must release it.
  */
 class SessionDialer(
   private val store: PairedMacs,
@@ -40,8 +42,9 @@ class SessionDialer(
   private val engine: PairingEngine,
   private val schedule: DeadlineScheduler = DeadlineScheduler.default,
   private val deadlineMs: Long = DIAL_DEADLINE_MS,
+  private val now: () -> Long = System::currentTimeMillis,
 ) {
-  private val pending = AtomicReference<DialAttempt?>()
+  private val pending = ConcurrentHashMap<String, DialAttempt>()
 
   fun dial(peer: String): DialedSession {
     val mac = store.find(peer) ?: throw NetError("not-paired")
@@ -49,10 +52,12 @@ class SessionDialer(
     val device = identity() ?: throw NetError("identity-unavailable")
 
     val attempt = DialAttempt()
-    pending.getAndSet(attempt)?.cancel()
-    attempt.deadline = schedule.schedule(deadlineMs) { attempt.cancel() }
+    pending.put(peer, attempt)?.cancel()
+    attempt.deadline = schedule.schedule(deadlineMs) { attempt.deadlineReached() }
     try {
-      val bridge = engine.dial(node) ?: throw NetError("no-path")
+      val remaining = (attempt.deadlineAt - now()).coerceAtLeast(1)
+      val bridge = engine.dial(node, remaining)
+        ?: throw NetError(if (attempt.timedOut.get()) "timeout" else "no-path")
       attempt.attachBridge(bridge)
       val raw = LoopbackDial.open(bridge.port, bridge.proof, Tls.EMBEDDED_HANDSHAKE_MS)
       attempt.attachSocket(raw)
@@ -64,14 +69,29 @@ class SessionDialer(
         Tls.EMBEDDED_HANDSHAKE_MS,
       )
       attempt.replaceSocket(connection.socket)
+      // Claim the slot before going live: a newer dial that already replaced
+      // this attempt must not receive a socket that attempt will close.
+      if (!pending.remove(peer, attempt)) {
+        attempt.release()
+        throw NetError("cancelled")
+      }
       attempt.established()
-      pending.compareAndSet(attempt, null)
       return DialedSession(connection.socket) { attempt.release() }
     } catch (error: Exception) {
+      pending.remove(peer, attempt)
       attempt.release()
-      if (attempt.cancelled.get()) throw NetError("cancelled")
-      throw error
+      throw when {
+        attempt.timedOut.get() -> NetError("timeout")
+        attempt.cancelled.get() -> NetError("cancelled")
+        else -> error
+      }
     }
+  }
+
+  /** Cancels every pending dial (engine stop, logout or pairing reset). */
+  fun cancelPending() {
+    for (attempt in pending.values) attempt.cancel()
+    pending.clear()
   }
 
   /**
@@ -82,7 +102,9 @@ class SessionDialer(
   private inner class DialAttempt {
     private val lock = Any()
     val cancelled = AtomicBoolean(false)
-    private var released = false
+    val timedOut = AtomicBoolean(false)
+    private val released = AtomicBoolean(false)
+    val deadlineAt: Long = now() + deadlineMs
     private var socket: Socket? = null
     private var bridge: NetBridge? = null
 
@@ -91,7 +113,7 @@ class SessionDialer(
 
     fun attachBridge(next: NetBridge) {
       synchronized(lock) {
-        if (released || cancelled.get()) {
+        if (released.get()) {
           next.wipe()
           engine.release(next.handle)
           throw NetError("cancelled")
@@ -102,7 +124,7 @@ class SessionDialer(
 
     fun attachSocket(next: Socket) {
       synchronized(lock) {
-        if (released) {
+        if (released.get()) {
           try { next.close() } catch (_: Exception) {}
           throw NetError("cancelled")
         }
@@ -113,7 +135,7 @@ class SessionDialer(
     /** The TLS socket wraps the same connection; the raw handle is not closed here. */
     fun replaceSocket(next: Socket) {
       synchronized(lock) {
-        if (released) {
+        if (released.get()) {
           try { next.close() } catch (_: Exception) {}
           throw NetError("cancelled")
         }
@@ -121,12 +143,18 @@ class SessionDialer(
       }
     }
 
-    /** The session is live: the dial deadline no longer applies. */
+    /** The session is live: the deadline no longer applies and nothing may cancel it. */
     fun established() {
       synchronized(lock) {
+        if (released.get()) throw NetError("cancelled")
         deadline?.close()
         deadline = null
       }
+    }
+
+    fun deadlineReached() {
+      timedOut.set(true)
+      cancel()
     }
 
     fun cancel() {
@@ -135,9 +163,8 @@ class SessionDialer(
     }
 
     fun release() {
+      if (!released.compareAndSet(false, true)) return
       synchronized(lock) {
-        if (released) return
-        released = true
         deadline?.close()
         deadline = null
         try { socket?.close() } catch (_: Exception) {}

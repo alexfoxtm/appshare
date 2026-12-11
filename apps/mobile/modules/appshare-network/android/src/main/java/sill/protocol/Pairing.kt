@@ -239,15 +239,21 @@ object Pairing {
      */
     fun pairWithLink(bridge: NetBridge, identity: DeviceIdentity, deviceName: String, model: String?,
                      link: PairLink, compare: ((PairComparison) -> Unit)? = null,
-                     persist: ((PairedMac) -> Unit)? = null): Pair<PairedMac?, PairResult> {
+                     persist: ((PairedMac) -> Unit)? = null,
+                     beforeSend: (() -> Unit)? = null,
+                     onRawSocket: ((java.net.Socket) -> Unit)? = null,
+                     handshakeTimeoutMs: Int = Tls.EMBEDDED_HANDSHAKE_MS): Pair<PairedMac?, PairResult> {
         return redeeming(link.secret, persist) {
-            val raw = LoopbackDial.open(bridge.port, bridge.proof, Tls.EMBEDDED_HANDSHAKE_MS)
+            val raw = LoopbackDial.open(bridge.port, bridge.proof, handshakeTimeoutMs)
             try {
-                val conn = Tls.handshake(raw, identity, Tls.PAIRING_ALPN, link.fingerprint, Tls.EMBEDDED_HANDSHAKE_MS)
+                // Ownership hook: the attempt registers the one socket it owns
+                // before TLS, so a cancel can close it.
+                onRawSocket?.invoke(raw)
+                val conn = Tls.handshake(raw, identity, Tls.PAIRING_ALPN, link.fingerprint, handshakeTimeoutMs)
                 conn.socket.use { s ->
                     val macFp = conn.macFingerprint ?: throw Failed("no Mac key")
                     if (!Crypto.equal(macFp, link.fingerprint)) throw Failed("The Mac's key does not match the code.")
-                    prove(s, "qr", link.secret, macFp, identity, deviceName, model, compare)
+                    prove(s, "qr", link.secret, macFp, identity, deviceName, model, compare, beforeSend)
                 }
             } catch (e: Exception) {
                 try { raw.close() } catch (_: Exception) {}
@@ -311,11 +317,18 @@ object Pairing {
      * may take up to a minute. Don't Match ends in [Declined], never in a saved Mac.
      */
     internal fun prove(s: java.net.Socket, method: String, key: ByteArray, macFp: ByteArray, identity: DeviceIdentity,
-                      deviceName: String, model: String?, compare: ((PairComparison) -> Unit)?): Pair<PairedMac?, PairResult> {
+                      deviceName: String, model: String?, compare: ((PairComparison) -> Unit)?,
+                      beforeSend: (() -> Unit)? = null): Pair<PairedMac?, PairResult> {
         val out = s.getOutputStream()
         val proof = PairingProof.deviceProof(key, identity.fingerprint, macFp)
-        out.write(Wire.encodeJson(Kind.PAIR_REQUEST, requestMap(method, B64u.encode(proof), deviceName, model, compare != null)))
-        out.flush()
+        try {
+            // The ownership gate re-checks the attempt immediately before proof_D leaves.
+            beforeSend?.invoke()
+            out.write(Wire.encodeJson(Kind.PAIR_REQUEST, requestMap(method, B64u.encode(proof), deviceName, model, compare != null)))
+            out.flush()
+        } finally {
+            proof.fill(0)
+        }
         val line = compare?.let {
             PairComparison(PairingCompareCode.code(PairingProof.macProof(key, macFp, identity.fingerprint)), out, s).also(it)
         }

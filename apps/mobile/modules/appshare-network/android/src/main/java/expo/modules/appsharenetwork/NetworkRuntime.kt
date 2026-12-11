@@ -23,10 +23,11 @@ import java.util.concurrent.Executors
  * the saved Macs and the device key.
  *
  * JavaScript reaches only the safe surface: `call` (the management
- * allowlist), `getMacs`, `pairingState`, `acceptComparison`,
- * `declineComparison`, `cancelPairing`, `forgetPairing`, `resetPairings`.
- * QR intake is native-only through [startNativePairing]; no Expo function
- * takes a pairing URL and no bridge token or handle enters JavaScript.
+ * allowlist), `getMacs` and `pairingState`, plus `forgetPairing` and
+ * `resetPairings`. QR intake and the comparison votes are native-only:
+ * the scanner/confirmation screen calls [startNativePairing],
+ * [acceptComparison], [declineComparison] and [cancelPairing] in-process.
+ * No pairing URL, secret, bridge token or handle enters JavaScript.
  */
 class NetworkRuntime private constructor(context: Context) : PairingEngine {
   private val app = context.applicationContext
@@ -66,25 +67,29 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
     displayName = Build.MODEL,
   )
 
-  private val coordinator = PairingCoordinator(
-    executor = pairingExecutor,
-    exchange = { invite, compare, persist ->
-      PairingExchange(
-        engine = this,
-        identity = { keys.identity() },
-        deviceName = deviceName,
-        model = model,
-      ).redeem(invite, compare, persist)
-    },
-    persist = { mac -> store.save(mac) },
-    publish = { state -> onPairingState?.invoke(state) },
-    answers = answerExecutor,
-  )
-
   private val dialer = SessionDialer(
     store = store,
     identity = { keys.identityIfPresent() },
     engine = this,
+  )
+
+  private val coordinator = PairingCoordinator(
+    executor = pairingExecutor,
+    exchange = { invite, compare, persist, io ->
+      PairingExchange(
+        engine = this,
+        deviceName = deviceName,
+        model = model,
+      ).redeem(invite, compare, persist, io)
+    },
+    persist = { mac -> store.save(mac) },
+    identity = { keys.identity() },
+    publish = { state -> onPairingState?.invoke(state) },
+    releaseBridge = { bridge ->
+      bridge.wipe()
+      release(bridge.handle)
+    },
+    answers = answerExecutor,
   )
 
   init {
@@ -111,22 +116,32 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
 
   override fun status(): NetStatus = snapshotStatus()
 
-  override fun dial(peerId: String): NetBridge? = controller.dial(peerId)
+  override fun dial(peerId: String, timeoutMs: Long): NetBridge? = controller.dial(peerId, timeoutMs)
 
   override fun release(handle: String) = controller.release(handle)
 
-  // MARK: - Native scanner intake (never JavaScript)
+  // MARK: - Native scanner / confirmation interface (never JavaScript)
 
   /**
    * Starts one redemption from an already parsed, natively scanned invite.
-   * [selectedPeer] is the Mac the person chose; a different node in the code
-   * is refused, as is an expired held offer. Consent is the caller's UI: this
-   * seam is only reachable from native code after the person confirmed.
+   * [selectedPeer] is the Mac the person chose in the native screen; a
+   * different node in the code is refused, as is an expired held offer.
+   * Consent is the caller's UI: this seam is only reachable from native code
+   * after the person confirmed.
    */
-  fun startNativePairing(invite: NetworkPairInvite, selectedPeer: String?): Boolean {
-    val label = selectedPeer?.let { peer -> store.find(peer)?.name } ?: selectedPeer ?: invite.nodeID
+  fun startNativePairing(invite: NetworkPairInvite, selectedPeer: String): Boolean {
+    val label = store.find(selectedPeer)?.name ?: selectedPeer
     return coordinator.start(invite, selectedPeer, label)
   }
+
+  /** Codes Match for the displayed attempt; true only once the decision is recorded. */
+  fun acceptComparison(attemptId: Long): Boolean = coordinator.accept(attemptId)
+
+  /** Don't Match for the displayed attempt; the decision is recorded before the ack. */
+  fun declineComparison(attemptId: Long): Boolean = coordinator.decline(attemptId)
+
+  /** Cancels one displayed attempt (or the current one when null). */
+  fun cancelPairing(attemptId: Long? = null): Boolean = coordinator.cancel(attemptId)
 
   // MARK: - JavaScript surface
 
@@ -152,17 +167,15 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
 
   fun pairingStateJson(): String = Json.write(coordinator.snapshot().toMap())
 
-  fun acceptComparison(): Boolean = coordinator.accept()
-
-  fun declineComparison(): Boolean = coordinator.decline()
-
-  fun cancelPairing(): Boolean = coordinator.cancel()
-
   fun forgetPairing(peer: String): String =
     Json.write(coordinator.forget(peer) { store.forget(peer) })
 
-  fun resetPairings(): String =
-    Json.write(coordinator.reset(clear = { store.forgetAll() }, forgetKey = { keys.delete() }))
+  fun resetPairings(): String {
+    dialer.cancelPending()
+    return Json.write(
+      coordinator.reset(clear = { store.forgetAll() }, forgetKey = { keys.delete() }),
+    )
+  }
 
   /** Mirror's native seam: pinned session to [peer], released exactly once by the caller. */
   fun dialSession(peer: String): DialedSession = dialer.dial(peer)
@@ -182,11 +195,15 @@ class NetworkRuntime private constructor(context: Context) : PairingEngine {
     }
     "stop" -> {
       authURL = null
+      coordinator.cancelAll("stopped")
+      dialer.cancelPending()
       controller.background()
       acknowledged()
     }
     "logout" -> {
       authURL = null
+      coordinator.cancelAll("logged-out")
+      dialer.cancelPending()
       controller.logout()
       acknowledged()
     }
