@@ -24,6 +24,7 @@ declare const module: { readonly hot?: FoundationHotModule } | undefined;
 const nativeAppShareNetwork =
   requireOptionalNativeModule<AppShareConnection.AppShareNativeModule>("AppShareNetwork") ??
   undefined;
+const nativeGetMacs = nativeAppShareNetwork?.getMacs;
 
 export const appShareBridge = AppShareConnection.bridgeFromNative(nativeAppShareNetwork);
 
@@ -34,6 +35,7 @@ export const isAppSharePairingAvailable = (): boolean =>
 const layerAppShare = AppShareConnection.layerFromNative({
   engine: nativeAppShareNetwork,
   link: appShareLink(),
+  macs: nativeGetMacs === undefined ? undefined : () => nativeGetMacs(),
 });
 export { layerAppShare };
 
