@@ -49,6 +49,13 @@ export function SettingsAppearanceRouteScreen() {
             onValueChange={(value) => void savePreferences({ usageLimitsShowUsed: value })}
           />
         </SettingsSection>
+        <SettingsSection>
+          <SettingsRow
+            icon="info.circle"
+            label={gt`Open source licenses`}
+            target="SettingsOpenSourceLicenses"
+          />
+        </SettingsSection>
       </ScrollView>
     </SettingsScreen>
   );
