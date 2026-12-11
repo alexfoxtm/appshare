@@ -54,6 +54,11 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var didDeliverInitial = false
   private var pendingFrame: Triple<Int, MirrorGeometry.Size, MirrorSession.ShareTarget>? = null
   private var surfaceController: MirrorSurfaceController? = null
+  /** The callbacks this view installed, so a stale teardown clears only its own. */
+  private var installedFirstFrame: ((Int, MirrorGeometry.Size, MirrorSession.ShareTarget) -> Unit)? = null
+  private var installedSizeChanged: ((Int, MirrorGeometry.Size) -> Unit)? = null
+  private var installedShareEnded: (() -> Unit)? = null
+  private var installedPointerRelease: (() -> ByteArray?)? = null
   private var strokeMode = StrokeMode.NONE
   private var strokeZoom = MirrorGeometry.MIN_ZOOM
   private var strokePan = MirrorGeometry.Point.ZERO
@@ -88,7 +93,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     // Registration only. Nothing is applied or emitted here: the pane can
     // still be 0×0, and a cover computed now would stick at 1 under the
     // fit-first rule. The first real layout delivers once, in order.
-    session.onFirstFrame = { id, size, target ->
+    val firstFrame: (Int, MirrorGeometry.Size, MirrorSession.ShareTarget) -> Unit = { id, size, target ->
       if (pane.width > 0 && pane.height > 0) {
         pendingFrame = null
         applyFirstFrame(id, size, target)
@@ -98,9 +103,17 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         pendingFrame = Triple(id, size, target)
       }
     }
-    session.onPictureSizeChanged = { id, size -> applyPictureSizeChanged(id, size) }
-    session.onShareEnded = { clearPicture() }
-    session.onCapturePointerRelease = { capturePointerRelease() }
+    installedFirstFrame = firstFrame
+    session.onFirstFrame = firstFrame
+    val sizeChanged: (Int, MirrorGeometry.Size) -> Unit = { id, size -> applyPictureSizeChanged(id, size) }
+    installedSizeChanged = sizeChanged
+    session.onPictureSizeChanged = sizeChanged
+    val shareEnded: () -> Unit = { clearPicture() }
+    installedShareEnded = shareEnded
+    session.onShareEnded = shareEnded
+    val pointerRelease: () -> ByteArray? = { capturePointerRelease() }
+    installedPointerRelease = pointerRelease
+    session.onCapturePointerRelease = pointerRelease
     // A re-attach with unchanged bounds runs no layout: consume here what
     // the layout pass would, emitting at most once.
     deliverForLayout(paneChanged = false)
@@ -109,10 +122,16 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   fun detach() {
     // pendingFrame is kept: it belongs to this view instance and
     // applyFirstFrame revalidates it against the live share on re-attach.
-    session.onFirstFrame = null
-    session.onPictureSizeChanged = null
-    session.onShareEnded = null
-    session.onCapturePointerRelease = null
+    // Each listener is cleared only when it is still this view's: a stale
+    // view teardown must not clear a newer view's callbacks.
+    if (session.onFirstFrame === installedFirstFrame) session.onFirstFrame = null
+    if (session.onPictureSizeChanged === installedSizeChanged) session.onPictureSizeChanged = null
+    if (session.onShareEnded === installedShareEnded) session.onShareEnded = null
+    if (session.onCapturePointerRelease === installedPointerRelease) session.onCapturePointerRelease = null
+    installedFirstFrame = null
+    installedSizeChanged = null
+    installedShareEnded = null
+    installedPointerRelease = null
   }
 
   override fun onAttachedToWindow() {
@@ -137,6 +156,21 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   // MARK: - State
+
+  /**
+   * A true render on this view's own Surface attachment under the current
+   * grant. The session emits a first frame only for a pending grant, and a
+   * same-size rehost just advances its sequence, so a replacement view would
+   * never become ready. The caller is the grant bridge's render notification,
+   * already scoped to this attachment and grant; the frame id is revalidated
+   * here against the live share before anything is announced.
+   */
+  fun onRendered() {
+    val last = session.lastFrame ?: return
+    if (MirrorGeometry.isDrawable(pane, last.second)) {
+      applyFirstFrame(last.first, last.second, last.third)
+    }
+  }
 
   private fun applyFirstFrame(id: Int, size: MirrorGeometry.Size, target: MirrorSession.ShareTarget) {
     // Discarded when the share ended or was replaced while this callback was
