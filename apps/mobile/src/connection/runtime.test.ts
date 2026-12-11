@@ -41,7 +41,7 @@ const shared = vi.hoisted(() => ({
   wakeups: undefined as unknown,
   lastSession: "",
   wakeupSubscribers: 0,
-  deliveries: [] as Array<string>,
+  deliveries: [] as Array<Array<string>>,
 }));
 
 vi.mock("react-native", () => ({
@@ -303,13 +303,18 @@ vi.mock("./platform", async () => {
       Layer.succeed(
         Wakeups.ConnectionWakeups,
         Wakeups.ConnectionWakeups.of({
-          changes: Stream.fromPubSub(wakeups).pipe(
-            Stream.onStart(
-              Effect.sync(() => {
-                shared.wakeupSubscribers += 1;
-              }),
-            ),
-            Stream.tap((reason) => Effect.sync(() => shared.deliveries.push(reason))),
+          // Each consumer acquires its own subscription before it is counted
+          // ready, and records deliveries against that subscription.
+          changes: Stream.unwrap(
+            Effect.gen(function* () {
+              const subscription = yield* PubSub.subscribe(wakeups);
+              const record: Array<string> = [];
+              shared.deliveries.push(record);
+              shared.wakeupSubscribers += 1;
+              return Stream.fromSubscription(subscription).pipe(
+                Stream.tap((reason) => Effect.sync(() => record.push(reason))),
+              );
+            }),
           ),
         }),
       ),
@@ -468,9 +473,11 @@ describe("mobile connection runtime", () => {
         yield* awaitCondition(
           "wakeup deliveries",
           () =>
-            shared.deliveries.filter((reason) => reason === "application-active-long").length >=
-              2 &&
-            shared.deliveries.filter((reason) => reason === "network-changed").length >= 2,
+            shared.deliveries.filter(
+              (record) =>
+                record.includes("application-active-long") &&
+                record.includes("network-changed"),
+            ).length >= 2,
         );
         yield* TestClock.adjust("1 hour");
         expect(shared.opens).toHaveLength(1);
