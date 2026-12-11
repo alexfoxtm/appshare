@@ -96,8 +96,7 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
   private class PendingShare(
     val id: UUID,
     val generation: Int,
-    val target: String,
-    val request: MirrorViewerModeRequest?,
+    val request: MirrorViewerModeRequest,
     val deadline: Long,
     val deferred: CompletableDeferred<Unit>,
     val timeout: Job,
@@ -117,7 +116,7 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private val shareMutex = Mutex()
-  private var connectEpoch = 0
+  @Volatile private var connectEpoch = 0
   private var closing = false
   private var link: MirrorLink? = null
   private var transportTurn: Deferred<Result<Map<String, String>>>? = null
@@ -126,13 +125,12 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
   private var frameId = 0
   private var pendingShare: PendingShare? = null
   private var pendingRegrant: PendingRegrant? = null
-  @Volatile private var runningPicture: PictureGrant? = null
+  private var runningPicture: PictureGrant? = null
   private var pictureSequence: Long? = null
   private var windowList: MirrorWindowList? = null
   private var reservedGeneration: String? = null
-  private var pane = MirrorGeometry.Size.ZERO
-  private var localCursor = true
-  private var fps = 60
+  private var desiredViewport: MirrorViewportMessage? = null
+  private var committedViewport: MirrorViewportMessage? = null
 
   suspend fun connect(macId: String, macName: String): Map<String, String> {
     val transport = transport ?: throw error("notConnected")
@@ -246,6 +244,7 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
     runningPicture = null
     lastFrame = null
     pictureSequence = null
+    committedViewport = null
     share = Share.None
     sources = Sources()
     settleShareLocked(failure)
@@ -270,10 +269,7 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
     val modes = list?.viewerModes
     shareMutex.withLock {
       if (connectEpoch != inbound.owner) return
-      val hasNegotiatedShare = runningPicture != null || pendingShare?.request != null
-      if (eligibility.share == MirrorEligibility.Share.NONE ||
-        (hasNegotiatedShare && eligibility.share != MirrorEligibility.Share.VIEWER_MODE)
-      ) {
+      if (modes == null || eligibility.share != MirrorEligibility.Share.VIEWER_MODE) {
         windowList = null
         reservedGeneration = null
         if (pendingShare != null || runningPicture != null) {
@@ -284,13 +280,12 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
         return
       }
       windowList = list
-      if (modes?.generation != reservedGeneration) reservedGeneration = null
-      if (modes != null) applyHostStateLocked(modes, inbound.owner)
+      if (modes.generation != reservedGeneration) reservedGeneration = null
+      applyHostStateLocked(modes, inbound.owner)
       if (connectEpoch != inbound.owner) return
       sources = Sources(
         screenOffered = true, displayId = eligibility.displayId, displays = eligibility.displays,
         canControl = eligibility.canControl, inputPaused = eligibility.inputPaused,
-        windowOffered = eligibility.windowOffered,
       )
     }
   }
@@ -298,11 +293,10 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
   private fun applyHostStateLocked(modes: MirrorViewerModeState, owner: Int) {
     val mirror = modes.mirror.takeIf { modes.active == "mirror" }
     val pending = pendingShare
-    val request = pending?.request
-    if (pending != null && request != null && pending.sent &&
-      beforeDeadline(pending.deadline) && modes.generation != request.generation
+    if (pending != null && pending.sent &&
+      beforeDeadline(pending.deadline) && modes.generation != pending.request.generation
     ) {
-      if (mirror != null && matches(mirror, request)) {
+      if (mirror != null && matches(mirror, pending.request)) {
         val grant = pending.grant
         if (grant != null && mirror.pictureScope != grant.scope) {
           closeConnectionLocked(owner, "refused", failure = error("notOffered"))
@@ -316,7 +310,11 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
           return
         }
         settleShareLocked(error("notOffered"))
-        if (runningPicture == null) share = Share.None
+        if (runningPicture == null) {
+          share = Share.None
+        } else {
+          enqueueViewportLocked(replay = true)
+        }
       } else if (pending.grant != null) {
         closeConnectionLocked(owner, "refused", failure = error("notOffered"))
         return
@@ -345,40 +343,31 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
   suspend fun shareScreen(displayId: String?, control: Boolean? = null) =
     performShareOperation { id, deferred ->
       if (link == null) throw error("notConnected")
-      val list = windowList ?: throw error("notOffered")
-      when (mirrorEligibility(list).share) {
-        MirrorEligibility.Share.NONE -> throw error("notOffered")
-        MirrorEligibility.Share.LEGACY_DESKTOP -> {
-          if (displayId != null || control == true) throw error("notOffered")
-          beginShareLocked(id, "screen", MirrorWireKind.SELECT_SOURCE, MirrorStreamSource.Desktop.payload(), deferred)
-        }
-        MirrorEligibility.Share.VIEWER_MODE -> {
-          val request = mirrorViewerModeRequest(list, displayId, control ?: false) ?: throw error("notOffered")
-          if (reservedGeneration == request.generation) throw error("notOffered")
-          val modes = list.viewerModes
-          val mirror = modes?.mirror
-          val picture = runningPicture
-          if (picture != null && modes?.active == "mirror" && mirror?.pictureScope == picture.scope &&
-            request.display == mirror.display
-          ) {
-            if (pendingShare != null || pendingRegrant != null) throw error("notOffered")
-            reservedGeneration = request.generation
-            beginRegrantLocked(id, request, picture, deferred)
-          } else {
-            reservedGeneration = request.generation
-            beginShareLocked(id, "screen", MirrorWireKind.VIEWER_MODE_REQUEST, request.payload(), deferred, request)
-          }
-        }
+      val list = windowList?.takeIf { mirrorEligibility(it).share == MirrorEligibility.Share.VIEWER_MODE }
+        ?: throw error("notOffered")
+      val request = mirrorViewerModeRequest(list, displayId, control ?: false) ?: throw error("notOffered")
+      if (reservedGeneration == request.generation) throw error("notOffered")
+      val modes = list.viewerModes
+      val mirror = modes?.mirror
+      val picture = runningPicture
+      if (picture != null && modes?.active == "mirror" && mirror?.pictureScope == picture.scope &&
+        request.display == mirror.display
+      ) {
+        if (pendingShare != null || pendingRegrant != null) throw error("notOffered")
+        reservedGeneration = request.generation
+        beginRegrantLocked(id, request, picture, deferred)
+      } else {
+        reservedGeneration = request.generation
+        beginShareLocked(id, request, deferred)
       }
     }
 
-  suspend fun shareWindow(offerId: String, choiceId: String) = shareWindow(MirrorWireKind.WINDOW_PICKER)
+  suspend fun shareWindow(offerId: String, choiceId: String) {
+    throw error("notOffered")
+  }
 
-  suspend fun shareWindowId(windowId: Int) = shareWindow(MirrorWireKind.SELECT_SOURCE)
-
-  private suspend fun shareWindow(kind: MirrorWireKind) = performShareOperation { id, deferred ->
-    if (link == null) throw error("notConnected")
-    beginShareLocked(id, "window", kind, null, deferred)
+  suspend fun shareWindowId(windowId: Int) {
+    throw error("notOffered")
   }
 
   private suspend fun performShareOperation(admit: (UUID, CompletableDeferred<Unit>) -> Unit) {
@@ -405,8 +394,7 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
   }
 
   private fun beginShareLocked(
-    id: UUID, target: String, kind: MirrorWireKind, payload: ByteArray?,
-    deferred: CompletableDeferred<Unit>, request: MirrorViewerModeRequest? = null,
+    id: UUID, request: MirrorViewerModeRequest, deferred: CompletableDeferred<Unit>,
   ) {
     settleRegrantLocked(error("superseded"))
     settleShareLocked(error("superseded"))
@@ -423,16 +411,12 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
         }
       }
     }
-    pendingShare = PendingShare(id, shareGeneration, target, request, deadline, deferred, timeout)
-    if (runningPicture == null) share = Share.Starting(target)
-    enqueueWriteLocked(kind, payload, authorize = { committing ->
+    pendingShare = PendingShare(id, shareGeneration, request, deadline, deferred, timeout)
+    if (runningPicture == null) share = Share.Starting("screen")
+    enqueueWriteLocked(MirrorWireKind.VIEWER_MODE_REQUEST, request.payload(), authorize = { committing ->
       val pending = pendingShare
-      val current = windowList
       if (pending?.id != id || pending.sent || !beforeDeadline(pending.deadline) ||
-        (pending.request != null && pending.request.generation != current?.viewerModes?.generation)
-      ) return@enqueueWriteLocked false
-      if (kind == MirrorWireKind.SELECT_SOURCE && target == "screen" &&
-        current?.let(::mirrorEligibility)?.share != MirrorEligibility.Share.LEGACY_DESKTOP
+        pending.request.generation != windowList?.viewerModes?.generation
       ) return@enqueueWriteLocked false
       if (committing) pending.sent = true
       true
@@ -517,15 +501,15 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
       if (pictureGrantLocked(grant.owner) != grant || sequence < 0 ||
         !size.width.isFinite() || !size.height.isFinite() || size.width <= 0 || size.height <= 0
       ) return
-      val pending = pendingShare
-      if (pending != null) {
-        val target = if (pending.target == "window") ShareTarget.WINDOW else ShareTarget.SCREEN
+      if (pendingShare != null) {
+        val target = ShareTarget.SCREEN
         val id = frameId++
         runningPicture = grant
         pictureSequence = sequence
         lastFrame = Triple(id, size, target)
-        share = sharing(target, size)
+        share = Share.SharingScreen(size)
         settleShareLocked(null)
+        enqueueViewportLocked(replay = true)
         scope.launch(Dispatchers.Main) { onFirstFrame?.invoke(id, size, target) }
       } else {
         val last = lastFrame ?: return
@@ -544,13 +528,23 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
     if (target == ShareTarget.WINDOW) Share.SharingWindow("", "", size) else Share.SharingScreen(size)
 
   fun paneDidChange(pane: MirrorGeometry.Size, fps: Int, localCursor: Boolean) {
-    val changed = pane != this.pane || fps != this.fps || localCursor != this.localCursor
-    this.pane = pane
-    this.fps = fps
-    this.localCursor = localCursor
-    if (!changed) return
-    val picture = runningPicture ?: return
+    val owner = connectEpoch
     val message = mirrorViewportMessage(pane, localCursor, fps) ?: return
+    scope.launch {
+      shareMutex.withLock {
+        if (connectEpoch != owner || desiredViewport == message) return@withLock
+        desiredViewport = message
+        enqueueViewportLocked()
+      }
+    }
+  }
+
+  private fun enqueueViewportLocked(replay: Boolean = false) {
+    if (replay) committedViewport = null
+    if (pendingShare != null) return
+    val picture = runningPicture ?: return
+    val message = desiredViewport ?: return
+    if (committedViewport == message) return
     val payload = JSONObject()
       .put("width", message.width)
       .put("height", message.height)
@@ -558,14 +552,13 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
       .put("fps", message.fps)
       .toString()
       .toByteArray()
-    scope.launch(Dispatchers.Main) {
-      shareMutex.withLock {
-        if (pendingShare != null || runningPicture != picture) return@withLock
-        enqueueWriteLocked(MirrorWireKind.VIEWPORT, payload, authorize = { _ ->
-          pendingShare == null && pictureGrantLocked(picture.owner) == picture
-        })
-      }
-    }
+    enqueueWriteLocked(MirrorWireKind.VIEWPORT, payload, authorize = { committing ->
+      if (pendingShare != null || pictureGrantLocked(picture.owner) != picture ||
+        desiredViewport != message || committedViewport == message
+      ) return@enqueueWriteLocked false
+      if (committing) committedViewport = message
+      true
+    })
   }
 
   // Input remains disabled until the authenticated control and surface scopes are wired.

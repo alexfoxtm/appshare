@@ -302,11 +302,9 @@ data class MirrorEligibility(
 }
 
 /**
- * The one eligibility rule. A locked or off-console Mac offers nothing. A
- * viewer-mode list offers Mirror only with a current generation and a valid
- * Mirror grant. A list with no viewer modes is legacy only when it is not
- * scoped: a scoped list without them is locked, remote or unpaired, and its
- * kind 6 needs the recipient's current grant.
+ * Classifies the host catalog. Mirror sessions admit only the viewer-mode
+ * result. A locked or off-console Mac offers nothing, and a scoped list
+ * without viewer modes cannot be treated as a legacy Desktop offer.
  */
 fun mirrorEligibility(list: MirrorWindowList): MirrorEligibility {
   if (list.locked == true || list.offConsole == true) return MirrorEligibility()
@@ -386,14 +384,19 @@ sealed interface MirrorInput {
  */
 interface MirrorLink {
   suspend fun send(kind: MirrorWireKind, payload: ByteArray?, authorize: suspend () -> Boolean)
+  /**
+   * Revoke this link and cancel its queued writes before returning within
+   * the adapter's bounded close deadline. Safe to call more than once.
+   */
   suspend fun close()
 }
 
 interface MirrorTransport {
   /**
-   * Authenticate and send hello first. Each bounded open binds its callbacks
-   * to this socket and owner, in wire order. Success returns a new link.
-   * A failed open cleans up its own socket.
+   * Open an authenticated, paired LAN session. Send hello first with Mirror
+   * negotiation enabled and automatic Control omitted. Each bounded open binds
+   * its callbacks to this socket and owner, in wire order. Success returns a new
+   * link. A failed open cleans up its own socket.
    */
   suspend fun open(
     macId: String,

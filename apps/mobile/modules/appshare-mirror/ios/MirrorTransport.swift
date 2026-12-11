@@ -178,11 +178,9 @@ struct MirrorEligibility: Equatable {
   var windowOffered = false
 }
 
-/// The one eligibility rule. A locked or off-console Mac offers nothing.
-/// A viewer-mode list offers Mirror only with a current generation and a
-/// valid Mirror grant. A list with no viewer modes is legacy only when it is
-/// not scoped: a scoped list without them is locked, remote or unpaired, and
-/// its kind 6 needs the recipient's current grant.
+/// Classifies the host catalog. Mirror sessions admit only the viewer-mode
+/// result. A locked or off-console Mac offers nothing, and a scoped list
+/// without viewer modes cannot be treated as a legacy Desktop offer.
 func mirrorEligibility(_ list: MirrorWindowList) -> MirrorEligibility {
   if list.locked == true || list.offConsole == true { return MirrorEligibility() }
   guard let modes = list.viewerModes else {
@@ -227,7 +225,7 @@ enum MirrorStreamSource: Equatable {
 /// changes size, when the wanted frame rate changes, and when the local
 /// pointer flag changes — never from `fit`, `setZoom`, `zoomBy`, a pinch or
 /// a pan, and never a kind 15 alongside it.
-struct MirrorViewportMessage: Encodable {
+struct MirrorViewportMessage: Encodable, Equatable {
   var width: Double
   var height: Double
   var localCursor: Bool?
@@ -323,14 +321,17 @@ protocol MirrorLink: AnyObject {
   func send(
     kind: MirrorWireKind, payload: Data?, authorize: @escaping @MainActor () -> Bool
   ) async throws
+  /// Revoke this link and cancel its queued writes before returning within
+  /// the adapter's bounded close deadline. Safe to call more than once.
   func close() async
 }
 
 @MainActor
 protocol MirrorTransport: AnyObject {
-  /// Authenticate and send hello first. Each bounded open binds its callbacks
-  /// to this socket and owner, in wire order. Success returns a new link.
-  /// A failed open cleans up its own socket.
+  /// Open an authenticated, paired LAN session. Send hello first with Mirror
+  /// negotiation enabled and automatic Control omitted. Each bounded open binds
+  /// its callbacks to this socket and owner, in wire order. Success returns a new
+  /// link. A failed open cleans up its own socket.
   func open(
     macId: String, owner: Int,
     onMessage: @escaping @MainActor (MirrorInbound) -> Void,
