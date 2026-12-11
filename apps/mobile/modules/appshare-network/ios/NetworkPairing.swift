@@ -214,7 +214,7 @@ enum NetworkPairing {
             return .failure(.pinMismatch)
         }
         let box = PairingChannelBox()
-        let started = Date()
+        let startedNanos = PairingClock.now()
         return await withTaskCancellationHandler(operation: {
             await withTaskGroup(of: Result<VerifiedPairing, Failure>.self) { group in
                 group.addTask {
@@ -222,7 +222,7 @@ enum NetworkPairing {
                                       environmentID: environmentID, deviceName: deviceName,
                                       deviceModel: deviceModel, macLabel: macLabel, open: open,
                                       decide: decide, note: note, timeouts: timeouts,
-                                      retriesLeft: retriesLeft, box: box, started: started)
+                                      retriesLeft: retriesLeft, box: box, startedNanos: startedNanos)
                 }
                 group.addTask {
                     try? await Task.sleep(nanoseconds: UInt64(timeouts.overall * 1_000_000_000))
@@ -258,7 +258,7 @@ enum NetworkPairing {
                                     timeouts: PairingTimeouts,
                                     retriesLeft: Int,
                                     box: PairingChannelBox,
-                                    started: Date) async -> Result<VerifiedPairing, Failure> {
+                                    startedNanos: UInt64) async -> Result<VerifiedPairing, Failure> {
         let channel: (any PairingChannel)?
         do {
             channel = try await open(link)
@@ -312,8 +312,9 @@ enum NetworkPairing {
                                               deviceFingerprint: channel.deviceFingerprint)
         let code = PairingCompareCode.code(macProof: expectedM)
         // One absolute deadline from the attempt start: open and the first
-        // send already spent part of it.
-        let remaining = timeouts.overall - Date().timeIntervalSince(started)
+        // send already spent part of it (monotonic: wall-clock steps cannot
+        // extend the attempt).
+        let remaining = timeouts.overall - PairingClock.elapsed(since: startedNanos)
         guard remaining > 0 else { box.close(); return .failure(.timeout) }
         let (outcome, busyHint) = await race(link: link, channel: channel, key: key, code: code,
                                              macLabel: macLabel, decide: decide, note: note,
@@ -567,6 +568,11 @@ final class PairingCoordinator {
     /// the ID the card showed; anything else (a stale card, a replay, a late
     /// tap after cancel or supersede) is dropped.
     private var promptID: UInt64?
+    /// The attempt that installed `promptID`. The ID is bound to this
+    /// attempt: the atomic card read exposes both together, and dismissal
+    /// carries the attempt, so a replacement cannot mix old digits with a
+    /// new ID or dismiss a newer card.
+    private var promptAttempt: Int?
     /// The peer the live attempt pairs with (`link.node`), for the same-peer
     /// forget rule. Set on start, cleared on cancel.
     private var currentPeer: String?
@@ -586,9 +592,53 @@ final class PairingCoordinator {
         lock.withLock { attempt == generation }
     }
 
+    /// The latest attempt number (live or finished). The module settles a
+    /// superseded result observer as cancelled when a new start moves past
+    /// the attempt the observer belongs to.
+    var latestAttempt: Int {
+        lock.withLock { generation }
+    }
+
+    /// Retires the live attempt's peer without bumping the generation: after
+    /// a terminal outcome there is no live attempt, so a later forget of the
+    /// same Mac must not cancel a finished card. No-op unless `attempt` is
+    /// still current.
+    func retirePeer(_ attempt: Int) {
+        lock.withLock {
+            guard attempt == generation else { return }
+            currentPeer = nil
+        }
+    }
+
+    /// The card as the person sees it, with the ID that answers it: digits,
+    /// label, single-use prompt and originating attempt, read atomically
+    /// under one lock. A replacement between two separate reads cannot mix
+    /// old digits with a new ID. Nil unless a decision is installed.
+    struct DisplayedCard: Equatable {
+        var code: String
+        var mac: String
+        var prompt: UInt64
+        var attempt: Int
+    }
+
+    /// The live card and its answer ID, atomically. The T2 screen answers
+    /// through `answer(prompt:accepted:)` and dismisses through
+    /// `cancelIfCurrent(_:)` with this attempt.
+    func displayedCard() -> DisplayedCard? {
+        lock.withLock {
+            guard state.phase == .comparing,
+                  let code = state.code,
+                  let mac = state.mac,
+                  let prompt = promptID,
+                  let attempt = promptAttempt else { return nil }
+            return DisplayedCard(code: code, mac: mac, prompt: prompt, attempt: attempt)
+        }
+    }
+
     /// The prompt ID the live card showed, if a decision is installed.
-    /// Native-only: the T2 compare screen reads this to answer; it never
-    /// crosses the Expo boundary.
+    /// Native-only: the T2 compare screen reads the card through
+    /// `displayedCard()`; this single-field read stays for diagnostics and
+    /// tests. It never crosses the Expo boundary.
     func currentPrompt() -> UInt64? {
         lock.withLock { promptID }
     }
@@ -620,6 +670,7 @@ final class PairingCoordinator {
             let pending = decision
             decision = nil
             promptID = nil
+            promptAttempt = nil
             return pending
         }
         pending?.resume(returning: accepted)
@@ -636,6 +687,7 @@ final class PairingCoordinator {
             let pending = decision
             decision = nil
             promptID = nil
+            promptAttempt = nil
             return pending
         }
         guard let pending else { return false }
@@ -651,18 +703,43 @@ final class PairingCoordinator {
     /// under the lock deadlocks.
     func cancel() {
         let (task, pending): (Task<Void, Never>?, CheckedContinuation<Bool, Never>?) = lock.withLock {
-            generation += 1
-            let running = task
-            task = nil
-            let waiting = decision
-            decision = nil
-            promptID = nil
-            currentPeer = nil
-            state = NetworkPairing.ViewState(phase: .idle, code: nil, mac: nil, error: nil)
-            return (running, waiting)
+            revokeLocked()
         }
         task?.cancel()
         pending?.resume(returning: false)
+    }
+
+    /// Dismissal bound to the originating attempt: cancels only when
+    /// `attempt` is still live. A stale dismiss (an old card closed after
+    /// replacement or reset) reports false and changes nothing. The T2
+    /// screen dismisses with the attempt its card displayed.
+    @discardableResult
+    func cancelIfCurrent(_ attempt: Int) -> Bool {
+        let displaced: (Task<Void, Never>?, CheckedContinuation<Bool, Never>?)? = lock.withLock {
+            guard attempt == generation else { return nil }
+            return revokeLocked()
+        }
+        guard let displaced else { return false }
+        displaced.0?.cancel()
+        displaced.1?.resume(returning: false)
+        return true
+    }
+
+    /// Revokes the live attempt under the caller's lock: bumps the
+    /// generation and takes the task, decision, prompt and peer out. The
+    /// caller resumes the displaced task and decision outside the lock.
+    /// Must be called with `lock` held.
+    private func revokeLocked() -> (Task<Void, Never>?, CheckedContinuation<Bool, Never>?) {
+        generation += 1
+        let running = task
+        task = nil
+        let waiting = decision
+        decision = nil
+        promptID = nil
+        promptAttempt = nil
+        currentPeer = nil
+        state = NetworkPairing.ViewState(phase: .idle, code: nil, mac: nil, error: nil)
+        return (running, waiting)
     }
 
     /// The cancellable decision behind the card: installs the continuation
@@ -682,6 +759,7 @@ final class PairingCoordinator {
                     guard attempt == generation else { return false }
                     decision = next
                     promptID = prompt
+                    promptAttempt = attempt
                     state = NetworkPairing.ViewState(phase: .comparing, code: code, mac: mac, error: nil)
                     return true
                 }
@@ -716,6 +794,7 @@ final class PairingCoordinator {
             task = nil
             decision = nil
             promptID = nil
+            promptAttempt = nil
             generation += 1
             let attempt = generation
             currentPeer = link.node

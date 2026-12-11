@@ -336,20 +336,28 @@ public enum SessionDialer {
 
     // MARK: - Pairing channel (production `PairingChannel`)
 
+    /// Serial queue for pairing-open deadline timers only. It is never the
+    /// engine dial queue: a blocked synchronous dial must not hold its own
+    /// deadline hostage.
+    private static let openerTimer = DispatchQueue(label: "dev.appshare.pairing-opener-timer")
+
     /// Opens the pinned `appshare-pair/1` channel for `link`: bridge dial,
-    /// then TLS pinned to the link key with this device's identity. The key
-    /// is created here (`loadOrCreate`) only after the bridge is held, just
-    /// before TLS — never on a failed lookup. The whole-open bound starts
-    /// before the engine dial, and the engine dial itself is raced against
-    /// task cancellation and that bound: a bridge that arrives late (after
-    /// cancel or timeout won) is closed exactly once by the waiter, never
-    /// used. `isLive` gates key creation: a superseded attempt (reset,
-    /// forget, or a newer start) reclaims the bridge and never mints a key.
+    /// then TLS pinned to the link key with this device's identity.
+    ///
+    /// - `mintIdentity` provides the device identity. The production module
+    ///   passes a closure that checks the attempt is still current and mints
+    ///   atomically under the single ownership boundary, so a reset, forget
+    ///   or replacement that lands first cannot be followed by a late mint.
+    ///   The whole-open bound starts before the engine dial, and the engine
+    ///   dial itself is raced against task cancellation and that bound on an
+    ///   independent timer: a bridge that arrives late (after cancel or
+    ///   timeout won) is closed exactly once by the waiter, never used.
+    ///   Budgets derive from the monotonic clock across stages.
     static func openPairingChannel(link: EmbeddedPairLink,
                                    queue: DispatchQueue,
                                    timeout: TimeInterval = PairingWire.wholeDial,
-                                   isLive: @escaping () -> Bool = { true }) async throws -> NWPairingChannel {
-        let started = Date()
+                                   mintIdentity: @escaping () throws -> RemoteIdentity = { try DeviceIdentity.loadOrCreate() }) async throws -> NWPairingChannel {
+        let startedNanos = PairingClock.now()
         let waiter = BridgeWaiter()
         let winner: BridgeResult = await withTaskCancellationHandler(operation: {
             await withCheckedContinuation { (next: CheckedContinuation<BridgeResult, Never>) in
@@ -357,7 +365,7 @@ public enum SessionDialer {
                 NetworkEngine.queue.async {
                     waiter.settle(.engine(NetworkEngine.dial(peerID: link.node)))
                 }
-                queue.asyncAfter(deadline: .now() + timeout) {
+                openerTimer.asyncAfter(deadline: .now() + timeout) {
                     waiter.settle(.timeout)
                 }
             }
@@ -374,19 +382,25 @@ public enum SessionDialer {
         case .cancelled:
             throw DialError.cancelled
         }
-        // Pre-TLS-start ownership: a cancelled or superseded attempt, or an
-        // exhausted bound, reclaims the bridge and never mints a key.
+        // Pre-TLS-start ownership: a cancelled attempt or an exhausted bound
+        // reclaims the bridge before any key is touched.
         if Task.isCancelled { bridge.close(); throw DialError.cancelled }
-        if !isLive() { bridge.close(); throw DialError.cancelled }
-        let remaining = timeout - Date().timeIntervalSince(started)
-        guard remaining > 0 else { bridge.close(); throw DialError.timeout }
+        let remainingAfterDial = timeout - PairingClock.elapsed(since: startedNanos)
+        guard remainingAfterDial > 0 else { bridge.close(); throw DialError.timeout }
+        // Atomic with reset/forget/replace (the module holds its boundary
+        // across the currency check and the mint): no late mint.
         let identity: RemoteIdentity
         do {
-            identity = try DeviceIdentity.loadOrCreate()
+            identity = try mintIdentity()
+        } catch let error as DialError where error == .cancelled {
+            bridge.close()
+            throw DialError.cancelled
         } catch {
             bridge.close()
             throw DialError.identityUnavailable
         }
+        let remaining = timeout - PairingClock.elapsed(since: startedNanos)
+        guard remaining > 0 else { bridge.close(); throw DialError.timeout }
         return try await NWPairingChannel.open(bridge: bridge, pin: link.fingerprint,
                                                identity: identity, queue: queue, timeout: remaining)
     }
@@ -574,17 +588,26 @@ final class BridgeWaiter: @unchecked Sendable {
 
 /// Holds one TLS wait's settler for the cancellation handler: settlement is
 /// lock-guarded and once-only, so cancel, timeout and ready cannot resume
-/// the same continuation twice.
+/// the same continuation twice. A cancel that lands before the settler is
+/// installed is remembered, and the install settles at once instead of
+/// suspending with no one to settle it.
 final class WaiterBox: @unchecked Sendable {
     private let lock = NSLock()
     private var settler: Settler<Void>?
+    private var cancelledEarly = false
 
     func set(_ next: Settler<Void>) {
-        lock.withLock { settler = next }
+        let early: Bool = lock.withLock {
+            if cancelledEarly { return true }
+            settler = next
+            return false
+        }
+        if early { next.settle(.failure(DialError.cancelled)) }
     }
 
     func cancel() {
         let pending: Settler<Void>? = lock.withLock {
+            cancelledEarly = true
             let pending = settler
             settler = nil
             return pending

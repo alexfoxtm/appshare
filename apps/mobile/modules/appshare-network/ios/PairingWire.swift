@@ -58,6 +58,19 @@ public enum PairingWire {
     public static let wireVersion = 1
 }
 
+/// Monotonic clock for pairing budgets (immune to wall-clock steps).
+/// Every deadline in the pairing path derives from this, never from `Date()`.
+enum PairingClock {
+    /// Monotonic nanoseconds.
+    static func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
+    /// Elapsed seconds since `start` on the monotonic clock.
+    static func elapsed(since start: UInt64) -> TimeInterval {
+        let now = now()
+        guard now >= start else { return 0 }
+        return TimeInterval(now - start) / 1_000_000_000
+    }
+}
+
 // MARK: - Message kinds (subset this module speaks)
 
 /// Wire kinds this module uses. Session kinds 0/1/2/8/9/216 belong to the
