@@ -1,0 +1,228 @@
+// @vitest-environment jsdom
+
+/**
+ * Mounted regression for the Apple ticketless sign-out recovery ordering.
+ *
+ * The real Settings screen is rendered through the existing react-dom
+ * renderer with its visual leaves reduced to plain host elements. A focus
+ * refresh begun during a held logout must not settle the ticketless pending
+ * result that the logout installs afterwards; only a newly initiated read may
+ * recover it.
+ */
+
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vite-plus/test";
+
+import type {
+  AppShareNetworkManagement,
+  AppShareSignOutResult,
+  AppShareStatusRead,
+} from "./appshareNetworkManagement";
+
+const mocks = vi.hoisted(() => ({
+  focus: null as (() => void) | null,
+  management: null as unknown,
+}));
+
+vi.mock("@react-navigation/native", () => ({
+  useFocusEffect: (callback: () => void) => {
+    mocks.focus = callback;
+  },
+}));
+
+vi.mock("gt-react-native", () => ({
+  useGT:
+    () =>
+    (strings: TemplateStringsArray, ...values: unknown[]) =>
+      strings.reduce(
+        (text, part, index) => text + part + (index < values.length ? String(values[index]) : ""),
+        "",
+      ),
+}));
+
+vi.mock("react-native", () => ({
+  AccessibilityInfo: { announceForAccessibility: () => {} },
+  Platform: { OS: "ios" },
+}));
+
+vi.mock("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
+
+vi.mock("../../../components/ui/AppActivityIndicator", () => ({
+  AppActivityIndicator: () => null,
+}));
+vi.mock("../../../components/ui/AppText", () => ({
+  AppText: ({ children }: { children?: ReactNode }) => <span data-testid="notice">{children}</span>,
+}));
+vi.mock("../../../components/ui/Button", () => ({
+  Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
+    <button type="button" onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
+vi.mock("../../../components/ui/ListRowLayout", () => ({
+  ListRowLayout: ({ label }: { label: string }) => <span>{label}</span>,
+}));
+vi.mock("../../../components/ui/RowPressable", () => ({
+  RowPressable: ({ onPress, children }: { onPress: () => void; children?: ReactNode }) => (
+    <button type="button" onClick={onPress}>
+      {children}
+    </button>
+  ),
+}));
+vi.mock("../../../components/ui/ScreenScrollView", () => ({
+  ScreenScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("../components/SettingsScreen", () => ({
+  SettingsScreen: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("../components/SettingsSection", () => ({
+  SettingsSection: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock("./useAppShareNetworkManagement", () => ({
+  useAppShareNetworkManagement: () => mocks.management,
+}));
+
+import { SettingsAppShareNetworkRouteScreen } from "./SettingsAppShareNetworkRouteScreen";
+
+type Deferred<T> = { readonly promise: Promise<T>; readonly resolve: (value: T) => void };
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+const SIGNED_IN: AppShareStatusRead = {
+  kind: "status",
+  status: {
+    state: "running",
+    account: null,
+    name: null,
+    accountSaved: null,
+    autoStartConsent: null,
+    canSignOut: null,
+    signOutFailure: null,
+    generation: null,
+  },
+};
+
+function setup() {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const reads = [
+    deferred<AppShareStatusRead>(),
+    deferred<AppShareStatusRead>(),
+    deferred<AppShareStatusRead>(),
+  ];
+  const logout = deferred<AppShareSignOutResult>();
+  let readIndex = 0;
+  let logoutCalls = 0;
+  mocks.focus = null;
+  mocks.management = {
+    isAvailable: () => true,
+    readStatus: () => {
+      const next = reads[readIndex];
+      readIndex += 1;
+      if (!next) throw new Error("unexpected status read");
+      return next.promise;
+    },
+    signOut: () => {
+      logoutCalls += 1;
+      return logout.promise;
+    },
+  } satisfies AppShareNetworkManagement;
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const button = (label: string) =>
+    [...container.querySelectorAll("button")].find((item) => item.textContent === label) ?? null;
+  const notice = () => container.querySelector('[data-testid="notice"]')?.textContent ?? null;
+  return {
+    reads,
+    logout,
+    readCalls: () => readIndex,
+    logoutCalls: () => logoutCalls,
+    button,
+    notice,
+    hasText: (text: string) => (container.textContent ?? "").includes(text),
+    async mount() {
+      await act(async () => root.render(<SettingsAppShareNetworkRouteScreen />));
+    },
+    async focus() {
+      await act(async () => {
+        mocks.focus?.();
+      });
+    },
+    async click(label: string) {
+      const target = button(label);
+      if (!target) throw new Error(`missing button ${label}`);
+      await act(async () => {
+        target.click();
+      });
+    },
+    async deliver<T>(item: Deferred<T>, value: T) {
+      await act(async () => {
+        item.resolve(value);
+        await item.promise;
+      });
+    },
+    async dispose() {
+      await act(async () => root.unmount());
+    },
+  };
+}
+
+it("keeps a ticketless pending recovery when a focus refresh begun during logout lands late", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+
+    // Initial focus read: a signed-in Apple account.
+    await page.focus();
+    await page.deliver(page.reads[0]!, SIGNED_IN);
+    expect(page.button("Sign Out")).not.toBeNull();
+
+    // Logout is held.
+    await page.click("Sign Out");
+
+    // Focus refresh begins while logout is still in flight; its read is held.
+    await page.focus();
+
+    // Logout settles as ticketless pending, with no status attached.
+    await page.deliver(page.logout, {
+      kind: "pending",
+      generation: null,
+      status: null,
+      superseded: false,
+    });
+    expect(page.button("Check status")).not.toBeNull();
+
+    // The older refresh read lands after the settlement.
+    await page.deliver(page.reads[1]!, SIGNED_IN);
+    // It must not consume the ticket, re-offer Sign Out or show Unavailable.
+    expect(page.button("Check status")).not.toBeNull();
+    expect(page.button("Sign Out")).toBeNull();
+    expect(page.hasText("Unavailable")).toBe(false);
+    // The pending notice is untouched: the stale read settled nothing.
+    expect(page.notice()).toBe(
+      "AppShare Network is still finishing. Check the status before trying again.",
+    );
+
+    // Only a newly initiated post-settlement read recovers it, as unconfirmed.
+    await page.click("Check status");
+    await page.deliver(page.reads[2]!, SIGNED_IN);
+    expect(page.button("Check status")).toBeNull();
+    expect(page.button("Sign Out")).not.toBeNull();
+    expect(page.notice()).toBe("Couldn't confirm the sign-out. Check the account state.");
+
+    expect(page.readCalls()).toBe(3);
+    expect(page.logoutCalls()).toBe(1);
+  } finally {
+    await page.dispose();
+  }
+});
