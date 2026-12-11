@@ -44,7 +44,10 @@ import type {
   AppShareMirrorViewHandle,
   ShareState,
 } from "../../../modules/appshare-mirror/src/index.ts";
-import { getAppShareMirrorView, isMirrorError } from "../../../modules/appshare-mirror/src/index.ts";
+import {
+  getAppShareMirrorView,
+  isMirrorError,
+} from "../../../modules/appshare-mirror/src/index.ts";
 import {
   describeDisplayButton,
   describeShareTarget,
@@ -64,6 +67,7 @@ import {
   type MirrorSpaceAdmission,
   type MirrorSpaceRequest,
 } from "./mirrorSpaces.ts";
+import { describeCloseReason, describeMirrorError, describeShareEndReason } from "./mirrorCopy";
 import { useMirrorPosture } from "./useMirrorPosture";
 import { useMirrorSession } from "./useMirrorSession";
 
@@ -85,6 +89,9 @@ function useScreenReaderEnabled(): boolean {
 
 export function MirrorStage(props: {
   readonly macId: string;
+  /** The app and route are in front; a session connects only then. */
+  readonly active: boolean;
+  readonly isRouteActive: () => boolean;
   readonly onClose: () => void;
   /**
    * Owner-bound Spaces handoff. Absent in this lane: no native input is
@@ -113,7 +120,7 @@ export function MirrorStage(props: {
   const [fitAvailable, setFitAvailable] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const session = useMirrorSession(props.macId);
+  const session = useMirrorSession(props.macId, props.active, props.isRouteActive);
   /** Getter-failure lines dismiss independently of action notices. */
   const [errorDismissed, setErrorDismissed] = useState(false);
   useEffect(() => {
@@ -140,7 +147,11 @@ export function MirrorStage(props: {
     [width, height, insets, hinge, screenReader, keyboardHeight, splitAtFold],
   );
 
-  const actionable = isConnectionActionable(session.connection, props.macId);
+  const actionable =
+    session.connection !== null &&
+    "owner" in session.connection &&
+    session.connection.owner !== undefined &&
+    isConnectionActionable(session.connection, props.macId);
   const foreignMac =
     session.connection !== null &&
     session.connection.phase !== "idle" &&
@@ -152,13 +163,9 @@ export function MirrorStage(props: {
     session.share?.phase === "sharing" ||
     session.share?.phase === "switching";
   const shareEnded = session.share?.phase === "ended";
-  // A getter failure is fatal only when nothing loaded; with a live
-  // connection the same line becomes a dismissible banner instead.
-  const hasSessionData = session.connection !== null || session.share !== null;
-  const fatalError = !session.loading && session.error !== null && !hasSessionData;
-  const bannerError =
-    !session.loading && session.error !== null && !fatalError && !errorDismissed;
-  const showChrome = actionable && !session.loading && !fatalError && !foreignMac;
+  // Keep errors dismissible while an owned connection still has controls.
+  const showChrome = props.active && actionable && !session.loading && !foreignMac;
+  const bannerError = showChrome && session.error !== null && !errorDismissed;
   const showPicture = showChrome && shareActive;
   const showFit = showPicture && fitAvailable;
 
@@ -180,10 +187,7 @@ export function MirrorStage(props: {
       : (lastMacNameRef.current ?? props.macId);
 
   useEffect(() => {
-    if (
-      session.connection?.phase === "connected" &&
-      session.connection.macId === props.macId
-    ) {
+    if (session.connection?.phase === "connected" && session.connection.macId === props.macId) {
       lastMacNameRef.current = session.connection.macName;
     }
   }, [session.connection, props.macId]);
@@ -211,15 +215,12 @@ export function MirrorStage(props: {
     const unsubscribe = navigation.addListener("beforeRemove", (e) => {
       if (leavingRef.current) return;
       const conn = sessionRef.current.connection;
-      const ownMac = conn !== null && conn.phase !== "idle" && conn.macId === props.macId;
-      if (!ownMac || !isConnectionActionable(conn, props.macId)) {
-        if (ownMac && (conn.phase === "connecting" || (conn.phase === "closed" && conn.willRetry))) {
-          // Best effort only: ownership fails closed inside, and the route
-          // leaves immediately regardless — escape must not wait on getters.
-          e.preventDefault();
-          void sessionRef.current.stopAndDisconnect().catch(() => {});
-          navigation.dispatch(e.data.action);
-        }
+      if (
+        !isConnectionActionable(conn, props.macId) ||
+        conn === null ||
+        !("owner" in conn) ||
+        !conn.owner
+      ) {
         return;
       }
       e.preventDefault();
@@ -327,13 +328,12 @@ export function MirrorStage(props: {
         if (screenReader) AccessibilityInfo.announceForAccessibility("Fit");
       })
       .catch((error: unknown) => {
-        // Newer bases normalize rejections to plain {code, message} objects.
+        // Newer bases normalize rejections to plain {code, message} objects;
+        // the code picks fixed local copy, never the bridge message.
         setNotice(
           isMirrorError(error)
-            ? error.message
-            : error instanceof Error
-              ? error.message
-              : "Fit is not available right now.",
+            ? describeMirrorError(error.code)
+            : "Fit is not available right now.",
         );
       });
   };
@@ -644,13 +644,13 @@ export function MirrorStage(props: {
         ) : (
           <InactiveMirrorPanel
             loading={session.loading}
-            error={fatalError ? session.error : null}
+            error={showChrome ? null : session.error}
             foreignMac={foreignMac}
-            closedReason={closedReason}
+            closedReason={describeCloseReason(closedReason)}
             shareEnded={shareEnded}
-            shareEndedReason={
-              session.share?.phase === "ended" ? (session.share.reason ?? "ended") : null
-            }
+            shareEndedReason={describeShareEndReason(
+              session.share?.phase === "ended" ? (session.share.reason ?? "ended") : null,
+            )}
             topInset={insets.top}
             onRetry={session.reload}
             onExit={props.onClose}
@@ -690,9 +690,9 @@ function InactiveMirrorPanel(props: {
       : props.foreignMac
         ? "This route opened a different Mac. Go back and open the right one."
         : props.closedReason !== null
-          ? `The connection closed (${props.closedReason}).`
+          ? props.closedReason
           : props.shareEnded
-            ? `Sharing ended (${props.shareEndedReason ?? "ended"}).`
+            ? (props.shareEndedReason ?? "Sharing ended.")
             : "Waiting for the Mac to share…";
   return (
     <View
@@ -707,9 +707,15 @@ function InactiveMirrorPanel(props: {
       {/* Loading always offers an exit: leaving never waits on hung getters,
           and the removal guard confirms owned sessions while letting foreign,
           idle or failed ones go without teardown. */}
-      {props.loading || props.foreignMac || props.error !== null || props.closedReason !== null || props.shareEnded ? (
+      {props.loading ||
+      props.foreignMac ||
+      props.error !== null ||
+      props.closedReason !== null ||
+      props.shareEnded ? (
         <View className="flex-row gap-3">
-          {props.error !== null && !props.loading ? (
+          {!props.foreignMac &&
+          !props.loading &&
+          (props.error !== null || props.closedReason !== null) ? (
             <Button label="Retry" icon="arrow.clockwise" onPress={props.onRetry} />
           ) : null}
           <Button label="Back" icon="chevron.left" tone="secondary" onPress={props.onExit} />

@@ -43,6 +43,12 @@ const mocks = vi.hoisted(() => ({
   api: null as {
     emit: (event: string, payload: unknown) => void;
     calls: string[];
+    flags: { active: boolean };
+    rejectShare: { value: unknown };
+    attemptCalls: string[];
+    currentAttempt: () => string | null;
+    takeAttempt: (attempt: string) => void;
+    holdConnect: { value: boolean };
     live: { connection: ConnectionState | null };
     snapshot: {
       connection: Deferred<ConnectionState>;
@@ -50,6 +56,7 @@ const mocks = vi.hoisted(() => ({
       share: Deferred<ShareState>;
     };
     gates: {
+      connect: Deferred<void>;
       shareScreen: Deferred<void>;
       stopSharing: Deferred<void>;
       disconnect: Deferred<void>;
@@ -59,7 +66,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("expo", () => ({
-  requireNativeModule: () => mocks.api,
+  requireOptionalNativeModule: () => mocks.api,
   requireNativeView: () => () => null,
 }));
 
@@ -68,6 +75,7 @@ const connectedA: ConnectionState = {
   phase: "connected",
   macId: MAC_A,
   macName: "Studio",
+  owner: "owner-a",
   route: "network",
 };
 const closedA: ConnectionState = {
@@ -80,6 +88,7 @@ const foreignB: ConnectionState = {
   phase: "connected",
   macId: "mac-b",
   macName: "Other",
+  owner: "owner-b",
   route: "network",
 };
 const emptySources: Sources = {
@@ -95,6 +104,11 @@ function makeApi() {
     onShareStateChanged: [],
   };
   const calls: string[] = [];
+  const attemptCalls: string[] = [];
+  let currentAttempt: string | null = "owner-a";
+  const holdConnect = { value: false };
+  const flags = { active: true };
+  const rejectShare: { value: unknown } = { value: null };
   const live: { connection: ConnectionState | null } = { connection: null };
   const snapshot = {
     connection: deferred<ConnectionState>(),
@@ -102,6 +116,7 @@ function makeApi() {
     share: deferred<ShareState>(),
   };
   const gates = {
+    connect: deferred<void>(),
     shareScreen: deferred<void>(),
     stopSharing: deferred<void>(),
     disconnect: deferred<void>(),
@@ -113,9 +128,22 @@ function makeApi() {
     startDiscovery: async () => {},
     stopDiscovery: async () => {},
     getMacs: async () => [],
-    connect: async () => ({ macId: MAC_A, macName: "Studio" }),
-    disconnect: async () => {
+    prepareRoute: async () => "attempt-a",
+    connectRoute: async (_macId: string, attempt: string) => {
+      calls.push("connect");
+      currentAttempt = attempt;
+      if (holdConnect.value) await gates.connect.promise;
+      return { macId: MAC_A, macName: "Studio" };
+    },
+    releaseRoute: async (attempt: string) => {
+      attemptCalls.push(`release:${attempt}`);
+      if (attempt === currentAttempt) currentAttempt = null;
+    },
+    disconnectRoute: async (owner: string) => {
+      attemptCalls.push(`disconnect:${owner}`);
+      if (owner !== currentAttempt) return;
       calls.push("disconnect");
+      currentAttempt = null;
       await gates.disconnect.promise;
     },
     getConnectionState: () => {
@@ -126,6 +154,7 @@ function makeApi() {
     getSources: () => snapshot.sources.promise,
     shareScreen: async () => {
       calls.push("shareScreen");
+      if (rejectShare.value !== null) throw rejectShare.value;
       await gates.shareScreen.promise;
     },
     requestWindowChoices: async () => ({
@@ -138,7 +167,9 @@ function makeApi() {
     }),
     shareWindowChoice: async () => {},
     shareWindowId: async () => {},
-    stopSharing: async () => {
+    stopSharingRoute: async (owner: string) => {
+      attemptCalls.push(`stopSharing:${owner}`);
+      if (owner !== currentAttempt) return;
       calls.push("stopSharing");
       await gates.stopSharing.promise;
     },
@@ -154,6 +185,14 @@ function makeApi() {
       for (const listener of listeners[event] ?? []) listener(payload as never);
     },
     calls,
+    attemptCalls,
+    currentAttempt: () => currentAttempt,
+    takeAttempt: (attempt: string) => {
+      currentAttempt = attempt;
+    },
+    holdConnect,
+    flags,
+    rejectShare,
     live,
     snapshot,
     gates,
@@ -181,7 +220,7 @@ function setup() {
   const root = createRoot(container as unknown as HTMLElement);
   let latest: ReturnType<UseMirrorSession> | null = null;
   function Probe() {
-    latest = useMirrorSession(MAC_A);
+    latest = useMirrorSession(MAC_A, api.flags.active);
     return null;
   }
   return {
@@ -195,6 +234,11 @@ function setup() {
       ({ useMirrorSession } = await import("./useMirrorSession"));
     },
     async render() {
+      await act(async () => {
+        root.render(<Probe />);
+      });
+    },
+    async rerender() {
       await act(async () => {
         root.render(<Probe />);
       });
@@ -234,12 +278,18 @@ it("keeps explicit teardown reachable while a share request awaits its first fra
   let shareResult: unknown;
   let stopResult: unknown;
   await act(async () => {
-    void harness.latest().shareScreen("d1").then((result) => {
-      shareResult = result;
-    });
-    void harness.latest().stopAndDisconnect().then((result) => {
-      stopResult = result;
-    });
+    void harness
+      .latest()
+      .shareScreen("d1")
+      .then((result) => {
+        shareResult = result;
+      });
+    void harness
+      .latest()
+      .stopAndDisconnect()
+      .then((result) => {
+        stopResult = result;
+      });
   });
   // The stop path must not wait on the pending share: both proceed.
   expect(harness.api.calls).toContain("shareScreen");
@@ -274,30 +324,28 @@ it("lets an intervening event beat a delayed stale getter", async () => {
   await harness.dispose();
 });
 
-it("fails a stale confirmation closed when the same Mac reattaches", async () => {
+it("sends the captured owner when the same Mac reattaches between Stop and Disconnect", async () => {
   const harness = setup();
   await harness.ready();
   await harness.render();
   await resolveSnapshot({ api: harness.api });
   harness.api.live.connection = connectedA;
 
-  let stopResult: unknown;
+  const token = harness.latest().captureToken();
   let stopPromise!: Promise<string | null>;
-  act(() => {
-    stopPromise = harness.latest().stopAndDisconnect();
-    void stopPromise.then((result) => {
-      stopResult = result;
-    });
-  });
   await act(async () => {
-    // A replaces itself while the stop is in flight.
-    harness.api.emit("onConnectionStateChanged", closedA);
-    harness.api.emit("onConnectionStateChanged", connectedA);
-    harness.api.gates.stopSharing.resolve();
-    await stopPromise;
+    stopPromise = harness.latest().stopAndDisconnect(token);
   });
-  expect(stopResult).toBe("The connection changed. Nothing was sent.");
   expect(harness.api.calls).toEqual(["stopSharing"]);
+  await act(async () => {
+    harness.api.takeAttempt("owner-replacement");
+    harness.api.emit("onConnectionStateChanged", { ...connectedA, owner: "owner-replacement" });
+    harness.api.gates.stopSharing.resolve();
+    expect(await stopPromise).toBeNull();
+  });
+  expect(harness.api.attemptCalls).toEqual(["stopSharing:owner-a", "disconnect:owner-a"]);
+  expect(harness.api.calls).toEqual(["stopSharing"]);
+  expect(harness.api.currentAttempt()).toBe("owner-replacement");
   await harness.dispose();
 });
 
@@ -309,9 +357,12 @@ it("starts no teardown for a foreign connection while snapshot getters hang", as
   harness.api.live.connection = foreignB;
   let stopResult: unknown;
   await harness.settle(
-    harness.latest().stopAndDisconnect().then((result) => {
-      stopResult = result;
-    }),
+    harness
+      .latest()
+      .stopAndDisconnect()
+      .then((result) => {
+        stopResult = result;
+      }),
   );
   expect(stopResult).toBe("This Mac is no longer connected. Nothing was sent.");
   expect(harness.api.calls).toEqual([]);
@@ -365,4 +416,110 @@ it("survives one rejected getter: the others load and listeners stay live", asyn
   });
   expect(harness.latest().share).toEqual({ phase: "switching" });
   await harness.dispose();
+});
+
+const idle: ConnectionState = { phase: "idle" };
+
+it("connects once after the mount snapshot while active", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api, connection: idle });
+  expect(harness.api.calls.filter((call) => call === "connect")).toHaveLength(1);
+  await act(async () => {
+    harness.api.emit("onConnectionStateChanged", { ...connectedA, owner: "attempt-a" });
+  });
+  harness.api.flags.active = false;
+  await harness.rerender();
+  expect(harness.api.attemptCalls).toEqual([]);
+  harness.api.flags.active = true;
+  await harness.rerender();
+  // No reconnect on activity changes: one attempt per mount.
+  expect(harness.api.calls.filter((call) => call === "connect")).toHaveLength(1);
+  await harness.dispose();
+  expect(harness.api.attemptCalls).toEqual(["release:attempt-a"]);
+});
+
+it("does not connect while inactive, then connects once on foreground", async () => {
+  const harness = setup();
+  await harness.ready();
+  harness.api.flags.active = false;
+  await harness.render();
+  await resolveSnapshot({ api: harness.api, connection: idle });
+  expect(harness.api.calls).not.toContain("connect");
+  harness.api.flags.active = true;
+  await harness.rerender();
+  expect(harness.api.calls.filter((call) => call === "connect")).toHaveLength(1);
+  await harness.dispose();
+});
+
+it("leaves a newer viewer alone when the route unmounts", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = foreignB;
+  await harness.dispose();
+  expect(harness.api.calls).not.toContain("stopSharing");
+  expect(harness.api.calls).not.toContain("disconnect");
+});
+
+it("shows fixed local copy instead of a bridge message", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  harness.api.rejectShare.value = { code: "homePinMismatch", message: "RAW BRIDGE TEXT" };
+  let result: unknown;
+  await act(async () => {
+    void harness
+      .latest()
+      .shareScreen("d1")
+      .then((value) => {
+        result = value;
+      });
+  });
+  expect(result).toEqual({
+    ok: false,
+    message: "The Mac’s identity does not match the saved pairing.",
+  });
+  expect(JSON.stringify(result)).not.toContain("RAW BRIDGE TEXT");
+  await harness.dispose();
+});
+
+it("releases a dispatched connect on blur before any connection event", async () => {
+  const harness = setup();
+  await harness.ready();
+  harness.api.holdConnect.value = true;
+  await harness.render();
+  await resolveSnapshot({ api: harness.api, connection: idle });
+  expect(harness.api.currentAttempt()).toBe("attempt-a");
+
+  harness.api.flags.active = false;
+  await harness.rerender();
+  expect(harness.api.attemptCalls).toEqual(["release:attempt-a"]);
+  expect(harness.api.currentAttempt()).toBeNull();
+  const paused = harness.latest().error;
+  await act(async () => harness.api.gates.connect.reject({ code: "cancelled" }));
+  expect(harness.latest().error).toBe(paused);
+  await harness.dispose();
+  expect(harness.api.attemptCalls).toEqual(["release:attempt-a"]);
+});
+
+it("cannot close a newer same-Mac viewer from stale cleanup", async () => {
+  const harness = setup();
+  await harness.ready();
+  harness.api.holdConnect.value = true;
+  await harness.render();
+  await resolveSnapshot({ api: harness.api, connection: idle });
+  const attempt = harness.api.currentAttempt();
+  expect(attempt).not.toBeNull();
+  // A newer viewer for the same Mac takes over the native attempt.
+  harness.api.takeAttempt("attempt-newer");
+  await harness.dispose();
+  expect(harness.api.attemptCalls).toEqual([`release:${attempt}`]);
+  expect(harness.api.currentAttempt()).toBe("attempt-newer");
+  expect(harness.api.calls).not.toContain("stopSharing");
+  expect(harness.api.calls).not.toContain("disconnect");
 });
