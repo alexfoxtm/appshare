@@ -36,7 +36,9 @@ final class MirrorSession {
   struct Sources: Equatable {
     var screenOffered = false
     var displayId: String?
+    var displays: [MirrorMirrorGrant.Display] = []
     var canControl = false
+    var inputPaused = false
     var windowOffered = false
   }
 
@@ -85,6 +87,9 @@ final class MirrorSession {
   private var pane = MirrorGeometry.Size.zero
   private var localCursor = true
   private var fps = 60
+  /// The last kind 2 this connection sent. The share requests read its
+  /// viewer-mode generation, display offer and input grant.
+  private var windowList: MirrorWindowList?
 
   /// Ordered stream of share start and stop transport writes. Each position
   /// is reserved synchronously at admission (`openShare`) or invalidation
@@ -213,6 +218,15 @@ final class MirrorSession {
     guard owned else {
       return .failure(.superseded)
     }
+    // Inbound messages belong to this connect's epoch. A handler left by an
+    // earlier turn drops what arrives after the epoch moved, so a queued
+    // window list cannot land on a later session.
+    transport.onMessage = { [weak self] kind, payload in
+      Task { @MainActor in
+        guard let self, self.connectEpoch == epoch else { return }
+        self.handleMessage(kind, payload)
+      }
+    }
     // T3: open.
     do {
       try await transport.open(macId: macId)
@@ -255,6 +269,37 @@ final class MirrorSession {
     defer { shareLock.unlock() }
     guard connectEpoch == epoch else { return }
     connection = .closed(macId: macId, reason: "timeout", message: nil, willRetry: false)
+  }
+
+  // MARK: - Inbound (§7.1)
+
+  /// One message the transport read. Only the window list acts so far;
+  /// pictures and goodbye land with the decoder and the transport.
+  private func handleMessage(_ kind: MirrorWireKind, _ payload: Data) {
+    switch kind {
+    case .windowList:
+      guard let list = try? JSONDecoder().decode(MirrorWindowList.self, from: payload) else { return }
+      applyWindowList(list)
+    default:
+      break
+    }
+  }
+
+  /// Publishes what kind 2 says Mirror can do now: the display offer, the
+  /// selected display, whether Control exists, and whether input is paused.
+  /// A locked Mac offers no share.
+  private func applyWindowList(_ list: MirrorWindowList) {
+    windowList = list
+    let modes = list.viewerModes
+    let mirror = modes?.mirror
+    var next = Sources()
+    next.screenOffered = modes?.offersMirror == true && list.locked != true
+    next.displayId = mirror?.display
+    next.displays = mirror?.displays ?? []
+    next.canControl = mirror?.canControl == true && mirror?.inputPaused != true
+    next.inputPaused = mirror?.inputPaused == true
+    next.windowOffered = modes?.offered.contains("windows") == true
+    sources = next
   }
 
   func disconnect() async {
@@ -387,11 +432,27 @@ final class MirrorSession {
     return .opened(generation: generation, superseded: superseded)
   }
 
-  func shareScreen(displayId: String?) async throws {
-    // Kind 216 when the host offers mirror; kind 6 on a Mac with no
-    // viewerModes (§7.1). The transport picks by the live window list.
+  func shareScreen(displayId: String?, control: Bool? = nil) async throws {
+    // Kind 216 while the host negotiates viewer modes; kind 6 with the
+    // Desktop source on a Mac with no viewerModes (§7.1). Both read the live
+    // window list: no list yet is nothing known to be offered.
+    guard let list = windowList else { throw MirrorModuleError.notOffered }
+    if list.viewerModes != nil {
+      guard
+        let request = mirrorViewerModeRequest(
+          windowList: list, displayId: displayId, control: control),
+        let payload = try? JSONEncoder().encode(request)
+      else { throw MirrorModuleError.notOffered }
+      try await beginShare(target: "screen") { transport in
+        try await transport.send(kind: .viewerModeRequest, payload: payload)
+      }
+      return
+    }
+    guard displayId == nil, control != true, let payload = MirrorStreamSource.desktop.payload() else {
+      throw MirrorModuleError.notOffered
+    }
     try await beginShare(target: "screen") { transport in
-      try await transport.send(kind: .viewerModeRequest, payload: nil)
+      try await transport.send(kind: .selectSource, payload: payload)
     }
   }
 

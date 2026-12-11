@@ -65,6 +65,173 @@ fun mirrorViewportMessage(
 }
 
 /**
+ * A kind 2 `WindowList`, in the part Mirror reads: the viewer-mode offer,
+ * the Mirror grant inside it, and the lock flags. A subset of the host's
+ * `sill.protocol.WindowList`; other keys are ignored, so a newer host never
+ * breaks an older module.
+ */
+data class MirrorWindowList(
+  val viewerModes: MirrorViewerModeState?,
+  val locked: Boolean?,
+  val offConsole: Boolean?,
+)
+
+/** The host's `ViewerModes.State`: one offer generation and what it offers. */
+data class MirrorViewerModeState(
+  val generation: String,
+  val offered: List<String>,
+  val active: String?,
+  val note: String?,
+  val mirror: MirrorMirrorGrant?,
+) {
+  val offersMirror: Boolean get() = "mirror" in offered
+}
+
+/** The host's `ViewerModes.Mirror`: the display offer and this connection's grants. */
+data class MirrorMirrorGrant(
+  val displays: List<Display>,
+  val display: String,
+  val canControl: Boolean,
+  val controlScope: String?,
+  val inputPaused: Boolean?,
+  val pictureScope: String?,
+  val automaticControl: Boolean?,
+) {
+  data class Display(val id: String, val name: String, val role: String?)
+
+  /** The host's own validity rule (`ViewerMirrorState.valid`). */
+  val valid: Boolean
+    get() {
+      val ids = displays.map { it.id }
+      return ids.size <= MAX_DISPLAYS && ids.toSet().size == ids.size && display in ids &&
+        ids.all { isDisplayID(it) } &&
+        (controlScope == null || (canControl && isLowercaseUUID(controlScope))) &&
+        (pictureScope == null ||
+          (isDisplayID(pictureScope) && pictureScope != controlScope && pictureScope !in ids))
+    }
+
+  companion object {
+    const val MAX_DISPLAYS = 32
+    const val ZERO_UUID = "00000000-0000-0000-0000-000000000000"
+
+    /** Lowercase 8-4-4-4-12 UUID, 36 ASCII bytes (`ScopedField.validToken`). */
+    fun isLowercaseUUID(token: String): Boolean {
+      if (token.length != 36 || token.toByteArray(Charsets.UTF_8).size != 36) return false
+      return try {
+        java.util.UUID.fromString(token).toString() == token
+      } catch (_: IllegalArgumentException) {
+        false
+      }
+    }
+
+    fun isDisplayID(id: String): Boolean = isLowercaseUUID(id) && id != ZERO_UUID
+  }
+}
+
+/** Parses a kind 2 payload. Null when it is not the host's JSON. */
+fun parseMirrorWindowList(payload: ByteArray): MirrorWindowList? = try {
+  val root = JSONObject(String(payload, Charsets.UTF_8))
+  MirrorWindowList(
+    viewerModes = root.optJSONObject("viewerModes")?.let(::parseMirrorViewerModeState),
+    locked = root.booleanOrNull("locked"),
+    offConsole = root.booleanOrNull("offConsole"),
+  )
+} catch (_: Exception) {
+  null
+}
+
+private fun JSONObject.stringOrNull(key: String): String? =
+  if (has(key) && !isNull(key)) getString(key) else null
+
+private fun JSONObject.booleanOrNull(key: String): Boolean? =
+  if (has(key) && !isNull(key)) getBoolean(key) else null
+
+private fun parseMirrorViewerModeState(obj: JSONObject): MirrorViewerModeState {
+  val offered = obj.getJSONArray("offered")
+  return MirrorViewerModeState(
+    generation = obj.getString("generation"),
+    offered = List(offered.length()) { offered.getString(it) },
+    active = obj.stringOrNull("active"),
+    note = obj.stringOrNull("note"),
+    mirror = obj.optJSONObject("mirror")?.let(::parseMirrorMirrorGrant),
+  )
+}
+
+private fun parseMirrorMirrorGrant(obj: JSONObject): MirrorMirrorGrant {
+  val displays = obj.getJSONArray("displays")
+  return MirrorMirrorGrant(
+    displays = List(displays.length()) { index ->
+      val display = displays.getJSONObject(index)
+      MirrorMirrorGrant.Display(
+        id = display.getString("id"),
+        name = display.getString("name"),
+        role = display.stringOrNull("role"),
+      )
+    },
+    display = obj.getString("display"),
+    canControl = obj.getBoolean("canControl"),
+    controlScope = obj.stringOrNull("controlScope"),
+    inputPaused = obj.booleanOrNull("inputPaused"),
+    pictureScope = obj.stringOrNull("pictureScope"),
+    automaticControl = obj.booleanOrNull("automaticControl"),
+  )
+}
+
+/** Kind 216 `ViewerModeRequest` as the host parses it. */
+data class MirrorViewerModeRequest(
+  val generation: String,
+  val mode: String,
+  val display: String?,
+  val control: Boolean?,
+) {
+  fun payload(): ByteArray {
+    val json = JSONObject().put("generation", generation).put("mode", mode)
+    if (display != null) json.put("display", display)
+    if (control != null) json.put("control", control)
+    return json.toString().toByteArray(Charsets.UTF_8)
+  }
+}
+
+/**
+ * Composes the kind 216 a screen share sends, or null when this list does
+ * not let it. `displayId` null means the display the Mac already shows.
+ */
+fun mirrorViewerModeRequest(
+  windowList: MirrorWindowList,
+  displayId: String?,
+  control: Boolean?,
+): MirrorViewerModeRequest? {
+  val modes = windowList.viewerModes ?: return null
+  if (!modes.offersMirror || !MirrorMirrorGrant.isLowercaseUUID(modes.generation)) return null
+  val mirror = modes.mirror
+  if (mirror == null) {
+    if (displayId != null || control == true) return null
+    return MirrorViewerModeRequest(modes.generation, "mirror", null, null)
+  }
+  if (!mirror.valid) return null
+  val display = displayId ?: mirror.display
+  if (mirror.displays.none { it.id == display }) return null
+  if (control == true && !mirror.canControl) return null
+  return MirrorViewerModeRequest(modes.generation, "mirror", display, control)
+}
+
+/** The host's `Source` (kind 6), in the JSON the Kotlin protocol writes. */
+sealed interface MirrorStreamSource {
+  data object None : MirrorStreamSource
+  data object Desktop : MirrorStreamSource
+  data class Window(val id: Long) : MirrorStreamSource
+
+  fun payload(): ByteArray {
+    val json = when (this) {
+      None -> JSONObject().put("none", JSONObject())
+      Desktop -> JSONObject().put("desktop", JSONObject())
+      is Window -> JSONObject().put("window", JSONObject().put("_0", id))
+    }
+    return json.toString().toByteArray(Charsets.UTF_8)
+  }
+}
+
+/**
  * A touch aimed at the Mac, encoded as the host's `InputEvent` (kind 8).
  * Positions and deltas are fractions of the streamed frame (0…1), so the
  * host maps them onto the source wherever the Mac window sits (`Input.swift`).

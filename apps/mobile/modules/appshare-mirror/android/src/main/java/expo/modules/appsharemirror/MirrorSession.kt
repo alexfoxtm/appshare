@@ -51,7 +51,9 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
   data class Sources(
     val screenOffered: Boolean = false,
     val displayId: String? = null,
+    val displays: List<MirrorMirrorGrant.Display> = emptyList(),
     val canControl: Boolean = false,
+    val inputPaused: Boolean = false,
     val windowOffered: Boolean = false,
   )
 
@@ -157,6 +159,12 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
   private var localCursor = true
   private var fps = 60
 
+  /**
+   * The last kind 2 this connection sent. The share requests read its
+   * viewer-mode generation, display offer and input grant.
+   */
+  private var windowList: MirrorWindowList? = null
+
   // MARK: - Connection (§4.2)
 
   private fun requireTransport(): MirrorTransport {
@@ -244,6 +252,14 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
     if (!shareMutex.withLock { connectEpoch == epoch }) {
       return Result.failure(MirrorModuleError("superseded", "A newer connect took its place."))
     }
+    // Inbound messages belong to this connect's epoch. A handler left by an
+    // earlier turn drops what arrives after the epoch moved, so a queued
+    // window list cannot land on a later session.
+    transport.onMessage = { kind, payload ->
+      scope.launch(Dispatchers.Main) {
+        if (connectEpoch == epoch) handleMessage(kind, payload)
+      }
+    }
     // T3: open.
     try {
       transport.open(macId)
@@ -300,6 +316,38 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
         connection = Connection.Closed(macId, "timeout", null, false)
       }
     }
+  }
+
+  // MARK: - Inbound (§7.1)
+
+  /**
+   * One message the transport read. Only the window list acts so far;
+   * pictures and goodbye land with the decoder and the transport.
+   */
+  private fun handleMessage(kind: MirrorWireKind, payload: ByteArray) {
+    when (kind) {
+      MirrorWireKind.WINDOW_LIST -> parseMirrorWindowList(payload)?.let(::applyWindowList)
+      else -> Unit
+    }
+  }
+
+  /**
+   * Publishes what kind 2 says Mirror can do now: the display offer, the
+   * selected display, whether Control exists, and whether input is paused.
+   * A locked Mac offers no share.
+   */
+  private fun applyWindowList(list: MirrorWindowList) {
+    windowList = list
+    val modes = list.viewerModes
+    val mirror = modes?.mirror
+    sources = Sources(
+      screenOffered = modes?.offersMirror == true && list.locked != true,
+      displayId = mirror?.display,
+      displays = mirror?.displays ?: emptyList(),
+      canControl = mirror?.canControl == true && mirror?.inputPaused != true,
+      inputPaused = mirror?.inputPaused == true,
+      windowOffered = modes?.offered?.contains("windows") == true,
+    )
   }
 
   suspend fun disconnect() {
@@ -407,10 +455,26 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
     deferred.await()
   }
 
-  suspend fun shareScreen(displayId: String?) {
-    // Kind 216 when the host offers mirror; kind 6 on a Mac with no
-    // viewerModes (§7.1). The transport picks by the live window list.
-    beginShare("screen") { transport -> transport.send(MirrorWireKind.VIEWER_MODE_REQUEST, null) }
+  suspend fun shareScreen(displayId: String?, control: Boolean? = null) {
+    // Kind 216 while the host negotiates viewer modes; kind 6 with the
+    // Desktop source on a Mac with no viewerModes (§7.1). Both read the live
+    // window list: no list yet is nothing known to be offered.
+    val list = windowList
+      ?: throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+    if (list.viewerModes != null) {
+      val request = mirrorViewerModeRequest(list, displayId, control)
+        ?: throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+      val payload = request.payload()
+      beginShare("screen") { transport ->
+        transport.send(MirrorWireKind.VIEWER_MODE_REQUEST, payload)
+      }
+      return
+    }
+    if (displayId != null || control == true) {
+      throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+    }
+    val payload = MirrorStreamSource.Desktop.payload()
+    beginShare("screen") { transport -> transport.send(MirrorWireKind.SELECT_SOURCE, payload) }
   }
 
   suspend fun shareWindow(offerId: String, choiceId: String) {
