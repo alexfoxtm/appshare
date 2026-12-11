@@ -40,9 +40,11 @@ class MirrorLiveTransportTest {
       val next = MirrorSession.PictureGrant(17, 2, "next")
       val current = AtomicReference<MirrorSession.PictureGrant?>()
       val transport = transport(peer, pictureSink = MirrorLivePictureSink(
-        grant = { owner ->
+        capture = { owner ->
           assertEquals(17, owner)
-          current.get()?.also { admitted.complete(Unit) }
+          current.get()?.let { grant ->
+            MirrorPictureIngress(grant) { submit -> submit() }.also { admitted.complete(Unit) }
+          }
         },
         accept = { events.send(it) },
       ))
@@ -65,8 +67,8 @@ class MirrorLiveTransportTest {
       peer.send(byteArrayOf(1) + header(1, 1, 2) + byteArrayOf(4, 5))
       val a = withTimeout(2_000) { events.receive() } as MirrorLivePicture
       val b = withTimeout(2_000) { events.receive() } as MirrorLivePicture
-      assertEquals(first, a.grant)
-      assertEquals(next, b.grant)
+      assertEquals(first, a.ingress.grant)
+      assertEquals(next, b.ingress.grant)
       assertEquals(17, a.inbound.owner)
       assertFalse(a.inbound.isKeyframe)
       assertTrue(b.inbound.isKeyframe)

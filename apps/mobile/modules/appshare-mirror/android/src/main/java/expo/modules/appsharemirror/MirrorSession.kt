@@ -135,6 +135,7 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private val shareMutex = Mutex()
+  private val pictureIngressLock = Any()
   @Volatile private var connectEpoch = 0
   private var foreground: MirrorModuleLifetime.Foreground? = null
   private var closing = false
@@ -165,7 +166,7 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
     val (owner, turn) = shareMutex.withLock {
       coroutineContext.ensureActive()
       if (admitted?.isCurrent == false) throw error("cancelled")
-      connectEpoch += 1
+      advanceConnectEpoch()
       closing = false
       val owner = connectEpoch
       retireConnectionLocked(error("cancelled"))
@@ -251,7 +252,7 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
   private fun failOpenLocked(macId: String, failure: MirrorModuleError) {
     pendingHome?.cancel()
     pendingHome = null
-    connectEpoch += 1
+    advanceConnectEpoch()
     retireConnectionLocked(failure)
     val reason = when (failure.code) {
       "homeRouteUnavailable", "homeRouteAmbiguous", "homeRouteAuthenticationUnavailable" -> "refused"
@@ -295,7 +296,7 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
       is Connection.Reconnecting -> current.macId
       else -> return null
     }
-    connectEpoch += 1
+    advanceConnectEpoch()
     closing = true
     val owner = connectEpoch
     val close = retireConnectionLocked(failure)
@@ -575,6 +576,28 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
   /** The surface acknowledges the exact owner and grant of a decoded pixel. */
   suspend fun pictureGrant(owner: Int): PictureGrant? = shareMutex.withLock { pictureGrantLocked(owner) }
 
+  internal suspend fun capturePictureIngress(owner: Int): MirrorPictureIngress? = shareMutex.withLock {
+    val grant = pictureGrantLocked(owner) ?: return@withLock null
+    val generation = pictureAccess.ingressGeneration
+    val admitted = foreground
+    MirrorPictureIngress(grant) { submit ->
+      // Connection and picture publication share this fence. The captured foreground fences
+      // lifecycle revocation independently of Main and of the session teardown coroutine.
+      synchronized(pictureIngressLock) {
+        val access = pictureAccess
+        if (connectEpoch != owner || access.ingress != grant || access.ingressGeneration != generation) {
+          false
+        } else {
+          admitted?.submitIfCurrent(submit) ?: submit()
+        }
+      }
+    }
+  }
+
+  private fun advanceConnectEpoch() {
+    synchronized(pictureIngressLock) { connectEpoch += 1 }
+  }
+
   private fun pictureGrantLocked(owner: Int, checkDeadline: Boolean = true): PictureGrant? {
     if (connectEpoch != owner || link == null || foreground?.isCurrent == false) return null
     val modes = windowList?.viewerModes ?: return null
@@ -599,11 +622,13 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
     if (!ingressChanged && !displayChanged) return
     if (displayChanged) readyPresentation = null
     // Publish the fences under the session lock before any main-thread reconciliation.
-    pictureAccess = PictureAccess(
-      ingress, display,
-      previous.ingressGeneration + if (ingressChanged) 1 else 0,
-      previous.displayGeneration + if (displayChanged) 1 else 0,
-    )
+    synchronized(pictureIngressLock) {
+      pictureAccess = PictureAccess(
+        ingress, display,
+        previous.ingressGeneration + if (ingressChanged) 1 else 0,
+        previous.displayGeneration + if (displayChanged) 1 else 0,
+      )
+    }
     val binding = pictureBinding ?: return
     if (Dispatchers.Main.immediate.isDispatchNeeded(scope.coroutineContext)) {
       scope.launch { binding.reconcile() }

@@ -33,8 +33,8 @@ class MirrorPictureBindingSessionTest {
       val starting = async { rig.session.shareScreen(null) }
       runCurrent()
       link.list(offer(2))
-      val grant = requireNotNull(rig.binding.pictureSink.grant(link.owner))
-      val packet = MirrorLivePicture(grant, MirrorInbound(link.owner, MirrorWireKind.FRAME, byteArrayOf(1), true))
+      val ingress = requireNotNull(rig.binding.pictureSink.capture(link.owner))
+      val packet = MirrorLivePicture(ingress, MirrorInbound(link.owner, MirrorWireKind.FRAME, byteArrayOf(1), true))
       rig.binding.pictureSink.accept(packet)
       rig.binding.pictureSink.accept(packet.copy(inbound = packet.inbound.copy(owner = link.owner + 1)))
       assertEquals(1, rig.sink.submissions)
@@ -75,7 +75,7 @@ class MirrorPictureBindingSessionTest {
 
       val refused = async { runCatching { rig.session.shareScreen(externalDisplay) } }
       runCurrent()
-      assertNull(rig.binding.pictureSink.grant(link.owner))
+      assertNull(rig.binding.pictureSink.capture(link.owner))
       assertTrue(replacement.shown)
       link.list(offer(3, external = true))
       runCurrent()
@@ -133,7 +133,7 @@ class MirrorPictureBindingSessionTest {
       val opening = async { rig.session.shareScreen(null) }
       runCurrent()
       first.list(offer(2))
-      val oldGrant = requireNotNull(rig.binding.pictureSink.grant(first.owner))
+      val oldIngress = requireNotNull(rig.binding.pictureSink.capture(first.owner))
       rig.sink.render(size)
       opening.await()
       val heldWrite = CompletableDeferred<Unit>().also { first.hold = it }
@@ -153,7 +153,7 @@ class MirrorPictureBindingSessionTest {
       runCurrent()
       second.list(offer(2))
       rig.binding.pictureSink.accept(
-        MirrorLivePicture(oldGrant, MirrorInbound(first.owner, MirrorWireKind.FRAME, byteArrayOf(3), true)),
+        MirrorLivePicture(oldIngress, MirrorInbound(first.owner, MirrorWireKind.FRAME, byteArrayOf(3), true)),
       )
       assertEquals(0, rig.sink.submissions)
       rig.sink.render(size)
@@ -269,6 +269,7 @@ class MirrorPictureBindingSessionTest {
       runCurrent()
       assertTrue(original.shown)
 
+      val heldIngress = requireNotNull(rig.binding.pictureSink.capture(link.owner))
       val refused = async { runCatching { rig.session.shareScreen(externalDisplay) } }
       runCurrent()
       assertNull(rig.session.pictureAccess.ingress)
@@ -285,6 +286,13 @@ class MirrorPictureBindingSessionTest {
       assertEquals("notOffered", (refused.await().exceptionOrNull() as MirrorModuleError).code)
       assertSame("same-scope refusal keeps the installed codec", codec, rig.sink.codec)
       assertFalse(replacement.shown)
+      val currentIngress = requireNotNull(rig.binding.pictureSink.capture(link.owner))
+      assertEquals(heldIngress.grant, currentIngress.grant)
+      val inbound = MirrorInbound(link.owner, MirrorWireKind.FRAME, byteArrayOf(1))
+      rig.binding.pictureSink.accept(MirrorLivePicture(heldIngress, inbound))
+      assertEquals(0, rig.sink.submissions)
+      rig.binding.pictureSink.accept(MirrorLivePicture(currentIngress, inbound))
+      assertEquals(1, rig.sink.submissions)
 
       // Queue an ACK, then pause and restore the same grant before it runs.
       main.hold = true

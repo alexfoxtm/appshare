@@ -6,7 +6,11 @@ internal class MirrorModuleLifetime(private val retire: (Foreground) -> Unit) {
     @Volatile var isCurrent = true
       private set
 
+    @Synchronized
     fun revoke() { isCurrent = false }
+
+    @Synchronized
+    fun submitIfCurrent(submit: () -> Boolean): Boolean = isCurrent && submit()
   }
 
   private var module: Any? = null

@@ -86,12 +86,13 @@ internal class MirrorPictureBinding(
   }
 
   val pictureSink = MirrorLivePictureSink(
-    grant = session::pictureGrant,
+    capture = session::capturePictureIngress,
     accept = { picture ->
       val packet = picture.inbound
-      if (packet.owner != picture.grant.owner) return@MirrorLivePictureSink
-      if (!bridge.isBound(picture.grant)) withContext(Dispatchers.Main.immediate) { reconcile() }
-      bridge.inbound(picture.grant, packet.kind, packet.payload, packet.isKeyframe)
+      val ingress = picture.ingress
+      if (packet.owner != ingress.grant.owner) return@MirrorLivePictureSink
+      if (!bridge.isBound(ingress.grant)) withContext(Dispatchers.Main.immediate) { reconcile() }
+      bridge.inbound(ingress.grant, packet.kind, packet.payload, packet.isKeyframe, ingress.submitIfCurrent)
     },
   )
 

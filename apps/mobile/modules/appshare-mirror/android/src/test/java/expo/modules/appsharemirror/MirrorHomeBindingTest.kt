@@ -1,6 +1,7 @@
 package expo.modules.appsharemirror
 
 import java.io.DataInputStream
+import java.io.FilterInputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -8,12 +9,15 @@ import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.newSingleThreadContext
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
@@ -90,14 +94,14 @@ class MirrorHomeBindingTest {
       peer.send(1, byteArrayOf(3))
       peer.list(granted = false)
       offered.await()
-      assertFalse(sink.submitted.isCompleted)
+      assertTrue(sink.submitted.tryReceive().isFailure)
       val share = async { runCatching { session.shareScreen(null, control = true) } }
       // Let the Main writer request enqueue before the blocking loopback read.
       val request = withContext(Dispatchers.IO) { peer.read(216) }
       assertFalse(request.getBoolean("control"))
       peer.list(granted = true)
       peer.send(1, byteArrayOf(9))
-      assertEquals(9, sink.submitted.await())
+      assertEquals(9, sink.submitted.receive())
       assertFalse(share.isCompleted)
       assertNull(session.lastFrame)
 
@@ -121,6 +125,82 @@ class MirrorHomeBindingTest {
       lifetime.destroy(moduleA)
       assertSame(foregroundB, lifetime.foreground(moduleB))
       assertEquals(1, opened.get())
+    }
+  }
+
+  @Test
+  fun splitPictureIsDroppedOnForegroundRetirementBeforeMainTeardown() = onMain {
+    for (replaceModule in listOf(false, true)) {
+      Peer().use { oldPeer ->
+        Peer().use { newPeer ->
+          val oldTicket = Ticket(oldPeer)
+          val newTicket = Ticket(newPeer)
+          val sink = TestDecoder()
+          val source = MirrorHomeRouteSource { id, _, _ -> if (id == "old") oldTicket else newTicket }
+          val session = MirrorHomeBinding.createSession(true, "0.7", 317, "Fixture", source) { sink }
+          val allowTeardown = CompletableDeferred<Unit>()
+          val teardownDone = CompletableDeferred<Unit>()
+          val lifetime = MirrorModuleLifetime { retired ->
+            launch(Dispatchers.Main) {
+              allowTeardown.await()
+              session.disconnectForeground(retired)
+              teardownDone.complete(Unit)
+            }
+          }
+          val module = Any()
+          lifetime.create(module, resumed = true)
+          val oldForeground = lifetime.foreground(module)
+          session.connect("old", "Old", oldForeground)
+          oldPeer.read(23)
+
+          val oldOffer = CompletableDeferred<Unit>()
+          session.onSources = { if (it.screenOffered) oldOffer.complete(Unit) }
+          oldPeer.list(granted = false)
+          oldOffer.await()
+          val oldShare = async { runCatching { session.shareScreen(null) } }
+          withContext(Dispatchers.IO) { oldPeer.read(216) }
+          oldPeer.list(granted = true)
+          oldPeer.send(1, byteArrayOf(9))
+          assertEquals(9, sink.submitted.receive())
+
+          // Keep Main occupied until the real socket reader finishes dispatching the body.
+          val split = oldPeer.splitPictureHeader(if (replaceModule) 0 else 1)
+          assertTrue("reader reached the body after admitting the header", split.readingBody.await(2, TimeUnit.SECONDS))
+          val newModule = if (replaceModule) Any() else module
+          if (replaceModule) lifetime.create(newModule, resumed = true) else lifetime.pause(module)
+          assertFalse(oldForeground.isCurrent)
+          oldPeer.sendBody(10)
+          assertTrue("reader finished handling the body", split.handledBody.await(2, TimeUnit.SECONDS))
+          assertTrue("Main teardown is still pending", session.connection is MirrorSession.Connection.Connected)
+          assertEquals(0, oldTicket.closes.get())
+          assertTrue("revoked payload reached sink.submit", sink.submitted.tryReceive().isFailure)
+
+          if (!replaceModule) lifetime.resume(module)
+          session.connect("new", "New", lifetime.foreground(newModule))
+          newPeer.read(23)
+          allowTeardown.complete(Unit)
+          teardownDone.await()
+          oldTicket.closed.await()
+          oldPeer.expectEof()
+          assertEquals(1, oldTicket.closes.get())
+          assertEquals(0, newTicket.closes.get())
+          assertTrue(oldShare.await().isFailure)
+
+          val newOffer = CompletableDeferred<Unit>()
+          session.onSources = { if (it.screenOffered) newOffer.complete(Unit) }
+          newPeer.list(granted = false)
+          newOffer.await()
+          val newShare = async { runCatching { session.shareScreen(null) } }
+          withContext(Dispatchers.IO) { newPeer.read(216) }
+          newPeer.list(granted = true)
+          newPeer.send(1, byteArrayOf(11))
+          assertEquals(11, sink.submitted.receive())
+          assertNull(session.lastFrame)
+          session.disconnect()
+          newTicket.closed.await()
+          assertTrue(newShare.await().isFailure)
+        }
+      }
     }
   }
 
@@ -312,26 +392,45 @@ class MirrorHomeBindingTest {
     override var onRendered: MirrorRenderObserver? = null
     override var onKeyframeRequest: (() -> Unit)? = null
     override var onTerminalError: ((MirrorDecoderError) -> Unit)? = null
-    val submitted = CompletableDeferred<Int>()
+    val submitted = Channel<Int>(Channel.UNLIMITED)
 
     override fun shutdown(onReleased: ((Boolean) -> Unit)?) = true
     override fun beginShare(share: Any) {}
     override fun endShare(share: Any) = true
     override fun submit(share: Any, kind: MirrorWireKind, payload: ByteArray, keyframe: Boolean?): Boolean {
-      submitted.complete(payload.single().toInt())
+      check(submitted.trySend(payload.single().toInt()).isSuccess)
       return true
     }
   }
 
   private class Peer : AutoCloseable {
+    class SplitRead {
+      val readingBody = CountDownLatch(1)
+      val handledBody = CountDownLatch(1)
+    }
+
     private val localhost = InetAddress.getByName("127.0.0.1")
+    private val splitRead = AtomicReference<SplitRead?>()
     val client: Socket
     private val host: Socket
     private val input: DataInputStream
 
     init {
       ServerSocket(0, 1, localhost).use { server ->
-        client = Socket(localhost, server.localPort)
+        client = object : Socket(localhost, server.localPort) {
+          override fun getInputStream() = object : FilterInputStream(super.getInputStream()) {
+            override fun read(bytes: ByteArray, off: Int, len: Int): Int {
+              if (off == 0 && len == 1) splitRead.get()?.readingBody?.countDown()
+              return super.read(bytes, off, len)
+            }
+
+            override fun read(): Int {
+              val split = splitRead.get()
+              if (split != null && split.readingBody.count == 0L) split.handledBody.countDown()
+              return super.read()
+            }
+          }
+        }
         host = server.accept()
       }
       host.soTimeout = 2_000
@@ -348,10 +447,18 @@ class MirrorHomeBindingTest {
     }
 
     fun send(kind: Int, bytes: ByteArray) {
-      val packet = ByteBuffer.allocate(14 + bytes.size)
-        .put(kind.toByte()).putLong(0).put(0).putInt(bytes.size).put(bytes)
-      host.getOutputStream().write(packet.array())
+      host.getOutputStream().write(header(kind, bytes.size) + bytes)
     }
+
+    fun splitPictureHeader(kind: Int): SplitRead = SplitRead().also {
+      check(splitRead.compareAndSet(null, it))
+      host.getOutputStream().write(header(kind, 1))
+    }
+
+    fun sendBody(value: Int) { host.getOutputStream().write(value) }
+
+    private fun header(kind: Int, size: Int): ByteArray =
+      ByteBuffer.allocate(14).put(kind.toByte()).putLong(0).put(0).putInt(size).array()
 
     fun list(granted: Boolean) {
       val mirror = if (granted) """
