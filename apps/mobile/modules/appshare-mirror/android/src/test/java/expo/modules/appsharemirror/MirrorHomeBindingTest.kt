@@ -9,6 +9,7 @@ import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.DelicateCoroutinesApi
@@ -200,6 +201,54 @@ class MirrorHomeBindingTest {
           newTicket.closed.await()
           assertTrue(newShare.await().isFailure)
         }
+      }
+    }
+  }
+
+  @Test
+  fun splitPictureExpiresAtPendingShareDeadlineWhileMainIsHeld() = onMain {
+    Peer().use { peer ->
+      val now = AtomicLong()
+      val ticket = Ticket(peer)
+      val sink = TestDecoder()
+      val session = MirrorSession(sink, now::get)
+      val binding = MirrorPictureBinding(session, sink)
+      session.homeTransport = MirrorHomeTransport(
+        MirrorHomeRouteSource { _, _, _ -> ticket },
+        MirrorNegotiatedHello("0.7", "317", 1, "Fixture"),
+        binding.pictureSink,
+        8_000,
+      )
+      val module = Any()
+      val lifetime = MirrorModuleLifetime {}
+      lifetime.create(module, resumed = true)
+      session.connect("saved", "Fixture", lifetime.foreground(module))
+      peer.read(23)
+      try {
+        val offered = CompletableDeferred<Unit>()
+        session.onSources = { if (it.screenOffered) offered.complete(Unit) }
+        peer.list(granted = false)
+        offered.await()
+        val starting = async { runCatching { session.shareScreen(null) } }
+        withContext(Dispatchers.IO) { peer.read(216) }
+        peer.list(granted = true)
+
+        now.set(9_999_999_999L)
+        peer.send(1, byteArrayOf(9))
+        assertEquals(9, sink.submitted.receive())
+
+        // Hold Main until the reader handles the body of a header admitted before expiry.
+        val split = peer.splitPictureHeader(1)
+        assertTrue("reader reached the body", split.readingBody.await(2, TimeUnit.SECONDS))
+        now.incrementAndGet()
+        peer.sendBody(10)
+        assertTrue("reader finished handling the body", split.handledBody.await(2, TimeUnit.SECONDS))
+        assertTrue(session.connection is MirrorSession.Connection.Connected)
+        assertFalse(starting.isCompleted)
+        assertTrue("expired payload reached sink.submit", sink.submitted.tryReceive().isFailure)
+      } finally {
+        session.disconnect()
+        ticket.closed.await()
       }
     }
   }

@@ -21,7 +21,13 @@ import java.util.UUID
 import kotlin.coroutines.coroutineContext
 import kotlin.time.Duration.Companion.nanoseconds
 
-class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
+class MirrorSession internal constructor(
+  val decoder: MirrorFrameDecoder,
+  private val nanoTime: () -> Long,
+) {
+  @JvmOverloads
+  constructor(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) : this(decoder, System::nanoTime)
+
   sealed interface Connection {
     data object Idle : Connection
     data class Connecting(val macId: String) : Connection
@@ -99,6 +105,7 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
     val display: PictureGrant?,
     val ingressGeneration: Long = 0,
     val displayGeneration: Long = 0,
+    val ingressDeadline: Long? = null,
   )
 
   @Volatile
@@ -488,9 +495,9 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
     settleShareLocked(error("superseded"))
     shareGeneration += 1
     val owner = connectEpoch
-    val deadline = System.nanoTime() + DEADLINE_NANOS
+    val deadline = nanoTime() + DEADLINE_NANOS
     val timeout = scope.launch(Dispatchers.Main) {
-      delay((deadline - System.nanoTime()).nanoseconds)
+      delay((deadline - nanoTime()).nanoseconds)
       withContext(NonCancellable) {
         shareMutex.withLock {
           if (pendingShare?.id == id) {
@@ -517,9 +524,9 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
   private fun beginRegrantLocked(
     id: UUID, request: MirrorViewerModeRequest, picture: PictureGrant, deferred: CompletableDeferred<Unit>,
   ) {
-    val deadline = System.nanoTime() + DEADLINE_NANOS
+    val deadline = nanoTime() + DEADLINE_NANOS
     val timeout = scope.launch(Dispatchers.Main) {
-      delay((deadline - System.nanoTime()).nanoseconds)
+      delay((deadline - nanoTime()).nanoseconds)
       shareMutex.withLock {
         if (pendingRegrant?.id == id) settleRegrantLocked(error("timeout"))
       }
@@ -588,7 +595,11 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
         if (connectEpoch != owner || access.ingress != grant || access.ingressGeneration != generation) {
           false
         } else {
-          admitted?.submitIfCurrent(submit) ?: submit()
+          val submitBeforeDeadline = {
+            val deadline = access.ingressDeadline
+            (deadline == null || beforeDeadline(deadline)) && submit()
+          }
+          admitted?.submitIfCurrent(submitBeforeDeadline) ?: submitBeforeDeadline()
         }
       }
     }
@@ -609,6 +620,8 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
 
   private fun publishPictureLocked() {
     val ingress = pictureGrantLocked(connectEpoch, checkDeadline = false)
+    // Settlement removes the deadline without retiring admissions for the same grant.
+    val ingressDeadline = if (ingress != null) pendingShare?.deadline else null
     val modes = windowList?.viewerModes
     // An ungranted switch pauses ingress while the host still owns the old
     // picture. A changed scope (or an accepted new grant) revokes those pixels.
@@ -619,7 +632,7 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
     val previous = pictureAccess
     val ingressChanged = previous.ingress != ingress
     val displayChanged = previous.display != display
-    if (!ingressChanged && !displayChanged) return
+    if (!ingressChanged && !displayChanged && previous.ingressDeadline == ingressDeadline) return
     if (displayChanged) readyPresentation = null
     // Publish the fences under the session lock before any main-thread reconciliation.
     synchronized(pictureIngressLock) {
@@ -627,6 +640,7 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
         ingress, display,
         previous.ingressGeneration + if (ingressChanged) 1 else 0,
         previous.displayGeneration + if (displayChanged) 1 else 0,
+        ingressDeadline,
       )
     }
     val binding = pictureBinding ?: return
@@ -782,10 +796,10 @@ class MirrorSession(val decoder: MirrorFrameDecoder = UnavailableFrameDecoder())
   // Input remains disabled until the authenticated control and surface scopes are wired.
   fun sendInput(payload: ByteArray?) {}
 
+  private fun beforeDeadline(deadline: Long): Boolean = deadline - nanoTime() > 0
+
   private companion object {
     const val DEADLINE_NANOS = 10_000_000_000L
-
-    fun beforeDeadline(deadline: Long): Boolean = deadline - System.nanoTime() > 0
 
     fun error(code: String, cause: Throwable? = null): MirrorModuleError = MirrorModuleError(
       code,

@@ -25,7 +25,8 @@ class MirrorPictureBindingSessionTest {
   fun heldRenderCannotSettleReplacementAndEqualSizeRemountWaitsForLayout() = runTest {
     Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
     try {
-      val rig = Rig()
+      var now = 0L
+      val rig = Rig(MirrorSession(UnavailableFrameDecoder()) { now })
       val link = rig.connect()
       val old = rig.mount("A")
       rig.session.paneDidChange(size, fps = 60, localCursor = true)
@@ -63,6 +64,9 @@ class MirrorPictureBindingSessionTest {
       runCurrent()
       assertTrue(starting.isCompleted)
       starting.await()
+      now = 10_000_000_001L
+      rig.binding.pictureSink.accept(packet)
+      assertEquals("a pending header stays valid after the same grant settles", 2, rig.sink.submissions)
       assertEquals(listOf(MirrorWireKind.VIEWER_MODE_REQUEST, MirrorWireKind.VIEWPORT), link.writes)
       rig.sink.render(resized)
       runCurrent()
@@ -348,8 +352,7 @@ class MirrorPictureBindingSessionTest {
     }
   }
 
-  private class Rig {
-    val session = MirrorSession()
+  private class Rig(val session: MirrorSession = MirrorSession()) {
     val sink = FakeCodec()
     val binding = MirrorPictureBinding(session, sink)
     val releasedSurfaces = mutableListOf<String>()
