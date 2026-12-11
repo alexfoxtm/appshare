@@ -19,9 +19,13 @@ import java.nio.ByteBuffer
  * What is kept: the kind 0 layout (`nalLen(1) count(1)` then per set
  * `length(2) bytes`), Annex B conversion for MediaCodec, the SPS picture-size
  * reader with cropping, its bit reader, and the 14-byte message header
- * (`kind(1) timestamp(8) keyframe(1) payloadLength(4)`). What is added for
- * this slice: explicit caps, exact-consumption validation, and an IRAP check
- * used only to recognize a keyframe the legacy seam cannot flag.
+ * (`kind(1) timestamp(8) keyframe(1) payloadLength(4)`), with the native
+ * 32 MiB frame / 4 MiB other payload caps.
+ *
+ * What this slice adds: validation before allocation (no partial Annex B, no
+ * oversized copy), coded-dimension and pixel caps, a strict NAL header check,
+ * and an IRAP check that excludes the reserved IRAP types 22-23 and is used
+ * only to recognize a keyframe the legacy seam cannot flag.
  */
 class MirrorHevcParameterSets private constructor(
   val nalLength: Int,
@@ -53,11 +57,12 @@ class MirrorHevcParameterSets private constructor(
 
     /**
      * Parses one kind 0 payload. Null when it is not exactly the host's
-     * encoding: a bad length prefix, an empty set, a truncated set, or bytes
-     * left over after the announced sets. The caller keeps its previous sets.
+     * encoding: a bad length prefix, an empty set, a set with its NAL header's
+     * forbidden bit set, a truncated set, or bytes left over after the
+     * announced sets. The caller keeps its previous sets.
      */
     fun decode(payload: ByteArray): MirrorHevcParameterSets? {
-      if (payload.size < 2) return null
+      if (payload.size < 2 || payload.size > MirrorHevc.MAX_OTHER_PAYLOAD) return null
       val nalLength = payload[0].toInt() and 0xFF
       val count = payload[1].toInt() and 0xFF
       if (nalLength !in 1..4 || count == 0 || count > MAX_SETS) return null
@@ -69,6 +74,7 @@ class MirrorHevcParameterSets private constructor(
           (payload[offset + 1].toInt() and 0xFF)
         offset += 2
         if (length == 0 || payload.size < offset + length) return null
+        if (payload[offset].toInt() and 0x80 != 0) return null
         sets.add(payload.copyOfRange(offset, offset + length))
         offset += length
       }
@@ -81,10 +87,9 @@ class MirrorHevcParameterSets private constructor(
 /**
  * One whole wire message: the host's 14-byte header and its payload. The
  * current transport seam strips the header before `MirrorFrameDecoder`, so a
- * transport that keeps the raw message parses it here and passes
- * [keyframe] to `MirrorHevcDecoder.submit` - that byte is the only
- * authoritative keyframe flag. The layout is Sill's `Wire.kt`
- * (`kind(1) timestamp(8, big-endian double) keyframe(1) payloadLength(4)`).
+ * transport that keeps the raw message parses it here and passes [keyframe]
+ * to `MirrorHevcDecoder.submit` - that byte is the only authoritative
+ * keyframe flag. The per-kind payload cap is checked before any copy.
  */
 data class MirrorStreamMessage(
   val kind: Int,
@@ -95,7 +100,10 @@ data class MirrorStreamMessage(
   companion object {
     const val HEADER_LENGTH = 14
 
-    /** Null unless the announced length is exactly the bytes that follow. */
+    /**
+     * Null unless the kind's payload cap and the announced length both hold
+     * for the bytes that follow.
+     */
     fun parse(message: ByteArray): MirrorStreamMessage? {
       if (message.size < HEADER_LENGTH) return null
       val buffer = ByteBuffer.wrap(message)
@@ -105,6 +113,7 @@ data class MirrorStreamMessage(
       // not a keyframe, exactly as the native reader decides.
       val keyframe = buffer.get() == 1.toByte()
       val length = buffer.getInt().toLong() and 0xFFFFFFFFL
+      if (length > MirrorHevc.maxPayloadFor(kind).toLong()) return null
       if (length != (message.size - HEADER_LENGTH).toLong()) return null
       return MirrorStreamMessage(
         kind = kind,
@@ -121,22 +130,42 @@ object MirrorHevc {
 
   const val NAL_TYPE_SPS = 33
 
-  /** HEVC IRAP NAL types (BLA/IDR/CRA): every one is a random access point. */
+  /**
+   * HEVC IRAP NAL types that are a random access point: BLA 16-18, IDR 19-20,
+   * CRA 21. Types 22-23 are reserved IRAP VCL and are not treated as a
+   * keyframe.
+   */
   const val NAL_TYPE_IRAP_MIN = 16
-  const val NAL_TYPE_IRAP_MAX = 23
+  const val NAL_TYPE_IRAP_MAX = 21
+
+  /** Caps from the native wire reader. */
+  const val MAX_FRAME_PAYLOAD = 32 shl 20
+  const val MAX_OTHER_PAYLOAD = 4 shl 20
+
+  /** One HEVC access unit is a handful of NAL units; this bounds a hostile one. */
+  const val MAX_NAL_UNITS = 4096
+
+  /** Coded-dimension and decoded-area caps, checked before any codec allocation. */
+  const val MAX_DIMENSION = 8192
+  const val MAX_CODED_PIXELS = 33_554_432L // 8K-class 7680x4320 = 33_177_600
+
+  fun maxPayloadFor(kind: Int): Int = if (kind == 1) MAX_FRAME_PAYLOAD else MAX_OTHER_PAYLOAD
 
   /** The picture's displayed size from an SPS NAL unit, cropping included. */
   data class Size(val width: Int, val height: Int, val codedWidth: Int, val codedHeight: Int)
 
   /**
-   * Rewrites one length-prefixed access unit as Annex B, into a new array.
-   * Null if malformed: a bad prefix width, a zero length, a truncated NAL, or
-   * trailing bytes that are not a whole NAL.
+   * Rewrites one length-prefixed access unit as Annex B, into a new array of
+   * the exact size. Null if malformed: empty input, a bad prefix width, a
+   * zero or truncated NAL, a forbidden-bit header, too many NAL units, or an
+   * output over the frame cap. Nothing is allocated before the whole unit
+   * validates.
    */
   fun toAnnexB(frame: ByteArray, nalLength: Int): ByteArray? {
-    if (nalLength !in 1..4) return null
-    val out = ByteArrayOutputStream(frame.size + 16)
+    if (frame.isEmpty() || nalLength !in 1..4) return null
     var offset = 0
+    var count = 0
+    var outSize = 0L
     while (offset < frame.size) {
       if (offset + nalLength > frame.size) return null
       var length = 0L
@@ -145,20 +174,37 @@ object MirrorHevc {
       }
       offset += nalLength
       if (length <= 0 || offset + length > frame.size) return null
-      out.write(START_CODE)
-      out.write(frame, offset, length.toInt())
+      if (frame[offset].toInt() and 0x80 != 0) return null
+      count++
+      if (count > MAX_NAL_UNITS) return null
+      outSize += START_CODE.size + length
+      if (outSize > MAX_FRAME_PAYLOAD.toLong()) return null
       offset += length.toInt()
     }
-    return out.toByteArray()
+    if (count == 0) return null
+    val out = ByteArray(outSize.toInt())
+    var read = 0
+    var write = 0
+    while (read < frame.size) {
+      var length = 0
+      for (i in 0 until nalLength) length = (length shl 8) or (frame[read + i].toInt() and 0xFF)
+      read += nalLength
+      START_CODE.copyInto(out, write)
+      write += START_CODE.size
+      frame.copyInto(out, write, read, read + length)
+      write += length
+      read += length
+    }
+    return out
   }
 
   /**
-   * True when one length-prefixed access unit contains an IRAP NAL. This only
-   * recognizes a keyframe; it never promotes a non-IRAP picture. The wire
-   * header's keyframe flag stays authoritative when the caller has it.
+   * True when one length-prefixed access unit contains an IRAP NAL (16-21).
+   * This only recognizes a keyframe; it never promotes a non-IRAP picture.
+   * The wire header's keyframe flag stays authoritative when the caller has it.
    */
   fun hasIrap(frame: ByteArray, nalLength: Int): Boolean {
-    if (nalLength !in 1..4) return false
+    if (frame.isEmpty() || nalLength !in 1..4) return false
     var offset = 0
     while (offset < frame.size) {
       if (offset + nalLength > frame.size) return false
@@ -168,6 +214,7 @@ object MirrorHevc {
       }
       offset += nalLength
       if (length <= 0 || offset + length > frame.size) return false
+      if (frame[offset].toInt() and 0x80 != 0) return false
       val type = (frame[offset].toInt() shr 1) and 0x3F
       if (type in NAL_TYPE_IRAP_MIN..NAL_TYPE_IRAP_MAX) return true
       offset += length.toInt()
@@ -177,8 +224,8 @@ object MirrorHevc {
 
   /**
    * The picture's displayed size from an SPS NAL unit (with its 2-byte
-   * header), cropping included. Null for a malformed SPS or an impossible
-   * size; never throws.
+   * header). Null for a malformed SPS, a crop that leaves no picture, or a
+   * size over the dimension/area caps; never throws.
    */
   fun spsSize(nal: ByteArray): Size? = try {
     val reader = BitReader(unescape(nal, 2))
@@ -208,12 +255,22 @@ object MirrorHevc {
       chroma == 2 -> 2 to 1
       else -> 1 to 1
     }
-    Size(
-      width - subWidth * (left + right),
-      height - subHeight * (top + bottom),
-      width,
-      height,
-    ).takeIf { it.width in 16..16384 && it.height in 16..16384 }
+    val cropWidth = subWidth.toLong() * (left + right)
+    val cropHeight = subHeight.toLong() * (top + bottom)
+    if (width <= cropWidth || height <= cropHeight) {
+      null
+    } else {
+      Size(
+        (width - cropWidth).toInt(),
+        (height - cropHeight).toInt(),
+        width,
+        height,
+      ).takeIf {
+        it.codedWidth in 16..MAX_DIMENSION && it.codedHeight in 16..MAX_DIMENSION &&
+          it.width > 0 && it.height > 0 &&
+          it.codedWidth.toLong() * it.codedHeight <= MAX_CODED_PIXELS
+      }
+    }
   } catch (_: RuntimeException) {
     null
   }
