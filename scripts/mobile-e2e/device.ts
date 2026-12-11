@@ -8,7 +8,10 @@ import * as Schema from "effect/Schema";
 import type { Snapshot } from "./checks.ts";
 import type { Pose } from "./poses.ts";
 
-export const BUNDLE_ID = "com.t3tools.t3code.dev";
+export const DEV_IOS_ID = "dev.appshare.ipad.dev";
+export const DEV_ANDROID_ID = "dev.appshare.android.dev";
+/** Layout checks in journey.ts run on the iOS pose. */
+export const BUNDLE_ID = DEV_IOS_ID;
 
 export interface RunResult {
   readonly code: number;
@@ -180,8 +183,8 @@ export class Device {
     await this.agent(
       [
         "open",
-        BUNDLE_ID,
-        `t3code-dev://expo-development-client/?url=${url}&disableOnboarding=1&disableFab=1&disableAutoLaunch=1`,
+        this.pose.platform === "android" ? DEV_ANDROID_ID : DEV_IOS_ID,
+        `appshare-dev://expo-development-client/?url=${url}&disableOnboarding=1&disableFab=1&disableAutoLaunch=1`,
         // A real keyboard, so the layout under it is what people see.
         ...(this.pose.platform === "android" ? ["--no-test-ime"] : []),
       ],
@@ -207,7 +210,7 @@ export class Device {
   }
 
   async openUrl(url: string) {
-    await this.agent(["open", BUNDLE_ID, url]);
+    await this.agent(["open", this.pose.platform === "android" ? DEV_ANDROID_ID : DEV_IOS_ID, url]);
     await this.acceptOpenPrompt();
   }
 
