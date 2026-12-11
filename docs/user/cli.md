@@ -2,7 +2,7 @@
 
 The `t3` command runs and manages T3 Code servers, background services, remote access, threads, workflows, and diagnostics. Run `t3 --help` or `t3 <command> --help` for full flags.
 
-This fork has no public command-line installer yet. The [install page](./install.md) covers the upstream project's installation, which is upstream guidance rather than this fork's current options.
+This fork has no public command-line installer yet. The [install page](./install.md) is the upstream project's installation guidance, not this fork's current options.
 
 ## Running and connecting
 
