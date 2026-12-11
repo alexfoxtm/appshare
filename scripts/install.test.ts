@@ -28,7 +28,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           },
         );
         const output = `${result.stdout}${result.stderr}`;
-        expect(result.status, output).not.toBe(0);
+        expect(result.status, output).toBe(1);
         expect(output).toContain(refusal);
         expect(await exists(NodePath.join(home, "runtime", "versions"))).toBe(false);
         expect(await exists(binDir)).toBe(false);
@@ -62,7 +62,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "win32")(
           },
         );
         const output = `${result.stdout}${result.stderr}`;
-        expect(result.status, output).not.toBe(0);
+        expect(result.status, output).toBe(1);
         expect(output).toContain(refusal);
         expect(await exists(NodePath.join(home, "runtime", "versions"))).toBe(false);
         expect(await exists(binDir)).toBe(false);
