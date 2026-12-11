@@ -13,7 +13,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
@@ -37,14 +39,20 @@ internal fun interface MirrorLocalDialer {
  */
 internal class MirrorAuthenticatedSocket(val socket: Socket, abort: () -> Unit) {
   private val release = AtomicReference<(() -> Unit)?>(abort)
+  private val released = CompletableDeferred<Unit>()
 
   fun abort() {
+    val closeSocket = release.getAndSet(null) ?: return
     try {
-      release.getAndSet(null)?.invoke()
+      closeSocket()
     } catch (_: IOException) {
       // The dialer's abort already consumed ownership of the socket.
+    } finally {
+      released.complete(Unit)
     }
   }
+
+  suspend fun awaitAbort() = withContext(NonCancellable) { released.await() }
 }
 
 internal data class MirrorNegotiatedHello(
@@ -103,6 +111,8 @@ internal class MirrorLiveTransport(
     }
   }
 
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Suppress("DEPRECATION") // Keep the cancellation handoff compatible with coroutines 1.7.3.
   private suspend fun dial(macId: String, deadline: Long): MirrorAuthenticatedSocket =
     suspendCancellableCoroutine { result ->
       // The caller's timeout can finish even if the native dial is still unwinding.
@@ -113,7 +123,7 @@ internal class MirrorLiveTransport(
           result.resumeWithException(failure)
           return@launch
         }
-        result.resume(connection) { _, late, _ -> late.abort() }
+        result.resume(connection) { _ -> connection.abort() }
       }
       result.invokeOnCancellation { worker.cancel() }
     }
@@ -139,11 +149,15 @@ private class MirrorLiveSocket(
     val committed = AtomicBoolean()
   }
 
-  private val stopped = AtomicBoolean()
+  private val state = Any()
+  @Volatile private var stopped = false
+  private var active: Write? = null
   private val localClose = AtomicBoolean()
   private val writers = SupervisorJob()
   private val reader = SupervisorJob()
-  private val queue = Channel<Write>(capacity = 1)
+  private val queue = Channel<Write>(capacity = 1, onUndeliveredElement = { write ->
+    write.result.completeExceptionally(IOException("Mirror connection closed"))
+  })
 
   init {
     CoroutineScope(writers + Dispatchers.IO).launch {
@@ -153,13 +167,21 @@ private class MirrorLiveSocket(
 
   fun startReading() {
     CoroutineScope(reader + Dispatchers.IO).launch {
-      var goodbye = MirrorGoodbye(null, false)
-      try {
-        goodbye = readPackets()
-      } catch (_: IOException) {
+      val goodbye = try {
+        readPackets()
+      } catch (_: Exception) {
+        currentCoroutineContext().ensureActive()
+        MirrorGoodbye(null, false)
       } finally {
         terminate()
-        if (!localClose.get()) onClose(goodbye)
+        endpoint.awaitAbort()
+      }
+      if (!localClose.get()) {
+        try {
+          onClose(goodbye)
+        } catch (_: Exception) {
+          currentCoroutineContext().ensureActive()
+        }
       }
     }
   }
@@ -177,14 +199,14 @@ private class MirrorLiveSocket(
     kind: MirrorWireKind, payload: ByteArray?, deadline: Long, authorize: suspend () -> Boolean,
   ) {
     currentCoroutineContext().ensureActive()
-    if (stopped.get()) throw IOException("Mirror connection closed")
+    if (stopped) throw IOException("Mirror connection closed")
     val length = payload?.size ?: 0
     require(length <= MAX_CLIENT_PAYLOAD)
     val packet = ByteBuffer.allocate(HEADER_LENGTH + length)
       .put(kind.value.toByte()).putLong(0).put(0).putInt(length)
     if (payload != null) packet.put(payload)
 
-    val result = CompletableDeferred<Unit>(writers)
+    val result = CompletableDeferred<Unit>()
     val request = Write(packet.array(), deadline, authorize, result, Job(writers))
     if (!queue.trySend(request).isSuccess) {
       result.cancel()
@@ -196,70 +218,100 @@ private class MirrorLiveSocket(
     } catch (failure: CancellationException) {
       if (!currentCoroutineContext().isActive) {
         request.operation.cancel()
-        result.cancel()
-        if (request.committed.get()) terminate()
+        if (request.committed.get()) finish(request, failure, retire = true)
       }
       throw failure
     }
   }
 
   private suspend fun writeOne(write: Write) {
-    if (!write.result.isActive) {
+    val admitted = synchronized(state) {
+      if (stopped || !write.operation.isActive) false
+      else {
+        active = write
+        true
+      }
+    }
+    if (!admitted) {
+      write.result.completeExceptionally(IOException("Mirror write retired"))
       write.operation.cancel()
       return
     }
     val remaining = write.deadline - System.nanoTime()
     if (remaining <= 0) {
-      write.result.completeExceptionally(SocketTimeoutException("Mirror write expired"))
+      finish(write, SocketTimeoutException("Mirror write expired"))
       write.operation.cancel()
       return
     }
     val timer = CoroutineScope(writers + Dispatchers.Default).launch {
       delay((remaining + 999_999) / 1_000_000)
-      terminate()
+      finish(write, SocketTimeoutException("Mirror write expired"), retire = true)
     }
     try {
       val output = try {
         endpoint.socket.getOutputStream()
       } catch (failure: IOException) {
-        terminate()
-        throw failure
+        finish(write, failure, retire = true)
+        return
       }
       withContext(write.operation) {
         ensureActive()
-        if (stopped.get()) throw IOException("Mirror connection closed")
+        if (stopped) throw IOException("Mirror connection closed")
         if (System.nanoTime() - write.deadline >= 0) throw SocketTimeoutException("Mirror write expired")
         if (!write.authorize()) throw IOException("Mirror write authorization ended")
         write.committed.set(true)
         ensureActive()
-        if (stopped.get()) throw IOException("Mirror connection closed")
+        if (stopped) throw IOException("Mirror connection closed")
         if (System.nanoTime() - write.deadline >= 0) throw SocketTimeoutException("Mirror write expired")
         // The stream write is the commit boundary. There is no dispatch, flush queue, or resend.
         output.write(write.packet)
       }
-      if (System.nanoTime() - write.deadline >= 0) throw SocketTimeoutException("Mirror write expired")
-      write.result.complete(Unit)
+      finish(write)
     } catch (failure: Exception) {
-      write.result.completeExceptionally(failure)
-      if (write.committed.get()) terminate()
+      finish(write, failure, retire = write.committed.get())
     } finally {
       write.operation.complete()
       timer.cancel()
     }
   }
 
+  private fun finish(write: Write, failure: Exception? = null, retire: Boolean = false) {
+    val (outcome, disconnect) = synchronized(state) {
+      // Return, deadline, and local close each get one chance to take the active request.
+      if (active !== write) return
+      val expired = failure == null && System.nanoTime() - write.deadline >= 0
+      val disconnect = retire || expired
+      active = null
+      if (disconnect) stopped = true
+      (if (expired) SocketTimeoutException("Mirror write expired") else failure) to disconnect
+    }
+    if (disconnect) stopIO()
+    if (outcome == null) write.result.complete(Unit)
+    else write.result.completeExceptionally(outcome)
+  }
+
   override suspend fun close() {
     localClose.set(true)
     terminate()
     reader.cancel()
+    endpoint.awaitAbort()
   }
 
   private fun terminate() {
-    if (stopped.compareAndSet(false, true)) {
-      queue.cancel()
-      writers.cancel()
+    val interrupted = synchronized(state) {
+      if (stopped) return
+      stopped = true
+      active.also { active = null }
     }
-    endpoint.abort()
+    stopIO()
+    interrupted?.result?.completeExceptionally(IOException("Mirror connection closed"))
+  }
+
+  private fun stopIO() {
+    // The abort must outlive cancellation of the writer, reader, or close caller.
+    CoroutineScope(Dispatchers.IO).launch { endpoint.abort() }
+    queue.cancel()
+    writers.cancel()
   }
 
   private suspend fun readPackets(): MirrorGoodbye {
@@ -267,7 +319,7 @@ private class MirrorLiveSocket(
     val headerBytes = ByteArray(HEADER_LENGTH)
     val header = ByteBuffer.wrap(headerBytes)
     val scratch = ByteArray(64 shl 10)
-    while (!stopped.get()) {
+    while (!stopped) {
       val first = input.read()
       if (first < 0) break
       headerBytes[0] = first.toByte()
@@ -280,7 +332,7 @@ private class MirrorLiveSocket(
         else -> 4 shl 20
       }
       if (length > cap) throw IOException("Oversized Mirror packet")
-      if (stopped.get()) break
+      if (stopped) break
 
       val kind = when (first) {
         MirrorWireKind.WINDOW_LIST.value -> MirrorWireKind.WINDOW_LIST
@@ -304,19 +356,26 @@ private class MirrorLiveSocket(
       val payload = ByteArray(length.toInt())
       input.readFully(payload)
       currentCoroutineContext().ensureActive()
-      if (stopped.get()) break
+      if (stopped) break
       if (kind == MirrorWireKind.GOODBYE) {
-        val goodbye = runCatching { JSONObject(payload.toString(Charsets.UTF_8)) }.getOrNull()
-        return MirrorGoodbye(
-          goodbye?.takeUnless { it.isNull("message") }?.optString("message"),
-          goodbye?.opt("reconnect") == true,
-        )
+        return decodeGoodbye(payload)
       }
       val inbound = MirrorInbound(owner, kind, payload, headerBytes[9] == 1.toByte())
       if (grant != null) pictureSink?.accept?.invoke(MirrorLivePicture(grant, inbound))
       else onMessage(inbound)
     }
     return MirrorGoodbye(null, false)
+  }
+
+  private fun decodeGoodbye(payload: ByteArray): MirrorGoodbye {
+    val neutral = MirrorGoodbye(null, false)
+    val goodbye = runCatching { JSONObject(payload.toString(Charsets.UTF_8)) }.getOrNull() ?: return neutral
+    val message = goodbye.opt("message").takeUnless { it == JSONObject.NULL }
+    val reconnect = goodbye.opt("reconnect").takeUnless { it == JSONObject.NULL }
+    if (goodbye.opt("reason") !is String || (message != null && message !is String) ||
+      (reconnect != null && reconnect !is Boolean)
+    ) return neutral
+    return MirrorGoodbye(message as? String, reconnect == true)
   }
 
   private companion object {

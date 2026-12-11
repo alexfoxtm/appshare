@@ -6,18 +6,23 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -100,6 +105,39 @@ class MirrorLiveTransportTest {
         assertEquals(1, peer.releases.get())
         assertTrue(events.tryReceive().isFailure)
       }
+    }
+
+    for ((json, expected) in listOf(
+      """{"message":"ignore","reconnect":true}""" to MirrorGoodbye(null, false),
+      """{"reason":"busy","message":123,"reconnect":true}""" to MirrorGoodbye(null, false),
+      """{"reason":"busy","message":"ignore","reconnect":"true"}""" to MirrorGoodbye(null, false),
+      """{"reason":"busy","message":"try later","reconnect":true}""" to MirrorGoodbye("try later", true),
+      """{"reason":"busy","message":null,"reconnect":null}""" to MirrorGoodbye(null, false),
+    )) {
+      Peer().use { peer ->
+        val closed = CompletableDeferred<MirrorGoodbye>()
+        val link = transport(peer).open("paired", 9, { error("unexpected packet") }, { closed.complete(it) })
+        checkHello(peer)
+        val payload = json.toByteArray()
+        peer.send(header(22, 0, payload.size) + payload)
+        assertEquals(expected, withTimeout(2_000) { closed.await() })
+        peer.expectClosed()
+        link.close()
+      }
+    }
+
+    Peer().use { peer ->
+      val closed = CompletableDeferred<MirrorGoodbye>()
+      val link = transport(peer).open("paired", 9, {
+        throw IllegalStateException("reader callback fixture")
+      }, { closed.complete(it) })
+      checkHello(peer)
+      peer.send(header(2, 0, 1) + byteArrayOf(9))
+      assertEquals(MirrorGoodbye(null, false), withTimeout(2_000) { closed.await() })
+      peer.expectClosed()
+      assertTrue(peer.clientClosed)
+      link.close()
+      assertEquals(1, peer.releases.get())
     }
 
     Peer().use { old ->
@@ -197,12 +235,92 @@ class MirrorLiveTransportTest {
     }
   }
 
-  private fun transport(peer: Peer, writeMillis: Long = 1_000, pictureSink: MirrorLivePictureSink? = null) =
+  @Test
+  fun completedWriteSurvivesItsDeadlineWhileWriterIsHeld(): Unit = runBlocking {
+    Peer().use { peer ->
+      val abortEntered = CompletableDeferred<Unit>()
+      val link = transport(peer, writeMillis = 300, beforeAbort = { abortEntered.complete(Unit) })
+        .open("paired", 1, {}, {})
+      checkHello(peer)
+      val successObserved = CompletableDeferred<Unit>()
+      val releaseWriter = CountDownLatch(1)
+      // Resume inline from the production result. Hold the writer before its timer cleanup.
+      val sending = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+        link.send(MirrorWireKind.VIEWPORT, byteArrayOf(21)) { true }
+        successObserved.complete(Unit)
+        check(releaseWriter.await(4, TimeUnit.SECONDS))
+      }
+      try {
+        withTimeout(2_000) { successObserved.await() }
+        assertArrayEquals(byteArrayOf(21), peer.read().second)
+        assertEquals("completed write still retired the link", null, withTimeoutOrNull(650) { abortEntered.await() })
+      } finally {
+        releaseWriter.countDown()
+      }
+      withTimeout(2_000) { sending.await() }
+      link.send(MirrorWireKind.VIEWPORT, byteArrayOf(22)) { true }
+      assertArrayEquals(byteArrayOf(22), peer.read().second)
+      link.close()
+    }
+  }
+
+  @Test
+  fun deadlineAndConcurrentCloseWaitForExactAbort(): Unit = runBlocking {
+    Peer().use { peer ->
+      val releaseAbort = CountDownLatch(1)
+      val abortEntered = CompletableDeferred<Unit>()
+      val link = transport(peer, writeMillis = 300, beforeAbort = {
+        abortEntered.complete(Unit)
+        check(releaseAbort.await(4, TimeUnit.SECONDS))
+      }).open("paired", 1, {}, {})
+      checkHello(peer)
+      val sending = async(start = CoroutineStart.UNDISPATCHED) {
+        runCatching { link.send(MirrorWireKind.VIEWPORT, ByteArray(1 shl 20)) { true } }
+      }
+      try {
+        withTimeout(2_000) { abortEntered.await() }
+        val firstReturned = CompletableDeferred<Unit>()
+        val cancelledReturned = CompletableDeferred<Unit>()
+        val first = async(start = CoroutineStart.UNDISPATCHED) {
+          try { link.close() } finally { firstReturned.complete(Unit) }
+        }
+        val cancelled = async(start = CoroutineStart.UNDISPATCHED) {
+          try { link.close() } finally { cancelledReturned.complete(Unit) }
+        }
+        cancelled.cancel()
+        assertFalse("close returned while the native abort was held", firstReturned.isCompleted)
+        assertFalse("cancelled close returned before revocation", cancelledReturned.isCompleted)
+        assertFalse(peer.clientClosed)
+        val sent = withTimeout(2_000) { sending.await() }
+        assertTrue("deadline lost the completion claim", sent.exceptionOrNull() is SocketTimeoutException)
+        assertEquals(1, peer.releases.get())
+
+        // Drain the genuine write while abort is still held. A native write may now return,
+        // but the deadline already owns the only result.
+        assertEquals(1 shl 20, peer.read().second.size)
+        assertTrue(sending.await().exceptionOrNull() is SocketTimeoutException)
+        releaseAbort.countDown()
+        withTimeout(2_000) { first.await(); cancelled.join() }
+        assertTrue(firstReturned.isCompleted && cancelledReturned.isCompleted && peer.clientClosed)
+        peer.expectClosed()
+        assertEquals(1, peer.releases.get())
+      } finally {
+        releaseAbort.countDown()
+      }
+    }
+  }
+
+  private fun transport(
+    peer: Peer,
+    writeMillis: Long = 1_000,
+    pictureSink: MirrorLivePictureSink? = null,
+    beforeAbort: () -> Unit = {},
+  ) =
     MirrorLiveTransport(
       MirrorLocalDialer { id, deadline ->
         assertEquals("paired", id)
         assertTrue(deadline - System.nanoTime() > 0)
-        peer.endpoint()
+        peer.endpoint(beforeAbort)
       },
       MirrorNegotiatedHello(appVersion = "0.7", protocolVersion = 1), pictureSink,
       writeTimeoutMillis = writeMillis,
@@ -235,7 +353,11 @@ class MirrorLiveTransportTest {
     }
 
     private val input = DataInputStream(other.getInputStream())
-    fun endpoint() = MirrorAuthenticatedSocket(client) { releases.incrementAndGet(); client.close() }
+    val clientClosed: Boolean get() = client.isClosed
+    fun endpoint(beforeAbort: () -> Unit = {}) = MirrorAuthenticatedSocket(client) {
+      releases.incrementAndGet()
+      try { beforeAbort() } finally { client.close() }
+    }
     fun send(bytes: ByteArray) = other.getOutputStream().write(bytes)
     fun read(): Pair<Int, ByteArray> {
       val bytes = ByteArray(14)
