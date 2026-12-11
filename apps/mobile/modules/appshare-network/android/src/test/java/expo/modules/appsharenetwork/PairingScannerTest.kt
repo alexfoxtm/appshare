@@ -5,8 +5,12 @@ import com.google.zxing.qrcode.QRCodeWriter
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -35,6 +39,7 @@ class PairingScannerTest {
       scan.session.answer(99, true)
       assertEquals(PairingScanPrompt.Compare(1, "012345"), scan.prompts.last())
       scan.session.answer(1, true)
+      fixture.actions.drain()
       assertEquals(emptyList<String>(), scan.replies)
     }
     fixture.afterSave = {
@@ -126,6 +131,7 @@ class PairingScannerTest {
       cancelled.session.answer(1, true)
       cancelled.session.close()
       cancelled.session.close()
+      cancelWins.actions.drain()
     }
     cancelWins.exchanges.drain()
     cancelled.drain()
@@ -145,6 +151,7 @@ class PairingScannerTest {
     storage.votes = {
       unsaved.drain()
       unsaved.session.answer(1, true)
+      storage.actions.drain()
     }
     storage.exchanges.drain()
     unsaved.drain()
@@ -183,11 +190,220 @@ class PairingScannerTest {
     assertEquals(0, deniedActivity.preparations)
   }
 
+  @Test
+  fun resetAndMatchingForgetRetireOriginalLeasesBeforeTheirWrites() {
+    for (reason in listOf("reset", "forgotten")) {
+      for (admitted in listOf(false, true)) {
+        val f = Fixture()
+        val original = f.open(selectedPeer = null)
+        val secret = original.camera.scan(PEER).secretForPairing()
+        original.session.consent()
+        if (admitted) f.admissions.drain()
+        val id = if (admitted) 1L else null
+        val remove = {
+          assertEquals(PairingScanUpdate.Failed(id, reason), original.updates.last())
+          assertTrue(secret.all { it == 0.toByte() })
+          f.store.forgetAll()
+        }
+        val result = if (reason == "reset") {
+          f.admission.reset(f.coordinator, remove) { true }
+        } else f.admission.forget(f.coordinator, PEER, remove)
+        assertEquals(mapOf("ok" to true), result)
+
+        val successor = f.open()
+        successor.camera.scan(PEER)
+        successor.session.consent()
+        original.session.close()
+        f.admissions.drain()
+        f.actions.drain()
+        original.drain()
+        original.assertFailed(id, reason, "cancelled")
+        val successorId = if (admitted) 2L else 1L
+        assertEquals(listOf(PairingScanUpdate.Admitted(successorId)), successor.updates)
+        assertEquals(successorId, f.coordinator.snapshot().attempt)
+        assertEquals(0, f.exchangeStarts)
+        assertEquals(1, f.writes)
+        successor.session.close()
+        f.actions.drain()
+      }
+    }
+  }
+
+  @Test
+  fun failedRemovalStillFencesItsPeerAndLeavesUnrelatedLeasesAlone() {
+    val f = Fixture()
+    val scan = f.open()
+    assertEquals(mapOf("ok" to true), f.admission.forget(f.coordinator, "unrelated") { true })
+    assertTrue(scan.updates.isEmpty())
+    val held = scan.camera.scan(PEER).secretForPairing()
+    scan.session.consent()
+    f.duringPrepare = {
+      assertEquals(mapOf("ok" to false, "error" to "storage"), f.admission.forget(f.coordinator, PEER) { false })
+    }
+    f.admissions.drain()
+    scan.drain()
+    scan.assertFailed(null, "forgotten", "cancelled")
+    assertTrue(held.all { it == 0.toByte() })
+    assertEquals(0, f.exchangeStarts)
+    assertEquals(0, f.writes)
+
+    val idle = f.open(selectedPeer = null)
+    assertEquals(mapOf("ok" to false, "error" to "storage"), f.admission.reset(f.coordinator, { false }) {
+      error("a failed clear must keep the key")
+    })
+    idle.drain()
+    idle.assertFailed(null, "reset", "cancelled")
+  }
+
+  @Test
+  fun handoffDropsQueuedEventsFromTheOldListenerAndLateRemovalKeepsTheSuccessor() {
+    val queue = Queue()
+    val events = PairingModuleEvents { queue.execute(it) }
+    val old = Any()
+    val next = Any()
+    val delivered = mutableListOf<Pair<Any, Map<String, Any?>>>()
+    events.replace(old, { delivered.add(old to it) }) {}
+    queue.drain()
+    events.publish(PairingState(PairingState.WAITING))
+    events.replace(next, { delivered.add(next to it) }) {}
+    events.publish(PairingState(PairingState.FAILED, error = "storage"))
+    queue.drain()
+    events.remove(old) { error("the old owner must not retire the new listener") }
+    events.publish(PairingState(PairingState.COMPARING, "123456", "Mac", attempt = 1))
+    queue.drain()
+    events.remove(next) {}
+    events.publish(PairingState(PairingState.SUCCEEDED))
+    queue.drain()
+    assertEquals(listOf(old to mapOf("phase" to "waiting"), next to mapOf("phase" to "comparing")), delivered)
+  }
+
+  @Test
+  fun mainActionsReturnWhileSaveOrTransportCloseHoldsTheCoordinator() {
+    val main = Executors.newSingleThreadExecutor()
+    val exchange = Executors.newSingleThreadExecutor()
+    val nativeActions = Executors.newSingleThreadExecutor()
+    val voting = Hold()
+    val beforeVote = Hold()
+    val save = Hold()
+    val closing = Hold()
+    val exchanging = Hold()
+    try {
+      val saving = Fixture()
+      val scan = saving.start()
+      saving.votes = voting::block
+      saving.beforeWrite = save::block
+      val queuedSave = exchange.submit { saving.exchanges.drain() }
+      voting.await()
+      val heldVote = nativeActions.submit { synchronized(saving.admission.lock) { beforeVote.block() } }
+      beforeVote.await()
+      main.submit {
+        scan.drain()
+        scan.session.answer(1, true)
+        assertEquals(PairingScanPrompt.Waiting, scan.prompts.last())
+      }.get(2, TimeUnit.SECONDS)
+      beforeVote.release()
+      heldVote.get(2, TimeUnit.SECONDS)
+      saving.actions.drain()
+      voting.release()
+      save.await()
+      main.submit {
+        scan.session.close()
+        assertEquals(1, scan.dismissed)
+        assertTrue(scan.replies.isEmpty())
+      }.get(2, TimeUnit.SECONDS)
+      val queuedCancel = nativeActions.submit { saving.actions.drain() }
+      save.release()
+      queuedSave.get(2, TimeUnit.SECONDS)
+      queuedCancel.get(2, TimeUnit.SECONDS)
+      scan.drain()
+      assertEquals(1, scan.updates.filterIsInstance<PairingScanUpdate.Saved>().size)
+      assertEquals(1, saving.writes)
+      assertEquals(1, scan.replies.size)
+
+      val cancelling = Fixture()
+      val retiring = cancelling.start()
+      cancelling.votes = exchanging::block
+      cancelling.closeTransport = closing::block
+      val queuedExchange = exchange.submit { cancelling.exchanges.drain() }
+      exchanging.await()
+      retiring.drain()
+      retiring.session.close()
+      val queuedClose = nativeActions.submit { cancelling.actions.drain() }
+      closing.await()
+      main.submit {
+        assertEquals(1, retiring.dismissed)
+        assertTrue(retiring.replies.isEmpty())
+        val another = cancelling.open()
+        assertEquals(listOf("""{"ok":false,"error":"refused-busy"}"""), another.replies)
+      }.get(2, TimeUnit.SECONDS)
+      closing.release()
+      queuedClose.get(2, TimeUnit.SECONDS)
+      exchanging.release()
+      queuedExchange.get(2, TimeUnit.SECONDS)
+      retiring.drain()
+      retiring.assertFailed(1, "cancelled", "cancelled")
+      assertEquals(0, cancelling.writes)
+    } finally {
+      listOf(voting, beforeVote, save, closing, exchanging).forEach(Hold::release)
+      listOf(main, exchange, nativeActions).forEach { it.shutdownNow() }
+    }
+  }
+
+  @Test
+  fun pendingCancellationDoesNotWaitForPreparationOrTheCoordinator() {
+    val prepare = Hold()
+    val worker = Executors.newSingleThreadExecutor()
+    val main = Executors.newSingleThreadExecutor()
+    try {
+      val f = Fixture()
+      f.duringPrepare = prepare::block
+      val queued = synchronized(f.admission.lock) {
+        val (scan, held) = main.submit<Pair<Scan, ByteArray>> {
+          val scan = f.open()
+          val held = scan.camera.scan(PEER).secretForPairing()
+          scan.session.consent()
+          assertEquals(PairingScanPrompt.Waiting, scan.prompts.last())
+          scan to held
+        }.get(2, TimeUnit.SECONDS)
+        val queued = worker.submit { f.admissions.drain() }
+        prepare.await()
+        main.submit {
+          scan.session.close()
+          scan.drain()
+          scan.assertFailed(null, "cancelled", "cancelled")
+        }.get(2, TimeUnit.SECONDS)
+        assertTrue(held.all { it == 0.toByte() })
+        queued
+      }
+      prepare.release()
+      queued.get(2, TimeUnit.SECONDS)
+      assertEquals(0, f.exchangeStarts)
+    } finally {
+      prepare.release()
+      worker.shutdownNow()
+      main.shutdownNow()
+    }
+  }
+
+  private class Hold {
+    private val entered = CountDownLatch(1)
+    private val resume = CountDownLatch(1)
+
+    fun block() {
+      entered.countDown()
+      check(resume.await(10, TimeUnit.SECONDS)) { "the test did not release the hold" }
+    }
+
+    fun await() = assertTrue(entered.await(2, TimeUnit.SECONDS))
+    fun release() = resume.countDown()
+  }
+
   private class Fixture {
     val owner = Any()
     val admissions = Queue()
     val exchanges = Queue()
-    val admission = PairingScanAdmission(admissions)
+    val actions = Queue()
+    val admission = PairingScanAdmission(admissions, actions)
     var deadline: (() -> Unit)? = null
     var now = System.currentTimeMillis()
     var preparations = 0
@@ -196,6 +412,8 @@ class PairingScannerTest {
     var allowWrite = true
     var votes: () -> Unit = {}
     var afterSave: () -> Unit = {}
+    var beforeWrite: () -> Unit = {}
+    var closeTransport: () -> Unit = {}
     var duringPrepare: (() -> Unit)? = null
     var lastPersisted: PairedMac? = null
 
@@ -205,6 +423,7 @@ class PairingScannerTest {
       override fun getString(key: String): String? = values[key]
 
       override fun putString(key: String, value: String?): Boolean {
+        beforeWrite()
         if (!allowWrite) return false
         writes++
         if (value == null) values.remove(key) else values[key] = value
@@ -215,7 +434,7 @@ class PairingScannerTest {
       executor = exchanges,
       exchange = { _, compare, persist, _ ->
         exchangeStarts++
-        compare(PairComparison("012345", ByteArrayOutputStream(), Closeable {}))
+        compare(PairComparison("012345", ByteArrayOutputStream(), Closeable { closeTransport() }))
         votes()
         persist(record)
         afterSave()
@@ -239,11 +458,11 @@ class PairingScannerTest {
       admission.replaceModule(owner)
     }
 
-    fun open(module: Any = owner): Scan = Scan(admission.provider(module) { peer ->
+    fun open(module: Any = owner, selectedPeer: String? = PEER): Scan = Scan(admission.provider(module) { peer ->
       preparations++
       duringPrepare?.also { duringPrepare = null }?.invoke()
       PairingScanAdmission.Target(coordinator, store.find(peer)?.name)
-    })
+    }, selectedPeer)
 
     fun start(): Scan {
       val scan = open()
@@ -254,7 +473,7 @@ class PairingScannerTest {
     }
   }
 
-  private class Scan(provider: PairingScanProvider) {
+  private class Scan(provider: PairingScanProvider, peer: String?) {
     val camera = FakeCamera()
     val prompts = mutableListOf<PairingScanPrompt>()
     val replies = mutableListOf<String>()
@@ -262,9 +481,11 @@ class PairingScannerTest {
     var dismissed = 0
     private val ui = Queue()
     val session = PairingScanSession(
-      checkNotNull(PairingScanPolicy.options(mapOf(
-        "anchorTag" to 42.0, "mountToken" to "pairing-mount-1", "selectedPeer" to PEER,
-      ))),
+      checkNotNull(PairingScanPolicy.options(buildMap {
+        put("anchorTag", 42.0)
+        put("mountToken", "pairing-mount-1")
+        if (peer != null) put("selectedPeer", peer)
+      })),
       { true },
       { ui.execute(it) },
       { dismissed++ },
@@ -272,7 +493,7 @@ class PairingScannerTest {
     )
 
     init {
-      session.open { notify -> provider.open { update -> updates += update; notify(update) } }
+      session.open { selected, notify -> provider.open(selected) { update -> updates += update; notify(update) } }
       session.attach(camera) { prompts.add(it) }
       session.startCamera()
     }
@@ -288,16 +509,16 @@ class PairingScannerTest {
   }
 
   private class Queue : Executor {
-    private val tasks = ArrayDeque<Runnable>()
+    private val tasks = ConcurrentLinkedQueue<Runnable>()
     var reject = false
 
     override fun execute(command: Runnable) {
       if (reject) throw RejectedExecutionException()
-      tasks.addLast(command)
+      tasks.add(command)
     }
 
     fun drain() {
-      while (tasks.isNotEmpty()) tasks.removeFirst().run()
+      while (true) (tasks.poll() ?: return).run()
     }
   }
 

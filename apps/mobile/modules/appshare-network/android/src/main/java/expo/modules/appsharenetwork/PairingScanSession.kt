@@ -7,10 +7,12 @@ import sill.protocol.PairedMac
  * that owner. Lease calls enqueue work and report operation failures through the update sink.
  */
 internal fun interface PairingScanProvider {
-  fun open(onUpdate: (PairingScanUpdate) -> Unit): PairingScanAttempt
+  fun open(peer: String?, onUpdate: (PairingScanUpdate) -> Unit): PairingScanAttempt
 }
 
 internal interface PairingScanAttempt {
+  fun identifyPeer(peer: String): Boolean
+
   /** Takes ownership of the invite. Deliver Admitted before any update for that attempt. */
   fun start(invite: NetworkPairInvite)
   fun answer(attempt: Long, matches: Boolean)
@@ -66,7 +68,7 @@ internal class PairingScanSession(
 
   fun open(provider: PairingScanProvider) {
     try {
-      lease = provider.open { update -> dispatch { onUpdate(update) } }
+      lease = provider.open(options.selectedPeer) { update -> dispatch { onUpdate(update) } }
     } catch (error: Exception) {
       finish(PairingScanPolicy.failure(PairingScanPolicy.safeFailure(PairingCodes.failure(error))))
     }
@@ -99,6 +101,10 @@ internal class PairingScanSession(
         if (options.selectedPeer != null && scanned.nodeID != options.selectedPeer) {
           scanned.close()
           show(PairingScanPrompt.Scan("wrong-mac"))
+          return
+        }
+        if (lease?.identifyPeer(scanned.nodeID) != true) {
+          scanned.close()
           return
         }
         pauseCamera()

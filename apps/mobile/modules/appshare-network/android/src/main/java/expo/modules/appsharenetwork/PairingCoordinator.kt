@@ -417,7 +417,11 @@ class PairingCoordinator(
       }
       socket = null
       bridge?.let { held ->
-        releaseBridge(held)
+        try {
+          releaseBridge(held)
+        } catch (_: RejectedExecutionException) {
+          held.wipe()
+        }
       }
       bridge = null
     }

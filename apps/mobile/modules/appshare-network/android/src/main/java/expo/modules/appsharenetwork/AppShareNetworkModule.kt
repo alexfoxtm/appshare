@@ -1,8 +1,6 @@
 package expo.modules.appsharenetwork
 
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.functions.Queues
@@ -28,7 +26,6 @@ import sill.protocol.Json
  * stays 24.
  */
 class AppShareNetworkModule : Module() {
-  private val main = Handler(Looper.getMainLooper())
   private val pairingOwner = Any()
   private val pairing = AppSharePairingPresentation { context ->
     NetworkRuntime.scannerProvider(pairingOwner, context)
@@ -51,13 +48,8 @@ class AppShareNetworkModule : Module() {
     Events("onPairingChanged")
 
     OnCreate {
-      if (supported()) NetworkRuntime.registerPairingModule(pairingOwner) { state ->
-        val observable = PairingScanPolicy.observable(state)
-        main.post {
-          if (!destroyed && NetworkRuntime.ownsPairingModule(pairingOwner)) {
-            sendEvent("onPairingChanged", observable)
-          }
-        }
+      if (supported()) NetworkRuntime.registerPairingModule(pairingOwner) { observable ->
+        if (!destroyed) sendEvent("onPairingChanged", observable)
       }
     }
 
