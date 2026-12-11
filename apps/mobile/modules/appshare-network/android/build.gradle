@@ -1,0 +1,64 @@
+apply plugin: 'com.android.library'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+group = 'dev.appshare.appsharenetwork'
+version = '0.0.0'
+
+android {
+  namespace 'expo.modules.appsharenetwork'
+  compileSdk rootProject.ext.compileSdkVersion
+
+  defaultConfig {
+    minSdkVersion rootProject.ext.minSdkVersion
+    targetSdkVersion rootProject.ext.targetSdkVersion
+    consumerProguardFiles 'consumer-rules.pro'
+  }
+}
+
+dependencies {
+  implementation project(':expo-modules-core')
+  testImplementation 'junit:junit:4.13.2'
+}
+
+// The engine slices are P0 build outputs, not source: they are staged from the
+// hash-verified P0 directory and never committed (scripts/stage-network-libs.sh).
+def networkLibsDir = providers.environmentVariable('APPSHARE_NETWORK_LIBS')
+  .orElse(new File(System.getProperty('user.home'), 'orca/tmp/appshare-mobile-070/network-libs/android').absolutePath)
+def stageScript = file('scripts/stage-network-libs.sh')
+
+tasks.register('stageAppShareNetworkLibs', Exec) {
+  description = 'Stages the P0 libappshare_net.so ABIs and Go notices, hash-verified.'
+  group = 'appshare'
+  onlyIf {
+    providers.environmentVariable('APPSHARE_NETWORK_LIBS').isPresent() || file(networkLibsDir.get()).exists()
+  }
+  commandLine 'bash', stageScript.absolutePath
+  environment 'APPSHARE_NETWORK_LIBS', networkLibsDir.get()
+}
+
+// Every packaging path that consumes this library's native slices or notices
+// verifies all three hashes (both ABIs and the notice), not just their names.
+tasks.register('verifyAppShareNetworkLibs', Exec) {
+  description = 'Verifies the staged engine slices and notices against the P0 hashes.'
+  group = 'appshare'
+  dependsOn 'stageAppShareNetworkLibs'
+  commandLine 'bash', stageScript.absolutePath, '--check'
+}
+
+tasks.matching { task ->
+  (task.name.startsWith('merge') && (task.name.contains('JniLibFolders') || task.name.contains('Assets'))) ||
+    (task.name.startsWith('package') && task.name.contains('Assets')) ||
+    (task.name.startsWith('bundle') && task.name.endsWith('Aar'))
+}.configureEach {
+  dependsOn 'verifyAppShareNetworkLibs'
+}
+
+tasks.matching { it.name == 'preBuild' }.configureEach {
+  dependsOn 'stageAppShareNetworkLibs'
+}
+
+tasks.withType(Test).configureEach {
+  javaLauncher = javaToolchains.launcherFor {
+    languageVersion = JavaLanguageVersion.of(21)
+  }
+}

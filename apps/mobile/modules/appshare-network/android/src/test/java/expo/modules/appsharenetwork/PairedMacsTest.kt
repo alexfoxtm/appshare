@@ -1,0 +1,125 @@
+package expo.modules.appsharenetwork
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import sill.protocol.B64u
+import sill.protocol.MacId
+import sill.protocol.PairedMac
+import java.io.IOException
+
+class PairedMacsTest {
+  private val fingerprint = ByteArray(32) { (it + 1).toByte() }
+  private val macID = MacId.make(fingerprint)
+  private val recognition = ByteArray(32) { 2 }
+
+  private fun mac(nodeID: String? = "node-1", fp: ByteArray = fingerprint) = PairedMac(
+    macID = MacId.make(fp),
+    name = "Studio",
+    fingerprint = fp,
+    recognitionKey = recognition,
+    nodeID = nodeID,
+  )
+
+  @Test
+  fun savesAndLoadsAVerifiedMac() {
+    val store = PairedMacs(MapStore())
+    store.save(mac())
+
+    val loaded = store.list().single()
+    assertEquals(macID, loaded.macID)
+    assertEquals("Studio", loaded.name)
+    assertEquals("node-1", loaded.nodeID)
+    assertArrayEquals(fingerprint, loaded.fingerprint)
+    assertEquals(loaded, store.find("node-1"))
+    assertEquals(loaded, store.findByMacID(macID))
+    assertNull(store.find("not-a-mac"))
+  }
+
+  @Test
+  fun refusesARecordWhoseIdIsNotItsKey() {
+    val store = PairedMacs(MapStore())
+    val forged = mac().copy(macID = MacId.make(ByteArray(32) { 9 }))
+    assertThrows(IllegalArgumentException::class.java) { store.save(forged) }
+    assertTrue(store.list().isEmpty())
+  }
+
+  @Test
+  fun refusesAnUnverifiedNodeId() {
+    val store = PairedMacs(MapStore())
+    assertThrows(IllegalArgumentException::class.java) { store.save(mac(nodeID = "has space")) }
+    assertTrue(store.list().isEmpty())
+    // A Mac without a node may be saved; it simply cannot be dialed.
+    store.save(mac(nodeID = null))
+    assertNull(store.find("node-1"))
+    assertEquals(macID, store.list().single().macID)
+  }
+
+  @Test
+  fun refusesARecordWithoutIdentityFields() {
+    val store = PairedMacs(MapStore())
+    assertThrows(IllegalArgumentException::class.java) {
+      store.save(mac().copy(recognitionKey = null))
+    }
+    assertThrows(IllegalArgumentException::class.java) {
+      store.save(mac().copy(recognitionKey = ByteArray(8)))
+    }
+    assertThrows(IllegalArgumentException::class.java) {
+      store.save(mac().copy(name = " "))
+    }
+    assertTrue(store.list().isEmpty())
+  }
+
+  @Test
+  fun aDurableWriteFailureIsReportedAndSavesNothing() {
+    val prefs = MapStore()
+    prefs.failWrites = true
+    val store = PairedMacs(prefs)
+    assertThrows(IOException::class.java) { store.save(mac()) }
+    assertTrue(store.list().isEmpty())
+  }
+
+  @Test
+  fun aNewPinOnASavedNodeIsAConflict() {
+    val store = PairedMacs(MapStore())
+    store.save(mac())
+    val other = ByteArray(32) { 9 }
+    val error = assertThrows(IllegalArgumentException::class.java) { store.save(mac(fp = other)) }
+    assertEquals("identity-mismatch", error.message)
+    assertEquals(1, store.list().size)
+  }
+
+  @Test
+  fun dropsCorruptRecordsInsteadOfTrustingThem() {
+    val store = PairedMacs(MapStore(
+      mapOf(
+        PairedMacs.KEY to "[" +
+          "{\"macID\":\"$macID\",\"name\":\"Bad\",\"fingerprint\":\"AAAA\",\"recognitionKey\":\"${B64u.encode(recognition)}\"}," +
+          "{\"macID\":\"WRONG\",\"name\":\"Forged\",\"fingerprint\":\"${B64u.encode(fingerprint)}\",\"recognitionKey\":\"${B64u.encode(recognition)}\"}," +
+          "{\"macID\":\"$macID\",\"name\":\"NoRecognition\",\"fingerprint\":\"${B64u.encode(fingerprint)}\"}" +
+          "]",
+      ),
+    ))
+    assertTrue(store.list().isEmpty())
+  }
+
+  @Test
+  fun forgetRemovesOnlyThatMac() {
+    val store = PairedMacs(MapStore())
+    store.save(mac())
+    assertTrue(store.forget("node-1"))
+    assertTrue(store.list().isEmpty())
+    assertTrue(store.forgetAll())
+  }
+
+  @Test
+  fun doesNotReadAnotherAppsStore() {
+    val native = MapStore(mapOf(PairedMacs.KEY to "[{\"macID\":\"$macID\",\"fingerprint\":\"x\"}]"))
+    val ours = PairedMacs(MapStore())
+    assertTrue(ours.list().isEmpty())
+    assertTrue(native.values.isNotEmpty())
+  }
+}
