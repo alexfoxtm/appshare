@@ -160,6 +160,14 @@ function blocked(message = "Authentication required.") {
   });
 }
 
+function blockedIdentity() {
+  return new ConnectionBlockedError({
+    reason: "identity",
+    detail: "The Mac key does not match.",
+    hop: "device",
+  });
+}
+
 function hostRefusal() {
   return new ConnectionBlockedError({
     reason: "authentication",
@@ -612,6 +620,37 @@ describe("EnvironmentSupervisor", () => {
         yield* awaitState(supervisor.state, (state) => state.phase === "connected");
         expect(yield* Ref.get(connects)).toBe(2);
       }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("holds an identity failure until the user retries or disconnects", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        prepare: (attempt) =>
+          attempt === 1 ? Effect.fail(blockedIdentity()) : Effect.succeed(PREPARED_CONNECTION),
+      });
+      const supervisor = yield* EnvironmentSupervisor.make(TARGET_ENTRY, {
+        initiallyDesired: true,
+      }).pipe(Effect.provide(harness.dependencies));
+
+      const failed = yield* awaitState(supervisor.state, (state) => state.lastFailure !== null);
+      expect(failed).toMatchObject({
+        phase: "blocked",
+        lastFailure: { _tag: "ConnectionBlockedError", reason: "identity" },
+      });
+
+      yield* harness.wake("credentials-changed");
+      yield* harness.wake("application-active-long");
+      yield* harness.setNetworkStatus("offline");
+      yield* harness.setNetworkStatus("online");
+      yield* supervisor.connect;
+      yield* TestClock.adjust("1 hour");
+      yield* Effect.yieldNow();
+      expect(yield* Ref.get(harness.prepareCount)).toBe(1);
+
+      yield* supervisor.retryNow;
+      yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+      expect(yield* Ref.get(harness.prepareCount)).toBe(2);
+    }).pipe(Effect.provide(TestClock.layer())),
   );
 
   it.effect("retries a blocked connection when platform credentials change", () =>

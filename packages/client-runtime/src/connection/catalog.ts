@@ -34,6 +34,17 @@ export class BearerConnectionProfile extends Schema.TaggedClass<BearerConnection
      * holds it for the signed-in account, so signing out or switching accounts removes it.
      */
     pairedOver: Schema.optionalKey(Schema.Literal("t3-connect")),
+    /**
+     * The fork's AppShare pairing. The peer is the Mac's stable node id and the
+     * app id is the paired identity; neither is an address.
+     */
+    appShare: Schema.optionalKey(
+      Schema.Struct({
+        peer: Schema.String,
+        appId: Schema.String,
+        macKey: Schema.String,
+      }),
+    ),
   },
 ) {}
 

@@ -5,6 +5,7 @@ import type {
   EnvironmentId,
   ExecutionEnvironmentDescriptor,
 } from "@t3tools/contracts";
+import { EnvironmentId as EnvironmentIdValue } from "@t3tools/contracts";
 import { resolveRemotePairingTarget } from "@t3tools/shared/remote";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -39,6 +40,7 @@ import {
   SshConnectionRegistration,
 } from "./catalog.ts";
 import * as ConnectionCredentialStore from "./credentialStore.ts";
+import * as AppShare from "./appshare.ts";
 import { mapRemoteDpopEnvironmentError, mapRemoteEnvironmentError } from "./errors.ts";
 import {
   BearerConnectionTarget,
@@ -252,6 +254,54 @@ const registerPairingConnection = Effect.fn(
 });
 
 const DIRECT_PAIRING_REQUEST_TIMEOUT_MS = 8_000;
+
+/**
+ * The fork's pairing: redeem the link through AppShare, then save the Mac's
+ * stable peer id and paired identity. The route keeps an https URL only for
+ * display; dial and preflight use the saved peer id.
+ */
+export const registerAppSharePairing = Effect.fn(
+  "clientRuntime.connection.onboarding.registerAppSharePairing",
+)(function* (input: PairingConnectionInput, pairing: AppShare.AppSharePairingService) {
+  const pairingUrl = input.pairingUrl ?? input.host;
+  if (pairingUrl === undefined || pairingUrl.length === 0) {
+    return yield* new ConnectionBlockedError({
+      reason: "configuration",
+      ...translatableDetail(msg`Enter the Mac's AppShare pairing link.`),
+      hop: "device",
+    });
+  }
+  const paired = yield* pairing.pair(pairingUrl);
+  const environmentId = EnvironmentIdValue.make(paired.environmentId);
+  if (input.expectedEnvironmentId !== undefined && input.expectedEnvironmentId !== environmentId) {
+    return yield* differentMachineError(paired.peer);
+  }
+  const registration = new BearerConnectionRegistration({
+    target: new BearerConnectionTarget({
+      environmentId,
+      label: paired.peer,
+      connectionId: paired.peer,
+    }),
+    profile: new BearerConnectionProfile({
+      connectionId: paired.peer,
+      environmentId,
+      label: paired.peer,
+      httpBaseUrl: `https://${paired.peer}`,
+      wsBaseUrl: `wss://${paired.peer}`,
+      appShare: { peer: paired.peer, appId: paired.appId, macKey: paired.macKey },
+    }),
+    credential: new BearerConnectionCredential({ token: paired.appId }),
+  });
+  const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+  if (!(yield* registry.register(registration, { knownAddressOnly: false }))) {
+    return environmentId;
+  }
+  yield* registry.setCompatibility(environmentId, null);
+  yield* registry
+    .setEnabled(environmentId, true)
+    .pipe(Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void }));
+  return environmentId;
+});
 
 /** Whether a host can bind a pairing code to this device's key and renew what it redeems. */
 export function supportsDirectPairing(

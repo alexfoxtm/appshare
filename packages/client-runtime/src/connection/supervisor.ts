@@ -1649,6 +1649,31 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     ),
   );
 
+  /**
+   * The identity hold. Only a user's retry or disconnect releases it; a wakeup,
+   * a network change, a connect request or a better route is consumed and
+   * ignored, and no timer is armed.
+   */
+  const waitForUserSignal = dropReplacement.pipe(
+    Effect.andThen(
+      Effect.gen(function* () {
+        for (;;) {
+          const next = yield* Queue.take(signals);
+          switch (next._tag) {
+            case "RetryRequested":
+            case "DisconnectRequested":
+              return next;
+            case "Wakeup":
+            case "NetworkChanged":
+            case "ConnectRequested":
+            case "BetterRouteAvailable":
+              break;
+          }
+        }
+      }),
+    ),
+  );
+
   const run = Effect.fnUntraced(function* () {
     let failureCount = 0;
     // Approval waits count as attempts but not toward backoff, so a later outage starts low.
@@ -1757,6 +1782,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           retryAt: null,
           refusedRouteIds: NO_REFUSED_ROUTES,
         });
+        if (error.reason === "identity") {
+          yield* waitForUserSignal;
+          continue;
+        }
         const applicationActivated = yield* waitForSignal;
         if (applicationActivated) {
           resetRetryLadder();

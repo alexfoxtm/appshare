@@ -1,7 +1,7 @@
-import { Connection } from "@t3tools/client-runtime/connection";
+import { AppShareConnection, Connection } from "@t3tools/client-runtime/connection";
 import { ShellSnapshotLoader } from "@t3tools/client-runtime/state/shell";
 import { BoundedThreadSnapshotLoader } from "@t3tools/client-runtime/state/threads";
-import { Platform } from "react-native";
+import { NativeModules, Platform } from "react-native";
 import * as Layer from "effect/Layer";
 import { Atom } from "effect/reactivity";
 
@@ -9,10 +9,28 @@ import type { FoundationHotModule } from "../lib/foundation-fast-refresh";
 import { hotSwappableAtomRuntime } from "../lib/hot-swappable-atom-runtime";
 import * as Runtime from "../lib/runtime";
 import { appAtomRegistry } from "../state/atom-registry";
+import { appShareLink } from "./appshare-link";
 import * as BackgroundActivity from "./background-activity";
 import * as ConnectionPlatform from "./platform";
 
 declare const module: { readonly hot?: FoundationHotModule } | undefined;
+
+/**
+ * The AppShare embedded network bridge. The Expo module lands with the mirror
+ * module; until it is linked, the seam is unavailable and reports a
+ * configuration error instead of opening any upstream socket.
+ */
+const nativeAppShareNetwork = (
+  NativeModules as Record<string, AppShareConnection.AppShareNativeModule | undefined>
+).AppShareNetwork;
+
+export const appShareBridge = AppShareConnection.bridgeFromNative(nativeAppShareNetwork);
+
+const layerAppShare = AppShareConnection.layerFromNative({
+  engine: nativeAppShareNetwork,
+  link: appShareLink(),
+});
+export { layerAppShare };
 
 const layerProvidedConnectionPlatform = ConnectionPlatform.layer.pipe(Layer.provide(Runtime.layer));
 
@@ -22,7 +40,7 @@ const layerSnapshotLoader = Layer.mergeAll(
 );
 
 type ConnectionLayerSource =
-  | typeof Connection.layer
+  | ReturnType<typeof Connection.layerWithAppShare>
   | typeof layerSnapshotLoader
   | typeof Runtime.layer
   | typeof ConnectionPlatform.layer
@@ -31,7 +49,7 @@ type ConnectionLayerSource =
 
 const layerProvidedClientConnection = layerSnapshotLoader.pipe(
   Layer.provideMerge(
-    Connection.layerWithOptions({
+    Connection.layerWithAppShare({
       routeOrder: Platform.OS === "android" ? "saved" : "responsive",
       omitKeybindings: true,
       sparseSettings: true,
@@ -53,11 +71,12 @@ const layerProvidedClientConnection = layerSnapshotLoader.pipe(
       Runtime.layer,
       layerProvidedConnectionPlatform,
       BackgroundActivity.layerObserver,
+      layerAppShare,
     ),
   ),
 );
 
-const layerConnection = BackgroundActivity.layerReporter.pipe(
+export const layerConnection = BackgroundActivity.layerReporter.pipe(
   Layer.provideMerge(layerProvidedClientConnection),
 );
 

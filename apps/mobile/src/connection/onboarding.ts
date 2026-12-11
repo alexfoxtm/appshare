@@ -1,10 +1,11 @@
-import { ConnectionOnboarding } from "@t3tools/client-runtime/connection";
+import { AppShareConnection, ConnectionOnboarding } from "@t3tools/client-runtime/connection";
 import {
   createAtomCommandScheduler,
   createRuntimeCommand,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import { connectionAtomRuntime } from "./runtime";
 
@@ -23,9 +24,14 @@ export const connectPairingUrl = createRuntimeCommand(connectionAtomRuntime, {
     readonly pairingUrl: string;
     readonly expectedEnvironmentId?: EnvironmentId;
   }) =>
-    ConnectionOnboarding.ConnectionOnboarding.pipe(
-      Effect.flatMap((onboarding) => onboarding.registerPairing(input)),
-    ),
+    Effect.gen(function* () {
+      const appShare = yield* Effect.serviceOption(AppShareConnection.AppSharePairing);
+      if (Option.isSome(appShare)) {
+        return yield* ConnectionOnboarding.registerAppSharePairing(input, appShare.value);
+      }
+      const onboarding = yield* ConnectionOnboarding.ConnectionOnboarding;
+      return yield* onboarding.registerPairing(input);
+    }),
 });
 
 export const updateBearerConnection = createRuntimeCommand(connectionAtomRuntime, {

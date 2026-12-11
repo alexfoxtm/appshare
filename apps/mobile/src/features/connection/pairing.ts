@@ -75,8 +75,23 @@ export function parsePairingUrl(url: string): { host: string; code: string } {
   }
 }
 
-export function extractPairingUrlFromQrPayload(payload: string): string {
-  const trimmed = payload.trim();
+/**
+ * An AppShare embedded offer keeps every query field it arrived with: the node
+ * id, the TLS fingerprint and the one-use secret. Rebuilding it through
+ * `parsePairingUrl` would clear the query and make it unredeemable.
+ */
+export function readAppSharePairingOffer(entered: string): string | null {
+  const trimmed = entered.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "appshare:" ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function extractPairingUrlFromQrPayload(payload: string): string {  const trimmed = payload.trim();
   if (!trimmed) {
     throw new PairingQrPayloadEmptyError({});
   }

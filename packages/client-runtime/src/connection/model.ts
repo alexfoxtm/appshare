@@ -75,6 +75,7 @@ export const ConnectionBlockedReason = Schema.Literals([
   "configuration",
   "permission",
   "unsupported",
+  "identity",
 ]);
 export type ConnectionBlockedReason = typeof ConnectionBlockedReason.Type;
 
@@ -167,6 +168,21 @@ export interface DirectDpopConnection {
   readonly httpBaseUrl: string;
 }
 
+export interface AppShareConnectionDetails {
+  /** The Mac's stable AppShare peer id. */
+  readonly peer: string;
+  /** The one-client bridge port from `dial`. */
+  readonly port: number;
+  /** The one-client bridge handle from `dial`. */
+  readonly handle: string;
+  /** 64 hex characters: the proof presented before AppShare TLS. */
+  readonly proof: string;
+  /** The paired app identity saved at pairing. */
+  readonly appId: string;
+  /** The Mac's pinned public key identity saved at pairing. */
+  readonly macKey: string;
+}
+
 export interface PreparedConnection {
   readonly environmentId: EnvironmentId;
   readonly label: string;
@@ -177,6 +193,8 @@ export interface PreparedConnection {
   readonly target: ConnectionTarget;
   /** What the server said about itself while this connection was prepared. */
   readonly descriptor?: ExecutionEnvironmentDescriptor;
+  /** Set on the fork's mobile path: the AppShare bridge a session opens over. */
+  readonly appShare?: AppShareConnectionDetails;
 }
 
 export type SupervisorConnectionPhase =
