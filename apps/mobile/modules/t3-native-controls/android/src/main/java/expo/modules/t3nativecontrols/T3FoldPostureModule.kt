@@ -29,8 +29,9 @@ class T3FoldPostureModule : Module() {
 }
 
 /**
- * Reports a vertical hinge, in this view's dp coordinates, while the device is bent like a book.
- * The hinge sensor is only registered while a vertical fold is on screen.
+ * Reports a fold crease, in this view's dp coordinates, while the device is bent: a vertical
+ * hinge in book posture, or a horizontal hinge in tabletop or laptop posture. The hinge sensor is
+ * only registered while a fold is on screen.
  */
 class T3FoldPostureView(
   context: Context,
@@ -62,9 +63,7 @@ class T3FoldPostureView(
     scope = MainScope().also { scope ->
       scope.launch {
         WindowInfoTracker.getOrCreate(activity).windowLayoutInfo(activity).collect { info ->
-          fold = info.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull {
-            it.orientation == FoldingFeature.Orientation.VERTICAL
-          }
+          fold = info.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull()
           listen(fold != null)
           report()
         }
@@ -109,15 +108,28 @@ class T3FoldPostureView(
   private fun report() {
     val feature = fold
     // Without a hinge sensor, the platform's half-opened posture is the closest signal.
-    val aligned = feature != null &&
-      if (hingeSensor != null) bent else feature.state == FoldingFeature.State.HALF_OPENED
-    val hinge = if (aligned && feature != null) {
+    val hinge = if (
+      feature != null &&
+      T3FoldPosture.isAligned(
+        hasSensor = hingeSensor != null,
+        bent = bent,
+        halfOpened = feature.state == FoldingFeature.State.HALF_OPENED
+      )
+    ) {
       val origin = IntArray(2).also { getLocationInWindow(it) }
-      val density = resources.displayMetrics.density
-      mapOf(
-        "x" to (feature.bounds.left - origin[0]) / density,
-        "windowX" to feature.bounds.left / density,
-        "width" to feature.bounds.width() / density
+      T3FoldPosture.hingeEvent(
+        orientation = if (feature.orientation == FoldingFeature.Orientation.HORIZONTAL) {
+          "horizontal"
+        } else {
+          "vertical"
+        },
+        left = feature.bounds.left,
+        top = feature.bounds.top,
+        right = feature.bounds.right,
+        bottom = feature.bounds.bottom,
+        originX = origin[0],
+        originY = origin[1],
+        density = resources.displayMetrics.density
       )
     } else {
       emptyMap()
@@ -126,4 +138,35 @@ class T3FoldPostureView(
     reported = hinge
     onHingeChange(hinge)
   }
+}
+
+/**
+ * The fold-to-event mapping, kept free of Android types so the JVM test can call it directly.
+ * Coordinates are dp in the observing view's space; `windowX` and `windowY` are the crease's
+ * position in window space, taken from the same bounds snapshot, which overlays anchored to the
+ * window need.
+ */
+internal object T3FoldPosture {
+  /** A hinge sensor reports the angle; without one, the platform's half-opened state decides. */
+  fun isAligned(hasSensor: Boolean, bent: Boolean, halfOpened: Boolean): Boolean =
+    if (hasSensor) bent else halfOpened
+
+  fun hingeEvent(
+    orientation: String,
+    left: Int,
+    top: Int,
+    right: Int,
+    bottom: Int,
+    originX: Int,
+    originY: Int,
+    density: Float
+  ): Map<String, Any> = mapOf(
+    "orientation" to orientation,
+    "x" to (left - originX) / density,
+    "y" to (top - originY) / density,
+    "windowX" to left / density,
+    "windowY" to top / density,
+    "width" to (right - left) / density,
+    "height" to (bottom - top) / density
+  )
 }
