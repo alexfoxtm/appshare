@@ -12,18 +12,23 @@ import { describe, expect, test } from "vitest";
 
 import {
   buildViewport,
+  clampToFrame,
   coverZoomFor,
   emptyViewport,
   fittedSize,
+  frameScroll,
+  isInsideFrame,
   maxZoomFor,
   MIRROR_MAGNIFY,
   MIRROR_MIN_ZOOM,
+  panePointToFrameFraction,
   panePointToPicturePixel,
   panLimits,
   settleZoom,
   visibleFraction,
 } from "./geometry.ts";
 import type { Size, Viewport } from "./types.ts";
+import type { MirrorMount, MirrorViewEvent, MountStep } from "./viewport.ts";
 import {
   applyAttachedFrame,
   applyFirstFrame,
@@ -35,8 +40,16 @@ import {
   applyPinchStep,
   applySetZoom,
   applyZoomBy,
+  attachMount,
+  createMirrorPress,
+  initialMirrorMount,
   initialMirrorViewState,
+  layoutMount,
   mountEvents,
+  pressBegin,
+  pressIsDown,
+  pressMove,
+  pressRelease,
   viewportOf,
 } from "./viewport.ts";
 
@@ -327,53 +340,120 @@ describe("behaviour checks (pure)", () => {
     expect(mountEvents(applied!)).toEqual(["viewportChange", "pictureReady"]);
   });
 
-  test("native mount sequence: empty, then one ready viewport at 1.01, then picture ready", () => {
-    // The 1010×1000 screen in a 1000×1000 pane, mounted before layout.
-    // Drives the pure state in native order: mount emits, the cached frame
-    // waits for bounds, the first real layout consumes it exactly once.
-    type Logged = { kind: "viewport" | "pictureReady"; viewport?: Viewport };
-    const log: Logged[] = [];
-    const nearSquarePane = { width: 1000, height: 1000 };
+  test("native mount sequence", () => {
+    // The 1010×1000 screen with startAt="cover", mounted at 0×0 then laid
+    // out at 1000×1000. Asserts only on what the mount reducer returned;
+    // the event list is built by concatenating step.events.
     const picture = { width: 1010, height: 1000 };
+    const events: MirrorViewEvent[] = [];
+    const take = (step: MountStep): MirrorMount => {
+      events.push(...step.events);
+      return step.mount;
+    };
 
-    // Mount with a 0×0 pane: the initial delivery is the empty viewport, once.
-    let state = initialMirrorViewState({ width: 0, height: 0 }, { startAt: "cover" });
-    log.push({ kind: "viewport", viewport: viewportOf(state) });
-    expect(log[0].viewport!.pictureReady).toBe(false);
+    // Zero mount: the empty viewport, once.
+    let mount = take(attachMount(initialMirrorMount({ startAt: "cover" }), null));
+    // A second attach at zero: nothing.
+    mount = take(attachMount(mount, null));
+    // The frame arrives before the first real layout: the first positive
+    // layout consumes it — one ready viewport at 1.01, then picture ready.
+    const frame = { id: 0, size: picture, target: "screen" as const };
+    mount = take(layoutMount(mount, { width: 1000, height: 1000 }, frame));
+    // A repeat layout: no events.
+    mount = take(layoutMount(mount, { width: 1000, height: 1000 }, frame));
+    // A replacement frame that arrives while the pane is zero waits for the
+    // next positive layout, then delivers viewport + ready.
+    const resized = { id: 1, size: { width: 1010, height: 990 }, target: "screen" as const };
+    mount = take(layoutMount(mount, { width: 0, height: 0 }, resized));
+    mount = take(layoutMount(mount, { width: 1000, height: 1000 }, resized));
+    // A mount with no share: the empty viewport only.
+    mount = take(attachMount(initialMirrorMount({ startAt: "cover" }), null));
 
-    // The frame arrives before the first real layout: deferred, no events.
-    expect(applyAttachedFrame(state, picture, "screen")).toBeNull();
-    expect(log.length).toBe(1);
-
-    // The first real layout consumes the pending frame: one ready viewport,
-    // then the picture event. No second viewport.
-    state = { ...state, pane: { ...nearSquarePane } };
-    const applied = applyAttachedFrame(state, picture, "screen");
-    expect(applied).not.toBeNull();
-    const ready = viewportOf(applied!);
-    log.push({ kind: "viewport", viewport: ready });
-    log.push({ kind: "pictureReady" });
-
-    expect(log.map((e) => e.kind)).toEqual(["viewport", "viewport", "pictureReady"]);
+    expect(events.map((e) => e.kind)).toEqual([
+      "viewportChange",
+      "viewportChange", "pictureReady",
+      "viewportChange",
+      "viewportChange", "pictureReady",
+      "viewportChange",
+    ]);
+    const viewports = events.flatMap((e) => (e.kind === "viewportChange" ? [e.viewport] : []));
+    expect(viewports[0]!.pictureReady).toBe(false);
+    expect(viewports[0]!.pane).toEqual({ width: 0, height: 0 });
+    const ready = viewports[1]!;
     expect(ready.pictureReady).toBe(true);
     expect(ready.zoom).toBe(ready.coverZoom);
     expect(round4(ready.zoom)).toBe(1.01);
     expect(ready.isCover).toBe(true);
-    expect(ready.isFit).toBe(false);
+    const collapsed = viewports[2]!;
+    expect(collapsed.pictureReady).toBe(false);
+    const reReady = viewports[3]!;
+    expect(reReady.zoom).toBe(reReady.coverZoom);
+    expect(reReady.isCover).toBe(true);
+    expect(round4(reReady.zoom)).toBe(1.0202);
+    expect(viewports[4]!.pictureReady).toBe(false);
+  });
 
-    // A replacement frame that arrives while the pane is zero is consumed by
-    // the next real layout, not skipped forever.
-    const resized = { width: 1010, height: 990 };
-    const zeroed = { ...applied!, pane: { width: 0, height: 0 } };
-    expect(applyAttachedFrame(zeroed, resized, "screen")).toBeNull();
-    const relaid = { ...zeroed, pane: { ...nearSquarePane } };
-    const reapplied = applyAttachedFrame(relaid, resized, "screen");
-    expect(reapplied).not.toBeNull();
-    log.push({ kind: "viewport", viewport: viewportOf(reapplied!) });
-    log.push({ kind: "pictureReady" });
-    expect(log.map((e) => e.kind)).toEqual([
-      "viewport", "viewport", "pictureReady", "viewport", "pictureReady",
-    ]);
+  test("frame fractions and scroll deltas", () => {
+    // Picture 1000×500 in a 1000×1000 pane: the picture fills the width and
+    // centres vertically, so y 0…0.25 and 0.75…1 are letterbox bars.
+    const args = { pane: { width: 1000, height: 1000 }, picture: { width: 1000, height: 500 }, zoom: 1, pan: { x: 0, y: 0 } };
+    // A touch at (500, 100) maps to (0.5, -0.3): outside, sends nothing.
+    const bar = panePointToFrameFraction({ ...args, point: { x: 500, y: 100 } });
+    expect(bar).not.toBeNull();
+    expect(round4(bar!.x)).toBe(0.5);
+    expect(round4(bar!.y)).toBe(-0.3);
+    expect(isInsideFrame(bar!)).toBe(false);
+    // A touch at (500, 500) maps to (0.5, 0.5): inside.
+    const mid = panePointToFrameFraction({ ...args, point: { x: 500, y: 500 } })!;
+    expect(round4(mid.x)).toBe(0.5);
+    expect(round4(mid.y)).toBe(0.5);
+    expect(isInsideFrame(mid)).toBe(true);
+    // Edges count as inside.
+    expect(isInsideFrame({ x: 0, y: 1 })).toBe(true);
+    // A drag to (500, 100) clamps the move to (0.5, 0).
+    expect(clampToFrame({ x: 0.5, y: -0.3 })).toEqual({ x: 0.5, y: 0 });
+    // A scroll from (500, 600) to (500, 400) carries dy -0.4.
+    const from = panePointToFrameFraction({ ...args, point: { x: 500, y: 600 } })!;
+    const to = panePointToFrameFraction({ ...args, point: { x: 500, y: 600 - 200 } })!;
+    const scroll = frameScroll(from, to);
+    expect(scroll.x).toBe(0.5);
+    expect(scroll.y).toBe(0.5);
+    expect(scroll.dx).toBe(0);
+    expect(round4(scroll.dy)).toBe(-0.4);
+    // Undrawable geometry gives nil, not NaN.
+    expect(panePointToFrameFraction({ ...args, pane: { width: 0, height: 0 }, point: { x: 1, y: 1 } })).toBeNull();
+  });
+
+  test("press rules", () => {
+    // Picture 1000×500 in a 1000×1000 pane, zoom 1.
+    const at = (x: number, y: number) =>
+      panePointToFrameFraction({
+        pane: { width: 1000, height: 1000 },
+        picture: { width: 1000, height: 500 },
+        zoom: 1, pan: { x: 0, y: 0 }, point: { x, y },
+      });
+    const press = createMirrorPress();
+    expect(pressIsDown(press)).toBe(false);
+    // A down outside the frame opens nothing and sends nothing for life.
+    expect(pressBegin(press, at(500, 100))).toBeNull();
+    expect(pressIsDown(press)).toBe(false);
+    expect(pressMove(press, at(500, 500))).toBeNull();
+    expect(pressRelease(press, at(500, 500))).toBeNull();
+    // A down at (500, 500) opens at (0.5, 0.5).
+    expect(pressBegin(press, at(500, 500))).toEqual({ x: 0.5, y: 0.5 });
+    expect(pressIsDown(press)).toBe(true);
+    // A second begin changes nothing.
+    expect(pressBegin(press, at(600, 520))).toBeNull();
+    // A move to (600, 520) follows at (0.6, 0.54).
+    expect(pressMove(press, at(600, 520))).toEqual({ x: 0.6, y: 0.54 });
+    // A nil move (pane collapsed) sends nothing and keeps the cache.
+    expect(pressMove(press, null)).toBeNull();
+    expect(pressIsDown(press)).toBe(true);
+    // Release with nil raw uses the cache: one leftUp at (0.6, 0.54).
+    expect(pressRelease(press, null)).toEqual({ x: 0.6, y: 0.54 });
+    expect(pressIsDown(press)).toBe(false);
+    // A second release sends nothing.
+    expect(pressRelease(press, at(500, 500))).toBeNull();
   });
 
   test("13: a mounting view gets the current viewport, then the picture when one is drawn", () => {

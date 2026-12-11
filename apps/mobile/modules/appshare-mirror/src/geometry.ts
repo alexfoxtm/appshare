@@ -160,6 +160,54 @@ export function visibleFraction(args: {
 }
 
 /**
+ * The point as fractions of the frame, **not clamped**. Nil when the drawn
+ * size is not positive or the result is not finite. Fractions travel to the
+ * host's `InputEvent`, which maps them onto the source itself.
+ */
+export function panePointToFrameFraction(args: {
+  point: Point;
+  pane: Size;
+  picture: Size;
+  zoom: number;
+  pan: Point;
+}): Point | null {
+  const { point, pane, picture, zoom, pan } = args;
+  const fitted = fittedSize(pane, picture);
+  const drawnWidth = fitted.width * zoom;
+  const drawnHeight = fitted.height * zoom;
+  if (!(drawnWidth > 0) || !(drawnHeight > 0)) return null;
+  const left = pane.width / 2 - drawnWidth / 2 + pan.x;
+  const top = pane.height / 2 - drawnHeight / 2 + pan.y;
+  const x = (point.x - left) / drawnWidth;
+  const y = (point.y - top) / drawnHeight;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { x, y };
+}
+
+/** Both edges count as inside: `0 <= x <= 1 && 0 <= y <= 1`. */
+export function isInsideFrame(fraction: Point): boolean {
+  return fraction.x >= 0 && fraction.x <= 1 && fraction.y >= 0 && fraction.y <= 1;
+}
+
+/** Each axis held to `0...1`. */
+export function clampToFrame(fraction: Point): Point {
+  return {
+    x: Math.min(1, Math.max(0, fraction.x)),
+    y: Math.min(1, Math.max(0, fraction.y)),
+  };
+}
+
+/**
+ * A scroll event from two frame fractions: `x, y` is the clamped midpoint,
+ * `dx, dy` is `to - from`, signed and not clamped (natural sign: the content
+ * follows the fingers).
+ */
+export function frameScroll(from: Point, to: Point): { x: number; y: number; dx: number; dy: number } {
+  const mid = clampToFrame({ x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 });
+  return { x: mid.x, y: mid.y, dx: to.x - from.x, dy: to.y - from.y };
+}
+
+/**
  * Maps a touch in the pane back through the zoom and pan to the pixel under
  * the finger (§4.4). The caller converts nothing; every touch that goes to
  * the Mac is mapped here first. Within one pixel at any zoom.

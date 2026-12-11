@@ -1,6 +1,8 @@
 package expo.modules.appsharemirror
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.round
 
@@ -126,4 +128,82 @@ class MirrorGeometryTest {
 
   private fun size(width: Int, height: Int): MirrorGeometry.Size =
     MirrorGeometry.Size(width.toDouble(), height.toDouble())
+
+  private fun r4(value: Double): Double = round(value * 10000) / 10000
+
+  @Test fun frameFractionsAndScrollDeltas() {
+    // Picture 1000×500 in a 1000×1000 pane: the picture fills the width and
+    // centres vertically, so y 0…0.25 and 0.75…1 are letterbox bars.
+    val pane = size(1000, 1000)
+    val picture = size(1000, 500)
+    fun at(x: Int, y: Int): MirrorGeometry.Point? =
+      MirrorGeometry.frameFraction(
+        MirrorGeometry.Point(x.toDouble(), y.toDouble()),
+        pane, picture, 1.0, MirrorGeometry.Point.ZERO,
+      )
+    // A touch at (500, 100) maps to (0.5, -0.3): outside, sends nothing.
+    val bar = at(500, 100)!!
+    assertEquals(0.5, r4(bar.x), 0.0)
+    assertEquals(-0.3, r4(bar.y), 0.0)
+    assertFalse(MirrorGeometry.isInsideFrame(bar))
+    // A touch at (500, 500) maps to (0.5, 0.5): inside.
+    val mid = at(500, 500)!!
+    assertEquals(0.5, r4(mid.x), 0.0)
+    assertEquals(0.5, r4(mid.y), 0.0)
+    assertTrue(MirrorGeometry.isInsideFrame(mid))
+    // Edges count as inside.
+    assertTrue(MirrorGeometry.isInsideFrame(MirrorGeometry.Point(0.0, 1.0)))
+    // A drag to (500, 100) clamps the move to (0.5, 0).
+    assertEquals(
+      MirrorGeometry.Point(0.5, 0.0),
+      MirrorGeometry.clampToFrame(MirrorGeometry.Point(0.5, -0.3)),
+    )
+    // A scroll from (500, 600) to (500, 400) carries dy -0.4.
+    val scroll = MirrorGeometry.frameScroll(at(500, 600)!!, at(500, 400)!!)
+    assertEquals(0.5, r4(scroll.x), 0.0)
+    assertEquals(0.5, r4(scroll.y), 0.0)
+    assertEquals(0.0, scroll.dx, 0.0)
+    assertEquals(-0.4, r4(scroll.dy), 0.0)
+    // Undrawable geometry gives null, not NaN.
+    assertEquals(
+      null,
+      MirrorGeometry.frameFraction(
+        MirrorGeometry.Point(1.0, 1.0),
+        MirrorGeometry.Size.ZERO, picture, 1.0, MirrorGeometry.Point.ZERO,
+      ),
+    )
+  }
+
+  @Test fun pressRules() {
+    // Picture 1000×500 in a 1000×1000 pane, zoom 1.
+    val pane = size(1000, 1000)
+    val picture = size(1000, 500)
+    fun at(x: Int, y: Int): MirrorGeometry.Point? =
+      MirrorGeometry.frameFraction(
+        MirrorGeometry.Point(x.toDouble(), y.toDouble()),
+        pane, picture, 1.0, MirrorGeometry.Point.ZERO,
+      )
+    val press = MirrorPress()
+    assertFalse(press.isDown)
+    // A down outside the frame opens nothing and sends nothing for life.
+    assertEquals(null, press.begin(at(500, 100)))
+    assertFalse(press.isDown)
+    assertEquals(null, press.move(at(500, 500)))
+    assertEquals(null, press.release(at(500, 500)))
+    // A down at (500, 500) opens at (0.5, 0.5).
+    assertEquals(MirrorGeometry.Point(0.5, 0.5), press.begin(at(500, 500)))
+    assertTrue(press.isDown)
+    // A second begin changes nothing.
+    assertEquals(null, press.begin(at(600, 520)))
+    // A move to (600, 520) follows at (0.6, 0.54).
+    assertEquals(MirrorGeometry.Point(0.6, 0.54), press.move(at(600, 520)))
+    // A nil move (pane collapsed) sends nothing and keeps the cache.
+    assertEquals(null, press.move(null))
+    assertTrue(press.isDown)
+    // Release with nil raw uses the cache: one leftUp at (0.6, 0.54).
+    assertEquals(MirrorGeometry.Point(0.6, 0.54), press.release(null))
+    assertFalse(press.isDown)
+    // A second release sends nothing.
+    assertEquals(null, press.release(at(500, 500)))
+  }
 }

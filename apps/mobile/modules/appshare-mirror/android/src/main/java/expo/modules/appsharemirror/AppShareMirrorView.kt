@@ -61,10 +61,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var holdFired = false
   private var downX = 0.0
   private var downY = 0.0
-  private var lastPointerX = 0.0
-  private var lastPointerY = 0.0
-  /** A pointer down was sent for the current stroke and needs its release. */
-  private var pointerDownSent = false
+  private var press = MirrorPress()
+  private var scrollInFrame = false
 
   private enum class StrokeMode { NONE, POINTER, PINCH, SCROLL, CANCELLED }
 
@@ -89,9 +87,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     session.onShareEnded = { clearPicture() }
     // A re-attach with unchanged bounds runs no layout: consume here what
     // the layout pass would, emitting at most once.
-    if (pane.width > 0 && pane.height > 0) {
-      deliverForLayout(paneChanged = false)
-    }
+    deliverForLayout(paneChanged = false)
   }
 
   fun detach() {
@@ -158,11 +154,15 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   private fun clearPicture() {
+    // The release goes first: a stop or disconnect with a finger down sends
+    // one leftUp at the cached point before the view clears.
+    releasePointer(null)
     picture = null
     zoom = MirrorGeometry.MIN_ZOOM
     pan = MirrorGeometry.Point.ZERO
     gesture = "idle"
     strokeMode = StrokeMode.NONE
+    scrollInFrame = false
     cancelHold()
     cancelTrailingDelivery()
     post { sendViewportChange() }
@@ -398,9 +398,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
           if (strokeMode != StrokeMode.PINCH && strokeMode != StrokeMode.SCROLL) {
             // A second finger takes over: balance the pointer already sent,
             // then the stroke is undecided until the first move.
-            if (pointerDownSent) {
-              endPointer(lastPointerX, lastPointerY)
-            }
+            releasePointer(null)
             strokeMode = StrokeMode.NONE // decided on the first move
             strokeZoom = zoom
             strokePan = pan
@@ -439,8 +437,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         liftedY = event.getY(0) / density.toDouble(),
       )
       MotionEvent.ACTION_CANCEL -> {
-        // System cancellation takes over: balance a pointer already sent.
-        if (pointerDownSent) endPointer(lastPointerX, lastPointerY)
+        // System cancellation takes over: release what the press still holds.
+        releasePointer(null)
         liftTransition(remaining = 0, liftedX = null, liftedY = null)
       }
       MotionEvent.ACTION_POINTER_UP -> liftTransition(
@@ -479,6 +477,15 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (strokeMode == StrokeMode.PINCH) {
       gesture = "pinching"
       sendViewportChange()
+    } else {
+      // A scroll sends only when its midpoint starts on the frame. A later
+      // re-baseline does not change this.
+      val fraction = picture?.let {
+        MirrorGeometry.frameFraction(
+          MirrorGeometry.Point(midX, midY), pane, it, zoom, pan,
+        )
+      }
+      scrollInFrame = fraction?.let(MirrorGeometry::isInsideFrame) ?: false
     }
     return strokeMode
   }
@@ -524,7 +531,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (remaining == 0) {
       if (strokeMode == StrokeMode.POINTER && liftedX != null && liftedY != null) {
         // A tap is down + up with no drag, so a stationary tap sends input.
-        endPointer(liftedX, liftedY)
+        releasePointer(liftedX, liftedY)
       }
       endStroke()
       return
@@ -541,9 +548,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    * never ends a stroke that is not over.
    */
   private fun cancelStroke() {
-    if (pointerDownSent) {
-      endPointer(lastPointerX, lastPointerY)
-    }
+    releasePointer(null)
     zoom = strokeZoom
     pan = strokePan
     gesture = "idle"
@@ -581,40 +586,20 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   // MARK: - Input (mapped back through zoom and pan, then normalized to
   // frame fractions; the caller converts nothing)
 
-  private fun picturePixel(x: Double, y: Double): MirrorGeometry.Point? {
-    val picture = picture ?: return null
-    val fitted = MirrorGeometry.fittedSize(pane, picture)
-    val drawnWidth = fitted.width * zoom
-    val drawnHeight = fitted.height * zoom
-    if (drawnWidth <= 0 || drawnHeight <= 0) return null
-    val left = pane.width / 2 - drawnWidth / 2 + pan.x
-    val top = pane.height / 2 - drawnHeight / 2 + pan.y
-    return MirrorGeometry.Point(
-      (x - left) / drawnWidth * picture.width,
-      (y - top) / drawnHeight * picture.height,
-    )
-  }
-
-  /** The point as fractions of the streamed frame (0…1), as the host's `InputEvent` decodes it. */
-  private fun fractionalPixel(x: Double, y: Double): MirrorGeometry.Point? {
-    val pixel = picturePixel(x, y) ?: return null
-    val picture = picture ?: return null
-    if (picture.width <= 0 || picture.height <= 0) return null
-    return MirrorGeometry.Point(pixel.x / picture.width, pixel.y / picture.height)
-  }
-
   private fun beginPointer(x: Double, y: Double) {
+    releasePointer(null)
     downX = x
     downY = y
-    lastPointerX = x
-    lastPointerY = y
     holdFired = false
     cancelHold()
-    val frac = fractionalPixel(x, y) ?: return
-    pointerDownSent = true
+    val picture = picture ?: return
+    val raw = MirrorGeometry.frameFraction(
+      MirrorGeometry.Point(x, y), pane, picture, zoom, pan,
+    )
+    val frac = press.begin(raw) ?: return
     session.sendInput(MirrorInput.Pointer("leftDown", frac.x, frac.y).payload())
     holdRunnable = Runnable {
-      if (strokeMode == StrokeMode.POINTER && pointerDownSent && !holdFired) {
+      if (strokeMode == StrokeMode.POINTER && press.isDown && !holdFired) {
         holdFired = true
         // Local only: the down stays held on the Mac; no wire message.
       }
@@ -623,36 +608,53 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   private fun movePointer(x: Double, y: Double) {
-    if (!pointerDownSent) return
-    lastPointerX = x
-    lastPointerY = y
+    if (!press.isDown) return
+    val picture = picture ?: return
+    val raw = MirrorGeometry.frameFraction(
+      MirrorGeometry.Point(x, y), pane, picture, zoom, pan,
+    )
+    // Every move updates the cache, before the slop test: a nil conversion
+    // sends nothing and keeps the cache.
+    val frac = press.move(raw) ?: return
     if (hypot(x - downX, y - downY) <= 8 && !holdFired) return
     cancelHold()
-    val frac = fractionalPixel(x, y) ?: return
     session.sendInput(MirrorInput.Pointer("move", frac.x, frac.y).payload())
   }
 
-  private fun endPointer(x: Double, y: Double) {
+  /**
+   * The release: cancel the hold, then send `leftUp` with what the press
+   * returns — the clamped point, or the cached fraction when the point is
+   * nil. The only place the press is cleared.
+   */
+  private fun releasePointer(x: Double?, y: Double?) {
     cancelHold()
-    if (!pointerDownSent) return
-    pointerDownSent = false
-    val frac = fractionalPixel(x, y) ?: return
+    val picture = picture
+    val raw = if (x != null && y != null && picture != null) {
+      MirrorGeometry.frameFraction(MirrorGeometry.Point(x, y), pane, picture, zoom, pan)
+    } else {
+      null
+    }
+    val frac = press.release(raw) ?: return
     session.sendInput(MirrorInput.Pointer("leftUp", frac.x, frac.y).payload())
   }
 
+  /** Convenience for a lift at a known point. */
+  private fun releasePointer(x: Double, y: Double) {
+    releasePointer(x as Double?, y as Double?)
+  }
+
   private fun sendScroll(fromX: Double, fromY: Double, toX: Double, toY: Double) {
-    val fromPixel = picturePixel(fromX, fromY) ?: return
-    val toPixel = picturePixel(toX, toY) ?: return
+    if (!scrollInFrame) return
     val picture = picture ?: return
-    if (picture.width <= 0 || picture.height <= 0) return
-    // Natural sign: the content follows the fingers, in frame fractions.
+    val fromFrac = MirrorGeometry.frameFraction(
+      MirrorGeometry.Point(fromX, fromY), pane, picture, zoom, pan,
+    ) ?: return
+    val toFrac = MirrorGeometry.frameFraction(
+      MirrorGeometry.Point(toX, toY), pane, picture, zoom, pan,
+    ) ?: return
+    val scroll = MirrorGeometry.frameScroll(fromFrac, toFrac)
     session.sendInput(
-      MirrorInput.Scroll(
-        (fromPixel.x + toPixel.x) / 2 / picture.width,
-        (fromPixel.y + toPixel.y) / 2 / picture.height,
-        (toPixel.x - fromPixel.x) / picture.width,
-        (toPixel.y - fromPixel.y) / picture.height,
-      ).payload(),
+      MirrorInput.Scroll(scroll.x, scroll.y, scroll.dx, scroll.dy).payload(),
     )
   }
 

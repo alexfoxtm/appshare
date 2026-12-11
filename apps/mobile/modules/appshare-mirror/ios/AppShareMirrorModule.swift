@@ -165,7 +165,7 @@ public final class AppShareMirrorModule: Module {
         do {
           return try view.setZoom(zoom, anchor: anchor, animated: options?["animated"] as? Bool ?? true)
         } catch let error as MirrorModuleError {
-          throw Exception(name: error.code, description: error.message)
+          throw mirrorError(error)
         }
       }
       AsyncFunction("zoomBy") {
@@ -180,7 +180,7 @@ public final class AppShareMirrorModule: Module {
         do {
           return try view.zoomBy(factor, anchor: anchor, animated: options?["animated"] as? Bool ?? true)
         } catch let error as MirrorModuleError {
-          throw Exception(name: error.code, description: error.message)
+          throw mirrorError(error)
         }
       }
       OnViewDidUpdateProps { (view: AppShareMirrorView) in
@@ -193,6 +193,12 @@ public final class AppShareMirrorModule: Module {
       self.session.onShare = { [weak self] _ in self?.sendShare() }
       self.session.onSources = { [weak self] _ in self?.sendSources() }
     }
+  }
+
+  /// The public error code reaches JavaScript: the `code:` argument is
+  /// what Expo 58 infers the rejection code from.
+  private func mirrorError(_ error: MirrorModuleError) -> Exception {
+    Exception(name: error.code, description: error.message, code: error.code)
   }
 
   // MARK: - Payloads (the §3 shapes, invariant across devices)

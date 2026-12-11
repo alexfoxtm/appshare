@@ -55,6 +55,8 @@ final class MirrorSession {
   let decoder: MirrorFrameDecoder
 
   private var connectEpoch = 0
+  /// The epoch whose `connect` published `connected`. Zero before the first one.
+  private var connectedEpoch = 0
   private var shareGeneration = 0
   private var frameId = 0
   /// Serializes waiter completion and invalidation (§4.3). Every take,
@@ -83,72 +85,141 @@ final class MirrorSession {
 
   func connect(macId: String, macName: String) async throws -> [String: String] {
     let transport = try requireTransport()
+    let epoch = openEpoch(macId: macId)
+    do {
+      try await transport.open(macId: macId)
+    } catch let error as MirrorModuleError {
+      throw error
+    } catch {
+      throw MirrorModuleError.timeout
+    }
+    return try publishConnected(epoch: epoch, macId: macId, macName: macName)
+  }
+
+  /// Connect entry: bump the epoch and publish `connecting`, under the lock.
+  private func openEpoch(macId: String) -> Int {
+    shareLock.lock()
+    defer { shareLock.unlock() }
     connectEpoch += 1
-    let epoch = connectEpoch
     connection = .connecting(macId: macId)
-    try await transport.open(macId: macId)
+    return connectEpoch
+  }
+
+  /// Success step: throw `superseded` when the epoch moved, otherwise
+  /// publish `connected` and open admission together with it.
+  private func publishConnected(epoch: Int, macId: String, macName: String) throws -> [String: String] {
+    shareLock.lock()
+    defer { shareLock.unlock() }
     guard epoch == connectEpoch else {
       throw MirrorModuleError.superseded
     }
-    // Published only after the transport confirms the connection.
     connection = .connected(macId: macId, macName: macName, route: "nearby")
+    connectedEpoch = epoch
     return ["macId": macId, "macName": macName]
   }
 
   func disconnect() async {
-    connectEpoch += 1
-    // Invalidate the generation, the cache and the view before teardown I/O,
-    // so nothing that lands during the close can resurrect the old share.
-    invalidateShare(MirrorModuleError.cancelled)
+    let (owned, macId, pending) = beginClose()
+    pending?.resume(throwing: MirrorModuleError.cancelled)
+    onShareEnded?()
     await transport?.close()
-    if case let .connected(macId, _, _) = connection {
-      connection = .closed(macId: macId, reason: "userDisconnected", message: nil, willRetry: false)
-    } else if case let .connecting(macId) = connection {
-      connection = .closed(macId: macId, reason: "userDisconnected", message: nil, willRetry: false)
-    } else if case let .reconnecting(macId, _) = connection {
-      connection = .closed(macId: macId, reason: "userDisconnected", message: nil, willRetry: false)
-    }
+    finishClose(owned: owned, macId: macId)
+  }
+
+  /// Disconnect, first step, one critical section, before any I/O: bump the
+  /// epoch, read the Mac id, and retire the share. The epoch move closes
+  /// admission; the retire invalidates the share. They are the same step.
+  private func beginClose() -> (
+    owned: Int, macId: String?, pending: CheckedContinuation<Void, Error>?
+  ) {
+    shareLock.lock()
+    connectEpoch += 1
+    let owned = connectEpoch
+    let macId: String? = {
+      switch connection {
+      case let .connected(id, _, _): return id
+      case let .connecting(id): return id
+      case let .reconnecting(id, _): return id
+      default: return nil
+      }
+    }()
+    let pending = retireShareLocked()
+    shareLock.unlock()
+    return (owned, macId, pending)
+  }
+
+  /// Disconnect completion, one critical section: publish `closed` only when
+  /// this close still owns the state. A connect or disconnect that started
+  /// during the close owns it now, and this completion publishes nothing.
+  private func finishClose(owned: Int, macId: String?) {
+    shareLock.lock()
+    defer { shareLock.unlock() }
+    guard connectEpoch == owned, let macId else { return }
+    connection = .closed(macId: macId, reason: "userDisconnected", message: nil, willRetry: false)
   }
 
   // MARK: - Sharing (§4.3)
 
   private func beginShare(target: String, send: @escaping (MirrorTransport) async throws -> Void) async throws {
-    guard case .connected = connection else { throw MirrorModuleError.notConnected }
     let transport = try requireTransport()
     // The waiter is registered before the send, in the same critical
     // section that opens the generation: a frame that arrives inside the
-    // send still finds its waiter. A late send never touches the waiter's
-    // slot again — completion and invalidation both take it under the lock.
+    // send still finds its waiter. Admission is the first statement in
+    // that section: a share may start only while the connected epoch is
+    // current. The unlocked connection check above is gone. A late send
+    // never touches the waiter's slot again — completion and invalidation
+    // both take it under the lock.
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-      shareLock.lock()
-      shareGeneration += 1
-      let generation = shareGeneration
-      let superseded = pendingShare
-      pendingShare = continuation
-      pendingShareGeneration = generation
-      lastFrame = nil
-      share = .starting(target: target)
-      // The decoder callbacks capture this generation; callbacks from an
-      // earlier share are discarded when they arrive.
-      decoder.onFirstFrame = { [weak self] size in
-        self?.didDrawFirstFrame(size, generation: generation)
-      }
-      decoder.onPictureSizeChanged = { [weak self] size in
-        self?.didChangePictureSize(size, generation: generation)
-      }
-      shareLock.unlock()
-      superseded?.resume(throwing: MirrorModuleError.superseded)
-      onShareEnded?()
-      Task {
-        do {
-          try await send(transport)
-        } catch {
-          // The send failed: reject that same waiter, unless a replacement
-          // already took the slot.
-          failPending(matching: generation, error: MirrorModuleError.timeout)
+      switch openShare(target: target, continuation: continuation) {
+      case .refused:
+        continuation.resume(throwing: MirrorModuleError.notConnected)
+      case let .opened(generation, superseded):
+        superseded?.resume(throwing: MirrorModuleError.superseded)
+        onShareEnded?()
+        Task {
+          do {
+            try await send(transport)
+          } catch {
+            // The send failed: reject that same waiter, unless a replacement
+            // already took the slot.
+            failShare(matching: generation, error: MirrorModuleError.timeout)
+          }
         }
       }
     }
+  }
+
+  private enum OpenShare {
+    case refused
+    case opened(generation: Int, superseded: CheckedContinuation<Void, Error>?)
+  }
+
+  /// Opens a share generation: admission test first, then the waiter
+  /// registration, all in one synchronous critical section.
+  private func openShare(
+    target: String, continuation: CheckedContinuation<Void, Error>
+  ) -> OpenShare {
+    shareLock.lock()
+    defer { shareLock.unlock() }
+    guard connectedEpoch != 0 && connectedEpoch == connectEpoch else {
+      return .refused
+    }
+    shareGeneration += 1
+    let generation = shareGeneration
+    let superseded = pendingShare
+    pendingShare = continuation
+    pendingShareGeneration = generation
+    lastFrame = nil
+    share = .starting(target: target)
+    // The decoder callbacks capture this generation; callbacks from an
+    // earlier share are discarded when they arrive.
+    decoder.onFirstFrame = { [weak self] size in
+      self?.didDrawFirstFrame(size, generation: generation)
+    }
+    decoder.onPictureSizeChanged = { [weak self] size in
+      self?.didChangePictureSize(size, generation: generation)
+    }
+    return .opened(generation: generation, superseded: superseded)
   }
 
   func shareScreen(displayId: String?) async throws {
@@ -179,11 +250,11 @@ final class MirrorSession {
     }
   }
 
-  /// Drops the waiter, the decoder callbacks, the cached frame and the
-  /// share state, and tells the view to clear. The transport I/O that
-  /// follows cannot resurrect them.
-  private func invalidateShare(_ error: Error) {
-    shareLock.lock()
+  /// One retire routine, always called with the lock held. Returns the
+  /// pending waiter; the caller fails it after releasing the lock. It has
+  /// exactly three callers: stop, the first step of disconnect, and a send
+  /// failure that wins its waiter.
+  private func retireShareLocked() -> CheckedContinuation<Void, Error>? {
     shareGeneration += 1
     decoder.onFirstFrame = nil
     decoder.onPictureSizeChanged = nil
@@ -193,22 +264,34 @@ final class MirrorSession {
     // Under the same lock: a replacement share cannot slip between the
     // invalidation and the stand-down.
     share = .none
+    return pending
+  }
+
+  /// Drops the waiter, the decoder callbacks, the cached frame and the share
+  /// state, and tells the view to clear. The transport I/O that follows
+  /// cannot resurrect them.
+  private func invalidateShare(_ error: Error) {
+    shareLock.lock()
+    let pending = retireShareLocked()
     shareLock.unlock()
     pending?.resume(throwing: error)
     onShareEnded?()
   }
 
-  /// Rejects the waiter only when it is still this generation's: a late
-  /// send failure never touches its replacement's slot.
-  private func failPending(matching generation: Int, error: Error) {
+  /// Rejects the waiter only when it is still this generation's, retiring
+  /// the failed share where it started: the phase goes `starting` → `none`,
+  /// through the observer, and `ended` is not used. When the waiter is gone
+  /// or belongs to a newer generation, a replacement keeps its waiter,
+  /// callbacks and `starting` phase.
+  private func failShare(matching generation: Int, error: Error) {
     shareLock.lock()
-    guard pendingShareGeneration == generation, let pending = pendingShare else {
+    guard pendingShareGeneration == generation, pendingShare != nil else {
       shareLock.unlock()
       return
     }
-    pendingShare = nil
+    let pending = retireShareLocked()
     shareLock.unlock()
-    pending.resume(throwing: error)
+    pending?.resume(throwing: error)
   }
 
   private func didDrawFirstFrame(_ size: MirrorGeometry.Size, generation: Int) {

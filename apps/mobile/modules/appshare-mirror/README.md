@@ -47,11 +47,16 @@ android/                 the same contract in Kotlin (mirrors ios/ file for file
   in a later round. The kinds are fixed here (§7.1); no second wire protocol.
   `connect` and every share call require the transport: with none, they
   reject instead of reporting a phantom connection.
-- **Share completion**: a share request resolves on the first drawn frame of
-  its share, which also moves `ShareState` out of `starting` (emitted once).
-  A stop, disconnect or replacement share rejects the pending request; stale
-  decoder callbacks are discarded by share generation, and the view
-  revalidates the frame id before applying.
+- **Share completion**: a share request registers one waiter before the
+  send, in the same critical section that opens the generation and admits
+  it (admission holds only while the connected epoch is current). The first
+  drawn frame completes that waiter and moves `ShareState` out of
+  `starting`, emitted once. A stop, disconnect or replacement rejects the
+  waiter; a send failure retires the failed generation to `none` through
+  the observer — `ended` is never used for a share that never started —
+  while a replacement keeps its waiter, callbacks and `starting`. Stale
+  decoder callbacks are discarded by share generation, the view revalidates
+  the frame id before applying, and teardown invalidates before any I/O.
 - **HEVC decoder** (`MirrorFrameDecoder`): not in this repo. Round 3 ships
   `UnavailableFrameDecoder` — no picture, empty viewport, commands resolve
   against it — plus the `onPictureSizeChanged` path: a same-share resize
@@ -63,7 +68,11 @@ android/                 the same contract in Kotlin (mirrors ios/ file for file
   scroll cases, with positions and deltas normalized to frame fractions —
   down is `leftDown`, a drag is `move`, up is `leftUp`, a tap is down + up,
   a hold sends nothing new while the down stays held; a two-finger scroll
-  is `scroll` with fractional location and natural-sign deltas. Round 3
+  is `scroll` with fractional location and natural-sign deltas, sent only
+  when the stroke started on the frame. Touches that land on letterbox bars
+  send nothing, and moves are clamped to the frame. An open press
+  (`MirrorPress`) guarantees every down gets its up — including across a
+  collapsed pane, where the cached fraction is released later. Round 3
   verified this encoding against the host decoder.
 - **Discovery/sources UI data**: `getMacs`/`getSources` return empty
   shapes until the transport decodes the window list. The state machines,
@@ -71,14 +80,16 @@ android/                 the same contract in Kotlin (mirrors ios/ file for file
 
 ## Mount delivery (§4.4, check 13)
 
-Each layout pass emits exactly once: a pending current frame is consumed
-first (the ready viewport, then the picture event), otherwise a single
-viewport goes out when the pane changed or the initial delivery is still
-due. The mount therefore emits the empty viewport once; the first real
-layout with a cached frame emits one ready viewport, then picture ready —
-with no new frame needed, guarded by the frame id so a re-attach never
-replays, and a replacement frame that arrives while the pane is zero is
-consumed by the next real layout instead of skipped. The session keeps the
+The TypeScript mount reducer (`initialMirrorMount`, `attachMount`,
+`layoutMount`) holds the native delivery order: a frame with a new id on a
+drawable pane gives viewport then picture ready and records the id;
+otherwise a pane change or a still-undelivered mount gives one viewport.
+Each native layout pass consumes at most once: the mount emits the empty
+viewport once; the first real layout with a cached frame emits one ready
+viewport, then picture ready — with no new frame needed, guarded by the
+frame id so a re-attach never replays, and a replacement frame that
+arrives while the pane is zero is consumed by the next real layout instead
+of skipped. The session keeps the
 live share's first frame for this. Attaching before the first layout
 applies nothing: a cover computed on a 0×0 pane would be 1, and the
 fit-first rule would keep it. `getViewport()` agrees with the mounted

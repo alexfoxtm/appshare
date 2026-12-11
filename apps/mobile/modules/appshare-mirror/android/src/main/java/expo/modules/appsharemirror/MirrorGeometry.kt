@@ -125,4 +125,84 @@ object MirrorGeometry {
     if (zoom >= coverZoom && zoom < coverZoom * PINCH_SETTLE) return coverZoom
     return zoom
   }
+
+  /**
+   * A point in the pane as fractions of the frame, **not clamped**. Null
+   * when the drawn size is not positive or the result is not finite.
+   * Fractions travel to the host's `InputEvent`, which maps them onto the
+   * source itself.
+   */
+  fun frameFraction(point: Point, pane: Size, picture: Size, zoom: Double, pan: Point): Point? {
+    val fitted = fittedSize(pane, picture)
+    val drawnWidth = fitted.width * zoom
+    val drawnHeight = fitted.height * zoom
+    if (drawnWidth <= 0 || drawnHeight <= 0) return null
+    val left = pane.width / 2 - drawnWidth / 2 + pan.x
+    val top = pane.height / 2 - drawnHeight / 2 + pan.y
+    val x = (point.x - left) / drawnWidth
+    val y = (point.y - top) / drawnHeight
+    if (!x.isFinite() || !y.isFinite()) return null
+    return Point(x, y)
+  }
+
+  /** Both edges count as inside. */
+  fun isInsideFrame(fraction: Point): Boolean =
+    fraction.x in 0.0..1.0 && fraction.y in 0.0..1.0
+
+  /** Each axis held to `0...1`. */
+  fun clampToFrame(fraction: Point): Point = Point(
+    x = fraction.x.coerceIn(0.0, 1.0),
+    y = fraction.y.coerceIn(0.0, 1.0),
+  )
+
+  /**
+   * A scroll event from two frame fractions: `x, y` is the clamped
+   * midpoint, `dx, dy` is `to - from`, signed and not clamped.
+   */
+  fun frameScroll(from: Point, to: Point): ScrollDelta {
+    val mid = clampToFrame(Point((from.x + to.x) / 2, (from.y + to.y) / 2))
+    return ScrollDelta(mid.x, mid.y, to.x - from.x, to.y - from.y)
+  }
+
+  data class ScrollDelta(val x: Double, val y: Double, val dx: Double, val dy: Double)
+}
+
+/**
+ * An open press: one finger down whose `leftUp` has not been sent yet.
+ * [fraction] is the last valid in-frame point and is non-null exactly while
+ * a down is unreleased. The release rule is the only place the press is
+ * cleared, so a down is never left without its up — including across a
+ * collapsed pane.
+ */
+class MirrorPress {
+  var fraction: MirrorGeometry.Point? = null
+    private set
+
+  val isDown: Boolean get() = fraction != null
+
+  /** Already down, null, or outside the frame: return null, change nothing. */
+  fun begin(raw: MirrorGeometry.Point?): MirrorGeometry.Point? {
+    if (fraction != null || raw == null || !MirrorGeometry.isInsideFrame(raw)) return null
+    fraction = raw
+    return raw
+  }
+
+  /** Not down or null: return null, keep the cache. Else store and return the clamp. */
+  fun move(raw: MirrorGeometry.Point?): MirrorGeometry.Point? {
+    if (fraction == null || raw == null) return null
+    val clamped = MirrorGeometry.clampToFrame(raw)
+    fraction = clamped
+    return clamped
+  }
+
+  /**
+   * Not down: return null. Else the clamped raw point, or the cached
+   * fraction when raw is null. Clears.
+   */
+  fun release(raw: MirrorGeometry.Point?): MirrorGeometry.Point? {
+    if (fraction == null) return null
+    val result = if (raw == null) fraction else MirrorGeometry.clampToFrame(raw)
+    fraction = null
+    return result
+  }
 }

@@ -116,4 +116,74 @@ enum MirrorGeometry {
     if zoom >= coverZoom, zoom < coverZoom * pinchSettle { return coverZoom }
     return zoom
   }
+
+  /// A point in the pane as fractions of the frame, **not clamped**. Nil
+  /// when the drawn size is not positive or the result is not finite.
+  /// Fractions travel to the host's `InputEvent`, which maps them onto the
+  /// source itself.
+  static func frameFraction(
+    point: Point, pane: Size, picture: Size, zoom: Double, pan: Point
+  ) -> Point? {
+    let fitted = fittedSize(pane: pane, picture: picture)
+    let drawnWidth = fitted.width * zoom
+    let drawnHeight = fitted.height * zoom
+    guard drawnWidth > 0, drawnHeight > 0 else { return nil }
+    let left = pane.width / 2 - drawnWidth / 2 + pan.x
+    let top = pane.height / 2 - drawnHeight / 2 + pan.y
+    let x = (point.x - left) / drawnWidth
+    let y = (point.y - top) / drawnHeight
+    guard x.isFinite, y.isFinite else { return nil }
+    return Point(x: x, y: y)
+  }
+
+  /// Both edges count as inside.
+  static func isInsideFrame(_ fraction: Point) -> Bool {
+    fraction.x >= 0 && fraction.x <= 1 && fraction.y >= 0 && fraction.y <= 1
+  }
+
+  /// Each axis held to `0...1`.
+  static func clampToFrame(_ fraction: Point) -> Point {
+    Point(x: min(1, max(0, fraction.x)), y: min(1, max(0, fraction.y)))
+  }
+
+  /// A scroll event from two frame fractions: `x, y` is the clamped
+  /// midpoint, `dx, dy` is `to - from`, signed and not clamped.
+  static func frameScroll(from: Point, to: Point) -> (x: Double, y: Double, dx: Double, dy: Double) {
+    let mid = clampToFrame(Point(x: (from.x + to.x) / 2, y: (from.y + to.y) / 2))
+    return (mid.x, mid.y, to.x - from.x, to.y - from.y)
+  }
+}
+
+/// An open press: one finger down whose `leftUp` has not been sent yet.
+/// `fraction` is the last valid in-frame point and is non-nil exactly while
+/// a down is unreleased. The release rule is the only place the press is
+/// cleared, so a down is never left without its up — including across a
+/// collapsed pane.
+struct MirrorPress {
+  private(set) var fraction: MirrorGeometry.Point?
+  var isDown: Bool { fraction != nil }
+
+  /// Already down, nil, or outside the frame: return nil, change nothing.
+  mutating func begin(_ raw: MirrorGeometry.Point?) -> MirrorGeometry.Point? {
+    guard fraction == nil, let raw, MirrorGeometry.isInsideFrame(raw) else { return nil }
+    fraction = raw
+    return raw
+  }
+
+  /// Not down or nil: return nil, keep the cache. Else store and return the clamp.
+  mutating func move(_ raw: MirrorGeometry.Point?) -> MirrorGeometry.Point? {
+    guard fraction != nil, let raw else { return nil }
+    let clamped = MirrorGeometry.clampToFrame(raw)
+    fraction = clamped
+    return clamped
+  }
+
+  /// Not down: return nil. Else the clamped raw point, or the cached
+  /// fraction when raw is nil. Clears.
+  mutating func release(_ raw: MirrorGeometry.Point?) -> MirrorGeometry.Point? {
+    guard fraction != nil else { return nil }
+    let result = raw.map(MirrorGeometry.clampToFrame) ?? fraction
+    fraction = nil
+    return result
+  }
 }

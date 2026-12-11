@@ -1,12 +1,15 @@
 package expo.modules.appsharemirror
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import expo.modules.kotlin.exception.CodedException
 import org.json.JSONObject
 
 /**
@@ -92,6 +95,9 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var connectEpoch = 0
+
+  /** The epoch whose `connect` published `connected`. Zero before the first one. */
+  private var connectedEpoch = 0
   private var shareGeneration = 0
 
   /**
@@ -118,49 +124,74 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
 
   suspend fun connect(macId: String, macName: String): Map<String, String> {
     val transport = requireTransport()
-    connectEpoch += 1
-    val epoch = connectEpoch
-    connection = Connection.Connecting(macId)
-    transport.open(macId)
-    if (epoch != connectEpoch) throw MirrorModuleError("superseded", "A newer connect took its place.")
-    // Published only after the transport confirms the connection.
-    connection = Connection.Connected(macId, macName, "nearby")
-    return mapOf("macId" to macId, "macName" to macName)
+    val epoch = shareMutex.withLock {
+      connectEpoch += 1
+      connection = Connection.Connecting(macId)
+      connectEpoch
+    }
+    try {
+      transport.open(macId)
+    } catch (error: MirrorModuleError) {
+      throw error
+    } catch (error: Exception) {
+      throw MirrorModuleError("timeout", "The Mac did not answer in time.", error)
+    }
+    return shareMutex.withLock {
+      if (connectEpoch != epoch) {
+        throw MirrorModuleError("superseded", "A newer connect took its place.")
+      }
+      // Published only after the transport confirms the connection, and the
+      // admission opens together with it.
+      connection = Connection.Connected(macId, macName, "nearby")
+      connectedEpoch = epoch
+      mapOf("macId" to macId, "macName" to macName)
+    }
   }
 
   suspend fun disconnect() {
-    connectEpoch += 1
-    // Invalidate the generation, the cache and the view before teardown I/O,
-    // so nothing that lands during the close can resurrect the old share.
-    invalidateShare(MirrorModuleError("cancelled", "Cancelled."))
-    transport?.close()
-    when (val current = connection) {
-      is Connection.Connected -> connection = Connection.Closed(
-        current.macId, "userDisconnected", null, false,
-      )
-      is Connection.Connecting -> connection = Connection.Closed(
-        current.macId, "userDisconnected", null, false,
-      )
-      is Connection.Reconnecting -> connection = Connection.Closed(
-        current.macId, "userDisconnected", null, false,
-      )
-      else -> Unit
+    var owned = 0
+    var macId: String? = null
+    val pending = shareMutex.withLock {
+      connectEpoch += 1
+      owned = connectEpoch
+      macId = when (val current = connection) {
+        is Connection.Connected -> current.macId
+        is Connection.Connecting -> current.macId
+        is Connection.Reconnecting -> current.macId
+        else -> null
+      }
+      retireShareLocked()
+    }
+    pending?.completeExceptionally(MirrorModuleError("cancelled", "Cancelled."))
+    onShareEnded?.invoke()
+    try {
+      transport?.close()
+    } catch (error: CancellationException) {
+      throw error
+    } catch (error: Throwable) {
+      // A close that fails is still a close.
+    }
+    shareMutex.withLock {
+      val closedMac = macId
+      if (connectEpoch == owned && closedMac != null) {
+        connection = Connection.Closed(closedMac, "userDisconnected", null, false)
+      }
     }
   }
 
   // MARK: - Sharing (§4.3)
 
   private suspend fun beginShare(target: String, send: suspend (MirrorTransport) -> Unit) {
-    if (connection !is Connection.Connected) {
-      throw MirrorModuleError("notConnected", "Not connected to this Mac.")
-    }
     val transport = requireTransport()
     // The waiter is registered before the send, in the same critical
     // section that opens the generation: a frame that arrives inside the
-    // send still finds its waiter. A late send never touches the waiter's
-    // slot again — completion and invalidation both take it under the mutex.
+    // send still finds its waiter. Admission is the first statement here:
+    // a share may start only while the connected epoch is current.
     val deferred = CompletableDeferred<Unit>()
     val generation = shareMutex.withLock {
+      if (connectedEpoch == 0 || connectedEpoch != connectEpoch) {
+        throw MirrorModuleError("notConnected", "Not connected to this Mac.")
+      }
       shareGeneration += 1
       val generation = shareGeneration
       pendingShare?.completeExceptionally(
@@ -177,13 +208,17 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
       generation
     }
     onShareEnded?.invoke()
-    try {
-      send(transport)
-    } catch (error: Exception) {
-      // The send failed: reject that same waiter, unless a replacement
-      // already took the slot.
-      failPending(matching = generation, error = MirrorModuleError("timeout", "The Mac did not answer in time."))
-      throw error
+    // The send owns one right: to fail the waiter of the generation it was
+    // launched for. It never cancels the send and never rethrows what the
+    // send threw: the waiter carries the outcome.
+    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+      try {
+        send(transport)
+      } catch (error: CancellationException) {
+        throw error
+      } catch (error: Throwable) {
+        failShare(generation, MirrorModuleError("timeout", "The Mac did not answer in time.", error))
+      }
     }
     deferred.await()
   }
@@ -205,40 +240,55 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
   suspend fun stopSharing() {
     // Invalidate the generation, the cache and the view before teardown I/O.
     invalidateShare(MirrorModuleError("cancelled", "Cancelled."))
-    transport?.send(MirrorWireKind.SELECT_SOURCE, null)
+    try {
+      transport?.send(MirrorWireKind.SELECT_SOURCE, null)
+    } catch (error: CancellationException) {
+      throw error
+    } catch (error: Exception) {
+      // Resolved anyway: the share already ended locally.
+    }
+  }
+
+  /**
+   * One retire routine, always called with the mutex held. Returns the
+   * pending waiter; the caller fails it after releasing the mutex. It has
+   * exactly three callers: stop, the first step of disconnect, and a send
+   * failure that wins its waiter.
+   */
+  private fun retireShareLocked(): CompletableDeferred<Unit>? {
+    shareGeneration += 1
+    decoder.onFirstFrame = null
+    decoder.onPictureSizeChanged = null
+    val pending = pendingShare
+    pendingShare = null
+    lastFrame = null
+    // Under the same mutex: a replacement share cannot slip between the
+    // invalidation and the stand-down.
+    share = Share.None
+    return pending
   }
 
   /**
    * Drops the waiter, the decoder callbacks, the cached frame and the share
    * state, and tells the view to clear. The transport I/O that follows
-   * cannot resurrect them. Under the same mutex: a replacement share cannot
-   * slip between the invalidation and the stand-down.
+   * cannot resurrect them.
    */
   private suspend fun invalidateShare(error: MirrorModuleError) {
-    val pending = shareMutex.withLock {
-      shareGeneration += 1
-      decoder.onFirstFrame = null
-      decoder.onPictureSizeChanged = null
-      val pending = pendingShare
-      pendingShare = null
-      lastFrame = null
-      share = Share.None
-      pending
-    }
+    val pending = shareMutex.withLock { retireShareLocked() }
     pending?.completeExceptionally(error)
     onShareEnded?.invoke()
   }
 
   /**
-   * Rejects the waiter only when it is still this generation's: a late send
-   * failure never touches its replacement's slot.
+   * Rejects the waiter only when it is still this generation's, retiring the
+   * failed share where it started: the phase goes `starting` → `none`,
+   * through the observer. When the waiter is gone or belongs to a newer
+   * generation, a replacement keeps its waiter, callbacks and `starting`.
    */
-  private suspend fun failPending(matching: Int, error: MirrorModuleError) {
+  private suspend fun failShare(generation: Int, error: MirrorModuleError) {
     val pending = shareMutex.withLock {
-      if (pendingShareGeneration != matching) return@withLock null
-      val pending = pendingShare
-      pendingShare = null
-      pending
+      if (pendingShareGeneration != generation || pendingShare == null) return@withLock null
+      retireShareLocked()
     }
     pending?.completeExceptionally(error)
   }
@@ -307,17 +357,34 @@ class MirrorSession(decoder: MirrorFrameDecoder = UnavailableFrameDecoder()) {
       .put("fps", message.fps)
       .toString()
       .toByteArray()
-    val transport = transport ?: return
-    scope.launch { transport.send(MirrorWireKind.VIEWPORT, payload) }
+    sendDetached(transport, MirrorWireKind.VIEWPORT, payload)
   }
 
   /** A touch aimed at the Mac, already mapped back through zoom and pan. */
   fun sendInput(payload: ByteArray?) {
     if (connection !is Connection.Connected) return
-    val transport = transport ?: return
-    scope.launch { transport.send(MirrorWireKind.INPUT, payload) }
+    sendDetached(transport, MirrorWireKind.INPUT, payload)
+  }
+
+  /**
+   * Best-effort send from a detached coroutine: a failed pointer, scroll or
+   * pane send during a stop or disconnect must not end the session scope
+   * with an uncaught exception. Cancellation is rethrown.
+   */
+  private fun sendDetached(transport: MirrorTransport?, kind: MirrorWireKind, payload: ByteArray?) {
+    val active = transport ?: return
+    scope.launch {
+      try {
+        active.send(kind, payload)
+      } catch (error: CancellationException) {
+        throw error
+      } catch (error: Exception) {
+        // Dropped: the share already ended locally.
+      }
+    }
   }
 }
 
 /** Rejected promises carry one of these (`code` + a line safe to show). */
-class MirrorModuleError(val code: String, override val message: String) : Exception(message)
+class MirrorModuleError(code: String, message: String, cause: Throwable? = null) :
+  CodedException(code, message, cause)

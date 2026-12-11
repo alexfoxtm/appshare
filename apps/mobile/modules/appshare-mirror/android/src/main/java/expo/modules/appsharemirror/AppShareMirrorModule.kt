@@ -1,6 +1,5 @@
 package expo.modules.appsharemirror
 
-import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -41,13 +40,9 @@ class AppShareMirrorModule : Module() {
     // calls only resolve or reject. The matching getters serve late screens.
 
     AsyncFunction("connect") Coroutine { macId: String ->
-      try {
-        // The saved name for this Mac resolves here (round 3); today the id
-        // stands in so the state machine is testable without the store.
-        session.connect(macId, macId)
-      } catch (error: MirrorModuleError) {
-        throw CodedException(error.code, error.message, error)
-      }
+      // The saved name for this Mac resolves here (round 4); today the id
+      // stands in so the state machine is testable without the store.
+      session.connect(macId, macId)
     }
 
     AsyncFunction("disconnect") Coroutine { ->
@@ -61,11 +56,7 @@ class AppShareMirrorModule : Module() {
     AsyncFunction("getSources") { sourcesPayload() }
 
     AsyncFunction("shareScreen") Coroutine { options: Map<String, Any?>? ->
-      try {
-        session.shareScreen(options?.get("displayId") as? String)
-      } catch (error: MirrorModuleError) {
-        throw CodedException(error.code, error.message, error)
-      }
+      session.shareScreen(options?.get("displayId") as? String)
     }
 
     AsyncFunction("requestWindowChoices") { options: Map<String, Any?>? ->
@@ -80,28 +71,20 @@ class AppShareMirrorModule : Module() {
     }
 
     AsyncFunction("shareWindowChoice") Coroutine { options: Map<String, Any?> ->
-      try {
-        val offerId = options["offerId"] as? String
-        val choiceId = options["choiceId"] as? String
-        if (offerId == null || choiceId == null) {
-          throw CodedException("offerExpired", "That list is no longer live.", null)
-        }
-        session.shareWindow(offerId, choiceId)
-      } catch (error: MirrorModuleError) {
-        throw CodedException(error.code, error.message, error)
+      val offerId = options["offerId"] as? String
+      val choiceId = options["choiceId"] as? String
+      if (offerId == null || choiceId == null) {
+        throw MirrorModuleError("offerExpired", "That list is no longer live.")
       }
+      session.shareWindow(offerId, choiceId)
     }
 
     AsyncFunction("shareWindowId") Coroutine { options: Map<String, Any?> ->
-      try {
-        val windowId = (options["windowId"] as? Number)?.toInt()
-        if (windowId == null) {
-          throw CodedException("notOffered", "Not connected to this Mac.", null)
-        }
-        session.shareWindowId(windowId)
-      } catch (error: MirrorModuleError) {
-        throw CodedException(error.code, error.message, error)
+      val windowId = (options["windowId"] as? Number)?.toInt()
+      if (windowId == null) {
+        throw MirrorModuleError("notOffered", "Not connected to this Mac.")
       }
+      session.shareWindowId(windowId)
     }
 
     AsyncFunction("stopSharing") Coroutine { ->

@@ -11,10 +11,12 @@
 import {
   buildViewport,
   clampPan,
+  clampToFrame,
   clampZoom,
   coverZoomFor,
   fittedSize,
   isDrawablePaneAndPicture,
+  isInsideFrame,
   maxZoomFor,
   MIRROR_MIN_ZOOM,
   panLimits,
@@ -288,4 +290,121 @@ export function applyAttachedFrame(
 
 export function mirrorNoPicture(): { code: "noPicture"; message: string } {
   return { code: "noPicture", message: "There is no picture to zoom." };
+}
+
+/**
+ * An open press: one finger down whose `leftUp` has not been sent yet.
+ * `fraction` is the last valid in-frame point and is non-nil exactly while
+ * a down is unreleased. The views hold one and call these rules; the
+ * release rule is the only place the press is cleared, so a down is never
+ * left without its up — including across a collapsed pane.
+ */
+export type MirrorPress = { fraction: Point | null };
+
+export function createMirrorPress(): MirrorPress {
+  return { fraction: null };
+}
+
+export function pressIsDown(press: MirrorPress): boolean {
+  return press.fraction !== null;
+}
+
+/** Already down, nil, or outside the frame: return nil, change nothing. */
+export function pressBegin(press: MirrorPress, raw: Point | null): Point | null {
+  if (press.fraction !== null || raw === null || !isInsideFrame(raw)) return null;
+  press.fraction = { ...raw };
+  return { ...raw };
+}
+
+/** Not down or nil: return nil, keep the cache. Else store and return the clamp. */
+export function pressMove(press: MirrorPress, raw: Point | null): Point | null {
+  if (press.fraction === null || raw === null) return null;
+  const clamped = clampToFrame(raw);
+  press.fraction = clamped;
+  return { ...clamped };
+}
+
+/**
+ * Not down: return nil. Else the clamped raw point, or the cached fraction
+ * when raw is nil (the pane collapsed or the finger is gone). Clears.
+ */
+export function pressRelease(press: MirrorPress, raw: Point | null): Point | null {
+  if (press.fraction === null) return null;
+  const result = raw === null ? { ...press.fraction } : clampToFrame(raw);
+  press.fraction = null;
+  return result;
+}
+
+export type MirrorViewEvent =
+  | { kind: "viewportChange"; viewport: Viewport }
+  | { kind: "pictureReady"; picture: Size };
+export type CachedFrame = { id: number; size: Size; target: ShareTarget };
+export type MirrorMount = { view: MirrorViewState; didDeliverInitial: boolean; appliedFrameId: number };
+export type MountStep = { mount: MirrorMount; events: MirrorViewEvent[] };
+
+/** A mount before its first layout: 0×0 pane, nothing delivered, no frame applied. */
+export function initialMirrorMount(opts?: { startAt?: StartAt }): MirrorMount {
+  return {
+    view: initialMirrorViewState({ width: 0, height: 0 }, opts),
+    didDeliverInitial: false,
+    appliedFrameId: -1,
+  };
+}
+
+/**
+ * One delivery decision in native order: a frame with a new id on a
+ * drawable pane gives `[viewportChange, pictureReady]` and records the id;
+ * otherwise `paneChanged || !didDeliverInitial` gives `[viewportChange]`;
+ * otherwise `[]`.
+ */
+function deliverForLayout(
+  mount: MirrorMount,
+  frame: CachedFrame | null,
+  paneChanged: boolean,
+): MountStep {
+  const { view, didDeliverInitial, appliedFrameId } = mount;
+  if (
+    frame !== null &&
+    frame.id !== appliedFrameId &&
+    isDrawablePaneAndPicture(view.pane, frame.size)
+  ) {
+    const next = applyFirstFrame(view, frame.size, frame.target);
+    return {
+      mount: { view: next, didDeliverInitial: true, appliedFrameId: frame.id },
+      events: [
+        { kind: "viewportChange", viewport: viewportOf(next) },
+        { kind: "pictureReady", picture: { ...frame.size } },
+      ],
+    };
+  }
+  if (paneChanged || !didDeliverInitial) {
+    return {
+      mount: { ...mount, didDeliverInitial: true },
+      events: [{ kind: "viewportChange", viewport: viewportOf(view) }],
+    };
+  }
+  return { mount, events: [] };
+}
+
+/** Attaching delivers without a pane change. */
+export function attachMount(mount: MirrorMount, frame: CachedFrame | null): MountStep {
+  return deliverForLayout(mount, frame, false);
+}
+
+/**
+ * A layout pass, mirroring the native `updatePane`: with an unchanged pane
+ * it delivers with `false`; when the picture is null or the new pane is not
+ * drawable it only stores the pane; otherwise it applies `applyGeometryChange`.
+ * Then it delivers with `true`.
+ */
+export function layoutMount(mount: MirrorMount, pane: Size, frame: CachedFrame | null): MountStep {
+  const samePane = mount.view.pane.width === pane.width && mount.view.pane.height === pane.height;
+  if (samePane) return deliverForLayout(mount, frame, false);
+  let view = mount.view;
+  if (view.picture !== null && isDrawablePaneAndPicture(pane, view.picture)) {
+    view = applyGeometryChange(view, { pane });
+  } else {
+    view = { ...view, pane: { ...pane } };
+  }
+  return deliverForLayout({ ...mount, view }, frame, true);
 }
