@@ -27,15 +27,18 @@ import Foundation
 // and the six digits show while both are in flight. Whichever finishes
 // first drives:
 // - Host first: a refusal surfaces its reason (one bounded `busy` retry on a
-//   fresh channel); `ok` without `compared` (an older Mac) saves at once;
-//   `ok` with `compared` needs the local accept, else `denied`.
+//   fresh channel after the hinted backoff); `ok` without `compared` (an
+//   older Mac) saves at once; `ok` with `compared` needs the local accept,
+//   else `denied`.
 // - User first: Codes Match sends `PairCompareAnswer` only while no result
-//   is in (a send failure falls back to one final read, so a buffered result
-//   is never overridden); Don't Match closes and sends nothing.
-// Decline, mismatch, refusal, timeout, expiry or cancel closes the channel
-// and saves nothing. One end-to-end deadline covers header, body and user
-// wait; task cancellation closes the channel, which reclaims every
-// suspended receive and decision without a user tap.
+//   is in (a send failure keeps the held read, so a buffered result still
+//   counts and no second read is started); Don't Match closes and sends
+//   nothing.
+// Decline, mismatch, refusal, timeout, expiry or cancel closes the owned
+// channel before joining the children. One absolute end-to-end deadline
+// covers open, the first send, the header, the body and the user wait; task
+// cancellation closes the owned channel too, which reclaims every suspended
+// receive and decision without a user tap.
 //
 // `PairingExchange.run` is parameterized over `PairingChannel`: production
 // uses the NW pairing channel in SessionDialer.swift; the offline proof uses
@@ -98,6 +101,12 @@ enum NetworkPairing {
         case timeout
         case refused(String)
         case cancelled
+        /// No route or bridge (or the engine binary missing). Distinct from
+        /// an unreachable peer so the card can say so.
+        case bridgeUnavailable
+        /// The Keychain group is unresolved, so no key could be read or made.
+        /// Fail-closed with a legible code instead of `not-paired`.
+        case identityUnavailable
     }
 
     /// The UI-safe pairing state. `code` is the six-digit comparison for the
@@ -171,25 +180,31 @@ enum NetworkPairing {
     ///
     /// - `open`: dials the bridge and completes pinned TLS; nil means the
     ///   peer is unreachable (safe `not-paired`, nothing written). A throw
-    ///   from a cancelled task maps to `cancelled`; any other throw means
-    ///   the peer is unreachable.
+    ///   from a cancelled task maps to `cancelled`; a rethrown `DialError`
+    ///   keeps its code (`timeout`, `cancelled`, `bridge-unavailable`,
+    ///   `identity-unavailable`); any other throw means the peer is
+    ///   unreachable.
     /// - `decide`: shows `code` for `macLabel` on the native compare card
     ///   and returns the person's answer. Started concurrently with the
     ///   kind-20 read; a send or decision that loses the race is dropped.
     /// - `existing`: the current store, for the saved-conflict refusal.
-    /// - `timeouts`: the single end-to-end bound (production: 75 s).
-    /// - `retriesLeft`: the one bounded `busy` retry, on a fresh channel.
+    /// - `timeouts`: the single end-to-end bound (production: 75 s). The
+    ///   deadline is armed here, around open, the first send and the race,
+    ///   and the owned channel is closed before the join on every terminal
+    ///   path, so a silent peer or a held read can never strand the attempt.
+    /// - `retriesLeft`: the one bounded `busy` retry, on a fresh channel,
+    ///   after the hinted backoff.
     /// - `note`: state updates for the UI-safe `pairingState`.
     static func run(link: EmbeddedPairLink,
                     selectedPeer: String?,
                     existing: [PairedMac],
-                    environmentID: (String) -> String,
+                    environmentID: @escaping (String) -> String,
                     deviceName: String,
                     deviceModel: String?,
                     macLabel: String,
-                    open: (EmbeddedPairLink) async throws -> (any PairingChannel)?,
+                    open: @escaping (EmbeddedPairLink) async throws -> (any PairingChannel)?,
                     decide: @escaping (String, String) async -> Bool,
-                    note: (ViewState) -> Void = { _ in },
+                    note: @escaping (ViewState) -> Void = { _ in },
                     timeouts: PairingTimeouts = .production,
                     retriesLeft: Int = 1) async -> Result<VerifiedPairing, Failure> {
         if let selectedPeer, selectedPeer != link.node {
@@ -198,6 +213,52 @@ enum NetworkPairing {
         if PairedMacs.conflicts(peer: link.node, fingerprint: link.fingerprint, in: existing) {
             return .failure(.pinMismatch)
         }
+        let box = PairingChannelBox()
+        let started = Date()
+        return await withTaskCancellationHandler(operation: {
+            await withTaskGroup(of: Result<VerifiedPairing, Failure>.self) { group in
+                group.addTask {
+                    await attemptOnce(link: link, selectedPeer: selectedPeer, existing: existing,
+                                      environmentID: environmentID, deviceName: deviceName,
+                                      deviceModel: deviceModel, macLabel: macLabel, open: open,
+                                      decide: decide, note: note, timeouts: timeouts,
+                                      retriesLeft: retriesLeft, box: box, started: started)
+                }
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: UInt64(timeouts.overall * 1_000_000_000))
+                    if Task.isCancelled { return .failure(.cancelled) }
+                    return .failure(.timeout)
+                }
+                let first: Result<VerifiedPairing, Failure> = await group.next() ?? .failure(.timeout)
+                // Reclaim before the join on the deadline path; every other
+                // terminal path closed the channel already (close is idempotent).
+                if case .failure(.timeout) = first { box.close() }
+                group.cancelAll()
+                return first
+            }
+        }, onCancel: {
+            box.close()
+        })
+    }
+
+    /// One attempt: open, pin check, first send, then the race. Every
+    /// terminal path closes the owned channel. The one bounded `busy` retry
+    /// recurses through `run` with a fresh channel, owner and deadline,
+    /// after the hinted backoff.
+    private static func attemptOnce(link: EmbeddedPairLink,
+                                    selectedPeer: String?,
+                                    existing: [PairedMac],
+                                    environmentID: @escaping (String) -> String,
+                                    deviceName: String,
+                                    deviceModel: String?,
+                                    macLabel: String,
+                                    open: @escaping (EmbeddedPairLink) async throws -> (any PairingChannel)?,
+                                    decide: @escaping (String, String) async -> Bool,
+                                    note: @escaping (ViewState) -> Void,
+                                    timeouts: PairingTimeouts,
+                                    retriesLeft: Int,
+                                    box: PairingChannelBox,
+                                    started: Date) async -> Result<VerifiedPairing, Failure> {
         let channel: (any PairingChannel)?
         do {
             channel = try await open(link)
@@ -209,17 +270,24 @@ enum NetworkPairing {
         } catch let engineError as DialError where engineError == .timeout {
             // The whole-open bound elapsed before TLS was ready.
             return .failure(.timeout)
+        } catch let engineError as DialError where engineError == .bridgeUnavailable {
+            // No route or bridge (or the engine binary missing).
+            return .failure(.bridgeUnavailable)
+        } catch let engineError as DialError where engineError == .identityUnavailable {
+            // The Keychain group is unresolved: fail closed with a legible code.
+            return .failure(.identityUnavailable)
         } catch {
             return .failure(.unverifiedPeer)
         }
         guard let channel else {
             return .failure(.unverifiedPeer)
         }
-        if Task.isCancelled { channel.close(); return .failure(.cancelled) }
+        box.set(channel)
+        if Task.isCancelled { box.close(); return .failure(.cancelled) }
         // The pin is the whole of trust: a relay presenting its own key is
         // refused before a byte is sent.
         guard channel.tlsPin == link.fingerprint else {
-            channel.close()
+            box.close()
             return .failure(.pinMismatch)
         }
         let key = PairingProof.qrKey(secret: link.secret)
@@ -232,10 +300,10 @@ enum NetworkPairing {
                                                           model: deviceModel,
                                                           compare: true))
         } catch is CancellationError {
-            channel.close()
+            box.close()
             return .failure(.cancelled)
         } catch {
-            channel.close()
+            box.close()
             return .failure(.unverifiedPeer)
         }
         // The six digits both screens show, computed locally from the
@@ -243,14 +311,26 @@ enum NetworkPairing {
         let expectedM = PairingProof.macProof(key: key, macFingerprint: link.fingerprint,
                                               deviceFingerprint: channel.deviceFingerprint)
         let code = PairingCompareCode.code(macProof: expectedM)
-        let outcome = await race(link: link, channel: channel, key: key, code: code,
-                                 macLabel: macLabel, decide: decide, note: note,
-                                 environmentID: environmentID,
-                                 timeouts: timeouts)
-        channel.close()
+        // One absolute deadline from the attempt start: open and the first
+        // send already spent part of it.
+        let remaining = timeouts.overall - Date().timeIntervalSince(started)
+        guard remaining > 0 else { box.close(); return .failure(.timeout) }
+        let (outcome, busyHint) = await race(link: link, channel: channel, key: key, code: code,
+                                             macLabel: macLabel, decide: decide, note: note,
+                                             environmentID: environmentID,
+                                             timeouts: PairingTimeouts(overall: remaining, read: timeouts.read))
+        box.close()
         // One bounded `busy` retry, on a freshly opened channel: the host
-        // closed the first connection within 250 ms of its kind 20.
+        // closed the first connection within 250 ms of its kind 20. The
+        // retry waits the hinted backoff first (cancellably), so it does not
+        // hit the same busy window again.
         if case .failure(.refused("busy")) = outcome, retriesLeft > 0 {
+            do {
+                try await Task.sleep(nanoseconds: UInt64(PairingWire.busyBackoff(retryAfter: busyHint) * 1_000_000_000))
+            } catch {
+                return .failure(.cancelled)
+            }
+            if Task.isCancelled { return .failure(.cancelled) }
             return await run(link: link, selectedPeer: selectedPeer, existing: existing,
                              environmentID: environmentID, deviceName: deviceName,
                              deviceModel: deviceModel, macLabel: macLabel, open: open,
@@ -261,8 +341,15 @@ enum NetworkPairing {
     }
 
     /// The concurrent race: the held kind 20 against the person's answer,
-    /// under one end-to-end deadline. Task cancellation closes the channel,
-    /// which reclaims both suspended children without a user tap.
+    /// under the remaining end-to-end deadline. Task cancellation closes the
+    /// channel, which reclaims both suspended children without a user tap.
+    /// Every terminal path closes the owned channel before joining the
+    /// group. On a compare-answer send failure the held read is kept: the
+    /// Mac's kind 20 may already be buffered, and a second framed read on
+    /// the same stream would race it (or parse its body as a header). The
+    /// loop then waits for the original read's `.result`/`.expired`, bounded
+    /// by the deadline child. Returns the outcome with the `busy` hint (if
+    /// any) for the bounded retry.
     private static func race(link: EmbeddedPairLink,
                              channel: any PairingChannel,
                              key: SymmetricKey,
@@ -271,7 +358,7 @@ enum NetworkPairing {
                              decide: @escaping (String, String) async -> Bool,
                              note: (ViewState) -> Void,
                              environmentID: (String) -> String,
-                             timeouts: PairingTimeouts) async -> Result<VerifiedPairing, Failure> {
+                             timeouts: PairingTimeouts) async -> (Result<VerifiedPairing, Failure>, Double?) {
         enum Event { case result(PairResult); case accepted(Bool); case expired }
         note(ViewState(phase: .comparing, code: nil, mac: macLabel, error: nil))
         return await withTaskCancellationHandler(operation: {
@@ -283,56 +370,53 @@ enum NetworkPairing {
                     return .expired
                 }
                 var decided: Bool?
-                // A send failure must not override a result already received:
-                // the host closes within 250 ms of kind 20, so a final read
-                // still catches a buffered refusal or grant.
-                func finalRead() async -> PairResult? {
-                    try? await channel.readResult(deadline: 5)
-                }
                 do {
                     while let event = try await group.next() {
                         switch event {
                         case .accepted(let yes):
                             decided = yes
                             guard yes else {
+                                channel.close()
                                 group.cancelAll()
-                                return .failure(.denied)
+                                return (.failure(.denied), nil)
                             }
                             do {
                                 try await channel.sendCompareAnswer(PairCompareAnswer(accepted: true))
                             } catch is CancellationError {
+                                channel.close()
                                 group.cancelAll()
-                                return .failure(.cancelled)
+                                return (.failure(.cancelled), nil)
                             } catch {
-                                group.cancelAll()
-                                if let late = await finalRead() {
-                                    return process(link: link, channel: channel, key: key,
-                                                   result: late, decided: true,
-                                                   environmentID: environmentID)
-                                }
-                                return .failure(.unverifiedPeer)
+                                // Keep the held read (see above): a refusal or
+                                // grant the host already sent still counts.
+                                continue
                             }
                         case .result(let result):
+                            channel.close()
                             group.cancelAll()
-                            return process(link: link, channel: channel, key: key,
-                                           result: result, decided: decided,
-                                           environmentID: environmentID)
+                            let hint: Double? = (!result.ok && result.reason == "busy") ? result.retryAfter : nil
+                            return (process(link: link, channel: channel, key: key,
+                                            result: result, decided: decided,
+                                            environmentID: environmentID), hint)
                         case .expired:
+                            channel.close()
                             group.cancelAll()
-                            return .failure(.timeout)
+                            return (.failure(.timeout), nil)
                         }
                     }
                 } catch is CancellationError {
+                    channel.close()
                     group.cancelAll()
-                    return .failure(.cancelled)
+                    return (.failure(.cancelled), nil)
                 } catch {
+                    channel.close()
                     group.cancelAll()
-                    if error is PairingTimeoutError { return .failure(.timeout) }
-                    if Task.isCancelled { return .failure(.cancelled) }
-                    return .failure(.unverifiedPeer)
+                    if error is PairingTimeoutError { return (.failure(.timeout), nil) }
+                    if Task.isCancelled { return (.failure(.cancelled), nil) }
+                    return (.failure(.unverifiedPeer), nil)
                 }
-                if Task.isCancelled { return .failure(.cancelled) }
-                return .failure(.timeout)
+                if Task.isCancelled { return (.failure(.cancelled), nil) }
+                return (.failure(.timeout), nil)
             }
         }, onCancel: {
             channel.close()
@@ -405,7 +489,40 @@ enum NetworkPairing {
         case .timeout: return "timeout"
         case .refused(let reason): return isKnownRefusal(reason) ? "refused-\(reason)" : "refused"
         case .cancelled: return "cancelled"
+        case .bridgeUnavailable: return "bridge-unavailable"
+        case .identityUnavailable: return "identity-unavailable"
         }
+    }
+}
+
+// MARK: - Attempt channel ownership
+
+/// The attempt's owned channel: set once opened, closed exactly once.
+/// Cancellation (or the deadline) that lands before the open finishes
+/// closes the late channel on install, so nothing leaks past the attempt.
+final class PairingChannelBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var channel: (any PairingChannel)?
+    private var closed = false
+
+    func set(_ next: any PairingChannel) {
+        let late: (any PairingChannel)? = lock.withLock {
+            if closed { return next }
+            channel = next
+            return nil
+        }
+        late?.close()
+    }
+
+    func close() {
+        let current: (any PairingChannel)? = lock.withLock {
+            guard !closed else { return nil }
+            closed = true
+            let current = channel
+            channel = nil
+            return current
+        }
+        current?.close()
     }
 }
 
@@ -425,11 +542,17 @@ enum SafeLabel {
 // MARK: - Pairing coordinator (native compare lifecycle, UI-safe surface)
 
 // Owns one pairing attempt for the native compare card. The scanner starts
-// it; the card answers through `answer(_:)`; `cancel()` ends it. The decision
-// continuation is installed atomically with the prompt publication, so a
-// prompt answer can never be lost; the decision is cancellable, so the
-// end-to-end deadline and task cancellation both end the comparison without
-// a user tap. All state reads are lock-guarded and carry no secrets.
+// it; the card answers through `answer(prompt:accepted:)`; `cancel()` ends
+// it. The decision continuation is installed atomically with the prompt
+// publication and a fresh single-use prompt ID, and only while the attempt
+// is still live — so a prompt answer can never be lost, and a stale card (a
+// replaced or cancelled attempt) can never answer the current one. The
+// decision is cancellable, so the end-to-end deadline and task cancellation
+// both end the comparison without a user tap. All state reads are
+// lock-guarded and carry no secrets. The prompt ID never leaves native code:
+// the T2 compare screen reads it through `currentPrompt()` and answers
+// through `answer(prompt:accepted:)`; the legacy `answer(_:)` (no ID) stays
+// for the idle Expo surface only and is ignored by the native screen.
 //
 // Fencing: persistence and UI success go through the module's single
 // serialized boundary, which calls `isCurrent(_:)` before saving and
@@ -440,6 +563,13 @@ final class PairingCoordinator {
     private var state = NetworkPairing.ViewState()
     private var task: Task<Void, Never>?
     private var decision: CheckedContinuation<Bool, Never>?
+    /// The single-use prompt ID installed with `decision`. An answer carries
+    /// the ID the card showed; anything else (a stale card, a replay, a late
+    /// tap after cancel or supersede) is dropped.
+    private var promptID: UInt64?
+    /// The peer the live attempt pairs with (`link.node`), for the same-peer
+    /// forget rule. Set on start, cleared on cancel.
+    private var currentPeer: String?
     private var generation = 0
 
     func snapshot() -> NetworkPairing.ViewState {
@@ -456,6 +586,20 @@ final class PairingCoordinator {
         lock.withLock { attempt == generation }
     }
 
+    /// The prompt ID the live card showed, if a decision is installed.
+    /// Native-only: the T2 compare screen reads this to answer; it never
+    /// crosses the Expo boundary.
+    func currentPrompt() -> UInt64? {
+        lock.withLock { promptID }
+    }
+
+    /// The peer the live attempt pairs with, if any. The module cancels the
+    /// attempt when a forget names this peer (a forget beats an in-flight
+    /// pair). Lock-guarded; read on the module boundary.
+    var livePeer: String? {
+        lock.withLock { currentPeer }
+    }
+
     /// Publishes the verified outcome to the card. Called only from the
     /// persistence boundary after a current-attempt save decision.
     func publishOutcome(success: Bool, error: String?) {
@@ -468,13 +612,35 @@ final class PairingCoordinator {
 
     /// The person's answer to the six digits. Late answers (after cancel,
     /// completion, or supersede) find no continuation and are dropped.
+    /// Single-use: the installed prompt is consumed, so a replay answers
+    /// nothing. Prefer `answer(prompt:accepted:)`; this answers whatever is
+    /// installed (the idle Expo surface only).
     func answer(_ accepted: Bool) {
         let pending: CheckedContinuation<Bool, Never>? = lock.withLock {
             let pending = decision
             decision = nil
+            promptID = nil
             return pending
         }
         pending?.resume(returning: accepted)
+    }
+
+    /// Answers the installed prompt only when `prompt` is the ID the card
+    /// showed. A stale ID (an old card answering a replaced attempt, a replay
+    /// after cancel) resumes nothing and reports false. Single-use: a
+    /// matched prompt is consumed.
+    @discardableResult
+    func answer(prompt: UInt64, accepted: Bool) -> Bool {
+        let pending: CheckedContinuation<Bool, Never>? = lock.withLock {
+            guard prompt == promptID else { return nil }
+            let pending = decision
+            decision = nil
+            promptID = nil
+            return pending
+        }
+        guard let pending else { return false }
+        pending.resume(returning: accepted)
+        return true
     }
 
     /// Ends the attempt: no save, no further callbacks drive state. Bumps the
@@ -490,6 +656,8 @@ final class PairingCoordinator {
             task = nil
             let waiting = decision
             decision = nil
+            promptID = nil
+            currentPeer = nil
             state = NetworkPairing.ViewState(phase: .idle, code: nil, mac: nil, error: nil)
             return (running, waiting)
         }
@@ -498,30 +666,95 @@ final class PairingCoordinator {
     }
 
     /// The cancellable decision behind the card: installs the continuation
-    /// and publishes the prompt in one critical section, then suspends. A
-    /// task that is already cancelled never installs (it resumes at once),
-    /// and mid-suspension cancellation resumes `false` — so the end-to-end
-    /// deadline and task cancellation both end the comparison without a tap
-    /// and no suspended child can wedge the exchange.
-    private func decide(code: String, mac: String) async -> Bool {
-        await withTaskCancellationHandler(operation: {
+    /// with a fresh single-use prompt ID and publishes the prompt in one
+    /// critical section, and only while `attempt` is still the live
+    /// generation. A task that is already cancelled, or superseded before it
+    /// asks, never installs (it resumes at once), and mid-suspension
+    /// cancellation resumes `false` — so the end-to-end deadline and task
+    /// cancellation both end the comparison without a tap and no suspended
+    /// child can wedge the exchange.
+    private func decide(code: String, mac: String, attempt: Int) async -> Bool {
+        let prompt = UInt64.random(in: UInt64.min...UInt64.max)
+        return await withTaskCancellationHandler(operation: {
             await withCheckedContinuation { (next: CheckedContinuation<Bool, Never>) in
                 let install = lock.withLock { () -> Bool in
                     if Task.isCancelled { return false }
+                    guard attempt == generation else { return false }
                     decision = next
+                    promptID = prompt
                     state = NetworkPairing.ViewState(phase: .comparing, code: code, mac: mac, error: nil)
                     return true
                 }
                 if !install { next.resume(returning: false) }
             }
         }, onCancel: {
-            answer(false)
+            _ = answer(prompt: prompt, accepted: false)
         })
     }
 
-    /// Starts one attempt. A running attempt is cancelled first. The link
-    /// secret is the caller's to wipe; `onVerified` runs with the outcome and
-    /// persists only on success, fenced by `isCurrent(_:)`.
+    /// Starts one attempt. A running attempt is cancelled first. Cancel-old,
+    /// the generation bump, the state publish and the task registration run
+    /// in one critical section; the displaced task's cancellation and pending
+    /// decision resume outside it. The link secret is the caller's to wipe;
+    /// `onVerified` runs with the outcome and persists only on success,
+    /// fenced by `isCurrent(_:)`. `open` receives the attempt number so the
+    /// pairing open can refuse to mint a key for a superseded attempt.
+    @discardableResult
+    func start(link: EmbeddedPairLink,
+               selectedPeer: String?,
+               existing: [PairedMac],
+               environmentID: @escaping (String) -> String,
+               deviceName: String,
+               deviceModel: String?,
+               macLabel: String,
+               open: @escaping (EmbeddedPairLink, Int) async throws -> (any PairingChannel)?,
+               timeouts: PairingTimeouts = .production,
+               retriesLeft: Int = 1,
+               onVerified: @escaping (Result<VerifiedPairing, NetworkPairing.Failure>, Int) -> Void) -> Int {
+        let (displacedTask, displacedDecision, attempt): (Task<Void, Never>?, CheckedContinuation<Bool, Never>?, Int) = lock.withLock {
+            let displaced = (task, decision)
+            task = nil
+            decision = nil
+            promptID = nil
+            generation += 1
+            let attempt = generation
+            currentPeer = link.node
+            state = NetworkPairing.ViewState(phase: .waiting, code: nil, mac: nil, error: nil)
+            let nextTask = Task { [weak self, attempt] in
+                guard let self else { return }
+                var owned = link
+                defer { EmbeddedPairLink.wipe(&owned.secret) }
+                let outcome = await NetworkPairing.run(
+                    link: owned, selectedPeer: selectedPeer, existing: existing,
+                    environmentID: environmentID, deviceName: deviceName, deviceModel: deviceModel,
+                    macLabel: macLabel,
+                    open: { [weak self] callerLink in
+                        guard self != nil else { throw DialError.cancelled }
+                        return try await open(callerLink, attempt)
+                    },
+                    decide: { [weak self] code, mac in
+                        guard let self else { return false }
+                        return await self.decide(code: code, mac: mac, attempt: attempt)
+                    },
+                    note: { [weak self] _ in
+                        guard let self, self.isCurrent(attempt) else { return }
+                    },
+                    timeouts: timeouts, retriesLeft: retriesLeft)
+                guard self.isCurrent(attempt) else { return }
+                onVerified(outcome, attempt)
+            }
+            task = nextTask
+            return (displaced.0, displaced.1, attempt)
+        }
+        displacedTask?.cancel()
+        displacedDecision?.resume(returning: false)
+        return attempt
+    }
+
+    /// Legacy opener without attempt binding (offline proof and any caller
+    /// that opens its own channel): the Task body still gates every note and
+    /// the verified publish on the captured attempt. Production passes the
+    /// attempt-aware form above so the pairing open can gate key creation.
     @discardableResult
     func start(link: EmbeddedPairLink,
                selectedPeer: String?,
@@ -534,30 +767,10 @@ final class PairingCoordinator {
                timeouts: PairingTimeouts = .production,
                retriesLeft: Int = 1,
                onVerified: @escaping (Result<VerifiedPairing, NetworkPairing.Failure>, Int) -> Void) -> Int {
-        cancel()
-        let attempt: Int = lock.withLock {
-            generation += 1
-            return generation
-        }
-        setState(NetworkPairing.ViewState(phase: .waiting, code: nil, mac: nil, error: nil))
-        task = Task { [weak self] in
-            guard let self else { return }
-            var owned = link
-            defer { EmbeddedPairLink.wipe(&owned.secret) }
-            let outcome = await NetworkPairing.run(
-                link: owned, selectedPeer: selectedPeer, existing: existing,
-                environmentID: environmentID, deviceName: deviceName, deviceModel: deviceModel,
-                macLabel: macLabel, open: open,
-                decide: { [weak self] code, mac in
-                    guard let self else { return false }
-                    return await self.decide(code: code, mac: mac)
-                },
-                note: { _ in },
-                timeouts: timeouts, retriesLeft: retriesLeft)
-            let current: Int = lock.withLock { self.generation }
-            guard current == attempt else { return }
-            onVerified(outcome, attempt)
-        }
-        return attempt
+        start(link: link, selectedPeer: selectedPeer, existing: existing,
+              environmentID: environmentID, deviceName: deviceName, deviceModel: deviceModel,
+              macLabel: macLabel,
+              open: { link, _ in try await open(link) },
+              timeouts: timeouts, retriesLeft: retriesLeft, onVerified: onVerified)
     }
 }
