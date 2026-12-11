@@ -1,0 +1,119 @@
+import Foundation
+
+/// Pure zoom geometry for the shared-window mirror module (§5 of the spec).
+/// The Kotlin side implements these same formulas; the §8 vectors hold on
+/// iPhone, iPad and Galaxy alike. Sizes in layout units (points); `picture`
+/// in stream pixels — only its shape matters. Zoom is a ratio against the
+/// aspect fit: zoom 1 is the whole picture fitted in the pane.
+enum MirrorGeometry {
+  /// Zoom 1 is the aspect fit and the floor. A pinch never goes below it.
+  static let minZoom = 1.0
+  /// The ceiling is this many times the cover, on every device (§5.2, D1).
+  static let magnify = 5.0
+  /// Pinch settle band (§5.4). Ends a pinch only; `fitAvailable` never uses
+  /// it, and starts, commands and resizes never settle.
+  static let pinchSettle = 1.02
+
+  struct Size: Equatable {
+    var width: Double
+    var height: Double
+    static let zero = Size(width: 0, height: 0)
+  }
+
+  struct Point: Equatable {
+    var x: Double
+    var y: Double
+    static let zero = Point(x: 0, y: 0)
+  }
+
+  struct Rect: Equatable {
+    var x: Double
+    var y: Double
+    var width: Double
+    var height: Double
+    static let zero = Rect(x: 0, y: 0, width: 0, height: 0)
+  }
+
+  /// False when a side is zero or not finite: nothing is drawn (§5.1).
+  static func isDrawable(pane: Size, picture: Size) -> Bool {
+    [pane.width, pane.height, picture.width, picture.height]
+      .allSatisfy { $0.isFinite && $0 > 0 }
+  }
+
+  /// `fit` in §5.1: points per picture pixel at zoom 1. Zero when undrawable.
+  static func fitScale(pane: Size, picture: Size) -> Double {
+    guard isDrawable(pane: pane, picture: picture) else { return 0 }
+    return min(pane.width / picture.width, pane.height / picture.height)
+  }
+
+  /// The picture's drawn size at zoom 1, centred in the pane (§5.1).
+  static func fittedSize(pane: Size, picture: Size) -> Size {
+    let fit = fitScale(pane: pane, picture: picture)
+    guard fit > 0 else { return .zero }
+    return Size(width: picture.width * fit, height: picture.height * fit)
+  }
+
+  /// The zoom at which the picture first covers the pane (§5.1). Always
+  /// >= 1; 1 when undrawable or when the shapes already match.
+  static func coverZoom(pane: Size, picture: Size) -> Double {
+    guard isDrawable(pane: pane, picture: picture) else { return 1 }
+    let a = pane.width / picture.width
+    let d = pane.height / picture.height
+    let lo = min(a, d)
+    guard lo.isFinite, lo > 0 else { return 1 }
+    return max(a, d) / lo
+  }
+
+  /// Five times the cover (§5.2). Callers read `maxZoom`, never compute it.
+  static func maxZoom(coverZoom: Double) -> Double {
+    coverZoom * magnify
+  }
+
+  /// Pan half-extents at `zoom` (§5.3). Zero on an axis where the drawn
+  /// picture is smaller than the pane.
+  static func panLimits(pane: Size, fitted: Size, zoom: Double) -> Point {
+    Point(
+      x: max(0, (fitted.width * zoom - pane.width) / 2),
+      y: max(0, (fitted.height * zoom - pane.height) / 2)
+    )
+  }
+
+  static func clampPan(_ pan: Point, limits: Point) -> Point {
+    Point(
+      x: min(max(pan.x, -limits.x), limits.x),
+      y: min(max(pan.y, -limits.y), limits.y)
+    )
+  }
+
+  static func clampZoom(_ zoom: Double, maxZoom: Double) -> Double {
+    guard zoom.isFinite else { return minZoom }
+    return min(max(zoom, minZoom), maxZoom)
+  }
+
+  /// One pinch step (§5.4): `from` → `to` with the spacing changing by
+  /// `factor`. The point under the fingers stays under them; the result is
+  /// held to `1...maxZoom` and to the pan limits.
+  static func pinchStep(
+    zoom: Double, pan: Point, pane: Size, fitted: Size, maxZoom: Double,
+    from: Point, to: Point, factor: Double
+  ) -> (zoom: Double, pan: Point) {
+    let startZoom = zoom.isFinite && zoom > 0 ? zoom : minZoom
+    let next = clampZoom(startZoom * factor, maxZoom: maxZoom)
+    let ratio = next / startZoom
+    let cx = pane.width / 2
+    let cy = pane.height / 2
+    let raw = Point(
+      x: to.x - cx - (from.x - cx - pan.x) * ratio,
+      y: to.y - cy - (from.y - cy - pan.y) * ratio
+    )
+    return (next, clampPan(raw, limits: panLimits(pane: pane, fitted: fitted, zoom: next)))
+  }
+
+  /// Where a pinch comes to rest when the last finger lifts (§5.4). The
+  /// first rule wins when both apply.
+  static func settleZoom(_ zoom: Double, coverZoom: Double) -> Double {
+    if zoom < pinchSettle { return minZoom }
+    if zoom >= coverZoom, zoom < coverZoom * pinchSettle { return coverZoom }
+    return zoom
+  }
+}

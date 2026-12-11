@@ -1,0 +1,131 @@
+/**
+ * `AppShareMirror`: functions and events for Macs, the connection and what
+ * is shared (§4.1–§4.3). `<AppShareMirrorView>`: the native view that draws
+ * the picture and takes touches (§4.4).
+ *
+ * One connection at a time. One mirror view attached to it at a time. The
+ * same calls run on iPhone, iPad and Galaxy: the caller has no platform
+ * branch. Sizes are layout units (points on iPhone/iPad, dp on Galaxy).
+ *
+ * Every call returns a Promise; a rejected Promise carries a `MirrorError`.
+ * Every module event has a matching `get…()` that returns the current value,
+ * so a screen that mounts late never waits for an event.
+ */
+
+import type { ComponentType, Ref } from "react";
+import type { NativeSyntheticEvent, ViewProps } from "react-native";
+import { requireNativeModule, requireNativeView } from "expo";
+
+import type {
+  ConnectionState,
+  Display,
+  Mac,
+  MirrorError,
+  ShareState,
+  Size,
+  Sources,
+  StartAt,
+  Viewport,
+  WindowOffer,
+} from "./types.ts";
+
+export type {
+  CloseReason,
+  ConnectionState,
+  Display,
+  Mac,
+  MacId,
+  MirrorError,
+  Point,
+  Rect,
+  ShareState,
+  Size,
+  Sources,
+  StartAt,
+  Viewport,
+  WindowChoice,
+  WindowOffer,
+} from "./types.ts";
+
+export type ShareTarget = "screen" | "window";
+
+export type MirrorNativeEvents = {
+  onMacsChanged: (event: NativeSyntheticEvent<{ macs: Mac[] }>) => void;
+  onConnectionStateChanged: (event: NativeSyntheticEvent<ConnectionState>) => void;
+  onSourcesChanged: (event: NativeSyntheticEvent<Sources>) => void;
+  onShareStateChanged: (event: NativeSyntheticEvent<ShareState>) => void;
+};
+
+export type AppShareMirrorModule = {
+  startDiscovery: () => Promise<void>;
+  stopDiscovery: () => Promise<void>;
+  getMacs: () => Promise<Mac[]>;
+  connect: (macId: string) => Promise<{ macId: string; macName: string }>;
+  disconnect: () => Promise<void>;
+  getConnectionState: () => Promise<ConnectionState>;
+  getSources: () => Promise<Sources>;
+  shareScreen: (opts?: { displayId?: string; control?: boolean }) => Promise<void>;
+  requestWindowChoices: (opts?: {
+    catalog?: "running" | "installed";
+    query?: string;
+    page?: number;
+  }) => Promise<WindowOffer>;
+  shareWindowChoice: (opts: { offerId: string; choiceId: string }) => Promise<void>;
+  shareWindowId: (opts: { windowId: number }) => Promise<void>;
+  stopSharing: () => Promise<void>;
+  getShareState: () => Promise<ShareState>;
+  addListener: <E extends keyof MirrorNativeEvents>(
+    eventName: E,
+    listener: (event: Parameters<MirrorNativeEvents[E]>[0]["nativeEvent"]) => void,
+  ) => { remove: () => void };
+};
+
+let cachedModule: AppShareMirrorModule | undefined;
+
+export function getAppShareMirror(): AppShareMirrorModule {
+  cachedModule ??= requireNativeModule<AppShareMirrorModule>("AppShareMirror");
+  return cachedModule;
+}
+
+export type AppShareMirrorViewProps = ViewProps & {
+  ref?: Ref<AppShareMirrorViewHandle>;
+  /**
+   * Where a screen share starts. Default `'fit'`. A window share always
+   * starts at fit and ignores `'cover'`; the native side holds that rule.
+   * Read once, when a share's first frame is drawn.
+   */
+  startAt?: StartAt;
+  pinchEnabled?: boolean;
+  onViewportChange?: (event: NativeSyntheticEvent<Viewport>) => void;
+  /** First frame drawn; `nativeEvent: { picture: Size }`. */
+  onPictureReady?: (event: NativeSyntheticEvent<{ picture: Size }>) => void;
+};
+
+/**
+ * Commands on the view's ref, each returning a Promise (§4.4). `fit()`
+ * changes this device's drawing only and sends nothing to the Mac. `setZoom`
+ * and `zoomBy` reject with `noPicture` when no picture is drawn; `fit` and
+ * `getViewport` never reject while the view is mounted.
+ */
+export type AppShareMirrorViewHandle = {
+  getViewport: () => Promise<Viewport>;
+  fit: (opts?: { animated?: boolean }) => Promise<Viewport>;
+  setZoom: (zoom: number, opts?: { anchor?: { x: number; y: number }; animated?: boolean }) => Promise<Viewport>;
+  zoomBy: (factor: number, opts?: { anchor?: { x: number; y: number }; animated?: boolean }) => Promise<Viewport>;
+};
+
+let cachedView: ComponentType<AppShareMirrorViewProps> | undefined;
+
+export function getAppShareMirrorView(): ComponentType<AppShareMirrorViewProps> {
+  cachedView ??= requireNativeView<AppShareMirrorViewProps, AppShareMirrorViewHandle>(
+    "AppShareMirror",
+    "Mirror",
+  );
+  return cachedView;
+}
+
+/** Re-thrown so callers can narrow on `code` without importing expo types. */
+export function isMirrorError(value: unknown): value is MirrorError {
+  if (typeof value !== "object" || value === null) return false;
+  return typeof (value as { code?: unknown }).code === "string";
+}

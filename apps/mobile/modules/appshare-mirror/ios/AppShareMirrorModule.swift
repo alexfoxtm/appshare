@@ -1,0 +1,262 @@
+import ExpoModulesCore
+
+/// `AppShareMirror`: functions and events for Macs, the connection and what
+/// is shared (§4.1–§4.3). Every call returns a Promise; a rejection carries
+/// a `MirrorError` (`code` + a line safe to show). Every event has a matching
+/// `get…()`, so a screen that mounts late never waits for an event.
+public final class AppShareMirrorModule: Module {
+  private var session: MirrorSession { MirrorSessionStore.shared.session }
+
+  public func definition() -> ModuleDefinition {
+    Name("AppShareMirror")
+
+    Events(
+      "onMacsChanged",
+      "onConnectionStateChanged",
+      "onSourcesChanged",
+      "onShareStateChanged"
+    )
+
+    // MARK: - Choose a Mac (§4.1)
+
+    AsyncFunction("startDiscovery") { (_: Promise) in
+      // Round 1: nearby browsing and the Network peer list land with the
+      // transport (round 2). Safe to call twice.
+    }
+
+    AsyncFunction("stopDiscovery") { (_: Promise) in }
+
+    AsyncFunction("getMacs") { () -> [[String: Any]] in
+      [] // Saved Macs first, then found Macs, each Mac once (round 2).
+    }
+
+    // MARK: - Connect (§4.2)
+
+    AsyncFunction("connect") { (macId: String, promise: Promise) in
+      // The saved name for this Mac resolves here (round 2); today the id
+      // stands in so the state machine is testable without the store.
+      Task {
+        do {
+          let result = try await self.session.connect(macId: macId, macName: macId)
+          promise.resolve(result)
+          self.sendConnection()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
+    AsyncFunction("disconnect") { (promise: Promise) in
+      Task {
+        await self.session.disconnect()
+        self.sendConnection()
+        promise.resolve()
+      }
+    }
+
+    AsyncFunction("getConnectionState") { () -> [String: Any] in
+      self.connectionPayload()
+    }
+
+    // MARK: - Share a screen, share an app window (§4.3)
+
+    AsyncFunction("getSources") { () -> [String: Any] in
+      self.sourcesPayload()
+    }
+
+    AsyncFunction("shareScreen") { (options: [String: Any]?, promise: Promise) in
+      Task {
+        do {
+          let displayId = options?["displayId"] as? String
+          try await self.session.shareScreen(displayId: displayId)
+          self.sendShare()
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
+    AsyncFunction("requestWindowChoices") { (options: [String: Any]?, promise: Promise) in
+      promise.resolve([
+        "offerId": "", "phase": "denied", "catalog": options?["catalog"] as? String ?? "running",
+        "choices": [[String: Any]](), "page": 0, "pageCount": 0,
+      ] as [String: Any])
+    }
+
+    AsyncFunction("shareWindowChoice") { (options: [String: Any], promise: Promise) in
+      Task {
+        do {
+          guard
+            let offerId = options["offerId"] as? String,
+            let choiceId = options["choiceId"] as? String
+          else {
+            promise.reject("offerExpired", MirrorModuleError.offerExpired.message)
+            return
+          }
+          try await self.session.shareWindow(offerId: offerId, choiceId: choiceId)
+          self.sendShare()
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
+    AsyncFunction("shareWindowId") { (options: [String: Any], promise: Promise) in
+      Task {
+        do {
+          guard let windowId = options["windowId"] as? Int else {
+            promise.reject("notOffered", MirrorModuleError.notConnected.message)
+            return
+          }
+          try await self.session.shareWindowId(windowId)
+          self.sendShare()
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
+    AsyncFunction("stopSharing") { (promise: Promise) in
+      Task {
+        await self.session.stopSharing()
+        self.sendShare()
+        promise.resolve()
+      }
+    }
+
+    AsyncFunction("getShareState") { () -> [String: Any] in
+      self.sharePayload()
+    }
+
+    // MARK: - View (§4.4)
+
+    View(AppShareMirrorView.self) {
+      ViewName("Mirror")
+      Events("onViewportChange", "onPictureReady")
+      Prop("startAt") { (view: AppShareMirrorView, value: String?) in
+        view.startAt = value ?? "fit"
+      }
+      Prop("pinchEnabled") { (view: AppShareMirrorView, value: Bool?) in
+        view.pinchEnabled = value ?? true
+      }
+      AsyncFunction("getViewport") { (view: AppShareMirrorView) -> [String: Any] in
+        view.currentViewport()
+      }
+      AsyncFunction("fit") { (view: AppShareMirrorView, options: [String: Any]?) -> [String: Any] in
+        view.fit(animated: options?["animated"] as? Bool ?? true)
+      }
+      AsyncFunction("setZoom") {
+        (view: AppShareMirrorView, zoom: Double, options: [String: Any]?) throws -> [String: Any] in
+        let anchor: MirrorGeometry.Point? = {
+          guard
+            let raw = options?["anchor"] as? [String: Any],
+            let x = raw["x"] as? Double, let y = raw["y"] as? Double
+          else { return nil }
+          return MirrorGeometry.Point(x: x, y: y)
+        }()
+        do {
+          return try view.setZoom(zoom, anchor: anchor, animated: options?["animated"] as? Bool ?? true)
+        } catch let error as MirrorModuleError {
+          throw Exception(name: error.code, description: error.message)
+        }
+      }
+      AsyncFunction("zoomBy") {
+        (view: AppShareMirrorView, factor: Double, options: [String: Any]?) throws -> [String: Any] in
+        let anchor: MirrorGeometry.Point? = {
+          guard
+            let raw = options?["anchor"] as? [String: Any],
+            let x = raw["x"] as? Double, let y = raw["y"] as? Double
+          else { return nil }
+          return MirrorGeometry.Point(x: x, y: y)
+        }()
+        do {
+          return try view.zoomBy(factor, anchor: anchor, animated: options?["animated"] as? Bool ?? true)
+        } catch let error as MirrorModuleError {
+          throw Exception(name: error.code, description: error.message)
+        }
+      }
+      OnViewDidUpdateProps { (view: AppShareMirrorView) in
+        view.attach()
+      }
+    }
+
+    OnCreate {
+      self.session.onConnection = { [weak self] _ in self?.sendConnection() }
+      self.session.onShare = { [weak self] _ in self?.sendShare() }
+      self.session.onSources = { [weak self] _ in self?.sendSources() }
+    }
+  }
+
+  // MARK: - Payloads (the §3 shapes, invariant across devices)
+
+  private func connectionPayload() -> [String: Any] {
+    switch session.connection {
+    case .idle: return ["phase": "idle"]
+    case let .connecting(macId): return ["phase": "connecting", "macId": macId]
+    case let .connected(macId, macName, route):
+      return ["phase": "connected", "macId": macId, "macName": macName, "route": route]
+    case let .reconnecting(macId, attempt):
+      return ["phase": "reconnecting", "macId": macId, "attempt": attempt]
+    case let .closed(macId, reason, message, willRetry):
+      var payload: [String: Any] = [
+        "phase": "closed", "macId": macId, "reason": reason, "willRetry": willRetry,
+      ]
+      if let message { payload["message"] = message }
+      return payload
+    }
+  }
+
+  private func sharePayload() -> [String: Any] {
+    switch session.share {
+    case .none: return ["phase": "none"]
+    case let .starting(target): return ["phase": "starting", "target": target]
+    case let .sharingScreen(picture):
+      return [
+        "phase": "sharing", "target": "screen",
+        "picture": ["width": picture.width, "height": picture.height],
+      ]
+    case let .sharingWindow(app, title, picture):
+      return [
+        "phase": "sharing", "target": "window", "app": app, "title": title,
+        "picture": ["width": picture.width, "height": picture.height],
+      ]
+    case .switching: return ["phase": "switching"]
+    case let .ended(reason): return ["phase": "ended", "reason": reason]
+    }
+  }
+
+  private func sourcesPayload() -> [String: Any] {
+    [
+      "screen": [
+        "offered": session.sources.screenOffered,
+        "displays": [[String: Any]](),
+        "canControl": session.sources.canControl,
+      ] as [String: Any],
+      "window": ["offered": session.sources.windowOffered] as [String: Any],
+      "siblings": [[String: Any]](),
+    ]
+  }
+
+  private func sendConnection() {
+    sendEvent("onConnectionStateChanged", connectionPayload())
+  }
+
+  private func sendShare() {
+    sendEvent("onShareStateChanged", sharePayload())
+  }
+
+  private func sendSources() {
+    sendEvent("onSourcesChanged", sourcesPayload())
+  }
+}

@@ -1,0 +1,272 @@
+/**
+ * Pure view-state machine for the mirror view (§4.4, §5.4, §5.5).
+ *
+ * The native sides hold this same state next to the decoded picture: where a
+ * share starts, what a command does, how a pinch settles, what a rotation or
+ * a Mac-side resize keeps, and what a mounting view emits. Nothing here
+ * touches the wire: `fit`, `setZoom` and `zoomBy` send nothing to the Mac
+ * (§6), and a pane change sends the new pane size and nothing else.
+ */
+
+import {
+  buildViewport,
+  clampPan,
+  clampZoom,
+  coverZoomFor,
+  fittedSize,
+  maxZoomFor,
+  MIRROR_MIN_ZOOM,
+  panLimits,
+  pinchStep,
+  settleZoom,
+} from "./geometry.ts";
+import type { Point, Size, StartAt, Viewport } from "./types.ts";
+
+export type ShareTarget = "screen" | "window";
+
+export type MirrorViewState = {
+  pane: Size;
+  /** Null until the first frame of the current share is drawn. */
+  picture: Size | null;
+  target: ShareTarget | null;
+  startAt: StartAt;
+  zoom: number;
+  pan: Point;
+  gesture: "idle" | "pinching";
+};
+
+export function initialMirrorViewState(
+  pane: Size,
+  opts?: { startAt?: StartAt },
+): MirrorViewState {
+  return {
+    pane: { ...pane },
+    picture: null,
+    target: null,
+    startAt: opts?.startAt ?? "fit",
+    zoom: MIRROR_MIN_ZOOM,
+    pan: { x: 0, y: 0 },
+    gesture: "idle",
+  };
+}
+
+function zoomRange(pane: Size, picture: Size): { coverZoom: number; maxZoom: number } {
+  const coverZoom = coverZoomFor(pane, picture);
+  return { coverZoom, maxZoom: maxZoomFor(coverZoom) };
+}
+
+/**
+ * The first frame of a share (§4.4). A window share always starts at fit and
+ * ignores `startAt`; a screen share starts at `startAt`. Read once here — a
+ * rotation or a resize never applies it again (§5.5).
+ */
+export function applyFirstFrame(
+  state: MirrorViewState,
+  picture: Size,
+  target: ShareTarget,
+): MirrorViewState {
+  const startZoom =
+    target === "window" || state.startAt === "fit"
+      ? MIRROR_MIN_ZOOM
+      : coverZoomFor(state.pane, picture);
+  return {
+    ...state,
+    picture: { ...picture },
+    target,
+    zoom: startZoom,
+    pan: { x: 0, y: 0 },
+    gesture: "idle",
+  };
+}
+
+export function viewportOf(state: MirrorViewState): Viewport {
+  if (state.picture === null) {
+    const empty = buildViewport({
+      pictureReady: false,
+      pane: state.pane,
+      picture: { width: 0, height: 0 },
+      zoom: MIRROR_MIN_ZOOM,
+      pan: { x: 0, y: 0 },
+      gesture: state.gesture,
+    });
+    return { ...empty, gesture: state.gesture };
+  }
+  return buildViewport({
+    pictureReady: true,
+    pane: state.pane,
+    picture: state.picture,
+    zoom: state.zoom,
+    pan: state.pan,
+    gesture: state.gesture,
+  });
+}
+
+/**
+ * What a view that mounts onto this state emits, in order (§4.4, check 13):
+ * `onViewportChange` once with the current state, then `onPictureReady` when
+ * a frame of the current share is already drawn — with no new frame needed.
+ * A view mounted with no share gets the empty viewport and no picture event.
+ */
+export function mountEvents(state: MirrorViewState): Array<"viewportChange" | "pictureReady"> {
+  return state.picture === null ? ["viewportChange"] : ["viewportChange", "pictureReady"];
+}
+
+/** `fit()`: zoom 1, pan zero. Changes this device's drawing only (§1.5). */
+export function applyFit(state: MirrorViewState): MirrorViewState {
+  if (state.picture === null) return state;
+  return { ...state, zoom: MIRROR_MIN_ZOOM, pan: { x: 0, y: 0 }, gesture: "idle" };
+}
+
+function setZoomIn(
+  state: MirrorViewState,
+  zoom: number,
+  anchor?: Point,
+): MirrorViewState {
+  if (state.picture === null) throw mirrorNoPicture();
+  const { maxZoom } = zoomRange(state.pane, state.picture);
+  const next = clampZoom(zoom, maxZoom);
+  if (next === MIRROR_MIN_ZOOM) return { ...state, zoom: next, pan: { x: 0, y: 0 } };
+  const fitted = fittedSize(state.pane, state.picture);
+  const cx = state.pane.width / 2;
+  const cy = state.pane.height / 2;
+  const at = anchor ?? { x: cx, y: cy };
+  const ratio = next / state.zoom;
+  // A set about an anchor is a pinch whose midpoint never moved (§5.4).
+  const { pan } = pinchStep({
+    zoom: state.zoom,
+    pan: state.pan,
+    pane: state.pane,
+    fitted,
+    maxZoom,
+    from: at,
+    to: at,
+    factor: ratio,
+  });
+  return { ...state, zoom: next, pan };
+}
+
+/** `setZoom()`: held to `1...maxZoom`; rejects `noPicture` with no picture. */
+export function applySetZoom(
+  state: MirrorViewState,
+  zoom: number,
+  anchor?: Point,
+): MirrorViewState {
+  return setZoomIn(state, zoom, anchor);
+}
+
+/** `zoomBy()`: `setZoom(zoom * factor)`. The menu's Zoom In and Zoom Out. */
+export function applyZoomBy(
+  state: MirrorViewState,
+  factor: number,
+  anchor?: Point,
+): MirrorViewState {
+  if (state.picture === null) throw mirrorNoPicture();
+  return setZoomIn(state, state.zoom * factor, anchor);
+}
+
+export function applyPinchBegin(state: MirrorViewState): MirrorViewState {
+  if (state.picture === null) return state;
+  return { ...state, gesture: "pinching" };
+}
+
+export function applyPinchStep(
+  state: MirrorViewState,
+  from: Point,
+  to: Point,
+  factor: number,
+): MirrorViewState {
+  if (state.picture === null) return state;
+  const { maxZoom } = zoomRange(state.pane, state.picture);
+  const fitted = fittedSize(state.pane, state.picture);
+  const { zoom, pan } = pinchStep({
+    zoom: state.zoom,
+    pan: state.pan,
+    pane: state.pane,
+    fitted,
+    maxZoom,
+    from,
+    to,
+    factor,
+  });
+  return { ...state, zoom, pan, gesture: "pinching" };
+}
+
+export type PinchStroke = { zoom: number; pan: Point };
+
+/**
+ * The last finger lifts (§5.4): settle to fit or to cover, or stay. Kept
+ * separate from `applyPinchCancel`: three fingers put the zoom back where the
+ * stroke found it.
+ */
+export function applyPinchEnd(state: MirrorViewState): MirrorViewState {
+  if (state.picture === null) return { ...state, gesture: "idle" };
+  const { coverZoom } = zoomRange(state.pane, state.picture);
+  const zoom = settleZoom(state.zoom, coverZoom);
+  if (zoom === MIRROR_MIN_ZOOM) {
+    return { ...state, zoom, pan: { x: 0, y: 0 }, gesture: "idle" };
+  }
+  const fitted = fittedSize(state.pane, state.picture);
+  return {
+    ...state,
+    zoom,
+    pan: clampPan(state.pan, panLimits(state.pane, fitted, zoom)),
+    gesture: "idle",
+  };
+}
+
+export function applyPinchCancel(state: MirrorViewState, stroke: PinchStroke): MirrorViewState {
+  if (state.picture === null) return { ...state, gesture: "idle" };
+  return { ...state, zoom: stroke.zoom, pan: { ...stroke.pan }, gesture: "idle" };
+}
+
+/**
+ * The pane or the picture changes: rotation, Split View, Stage Manager, a
+ * fold, the keyboard, or a Mac-side window resize (§5.5). Fit first: a view
+ * at zoom 1 stays fitted. Cover only from above fit. Anything else keeps its
+ * value, held to the new range. The pan scales with the pane and is held to
+ * the new limits.
+ */
+export function applyGeometryChange(
+  state: MirrorViewState,
+  next: { pane?: Size; picture?: Size },
+): MirrorViewState {
+  if (state.picture === null) {
+    return next.pane ? { ...state, pane: { ...next.pane } } : state;
+  }
+  const oldPane = state.pane;
+  const oldCover = coverZoomFor(oldPane, state.picture);
+  const pane = next.pane ? { ...next.pane } : oldPane;
+  const picture = next.picture ? { ...next.picture } : state.picture;
+  const { coverZoom, maxZoom } = zoomRange(pane, picture);
+  const scaleX = oldPane.width > 0 ? pane.width / oldPane.width : 1;
+  const scaleY = oldPane.height > 0 ? pane.height / oldPane.height : 1;
+  const scaledPan = { x: state.pan.x * scaleX, y: state.pan.y * scaleY };
+  const fitted = fittedSize(pane, picture);
+  if (state.zoom === MIRROR_MIN_ZOOM) {
+    return { ...state, pane, picture, zoom: MIRROR_MIN_ZOOM, pan: { x: 0, y: 0 } };
+  }
+  if (state.zoom === oldCover) {
+    return {
+      ...state,
+      pane,
+      picture,
+      zoom: coverZoom,
+      pan: clampPan(scaledPan, panLimits(pane, fitted, coverZoom)),
+    };
+  }
+  const zoom = clampZoom(state.zoom, maxZoom);
+  if (zoom === MIRROR_MIN_ZOOM) {
+    return { ...state, pane, picture, zoom, pan: { x: 0, y: 0 } };
+  }
+  return {
+    ...state,
+    pane,
+    picture,
+    zoom,
+    pan: clampPan(scaledPan, panLimits(pane, fitted, zoom)),
+  };
+}
+
+export function mirrorNoPicture(): { code: "noPicture"; message: string } {
+  return { code: "noPicture", message: "There is no picture to zoom." };
+}
