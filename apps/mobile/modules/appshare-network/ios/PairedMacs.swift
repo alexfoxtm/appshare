@@ -63,42 +63,78 @@ enum PairedMacs {
     }
 
     final class Publication: @unchecked Sendable {
+        private struct CaptureRetirement {
+            let owner: Thread
+            let completed = DispatchGroup()
+            let callbacks: [@Sendable () -> Void]
+
+            init(_ callbacks: [@Sendable () -> Void]) {
+                self.owner = Thread.current
+                self.callbacks = callbacks
+                completed.enter()
+            }
+        }
+
         private let lock = NSLock()
+        private var revision: UInt64 = 0
         private var text: String?
         private var records: [PairedMac] = []
         private var authorizations: [Authorization] = []
+        private var captureRetirements: [UUID: CaptureRetirement] = [:]
 
         func capture(persistedText: () -> String?) -> [Authorization] {
-            let (captured, callbacks) = lock.withLock {
+            while true {
+                let before = lock.withLock { revision }
                 let persisted = persistedText()
-                guard let text, persisted == text else {
-                    // Between encode and UserDefaults.set, other records
-                    // still present in both versions keep their lifetimes.
+                let result: ([Authorization], (UUID, CaptureRetirement)?)? = lock.withLock {
+                    guard revision == before else { return nil }
+                    revision &+= 1
+                    if let text, persisted == text {
+                        let prior = authorizations
+                        authorizations = records.map { record in
+                            prior.first { $0.record == record } ?? Authorization(record)
+                        }
+                        return (authorizations, nil)
+                    }
+                    // During the write gap, an exact row found in both
+                    // versions keeps its previous authorization.
                     let present = PairedMacs.decode(persisted)
                     let removed = authorizations.filter { !present.contains($0.record) }
                     authorizations.removeAll { !present.contains($0.record) }
-                    return (authorizations, removed.flatMap { $0.lifetime.invalidate() })
+                    let callbacks = removed.flatMap { $0.lifetime.invalidate() }
+                    guard !callbacks.isEmpty else { return (authorizations, nil) }
+                    let id = UUID()
+                    let retirement = CaptureRetirement(callbacks)
+                    captureRetirements[id] = retirement
+                    return (authorizations, (id, retirement))
                 }
-                let prior = authorizations
-                authorizations = records.map { record in
-                    prior.first { $0.record == record } ?? Authorization(record)
+                guard let (captured, pending) = result else { continue }
+                if let (id, retirement) = pending {
+                    retirement.callbacks.forEach { $0() }
+                    lock.withLock { _ = captureRetirements.removeValue(forKey: id) }
+                    retirement.completed.leave()
                 }
-                return (authorizations, [])
+                return captured
             }
-            callbacks.forEach { $0() }
-            return captured
         }
 
         func publish(_ records: [PairedMac], text: String) {
-            let callbacks = lock.withLock {
+            let (callbacks, joins) = lock.withLock {
+                revision &+= 1
                 let prior = authorizations
                 authorizations = prior.filter { records.contains($0.record) }
                 self.records = records
                 self.text = text
-                return prior.filter { owner in !records.contains(owner.record) }
+                let callbacks = prior.filter { !records.contains($0.record) }
                     .flatMap { $0.lifetime.invalidate() }
+                // A closer that reenters publication cannot wait for its
+                // own capture. The production closers never write the store.
+                let reentrant = captureRetirements.values.contains { $0.owner === Thread.current }
+                let joins = reentrant ? [] : captureRetirements.values.map(\.completed)
+                return (callbacks, joins)
             }
             callbacks.forEach { $0() }
+            joins.forEach { $0.wait() }
         }
     }
 

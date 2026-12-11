@@ -113,9 +113,10 @@ internal object AndroidLanBrowse {
     private class Row(val request: ResolveRequest) {
       var accepted: LanBrowseHit? = null
       var owned: OwnedLease? = null
-      var attempts = 0
+      val retryBudget = LanNsdRetryBudget()
       var parked = false
       var expiry: Runnable? = null
+      var retry: Runnable? = null
     }
 
     private data class OwnedLease(val lease: RouteLease, val lifetime: LanRouteLifetime)
@@ -214,6 +215,7 @@ internal object AndroidLanBrowse {
       observed = route
       val gen = session.start()
       generation = gen
+      seenOwners = store.currentAuthorizations().filter { it.isCurrent }
       val listener = object : NsdManager.DiscoveryListener {
         override fun onDiscoveryStarted(serviceType: String?) = Unit
         override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) = networkLost(gen)
@@ -279,7 +281,10 @@ internal object AndroidLanBrowse {
       state = next
       waiting.clear()
       registrations.keys().forEach(::unregister)
-      rows.values.forEach(::revoke)
+      rows.values.forEach { row ->
+        cancelRetry(row)
+        revoke(row)
+      }
       rows.clear()
       seenOwners = emptyList()
       observed = null
@@ -308,7 +313,9 @@ internal object AndroidLanBrowse {
       // service-info change is evidence of replacement; repeated found is not.
       if (key in rows) return
       if (rows.size >= LanBrowseSeam.MAX_PENDING) {
-        val evicted = rows.entries.firstOrNull { it.value.parked }?.key ?: return
+        val evicted = rows.entries.firstOrNull { it.value.parked && it.value.retry == null }?.key
+          ?: waiting.lastOrNull { rows[it]?.retryBudget?.isRetry == false }
+          ?: return
         lose(evicted)
       }
       if (!session.onFound(generation, endpoint(request, route))) return
@@ -334,7 +341,10 @@ internal object AndroidLanBrowse {
     private fun lose(key: String) {
       waiting.remove(key)
       unregister(key)
-      rows.remove(key)?.let(::revoke)
+      rows.remove(key)?.let { row ->
+        cancelRetry(row)
+        revoke(row)
+      }
       observed?.let { session.onLost(generation, key, it.interfaceName) }
     }
 
@@ -346,9 +356,11 @@ internal object AndroidLanBrowse {
       for ((key, row) in rows) {
         val hit = row.accepted
         if (hit != null && LanDiscoverySeam.matchSaved(hit.tag, saved) == null) park(key, row, route)
-        if (row.parked && saved.isNotEmpty()) {
+        if (!row.parked) continue
+        cancelRetry(row)
+        if (saved.isNotEmpty()) {
           row.parked = false
-          row.attempts = 0
+          row.retryBudget.reset()
           waiting.add(key)
         }
       }
@@ -363,13 +375,39 @@ internal object AndroidLanBrowse {
     }
 
     @TargetApi(34)
+    private fun parkForRetry(key: String, row: Row, route: ObservedNet, gen: Int) {
+      park(key, row, route)
+      val delay = row.retryBudget.claim(store.currentAuthorizations().any { it.isCurrent }) ?: return
+      val retry = object : Runnable {
+        override fun run() {
+          if (row.retry !== this || gen != generation || rows[key] !== row) return
+          row.retry = null
+          if (store.currentAuthorizations().none { it.isCurrent }) return
+          if (!routeIsCurrent(route)) {
+            networkLost(gen)
+            return
+          }
+          row.parked = false
+          waiting.add(key)
+          pump()
+        }
+      }
+      row.retry = retry
+      if (!handler.postDelayed(retry, delay)) row.retry = null
+    }
+
+    private fun cancelRetry(row: Row) {
+      row.retry?.let(handler::removeCallbacks)
+      row.retry = null
+    }
+
+    @TargetApi(34)
     private fun pump() {
       val route = observed ?: return
       while (registrations.hasCapacity && waiting.isNotEmpty()) {
         val key = waiting.first()
         waiting.remove(key)
         val row = rows[key] ?: continue
-        row.attempts++
         register(key, row, route, generation)
       }
     }
@@ -388,9 +426,7 @@ internal object AndroidLanBrowse {
         override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
           if (owns()) {
             registrations.finish(key, this)
-            cancelExpiry(row)
-            withdraw(row, route)
-            if (row.attempts < 2) waiting.add(key) else row.parked = true
+            parkForRetry(key, row, route, gen)
           } else {
             registrations.finishRetiring(this)
           }
@@ -406,14 +442,17 @@ internal object AndroidLanBrowse {
           val resolved = resolvedEndpoint(info, request, route, ++nextResolveId)
           val hit = resolved?.let(LanBrowseSeam::normalizeEndpoint)
           val saved = store.currentAuthorizations().filter { it.isCurrent }.map { it.record }
-          if (resolved == null || hit == null || LanDiscoverySeam.matchSaved(hit.tag, saved) == null ||
-            !session.onResolved(gen, resolved)
-          ) {
-            park(key, row, route)
+          val match = hit?.let { LanDiscoverySeam.matchSaved(it.tag, saved) }
+          if (resolved == null || hit == null || match == null || !session.onResolved(gen, resolved)) {
+            // A complete unrelated hit need not consume a second lookup.
+            // A formerly matched or incomplete hit gets one fresh attempt.
+            if (hit == null || match != null || row.accepted != null) parkForRetry(key, row, route, gen)
+            else park(key, row, route)
             pump()
             return
           }
           cancelExpiry(row)
+          row.retryBudget.reset()
           if (row.accepted != hit) revoke(row)
           row.accepted = hit
         }
@@ -439,14 +478,13 @@ internal object AndroidLanBrowse {
         nsd.registerServiceInfoCallback(info, executor, callback)
         row.expiry = Runnable {
           if (gen == generation && registrations.owns(key, callback)) {
-            park(key, row, route)
+            parkForRetry(key, row, route, gen)
             pump()
           }
-        }.also { handler.postDelayed(it, LOOKUP_TIMEOUT_MILLIS) }
+        }.also { handler.postDelayed(it, row.retryBudget.timeoutMillis) }
       } catch (_: RuntimeException) {
         registrations.finish(key, callback)
-        withdraw(row, route)
-        row.parked = true
+        parkForRetry(key, row, route, gen)
       }
     }
 
@@ -510,8 +548,21 @@ internal object AndroidLanBrowse {
     cellular = capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
     notVpn = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN),
   )
+}
 
-  private const val LOOKUP_TIMEOUT_MILLIS = 5_000L
+internal class LanNsdRetryBudget {
+  var isRetry = false
+    private set
+
+  val timeoutMillis: Long get() = if (isRetry) 10_000 else 5_000
+
+  fun claim(hasSavedOwner: Boolean): Long? {
+    if (!hasSavedOwner || isRetry) return null
+    isRetry = true
+    return 1_000
+  }
+
+  fun reset() { isRetry = false }
 }
 
 internal class LanNsdRegistrations<T : Any>(private val capacity: Int) {

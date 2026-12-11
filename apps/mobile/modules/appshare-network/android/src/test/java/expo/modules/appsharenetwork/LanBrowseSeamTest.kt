@@ -1,6 +1,7 @@
 package expo.modules.appsharenetwork
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import sill.protocol.MacId
@@ -33,6 +34,45 @@ class LanBrowseSeamTest {
     registrations.finishRetiring(old)
     assertTrue(registrations.hasCapacity)
     assertTrue(registrations.owns("Mac", replacement))
+  }
+
+  @Test fun incompletePairedLookupGetsOneFreshAttemptAfterRetirement() {
+    val budget = LanNsdRetryBudget()
+    val registrations = LanNsdRegistrations<Any>(1)
+    val browse = LanBrowseSeam.BrowseSession()
+    val generation = browse.start()
+    val first = Any()
+    registrations.add("Studio", first)
+    val foundOnly = endpoint(host = "", port = 0, entries = null)
+    assertTrue(browse.onFound(generation, foundOnly))
+    assertTrue(browse.onResolved(generation, resolved()))
+    assertEquals(5_000L, budget.timeoutMillis)
+
+    assertTrue(browse.onFound(generation, foundOnly))
+    assertTrue(registrations.retire("Studio") === first)
+    assertEquals(1_000L, budget.claim(hasSavedOwner = true))
+    assertTrue(!registrations.hasCapacity)
+    assertTrue(browse.snapshotPairedCandidates(listOf(macA)).isEmpty())
+
+    registrations.finishRetiring(first)
+    val retry = Any()
+    registrations.add("Studio", retry)
+    assertEquals(10_000L, budget.timeoutMillis)
+    assertTrue(!registrations.owns("Studio", first))
+    assertTrue(browse.onResolved(generation, endpoint(resolveId = 2)))
+    assertEquals(macA.macID, browse.snapshotPairedCandidates(listOf(macA)).single().macID)
+  }
+
+  @Test fun retryBudgetRejectsDuplicatesAndRequiresSavedOwners() {
+    val budget = LanNsdRetryBudget()
+    assertNull(budget.claim(hasSavedOwner = false))
+    assertTrue(!budget.isRetry)
+    assertEquals(1_000L, budget.claim(hasSavedOwner = true))
+    assertNull(budget.claim(hasSavedOwner = true))
+    assertNull(budget.claim(hasSavedOwner = true))
+    budget.reset()
+    assertEquals(5_000L, budget.timeoutMillis)
+    assertEquals(1_000L, budget.claim(hasSavedOwner = true))
   }
 
   private val pinA = ByteArray(32) { (it + 1).toByte() }
