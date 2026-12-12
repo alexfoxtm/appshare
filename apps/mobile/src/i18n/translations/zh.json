@@ -13084,5 +13084,6 @@
   "3681d79bdd1db6a3": "无法打开“设置”。请打开设备设置并选择 AppShare。",
   "b66e14ee54c67c2b": "在“设置”中打开 AppShare → 权限 → 附近的设备 → 允许。然后轻点查找附近的 Mac。",
   "973fd2716e0d81ae": "在“设置”中为 AppShare 打开本地网络。然后轻点查找附近的 Mac。",
-  "13b977e630eb5b89": "扫描 AppShare Network 二维码"
+  "13b977e630eb5b89": "扫描 AppShare Network 二维码",
+  "c8323e65ff0beaef": "4. 确认两台设备上的数字一致，然后轻点已保存的 Mac 开始查看屏幕。"
 }

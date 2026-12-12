@@ -233,30 +233,36 @@ export function ConnectionsRouteScreen() {
               />
             </View>
           ) : null}
-          {offerPairing ? (
-            <View className="gap-2">
-              <Button
-                fullWidth
-                icon="plus"
-                label={gt`Add Mac`}
-                onPress={openPairing}
-                scaleOnPress
-                tone="primary"
-              />
-              <Text className="text-center text-sm leading-5 text-foreground-muted">
-                {local
-                  ? gt`On your Mac, open AppShare → Pair Device… No account needed.`
-                  : gt`Wi-Fi pairing is unavailable in this build.`}
-              </Text>
-            </View>
-          ) : (
+          {offerPairing ? null : (
             <Text className="text-center text-sm leading-5 text-foreground-muted">
               <PairingUnavailable />
             </Text>
           )}
         </View>
         {focused && !pairingOpen ? (
-          <SavedMacMirrorSection key={savedMacsVersion} refreshVersion={discoveryVersion} />
+          <SavedMacMirrorSection
+            key={savedMacsVersion}
+            refreshVersion={discoveryVersion}
+            emptyAction={
+              offerPairing ? (
+                <View className="gap-2">
+                  <Button
+                    fullWidth
+                    icon="plus"
+                    label={gt`Add Mac`}
+                    onPress={openPairing}
+                    scaleOnPress
+                    tone="primary"
+                  />
+                  <Text className="text-center text-sm leading-5 text-foreground-muted">
+                    {local
+                      ? gt`On your Mac, open AppShare → Pair Device… No account needed.`
+                      : gt`Wi-Fi pairing is unavailable in this build.`}
+                  </Text>
+                </View>
+              ) : undefined
+            }
+          />
         ) : null}
         {focused && Platform.OS === "ios" ? (
           <HomeDiscoverySection

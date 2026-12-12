@@ -14,6 +14,7 @@ import {
   type Sources,
   type WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
+import type { ViewIntent } from "../connection/savedMacs";
 import { isConnectionActionable, shouldInvalidatePending } from "./mirrorGuards.ts";
 import { describeMirrorError } from "./mirrorCopy.ts";
 
@@ -47,6 +48,22 @@ export type MirrorActionToken = {
   readonly macId: string;
   readonly gen: number;
   readonly owner: string | undefined;
+};
+
+/** One press settled at offer intake: fixed before React can batch updates. */
+type DirectDecision = {
+  readonly owner: string;
+  readonly gen: number;
+  readonly intent: ViewIntent;
+  readonly sources: Sources;
+  readonly outcome: "start" | "unsupported";
+};
+
+/** The one dispatched direct start, fenced to its owner, generation and request. */
+type DirectAttempt = {
+  readonly owner: string;
+  readonly gen: number;
+  request: { dispatched: boolean; silent: boolean } | null;
 };
 
 type ConnectionFeedback = {
@@ -211,6 +228,44 @@ function unavailableLine(sources: Sources): string | null {
   return null;
 }
 
+/** Android republishes identical catalogs; content is the only stable identity. */
+function sameSources(a: Sources, b: Sources): boolean {
+  if (a === b) return true;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * An empty publication is provisional (a closing session or a pre-offer
+ * catalog). A real offer, catalog or unavailability is the definitive one.
+ */
+function isDefinitiveOffer(sources: Sources): boolean {
+  return (
+    sources.unavailable !== undefined ||
+    sources.screen.offered ||
+    sources.screen.displays.length > 0 ||
+    sources.window.offered ||
+    sources.window.offer !== undefined ||
+    sources.window.macApproval === true
+  );
+}
+
+/** Whether this offer can serve the pressed target without substituting another. */
+function directOfferSupported(intent: ViewIntent, sources: Sources): boolean {
+  if (sources.unavailable !== undefined) return false;
+  if (intent === "screen") return sources.screen.offered;
+  return (
+    sources.window.macApproval === true &&
+    sources.screen.canControl === false &&
+    sources.screen.canSelectSpaces !== true &&
+    sources.screen.spacesOwnership === undefined &&
+    getOptionalAppShareMirrorView() !== null
+  );
+}
+
+function directUnavailableLine(sources: Sources): string {
+  return unavailableLine(sources) ?? m(msg("The Mac is not offering a mirror right now."));
+}
+
 export function useMirrorSession(
   macId: string,
   revision: string,
@@ -219,6 +274,7 @@ export function useMirrorSession(
   subscribeToRouteInactive?: (retire: () => void) => () => void,
   readerEnabled: boolean | null = false,
   announce?: (text: string) => void,
+  directStart?: ViewIntent | undefined,
 ) {
   const [snapshot, setSnapshot] = useState<MirrorSessionSnapshot>({
     connection: null,
@@ -230,6 +286,7 @@ export function useMirrorSession(
     unavailableNotice: null,
   });
   const [diagnosis] = useState(createHomeDiagnosis);
+  const [directError, setDirectError] = useState<string | null>(null);
   const [acting, setActing] = useState(false);
   const [confirmed, setConfirmed] = useState<ScreenPicture | null>(null);
   const [switchingTo, setSwitchingTo] = useState<string | null>(null);
@@ -253,11 +310,29 @@ export function useMirrorSession(
   const routeFocusRef = useRef<string | undefined>(undefined);
   const activeRef = useRef(active);
   const connectAttemptedRef = useRef(false);
+  // One saved-Mac press: settle on the first definitive offer, dispatch once.
+  const directStartRef = useRef<ViewIntent | null>(directStart ?? null);
+  const directOwnerRef = useRef<string | null>(null);
+  const directDecisionRef = useRef<DirectDecision | null>(null);
+  const directAttemptRef = useRef<DirectAttempt | null>(null);
+  // Set only across the synchronous part of the direct dispatch.
+  const directDispatchRef = useRef<DirectAttempt | null>(null);
 
   const mayAct = useCallback(
     () => activeRef.current && (isRouteActive?.() ?? true),
     [isRouteActive],
   );
+
+  const retireDirectStart = useCallback(() => {
+    directStartRef.current = null;
+    directDecisionRef.current = null;
+  }, []);
+
+  const retireDirect = useCallback(() => {
+    retireDirectStart();
+    directAttemptRef.current = null;
+    setDirectError(null);
+  }, [retireDirectStart]);
 
   const homeFailure = useSyncExternalStore(diagnosis.subscribe, () =>
     active ? diagnosis.snapshot(macId, mayAct) : null,
@@ -304,6 +379,7 @@ export function useMirrorSession(
     activeRef.current = false;
     diagnosis.retire();
     retireShare();
+    retireDirect();
     pendingRetryRef.current = null;
     feedbackRef.current = null;
     genRef.current += 1;
@@ -313,7 +389,7 @@ export function useMirrorSession(
     const attempt = attemptRef.current;
     attemptRef.current = null;
     if (attempt !== null) releaseAttempt(attempt);
-  }, [retireShare, diagnosis]);
+  }, [retireShare, retireDirect, diagnosis]);
 
   const retire = useCallback(() => {
     retireRouteFocus();
@@ -339,6 +415,45 @@ export function useMirrorSession(
   useLayoutEffect(
     () => subscribeToRouteInactive?.(retire),
     [retire, subscribeToRouteInactive],
+  );
+
+  /**
+   * Spend one press on the first definitive offer for the admitted attempt,
+   * at the event that carries it. Empty publications are provisional, and a
+   * later update can neither rescue nor replace the decision.
+   */
+  const settleDirectOffer = useCallback(
+    (sources: Sources): string | null => {
+      const intent = directStartRef.current;
+      if (intent === null) return null;
+      const connection = connectionRef.current;
+      const owner = ownerOf(connection);
+      if (
+        connection?.phase !== "connected" ||
+        connection.macId !== macId ||
+        owner === undefined ||
+        owner !== attemptRef.current
+      ) {
+        return null;
+      }
+      if (directOwnerRef.current === null) directOwnerRef.current = owner;
+      else if (directOwnerRef.current !== owner) {
+        retireDirectStart();
+        return null;
+      }
+      if (!isDefinitiveOffer(sources)) return null;
+      const supported = directOfferSupported(intent, sources);
+      directStartRef.current = null;
+      directDecisionRef.current = {
+        owner,
+        gen: genRef.current,
+        intent,
+        sources,
+        outcome: supported ? "start" : "unsupported",
+      };
+      return supported ? null : directUnavailableLine(sources);
+    },
+    [macId, retireDirectStart],
   );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the native session subscription in step while the route mounts
@@ -370,6 +485,10 @@ export function useMirrorSession(
       }));
     };
     const acceptConnection = (connection: ConnectionState) => {
+      if (connection.phase !== "connected" || ownerOf(connectionRef.current) !== ownerOf(connection)) {
+        setDirectError(null);
+        directAttemptRef.current = null;
+      }
       if (
         ownerOf(connectionRef.current) !== ownerOf(connection) ||
         !isConnectionActionable(connection, macId) ||
@@ -391,6 +510,17 @@ export function useMirrorSession(
         if (ownerOf(connection) !== undefined) pendingRetryRef.current = null;
         if (shouldInvalidatePending(connectionRef.current, connection, macId)) {
           genRef.current += 1;
+        }
+        if (
+          directStartRef.current !== null &&
+          (connection.phase === "idle" ||
+            connection.phase === "closed" ||
+            connection.phase === "reconnecting" ||
+            (attemptRef.current !== null &&
+              ownerOf(connection) !== undefined &&
+              ownerOf(connection) !== attemptRef.current))
+        ) {
+          retireDirectStart();
         }
         const feedback = feedbackRef.current;
         if (feedback) {
@@ -420,6 +550,10 @@ export function useMirrorSession(
         diagnosis.observe(connection);
         acceptConnection(connection);
         setSnapshot((prev) => ({ ...prev, connection }));
+        if (connection.phase === "connected") {
+          const directNotice = settleDirectOffer(sourcesRef.current ?? emptySources);
+          if (directNotice !== null) setDirectError(directNotice);
+        }
       }),
       api.addListener("onSourcesChanged", (sources) => {
         if (!alive || !mayAct() || !attemptRef.current) return;
@@ -436,20 +570,52 @@ export function useMirrorSession(
         ) {
           sources = { ...sources, window: { offered: false }, siblings: [] };
         }
-        sourcesRef.current = sources;
-        if (!sources.window.offered) windowEpochRef.current += 1;
+        const previous = sourcesRef.current;
+        // Android republishes an identical catalog on every assignment. One
+        // identity for an equivalent duplicate neither invalidates the
+        // in-flight start nor bumps the window epoch; a real change replaces it.
+        const directPending =
+          directStartRef.current !== null ||
+          directDecisionRef.current !== null ||
+          directAttemptRef.current !== null;
+        const next =
+          directPending && previous !== null && sameSources(previous, sources)
+            ? previous
+            : sources;
+        sourcesRef.current = next;
+        if (!next.window.offered && next !== previous) windowEpochRef.current += 1;
         const windowEpoch = windowEpochRef.current;
+        const directNotice = settleDirectOffer(next);
+        if (directNotice !== null) setDirectError(directNotice);
         setSnapshot((prev) => ({
           ...prev,
-          sources,
+          sources: next,
           windowEpoch,
-          unavailableNotice: unavailableLine(sources),
+          unavailableNotice: unavailableLine(next),
         }));
       }),
       api.addListener("onShareStateChanged", (share) => {
         if (!alive || !mayAct() || !attemptRef.current) return;
         if (share.phase === "none" || share.phase === "ended") {
-          retireShare();
+          const attempt = directAttemptRef.current;
+          const request = shareRef.current;
+          if (
+            attempt !== null &&
+            request !== null &&
+            request === attempt.request &&
+            request.dispatched &&
+            !request.silent &&
+            attempt.owner === ownerOf(connectionRef.current) &&
+            attempt.gen === genRef.current
+          ) {
+            // The terminal event can beat the start's rejection. Keep this
+            // request so that rejection owns the one failure line; stale,
+            // cancelled or replaced attempts still retire silently.
+            retireWindow();
+            setConfirmed(null);
+          } else {
+            retireShare();
+          }
         } else {
           // Window events have no owner. Only the dispatched promise can confirm this picture.
           if (macWindowRef.current) return;
@@ -581,7 +747,17 @@ export function useMirrorSession(
 
       for (const listener of listeners) listener.remove();
     };
-  }, [macId, revision, retry, mayAct, retireShare, diagnosis, retireRouteFocus]);
+  }, [
+    macId,
+    revision,
+    retry,
+    mayAct,
+    retireShare,
+    retireDirectStart,
+    settleDirectOffer,
+    diagnosis,
+    retireRouteFocus,
+  ]);
 
   const renderedOwner = ownerOf(snapshot.connection);
   useEffect(() => {
@@ -654,6 +830,7 @@ export function useMirrorSession(
 
   const reload = useCallback(() => {
     if (!mayAct() || ownerOf(connectionRef.current) !== undefined) return;
+    retireDirectStart();
     diagnosis.retire();
     feedbackRef.current = null;
     const attempt = attemptRef.current;
@@ -664,7 +841,7 @@ export function useMirrorSession(
     setSnapshot((prev) => ({ ...prev, loading: true, error: null }));
     pendingRetryRef.current = Symbol();
     setRetry(pendingRetryRef.current);
-  }, [mayAct, diagnosis]);
+  }, [mayAct, retireDirectStart, diagnosis]);
 
   /** Capture the current ownership for an intent that confirms later. */
   const captureToken = useCallback((): MirrorActionToken => {
@@ -735,6 +912,8 @@ export function useMirrorSession(
 
   const shareRoute = useCallback(
     async (selection: RouteShareSelection, label?: string): Promise<MirrorActionResult | null> => {
+      // Any explicit action (including a direct dispatch) takes the press.
+      retireDirectStart();
       if (shareRef.current || teardownRef.current || macWindowRef.current) return null;
       const macWindow = selection.target === "macWindow";
       if (macWindow && (!canRequestWindow || Object.keys(selection).length !== 1)) return null;
@@ -757,8 +936,10 @@ export function useMirrorSession(
         !windowRevoked();
       if (owner === undefined || owner !== renderedOwner || !eligible()) return null;
 
+      if (directDispatchRef.current === null) retireDirect();
       const request = { dispatched: false, silent: false };
       shareRef.current = request;
+      if (directDispatchRef.current !== null) directDispatchRef.current.request = request;
       resultRef.current = null;
       setActing(true);
       const finish = (result: MirrorActionResult) => {
@@ -821,6 +1002,12 @@ export function useMirrorSession(
           retireWindow();
           void getAppShareMirror().stopSharingRoute(owner).catch(() => releaseAttempt(owner));
         }
+        // Native teardown can reject a pending start before it publishes the close reason.
+        if (directAttemptRef.current?.request === request && isMirrorError(value) &&
+            value.code === "cancelled") {
+          directAttemptRef.current = null;
+          return null;
+        }
         return finish({ ok: false, message: toMessage(value) });
       } finally {
         if (shareRef.current === request) {
@@ -834,6 +1021,8 @@ export function useMirrorSession(
       canRequestWindow,
       captureToken,
       checkOwnership,
+      retireDirect,
+      retireDirectStart,
       retireWindow,
       isActionCurrent,
       renderedOwner,
@@ -842,6 +1031,83 @@ export function useMirrorSession(
       snapshot.windowEpoch,
     ],
   );
+
+  // One press owns one dispatch: the decision was fixed at offer intake, so
+  // no later update can substitute a target or rescue an unsupported offer.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the one press follows the native connection it was admitted to
+  useEffect(() => {
+    const decision = directDecisionRef.current;
+    if (decision === null) return;
+    if (!active || !mayAct()) {
+      directDecisionRef.current = null;
+      return;
+    }
+    const connection = snapshot.connection;
+    if (
+      snapshot.displaced ||
+      connection?.phase === "reconnecting" ||
+      genRef.current !== decision.gen ||
+      ownerOf(connection) !== decision.owner
+    ) {
+      directDecisionRef.current = null;
+      return;
+    }
+    if (connection?.phase !== "connected" || connection.macId !== macId) return;
+    if (decision.outcome === "unsupported") {
+      directDecisionRef.current = null;
+      return;
+    }
+    if (sourcesRef.current !== decision.sources) {
+      // Replaced after intake, never rescued: fail closed.
+      directDecisionRef.current = null;
+      setDirectError(directUnavailableLine(sourcesRef.current ?? emptySources));
+      return;
+    }
+    if (snapshot.sources !== decision.sources) return;
+    if (decision.intent === "window" && !canRequestWindow) {
+      if (shareRef.current !== null || macWindowRef.current !== null || teardownRef.current) {
+        directDecisionRef.current = null;
+      }
+      return;
+    }
+    directDecisionRef.current = null;
+    const attempt: DirectAttempt = { owner: decision.owner, gen: decision.gen, request: null };
+    directAttemptRef.current = attempt;
+    directDispatchRef.current = attempt;
+    const pending = shareRoute(
+      decision.intent === "screen" ? { target: "screen" } : { target: "macWindow" },
+    );
+    directDispatchRef.current = null;
+    void pending.then((result) => {
+      // A retired, replaced or already-reported attempt owns nothing now.
+      if (directAttemptRef.current !== attempt) return;
+      directAttemptRef.current = null;
+      if (result === null) {
+        // Consumed, then suppressed before native dispatch: fail closed and
+        // require a new manual action instead of retrying on the next offer.
+        if (
+          mayAct() &&
+          genRef.current === decision.gen &&
+          connectionRef.current?.phase === "connected" &&
+          ownerOf(connectionRef.current) === decision.owner
+        ) {
+          setDirectError(directUnavailableLine(sourcesRef.current ?? emptySources));
+        }
+        return;
+      }
+      if (!result.ok && isCurrentShareResult(result)) setDirectError(result.message);
+    });
+  }, [
+    active,
+    canRequestWindow,
+    isCurrentShareResult,
+    macId,
+    mayAct,
+    shareRoute,
+    snapshot.connection,
+    snapshot.displaced,
+    snapshot.sources,
+  ]);
 
   const requestWindowChoices = useCallback(
     async (opts?: { catalog?: "running" | "installed"; page?: number }) => {
@@ -871,6 +1137,7 @@ export function useMirrorSession(
       teardownRef.current ||
       !isActionCurrent(token)
     ) return;
+    retireDirect();
     retireShare();
     const api = getAppShareMirror();
     // Revoke queued admission as well as a start already waiting on the Mac.
@@ -879,7 +1146,7 @@ export function useMirrorSession(
     if (focus !== undefined) api.endRouteFocus(focus);
     const owner = token.owner;
     void api.stopSharingRoute(owner).catch(() => releaseAttempt(owner));
-  }, [snapshot.pendingWindow, isActionCurrent, retireShare]);
+  }, [snapshot.pendingWindow, isActionCurrent, retireDirect, retireShare]);
 
   const stopAndDisconnect = useCallback(
     async (token = captureToken()): Promise<string | null> => {
@@ -892,6 +1159,7 @@ export function useMirrorSession(
         return "The connection changed. Nothing was sent.";
       }
       teardownRef.current = true;
+      retireDirect();
       if (macWindowRef.current) retireShare();
       else silenceShare();
       setDisconnecting(true);
@@ -908,13 +1176,14 @@ export function useMirrorSession(
         setDisconnecting(false);
       }
     },
-    [captureToken, checkOwnership, isActionCurrent, macId, retireShare, silenceShare],
+    [captureToken, checkOwnership, isActionCurrent, macId, retireDirect, retireShare, silenceShare],
   );
 
   const sources = snapshot.sources ?? emptySources;
   return {
     ...snapshot,
-    error: snapshot.error ?? startLine ?? (homeFailure ? describeMirrorError(homeFailure) : null),
+    error: snapshot.error ?? startLine ?? (homeFailure ? describeMirrorError(homeFailure) : null) ??
+      (snapshot.connection?.phase === "connected" && !snapshot.displaced ? directError : null),
     sources,
     acting,
     shownScreen,

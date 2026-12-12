@@ -345,7 +345,13 @@ class MirrorSession internal constructor(
         // Observers may acquire the module lifetime lock, so notify after releasing the foreground lock.
         if (home != null && windowList == null) armFirstOfferLocked(owner)
         onConnection?.invoke(connected)
-        if (windowList?.singleWindow == MirrorSingleWindow.Offered) publishSourcesLocked()
+        // A selected Home route withholds its pre-open catalog, so admission is
+        // the one publication: screen and window eligibility decided together.
+        if (routeOwner != null) {
+          if (windowList != null) publishSourcesLocked()
+        } else if (windowList?.singleWindow == MirrorSingleWindow.Offered) {
+          publishSourcesLocked()
+        }
         null
       }
       if (failure != null) {
@@ -546,6 +552,18 @@ class MirrorSession internal constructor(
         }
         return
       }
+      // Before open returns, a selected Home route keeps the first catalog but
+      // publishes nothing: Sources must carry the final approval state once.
+      if (home && routeOwner != null && link == null) {
+        val next = list ?: return
+        val held = windowList
+        if (held == null) {
+          windowList = next
+        } else if (!sameHomeOffer(held, next)) {
+          closeConnectionLocked(inbound.owner, "refused", failure = error("notOffered"))
+        }
+        return
+      }
       if (home) clearFirstOfferLocked()
       windowList = list
       if (modes.generation != reservedGeneration) reservedGeneration = null
@@ -554,6 +572,16 @@ class MirrorSession internal constructor(
       if (connectEpoch != inbound.owner) return
       publishSourcesLocked(eligibility)
     }
+  }
+
+  /** One launch, offer generation, target set and window state: a repeat, never a substitute. */
+  private fun sameHomeOffer(held: MirrorWindowList, next: MirrorWindowList): Boolean {
+    if (held.launchID != next.launchID) return false
+    val heldModes = held.viewerModes ?: return false
+    val nextModes = next.viewerModes ?: return false
+    return heldModes.generation == nextModes.generation &&
+      heldModes.offered.toSet() == nextModes.offered.toSet() &&
+      held.singleWindow == next.singleWindow
   }
 
   private fun canRequestWindowLocked(list: MirrorWindowList): Boolean =

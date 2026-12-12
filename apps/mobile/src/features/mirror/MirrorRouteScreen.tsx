@@ -88,11 +88,22 @@ export function MirrorRouteScreen(props: {
     );
   }
 
+  // A press owns its intent: a replacement for the same Mac and revision
+  // must not inherit the previous press's stage state.
   return (
     <MirrorStage
-      key={selection.macId + ":" + selection.revision}
+      key={
+        selection.macId +
+        ":" +
+        selection.revision +
+        ":" +
+        (selection.intent ?? "manual") +
+        ":" +
+        (selection.press ?? 0)
+      }
       macId={selection.macId}
       revision={selection.revision}
+      intent={selection.intent}
       active={isFocused && appActive}
       isRouteActive={isRouteActive}
       subscribeToRouteInactive={subscribeToRouteInactive}

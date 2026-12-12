@@ -52,6 +52,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { getOptionalAppShareMirrorView } from "../../../modules/appshare-mirror/src/index.ts";
+import type { ViewIntent } from "../connection/savedMacs";
 import { isConnectionActionable } from "./mirrorGuards.ts";
 import {
   MIRROR_CAPSULE_HEIGHT,
@@ -125,6 +126,8 @@ function useScreenReaderEnabled() {
 export function MirrorStage(props: {
   readonly macId: string;
   readonly revision: string;
+  /** The saved-Mac press asked for this target; absent opens manual selection. */
+  readonly intent?: ViewIntent | undefined;
   /** The app and route are in front; a session connects only then. */
   readonly active: boolean;
   readonly isRouteActive: () => boolean;
@@ -170,6 +173,7 @@ export function MirrorStage(props: {
     props.subscribeToRouteInactive,
     readerEnabled,
     AccessibilityInfo.announceForAccessibility,
+    props.intent,
   );
   /** Getter-failure lines dismiss independently of action notices. */
   const [errorDismissed, setErrorDismissed] = useState(false);

@@ -479,7 +479,7 @@ export function PairEnvironmentSheet(props: {
               {gt`3. Select your Mac, then tap Scan Mac QR. Allow camera access to scan the code.`}
             </Text>
             <Text className="text-sm text-foreground-muted">
-              {gt`4. Confirm on both devices only if the digits match. In Saved Macs, tap View screen.`}
+              {gt`4. Confirm the digits match on both devices, then tap your saved Mac to start viewing.`}
             </Text>
           </View>
         ) : scanAvailable ? (

@@ -352,7 +352,13 @@ final class MirrorSession {
         offerWait = (deadline, timeout)
       }
       connection = .connected(macId: macId, macName: macName, route: "nearby")
-      if windowList?.viewerModes?.singleWindow != nil { publishSources() }
+      // A selected Home route withholds its pre-open catalog, so admission is
+      // the one publication: screen and window eligibility decided together.
+      if isSelectedHomeRoute {
+        if windowList != nil { publishSources() }
+      } else if windowList?.viewerModes?.singleWindow != nil {
+        publishSources()
+      }
       return .success(["macId": macId, "macName": macName])
     } catch {
       guard connectEpoch == owner else { return .failure(admission?.failure ?? .superseded) }
@@ -480,7 +486,7 @@ final class MirrorSession {
     }
     let single = list?.viewerModes?.singleWindow
     let eligible = single.map { $0.phase == .offered } ?? (list.map(mirrorEligibility)?.share == .viewerMode)
-    guard let modes = list?.viewerModes, eligible else {
+    guard let list, let modes = list.viewerModes, eligible else {
       // A view-only owner retains its first offer until retirement. An empty
       // catalog after that point withdraws the offer, even before a press.
       let first = viewOnly && windowList == nil && pendingShare == nil && runningPicture == nil
@@ -502,11 +508,40 @@ final class MirrorSession {
     }
     offerWait?.timeout.cancel()
     offerWait = nil
+    // Before open returns, a selected Home route keeps the first catalog but
+    // publishes nothing: Sources must carry the final approval state once.
+    if isSelectedHomeRoute, link == nil {
+      if let held = windowList {
+        guard isSameHomeOffer(held, list) else {
+          closeConnection(expectedEpoch: inbound.owner, reason: "refused", error: .notOffered)
+          return
+        }
+      } else {
+        windowList = list
+      }
+      return
+    }
     windowList = list
     if modes.generation != reservedGeneration { reservedGeneration = nil }
     applyHostState(modes, owner: inbound.owner)
     guard isCurrent(owner: inbound.owner) else { return }
     publishSources()
+  }
+
+  /// A route admitted from a saved Mac: one attempt owns the connection.
+  private var isSelectedHomeRoute: Bool {
+    connectionOwner.withLock { $0.routeAttempt != nil }
+  }
+
+  /// Same launch, offer generation, targets and window state: a repeat of the
+  /// held catalog, never a substitute decision or a new authority.
+  private func isSameHomeOffer(_ held: MirrorWindowList, _ next: MirrorWindowList) -> Bool {
+    guard held.launchID == next.launchID, let heldModes = held.viewerModes,
+      let nextModes = next.viewerModes
+    else { return false }
+    return heldModes.generation == nextModes.generation
+      && Set(heldModes.offered) == Set(nextModes.offered)
+      && heldModes.singleWindow == nextModes.singleWindow
   }
 
   private var canRequestWindow: Bool {
