@@ -157,17 +157,6 @@ export function PairEnvironmentSheet(props: {
         )}
         {scanAvailable && (scanning || anchorTag !== null) ? (
           <View collapsable={false} className="gap-2">
-            <Button
-              disabled={scanning}
-              fullWidth
-              icon="qrcode.viewfinder"
-              label={scanning ? gt`Opening scanner` : gt`Scan your Mac's code`}
-              loading={scanning}
-              onPress={() => {
-                void scan();
-              }}
-              tone="primary"
-            />
             <Text className="text-sm leading-5 text-foreground-muted">
               {Platform.OS === "ios" ? (
                 <T>
@@ -181,6 +170,17 @@ export function PairEnvironmentSheet(props: {
                 </T>
               )}
             </Text>
+            <Button
+              disabled={scanning}
+              fullWidth
+              icon="qrcode.viewfinder"
+              label={scanning ? gt`Opening scanner` : gt`Scan your Mac's code`}
+              loading={scanning}
+              onPress={() => {
+                void scan();
+              }}
+              tone="primary"
+            />
             <Text className="text-sm leading-5 text-foreground-muted">
               <T>
                 Scan the AppShare Network QR code and allow camera access when prompted. Local Wi-Fi
