@@ -30,11 +30,11 @@ function signOutNotice(gt: ReturnType<typeof useGT>, result: AppShareSignOutResu
     case "signed-out":
       switch (result.removal.marker) {
         case "remote-revocation-unconfirmed":
-          return gt`The sign-out completed on this phone. Remote sign-out couldn't be confirmed.`;
+          return gt`The sign-out completed on this device. Remote sign-out couldn't be confirmed.`;
         case "logout-preference":
-          return gt`The sign-out completed on this phone. Couldn't save the auto-start setting.`;
+          return gt`The sign-out completed on this device. Couldn't save the auto-start setting.`;
         default:
-          return gt`The sign-out completed on this phone.`;
+          return gt`The sign-out completed on this device.`;
       }
     case "pending":
       return gt`AppShare Network is still finishing. Check the status before trying again.`;
@@ -228,7 +228,7 @@ export function SettingsAppShareNetworkRouteScreen() {
             />
           </SettingsSection>
         ) : read.kind === "unavailable" ? (
-          <SettingsSection title={gt`This phone`}>
+          <SettingsSection title={gt`This device`}>
             <ListRowLayout
               icon="wifi.slash"
               label={gt`Unavailable`}
@@ -241,7 +241,7 @@ export function SettingsAppShareNetworkRouteScreen() {
           </SettingsSection>
         ) : read.kind === "failed" ? (
           <>
-            <SettingsSection title={gt`This phone`}>
+            <SettingsSection title={gt`This device`}>
               <ListRowLayout
                 icon="exclamationmark.triangle"
                 label={gt`Couldn't read the account`}
@@ -270,9 +270,9 @@ export function SettingsAppShareNetworkRouteScreen() {
                 description={
                   status?.account ??
                   (accountKind === "signed-in"
-                    ? gt`AppShare Network has this phone's sign-in.`
+                    ? gt`AppShare Network has this device's sign-in.`
                     : accountKind === "signed-out"
-                      ? gt`This phone has no AppShare Network sign-in.`
+                      ? gt`This device has no AppShare Network sign-in.`
                       : gt`AppShare Network didn't report a sign-in state.`)
                 }
                 detail={status?.name ?? undefined}
@@ -280,12 +280,12 @@ export function SettingsAppShareNetworkRouteScreen() {
             </SettingsSection>
             {!pendingSignOut && signOutAvailable(status) ? (
               <SettingsSection
-                footer={gt`Signing out removes this phone's AppShare sign-in. Saved Macs stay on this phone.`}
+                footer={gt`Signing out removes this device's AppShare sign-in. Saved Macs stay on this device.`}
               >
                 <RowPressable
                   accessibilityRole="button"
                   accessibilityLabel={gt`Sign out of AppShare Network`}
-                  accessibilityHint={gt`Removes this phone's sign-in. Saved Macs stay.`}
+                  accessibilityHint={gt`Removes this device's sign-in. Saved Macs stay.`}
                   accessibilityState={{ disabled: signingOut, busy: signingOut }}
                   disabled={signingOut}
                   onPress={() => void signOut()}

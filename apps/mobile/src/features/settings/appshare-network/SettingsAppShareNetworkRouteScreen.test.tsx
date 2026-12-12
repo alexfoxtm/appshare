@@ -265,7 +265,7 @@ it("offers sign-out for an unknown account and displays a later account apart fr
     expect(page.button("Sign Out")).not.toBeNull();
     expect(page.hasText("Signed in")).toBe(true);
     expect(page.notice()).toBe(
-      "The sign-out completed on this phone. Remote sign-out couldn't be confirmed.",
+      "The sign-out completed on this device. Remote sign-out couldn't be confirmed.",
     );
     expect(page.readCalls()).toBe(2);
     expect(page.logoutCalls()).toBe(1);
