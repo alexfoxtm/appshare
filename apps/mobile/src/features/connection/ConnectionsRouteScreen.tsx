@@ -18,7 +18,11 @@ import { ConnectionScrollView } from "./ConnectionScrollView";
 import { LocalEnvironmentList } from "./LocalEnvironmentList";
 import { LinkedEnvironmentsSection } from "./LinkedEnvironmentsSection";
 import { LinkSeveralEnvironmentsAction } from "./LinkSeveralEnvironments";
-import { PairEnvironmentSheet } from "./PairEnvironmentSheet";
+import {
+  canScanPairingCode,
+  PairEnvironmentSheet,
+  PairingUnavailable,
+} from "./PairEnvironmentSheet";
 import { SavedMacMirrorSection } from "./SavedMacMirrorSection";
 
 export function ConnectionsRouteScreen() {
@@ -48,8 +52,9 @@ export function ConnectionsRouteScreen() {
       }),
     [navigation],
   );
+  const offerPairing = Platform.OS !== "android" || canScanPairingCode();
   const openPairing = () => {
-    if (navigation.isFocused()) setPairingOpen(true);
+    if (navigation.isFocused() && offerPairing) setPairingOpen(true);
   };
   const [draftUrls, setDraftUrls] = useState<Readonly<Partial<Record<EnvironmentId, string>>>>({});
   const handleToggle = (environmentId: EnvironmentId) => {
@@ -67,18 +72,20 @@ export function ConnectionsRouteScreen() {
     });
   };
 
-  const actions = [
+  const actions: AppBarAction[] = [
     {
       accessibilityLabel: gt`Appearance settings`,
       icon: "gearshape",
       onPress: () => navigation.navigate("SettingsAppearance"),
     },
-    {
+  ];
+  if (offerPairing) {
+    actions.push({
       accessibilityLabel: gt`Add environment`,
       icon: "plus",
       onPress: openPairing,
-    },
-  ] satisfies ReadonlyArray<AppBarAction>;
+    });
+  }
 
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
@@ -166,18 +173,24 @@ export function ConnectionsRouteScreen() {
               />
             </View>
           ) : null}
-          <View className="gap-2">
-            <Button
-              fullWidth
-              icon="plus"
-              label={gt`Add Mac`}
-              onPress={openPairing}
-              tone="primary"
-            />
+          {offerPairing ? (
+            <View className="gap-2">
+              <Button
+                fullWidth
+                icon="plus"
+                label={gt`Add Mac`}
+                onPress={openPairing}
+                tone="primary"
+              />
+              <Text className="text-center text-sm leading-5 text-foreground-muted">
+                <T>Adding a Mac requires an AppShare Network QR code.</T>
+              </Text>
+            </View>
+          ) : (
             <Text className="text-center text-sm leading-5 text-foreground-muted">
-              <T>Adding a Mac requires an AppShare Network QR code.</T>
+              <PairingUnavailable />
             </Text>
-          </View>
+          )}
         </View>
         {focused ? <SavedMacMirrorSection key={savedMacsVersion} /> : null}
         {connectedEnvironments

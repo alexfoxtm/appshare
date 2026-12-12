@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import { T, msg, useGT } from "gt-react-native";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { findNodeHandle, View } from "react-native";
+import { findNodeHandle, Platform, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -19,6 +19,16 @@ import { appSharePairingErrorText } from "./pairing";
 
 const isAppShareError = Schema.is(AppShareConnection.AppShareError);
 
+export function canScanPairingCode() {
+  return PairingAnchor !== null && isAppSharePairingAvailable();
+}
+
+export function PairingUnavailable() {
+  return (
+    <T>Pairing isn't available in this build. Use a version of AppShare that supports pairing.</T>
+  );
+}
+
 /**
  * Pairs this app with a Mac through the native scan screen. There is no text
  * ingress: the QR payload, the comparison digits and the answer stay native,
@@ -29,16 +39,17 @@ export function PairEnvironmentSheet(props: {
   readonly onSaved: () => void;
 }) {
   const gt = useGT();
-  const scanAvailable = PairingAnchor !== null && isAppSharePairingAvailable();
+  const scanAvailable = canScanPairingCode();
   const scanPairingMutation = useAtomCommand(scanPairing, { reportFailure: false });
   // This mount's identity, never reused. It keys the command and rides the
   // anchor view, so a recycled Fabric tag cannot join or stand in for it.
   const [mountToken] = useState(() => newMountToken());
   const anchorRef = useRef<unknown>(null);
-  // A ref, not state: two presses in one frame must not both reach the command.
-  const scanningRef = useRef(false);
+  // Scan and Close must exclude each other even before the next render.
+  const busyRef = useRef(false);
   const mountedRef = useRef(true);
   const [anchorTag, setAnchorTag] = useState<number | null>(null);
+  const [closing, setClosing] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -58,8 +69,8 @@ export function PairEnvironmentSheet(props: {
   }, []);
 
   const scan = async () => {
-    if (!mountedRef.current || scanningRef.current || anchorTag === null) return;
-    scanningRef.current = true;
+    if (!mountedRef.current || busyRef.current || anchorTag === null) return;
+    busyRef.current = true;
     // Captured once: a tag that is lost mid-flight must not be reused.
     const anchorTagForCall = anchorTag;
     setScanning(true);
@@ -123,7 +134,7 @@ export function PairEnvironmentSheet(props: {
       }
       setError(m(msg("Pairing didn't finish. Try again.")));
     } finally {
-      scanningRef.current = false;
+      busyRef.current = false;
       if (mountedRef.current) setScanning(false);
     }
   };
@@ -134,6 +145,7 @@ export function PairEnvironmentSheet(props: {
       onClose={() => {
         if (mountedRef.current) props.onClose();
       }}
+      closing={closing}
       dismissDisabled={scanning}
     >
       <ConnectionScrollView
@@ -158,7 +170,7 @@ export function PairEnvironmentSheet(props: {
         {scanAvailable && (scanning || anchorTag !== null) ? (
           <View collapsable={false} className="gap-2">
             <Button
-              disabled={scanning}
+              disabled={scanning || closing}
               fullWidth
               icon="qrcode.viewfinder"
               label={scanning ? gt`Opening scanner` : gt`Scan your Mac's code`}
@@ -186,10 +198,7 @@ export function PairEnvironmentSheet(props: {
             {scanAvailable ? (
               <T>The scanner isn't ready. Close this sheet and try again.</T>
             ) : (
-              <T>
-                Pairing isn't available in this build. Use a version of AppShare that supports
-                pairing.
-              </T>
+              <PairingUnavailable />
             )}
           </Text>
         )}
@@ -198,6 +207,18 @@ export function PairEnvironmentSheet(props: {
             {error}
           </Text>
         )}
+        {Platform.OS === "android" ? (
+          <Button
+            fullWidth
+            label={gt`Close`}
+            disabled={scanning || closing}
+            onPress={() => {
+              if (!mountedRef.current || busyRef.current) return;
+              busyRef.current = true;
+              setClosing(true);
+            }}
+          />
+        ) : null}
       </ConnectionScrollView>
     </Sheet>
   );

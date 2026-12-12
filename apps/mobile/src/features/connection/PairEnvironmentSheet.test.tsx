@@ -6,6 +6,7 @@ import { afterAll, afterEach, expect, it, vi } from "vite-plus/test";
 import { PairEnvironmentSheet } from "./PairEnvironmentSheet";
 
 const harness = vi.hoisted(() => ({
+  platform: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
   available: false,
   anchorTag: null as unknown,
   anchorTestIDs: [] as Array<string | undefined>,
@@ -50,7 +51,7 @@ vi.mock("expo", async () => {
 vi.mock("react-native", async () => {
   const React = await import("react");
   return {
-    Platform: { OS: "ios" },
+    Platform: { OS: harness.platform },
     View: (props: { readonly children?: ReactNode }) =>
       React.createElement("div", null, props.children),
     findNodeHandle: () => harness.anchorTag,
@@ -156,7 +157,9 @@ afterEach(() => {
 it("has no text ingress and shows neutral unavailable copy when the capability is absent", () => {
   using sheet = setup();
   expect(sheet.container.querySelector("input, textarea")).toBeNull();
-  expect(sheet.container.querySelectorAll("button")).toHaveLength(0);
+  expect(
+    Array.from(sheet.container.querySelectorAll("button"), (button) => button.textContent),
+  ).toEqual(harness.platform === "android" ? ["Close"] : []);
   expect(sheet.text()).toContain("Pairing isn't available in this build.");
   expect(sheet.text()).not.toContain("Scan");
 });
@@ -198,6 +201,7 @@ it("sends the mounted tag once, disables dismissal while pending and closes on s
   // The token the command names is the one the mounted view carries.
   expect(harness.anchorTestIDs.at(-1)).toBe(harness.scanCalls[0]!.mountToken);
   expect(harness.sheetDismissDisabled.at(-1)).toBe(true);
+  if (harness.platform === "android") expect(sheet.button("Close")?.disabled).toBe(true);
 
   await act(async () => {
     resolve(registered);

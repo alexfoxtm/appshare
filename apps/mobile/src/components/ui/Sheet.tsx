@@ -20,13 +20,14 @@ export function Sheet(props: SheetProps) {
   const containerStyle = useResolveClassNames("bg-sheet");
   const screenId = useId();
   const [isOpen, setIsOpen] = useState(true);
+  const open = isOpen && !props.closing;
   const close = () => {
     if (!props.dismissDisabled) setIsOpen(false);
   };
 
   return (
     <FormSheet
-      isOpen={isOpen}
+      isOpen={open}
       detents={formSheetDetents(0.5, 0.9)}
       prefersGrabberVisible
       preventNativeDismiss={props.dismissDisabled}
@@ -47,7 +48,7 @@ export function Sheet(props: SheetProps) {
             scrollEdgeEffects={HEADER_SCROLL_EDGE_EFFECTS}
             className="flex-1 bg-sheet"
           >
-            <SheetOpenContext value={isOpen}>{props.children}</SheetOpenContext>
+            <SheetOpenContext value={open}>{props.children}</SheetOpenContext>
             <NativeHeader
               backgroundColor="rgba(0,0,0,0)"
               tintColorClassName="accent-foreground"
