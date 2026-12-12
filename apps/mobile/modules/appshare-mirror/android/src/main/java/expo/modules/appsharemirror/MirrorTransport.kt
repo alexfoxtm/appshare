@@ -30,7 +30,7 @@ enum class MirrorWireKind(val value: Int) {
   NEXT_DISPLAY(47), // out: move the Desktop to the next display
   KEYFRAME_REQUEST(44), // out: this picture was interrupted, send a keyframe
   WINDOW_PICKER(202), // out: ask for / choose from the window list
-  VIEWER_MODE_REQUEST(216), // out: mode "mirror" with display and control
+  VIEWER_MODE_REQUEST(216), // out: screen selection or Mac approval request
 }
 
 /**
@@ -99,7 +99,17 @@ data class MirrorWindowList(
    */
   val scopedWindow: Boolean?,
   val isPreOfferWaitingList: Boolean = false,
+  val singleWindow: MirrorSingleWindow? = null,
+  val launchID: String? = null,
 )
+
+sealed interface MirrorSingleWindow {
+  data object Offered : MirrorSingleWindow
+  data class Pending(val request: String) : MirrorSingleWindow
+  data class Granted(
+    val request: String, val windowId: Long, val pictureScope: String, val bundleID: String,
+  ) : MirrorSingleWindow
+}
 
 /** The host's `ViewerModes.State`: one offer generation and what it offers. */
 data class MirrorViewerModeState(
@@ -166,11 +176,19 @@ data class MirrorMirrorGrant(
  * the value is type-checked first.
  */
 fun parseMirrorWindowList(payload: ByteArray): MirrorWindowList? = try {
-  val root = JSONObject(String(payload, Charsets.UTF_8))
+  val text = payload.decodeToString(throwOnInvalidSequence = true)
+  val root = JSONObject(text)
+  val modes = root.strictObjectOrNull("viewerModes")
+  val state = modes?.let(::parseMirrorViewerModeState)
+  val single = if (modes != null && modes.has("singleWindow")) {
+    parseSingleWindow(root, modes, requireNotNull(state)).also { requireWindowJson(text, root) }
+  } else null
   MirrorWindowList(
     macName = root.strictString("macName"),
     windows = parseMirrorWindows(root.getJSONArray("windows")),
-    viewerModes = root.strictObjectOrNull("viewerModes")?.let(::parseMirrorViewerModeState),
+    viewerModes = state,
+    singleWindow = single,
+    launchID = if (single != null && root.has("launchID")) root.uuid("launchID") else null,
     locked = root.strictBooleanOrNull("locked"),
     offConsole = root.strictBooleanOrNull("offConsole"),
     scopedWindow = root.strictBooleanOrNull("scopedWindow"),
@@ -184,6 +202,112 @@ fun parseMirrorWindowList(payload: ByteArray): MirrorWindowList? = try {
   )
 } catch (_: Exception) {
   null
+}
+
+// Android's JSONObject accepts duplicate names, comments, unquoted strings and trailing data.
+// Match the negotiated shape back to its wire tokens, including each object's exact member count.
+private val windowString = Regex(""""(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*+"""")
+
+private fun requireWindowJson(text: String, root: JSONObject) {
+  var offset = 0
+  fun whitespace() {
+    while (offset < text.length && text[offset] in " \t\r\n") offset++
+  }
+  fun consume(token: String) {
+    whitespace()
+    require(text.startsWith(token, offset))
+    offset += token.length
+  }
+  fun stringToken(): String {
+    whitespace()
+    val token = requireNotNull(windowString.matchAt(text, offset))
+    offset = token.range.last + 1
+    return token.value
+  }
+  fun checkValue(value: Any, depth: Int) {
+    require(depth <= 4)
+    when (value) {
+      is JSONObject -> {
+        consume("{")
+        repeat(value.length()) {
+          if (it > 0) consume(",")
+          val key = org.json.JSONTokener(stringToken()).nextValue() as String
+          consume(":")
+          checkValue(value.get(key), depth + 1)
+        }
+        consume("}")
+      }
+      is JSONArray -> {
+        consume("[")
+        repeat(value.length()) {
+          if (it > 0) consume(",")
+          checkValue(value.get(it), depth + 1)
+        }
+        consume("]")
+      }
+      is String -> stringToken()
+      is Int, is Long, is Boolean -> consume(value.toString())
+      else -> throw IllegalArgumentException("window value")
+    }
+  }
+  checkValue(root, 0)
+  whitespace()
+  require(offset == text.length)
+}
+
+private val singleWindowFields = setOf(
+  "macName", "windows", "active", "scopedWindow", "viewerModes", "locked", "offConsole",
+  "launchID", "hostVersion", "protocol",
+)
+
+private fun JSONObject.uuid(key: String) = strictString(key).also { require(MirrorMirrorGrant.isDisplayID(it)) }
+
+// Android's JSONObject.getLong also accepts strings and truncates floating point numbers.
+private fun JSONObject.positiveInteger(key: String, maximum: Long): Long {
+  val value = get(key)
+  require(value is Int || value is Long)
+  return (value as Number).toLong().also { require(it in 1L..maximum) }
+}
+
+private fun parseSingleWindow(root: JSONObject, modes: JSONObject, state: MirrorViewerModeState): MirrorSingleWindow {
+  require(root.keys().asSequence().all { it in singleWindowFields })
+  require(root.opt("scopedWindow") == true)
+  for (flag in listOf("locked", "offConsole")) require(!root.has(flag) || root.get(flag) == false)
+  if (root.has("protocol")) root.positiveInteger("protocol", Int.MAX_VALUE.toLong())
+  if (root.has("hostVersion")) root.strictString("hostVersion")
+  require(MirrorMirrorGrant.isDisplayID(state.generation))
+  require("windows" in state.offered && state.offered.distinct() == state.offered)
+  require(state.offered.all { it == "mirror" || it == "windows" })
+  val single = modes.getJSONObject("singleWindow")
+  require(single.get("version") == 1)
+  val active = root.getJSONObject("active")
+  val windows = root.getJSONArray("windows")
+  require(active.length() == 1)
+  val phase = single.strictString("phase")
+  if (phase != "granted") {
+    require(modes.length() == 3 && windows.length() == 0 && active.getJSONObject("none").length() == 0)
+    if (phase == "offered") {
+      require(single.length() == 2)
+      return MirrorSingleWindow.Offered
+    }
+    require(phase == "pending" && single.length() == 3)
+    val request = single.uuid("request")
+    require(request != state.generation)
+    return MirrorSingleWindow.Pending(request)
+  }
+  require(modes.length() == 4 && state.active == "windows" && single.length() == 5)
+  val request = single.uuid("request")
+  val scope = single.uuid("pictureScope")
+  require(request != state.generation && scope != request && scope != state.generation)
+  val id = single.positiveInteger("windowId", 0xffff_ffffL)
+  val source = active.getJSONObject("window")
+  require(source.length() == 1 && source.positiveInteger("_0", 0xffff_ffffL) == id)
+  require(windows.length() == 1)
+  val info = windows.getJSONObject(0)
+  require(info.length() == 6 && info.positiveInteger("id", 0xffff_ffffL) == id)
+  info.positiveInteger("width", Int.MAX_VALUE.toLong())
+  info.positiveInteger("height", Int.MAX_VALUE.toLong())
+  return MirrorSingleWindow.Granted(request, id, scope, info.strictString("bundleID"))
 }
 
 private fun parseMirrorWindows(array: JSONArray): List<MirrorWindow> =
@@ -259,6 +383,10 @@ data class MirrorViewerModeRequest(
 ) {
   fun payload(): ByteArray {
     val json = JSONObject().put("generation", generation).put("mode", mode)
+    if (mode == "windows") {
+      require(display == null && control == null)
+      json.put("singleWindow", 1)
+    }
     if (display != null) json.put("display", display)
     if (control != null) json.put("control", control)
     return json.toString().toByteArray(Charsets.UTF_8)

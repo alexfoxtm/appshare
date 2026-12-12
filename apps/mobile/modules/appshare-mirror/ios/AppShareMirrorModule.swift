@@ -199,6 +199,11 @@ public final class AppShareMirrorModule: Module {
             try await self.session.shareScreen(
               displayId: selection["displayId"] as? String, expectedOwner: owner, focus: focus,
               isAppActive: { UIApplication.shared.applicationState == .active })
+          case "macWindow":
+            guard selection.count == 1 else { throw MirrorModuleError.notOffered }
+            try await self.session.shareMacWindow(
+              expectedOwner: owner, focus: focus,
+              isAppActive: { UIApplication.shared.applicationState == .active })
           case "windowId":
             guard let windowId = selection["windowId"] as? Int else {
               throw MirrorModuleError.notOffered
@@ -483,9 +488,11 @@ public final class AppShareMirrorModule: Module {
       "canControl": sources.canControl,
     ]
     if let displayId = sources.displayId { screen["currentDisplayId"] = displayId }
+    var window: [String: Any] = ["offered": sources.windowOffered]
+    if sources.macApproval { window["macApproval"] = true }
     return [
       "screen": screen,
-      "window": ["offered": sources.windowOffered] as [String: Any],
+      "window": window,
       "siblings": [[String: Any]](),
     ]
   }

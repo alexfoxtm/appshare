@@ -16,7 +16,13 @@ import java.util.concurrent.Executor
 
 /** Explicitly started native browse. All listener ownership lives on the supplied handler. */
 internal object AndroidLanBrowse {
-  enum class State { IDLE, BROWSING, PLATFORM_UNAVAILABLE, NETWORK_UNAVAILABLE, CLOSED }
+  enum class State { IDLE, BROWSING, PLATFORM_UNAVAILABLE, NETWORK_UNAVAILABLE, LOCAL_DENIED, CLOSED }
+
+  // NsdManager.FAILURE_PERMISSION_DENIED is absent from the API 36 compile stubs.
+  private const val FAILURE_PERMISSION_DENIED = 7
+
+  fun nsdFailure(errorCode: Int) =
+    if (errorCode == FAILURE_PERMISSION_DENIED) State.LOCAL_DENIED else State.PLATFORM_UNAVAILABLE
 
   // Scoped discovery and Network attribution are API 33. The callback registration,
   // unregister and address list need API 34 or extension 7. R1 uses platform API 34.
@@ -200,7 +206,7 @@ internal object AndroidLanBrowse {
       RouteLease.snapshot(this, deliver)
     }
 
-    fun start() {
+    fun start(localAccessDenied: () -> Boolean = { false }) {
       if (supportsAttribution(Build.VERSION.SDK_INT)) store.refreshOwners()
       handler.post {
         if (state == State.CLOSED) return@post
@@ -208,24 +214,30 @@ internal object AndroidLanBrowse {
           state = State.PLATFORM_UNAVAILABLE
           return@post
         }
-        startScoped()
+        startScoped(localAccessDenied)
       }
     }
 
     @TargetApi(34)
-    private fun startScoped() {
+    private fun startScoped(localAccessDenied: () -> Boolean) {
       retire(State.NETWORK_UNAVAILABLE)
       val network = currentNetwork(connectivity) ?: return
       val route = observe(connectivity, network) ?: return
       if (wifiOnly && route.kind != "wifi") return
       if (!routeIsCurrent(route)) return
+      if (localAccessDenied()) {
+        state = State.LOCAL_DENIED
+        return
+      }
       observed = route
       val gen = session.start()
       generation = gen
       seenOwners = store.currentOwners().filter { it.isCurrent }
       val listener = object : NsdManager.DiscoveryListener {
         override fun onDiscoveryStarted(serviceType: String?) = Unit
-        override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) = networkLost(gen)
+        override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {
+          if (gen == generation) retire(nsdFailure(errorCode))
+        }
         override fun onDiscoveryStopped(serviceType: String?) = networkLost(gen)
         override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) = Unit
 
@@ -266,11 +278,17 @@ internal object AndroidLanBrowse {
       try {
         connectivity.registerDefaultNetworkCallback(callback, handler)
         monitor = callback
+      } catch (_: RuntimeException) {
+        return retire(State.PLATFORM_UNAVAILABLE)
+      }
+      try {
         nsd.discoverServices(LanBrowseSeam.SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, network, executor, listener)
         discovery = listener
         state = State.BROWSING
+      } catch (_: SecurityException) {
+        retire(State.LOCAL_DENIED)
       } catch (_: RuntimeException) {
-        networkLost(gen)
+        retire(State.PLATFORM_UNAVAILABLE)
       }
     }
 
@@ -439,6 +457,10 @@ internal object AndroidLanBrowse {
         override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
           if (owns()) {
             registrations.finish(key, this)
+            if (nsdFailure(errorCode) == State.LOCAL_DENIED) {
+              cancelExpiry(row)
+              return retire(State.LOCAL_DENIED)
+            }
             parkForRetry(key, row, route, gen)
           } else {
             registrations.finishRetiring(this)
@@ -497,16 +519,19 @@ internal object AndroidLanBrowse {
       registrations.add(key, callback)
       try {
         nsd.registerServiceInfoCallback(info, executor, callback)
-        row.expiry = Runnable {
-          if (gen == generation && registrations.owns(key, callback)) {
-            parkForRetry(key, row, route, gen)
-            pump()
-          }
-        }.also { handler.postDelayed(it, row.retryBudget.timeoutMillis) }
+      } catch (_: SecurityException) {
+        registrations.finish(key, callback)
+        return retire(State.LOCAL_DENIED)
       } catch (_: RuntimeException) {
         registrations.finish(key, callback)
-        parkForRetry(key, row, route, gen)
+        return parkForRetry(key, row, route, gen)
       }
+      row.expiry = Runnable {
+        if (gen == generation && registrations.owns(key, callback)) {
+          parkForRetry(key, row, route, gen)
+          pump()
+        }
+      }.also { handler.postDelayed(it, row.retryBudget.timeoutMillis) }
     }
 
     private fun cancelExpiry(row: Row) {

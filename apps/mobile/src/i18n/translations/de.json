@@ -14269,5 +14269,20 @@
   "4ef437f5e3745e28": "Der Mac bietet derzeit keine Bildschirmspiegelung an.",
   "9802d4e51d878b81": "Prüfe, ob dein Mac entsperrt ist, und versuche es erneut.",
   "e60dd9d3609dfc68": "Die Verbindungsprotokolle stimmen nicht überein. Aktualisiere AppShare auf beiden Geräten und versuche es erneut.",
-  "fc165928077df8d9": "Steuerelemente anzeigen"
+  "fc165928077df8d9": "Steuerelemente anzeigen",
+  "8fcfbb28f982d0c9": "Ein Fenster vom Mac anfordern",
+  "812b84817a67ffa9": "Warten auf Freigabe am Mac…",
+  "aaed7473fa27f4f7": "Fenster",
+  "495ad56948fb0648": "Mac-Fenster",
+  "4458c35a6c091ab0": ["Mac-Fenster, ", ["title"]],
+  "bdf905f8063ea45e": "1. Öffne auf dem Mac AppShare → Pair Device… Kein Konto erforderlich.",
+  "25f5bb8664dd45f6": "2. Verbinde dich mit demselben WLAN wie dein Mac. Erlaube den Zugriff auf das lokale Netzwerk, wenn du dazu aufgefordert wirst.",
+  "3f25668d2bc9a629": "2. Verbinde dich mit demselben WLAN wie dein Mac. Erlaube den Zugriff auf Geräte in der Nähe, wenn du dazu aufgefordert wirst.",
+  "a97f04a65e61345f": "3. Wähle deinen Mac aus und tippe dann auf QR-Code des Mac scannen. Erlaube den Kamerazugriff, um den Code zu scannen.",
+  "e278a8c6b029040c": "4. Bestätige auf beiden Geräten nur, wenn die Ziffern übereinstimmen. Tippe in Gespeicherte Macs auf Bildschirm ansehen.",
+  "10bbb615f6bccdb7": "Prüfe das WLAN und erlaube, falls aufgeführt, Geräte in der Nähe in den Berechtigungen von AppShare. Tippe dann erneut auf Macs in der Nähe suchen.",
+  "3681d79bdd1db6a3": "Die Einstellungen konnten nicht geöffnet werden. Öffne die Geräteeinstellungen und wähle AppShare.",
+  "b66e14ee54c67c2b": "Öffne in den Einstellungen AppShare → Berechtigungen → Geräte in der Nähe → Erlauben. Tippe dann auf Macs in der Nähe suchen.",
+  "973fd2716e0d81ae": "Aktiviere in den Einstellungen Lokales Netzwerk für AppShare. Tippe dann auf Macs in der Nähe suchen.",
+  "13b977e630eb5b89": "QR-Code von AppShare Network scannen"
 }

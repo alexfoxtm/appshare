@@ -36,7 +36,15 @@ function discoveryStatus(gt: ReturnType<typeof useGT>, snapshot: HomeDiscoverySn
   }
 }
 
-export function HomeDiscoverySection({ onUpdate }: { readonly onUpdate: () => void }) {
+export function HomeDiscoverySection({
+  pairingOpen,
+  onUpdate,
+  onPolicyDenied,
+}: {
+  readonly pairingOpen: boolean;
+  readonly onUpdate: () => void;
+  readonly onPolicyDenied: (denied: boolean) => void;
+}) {
   const gt = useGT();
   const navigation = useNavigation();
   const [snapshot, setSnapshot] = useState<HomeDiscoverySnapshot | null>(null);
@@ -55,7 +63,10 @@ export function HomeDiscoverySection({ onUpdate }: { readonly onUpdate: () => vo
       const previous = current;
       current = null;
       previous?.dispose?.();
-      if (mounted) setSnapshot(null);
+      if (mounted) {
+        setSnapshot(null);
+        onPolicyDenied(false);
+      }
     };
     const start = () => {
       if (!mounted || current || !navigation.isFocused() || AppState.currentState !== "active")
@@ -76,6 +87,7 @@ export function HomeDiscoverySection({ onUpdate }: { readonly onUpdate: () => vo
           if (current !== owner || !navigation.isFocused() || AppState.currentState !== "active")
             return;
           setSnapshot(next);
+          onPolicyDenied(next.phase === "policyDenied");
           // Unlock can restore the saved Home identity without changing any nearby names.
           onUpdate();
         });
@@ -100,21 +112,28 @@ export function HomeDiscoverySection({ onUpdate }: { readonly onUpdate: () => vo
       reader.remove();
       stop();
     };
-  }, [navigation, onUpdate]);
+  }, [navigation, onPolicyDenied, onUpdate]);
 
   const status = snapshot && discoveryStatus(gt, snapshot);
   const announcement = snapshot?.phase === "searching" ? null : status;
+  const handled = useRef<string | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- iOS ignores live regions, so announce only committed status changes
   useLayoutEffect(() => {
+    // The sheet owns feedback while it covers discovery. Do not replay its status on dismissal.
+    if (!announcement || pairingOpen) {
+      handled.current = announcement;
+      return;
+    }
     if (
-      announcement &&
+      handled.current !== announcement &&
       (readerOverride.current ?? initialReaderEnabled) &&
       navigation.isFocused() &&
       AppState.currentState === "active"
     ) {
+      handled.current = announcement;
       AccessibilityInfo.announceForAccessibility(announcement);
     }
-  }, [announcement, initialReaderEnabled, navigation]);
+  }, [announcement, initialReaderEnabled, navigation, pairingOpen]);
 
   if (!snapshot) return null;
   const names = snapshot.phase === "ready" ? snapshot.names.filter(isDisplayName) : [];

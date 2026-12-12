@@ -14077,5 +14077,20 @@
   "4ef437f5e3745e28": "Mac-datorn erbjuder inte skärmdubblering just nu.",
   "9802d4e51d878b81": "Kontrollera att din Mac är upplåst och försök igen.",
   "e60dd9d3609dfc68": "Anslutningsprotokollen stämmer inte överens. Uppdatera AppShare på båda enheterna och försök igen.",
-  "fc165928077df8d9": "Visa kontroller"
+  "fc165928077df8d9": "Visa kontroller",
+  "8fcfbb28f982d0c9": "Begär ett fönster från Mac-datorn",
+  "812b84817a67ffa9": "Väntar på godkännande på Mac-datorn…",
+  "aaed7473fa27f4f7": "Fönster",
+  "495ad56948fb0648": "Mac-fönster",
+  "4458c35a6c091ab0": ["Mac-fönster, ", ["title"]],
+  "bdf905f8063ea45e": "1. Öppna AppShare → Pair Device… på Macen. Inget konto behövs.",
+  "25f5bb8664dd45f6": "2. Anslut till samma wifi som Macen. Tillåt åtkomst till det lokala nätverket om du tillfrågas.",
+  "3f25668d2bc9a629": "2. Anslut till samma wifi som Macen. Tillåt enheter i närheten om du tillfrågas.",
+  "a97f04a65e61345f": "3. Välj din Mac och tryck sedan på Skanna Macens QR-kod. Tillåt kameraåtkomst för att skanna koden.",
+  "e278a8c6b029040c": "4. Bekräfta på båda enheterna endast om siffrorna stämmer. Tryck på Visa skärm under Sparade Mac-datorer.",
+  "10bbb615f6bccdb7": "Kontrollera wifi och tillåt, om det visas, enheter i närheten i AppShares behörigheter. Tryck sedan på Sök efter Mac-datorer i närheten igen.",
+  "3681d79bdd1db6a3": "Det gick inte att öppna Inställningar. Öppna enhetens inställningar och välj AppShare.",
+  "b66e14ee54c67c2b": "Öppna AppShare → Behörigheter → Enheter i närheten → Tillåt i Inställningar. Tryck sedan på Sök efter Mac-datorer i närheten.",
+  "973fd2716e0d81ae": "Slå på Lokalt nätverk för AppShare i Inställningar. Tryck sedan på Sök efter Mac-datorer i närheten.",
+  "13b977e630eb5b89": "Skanna QR-koden från AppShare Network"
 }

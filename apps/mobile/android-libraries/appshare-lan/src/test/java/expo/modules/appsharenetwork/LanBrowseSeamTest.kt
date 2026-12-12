@@ -1,5 +1,6 @@
 package expo.modules.appsharenetwork
 
+import android.app.AppOpsManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -17,6 +18,20 @@ import sill.protocol.RecognitionTag
  * the service-name unescape.
  */
 class LanBrowseSeamTest {
+  @Test fun legacyAccessNeedsEvidenceBeyondThePermissionBit() {
+    assertEquals("unknown", LanEnrollment.accessStatus(36, false, AppOpsManager.MODE_DEFAULT))
+    assertEquals("unknown", LanEnrollment.accessStatus(36, true, null))
+    assertEquals("granted", LanEnrollment.accessStatus(36, true, AppOpsManager.MODE_ALLOWED))
+  }
+
+  @Test fun localDenialIsDistinctFromOtherDiscoveryFailures() {
+    assertEquals("denied", LanEnrollment.accessStatus(36, false, AppOpsManager.MODE_IGNORED))
+    assertEquals("denied", LanEnrollment.accessStatus(36, true, AppOpsManager.MODE_ERRORED))
+    assertEquals("denied", LanEnrollment.accessStatus(37, false, AppOpsManager.MODE_DEFAULT))
+    assertEquals(AndroidLanBrowse.State.LOCAL_DENIED, AndroidLanBrowse.nsdFailure(7))
+    assertEquals(AndroidLanBrowse.State.PLATFORM_UNAVAILABLE, AndroidLanBrowse.nsdFailure(0))
+  }
+
   @Test fun registrationReplacementIgnoresLateCallbacksAndHoldsRetiringSlot() {
     assertTrue(!AndroidLanBrowse.supportsAttribution(33))
     assertTrue(AndroidLanBrowse.supportsAttribution(34))

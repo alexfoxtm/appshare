@@ -62,6 +62,7 @@ export function ConnectionsRouteScreen() {
   const insets = useSafeAreaInsets();
   const [expandedId, setExpandedId] = useState<EnvironmentId | null>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
+  const [policyDenied, setPolicyDenied] = useState(false);
   const pinIntent = useRef<PinIntent | null>(null);
   const [pinFailure, setPinFailure] = useState<PinIntent | null>(null);
   const focused = useIsFocused();
@@ -73,6 +74,7 @@ export function ConnectionsRouteScreen() {
       pinIntent.current = null;
       setPinFailure(null);
       setPairingOpen(false);
+      setPolicyDenied(false);
       refreshSavedMacs();
     });
     return () => {
@@ -242,7 +244,9 @@ export function ConnectionsRouteScreen() {
                 tone="primary"
               />
               <Text className="text-center text-sm leading-5 text-foreground-muted">
-                {local ? gt`Pair over Wi-Fi` : gt`Wi-Fi pairing is unavailable in this build.`}
+                {local
+                  ? gt`On your Mac, open AppShare → Pair Device… No account needed.`
+                  : gt`Wi-Fi pairing is unavailable in this build.`}
               </Text>
             </View>
           ) : (
@@ -255,7 +259,11 @@ export function ConnectionsRouteScreen() {
           <SavedMacMirrorSection key={savedMacsVersion} refreshVersion={discoveryVersion} />
         ) : null}
         {focused && Platform.OS === "ios" ? (
-          <HomeDiscoverySection onUpdate={refreshAfterDiscovery} />
+          <HomeDiscoverySection
+            pairingOpen={pairingOpen}
+            onUpdate={refreshAfterDiscovery}
+            onPolicyDenied={setPolicyDenied}
+          />
         ) : null}
         {connectedEnvironments
           .filter((environment) => environment.connectionState === "connected")
@@ -274,6 +282,7 @@ export function ConnectionsRouteScreen() {
       </ConnectionScrollView>
       {focused && pairingOpen ? (
         <PairEnvironmentSheet
+          policyDenied={policyDenied}
           onSaved={refreshSavedMacs}
           onClose={() => {
             setPairingOpen(false);

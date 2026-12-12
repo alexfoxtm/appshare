@@ -1,9 +1,12 @@
 package expo.modules.appsharenetwork
 
+import android.app.AppOpsManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.nsd.NsdManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import sill.protocol.DeviceIdentity
@@ -14,6 +17,34 @@ import java.io.IOException
 
 /** Only a live attributed resolver result can construct an enrollment channel. */
 class LanEnrollment(context: Context) : AutoCloseable {
+  companion object {
+    const val LOCAL_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
+
+    fun localNetworkAccess(context: Context): String {
+      if (Build.VERSION.SDK_INT < 37) return "unknown"
+      return try {
+        val granted = context.checkSelfPermission(LOCAL_PERMISSION) == PackageManager.PERMISSION_GRANTED
+        val op = AppOpsManager.permissionToOp(LOCAL_PERMISSION)
+        val mode = op?.let {
+          context.getSystemService(AppOpsManager::class.java)
+            ?.checkOpNoThrow(it, context.applicationInfo.uid, context.packageName)
+        }
+        accessStatus(context.applicationInfo.targetSdkVersion, granted, mode)
+      } catch (_: RuntimeException) {
+        "unknown"
+      }
+    }
+
+    internal fun accessStatus(target: Int, granted: Boolean, mode: Int?): String = when {
+      mode == AppOpsManager.MODE_IGNORED || mode == AppOpsManager.MODE_ERRORED -> "denied"
+      // Legacy targets can inherit access through INTERNET despite a missing explicit grant.
+      !granted -> if (target >= 37) "denied" else "unknown"
+      mode == AppOpsManager.MODE_ALLOWED || mode == AppOpsManager.MODE_DEFAULT -> "granted"
+      else -> "unknown"
+    }
+  }
+
+  private val application = context.applicationContext
   private val browser = AndroidLanBrowse.Browser(
     checkNotNull(context.getSystemService(ConnectivityManager::class.java)),
     checkNotNull(context.getSystemService(NsdManager::class.java)),
@@ -23,9 +54,14 @@ class LanEnrollment(context: Context) : AutoCloseable {
     }, wifiOnly = true, enrolling = true,
   )
 
-  fun start() = browser.start()
+  fun start() = browser.start { localNetworkAccess(application) == "denied" }
   fun services() = browser.services()
-  val unavailable get() = browser.state == AndroidLanBrowse.State.NETWORK_UNAVAILABLE
+  val failureCode get() = when (browser.state) {
+    AndroidLanBrowse.State.LOCAL_DENIED -> "local-denied"
+    AndroidLanBrowse.State.NETWORK_UNAVAILABLE -> "no-wifi"
+    AndroidLanBrowse.State.PLATFORM_UNAVAILABLE -> "unavailable"
+    else -> null
+  }
   override fun close() = browser.close()
 
   class Service internal constructor(

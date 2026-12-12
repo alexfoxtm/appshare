@@ -89,6 +89,9 @@ final class MirrorPictureSurface: UIView {
   private func drainCommits() {
     if driver.drainTurn({ commit in
       guard session?.isCurrent(owner: commit.grant.owner) == true, driver.checkCommit(commit) else { return }
+      if commit.grant.windowId != nil, session?.pictureGrant(owner: commit.grant.owner) != commit.grant {
+        return
+      }
       setPictureContents(commit.image)
       driver.confirmCommit(commit)
       reevaluateReady()

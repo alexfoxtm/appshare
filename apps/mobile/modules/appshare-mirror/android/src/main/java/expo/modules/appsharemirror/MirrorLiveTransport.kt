@@ -76,6 +76,7 @@ internal data class MirrorNegotiatedHello(
     put("protocol", protocolVersion)
     put("device", device)
     put("viewerModes", 1)
+    put("singleWindow", 1)
   }.toString().toByteArray(Charsets.UTF_8)
 }
 

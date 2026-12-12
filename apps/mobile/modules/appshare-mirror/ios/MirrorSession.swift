@@ -27,6 +27,7 @@ final class MirrorSession {
     var canControl = false
     var inputPaused = false
     var windowOffered = false
+    var macApproval = false
   }
 
   var connection: Connection = .idle {
@@ -53,11 +54,7 @@ final class MirrorSession {
   var transport: MirrorTransport?
   let decoder: MirrorFrameDecoder
 
-  struct PictureGrant: Equatable {
-    let owner: Int
-    let generation: Int
-    let scope: String
-  }
+  typealias PictureGrant = MirrorPictureGrantTag
 
   private struct PendingShare {
     let id: UUID
@@ -120,6 +117,7 @@ final class MirrorSession {
   private var pendingShare: PendingShare?
   private var pendingRegrant: PendingRegrant?
   private var runningPicture: PictureGrant?
+  private var windowFocus: MirrorRouteFocus?
   private var pictureSequence: UInt64?
   private var windowList: MirrorWindowList?
   private let offerNow: () -> ContinuousClock.Instant
@@ -354,6 +352,7 @@ final class MirrorSession {
         offerWait = (deadline, timeout)
       }
       connection = .connected(macId: macId, macName: macName, route: "nearby")
+      if windowList?.viewerModes?.singleWindow != nil { publishSources() }
       return .success(["macId": macId, "macName": macName])
     } catch {
       guard connectEpoch == owner else { return .failure(admission?.failure ?? .superseded) }
@@ -388,10 +387,12 @@ final class MirrorSession {
   }
 
   func disconnect(expectedEpoch: Int? = nil) async {
+    guard windowFocus == nil || expectedEpoch != nil else { return }
     await closeConnection(expectedEpoch: expectedEpoch, reason: "userDisconnected")?.value
   }
 
   func stopSharing(expectedEpoch: Int? = nil) async {
+    guard windowFocus == nil || expectedEpoch != nil else { return }
     guard pendingShare != nil || runningPicture != nil else { return }
     await closeConnection(expectedEpoch: expectedEpoch, reason: "userDisconnected")?.value
   }
@@ -445,6 +446,7 @@ final class MirrorSession {
     reservedGeneration = nil
     let hadPicture = lastFrame != nil
     runningPicture = nil
+    windowFocus = nil
     _ = updatePictureBinding?(nil)
     lastFrame = nil
     pictureSequence = nil
@@ -468,10 +470,17 @@ final class MirrorSession {
   private func receive(_ inbound: MirrorInbound) {
     guard inbound.kind == .windowList, isCurrent(owner: inbound.owner) else { return }
     let list = try? JSONDecoder().decode(MirrorWindowList.self, from: inbound.payload)
-    let eligibility = list.map(mirrorEligibility) ?? MirrorEligibility()
     // The deadline also fences a late offer queued ahead of the timeout on MainActor.
     if expireOfferWait(owner: inbound.owner) { return }
-    guard let modes = list?.viewerModes, eligibility.share == .viewerMode else {
+    if windowFocus != nil {
+      if !applyWindowState(list, owner: inbound.owner) {
+        closeConnection(expectedEpoch: inbound.owner, reason: "refused", error: .notOffered)
+      }
+      return
+    }
+    let single = list?.viewerModes?.singleWindow
+    let eligible = single.map { $0.phase == .offered } ?? (list.map(mirrorEligibility)?.share == .viewerMode)
+    guard let modes = list?.viewerModes, eligible else {
       // A view-only owner retains its first offer until retirement. An empty
       // catalog after that point withdraws the offer, even before a press.
       let first = viewOnly && windowList == nil && pendingShare == nil && runningPicture == nil
@@ -497,9 +506,61 @@ final class MirrorSession {
     if modes.generation != reservedGeneration { reservedGeneration = nil }
     applyHostState(modes, owner: inbound.owner)
     guard isCurrent(owner: inbound.owner) else { return }
+    publishSources()
+  }
+
+  private var canRequestWindow: Bool {
+    guard viewOnly, link != nil, updatePictureBinding != nil, case .connected = connection,
+      pendingShare == nil, pendingRegrant == nil, runningPicture == nil,
+      windowFocus == nil, windowList?.viewerModes?.singleWindow?.phase == .offered,
+      reservedGeneration != windowList?.viewerModes?.generation
+    else { return false }
+    return connectionOwner.withLock { owner in
+      owner.routeAttempt != nil && owner.admission != nil && owner.admission?.failure == nil
+        && owner.selection?.current() == true
+    }
+  }
+
+  private func publishSources() {
+    guard let windowList, windowFocus == nil else { return }
+    let eligibility = mirrorEligibility(windowList)
     sources = Sources(
-      screenOffered: true, displayId: eligibility.displayId, displays: eligibility.displays,
-      canControl: !viewOnly && eligibility.canControl, inputPaused: !viewOnly && eligibility.inputPaused)
+      screenOffered: eligibility.share == .viewerMode, displayId: eligibility.displayId,
+      displays: eligibility.displays, canControl: !viewOnly && eligibility.canControl,
+      inputPaused: !viewOnly && eligibility.inputPaused, macApproval: canRequestWindow)
+  }
+
+  private func applyWindowState(_ list: MirrorWindowList?, owner: Int) -> Bool {
+    guard let list, let single = list.viewerModes?.singleWindow,
+      let previous = windowList, previous.launchID == list.launchID,
+      windowFocus?.isActive == true, let request = single.request
+    else { return false }
+
+    if let accepted = pendingShare?.grant ?? runningPicture {
+      guard single.phase == .granted, request == accepted.request,
+        single.windowId == accepted.windowId, single.pictureScope == accepted.scope,
+        list.windows.first?.bundleID == previous.windows.first?.bundleID,
+        pictureGrant(owner: owner) == accepted
+      else { return false }
+      windowList = list
+      return true
+    }
+
+    guard let pending = pendingShare, pending.sent, pending.request.singleWindow == 1,
+      request == pending.request.generation, offerNow() < pending.deadline
+    else { return false }
+    if single.phase == .pending {
+      windowList = list
+      return true
+    }
+    guard previous.viewerModes?.singleWindow?.phase == .pending,
+      single.phase == .granted, let scope = single.pictureScope, let id = single.windowId
+    else { return false }
+    let grant = PictureGrant(owner: owner, generation: pending.generation, scope: scope,
+      request: request, windowId: id)
+    windowList = list
+    pendingShare?.grant = grant
+    return updatePictureBinding?(grant) == true
   }
 
   private func applyHostState(_ modes: MirrorViewerModeState, owner: Int) {
@@ -578,7 +639,7 @@ final class MirrorSession {
       if let failure = connectionOwner.withLock({ $0.admission?.failure }) { throw failure }
       guard !viewOnly || control != true else { throw MirrorModuleError.notOffered }
       guard link != nil else { throw MirrorModuleError.notConnected }
-      guard pendingShare?.grant == nil else { throw MirrorModuleError.notOffered }
+      guard windowFocus == nil, pendingShare?.grant == nil else { throw MirrorModuleError.notOffered }
       guard let list = windowList, mirrorEligibility(list).share == .viewerMode,
         var request = mirrorViewerModeRequest(windowList: list, displayId: displayId, control: control ?? false),
         reservedGeneration != request.generation
@@ -597,6 +658,24 @@ final class MirrorSession {
         beginShare(id, request: request, payload: payload,
           focus: focus, isAppActive: isAppActive, continuation: continuation)
       }
+    }
+  }
+
+  func shareMacWindow(
+    expectedOwner: String, focus: MirrorRouteFocus, isAppActive: @escaping @MainActor () -> Bool
+  ) async throws {
+    try await performShareOperation { id, continuation in
+      guard focus.isActive, isAppActive() else { throw MirrorModuleError.cancelled }
+      guard ownerToken == expectedOwner, case let .connected(macId, _, _) = connection,
+        macId == focus.macId else { throw MirrorModuleError.superseded }
+      guard canRequestWindow, let generation = windowList?.viewerModes?.generation
+      else { throw MirrorModuleError.notOffered }
+      let request = MirrorViewerModeRequest(generation: generation, mode: "windows", singleWindow: 1)
+      let payload = try JSONEncoder().encode(request)
+      windowFocus = focus
+      reservedGeneration = generation
+      beginShare(id, request: request, payload: payload, focus: focus, isAppActive: isAppActive,
+        continuation: continuation)
     }
   }
 
@@ -634,11 +713,16 @@ final class MirrorSession {
   }
 
   func retireRouteFocus(_ focus: MirrorRouteFocus) {
+    if windowFocus === focus {
+      closeConnection(expectedEpoch: connectEpoch, reason: "userDisconnected")
+      return
+    }
     if let pending = pendingShare, pending.focus === focus, !pending.sent {
       if reservedGeneration == pending.request.generation { reservedGeneration = nil }
       settleShare(.cancelled)
       if runningPicture == nil { share = .none }
       else { enqueueViewport(replay: true) }
+      publishSources()
     }
     if let pending = pendingRegrant, pending.focus === focus, !pending.sent {
       settleRegrant(.cancelled)
@@ -654,7 +738,8 @@ final class MirrorSession {
     settleShare(.superseded)
     shareGeneration += 1
     let owner = connectEpoch
-    let deadline = ContinuousClock.now + .seconds(10)
+    let window = request.singleWindow == 1
+    let deadline = window ? offerNow() + .seconds(65) : ContinuousClock.now + .seconds(10)
     let timeout = Task { @MainActor [weak self] in
       do { try await ContinuousClock().sleep(until: deadline) } catch { return }
       guard let self, let pending = self.pendingShare, pending.id == id else { return }
@@ -667,10 +752,12 @@ final class MirrorSession {
     pendingShare = PendingShare(
       id: id, generation: shareGeneration, request: request,
       deadline: deadline, continuation: continuation, timeout: timeout, focus: focus)
-    if runningPicture == nil { share = .starting(target: "screen") }
+    if window { sources = Sources() }
+    else if sources.macApproval { sources.macApproval = false }
+    if runningPicture == nil { share = .starting(target: window ? "window" : "screen") }
     enqueueWrite(.viewerModeRequest, payload: payload, focus: focus, isAppActive: isAppActive, authorize: { session, committing in
       guard let pending = session.pendingShare, pending.id == id, !pending.sent,
-        ContinuousClock.now < pending.deadline,
+        (window ? session.offerNow() : ContinuousClock.now) < pending.deadline,
         pending.request.generation == session.windowList?.viewerModes?.generation
       else { return false }
       if committing { session.pendingShare?.sent = true }
@@ -782,10 +869,17 @@ final class MirrorSession {
   /// The adapter may tag new media only with a grant from this owner; the
   /// surface acknowledges that exact tag after accepting a decoded pixel.
   func pictureGrant(owner: Int) -> PictureGrant? {
-    guard isCurrent(owner: owner), link != nil,
-      let modes = windowList?.viewerModes, modes.active == "mirror",
-      let scope = modes.mirror?.pictureScope
-    else { return nil }
+    guard isCurrent(owner: owner), link != nil, let modes = windowList?.viewerModes else { return nil }
+    if let windowFocus {
+      guard windowFocus.isActive, let single = modes.singleWindow, single.phase == .granted,
+        let grant = pendingShare?.grant ?? runningPicture,
+        grant.owner == owner, grant.scope == single.pictureScope,
+        grant.windowId == single.windowId, grant.request == single.request
+      else { return nil }
+      if let pendingShare, offerNow() >= pendingShare.deadline { return nil }
+      return grant
+    }
+    guard modes.active == "mirror", let scope = modes.mirror?.pictureScope else { return nil }
     if let pendingShare {
       guard ContinuousClock.now < pendingShare.deadline, pendingShare.grant?.scope == scope else { return nil }
       return pendingShare.grant
@@ -798,15 +892,24 @@ final class MirrorSession {
     guard pictureGrant(owner: grant.owner) == grant,
       size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0
     else { return false }
+    let target: AppShareMirrorView.ShareTarget
+    let confirmed: Share
+    if let id = grant.windowId {
+      guard let window = windowList?.windows.first, window.id == id else { return false }
+      target = .window
+      confirmed = .sharingWindow(app: window.appName, title: window.title, picture: size)
+    } else {
+      target = .screen
+      confirmed = .sharingScreen(picture: size)
+    }
     if pendingShare != nil {
-      let target = AppShareMirrorView.ShareTarget.screen
       let id = frameId
       frameId += 1
       runningPicture = grant
       pictureSequence = sequence
       lastFrame = (id, size, target)
       settleShare(nil)
-      share = .sharingScreen(picture: size)
+      share = confirmed
       guard pictureGrant(owner: grant.owner) == grant else { return true }
       enqueueViewport(replay: true)
       onFirstFrame?(id, size, target)
@@ -814,7 +917,7 @@ final class MirrorSession {
       self.pictureSequence = sequence
       guard last.size != size else { return true }
       lastFrame = (last.id, size, last.target)
-      share = last.target == .window ? .sharingWindow(app: "", title: "", picture: size) : .sharingScreen(picture: size)
+      share = confirmed
       if pictureGrant(owner: grant.owner) == grant { onPictureSizeChanged?(last.id, size) }
     }
     return true
@@ -830,7 +933,7 @@ final class MirrorSession {
 
   private func enqueueViewport(replay: Bool = false) {
     if replay { committedViewport = nil }
-    guard pendingShare == nil, let picture = runningPicture,
+    guard pendingShare == nil, let picture = runningPicture, picture.windowId == nil,
       let message = desiredViewport, committedViewport != message,
       let payload = try? JSONEncoder().encode(message)
     else { return }

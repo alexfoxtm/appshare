@@ -16,14 +16,14 @@ import Foundation
 /// once per accepted pixel by the caller after actual surface acceptance;
 /// the policy itself never reports sharing, first frame, or pixels.
 ///
-/// Traveling grant tag. Mirrors `MirrorSession.PictureGrant` (owner, local
-/// share generation, host picture scope) without importing the session, so
-/// the policy compiles in the macOS offline harness and the iOS target.
-/// Convert at the seam: `tag(sessionGrant)` on attach/offer, never reread.
+/// The same grant travels from header admission to surface acknowledgement.
+/// Window shares additionally bind the consumed offer and the one approved source.
 struct MirrorPictureGrantTag: Equatable {
   var owner: Int
   var generation: Int
   var scope: String
+  var request: String?
+  var windowId: UInt32?
 }
 
 /// No UIKit, no main actor, no locks held while awaiting: the ingress owns

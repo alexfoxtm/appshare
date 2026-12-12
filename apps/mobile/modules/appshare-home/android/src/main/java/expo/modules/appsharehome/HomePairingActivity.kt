@@ -104,7 +104,7 @@ class HomePairingActivity : ComponentActivity() {
     if (!current()) return
     if (!started) {
       started = true
-      val local = "android.permission.ACCESS_LOCAL_NETWORK"
+      val local = LanEnrollment.LOCAL_PERMISSION
       if (Build.VERSION.SDK_INT >= 37 && applicationInfo.targetSdkVersion >= 37 && !allowed(local)) ask(local)
       else discover()
     } else resumePermission()
@@ -159,14 +159,13 @@ class HomePairingActivity : ComponentActivity() {
 
   private fun discover() {
     val browser = try { LanEnrollment(this).also { it.start() } }
-      catch (_: SecurityException) { return fail("local-denied") }
       catch (_: Exception) { return fail("unavailable") }
     browse = browser
     scope.launch {
       val start = SystemClock.elapsedRealtime()
       var shown = emptyList<LanEnrollment.Service>()
       while (current() && selected == null) {
-        if (browser.unavailable) return@launch fail("no-wifi")
+        browser.failureCode?.let { return@launch fail(it) }
         val services = browser.services()
         if (services.isEmpty() && SystemClock.elapsedRealtime() - start > 15_000) return@launch fail("none")
         if (shown != services) {

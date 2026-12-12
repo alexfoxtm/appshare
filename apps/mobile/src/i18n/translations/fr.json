@@ -14276,5 +14276,20 @@
   "4ef437f5e3745e28": "Le Mac ne propose pas la recopie d’écran pour le moment.",
   "9802d4e51d878b81": "Vérifiez que votre Mac est déverrouillé et réessayez.",
   "e60dd9d3609dfc68": "Les protocoles de connexion ne correspondent pas. Mettez à jour AppShare sur les deux appareils et réessayez.",
-  "fc165928077df8d9": "Afficher les commandes"
+  "fc165928077df8d9": "Afficher les commandes",
+  "8fcfbb28f982d0c9": "Demander une fenêtre du Mac",
+  "812b84817a67ffa9": "En attente de l’approbation sur le Mac…",
+  "aaed7473fa27f4f7": "Fenêtre",
+  "495ad56948fb0648": "Fenêtre du Mac",
+  "4458c35a6c091ab0": ["Fenêtre du Mac, ", ["title"]],
+  "bdf905f8063ea45e": "1. Sur le Mac, ouvrez AppShare → Pair Device… Aucun compte requis.",
+  "25f5bb8664dd45f6": "2. Rejoignez le même Wi-Fi que votre Mac. Autorisez l’accès au réseau local si on vous le demande.",
+  "3f25668d2bc9a629": "2. Rejoignez le même Wi-Fi que votre Mac. Autorisez Appareils à proximité si on vous le demande.",
+  "a97f04a65e61345f": "3. Choisissez votre Mac, puis touchez Scanner le QR du Mac. Autorisez la caméra pour scanner le code.",
+  "e278a8c6b029040c": "4. Confirmez sur les deux appareils uniquement si les chiffres correspondent. Dans Mac enregistrés, touchez Voir l’écran.",
+  "10bbb615f6bccdb7": "Vérifiez le Wi-Fi et, si l’option est proposée, autorisez Appareils à proximité dans les autorisations d’AppShare. Touchez ensuite à nouveau Rechercher les Mac à proximité.",
+  "3681d79bdd1db6a3": "Impossible d’ouvrir Réglages. Ouvrez les réglages de votre appareil et choisissez AppShare.",
+  "b66e14ee54c67c2b": "Dans Réglages, ouvrez AppShare → Autorisations → Appareils à proximité → Autoriser. Touchez ensuite Rechercher les Mac à proximité.",
+  "973fd2716e0d81ae": "Dans Réglages, activez Réseau local pour AppShare. Touchez ensuite Rechercher les Mac à proximité.",
+  "13b977e630eb5b89": "Scanner le QR d’AppShare Network"
 }

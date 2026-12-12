@@ -13,6 +13,10 @@ import { MirrorStage } from "./MirrorStage";
 const native = vi.hoisted(() => ({
   getConnectionState: vi.fn(),
   getSources: vi.fn<() => Promise<Sources>>(),
+  getShareState: vi.fn<() => Promise<ShareState>>(),
+  endRouteFocus: vi.fn(),
+  stopSharingRoute: vi.fn<(owner: string) => Promise<void>>(),
+  disconnectRoute: vi.fn<(owner: string) => Promise<void>>(),
   shareRoute:
     vi.fn<(owner: string, focus: string, selection: RouteShareSelection) => Promise<void>>(),
   requestWindowChoices: vi.fn<(options?: { page?: number }) => Promise<WindowOffer>>(),
@@ -23,13 +27,21 @@ const captured = vi.hoisted(() => ({
   presses: new WeakMap<HTMLButtonElement, () => void>(),
   dismiss: vi.fn<(onClose: () => void) => void>(),
   focus: vi.fn(),
+  announce: vi.fn(),
   measure: vi.fn<(callback: (x: number, y: number, w: number, h: number) => void) => void>(),
 }));
 
 let live = false;
+let owner = "fixture-owner";
 const connected = () => ({
-  phase: "connected", macId: "fixture-mac", macName: "Studio", route: "network", owner: "fixture-owner",
+  phase: "connected", macId: "fixture-mac", macName: "Studio", route: "network", owner,
 });
+
+function emitNative(event: string, value: unknown) {
+  for (const [name, listener] of native.addListener.mock.calls) {
+    if (name === event) listener(value);
+  }
+}
 
 vi.mock("expo", () => ({
   requireNativeView: () =>
@@ -38,21 +50,14 @@ vi.mock("expo", () => ({
     ),
   requireOptionalNativeModule: () => ({
     ...native,
-    prepareHomeRoute: async () => "fixture-owner",
+    prepareHomeRoute: async () => owner,
     releaseRoute: async () => {},
     connectRoute: async () => {
       live = true;
-      const emit = (event: string, value: unknown) => {
-        for (const [name, listener] of native.addListener.mock.calls) {
-          if (name === event) listener(value);
-        }
-      };
-      emit("onConnectionStateChanged", await connected());
-      emit("onSourcesChanged", await native.getSources());
+      emitNative("onConnectionStateChanged", connected());
+      emitNative("onSourcesChanged", await native.getSources());
     },
-    getShareState: async () => ({ phase: "none" }),
     beginRouteFocus: () => "fixture-focus",
-    endRouteFocus: () => {},
   }),
 }));
 
@@ -73,13 +78,13 @@ vi.mock("react-native", () => {
       </div>
     ),
     ActivityIndicator: () => null,
-    Platform: { OS: "ios" },
+    Platform: { OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios" },
     findNodeHandle: () => 42,
     AccessibilityInfo: {
       isScreenReaderEnabled: async () => true,
       addEventListener: () => ({ remove() {} }),
       setAccessibilityFocus: captured.focus,
-      announceForAccessibility: vi.fn(),
+      announceForAccessibility: captured.announce,
     },
     AppState: { addEventListener: () => ({ remove() {} }) },
     BackHandler: { addEventListener: () => ({ remove() {} }) },
@@ -135,7 +140,11 @@ vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
 }));
-vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
+vi.mock("../../components/ui/Button", () => ({
+  Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
+    <button aria-label={label} onClick={onPress}>{label}</button>
+  ),
+}));
 vi.mock("../../components/ui/Dialog", () => ({ confirm: vi.fn() }));
 vi.mock("../../components/ui/GlassSurface", () => ({
   GlassSurface: ({ children }: { children: ReactNode }) => children,
@@ -156,10 +165,18 @@ vi.mock("./MirrorControlCapsule", () => ({
   MIRROR_CAPSULE_HEIGHT: 56,
   MIRROR_CAPSULE_IDLE_MS: 5_000,
   MIRROR_DOCKED_TOP_PAD: 12,
-  MirrorControlCapsule: (props: { displayName: string; onOpenDisplay: () => void }) => (
-    <button aria-label="Open display options" onClick={props.onOpenDisplay}>
-      {props.displayName}
-    </button>
+  MirrorControlCapsule: (props: {
+    displayName: string;
+    onOpenDisplay: () => void;
+    disconnect: () => Promise<string | null>;
+    disconnecting: boolean;
+  }) => (
+    <>
+      <button aria-label="Open display options" onClick={props.onOpenDisplay}>
+        {props.displayName}
+      </button>
+      <button aria-label="Disconnect" disabled={props.disconnecting} onClick={() => void props.disconnect()} />
+    </>
   ),
   MirrorControlHandle: () => null,
 }));
@@ -181,6 +198,7 @@ const offeredWindow: WindowOffer = {
 async function openPopover() {
   vi.resetAllMocks();
   live = false;
+  owner = "fixture-owner";
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("expo", { getViewConfig: () => ({}) });
   native.getConnectionState.mockImplementation(async () => live ? connected() : { phase: "idle" });
@@ -192,6 +210,9 @@ async function openPopover() {
     return { remove() {} };
   });
   native.getSources.mockResolvedValue(available);
+  native.getShareState.mockResolvedValue({ phase: "none" });
+  native.stopSharingRoute.mockResolvedValue(undefined);
+  native.disconnectRoute.mockResolvedValue(undefined);
   native.shareRoute.mockResolvedValue(undefined);
   native.requestWindowChoices.mockResolvedValue(offeredWindow);
   const container = document.createElement("div");
@@ -215,8 +236,18 @@ async function openPopover() {
   return {
     button,
     press,
-    emit,
-    share,
+    emit: (sources: Sources) => emit(sources),
+    share: (state: ShareState) => share(state),
+    async reconnect(nextOwner: string, sources: Sources) {
+      live = false;
+      await act(async () => emitNative("onConnectionStateChanged", {
+        phase: "closed", reason: "cancelled", macId: "fixture-mac", willRetry: false,
+      }));
+      owner = nextOwner;
+      native.getSources.mockResolvedValue(sources);
+      await press("Retry");
+      await press("Open display options");
+    },
     container,
     callback: (label: string) => captured.presses.get(button(label)!)!,
     sheet: () => container.querySelector('[role="dialog"]'),
@@ -395,4 +426,132 @@ it("keeps the prior picture on rejection and admits a fresh selection", async ()
   expect(ui.button("Studio, selected")?.disabled).toBe(false);
   await ui.press("1. Desk");
   expect(ui.button("1. Desk, selected")?.disabled).toBe(false);
+});
+
+const requestWindow = "Request a window from the Mac";
+const waiting = "Waiting for approval on the Mac…";
+const macOffer: Sources = {
+  screen: { offered: true, canControl: false, displays: [] },
+  window: { offered: false, macApproval: true },
+  siblings: [],
+};
+const pending: Sources = {
+  screen: { offered: false, canControl: false, displays: [] },
+  window: { offered: false },
+  siblings: [],
+};
+// Both wire fixtures project to the same picture. No inventory or identifiers cross the bridge.
+const approved: ShareState = {
+  phase: "sharing",
+  target: "window",
+  app: "Fixture",
+  title: "Approved sample",
+  picture: { width: 640, height: 480 },
+};
+
+it("shows only the Mac-approved window after its owned surface acceptance and clears on close", async () => {
+  await using ui = await openPopover();
+  expect(ui.button(requestWindow)).toBeNull();
+  await act(async () => ui.emit(macOffer));
+  expect(ui.button("Share a window")).toBeNull();
+  expect(ui.button("Start screen mirror")).not.toBeNull();
+  const frame = Promise.withResolvers<void>();
+  native.shareRoute.mockReturnValueOnce(frame.promise);
+  await ui.press(requestWindow);
+  expect(native.shareRoute).toHaveBeenCalledExactlyOnceWith("fixture-owner", "fixture-focus", {
+    target: "macWindow",
+  });
+  expect(native.requestWindowChoices).not.toHaveBeenCalled();
+  await act(async () => {
+    ui.emit(pending);
+    ui.share({ phase: "starting", target: "window" });
+  });
+  expect(ui.container.textContent).toContain(waiting);
+  expect(ui.button("Cancel")?.disabled).toBe(false);
+  expect(ui.button("Disconnect")?.disabled).toBe(false);
+  const lateCancel = ui.callback("Cancel");
+  await act(async () => ui.share(approved));
+  expect(ui.container.innerHTML).not.toContain("Approved sample");
+  expect(captured.announce).not.toHaveBeenCalledWith("Mirror is ready.");
+  native.getShareState.mockResolvedValue(approved);
+  await act(async () => frame.resolve());
+  expect(ui.button("Cancel")).toBeNull();
+  expect(captured.announce).toHaveBeenCalledWith("Mirror is ready.");
+  expect(ui.button("Open display options")?.textContent).toBe("Fixture");
+  expect(ui.container.querySelector('[role="img"]')?.getAttribute("aria-label"))
+    .toBe("Mac window, Fixture — Approved sample");
+  await act(async () => lateCancel());
+  expect(native.stopSharingRoute).not.toHaveBeenCalled();
+  await ui.press("Open display options");
+  expect(ui.container.textContent).toContain("Fixture — Approved sample");
+  expect(ui.button(requestWindow)).toBeNull();
+  expect(ui.button("Start screen mirror")).toBeNull();
+  await act(async () => ui.share({ phase: "ended", reason: "windowClosed" }));
+  expect(ui.container.innerHTML).not.toContain("Approved sample");
+  expect(ui.container.querySelector('[role="img"]')).toBeNull();
+  expect(ui.container.textContent).toContain("The shared window closed.");
+});
+
+it("rejects invalid offers and fences a cancelled start and late ACK across a fresh View", async () => {
+  await using ui = await openPopover();
+  for (const window of [
+    { offered: false },
+    { offered: false, macApproval: 1 },
+    { offered: true, macApproval: true },
+  ]) {
+    await act(async () => ui.emit({ ...macOffer, window } as Sources));
+    expect(ui.button(requestWindow)).toBeNull();
+    expect(ui.button("Share a window")).toBeNull();
+  }
+  await act(async () => ui.emit({
+    ...macOffer, screen: { ...macOffer.screen, canControl: true },
+  }));
+  expect(ui.button(requestWindow)).toBeNull();
+  await act(async () => ui.emit(macOffer));
+  const stale = ui.callback(requestWindow);
+  await act(async () => {
+    ui.emit(pending);
+    ui.emit(macOffer);
+    stale();
+  });
+  expect(native.shareRoute).not.toHaveBeenCalled();
+  expect(ui.button(requestWindow)).not.toBeNull();
+  const frame = Promise.withResolvers<void>();
+  native.shareRoute.mockReturnValueOnce(frame.promise);
+  await ui.press(requestWindow);
+  await act(async () => {
+    ui.emit(pending);
+    ui.share({ phase: "starting", target: "window" });
+  });
+  const cancel = ui.callback("Cancel");
+  await ui.press("Cancel");
+  expect(native.endRouteFocus).toHaveBeenCalledExactlyOnceWith("fixture-focus");
+  expect(native.stopSharingRoute).toHaveBeenCalledExactlyOnceWith("fixture-owner");
+  expect(ui.container.querySelector('[role="img"]')).toBeNull();
+  await ui.reconnect("fresh-owner", macOffer);
+  await act(async () => {
+    cancel();
+    ui.share(approved);
+    frame.resolve();
+  });
+  expect(native.stopSharingRoute).toHaveBeenCalledTimes(1);
+  expect(native.shareRoute).toHaveBeenCalledTimes(1);
+  expect(ui.container.querySelector('[role="img"]')).toBeNull();
+  expect(ui.container.innerHTML).not.toContain("Approved sample");
+  expect(captured.announce).not.toHaveBeenCalledWith("Mirror is ready.");
+  native.shareRoute.mockRejectedValueOnce({ code: "denied", message: "raw denial" });
+  await ui.press(requestWindow);
+  expect(ui.container.textContent).toContain("The Mac did not allow this.");
+  expect(ui.container.textContent).not.toContain("raw denial");
+  expect(ui.button("Cancel")).toBeNull();
+  await ui.reconnect("last-owner", macOffer);
+  const last = Promise.withResolvers<void>();
+  native.shareRoute.mockReturnValueOnce(last.promise);
+  await ui.press(requestWindow);
+  await ui.press("Disconnect");
+  expect(native.stopSharingRoute).toHaveBeenLastCalledWith("last-owner");
+  expect(native.disconnectRoute).toHaveBeenCalledExactlyOnceWith("last-owner");
+  await act(async () => last.resolve());
+  expect(ui.container.querySelector('[role="img"]')).toBeNull();
+  expect(native.requestWindowChoices).not.toHaveBeenCalled();
 });

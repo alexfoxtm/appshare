@@ -14219,5 +14219,20 @@
   "4ef437f5e3745e28": "O Mac não está oferecendo o espelhamento de tela no momento.",
   "9802d4e51d878b81": "Verifique se o Mac está desbloqueado e tente novamente.",
   "e60dd9d3609dfc68": "Os protocolos de conexão não correspondem. Atualize o AppShare nos dois dispositivos e tente novamente.",
-  "fc165928077df8d9": "Mostrar controles"
+  "fc165928077df8d9": "Mostrar controles",
+  "8fcfbb28f982d0c9": "Solicitar uma janela do Mac",
+  "812b84817a67ffa9": "Aguardando aprovação no Mac…",
+  "aaed7473fa27f4f7": "Janela",
+  "495ad56948fb0648": "Janela do Mac",
+  "4458c35a6c091ab0": ["Janela do Mac, ", ["title"]],
+  "bdf905f8063ea45e": "1. No Mac, abra AppShare → Pair Device… Não precisa de conta.",
+  "25f5bb8664dd45f6": "2. Conecte-se à mesma rede Wi-Fi do Mac. Permita o acesso à rede local se solicitado.",
+  "3f25668d2bc9a629": "2. Conecte-se à mesma rede Wi-Fi do Mac. Permita Dispositivos próximos se solicitado.",
+  "a97f04a65e61345f": "3. Selecione seu Mac e toque em Escanear QR do Mac. Permita o acesso à câmera para escanear o código.",
+  "e278a8c6b029040c": "4. Confirme nos dois dispositivos apenas se os dígitos coincidirem. Em Macs salvos, toque em Ver tela.",
+  "10bbb615f6bccdb7": "Verifique o Wi-Fi e, se a opção estiver na lista, permita Dispositivos próximos nas permissões do AppShare. Depois, toque em Buscar Macs próximos novamente.",
+  "3681d79bdd1db6a3": "Não foi possível abrir Ajustes. Abra os ajustes do dispositivo e escolha AppShare.",
+  "b66e14ee54c67c2b": "Em Ajustes, abra AppShare → Permissões → Dispositivos próximos → Permitir. Depois, toque em Buscar Macs próximos.",
+  "973fd2716e0d81ae": "Em Ajustes, ative Rede local para o AppShare. Depois, toque em Buscar Macs próximos.",
+  "13b977e630eb5b89": "Escanear QR do AppShare Network"
 }

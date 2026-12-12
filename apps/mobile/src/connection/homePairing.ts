@@ -18,7 +18,9 @@ export type Failure = typeof failures[number];
 type Result = { status: "saved"; macId: string } | { status: "cancelled" } |
   { status: "failed"; code: Failure };
 type Removal = { status: "forgotten" | "stale" | "managed-elsewhere" | "storage-failure" };
+type LocalNetworkAccess = "granted" | "denied" | "unknown";
 export interface Home {
+  localNetworkAccess?(): LocalNetworkAccess;
   isHomePairingAvailable(): boolean;
   presentHomePairing(request: Request): Promise<Result>;
   cancelHomePairing(requestId: string): void;
@@ -60,6 +62,16 @@ function resolveModule() {
 }
 
 const raw = resolveModule();
+
+export function readLocalNetworkAccess(): LocalNetworkAccess {
+  if (!android) return "unknown";
+  try {
+    const value = raw?.localNetworkAccess?.();
+    return value === "granted" || value === "denied" ? value : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
 
 function resolveAnchor(): ComponentType<AnchorProps> | null {
   try {

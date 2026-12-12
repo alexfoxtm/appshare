@@ -1,5 +1,8 @@
 package expo.modules.appsharehome
 
+import com.facebook.react.bridge.ReactContext
+import com.facebook.react.common.LifecycleState
+import expo.modules.appsharenetwork.LanEnrollment
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.functions.Queues
@@ -32,6 +35,21 @@ class AppShareHomeModule : Module() {
     View(HomePairingAnchor::class) { Name("PairingAnchor") }
 
     Function("isHomePairingAvailable") { store() != null }
+
+    Function("localNetworkAccess") {
+      try {
+        // The pairing sheet can own window focus in a dialog above the resumed host.
+        val react = appContext.reactContext as? ReactContext
+        val activity = appContext.currentActivity
+        if (react == null || activity == null || activity.isFinishing || activity.isDestroyed ||
+          react.lifecycleState != LifecycleState.RESUMED || store() == null) "unknown"
+        else LanEnrollment.localNetworkAccess(react).takeIf {
+          react.lifecycleState == LifecycleState.RESUMED && appContext.currentActivity === activity && store() != null
+        } ?: "unknown"
+      } catch (_: Exception) {
+        "unknown"
+      }
+    }
 
     AsyncFunction("presentHomePairing") { input: Any?, promise: Promise ->
       if (store() == null) promise.resolve(failed("unavailable"))

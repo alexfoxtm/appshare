@@ -94,6 +94,7 @@ export function MirrorDisplayPopover(props: {
     request: MirrorSpaceRequest,
   ) => MirrorSpaceAdmission | Promise<MirrorSpaceAdmission>;
   readonly onShareScreen: (displayId?: string, label?: string) => void;
+  readonly onRequestWindow: (() => void) | null;
   readonly onShareWindowId: (windowId: number) => void;
   readonly onShareWindowChoice: (opts: { offerId: string; choiceId: string }) => void;
   readonly requestWindowChoices: (opts?: {
@@ -109,6 +110,7 @@ export function MirrorDisplayPopover(props: {
   readonly onClose: () => void;
 }) {
   const gt = useGT();
+  const requestWindowLabel = gt`Request a window from the Mac`;
   const startScreenMirrorLabel = gt`Start screen mirror`;
   const insets = useSafeAreaInsets();
   const windowOffered = props.sources.window.offered;
@@ -353,10 +355,24 @@ export function MirrorDisplayPopover(props: {
                 </View>
               ) : null}
 
-              {windowOffered ? (
+              {props.onRequestWindow ? (
+                <RowPressable
+                  accessibilityRole="button"
+                  accessibilityLabel={requestWindowLabel}
+                  disabled={props.disabled}
+                  onPress={props.onRequestWindow}
+                  className="min-h-[48px] items-center justify-center rounded-2xl border border-border px-4 py-3"
+                >
+                  <AppText className="text-center text-base font-t3-medium text-foreground">
+                    {requestWindowLabel}
+                  </AppText>
+                </RowPressable>
+              ) : null}
+
+              {windowOffered || props.currentWindowLabel ? (
                 <View className="gap-2">
                   <AppText className="px-2 text-xs font-t3-bold uppercase text-foreground-muted">
-                    Window
+                    {gt`Window`}
                   </AppText>
                   {props.currentWindowLabel ? (
                     <View className="rounded-2xl bg-secondary px-4 py-3">
@@ -368,6 +384,10 @@ export function MirrorDisplayPopover(props: {
                       </AppText>
                     </View>
                   ) : null}
+                </View>
+              ) : null}
+              {windowOffered ? (
+                <View className="gap-2">
                   {props.sources.siblings.map((sibling) => (
                     <RowPressable
                       key={sibling.windowId}

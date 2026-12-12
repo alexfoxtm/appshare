@@ -12,7 +12,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -500,6 +502,298 @@ class MirrorHomeBindingTest {
     }
   }
 
+  @Test
+  fun macApprovalPublishesOnlyTheRecipientsAcknowledgedWindow() = onMain {
+    for (packets in windowPackets) {
+      val a = WindowViewer()
+      val b = WindowViewer()
+      Peer().use { first ->
+        Peer().use { second ->
+          try {
+            a.open(first, packets)
+            b.open(second, packets)
+            expectError("superseded") { a.session.shareMacWindowRoute("wrong", a.focus) }
+            val start = requestWindow(a, first, packets)
+            a.session.stopSharingRoute("wrong")
+            expectError("notOffered") { a.session.shareScreenRoute(a.owner, a.focus, null) }
+            first.send(1, byteArrayOf(5))
+            a.now.set(30_000_000_000L)
+            val ack = a.approve(first, packets)
+            val grant = requireNotNull(a.session.pictureAccess.ingress)
+            assertEquals(71L, grant.window?.windowId)
+            assertNull(a.session.capturePictureIngress(grant.owner + 1))
+            assertEquals(packets.scope, grant.scope)
+            assertEquals(65_000_000_000L, a.session.pictureAccess.ingressDeadline)
+            assertNull(a.session.pictureAccess.display)
+            assertFalse(start.isCompleted)
+            assertEquals(MirrorSession.Share.Starting("window"), a.session.share)
+            assertFalse(a.shown)
+            assertTrue(b.session.sources.macApproval)
+            assertNull(b.session.pictureAccess.ingress)
+            assertTrue(b.sink.submitted.tryReceive().isFailure)
+            assertEquals(MirrorSession.Share.None, b.session.share)
+            a.sink.onRendered!!.deliver(ack)
+            start.await().getOrThrow()
+            assertEquals(MirrorSession.ShareTarget.WINDOW, a.notice.await().target)
+            assertEquals(MirrorSession.Share.SharingWindow("Fixture", "Approved sample", ack.size), a.session.share)
+            assertTrue(a.shown)
+            assertFalse(b.shown)
+            val sibling = JSONObject(packets.approved)
+            sibling.getJSONArray("windows").put(JSONObject(packets.sibling))
+            assertNull(parseMirrorWindowList(sibling.toString().toByteArray()))
+            first.send(2, packets.freshOffer.toByteArray())
+            a.closed.await()
+            assertFalse(a.shown)
+            assertNull(a.session.pictureAccess.display)
+            assertNull(a.session.lastFrame)
+            assertTrue(b.session.sources.macApproval)
+          } finally {
+            a.session.disconnect()
+            b.session.disconnect()
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  fun cancelledOrStaleWindowCannotRestorePixelsAfterReconnect() = onMain {
+    for (packets in windowPackets) {
+      val approved = packets.approved
+      fun decode(json: String) = parseMirrorWindowList(json.toByteArray())
+      assertEquals(0xffff_ffffL, decode(approved.replace(":71", ":4294967295"))?.windows?.single()?.id)
+      for (invalid in listOf("0", "-1", "4294967296", "71.0", "\"71\"", "true")) {
+        assertNull(decode(approved.replace(":71", ":" + invalid)))
+      }
+      for (field in listOf("pointerTilt", "scopedViewport", "scopedWindowSwitch", "clipboard", "scopedAudio",
+        "macTerminal", "uploadGrant", "siblingWindowPreviews")) {
+        assertNull(decode(JSONObject(approved).put(field, 1).toString()))
+      }
+      assertNull(decode(approved.replace("\"_0\":71", "\"_0\":72")))
+      assertNull(decode(approved.replace("\"version\":1", "\"version\":true")))
+      assertNull(decode(approved.replace("\"version\":1", "\"version\":1,\"control\":false")))
+      assertNull(decode(approved.replace(packets.scope, packets.requestId)))
+      assertNull(decode(approved.replace("\"active\":\"windows\"", "\"active\":\"windows\",\"mirror\":null")))
+      assertNull(decode(approved + "{}"))
+      assertNull(decode(approved.replace("\"windowId\":71", "\"windowId\":72,\"windowId\":71")))
+      if (packets.scope != packets.scope.uppercase()) {
+        for (id in listOf(packets.scope, packets.requestId, packets.launch, packets.generation)) {
+          assertNull(decode(approved.replace(id, id.uppercase())))
+        }
+        val legacy = JSONObject(packets.offer).put("launchID", packets.launch.uppercase())
+          .put("pointerTilt", 1).put("scopedViewport", 1)
+        legacy.getJSONObject("viewerModes").remove("singleWindow")
+        assertTrue(requireNotNull(decode(legacy.toString())).viewerModes!!.offersMirror)
+      }
+
+      val a = WindowViewer()
+      Peer().use { old ->
+        Peer().use { fresh ->
+          try {
+            a.open(old, packets)
+            val start = requestWindow(a, old, packets)
+            val ack = a.approve(old, packets)
+            val grant = requireNotNull(a.session.pictureAccess.ingress)
+            val ingress = requireNotNull(a.session.capturePictureIngress(grant.owner))
+            val packet = MirrorLivePicture(ingress, MirrorInbound(grant.owner, MirrorWireKind.FRAME, byteArrayOf(8)))
+            val presentation = requireNotNull(a.binding.presentation)
+            val oldOwner = a.owner
+            a.session.releaseRoute(oldOwner)
+            assertTrue(start.await().isFailure)
+            a.open(fresh, packets, packets.freshOffer)
+            a.session.stopSharingRoute(oldOwner)
+            assertEquals(a.owner, a.session.ownerToken)
+            a.binding.pictureSink.accept(packet)
+            a.sink.onRendered!!.deliver(ack)
+            a.session.acceptRendered(grant, presentation, 2L, ack)
+            fresh.send(2, approved.toByteArray())
+            a.closed.await()
+            assertTrue(a.sink.submitted.tryReceive().isFailure)
+            assertNull(a.session.lastFrame)
+            assertFalse(a.notice.isCompleted)
+            assertFalse(a.shown)
+          } finally {
+            a.session.disconnect()
+          }
+        }
+      }
+
+      for (end in listOf("cancel", "blur", "expired", "scope", "sibling", "noPending", "wrongRequest")) {
+        Peer().use { peer ->
+          val viewer = WindowViewer()
+          try {
+            viewer.open(peer, packets)
+            val start = requestWindow(viewer, peer, packets, waiting = end != "noPending")
+            when (end) {
+              "cancel" -> viewer.session.stopSharingRoute(viewer.owner)
+              "noPending" -> peer.send(2, approved.toByteArray())
+              "wrongRequest" -> peer.send(2, approved.replace(packets.requestId, packets.launch).toByteArray())
+              else -> {
+                val ack = viewer.approve(peer, packets)
+                val grant = requireNotNull(viewer.session.pictureAccess.ingress)
+                val held = requireNotNull(viewer.session.capturePictureIngress(grant.owner))
+                val presentation = requireNotNull(viewer.binding.presentation)
+                viewer.session.acceptRendered(grant.copy(scope = packets.launch), presentation, 1L, ack)
+                viewer.session.acceptRendered(grant.copy(owner = grant.owner + 1), presentation, 2L, ack)
+                when (end) {
+                  "blur" -> {
+                    viewer.lifetime.endRouteFocus(viewer.module, viewer.focus.id)
+                    assertNull(viewer.session.pictureAccess.ingress)
+                    viewer.session.retireRouteFocus(viewer.focus)
+                  }
+                  "expired" -> {
+                    viewer.now.set(65_000_000_000L)
+                    assertNull(viewer.session.pictureGrant(grant.owner))
+                    viewer.sink.onRendered!!.deliver(ack)
+                    peer.send(2, approved.toByteArray())
+                  }
+                  "scope" -> peer.send(2, approved.replace(packets.scope, packets.launch).toByteArray())
+                  "sibling" -> peer.send(2, approved.replace(":71", ":72").toByteArray())
+                }
+                viewer.closed.await()
+                assertFalse(held.submitIfCurrent { true })
+                viewer.sink.onRendered!!.deliver(ack)
+              }
+            }
+            viewer.closed.await()
+            assertTrue(start.await().isFailure)
+            assertFalse(viewer.notice.isCompleted)
+            assertNull(viewer.session.lastFrame)
+          } finally {
+            viewer.session.disconnect()
+          }
+        }
+      }
+    }
+  }
+
+  private suspend fun CoroutineScope.requestWindow(
+    viewer: WindowViewer, peer: Peer, packets: WindowPackets, waiting: Boolean = true,
+  ): Deferred<Result<Unit>> {
+    val start = async { runCatching { viewer.session.shareMacWindowRoute(viewer.owner, viewer.focus) } }
+    val request = withContext(Dispatchers.IO) { peer.read(216) }
+    assertPacket(packets.request, request)
+    assertFalse(viewer.session.sources.macApproval)
+    assertFalse(viewer.session.sources.windowOffered)
+    assertNull(viewer.session.pictureAccess.ingress)
+    if (waiting) peer.send(2, packets.waiting.toByteArray())
+    return start
+  }
+
+  private companion object {
+    fun assertPacket(json: String, actual: JSONObject) {
+      val expected = JSONObject(json)
+      assertEquals(expected.length(), actual.length())
+      for (key in expected.keys()) assertEquals(expected.get(key), actual.get(key))
+    }
+  }
+
+  private class WindowViewer {
+    val sink = TestDecoder()
+    val now = AtomicLong()
+    val session = MirrorSession(sink, now::get)
+    val binding = MirrorPictureBinding(session, sink)
+    val lifetime = MirrorModuleLifetime {}
+    val module = Any()
+    private val attachment = Any()
+    val notice = CompletableDeferred<MirrorPictureNotice>()
+    var shown = false
+    lateinit var owner: String
+    lateinit var focus: MirrorModuleLifetime.RouteFocus
+    lateinit var closed: CompletableDeferred<Unit>
+    private lateinit var peer: Peer
+
+    init {
+      lifetime.create(module, resumed = true)
+      val mount = MirrorMount(
+        deliver = {
+          shown = true
+          notice.complete(it)
+        },
+        hide = { shown = false },
+      )
+      binding.mount(mount)
+      binding.borrowChanged(mount, attachment, true)
+      session.homeTransport = MirrorHomeTransport(
+        MirrorHomeRouteSource { _, _, _, _ -> Ticket(peer) },
+        MirrorNegotiatedHello("0.7.0", "1", 1, "Fixture"), binding.pictureSink, 8_000,
+      )
+    }
+
+    suspend fun open(next: Peer, packets: WindowPackets, offer: String = packets.offer) {
+      peer = next
+      closed = CompletableDeferred()
+      val offered = CompletableDeferred<Unit>()
+      session.onConnection = { if (it is MirrorSession.Connection.Closed) closed.complete(Unit) }
+      session.onSources = { if (it.macApproval) offered.complete(Unit) }
+      val foreground = lifetime.foreground(module)
+      focus = lifetime.routeFocus(module, requireNotNull(lifetime.beginRouteFocus(module, "saved")))
+      owner = session.prepareRoute("saved", foreground)
+      session.connectRoute("saved", owner, foreground)
+      assertPacket(packets.hello, peer.read(23))
+      peer.send(2, offer.toByteArray())
+      offered.await()
+      assertTrue(session.sources.screenOffered)
+      assertFalse(session.sources.windowOffered)
+      assertFalse(session.sources.canControl)
+    }
+
+    suspend fun approve(peer: Peer, packets: WindowPackets): MirrorRendered {
+      peer.send(2, packets.approved.toByteArray())
+      peer.send(1, byteArrayOf(9))
+      assertEquals(9, sink.submitted.receive())
+      val observer = requireNotNull(sink.onRendered)
+      return MirrorRendered(requireNotNull(sink.token), attachment, MirrorGeometry.Size(640.0, 480.0),
+        observer.ingressGeneration()) { true }
+    }
+  }
+
+  private val windowPackets = listOf(
+    WindowPackets(
+      requestId = "10000000-0000-4000-8000-000000000001",
+      launch = "70000000-0000-4000-8000-000000000007",
+      waitingId = "20000000-0000-4000-8000-000000000002",
+      generation = "30000000-0000-4000-8000-000000000003",
+      scope = "40000000-0000-4000-8000-000000000004",
+      fresh = "50000000-0000-4000-8000-000000000005",
+    ),
+    WindowPackets(
+      requestId = "a0000000-0000-4000-8000-000000000001",
+      launch = "f0000000-0000-4000-8000-000000000007",
+      waitingId = "b0000000-0000-4000-8000-000000000002",
+      generation = "c0000000-0000-4000-8000-000000000003",
+      scope = "d0000000-0000-4000-8000-000000000004",
+      fresh = "e0000000-0000-4000-8000-000000000005",
+    ),
+  )
+
+  private class WindowPackets(
+    val requestId: String, val launch: String, val waitingId: String,
+    val generation: String, val scope: String, val fresh: String,
+  ) {
+    val hello = """{"appVersion":"0.7.0","build":"1","protocol":1,"device":"Fixture","viewerModes":1,"singleWindow":1}"""
+    val request = """{"mode":"windows","generation":"$requestId","singleWindow":1}"""
+    private val mac = """"macName":"Fixture Mac","protocol":1,"scopedWindow":true,"launchID":"$launch""""
+    private val idle = """$mac,"active":{"none":{}},"windows":[]"""
+    val offer = """
+      {$idle,"viewerModes":{"generation":"$requestId","offered":["mirror","windows"],
+        "singleWindow":{"version":1,"phase":"offered"}}}
+    """
+    val freshOffer = offer.replace(requestId, fresh)
+    val waiting = """
+      {$idle,"viewerModes":{"generation":"$waitingId","offered":["windows"],
+        "singleWindow":{"version":1,"phase":"pending","request":"$requestId"}}}
+    """
+    private val app = """"appName":"Fixture","bundleID":"example.fixture","width":640,"height":480"""
+    val sibling = """{"id":72,"title":"Sibling sample",$app}"""
+    val approved = """
+      {$mac,"active":{"window":{"_0":71}},"windows":[{"id":71,"title":"Approved sample",$app}],
+       "viewerModes":{"generation":"$generation","offered":["windows"],
+        "singleWindow":{"version":1,"phase":"granted","request":"$requestId",
+          "windowId":71,"pictureScope":"$scope"},"active":"windows"}}
+    """
+  }
+
   private fun makeSession(timeout: Long = 8_000, source: MirrorHomeRouteSource) =
     MirrorHomeBinding.createSession(true, "0.7", 317, "Fixture", source, timeout) { TestDecoder() }
 
@@ -570,8 +864,13 @@ class MirrorHomeBindingTest {
     val submitted = Channel<Int>(Channel.UNLIMITED)
 
     override fun shutdown(onReleased: ((Boolean) -> Unit)?) = true
-    override fun beginShare(share: Any) {}
-    override fun endShare(share: Any) = true
+    @Volatile var token: Any? = null
+    override fun beginShare(share: Any) { token = share }
+    override fun endShare(share: Any): Boolean {
+      if (token !== share) return false
+      token = null
+      return true
+    }
     override fun submit(share: Any, kind: MirrorWireKind, payload: ByteArray, keyframe: Boolean?): Boolean {
       check(submitted.trySend(payload.single().toInt()).isSuccess)
       return true

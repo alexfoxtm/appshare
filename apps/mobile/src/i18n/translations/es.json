@@ -14239,5 +14239,20 @@
   "4ef437f5e3745e28": "El Mac no ofrece la duplicación de pantalla en este momento.",
   "9802d4e51d878b81": "Comprueba que el Mac esté desbloqueado e inténtalo de nuevo.",
   "e60dd9d3609dfc68": "Los protocolos de conexión no coinciden. Actualiza AppShare en ambos dispositivos e inténtalo de nuevo.",
-  "fc165928077df8d9": "Mostrar controles"
+  "fc165928077df8d9": "Mostrar controles",
+  "8fcfbb28f982d0c9": "Solicitar una ventana del Mac",
+  "812b84817a67ffa9": "Esperando la aprobación en el Mac…",
+  "aaed7473fa27f4f7": "Ventana",
+  "495ad56948fb0648": "Ventana del Mac",
+  "4458c35a6c091ab0": ["Ventana del Mac, ", ["title"]],
+  "bdf905f8063ea45e": "1. En el Mac, abre AppShare → Pair Device… No necesitas una cuenta.",
+  "25f5bb8664dd45f6": "2. Conéctate a la misma Wi-Fi que el Mac. Permite el acceso a la red local si se te solicita.",
+  "3f25668d2bc9a629": "2. Conéctate a la misma Wi-Fi que el Mac. Permite Dispositivos cercanos si se te solicita.",
+  "a97f04a65e61345f": "3. Elige tu Mac y toca Escanear QR del Mac. Permite el acceso a la cámara para escanear el código.",
+  "e278a8c6b029040c": "4. Confirma en ambos dispositivos solo si los dígitos coinciden. En Macs guardados, toca Ver pantalla.",
+  "10bbb615f6bccdb7": "Comprueba la Wi-Fi y, si aparece, permite Dispositivos cercanos en los permisos de AppShare. Luego toca Buscar Macs cercanos de nuevo.",
+  "3681d79bdd1db6a3": "No se pudo abrir Ajustes. Abre los ajustes del dispositivo y elige AppShare.",
+  "b66e14ee54c67c2b": "En Ajustes, abre AppShare → Permisos → Dispositivos cercanos → Permitir. Luego toca Buscar Macs cercanos.",
+  "973fd2716e0d81ae": "En Ajustes, activa Red local para AppShare. Luego toca Buscar Macs cercanos.",
+  "13b977e630eb5b89": "Escanear QR de AppShare Network"
 }
