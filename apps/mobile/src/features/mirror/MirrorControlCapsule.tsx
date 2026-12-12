@@ -28,6 +28,7 @@
  * surface instead of a bare bar that vanishes over a white window.
  */
 
+import { useGT } from "gt-react-native";
 import { AccessibilityInfo, Platform, Pressable, View } from "react-native";
 import { useEffect, useRef, useState } from "react";
 import type { ElementRef, Ref } from "react";
@@ -165,6 +166,7 @@ export function MirrorControlCapsule(props: {
   readonly onDisconnectError: (message: string) => void;
   readonly disconnect: (token: MirrorActionToken) => Promise<string | null>;
 }) {
+  const gt = useGT();
   const sizing = useAndroidControlSizing();
   const opaque = useOpaqueMirrorCapsule();
   const shareDisabled = props.acting || props.disconnecting;
@@ -233,8 +235,7 @@ export function MirrorControlCapsule(props: {
       <Pressable
         ref={props.displayButtonRef}
         accessibilityRole="button"
-        accessibilityLabel={`Display, ${props.displayName}. Open display options`}
-        accessibilityHint="Shows screens and windows to share"
+        accessibilityLabel={gt`${{ name: props.displayName }}. Open options`}
         onPress={props.onOpenDisplay}
         disabled={shareDisabled}
         {...chipFocus("display")}
