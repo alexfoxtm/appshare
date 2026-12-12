@@ -128,24 +128,11 @@ const mesloFonts = {
 const sharingPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
   "expo-sharing",
   {
-    ios: {
-      // Personal Teams cannot sign App Groups or extension targets; keep local builds usable.
-      enabled: !isIosPersonalTeamBuild,
-      extensionBundleIdentifier: `${iosBundleIdentifier}.sharing`,
-      appGroupId: `group.${iosBundleIdentifier}`,
-      activationRule: {
-        supportsText: true,
-        supportsWebUrlWithMaxCount: 1,
-        supportsImageWithMaxCount: 8,
-        supportsMovieWithMaxCount: 8,
-        supportsFileWithMaxCount: 8,
-      },
-    },
-    android: {
-      enabled: true,
-      singleShareMimeTypes: ["*/*"],
-      multipleShareMimeTypes: ["*/*"],
-    },
+    // AppShare 0.7 receives no shares: no iOS extension target, App Group or activation rule
+    // and no Android SEND/SEND_MULTIPLE filters. Outgoing shares keep using the expo-sharing
+    // module API and its Android FileProvider, which this plugin does not configure.
+    ios: { enabled: false },
+    android: { enabled: false },
   },
 ];
 
@@ -280,9 +267,7 @@ const config: ExpoConfig = {
     ],
     "expo-secure-store",
     "expo-sqlite",
-    ...(isIosPersonalTeamBuild
-      ? [sharingPlugin]
-      : ["./plugins/withShareExtensionDisplayName.cjs", sharingPlugin]),
+    sharingPlugin,
     [
       "expo-notifications",
       {
