@@ -329,7 +329,8 @@ final class AppShareMirrorView: ExpoView {
   // MARK: - Commands
 
   func fit(animated: Bool) -> [String: Any] {
-    guard picture != nil else { return currentViewport() }
+    guard activeTouches.isEmpty, let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture)
+    else { return currentViewport() }
     zoom = MirrorGeometry.minZoom
     pan = .zero
     gesture = "idle"
@@ -341,6 +342,8 @@ final class AppShareMirrorView: ExpoView {
     guard let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture) else {
       throw MirrorModuleError.noPicture
     }
+    // The rollback snapshot is live even before classification and during scroll.
+    guard activeTouches.isEmpty else { return currentViewport() }
     let ceiling = MirrorGeometry.maxZoom(coverZoom: coverZoom)
     let next = MirrorGeometry.clampZoom(zoom, maxZoom: ceiling)
     if next == MirrorGeometry.minZoom {

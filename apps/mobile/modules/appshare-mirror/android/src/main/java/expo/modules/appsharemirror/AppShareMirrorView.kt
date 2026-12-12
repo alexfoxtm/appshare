@@ -378,7 +378,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   // MARK: - Commands
 
   fun fit(): Map<String, Any> {
-    if (picture == null) return currentViewport()
+    val picture = picture ?: return currentViewport()
+    if (strokeMode != StrokeMode.NONE || !MirrorGeometry.isDrawable(pane, picture)) return currentViewport()
     zoom = MirrorGeometry.MIN_ZOOM
     pan = MirrorGeometry.Point.ZERO
     gesture = "idle"
@@ -391,6 +392,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (picture == null || !MirrorGeometry.isDrawable(pane, picture)) {
       throw MirrorModuleError("noPicture", "There is no picture to zoom.")
     }
+    // The rollback snapshot is live even before classification and during scroll.
+    if (strokeMode != StrokeMode.NONE) return currentViewport()
     val ceiling = MirrorGeometry.maxZoom(coverZoom)
     val next = MirrorGeometry.clampZoom(zoom, ceiling)
     if (next == MirrorGeometry.MIN_ZOOM) {

@@ -16,6 +16,7 @@
  * and ended states show a reason with an exit action.
  */
 
+import { msg, useMessages } from "gt-react-native";
 import {
   useCallback,
   useEffect,
@@ -50,11 +51,7 @@ import { Button } from "../../components/ui/Button";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
 import { GlassSurface } from "../../components/ui/GlassSurface";
-import type { AppShareMirrorViewHandle } from "../../../modules/appshare-mirror/src/index.ts";
-import {
-  getOptionalAppShareMirrorView,
-  isMirrorError,
-} from "../../../modules/appshare-mirror/src/index.ts";
+import { getOptionalAppShareMirrorView } from "../../../modules/appshare-mirror/src/index.ts";
 import {
   describeDisplayButton,
   describeShareTarget,
@@ -81,12 +78,7 @@ import {
   type MirrorSpaceAdmission,
   type MirrorSpaceRequest,
 } from "./mirrorSpaces.ts";
-import {
-  describeCloseReason,
-  describeMirrorError,
-  describeShareEndReason,
-  mirrorStatusCopy,
-} from "./mirrorCopy";
+import { describeCloseReason, describeShareEndReason, mirrorStatusCopy } from "./mirrorCopy";
 import { mirrorStatusModel, pendingShareStatus } from "./mirrorStatusModel";
 import {
   beginOpening,
@@ -104,6 +96,7 @@ import {
   type PopoverOpening,
 } from "./popoverDismiss.ts";
 import { useMirrorPosture } from "./useMirrorPosture";
+import { useMirrorZoomAccess } from "./mirrorZoomAccess.ts";
 import { useMirrorSession } from "./useMirrorSession";
 
 function useScreenReaderEnabled(): boolean {
@@ -157,7 +150,7 @@ export function MirrorStage(props: {
    * which wraps past `MIRROR_CAPSULE_HEIGHT` at accessibility type sizes.
    */
   const [capsuleHeight, setCapsuleHeight] = useState(MIRROR_CAPSULE_HEIGHT);
-  const [fitAvailable, setFitAvailable] = useState(false);
+  const resolve = useMessages();
   const [notice, setNotice] = useState<string | null>(null);
 
   const session = useMirrorSession(
@@ -171,7 +164,6 @@ export function MirrorStage(props: {
   useEffect(() => {
     setErrorDismissed(false);
   }, [session.error]);
-  const viewRef = useRef<AppShareMirrorViewHandle | null>(null);
   const displayRef = useRef<ElementRef<typeof Pressable> | null>(null);
   /** The current popover opening; identity fences every older callback. */
   const openingRef = useRef<PopoverOpening | null>(null);
@@ -251,7 +243,17 @@ export function MirrorStage(props: {
   const showChrome = props.active && actionable && !session.loading && !foreignMac;
   const bannerError = showChrome && session.error !== null && !errorDismissed;
   const showPicture = showChrome && shareActive;
-  const showFit = showPicture && fitAvailable;
+  const zoom = useMirrorZoomAccess({
+    macId: props.macId,
+    owner: connectionOwner,
+    busy: session.acting || session.disconnecting,
+    windowShare: session.share?.phase === "sharing" && session.share.target === "window",
+    captureToken: session.captureToken,
+    isRouteActive: props.isRouteActive,
+    subscribeToRouteInactive: props.subscribeToRouteInactive,
+    setNotice,
+  });
+  const showFit = showPicture && zoom.fitAvailable;
 
   /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
   const chromeEnv = useMemo<ChromeEnv>(
@@ -278,7 +280,11 @@ export function MirrorStage(props: {
       ? `${session.share.app} — ${session.share.title}`
       : null;
   const shareTitle = useMemo(
-    () => describeShareTarget(session.share, session.sources),
+    () =>
+      session.share?.phase === "sharing" &&
+      (session.share.target === "window" || session.sources.screen.displays.length > 0)
+        ? describeShareTarget(session.share, session.sources)
+        : null,
     [session.share, session.sources],
   );
   const macName =
@@ -291,11 +297,6 @@ export function MirrorStage(props: {
       lastMacNameRef.current = session.connection.macName;
     }
   }, [session.connection, props.macId]);
-  const fitLabel =
-    session.share?.phase === "sharing" && session.share.target === "window"
-      ? "Fit window"
-      : "Fit screen";
-
   const closedReasonText = describeCloseReason(closedReason);
   const shareEndedReason = describeShareEndReason(
     session.share?.phase === "ended" ? (session.share.reason ?? "ended") : null,
@@ -379,12 +380,10 @@ export function MirrorStage(props: {
     return unsubscribe;
   }, [navigation, props.macId]);
 
-  // A dead share or connection clears transient chrome state. A popover
-  // whose connection is gone is not a dismissal: nothing may restore focus.
+  // Losing the connection must not restore focus to a missing control.
   // An owner change keeps the card openable but retires its opening: the
   // token captured at open can no longer become true again.
   useEffect(() => {
-    if (!shareActive) setFitAvailable(false);
     if (!actionable) {
       openingRef.current = null;
       pendingFocusRef.current = null;
@@ -394,7 +393,7 @@ export function MirrorStage(props: {
     if (openingRef.current !== null && connectionOwner !== openingRef.current.token.owner) {
       retireOpening();
     }
-  }, [shareActive, actionable, connectionOwner, retireOpening]);
+  }, [actionable, connectionOwner, retireOpening]);
 
   // The tuck policy is pure; these effects only mirror the hold sources React
   // and native already own. A hold keeps the chrome up, and the last release
@@ -422,7 +421,7 @@ export function MirrorStage(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a new share or Fit availability restarts the wait, as it did before
   useEffect(() => {
     dispatchChrome({ event: { type: "interact" }, env: chromeEnvRef.current, now: Date.now() });
-  }, [session.share, fitAvailable]);
+  }, [session.share, showFit]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mode, posture and route activity gate tucking
   useEffect(() => {
@@ -549,16 +548,6 @@ export function MirrorStage(props: {
   const exitAfterDisconnect = () => {
     leavingRef.current = true;
     props.onClose();
-  };
-
-  const handleFit = () => {
-    void viewRef.current?.fit({ animated: true }).catch((error: unknown) => {
-      // Newer bases normalize rejections to plain {code, message} objects;
-      // the code picks fixed local copy, never the bridge message.
-      setNotice(
-        isMirrorError(error) ? describeMirrorError(error.code) : "Fit is not available right now.",
-      );
-    });
   };
 
   const showSplitToggle =
@@ -716,8 +705,8 @@ export function MirrorStage(props: {
                 displayName={displayName}
                 macName={macName}
                 fitAvailable={showFit}
-                fitLabel={fitLabel}
-                fitHint="Shows the whole picture"
+                fitLabel={zoom.fitLabel}
+                fitHint={zoom.fitHint}
                 fontScale={fontScale}
                 maxWidth={layout.capsule.maxWidth}
                 onHeight={onCapsuleHeight}
@@ -737,7 +726,7 @@ export function MirrorStage(props: {
                 onOpenDisplay={onOpenDisplay}
                 onFit={() => {
                   interact();
-                  handleFit();
+                  void zoom.run("fit");
                 }}
                 onDisconnected={exitAfterDisconnect}
                 onDisconnectError={setNotice}
@@ -764,8 +753,8 @@ export function MirrorStage(props: {
                 displayName={displayName}
                 macName={macName}
                 fitAvailable={showFit}
-                fitLabel={fitLabel}
-                fitHint="Shows the whole picture"
+                fitLabel={zoom.fitLabel}
+                fitHint={zoom.fitHint}
                 fontScale={fontScale}
                 maxWidth={layout.capsule.maxWidth}
                 onHeight={onCapsuleHeight}
@@ -785,7 +774,7 @@ export function MirrorStage(props: {
                 onOpenDisplay={onOpenDisplay}
                 onFit={() => {
                   interact();
-                  handleFit();
+                  void zoom.run("fit");
                 }}
                 onDisconnected={exitAfterDisconnect}
                 onDisconnectError={setNotice}
@@ -921,13 +910,19 @@ export function MirrorStage(props: {
       >
         {showPicture && MirrorView ? (
           <MirrorView
-            ref={viewRef}
+            key={zoom.key}
+            ref={zoom.ref}
             startAt="fit"
             pinchEnabled
             accessible
-            accessibilityLabel={shareTitle ? `Mac screen, ${shareTitle}` : "Mac screen"}
+            accessibilityLabel={
+              shareTitle ? resolve(msg`Mac screen, ${{ shareTitle }}`) : resolve(msg("Mac screen"))
+            }
             accessibilityRole="image"
-            onViewportChange={(event) => setFitAvailable(event.nativeEvent.fitAvailable)}
+            accessibilityValue={zoom.value}
+            accessibilityActions={zoom.actions}
+            onAccessibilityAction={(event) => void zoom.run(event.nativeEvent.actionName)}
+            onViewportChange={(event) => zoom.record(event.nativeEvent)}
             style={{ flex: 1 }}
           />
         ) : (
