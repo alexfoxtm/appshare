@@ -846,6 +846,8 @@ export function MirrorStage(props: {
               key={opening.id}
               cardStyle={popoverCardStyle}
               sources={session.sources}
+              windowEpoch={session.windowEpoch}
+              getWindowEpoch={session.getWindowEpoch}
               currentDisplayId={
                 session.share?.phase === "sharing" && session.share.target === "screen"
                   ? (session.sources.screen.currentDisplayId ?? session.share.displayId)

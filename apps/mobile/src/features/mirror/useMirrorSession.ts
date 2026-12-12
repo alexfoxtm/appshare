@@ -18,6 +18,7 @@ import { describeMirrorError } from "./mirrorCopy.ts";
 export type MirrorSessionSnapshot = {
   readonly connection: ConnectionState | null;
   readonly sources: Sources | null;
+  readonly windowEpoch: number;
   readonly share: ShareState | null;
   readonly loading: boolean;
   /** Safe-to-show line, or null. */
@@ -73,6 +74,7 @@ export function useMirrorSession(
   const [snapshot, setSnapshot] = useState<MirrorSessionSnapshot>({
     connection: null,
     sources: null,
+    windowEpoch: 0,
     share: null,
     loading: true,
     error: null,
@@ -82,6 +84,9 @@ export function useMirrorSession(
   const [disconnecting, setDisconnecting] = useState(false);
   const [retry, setRetry] = useState(0);
   const genRef = useRef(0);
+  // React may batch a revoke and reoffer into a single offered render.
+  const windowEpochRef = useRef(0);
+  const getWindowEpoch = useCallback(() => windowEpochRef.current, []);
   /** Latest connection seen by an event or a getter, across effect runs. */
   const connectionRef = useRef<ConnectionState | null>(null);
   const attemptRef = useRef<string | null>(null);
@@ -163,9 +168,12 @@ export function useMirrorSession(
       api.addListener("onSourcesChanged", (sources) => {
         if (!alive) return;
         eventSeen.sources = true;
+        if (!sources.window.offered) windowEpochRef.current += 1;
+        const windowEpoch = windowEpochRef.current;
         setSnapshot((prev) => ({
           ...prev,
           sources,
+          windowEpoch,
           unavailableNotice: unavailableLine(sources),
         }));
       }),
@@ -228,6 +236,10 @@ export function useMirrorSession(
       const nextConnection = eventSeen.connection ? connectionRef.current : connection;
       if (nextConnection !== null) connectionRef.current = nextConnection;
       snapshotReady = nextConnection !== null;
+      if (!eventSeen.sources && sources !== null && !sources.window.offered) {
+        windowEpochRef.current += 1;
+      }
+      const windowEpoch = windowEpochRef.current;
       setSnapshot((prev) => {
         const nextSources = eventSeen.sources || sources === null ? prev.sources : sources;
         const nextShare = eventSeen.share || share === null ? prev.share : share;
@@ -235,6 +247,7 @@ export function useMirrorSession(
         return {
           connection: nextConnection ?? prev.connection,
           sources: nextSources,
+          windowEpoch,
           share: nextShare,
           loading: false,
           error: failed ? "Could not load the session. Some controls may be stale." : null,
@@ -302,12 +315,14 @@ export function useMirrorSession(
   const shareRoute = useCallback(
     async (selection: RouteShareSelection): Promise<MirrorActionResult> => {
       const token = captureToken();
-      if (token.owner !== renderedOwner) {
+      const windowRevoked = () =>
+        selection.target !== "screen" && snapshot.windowEpoch !== windowEpochRef.current;
+      if (token.owner !== renderedOwner || windowRevoked()) {
         return { ok: false, message: "The connection changed. Nothing was sent." };
       }
       const blocked = await checkOwnership(token);
       if (blocked !== null) return { ok: false, message: blocked };
-      if (!isActionCurrent(token)) {
+      if (!isActionCurrent(token) || windowRevoked()) {
         return { ok: false, message: "The connection changed. Nothing was sent." };
       }
       if (token.owner === undefined) {
@@ -328,7 +343,7 @@ export function useMirrorSession(
         setActing(false);
       }
     },
-    [captureToken, checkOwnership, isActionCurrent, renderedOwner],
+    [captureToken, checkOwnership, isActionCurrent, renderedOwner, snapshot.windowEpoch],
   );
 
   const requestWindowChoices = useCallback(
@@ -381,6 +396,7 @@ export function useMirrorSession(
     disconnecting,
     reload,
     captureToken,
+    getWindowEpoch,
     shareRoute,
     requestWindowChoices,
     stopAndDisconnect,
