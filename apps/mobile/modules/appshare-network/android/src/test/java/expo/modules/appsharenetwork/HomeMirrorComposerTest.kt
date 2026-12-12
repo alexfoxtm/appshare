@@ -4,7 +4,11 @@ import expo.modules.appsharemirror.MirrorHomeRouteSource
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -99,6 +103,37 @@ class HomeMirrorComposerTest {
       assertEquals(3, closes)
     } finally {
       socket.close()
+    }
+  }
+
+  @Test
+  fun declinesExactlyOnceOnMissingDependenciesAndStillReportsUnexpectedErrors() = runBlocking {
+    withTimeout(5_000) {
+      val failures = listOf(
+        NoClassDefFoundError() to false,
+        UnsatisfiedLinkError() to false,
+        AssertionError() to true,
+      )
+      for ((failure, propagate) in failures) {
+        val reported = mutableListOf<Throwable>()
+        val scope = CoroutineScope(
+          coroutineContext + SupervisorJob() + CoroutineExceptionHandler { _, error -> reported.add(error) },
+        )
+        try {
+          var installs = 0
+          var declines = 0
+          val composition = composeHomeSource(scope, 2_000, install = { installs++ }, decline = { declines++ }) {
+            throw failure
+          }
+          composition.join()
+          assertEquals(0, installs)
+          assertEquals(1, declines)
+          assertEquals(if (propagate) listOf(failure) else emptyList(), reported)
+          assertEquals(propagate, composition.isCancelled)
+        } finally {
+          scope.cancel()
+        }
+      }
     }
   }
 

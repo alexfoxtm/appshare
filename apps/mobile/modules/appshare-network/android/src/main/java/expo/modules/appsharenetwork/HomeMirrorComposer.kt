@@ -55,6 +55,10 @@ internal fun composeHomeSource(
       throw cancelled
     } catch (_: Exception) {
       null
+    } catch (_: NoClassDefFoundError) {
+      null
+    } catch (_: UnsatisfiedLinkError) {
+      null
     }
   }
   try {
