@@ -207,6 +207,7 @@ export function MirrorDisplayPopover(props: {
 
   const chooserId = chooserIdRef.current;
   const screen = props.sources.screen;
+  const displayNames = new Set(screen.displays.map((display) => display.name));
   const showDefaultScreenAction =
     screen.displays.length === 0 && props.currentDisplayId === undefined;
 
@@ -273,11 +274,21 @@ export function MirrorDisplayPopover(props: {
                   ) : null}
                   {screen.displays.map((display) => {
                     const selected = display.id === props.currentDisplayId;
+                    const sameName = screen.displays.filter((other) => other.name === display.name);
+                    let label = display.name;
+                    if (sameName.length > 1) {
+                      // Rank by ID across reorders, skipping numbers taken by supplied names.
+                      let remaining = sameName.filter((other) => other.id <= display.id).length;
+                      for (let n = 1; remaining > 0; n++) {
+                        label = `${n}. ${display.name}`;
+                        if (!displayNames.has(label)) remaining--;
+                      }
+                    }
                     return (
                       <RowPressable
                         key={display.id}
                         accessibilityRole="button"
-                        accessibilityLabel={`${display.name}${selected ? ", selected" : ""}`}
+                        accessibilityLabel={`${label}${selected ? ", selected" : ""}`}
                         accessibilityState={{ selected }}
                         disabled={props.disabled}
                         onPress={() => props.onShareScreen(display.id)}
@@ -297,7 +308,7 @@ export function MirrorDisplayPopover(props: {
                             numberOfLines={1}
                             className="flex-1 text-base font-t3-medium text-secondary-foreground"
                           >
-                            {display.name}
+                            {label}
                           </AppText>
                         </View>
                       </RowPressable>
