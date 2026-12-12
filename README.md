@@ -4,8 +4,6 @@
 
 <h1 align="center">AppShare</h1>
 
-<p align="center">A control plane for coding agents, built for Apple and Android devices.</p>
-
 An unofficial fork based on the T3 Code source code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.
 
 This repository contains the AppShare mobile client for iPhone, iPad, and Android.

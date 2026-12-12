@@ -147,10 +147,7 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
               tone="primary"
             />
             <Text className="text-sm leading-5 text-foreground-muted">
-              <T>
-                Pair with the code on your Mac's screen. The code stays in the scanner and never
-                enters the app.
-              </T>
+              <T>Scan the code on your Mac's screen.</T>
             </Text>
           </View>
         ) : (

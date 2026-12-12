@@ -17,7 +17,9 @@ export function appSharePairingErrorText(code: string): string | null {
     case "camera-unconfigured":
       return m(msg("The camera isn't configured for scanning."));
     case "denied":
-      return m(msg("Camera access was denied. Allow it in Settings, or pair from your Mac."));
+      return m(
+        msg("Camera access was denied. Allow camera access in Settings, then scan the code again."),
+      );
     case "timeout":
       return m(msg("Pairing timed out. Try again."));
     case "wrong-mac":
