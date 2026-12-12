@@ -360,6 +360,7 @@ const config: ExpoConfig = {
     // expo-dev-client appends exp+appshare to the Android main activity; keep it out of production.
     ...(APP_VARIANT === "production" ? ["./plugins/withAndroidProductionDevClientScheme.cjs"] : []),
     "./plugins/withAndroidGradleHeap.cjs",
+    "./plugins/withAndroidObserve.cjs",
     "./plugins/withAndroidInputBackground.cjs",
     "./plugins/withAndroidModernPopupMenu.cjs",
     "./plugins/withAndroidModernAlertDialog.cjs",
