@@ -82,6 +82,7 @@ import {
   type MirrorSpaceRequest,
 } from "./mirrorSpaces.ts";
 import {
+  disconnectConfirmation,
   describeCloseReason,
   describeMirrorError,
   describeShareEndReason,
@@ -104,6 +105,7 @@ import {
   type PopoverOpening,
 } from "./popoverDismiss.ts";
 import { useMirrorPosture } from "./useMirrorPosture";
+import { useMirrorDisconnectName } from "./useMirrorDisconnectName";
 import { useMirrorSession } from "./useMirrorSession";
 
 function useScreenReaderEnabled(): boolean {
@@ -180,8 +182,6 @@ export function MirrorStage(props: {
   /** Set synchronously on a successful owned disconnect: the one navigation
       that follows must not re-confirm, even before React updates. */
   const leavingRef = useRef(false);
-  /** Last known Mac name, so the dialog never shows a raw id on reconnect. */
-  const lastMacNameRef = useRef<string | null>(null);
 
   /**
    * The opening loses authority without a person dismissal: a blur, AppState
@@ -281,16 +281,7 @@ export function MirrorStage(props: {
     () => describeShareTarget(session.share, session.sources),
     [session.share, session.sources],
   );
-  const macName =
-    session.connection?.phase === "connected" && session.connection.macId === props.macId
-      ? session.connection.macName
-      : (lastMacNameRef.current ?? props.macId);
-
-  useEffect(() => {
-    if (session.connection?.phase === "connected" && session.connection.macId === props.macId) {
-      lastMacNameRef.current = session.connection.macName;
-    }
-  }, [session.connection, props.macId]);
+  const macName = useMirrorDisconnectName(props.macId, props.active, props.isRouteActive, session);
   const fitLabel =
     session.share?.phase === "sharing" && session.share.target === "window"
       ? "Fit window"
@@ -355,8 +346,7 @@ export function MirrorStage(props: {
         });
       holdRouteConfirm(true);
       Dialog.confirm({
-        title: `Disconnect from ${macNameRef.current}?`,
-        confirmText: "Disconnect",
+        ...disconnectConfirmation(macNameRef.current, token.owner),
         destructive: true,
         onCancel: () => holdRouteConfirm(false),
         onConfirm: () => {

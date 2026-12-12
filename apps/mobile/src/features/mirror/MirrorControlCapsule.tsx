@@ -28,6 +28,7 @@
  * surface instead of a bare bar that vanishes over a white window.
  */
 
+import { useGT } from "gt-react-native";
 import { AccessibilityInfo, Platform, Pressable, View } from "react-native";
 import { useEffect, useRef, useState } from "react";
 import type { ElementRef, Ref } from "react";
@@ -40,6 +41,8 @@ import { GlassSurface } from "../../components/ui/GlassSurface";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { capsuleIdentity, handleAccessibilityLabel } from "./mirrorCapsuleModel.ts";
 import { newCapsuleHoldOwner, type ChromeHoldOwner } from "./mirrorChromePolicy.ts";
+import { disconnectConfirmation } from "./mirrorCopy";
+import type { DisconnectName } from "./useMirrorDisconnectName";
 import type { MirrorActionToken } from "./useMirrorSession";
 
 /**
@@ -125,7 +128,7 @@ function useOpaqueMirrorCapsule() {
 
 export function MirrorControlCapsule(props: {
   readonly displayName: string;
-  readonly macName: string;
+  readonly macName: DisconnectName | null;
   readonly fitAvailable: boolean;
   readonly fitLabel: string;
   readonly fitHint: string;
@@ -165,6 +168,7 @@ export function MirrorControlCapsule(props: {
   readonly onDisconnectError: (message: string) => void;
   readonly disconnect: (token: MirrorActionToken) => Promise<string | null>;
 }) {
+  const gt = useGT();
   const sizing = useAndroidControlSizing();
   const opaque = useOpaqueMirrorCapsule();
   const shareDisabled = props.acting || props.disconnecting;
@@ -301,7 +305,11 @@ export function MirrorControlCapsule(props: {
       />
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={`Disconnect from ${props.macName}`}
+        accessibilityLabel={
+          props.macName
+            ? gt`Disconnect from ${{ name: props.macName.name }}`
+            : gt`Disconnect from this Mac`
+        }
         accessibilityHint="Stops sharing and goes back"
         onPress={() => {
           // Capture ownership when the confirmation opens; the confirm
@@ -312,8 +320,7 @@ export function MirrorControlCapsule(props: {
           const owner = newCapsuleHoldOwner();
           props.chrome?.hold("confirm", true, owner);
           Dialog.confirm({
-            title: `Disconnect from ${props.macName}?`,
-            confirmText: "Disconnect",
+            ...disconnectConfirmation(props.macName, token.owner),
             destructive: true,
             onCancel: () => props.chrome?.hold("confirm", false, owner),
             onConfirm: () => {

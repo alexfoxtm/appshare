@@ -102,7 +102,7 @@ function setup(platform: "ios" | "android", glassAvailable = true) {
         root.render(
           <MirrorControlCapsule
             displayName="Display 1"
-            macName="Studio Mac"
+            macName={null}
             fitAvailable
             fitLabel="Fit screen"
             fitHint="Shows the whole picture"

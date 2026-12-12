@@ -6,6 +6,16 @@ import { msg } from "gt-react-native";
 
 import { m } from "../../i18n/messages";
 import type { CloseReason, MirrorError } from "../../../modules/appshare-mirror/src/index.ts";
+import type { DisconnectName } from "./useMirrorDisconnectName";
+
+export function disconnectConfirmation(identity: DisconnectName | null, owner: string | undefined) {
+  return {
+    title: identity?.isCurrent(owner)
+      ? m(msg`Disconnect from ${{ name: identity.name }}?`)
+      : m(msg("Disconnect from this Mac?")),
+    confirmText: m(msg("Disconnect")),
+  };
+}
 
 const closeReasonCopy: Record<CloseReason, () => string> = {
   userDisconnected: () => m(msg("You disconnected.")),
