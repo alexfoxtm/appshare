@@ -1,3 +1,4 @@
+import CoreFoundation
 import ExpoModulesCore
 import Foundation
 import UIKit
@@ -63,23 +64,39 @@ public final class AppShareNetworkModule: Module {
     // Set by the Expo lifetime hooks, on the shared store boundary.
     private static weak var pairingOwner: AppShareNetworkModule?
     private let coordinator = PairingCoordinator()
+    private let discoveryLock = NSLock()
+    private var discoveries: [String: HomeDiscoveryObservation] = [:]
+    private var discoveryClosed = false
 
     public func definition() -> ModuleDefinition {
         Name("AppShareNetwork")
+        Events("onHomeDiscovery")
+
+        Function("startHomeDiscovery") { [weak self] () -> String in
+            self?.startHomeDiscovery() ?? ""
+        }
+        Function("stopHomeDiscovery") { [weak self] (token: String) in
+            guard let self else { return }
+            discoveryLock.withLock { self.discoveries[token] = nil }
+        }
+
+        OnAppContextDestroys { [weak self] in self?.closeDiscovery() }
 
         OnCreate { [weak self] in
             guard let self else { return }
             self.boundary.sync {
                 let previous = Self.pairingOwner
                 Self.pairingOwner = self
-                if let previous, previous !== self, previous.coordinator.livePeer != nil {
-                    previous.cancelPairingLocked()
+                if let previous, previous !== self {
+                    previous.closeDiscovery()
+                    if previous.coordinator.livePeer != nil { previous.cancelPairingLocked() }
                 }
             }
         }
 
         OnDestroy { [weak self] in
             guard let self else { return }
+            self.closeDiscovery()
             self.boundary.sync {
                 guard self.ownsPairingLocked else { return }
                 Self.pairingOwner = nil
@@ -159,6 +176,40 @@ public final class AppShareNetworkModule: Module {
                 DeviceIdentity.forget()
                 return "{\"ok\":true}"
             }
+        }
+    }
+
+    private func startHomeDiscovery() -> String {
+        guard let flag = Bundle.main.object(forInfoDictionaryKey: "AppShareMirrorLiveEnabled") as? NSNumber,
+              CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue else { return "" }
+        let token = UUID().uuidString
+        let observation = HomeDiscoveryObservation { [weak self] snapshot in
+            guard let self, discoveryLock.withLock({ self.discoveries[token] != nil }) else { return }
+            sendEvent("onHomeDiscovery", ["token": token, "phase": snapshot.phase.rawValue,
+                                          "names": snapshot.names, "unnamedCount": snapshot.unnamedCount])
+        }
+        return discoveryLock.withLock {
+            guard !discoveryClosed else { return "" }
+            self.discoveries[token] = observation
+            DispatchQueue.main.async { [weak self] in
+                guard let self, UIApplication.shared.applicationState == .active else { return }
+                // Stop and module replacement can win while this start is queued.
+                let current = discoveryLock.withLock {
+                    let current = self.discoveries[token]
+                    current?.start(unlock: UIApplication.protectedDataDidBecomeAvailableNotification,
+                                   resign: UIApplication.willResignActiveNotification)
+                    return current
+                }
+                current?.refresh()
+            }
+            return token
+        }
+    }
+
+    private func closeDiscovery() {
+        discoveryLock.withLock {
+            discoveryClosed = true
+            discoveries.removeAll()
         }
     }
 

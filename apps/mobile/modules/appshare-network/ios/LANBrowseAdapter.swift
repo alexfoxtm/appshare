@@ -278,10 +278,7 @@ final class LANBrowseSource: @unchecked Sendable {
             retireBrowser()
             generation = session.start()
             let gen = generation
-            let descriptor = NWBrowser.Descriptor.bonjour(type: LANBrowseSeam.serviceType, domain: "local.")
-            let parameters = NWParameters()
-            parameters.includePeerToPeer = false
-            let browser = NWBrowser(for: descriptor, using: parameters)
+            let browser = Self.makeBrowser()
             self.browser = browser
             browser.stateUpdateHandler = { [weak self] state in
                 guard let self, gen == generation else { return }
@@ -328,7 +325,14 @@ final class LANBrowseSource: @unchecked Sendable {
 
     private func key(_ row: LANBrowseRow) -> String { "\(row.serviceName)\u{1F}\(row.interface.name)" }
 
-    private func advertisedRows(_ result: NWBrowser.Result) -> [LANBrowseRow] {
+    fileprivate static func makeBrowser() -> NWBrowser {
+        let descriptor = NWBrowser.Descriptor.bonjour(type: LANBrowseSeam.serviceType, domain: "local.")
+        let parameters = NWParameters()
+        parameters.includePeerToPeer = false
+        return NWBrowser(for: descriptor, using: parameters)
+    }
+
+    fileprivate static func advertisedRows(_ result: NWBrowser.Result) -> [LANBrowseRow] {
         guard case .service(let name, let type, let domain, let bound) = result.endpoint,
               !name.isEmpty, !LANDiscoverySeam.hasNUL(name), LANBrowseSeam.isOurServiceType(type),
               ["local.", "local"].contains(domain.lowercased()) else { return [] }
@@ -342,7 +346,7 @@ final class LANBrowseSource: @unchecked Sendable {
     private func ingest(results: Set<NWBrowser.Result>, changes: Set<NWBrowser.Result.Change>) {
         var observed: [String: LANBrowseRow] = [:]
         var ambiguous = Set<String>()
-        for row in results.flatMap(advertisedRows) {
+        for row in results.flatMap(Self.advertisedRows) {
             let key = key(row)
             if let old = observed.updateValue(row, forKey: key),
                old.interface != row.interface || old.serviceType != row.serviceType || old.domain != row.domain {
@@ -355,9 +359,9 @@ final class LANBrowseSource: @unchecked Sendable {
         let changed = Set(changes.flatMap { change -> [String] in
             switch change {
             case .added(let result), .removed(let result):
-                return advertisedRows(result).map(key)
+                return Self.advertisedRows(result).map(key)
             case .changed(let old, let new, _):
-                return (advertisedRows(old) + advertisedRows(new)).map(key)
+                return (Self.advertisedRows(old) + Self.advertisedRows(new)).map(key)
             default:
                 return []
             }
@@ -473,5 +477,113 @@ final class LANBrowseSource: @unchecked Sendable {
             closed = true
             retireBrowser()
         }
+    }
+}
+
+// A display observation owns a separate browser. It never resolves, reads TXT,
+// captures saved owners or issues leases. Only the Home dial uses those paths.
+final class HomeDiscoveryObservation: @unchecked Sendable {
+    struct Snapshot: Equatable {
+        enum Phase: String { case searching, ready, policyDenied, unavailable, failed }
+        var phase: Phase
+        var names: [String] = []
+        var unnamedCount = 0
+
+        static func failure(_ error: NWError, waiting: Bool) -> Self {
+            if case .dns(let code) = error, code == DNSServiceErrorType(kDNSServiceErr_PolicyDenied) {
+                return Self(phase: .policyDenied)
+            }
+            return Self(phase: waiting ? .unavailable : .failed)
+        }
+
+        static func ready(_ instances: some Sequence<String>) -> Self {
+            var seen = Set<String>()
+            var snapshot = Self(phase: .ready)
+            for instance in instances {
+                guard seen.insert(instance).inserted else { continue }
+                // 319 advertises "AppShare on <localized name>". Only pass exact
+                // public model labels, never arbitrary instance or owner text.
+                let prefix = "AppShare on "
+                let label = instance.hasPrefix(prefix) ? String(instance.dropFirst(prefix.count)) : instance
+                switch label {
+                case "Mac", "Mac Studio", "Mac mini", "Mac Pro", "MacBook", "MacBook Pro",
+                     "MacBook Air", "iMac", "iMac Pro":
+                    snapshot.names.append(instance)
+                default:
+                    snapshot.unnamedCount += 1
+                }
+                if seen.count == LANBrowseSeam.maxPending { break }
+            }
+            snapshot.names.sort()
+            return snapshot
+        }
+    }
+
+    private let emit: (Snapshot) -> Void
+    private var snapshot = Snapshot(phase: .searching)
+    private var browser: NWBrowser?
+    private var notifications: [NSObjectProtocol] = []
+
+    init(emit: @escaping (Snapshot) -> Void) { self.emit = emit }
+
+    deinit {
+        browser?.cancel()
+        for token in notifications { NotificationCenter.default.removeObserver(token) }
+    }
+
+    func refresh() {
+        guard !notifications.isEmpty else { return }
+        emit(snapshot)
+    }
+
+    // All callbacks run on main. Unlock can restore the saved list even when
+    // Bonjour has already failed, so its observer outlives the browser.
+    func start(unlock: Notification.Name, resign: Notification.Name) {
+        let center = NotificationCenter.default
+        notifications.append(center.addObserver(forName: unlock, object: nil, queue: .main) { [weak self] _ in
+            self?.refresh()
+        })
+        notifications.append(center.addObserver(forName: resign, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.browser?.cancel()
+            self.browser = nil
+            for token in notifications { center.removeObserver(token) }
+            notifications.removeAll()
+        })
+        let browser = LANBrowseSource.makeBrowser()
+        self.browser = browser
+        browser.stateUpdateHandler = { [weak self] state in
+            guard let self, let browser = self.browser else { return }
+            switch state {
+            case .ready:
+                update(browser.browseResults)
+            case .waiting(let error):
+                publish(.failure(error, waiting: true))
+            case .failed(let error):
+                self.browser = nil
+                browser.cancel()
+                publish(.failure(error, waiting: false))
+            case .cancelled:
+                self.browser = nil
+                publish(Snapshot(phase: .unavailable))
+            default:
+                break
+            }
+        }
+        browser.browseResultsChangedHandler = { [weak self] results, _ in
+            guard let self, self.browser != nil, snapshot.phase == .ready else { return }
+            update(results)
+        }
+        browser.start(queue: .main)
+    }
+
+    private func update(_ results: Set<NWBrowser.Result>) {
+        publish(.ready(results.lazy.flatMap(LANBrowseSource.advertisedRows).map(\.serviceName)))
+    }
+
+    private func publish(_ value: Snapshot) {
+        guard snapshot != value else { return }
+        snapshot = value
+        emit(value)
     }
 }

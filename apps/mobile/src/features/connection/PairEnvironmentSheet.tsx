@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import { T, msg, useGT } from "gt-react-native";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { findNodeHandle, View } from "react-native";
+import { findNodeHandle, Platform, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -169,10 +169,17 @@ export function PairEnvironmentSheet(props: {
               tone="primary"
             />
             <Text className="text-sm leading-5 text-foreground-muted">
-              <T>
-                Sign in to AppShare Network on both devices if needed. On your Mac, choose Settings
-                → AppShare Network → Pair Device…
-              </T>
+              {Platform.OS === "ios" ? (
+                <T>
+                  Both devices must already be signed in to AppShare Network. This app can’t sign
+                  you in. On your Mac, choose Settings → AppShare Network → Pair Device…
+                </T>
+              ) : (
+                <T>
+                  Sign in to AppShare Network on both devices if needed. On your Mac, choose
+                  Settings → AppShare Network → Pair Device…
+                </T>
+              )}
             </Text>
             <Text className="text-sm leading-5 text-foreground-muted">
               <T>

@@ -15,6 +15,7 @@ import { Button } from "../../components/ui/Button";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { ConnectionScrollView } from "./ConnectionScrollView";
+import { HomeDiscoverySection } from "./HomeDiscoverySection";
 import { LocalEnvironmentList } from "./LocalEnvironmentList";
 import { LinkedEnvironmentsSection } from "./LinkedEnvironmentsSection";
 import { LinkSeveralEnvironmentsAction } from "./LinkSeveralEnvironments";
@@ -39,6 +40,7 @@ export function ConnectionsRouteScreen() {
   const [pairingOpen, setPairingOpen] = useState(false);
   const focused = useIsFocused();
   const [savedMacsVersion, refreshSavedMacs] = useReducer((version: number) => version + 1, 0);
+  const [discoveryVersion, refreshAfterDiscovery] = useReducer((version: number) => version + 1, 0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retire the sheet and saved read even when blur and refocus are batched
   useLayoutEffect(
     () =>
@@ -179,7 +181,12 @@ export function ConnectionsRouteScreen() {
             </Text>
           </View>
         </View>
-        {focused ? <SavedMacMirrorSection key={savedMacsVersion} /> : null}
+        {focused ? (
+          <SavedMacMirrorSection key={savedMacsVersion} refreshVersion={discoveryVersion} />
+        ) : null}
+        {focused && Platform.OS === "ios" ? (
+          <HomeDiscoverySection onUpdate={refreshAfterDiscovery} />
+        ) : null}
         {connectedEnvironments
           .filter((environment) => environment.connectionState === "connected")
           .map((environment) => (
