@@ -14156,5 +14156,6 @@
     ["count", "plural", { "one": [["count"], " läuft"], "other": [["count"], " laufen"] }]
   ],
   "e6ffd7d9b1cb0fbd": "Die Verbindung zur Bildschirmspiegelung wurde geschlossen.",
+  "b22576303a661e93": "Die Bildschirmspiegelung ist bereit.",
   "ec74fc83f2d5830e": "Buildnummer"
 }
