@@ -194,11 +194,7 @@ function ThemeCard(props: {
         {choice("light", props.lightSelected)}
         {choice("dark", props.darkSelected)}
       </View>
-      <Text
-        className="min-w-0 flex-1 px-1 text-lg font-t3-medium"
-        numberOfLines={1}
-        pointerEvents="none"
-      >
+      <Text className="min-w-0 flex-1 px-1 text-lg font-t3-medium" pointerEvents="none">
         {props.label}
       </Text>
     </View>
