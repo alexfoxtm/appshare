@@ -2,7 +2,7 @@ import type { NativeSyntheticEvent, ViewProps } from "react-native";
 import { requireNativeView, requireOptionalNativeModule } from "expo";
 
 import type { TerminalToolbarAction } from "./TerminalAccessory";
-import type { PendingModifier } from "./terminalInput";
+import type { PendingModifier } from "@t3tools/client-runtime/mobile-terminal-input";
 import type { TerminalSelection } from "../connection/terminalSelection";
 
 const MODULE_NAME = "AppShareMirror";

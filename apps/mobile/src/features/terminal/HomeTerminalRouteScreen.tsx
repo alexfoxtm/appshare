@@ -47,7 +47,7 @@ import {
 } from "./TerminalAccessory";
 import { getMobileTerminalTheme } from "./terminalTheme";
 import { useTerminalKeepAwake } from "./terminalKeepAwake";
-import type { PendingModifier } from "./terminalInput";
+import type { PendingModifier } from "@t3tools/client-runtime/mobile-terminal-input";
 import { consumeTerminal, type TerminalSelection } from "../connection/terminalSelection";
 import {
   readTerminalStatus,

@@ -15,7 +15,7 @@ import {
   MIN_TERMINAL_FONT_SIZE,
   TERMINAL_FONT_SIZE_STEP,
 } from "../../lib/appearancePreferences";
-import type { HostPlatform, PendingModifier } from "./terminalInput";
+import type { HostPlatform, PendingModifier } from "@t3tools/client-runtime/mobile-terminal-input";
 import type { TerminalTheme } from "./terminalTheme";
 
 const TERMINAL_ACCESSORY_VERTICAL_PADDING = 4;
