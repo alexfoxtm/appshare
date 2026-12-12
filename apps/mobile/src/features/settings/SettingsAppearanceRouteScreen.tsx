@@ -5,7 +5,7 @@ import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { useGT } from "gt-react-native";
 import { Platform } from "react-native";
 import { AndroidNavigationAppearanceSection } from "./appearance/sections/AndroidNavigationAppearanceSection";
-import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { AppearanceScrollView } from "./appearance/components/AppearanceScrollView";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { nativeApplicationVersion, nativeBuildVersion } from "expo-application";
 
@@ -27,7 +27,7 @@ export function SettingsAppearanceRouteScreen() {
 
   return (
     <SettingsScreen title={gt`Appearance`}>
-      <ScrollView
+      <AppearanceScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
         className="flex-1"
@@ -73,7 +73,7 @@ export function SettingsAppearanceRouteScreen() {
             target="SettingsOpenSourceLicenses"
           />
         </SettingsSection>
-      </ScrollView>
+      </AppearanceScrollView>
     </SettingsScreen>
   );
 }
