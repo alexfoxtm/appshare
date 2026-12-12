@@ -14090,5 +14090,6 @@
       { "one": [["count"], " em execução"], "other": [["count"], " em execução"] }
     ]
   ],
-  "e6ffd7d9b1cb0fbd": "A conexão de espelhamento foi encerrada."
+  "e6ffd7d9b1cb0fbd": "A conexão de espelhamento foi encerrada.",
+  "ec74fc83f2d5830e": "Compilação"
 }

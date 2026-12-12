@@ -7,7 +7,9 @@ import { Platform } from "react-native";
 import { AndroidNavigationAppearanceSection } from "./appearance/sections/AndroidNavigationAppearanceSection";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { nativeApplicationVersion, nativeBuildVersion } from "expo-application";
 
+import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
@@ -56,7 +58,15 @@ export function SettingsAppearanceRouteScreen() {
             target="SettingsAppShareNetwork"
           />
         </SettingsSection>
-        <SettingsSection>
+        <SettingsSection title={gt`About`}>
+          <ListRowLayout
+            label={gt`App version`}
+            detail={nativeApplicationVersion ?? gt`Unavailable`}
+          />
+          <ListRowLayout
+            label={gt({ context: "installed app build number" })`Build`}
+            detail={nativeBuildVersion ?? gt`Unavailable`}
+          />
           <SettingsRow
             icon="info.circle"
             label={gt`Open source licenses`}
