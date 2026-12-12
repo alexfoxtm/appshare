@@ -7,7 +7,7 @@ import { Atom } from "effect/reactivity";
 
 import { m } from "../i18n/messages";
 import { useConnectionController } from "../features/connection/useConnectionController";
-import { useRetryEnvironment } from "../features/connection/useRetryEnvironment";
+import { useAtomCommand } from "./use-atom-command";
 import { environmentPresentations } from "./presentation";
 import { useWorkspaceConnectionState, useWorkspaceEnvironments } from "./workspace";
 import type { SavedRemoteConnection } from "../lib/connection";
@@ -124,7 +124,14 @@ export function useRemoteConnections() {
   const controller = useConnectionController();
   const { connectedEnvironments, connectionError, connectionState } = useRemoteConnectionStatus();
 
-  const onReconnectEnvironment = useRetryEnvironment();
+  const retryNow = useAtomCommand(environmentCatalog.retryNow, "environment retry");
+  const onReconnectEnvironment = (environmentId: EnvironmentId) => {
+    // A press can finish after the row was switched off.
+    const current = appAtomRegistry.get(environmentPresentations.presentationAtom(environmentId));
+    if (current?.entry.enabled && current.connection.phase !== "unsupported") {
+      void retryNow(environmentId);
+    }
+  };
   const onSetEnvironmentEnabled = (environmentId: EnvironmentId, enabled: boolean) =>
     controller.setEnvironmentEnabled(environmentId, enabled);
   const onSetEnvironmentPinned = (environmentId: EnvironmentId, pinned: boolean) =>
