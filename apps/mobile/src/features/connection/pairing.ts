@@ -13,13 +13,16 @@ export function appSharePairingErrorText(code: string): string | null {
     case "busy":
       return null;
     case "pairing-unavailable":
-      return m(msg("Pairing isn't available in this build."));
+      return m(msg("Pairing isn't available right now. Try again later."));
     case "camera-unconfigured":
-      return m(msg("The camera isn't configured for scanning."));
-    case "denied":
       return m(
-        msg("Camera access was denied. Allow camera access in Settings, then scan the code again."),
+        msg(
+          "The camera isn't configured for scanning. Use a version of AppShare that supports pairing.",
+        ),
       );
+    case "denied":
+      // The native comparison can be declined independently of camera permission.
+      return m(msg("Pairing was denied. Check both screens and try again."));
     case "timeout":
       return m(msg("Pairing timed out. Try again."));
     case "wrong-mac":

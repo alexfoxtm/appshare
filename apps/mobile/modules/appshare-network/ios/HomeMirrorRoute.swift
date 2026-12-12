@@ -53,7 +53,9 @@ public final class HomeMirrorRoute: @unchecked Sendable {
     {
         try Task.checkCancellation()
         guard isCurrent() else { throw CancellationError() }
-        let owner = await PairedMacs.store.homeOwner(macId: macId, identityKnownMissing: { DeviceIdentity.knownMissing() })
+        let owner = await PairedMacs.store.homeOwner(macId: macId, identityKnownMissing: {
+            DeviceIdentity.knownMissing() || DeviceIdentity.existing() == nil
+        })
         try Task.checkCancellation()
         guard isCurrent() else { throw CancellationError() }
         guard ContinuousClock.now < deadline else { throw HomeMirrorRouteError.timeout }

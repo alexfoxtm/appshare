@@ -84,6 +84,8 @@ export function useMirrorSession(
   const genRef = useRef(0);
   /** Latest connection seen by an event or a getter, across effect runs. */
   const connectionRef = useRef<ConnectionState | null>(null);
+  // A default start has no display ID. Bind it to the native snapshot the user saw.
+  const sourcesRef = useRef<Sources | null>(null);
   const attemptRef = useRef<string | null>(null);
   const routeFocusRef = useRef<string | undefined>(undefined);
   const activeRef = useRef(active);
@@ -163,6 +165,7 @@ export function useMirrorSession(
       api.addListener("onSourcesChanged", (sources) => {
         if (!alive) return;
         eventSeen.sources = true;
+        sourcesRef.current = sources;
         setSnapshot((prev) => ({
           ...prev,
           sources,
@@ -228,6 +231,7 @@ export function useMirrorSession(
       const nextConnection = eventSeen.connection ? connectionRef.current : connection;
       if (nextConnection !== null) connectionRef.current = nextConnection;
       snapshotReady = nextConnection !== null;
+      if (!eventSeen.sources) sourcesRef.current = sources;
       setSnapshot((prev) => {
         const nextSources = eventSeen.sources || sources === null ? prev.sources : sources;
         const nextShare = eventSeen.share || share === null ? prev.share : share;
@@ -302,12 +306,16 @@ export function useMirrorSession(
   const shareRoute = useCallback(
     async (selection: RouteShareSelection): Promise<MirrorActionResult> => {
       const token = captureToken();
-      if (token.owner !== renderedOwner) {
+      const staleStart = () =>
+        selection.target === "screen" &&
+        selection.displayId === undefined &&
+        (snapshot.sources === null || snapshot.sources !== sourcesRef.current);
+      if (token.owner !== renderedOwner || staleStart()) {
         return { ok: false, message: "The connection changed. Nothing was sent." };
       }
       const blocked = await checkOwnership(token);
       if (blocked !== null) return { ok: false, message: blocked };
-      if (!isActionCurrent(token)) {
+      if (!isActionCurrent(token) || staleStart()) {
         return { ok: false, message: "The connection changed. Nothing was sent." };
       }
       if (token.owner === undefined) {
@@ -328,7 +336,7 @@ export function useMirrorSession(
         setActing(false);
       }
     },
-    [captureToken, checkOwnership, isActionCurrent, renderedOwner],
+    [captureToken, checkOwnership, isActionCurrent, renderedOwner, snapshot.sources],
   );
 
   const requestWindowChoices = useCallback(

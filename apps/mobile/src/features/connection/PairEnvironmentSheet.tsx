@@ -3,7 +3,7 @@ import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import { T, msg, useGT } from "gt-react-native";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { findNodeHandle, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -13,6 +13,7 @@ import { scanPairing } from "../../connection/onboarding";
 import { isAppSharePairingAvailable } from "../../connection/runtime";
 import { m } from "../../i18n/messages";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { ConnectionScrollView } from "./ConnectionScrollView";
 import { PairingAnchor, isPairingAnchorTag, newMountToken } from "./PairingAnchor";
 import { appSharePairingErrorText } from "./pairing";
 
@@ -23,9 +24,12 @@ const isAppShareError = Schema.is(AppShareConnection.AppShareError);
  * ingress: the QR payload, the comparison digits and the answer stay native,
  * and JS only passes safe copy out and reads the canonical envelope in.
  */
-export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
+export function PairEnvironmentSheet(props: {
+  readonly onClose: () => void;
+  readonly onSaved: () => void;
+}) {
   const gt = useGT();
-  const scanAvailable = isAppSharePairingAvailable();
+  const scanAvailable = PairingAnchor !== null && isAppSharePairingAvailable();
   const scanPairingMutation = useAtomCommand(scanPairing, { reportFailure: false });
   // This mount's identity, never reused. It keys the command and rides the
   // anchor view, so a recycled Fabric tag cannot join or stand in for it.
@@ -39,7 +43,7 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps a ref in step with this mount's lifetime so a held native reply cannot dismiss a newer sheet
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
@@ -54,19 +58,24 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
   }, []);
 
   const scan = async () => {
-    if (scanningRef.current || anchorTag === null) return;
+    if (!mountedRef.current || scanningRef.current || anchorTag === null) return;
     scanningRef.current = true;
     // Captured once: a tag that is lost mid-flight must not be reused.
     const anchorTagForCall = anchorTag;
     setScanning(true);
     setError(null);
     try {
+      const cameraPermission = gt`Allow camera access in Settings, then reopen the scanner.`;
       const result = await scanPairingMutation({
         anchorTag: anchorTagForCall,
         mountToken,
         copy: {
           screenTitle: gt`Pair a Mac`,
           cancel: gt`Cancel`,
+          cameraPermission,
+          deniedTitle: cameraPermission,
+          deniedBody: gt`You can cancel and try again later.`,
+          openSettings: gt`Open Settings`,
           done: gt`Done`,
           compareCaption: gt`Pair only if both screens show the same six digits. Accept here and on your Mac.`,
           codesMatch: gt`Codes Match`,
@@ -79,6 +88,8 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
       // a newer sheet that the parent may have opened.
       if (!mountedRef.current) return;
       if (AsyncResult.isSuccess(result)) {
+        // Native has saved the Mac even when adding the environment failed.
+        props.onSaved();
         if (result.value._tag === "registered") {
           props.onClose();
         } else if (result.value._tag === "not-added") {
@@ -113,14 +124,25 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
       setError(m(msg("Pairing didn't finish. Try again.")));
     } finally {
       scanningRef.current = false;
-      setScanning(false);
+      if (mountedRef.current) setScanning(false);
     }
   };
 
   return (
-    <Sheet title={gt`Add environment`} onClose={props.onClose} dismissDisabled={scanning}>
-      <View collapsable={false} className="gap-5 bg-sheet-solid p-5">
-        {PairingAnchor === null ? null : (
+    <Sheet
+      title={gt`Add Mac`}
+      onClose={() => {
+        if (mountedRef.current) props.onClose();
+      }}
+      dismissDisabled={scanning}
+    >
+      <ConnectionScrollView
+        nestedScrollEnabled
+        className="flex-1 bg-sheet-solid"
+        contentContainerClassName="gap-5"
+        contentContainerStyle={{ padding: 20 }}
+      >
+        {!scanAvailable || PairingAnchor === null ? null : (
           <PairingAnchor
             collapsable={false}
             onLayout={() => readAnchorTag(anchorRef.current)}
@@ -147,15 +169,27 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
               tone="primary"
             />
             <Text className="text-sm leading-5 text-foreground-muted">
-              <T>Scan the code on your Mac's screen.</T>
+              <T>
+                Sign in to AppShare Network on both devices if needed. On your Mac, choose Settings
+                → AppShare Network → Pair Device…
+              </T>
+            </Text>
+            <Text className="text-sm leading-5 text-foreground-muted">
+              <T>
+                Scan the AppShare Network QR code and allow camera access when prompted. Local Wi-Fi
+                QR codes and typed codes won’t work here.
+              </T>
             </Text>
           </View>
         ) : (
           <Text className="text-sm leading-5 text-foreground-muted">
             {scanAvailable ? (
-              <T>The scanner isn't ready.</T>
+              <T>The scanner isn't ready. Close this sheet and try again.</T>
             ) : (
-              <T>Pairing isn't available in this build.</T>
+              <T>
+                Pairing isn't available in this build. Use a version of AppShare that supports
+                pairing.
+              </T>
             )}
           </Text>
         )}
@@ -164,7 +198,7 @@ export function PairEnvironmentSheet(props: { readonly onClose: () => void }) {
             {error}
           </Text>
         )}
-      </View>
+      </ConnectionScrollView>
     </Sheet>
   );
 }

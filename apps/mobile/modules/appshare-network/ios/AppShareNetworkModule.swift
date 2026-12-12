@@ -133,9 +133,10 @@ public final class AppShareNetworkModule: Module {
         Function("forgetPairing") { (peer: String) -> String in
             self.boundary.sync {
                 guard self.ownsPairingLocked else { return NetworkPairing.safeError("cancelled") }
+                guard !peer.isEmpty else { return NetworkPairing.safeError("wrong-mac") }
                 var list = self.loadLocked()
                 list.removeAll(where: { $0.peer == peer })
-                PairedMacs.store.persistLocked(list)
+                PairedMacs.store.persistLocked(list, forgetting: peer)
                 // A forget beats an in-flight pair to the same Mac: if the
                 // live attempt targets this peer, cancel it so it can neither
                 // save nor flip the card after the forget.
@@ -149,7 +150,7 @@ public final class AppShareNetworkModule: Module {
         Function("resetPairings") { () -> String in
             self.boundary.sync {
                 guard self.ownsPairingLocked else { return NetworkPairing.safeError("cancelled") }
-                PairedMacs.store.persistLocked(PairedMacs.reset())
+                PairedMacs.store.resetLocked()
                 self.cancelPairingLocked()
                 // Inside the same boundary: a start that lands after this
                 // point snapshots the cleared store, and key creation is
@@ -164,7 +165,11 @@ public final class AppShareNetworkModule: Module {
     // MARK: - Store (single boundary; no legacy migration)
 
     private func loadMacs() -> [PairedMac] {
-        boundary.sync { ownsPairingLocked ? loadLocked() : [] }
+        boundary.sync {
+            guard ownsPairingLocked else { return [] }
+            return PairedMacs.store.chooserLocked(identityKnownMissing: DeviceIdentity.knownMissing,
+                                                  hasIdentity: { DeviceIdentity.existing() != nil })
+        }
     }
 
     private func loadLocked() -> [PairedMac] {
@@ -356,7 +361,8 @@ public final class AppShareNetworkModule: Module {
                                                                          throw DialError.cancelled
                                                                      }
                                                                      do {
-                                                                         return try DeviceIdentity.loadOrCreate()
+                                                                         return try DeviceIdentity.loadOrCreate(
+                                                                             beforeCreate: PairedMacs.store.beforeIdentityCreationLocked)
                                                                      } catch {
                                                                          throw DialError.identityUnavailable
                                                                      }

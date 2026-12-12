@@ -8,9 +8,8 @@ import Foundation
 // comparison lifecycle accepts; an unverified peer is rejected and a failed or
 // denied pairing resets any staged secret without writing.
 //
-// The legacy `Sill.savedMacs` list is deliberately not read here: no saved-Mac
-// migration in 0.7.0. Storage is injected (UserDefaults in production, memory
-// in the offline proof) so no test touches the Keychain.
+// The 318 list is a read-only Home overlay. Never copy it to the embedded
+// Network store or infer a Network peer from a pin, name or Bonjour row.
 //
 // Pure (Foundation only) so the offline proof calls this exact code.
 
@@ -19,8 +18,9 @@ import Foundation
 /// Public so the cross-pod session seam can carry the saved list; every field
 /// is stable IDs, the public pin or a label — never secrets.
 public struct PairedMac: Codable, Equatable {
-    /// Stable embedded-network node ID (`EmbeddedPairLink.node`).
+    /// Empty for Home-only rows. An empty string is never a Network peer.
     public var peer: String
+    fileprivate var legacyPairedAt: Date?
     /// `MacID.make(fingerprint)`: keyed by the pin, never by name.
     public var macID: String
     /// base64url SHA-256 of the Mac's SPKI (the pin). Canonical: no padding.
@@ -49,6 +49,39 @@ enum PairingSaveDecision: Equatable {
 enum PairedMacs {
     static let storageKey = "AppShare.networkPairedMacs"
     static let cap = 16
+    private static let retiredKey = "AppShare.retiredHomeMacIDs"
+
+    private struct SavedMac318: Decodable {
+        struct Address: Decodable {
+            let host, kind, via: String
+            let port: Int?
+        }
+        let macID, fingerprint, name, recognitionKey, method: String
+        let remotePort: Int
+        let addresses: [Address]
+        let infoIssuedAt: Double
+        let pairedAt: Date
+        let embeddedPeerID: String?
+        let revoked, newKey: Bool?
+
+        static func read(_ text: String?) -> [Self] {
+            guard let text else { return [] }
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .secondsSince1970
+            guard let rows = try? decoder.decode([Self].self, from: Data(text.utf8)),
+                  rows.count <= cap else { return [] }
+            return rows
+        }
+
+        var home: PairedMac? {
+            guard revoked != true, newKey != true, ["qr", "code", "cable"].contains(method),
+                  !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            var mac = PairedMac(peer: "", macID: macID, fingerprint: fingerprint,
+                                recognitionKey: recognitionKey, name: name)
+            mac.legacyPairedAt = pairedAt
+            return isValid(mac) ? mac : nil
+        }
+    }
 
     final class Authorization: @unchecked Sendable {
         let record: PairedMac
@@ -82,14 +115,15 @@ enum PairedMacs {
         private var authorizations: [Authorization] = []
         private var captureRetirements: [UUID: CaptureRetirement] = [:]
 
-        func capture(persistedText: () -> String?) -> [Authorization] {
+        func capture(legacy: (String?) -> [PairedMac] = { _ in [] }, persistedText: () -> String?) -> [Authorization] {
             while true {
                 let before = lock.withLock { revision }
                 let persisted = persistedText()
+                let home = legacy(persisted)
                 let result: ([Authorization], (UUID, CaptureRetirement)?)? = lock.withLock {
                     guard revision == before else { return nil }
                     revision &+= 1
-                    if let text, persisted == text {
+                    if let text, persisted == text, records.filter({ $0.legacyPairedAt != nil }) == home {
                         let prior = authorizations
                         authorizations = records.map { record in
                             prior.first { $0.record == record } ?? Authorization(record)
@@ -98,7 +132,7 @@ enum PairedMacs {
                     }
                     // During the write gap, an exact row found in both
                     // versions keeps its previous authorization.
-                    let present = PairedMacs.decode(persisted)
+                    let present = PairedMacs.decode(persisted) + home
                     let removed = authorizations.filter { !present.contains($0.record) }
                     authorizations.removeAll { !present.contains($0.record) }
                     let callbacks = removed.flatMap { $0.lifetime.invalidate() }
@@ -151,11 +185,33 @@ enum PairedMacs {
         private let read: @Sendable () -> String?
         private let write: @Sendable (String) -> Void
         private let publication = Publication()
+        private let readLegacy: @Sendable () -> String?
+        private let retired: @Sendable () -> Set<String>
+        private let retire: @Sendable (Set<String>) -> Void
         private var didReconcileRestore = false
 
-        init(read: @escaping @Sendable () -> String?, write: @escaping @Sendable (String) -> Void) {
+        init(read: @escaping @Sendable () -> String?, write: @escaping @Sendable (String) -> Void,
+             readLegacy: @escaping @Sendable () -> String? = { nil },
+             retired: @escaping @Sendable () -> Set<String> = { [] },
+             retire: @escaping @Sendable (Set<String>) -> Void = { _ in }) {
             self.read = read
             self.write = write
+            self.readLegacy = readLegacy
+            self.retired = retired
+            self.retire = retire
+        }
+
+        private func legacyHome(_ network: [PairedMac]) -> [PairedMac] {
+            let ignored = retired()
+            guard !ignored.contains("*") else { return [] }
+            let rows = SavedMac318.read(readLegacy())
+            return rows.compactMap { row in
+                guard !ignored.contains(row.macID),
+                      rows.filter({ $0.macID == row.macID }).count == 1,
+                      !network.contains(where: { $0.macID == row.macID || $0.peer == row.embeddedPeerID })
+                else { return nil }
+                return row.home
+            }
         }
 
         func loadLocked(identityKnownMissing: () -> Bool) -> [PairedMac] {
@@ -163,31 +219,59 @@ enum PairedMacs {
             let records = PairedMacs.decode(read())
             guard !didReconcileRestore else { return records }
             didReconcileRestore = true
-            let reconciled = !records.isEmpty && identityKnownMissing() ? [] : records
-            persistLocked(reconciled)
-            return reconciled
+            if (!records.isEmpty || readLegacy() != nil) && identityKnownMissing() {
+                resetLocked()
+                return []
+            }
+            return records
         }
 
-        func persistLocked(_ records: [PairedMac]) {
+        func chooserLocked(identityKnownMissing: () -> Bool, hasIdentity: () -> Bool) -> [PairedMac] {
+            let network = loadLocked(identityKnownMissing: identityKnownMissing)
+            let home = legacyHome(network)
+            return !home.isEmpty && hasIdentity() ? network + home : network
+        }
+
+        func beforeIdentityCreationLocked() {
+            dispatchPrecondition(condition: .onQueue(boundary))
+            if !PairedMacs.decode(read()).isEmpty || !legacyHome([]).isEmpty { resetLocked() }
+        }
+
+        func resetLocked() {
+            dispatchPrecondition(condition: .onQueue(boundary))
+            publication.publish([], text: "[]")
+            retire(["*"])
+            write("[]")
+        }
+
+        func persistLocked(_ records: [PairedMac], forgetting peer: String? = nil) {
             dispatchPrecondition(condition: .onQueue(boundary))
             let persisted = PairedMacs.encode(records)
-            // Revocation and any capture-owned abort submissions precede the write.
-            publication.publish(PairedMacs.decode(persisted), text: persisted)
+            let network = PairedMacs.decode(persisted)
+            // Shadowed 318 pairings must stay retired after Forget, replacement or eviction.
+            let previous = PairedMacs.decode(read())
+            let shadowed = SavedMac318.read(readLegacy()).filter { row in
+                (peer != nil && row.embeddedPeerID == peer) ||
+                (previous + network).contains { $0.macID == row.macID || $0.peer == row.embeddedPeerID }
+            }
+            let ids = Set(shadowed.map(\.macID))
+            let home = legacyHome(network).filter { !ids.contains($0.macID) }
+            publication.publish(network + home, text: persisted)
+            if !ids.isEmpty { retire(retired().union(ids)) }
             write(persisted)
         }
 
         func captureAuthorizations() -> [Authorization] {
-            publication.capture(persistedText: read)
+            publication.capture(legacy: { self.legacyHome(PairedMacs.decode($0)) },
+                                persistedText: { self.read() ?? "[]" })
         }
 
         func homeOwner(macId: String, identityKnownMissing: @escaping @Sendable () -> Bool) async -> HomeOwner {
             await withCheckedContinuation { continuation in
                 boundary.async { [self] in
-                    guard let persisted = read() else {
-                        continuation.resume(returning: .unavailable)
-                        return
-                    }
-                    let records = PairedMacs.decode(persisted)
+                    let persisted = read() ?? "[]"
+                    let network = PairedMacs.decode(persisted)
+                    let records = network + legacyHome(network)
                     guard records.filter({ $0.macID == macId }).count == 1 else {
                         continuation.resume(returning: .unavailable)
                         return
@@ -209,7 +293,14 @@ enum PairedMacs {
 
     static let store = Store(
         read: { UserDefaults.standard.string(forKey: storageKey) },
-        write: { UserDefaults.standard.set($0, forKey: storageKey) })
+        write: { UserDefaults.standard.set($0, forKey: storageKey) },
+        readLegacy: {
+            guard Bundle.main.object(forInfoDictionaryKey: "AppShareMirrorLiveEnabled") as? Bool == true
+            else { return nil }
+            return UserDefaults.standard.string(forKey: "Sill.savedMacs")
+        },
+        retired: { Set(UserDefaults.standard.stringArray(forKey: retiredKey) ?? []) },
+        retire: { UserDefaults.standard.set(Array($0), forKey: retiredKey) })
 
     static func captureAuthorizations() -> [Authorization] {
         store.captureAuthorizations()
@@ -221,14 +312,14 @@ enum PairedMacs {
         guard let text, let data = text.data(using: .utf8) else { return [] }
         let decoder = JSONDecoder()
         guard let list = try? decoder.decode([PairedMac].self, from: data) else { return [] }
-        return list.filter { isValid($0) }
+        return list.filter { $0.legacyPairedAt == nil && isValid($0) }
     }
 
     /// A record is valid only when its Mac ID is its pin's, its pin is 32
     /// bytes and its recognition key is 32 bytes. A forged or damaged record
     /// (right name, wrong key) is dropped, never pinned.
     static func isValid(_ mac: PairedMac) -> Bool {
-        guard !mac.peer.isEmpty, MacID.isWellFormed(mac.macID) else { return false }
+        guard mac.peer.isEmpty == (mac.legacyPairedAt != nil), MacID.isWellFormed(mac.macID) else { return false }
         guard let pin = Base64URL.decode(mac.fingerprint), pin.count == 32,
               let recognition = Base64URL.decode(mac.recognitionKey), recognition.count == 32 else { return false }
         return mac.macID == MacID.make(fingerprint: pin)

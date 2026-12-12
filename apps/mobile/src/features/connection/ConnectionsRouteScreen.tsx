@@ -1,10 +1,9 @@
 import { T, useGT } from "gt-react-native";
-import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 
 import { HeaderButton } from "@react-navigation/elements";
-import { useNavigation } from "@react-navigation/native";
+import { useIsFocused, useNavigation } from "@react-navigation/native";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { Fragment, useState } from "react";
+import { Fragment, useLayoutEffect, useReducer, useState } from "react";
 import { Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -12,8 +11,10 @@ import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarAction } from "../../components/ui/AppBar.types";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
+import { ConnectionScrollView } from "./ConnectionScrollView";
 import { LocalEnvironmentList } from "./LocalEnvironmentList";
 import { LinkedEnvironmentsSection } from "./LinkedEnvironmentsSection";
 import { LinkSeveralEnvironmentsAction } from "./LinkSeveralEnvironments";
@@ -36,6 +37,20 @@ export function ConnectionsRouteScreen() {
   const insets = useSafeAreaInsets();
   const [expandedId, setExpandedId] = useState<EnvironmentId | null>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
+  const focused = useIsFocused();
+  const [savedMacsVersion, refreshSavedMacs] = useReducer((version: number) => version + 1, 0);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retire the sheet and saved read even when blur and refocus are batched
+  useLayoutEffect(
+    () =>
+      navigation.addListener("blur", () => {
+        setPairingOpen(false);
+        refreshSavedMacs();
+      }),
+    [navigation],
+  );
+  const openPairing = () => {
+    if (navigation.isFocused()) setPairingOpen(true);
+  };
   const [draftUrls, setDraftUrls] = useState<Readonly<Partial<Record<EnvironmentId, string>>>>({});
   const handleToggle = (environmentId: EnvironmentId) => {
     setExpandedId((prev) => (prev === environmentId ? null : environmentId));
@@ -61,7 +76,7 @@ export function ConnectionsRouteScreen() {
     {
       accessibilityLabel: gt`Add environment`,
       icon: "plus",
-      onPress: () => setPairingOpen(true),
+      onPress: openPairing,
     },
   ] satisfies ReadonlyArray<AppBarAction>;
 
@@ -94,12 +109,11 @@ export function ConnectionsRouteScreen() {
           }}
         />
       ) : null}
-      <ScrollView
-        contentInsetAdjustmentBehavior="automatic"
-        showsVerticalScrollIndicator={false}
+      <ConnectionScrollView
         className="flex-1"
+        showsVerticalScrollIndicator={false}
         contentContainerStyle={{
-          paddingBottom: Math.max(insets.bottom, 18) + 18,
+          paddingBottom: Platform.OS === "android" ? Math.max(insets.bottom, 18) + 18 : 18,
           paddingHorizontal: 20,
           paddingTop: 16,
         }}
@@ -126,7 +140,7 @@ export function ConnectionsRouteScreen() {
               />
             </View>
           ) : null}
-          {unpinnedEnvironments.length > 0 || pinnedEnvironments.length === 0 ? (
+          {unpinnedEnvironments.length > 0 ? (
             <View
               collapsable={false}
               className={pinnedEnvironments.length > 0 ? "gap-3" : undefined}
@@ -152,8 +166,20 @@ export function ConnectionsRouteScreen() {
               />
             </View>
           ) : null}
+          <View className="gap-2">
+            <Button
+              fullWidth
+              icon="plus"
+              label={gt`Add Mac`}
+              onPress={openPairing}
+              tone="primary"
+            />
+            <Text className="text-center text-sm leading-5 text-foreground-muted">
+              <T>Adding a Mac requires an AppShare Network QR code.</T>
+            </Text>
+          </View>
         </View>
-        <SavedMacMirrorSection />
+        {focused ? <SavedMacMirrorSection key={savedMacsVersion} /> : null}
         {connectedEnvironments
           .filter((environment) => environment.connectionState === "connected")
           .map((environment) => (
@@ -168,8 +194,16 @@ export function ConnectionsRouteScreen() {
               />
             </Fragment>
           ))}
-      </ScrollView>
-      {pairingOpen ? <PairEnvironmentSheet onClose={() => setPairingOpen(false)} /> : null}
+      </ConnectionScrollView>
+      {focused && pairingOpen ? (
+        <PairEnvironmentSheet
+          onSaved={refreshSavedMacs}
+          onClose={() => {
+            setPairingOpen(false);
+            refreshSavedMacs();
+          }}
+        />
+      ) : null}
     </View>
   );
 }

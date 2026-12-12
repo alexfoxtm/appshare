@@ -331,7 +331,7 @@ enum LANDiscoverySeam {
     /// normalized LAN literal hint scoped to that interface, an unambiguous
     /// non-plain door, and a tag matching exactly one valid saved record
     /// (non-blank name). NUL in any string field rejects the row. Results
-    /// are deduplicated on the structured dial target (peer + canonical
+    /// are deduplicated on the structured dial target (macID + peer + canonical
     /// hostHint + port + interfaceName) so alternate IPv6 spellings or
     /// Bonjour renames never crowd the cap; serviceName stays
     /// presentation-only. The advertisement never supplies trust.
@@ -362,7 +362,7 @@ enum LANDiscoverySeam {
                                                serviceName: advert.serviceName, hostHint: normalized,
                                                port: advert.port, interfaceName: advert.interfaceName,
                                                door: doorValue)
-            let key = [candidate.peer, candidate.hostHint.lowercased(), String(candidate.port),
+            let key = [candidate.macID, candidate.peer, candidate.hostHint.lowercased(), String(candidate.port),
                        candidate.interfaceName].joined(separator: "|")
             guard seen.insert(key).inserted else { continue }
             out.append(candidate)

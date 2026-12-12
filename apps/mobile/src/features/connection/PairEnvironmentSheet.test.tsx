@@ -81,6 +81,10 @@ vi.mock("../../components/ui/Button", async () => {
   };
 });
 
+vi.mock("./ConnectionScrollView", () => ({
+  ConnectionScrollView: ({ children }: { readonly children: ReactNode }) => <div>{children}</div>,
+}));
+
 vi.mock("../../components/ui/Sheet", async () => {
   const React = await import("react");
   return {
@@ -114,13 +118,15 @@ function setup(onClose: () => void = () => {}) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
   const root = createRoot(container);
-  act(() => root.render(<PairEnvironmentSheet onClose={onClose} />));
+  const onSaved = vi.fn();
+  act(() => root.render(<PairEnvironmentSheet onClose={onClose} onSaved={onSaved} />));
   const button = (label: string) =>
     [...container.querySelectorAll("button")].find(
       (candidate) => candidate.textContent === label,
     ) ?? null;
   return {
     container,
+    onSaved,
     button,
     press: async (label: string) => {
       const target = button(label);
@@ -197,6 +203,7 @@ it("sends the mounted tag once, disables dismissal while pending and closes on s
     resolve(registered);
     await harness.pending;
   });
+  expect(sheet.onSaved).toHaveBeenCalledExactlyOnceWith();
   expect(closed).toBe(1);
   expect(harness.sheetDismissDisabled.at(-1)).toBe(false);
 });
@@ -237,6 +244,7 @@ it("shows fixed anchor copy and never the native code", async () => {
   expect(sheet.text()).toContain("Couldn't open the scanner here. Try again.");
   expect(sheet.text()).not.toContain("anchor-unavailable");
   expect(sheet.text()).not.toContain("native text");
+  expect(sheet.onSaved).not.toHaveBeenCalled();
 });
 
 it("keeps a genuinely saved Mac truthful when the JS record is missing", async () => {
@@ -248,6 +256,7 @@ it("keeps a genuinely saved Mac truthful when the JS record is missing", async (
   expect(sheet.text()).toContain(
     "Your Mac is saved on this device but wasn't added. Ask your Mac for a new code and scan again.",
   );
+  expect(sheet.onSaved).toHaveBeenCalledExactlyOnceWith();
   expect(sheet.text()).not.toContain("Connected");
 });
 
@@ -258,6 +267,7 @@ it("says setup did not finish when the record exists but enabling failed", async
   using sheet = setup();
   await sheet.press("Scan your Mac's code");
   expect(sheet.text()).toContain("Your Mac is saved and listed here, but setup didn't finish.");
+  expect(sheet.onSaved).toHaveBeenCalledExactlyOnceWith();
   expect(sheet.text()).not.toContain("Connected");
 });
 
@@ -268,6 +278,7 @@ it("does not claim a platform-owned record was added", async () => {
   using sheet = setup();
   await sheet.press("Scan your Mac's code");
   expect(sheet.text()).toContain("managed by the platform and wasn't added here.");
+  expect(sheet.onSaved).toHaveBeenCalledExactlyOnceWith();
   expect(sheet.text()).not.toContain("Connected");
 });
 
@@ -298,6 +309,7 @@ it("does not let a stale completion dismiss a newer sheet", async () => {
   await act(async () => {
     held[0]!(registered);
   });
+  expect(a.onSaved).not.toHaveBeenCalled();
   expect(closedA).toBe(0);
   expect(closedB).toBe(0);
   await act(async () => {

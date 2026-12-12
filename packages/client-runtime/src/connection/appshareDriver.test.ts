@@ -12,7 +12,7 @@ import { BearerConnectionTarget, RelayConnectionTarget } from "./model.ts";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-1");
 
-const ENTRY: ConnectionCatalogEntry = {
+const entryForPeer = (peer: string): ConnectionCatalogEntry => ({
   target: new BearerConnectionTarget({
     environmentId: ENVIRONMENT_ID,
     label: "Studio",
@@ -25,12 +25,13 @@ const ENTRY: ConnectionCatalogEntry = {
       label: "Studio",
       httpBaseUrl: "https://mac-1.appshare.local",
       wsBaseUrl: "wss://mac-1.appshare.local",
-      appShare: { peer: "mac-1-node", appId: "app-1", macKey: "key-1" },
+      appShare: { peer, appId: "app-1", macKey: "key-1" },
     }),
   ),
   enabled: true,
-};
+});
 
+const ENTRY = entryForPeer("mac-1-node");
 const route = { target: ENTRY.target, profile: ENTRY.profile };
 
 const driverLayer = (input: {
@@ -74,6 +75,39 @@ const connect = (driver: ConnectionDriver.ConnectionDriver["Service"]) =>
   driver.connect(ENTRY, () => Effect.void).pipe(Effect.flip);
 
 describe("AppShare connection driver", () => {
+  it.effect("keeps Home-only Macs visible without matching them as Network peers", () =>
+    Effect.gen(function* () {
+      const home = { peer: "", macId: "app-1", name: "Home" };
+      const paired = { peer: "node_A1", macId: "app-1", name: "Studio" };
+      const raw = JSON.stringify([home, paired, { ...home, macId: "app-2" }]);
+      const macs = yield* AppShare.make(
+        { call: () => Promise.reject(new Error("unexpected engine call")) },
+        () => raw,
+      ).macs();
+      expect(macs.filter((mac) => !mac.peer).map((mac) => mac.macId)).toEqual(["app-1", "app-2"]);
+      const entry = entryForPeer(paired.peer);
+      expect(AppShareDriver.scanRecordMatches(entry, [paired])).toBe("matched");
+      expect(AppShareDriver.scanRecordMatches(entry, macs)).toBe("matched");
+      expect(AppShareDriver.scanRecordMatches(entry, [{ ...paired, macId: "app-2" }])).toBe(
+        "mismatch",
+      );
+      expect(AppShareDriver.scanRecordMatches(entry, [home])).toBe("missing");
+      const empty = entryForPeer("");
+      expect(AppShareDriver.scanRecordMatches(empty, macs)).toBe("missing");
+      expect(AppShareDriver.scanRecordMatches(empty, [])).toBe("missing");
+      for (const peer of ["", " ", "a/b", "a".repeat(129)]) {
+        expect(AppShareDriver.scanRecordMatches(entryForPeer(peer), [{ ...home, peer }])).toBe(
+          "missing",
+        );
+      }
+      const driver = yield* ConnectionDriver.ConnectionDriver.pipe(
+        Effect.provide(driverLayer({ macs })),
+      );
+      const error = yield* driver.connect(empty, () => Effect.void).pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "ConnectionBlockedError", reason: "configuration" });
+    }),
+  );
+
   it.effect("blocks the ordinary session on the current host without dialing or opening", () => {
     const calls: Array<AppShare.AppShareRequest> = [];
     const opens: Array<string> = [];

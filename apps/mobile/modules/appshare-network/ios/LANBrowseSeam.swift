@@ -574,7 +574,7 @@ enum LANBrowseSeam {
                                                     port: endpoint.port, interfaceName: endpoint.iface.name,
                                                     interfaceIndex: endpoint.iface.interfaceIndex,
                                                     door: hit.door)
-                let dkey = "\(match.peer)|\(candidate.hostHint.lowercased())|\(candidate.port)|\(candidate.interfaceName)"
+                let dkey = "\(match.macID)|\(match.peer)|\(candidate.hostHint.lowercased())|\(candidate.port)|\(candidate.interfaceName)"
                 guard seen.insert(dkey).inserted else { continue }
                 out.append(candidate)
             }

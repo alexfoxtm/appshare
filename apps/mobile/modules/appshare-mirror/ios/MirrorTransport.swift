@@ -52,6 +52,28 @@ struct MirrorWindowList: Decodable {
   /// The host chose the one window. A list with this and no viewer modes is
   /// not a legacy host: kind 6 needs the recipient's current grant.
   var scopedWindow: Bool?
+  let isPreOfferWaitingList: Bool
+
+  private enum CodingKeys: String, CodingKey {
+    case macName, windows, viewerModes, locked, offConsole, scopedWindow, active
+  }
+
+  init(from decoder: Decoder) throws {
+    let fields = try decoder.container(keyedBy: CodingKeys.self)
+    macName = try fields.decode(String.self, forKey: .macName)
+    windows = try fields.decode([Window].self, forKey: .windows)
+    viewerModes = try fields.decodeIfPresent(MirrorViewerModeState.self, forKey: .viewerModes)
+    locked = try fields.decodeIfPresent(Bool.self, forKey: .locked)
+    offConsole = try fields.decodeIfPresent(Bool.self, forKey: .offConsole)
+    scopedWindow = try fields.decodeIfPresent(Bool.self, forKey: .scopedWindow)
+
+    // Before Hello the host omits viewerModes and encodes StreamSource.none.
+    // Explicit nulls and a missing or malformed source are not that catalog.
+    isPreOfferWaitingList = scopedWindow == true && windows.isEmpty && !fields.contains(.viewerModes)
+      && (!fields.contains(.locked) || locked == false)
+      && (!fields.contains(.offConsole) || offConsole == false)
+      && (try? fields.decode([String: [String: String]].self, forKey: .active)) == ["none": [:]]
+  }
 }
 
 /// The host's `ViewerModeState`: one offer generation, the modes it offers,

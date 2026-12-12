@@ -104,14 +104,20 @@ final class MirrorSession {
   private var runningPicture: PictureGrant?
   private var pictureSequence: UInt64?
   private var windowList: MirrorWindowList?
+  private let offerNow: () -> ContinuousClock.Instant
+  private var offerWait: (deadline: ContinuousClock.Instant, timeout: Task<Void, Never>)?
   private var reservedGeneration: String?
   private var desiredViewport: MirrorViewportMessage?
   private var committedViewport: MirrorViewportMessage?
   private var updatePictureBinding: (@MainActor (PictureGrant?) -> Bool)?
 
-  init(decoder: MirrorFrameDecoder = UnavailableFrameDecoder(), viewOnly: Bool = false) {
+  init(
+    decoder: MirrorFrameDecoder = UnavailableFrameDecoder(), viewOnly: Bool = false,
+    offerNow: @escaping () -> ContinuousClock.Instant = { .now }
+  ) {
     self.decoder = decoder
     self.viewOnly = viewOnly
+    self.offerNow = offerNow
   }
 
   nonisolated func isCurrent(owner: Int) -> Bool {
@@ -251,6 +257,15 @@ final class MirrorSession {
         throw admission?.failure ?? MirrorModuleError.superseded
       }
       link = opened
+      // A list can arrive before open returns. Only a successful open starts the wait.
+      if viewOnly, windowList == nil {
+        let deadline = offerNow() + .seconds(3)
+        let timeout = Task { @MainActor [weak self] in
+          do { try await ContinuousClock().sleep(until: deadline) } catch { return }
+          self?.expireOfferWait(owner: owner)
+        }
+        offerWait = (deadline, timeout)
+      }
       connection = .connected(macId: macId, macName: macName, route: "nearby")
       return .success(["macId": macId, "macName": macName])
     } catch {
@@ -301,6 +316,8 @@ final class MirrorSession {
     let owned = link
     link = nil
     wireTurn = nil
+    offerWait?.timeout.cancel()
+    offerWait = nil
     windowList = nil
     reservedGeneration = nil
     let hadPicture = lastFrame != nil
@@ -318,11 +335,24 @@ final class MirrorSession {
     return owned.map { owned in Task { @MainActor in await owned.close() } }
   }
 
+  @discardableResult
+  func expireOfferWait(owner: Int) -> Bool {
+    guard let offerWait, isCurrent(owner: owner), offerNow() >= offerWait.deadline else { return false }
+    closeConnection(expectedEpoch: owner, reason: "refused", error: .notOffered)
+    return true
+  }
+
   private func receive(_ inbound: MirrorInbound) {
     guard inbound.kind == .windowList, isCurrent(owner: inbound.owner) else { return }
     let list = try? JSONDecoder().decode(MirrorWindowList.self, from: inbound.payload)
     let eligibility = list.map(mirrorEligibility) ?? MirrorEligibility()
+    // The deadline also fences a late offer queued ahead of the timeout on MainActor.
+    if expireOfferWait(owner: inbound.owner) { return }
     guard let modes = list?.viewerModes, eligibility.share == .viewerMode else {
+      // A view-only owner retains its first offer until retirement. An empty
+      // catalog after that point withdraws the offer, even before a press.
+      if viewOnly, windowList == nil, pendingShare == nil, runningPicture == nil,
+        list?.isPreOfferWaitingList == true { return }
       windowList = nil
       reservedGeneration = nil
       if viewOnly || pendingShare != nil || runningPicture != nil {
@@ -332,6 +362,8 @@ final class MirrorSession {
       }
       return
     }
+    offerWait?.timeout.cancel()
+    offerWait = nil
     windowList = list
     if modes.generation != reservedGeneration { reservedGeneration = nil }
     applyHostState(modes, owner: inbound.owner)

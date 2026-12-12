@@ -5,8 +5,8 @@
 
 import { useNavigation } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
-import { useEffect, useState } from "react";
-import { View } from "react-native";
+import { useLayoutEffect, useState } from "react";
+import { AppState, View } from "react-native";
 
 import { isHomeMirrorAvailable } from "../../../modules/appshare-mirror/src/index.ts";
 import { ListRow } from "../../components/ui/ListRow";
@@ -19,20 +19,32 @@ export function SavedMacMirrorSection() {
   const navigation = useNavigation();
   const [macs, setMacs] = useState<SavedMac[] | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- one-shot native availability and saved-Mac read; nothing in React owns that state
-  useEffect(() => {
-    let alive = true;
-    void (async () => {
-      const available = await isHomeMirrorAvailable();
-      // Cancellation or the off gate wins: never read the saved list after.
-      if (!alive || !available) return;
-      const saved = readSavedMacs();
-      if (alive) setMacs(saved);
-    })();
-    return () => {
-      alive = false;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the native identity may only become readable after unlock
+  useLayoutEffect(() => {
+    let generation = 0;
+    const refresh = () => {
+      const request = ++generation;
+      setMacs(null);
+      if (AppState.currentState !== "active" || !navigation.isFocused()) return;
+      void isHomeMirrorAvailable().then((available) => {
+        if (
+          request !== generation ||
+          !available ||
+          AppState.currentState !== "active" ||
+          !navigation.isFocused()
+        ) {
+          return;
+        }
+        setMacs(readSavedMacs());
+      });
     };
-  }, []);
+    const subscription = AppState.addEventListener("change", refresh);
+    refresh();
+    return () => {
+      generation++;
+      subscription.remove();
+    };
+  }, [navigation]);
 
   if (macs === null || macs.length === 0) return null;
 
@@ -47,7 +59,11 @@ export function SavedMacMirrorSection() {
             icon="desktopcomputer"
             label={mac.name}
             description={gt`View this Mac's screen`}
-            onPress={() => navigation.navigate("Mirror", { macId: mac.macId })}
+            onPress={() => {
+              if (navigation.isFocused() && AppState.currentState === "active") {
+                navigation.navigate("Mirror", { macId: mac.macId });
+              }
+            }}
           />
         ))}
       </ListSection>

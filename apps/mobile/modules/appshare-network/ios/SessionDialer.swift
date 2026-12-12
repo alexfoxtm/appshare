@@ -191,7 +191,7 @@ public enum SessionDialer {
                             in list: [PairedMac],
                             queue: DispatchQueue,
                             timeout: TimeInterval = PairingWire.wholeDial) async throws -> SessionDialerSession {
-        guard let mac = list.first(where: { $0.peer == peer }),
+        guard !peer.isEmpty, let mac = list.first(where: { $0.peer == peer }),
               let pin = Base64URL.decode(mac.fingerprint), pin.count == 32 else {
             throw DialError.notPaired
         }
