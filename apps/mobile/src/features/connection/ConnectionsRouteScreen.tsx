@@ -174,6 +174,7 @@ export function ConnectionsRouteScreen() {
               icon="plus"
               label={gt`Add Mac`}
               onPress={openPairing}
+              scaleOnPress
               tone="primary"
             />
             <Text className="text-center text-sm leading-5 text-foreground-muted">

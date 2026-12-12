@@ -166,6 +166,7 @@ export function PairEnvironmentSheet(props: {
               onPress={() => {
                 void scan();
               }}
+              scaleOnPress
               tone="primary"
             />
             <Text className="text-sm leading-5 text-foreground-muted">
