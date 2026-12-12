@@ -8,6 +8,7 @@ import { AndroidNavigationAppearanceSection } from "./appearance/sections/Androi
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { nativeApplicationVersion, nativeBuildVersion } from "expo-application";
+import { useCSSVariable } from "uniwind";
 
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { SettingsRow } from "./components/SettingsRow";
@@ -24,6 +25,9 @@ export function SettingsAppearanceRouteScreen() {
   const insets = useSafeAreaInsets();
   const showUsed = useAtomValue(usageLimitsShowUsedAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
+  const [rowHover, groupedCard] = useCSSVariable(["--color-row-hover", "--color-grouped-card"]);
+  const destinationHover =
+    rowHover !== undefined && rowHover === groupedCard ? "bg-card" : undefined;
 
   return (
     <SettingsScreen title={gt`Appearance`}>
@@ -56,6 +60,7 @@ export function SettingsAppearanceRouteScreen() {
             icon="point.3.connected.trianglepath.dotted"
             label={gt`AppShare Network`}
             target="SettingsAppShareNetwork"
+            interactionClassName={destinationHover}
           />
         </SettingsSection>
         <SettingsSection title={gt`About`}>
@@ -71,6 +76,7 @@ export function SettingsAppearanceRouteScreen() {
             icon="info.circle"
             label={gt`Open source licenses`}
             target="SettingsOpenSourceLicenses"
+            interactionClassName={destinationHover}
           />
         </SettingsSection>
       </ScrollView>
