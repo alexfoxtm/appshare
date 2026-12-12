@@ -86,7 +86,7 @@ export function ConnectionsRouteScreen() {
     <View collapsable={false} className="flex-1 bg-sheet">
       <AppBar
         title={gt`Environments`}
-        onClose={() => navigation.goBack()}
+        onClose={focused && navigation.canGoBack() ? () => navigation.goBack() : undefined}
         closeAccessibilityLabel={gt`Close environments`}
         actions={Platform.OS === "android" ? undefined : actions}
       />
