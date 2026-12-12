@@ -29,6 +29,7 @@
  */
 
 import { Pressable, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
 import type { ElementRef, Ref } from "react";
 
 import { MOBILE_MOTION, MOBILE_SHAPE } from "../../lib/designTokens";
@@ -38,6 +39,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { capsuleIdentity, handleAccessibilityLabel } from "./mirrorCapsuleModel.ts";
+import { newCapsuleHoldOwner, type ChromeHoldOwner } from "./mirrorChromePolicy.ts";
 import type { MirrorActionToken } from "./useMirrorSession";
 
 /**
@@ -63,6 +65,15 @@ export function MirrorControlCapsule(props: {
   readonly acting: boolean;
   /** Teardown runs in its own lane: a pending first frame never disables it. */
   readonly disconnecting: boolean;
+  /**
+   * Holds owned by the capsule: the open confirmation and hardware-keyboard
+   * focus. The stage's tuck policy keeps the chrome visible while either is on
+   * and starts a fresh wait when the last one releases. Each hold carries this
+   * opening's or this capsule's owner so a stale release cannot clear it.
+   */
+  readonly chrome?: {
+    readonly hold: (key: "confirm" | "focus", on: boolean, owner?: ChromeHoldOwner) => void;
+  };
   /** Laid-out capsule height, for the stage's popover anchor. */
   readonly onHeight?: (height: number) => void;
   readonly displayButtonRef?: Ref<ElementRef<typeof Pressable>>;
@@ -86,6 +97,37 @@ export function MirrorControlCapsule(props: {
 }) {
   const sizing = useAndroidControlSizing();
   const shareDisabled = props.acting || props.disconnecting;
+  /** This capsule instance's identity; a retired capsule never releases it. */
+  const [holdOwner] = useState(newCapsuleHoldOwner);
+  /** Chips with hardware-keyboard focus; the hold lasts until the last blurs. */
+  const focusedChips = useRef(new Set<string>());
+  const chromeRef = useRef(props.chrome);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- unmount cleanup must call the current hold setter, not this render's
+  useEffect(() => {
+    chromeRef.current = props.chrome;
+  }, [props.chrome]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the unmount cleanup releases only the hold this capsule owns
+  useEffect(
+    () => () => {
+      // Only release a hold this capsule actually owned: an unconditional
+      // release on auto-tuck's unmount would restart the timer and undo it,
+      // and a retired capsule must not clear its successor's keyboard focus.
+      if (focusedChips.current.size === 0) return;
+      focusedChips.current.clear();
+      chromeRef.current?.hold("focus", false, holdOwner);
+    },
+    [holdOwner],
+  );
+  const chipFocus = (id: string) => ({
+    onFocus: () => {
+      focusedChips.current.add(id);
+      chromeRef.current?.hold("focus", true, holdOwner);
+    },
+    onBlur: () => {
+      focusedChips.current.delete(id);
+      if (focusedChips.current.size === 0) chromeRef.current?.hold("focus", false, holdOwner);
+    },
+  });
   const identity = capsuleIdentity({
     width: props.maxWidth,
     fontScale: props.fontScale,
@@ -113,6 +155,7 @@ export function MirrorControlCapsule(props: {
         accessibilityHint="Shows screens and windows to share"
         onPress={props.onOpenDisplay}
         disabled={shareDisabled}
+        {...chipFocus("display")}
         className={`flex-row shrink-0 items-center justify-center gap-1.5 rounded-full bg-secondary px-3 ${HIT_TARGET}`}
       >
         <SymbolView
@@ -144,6 +187,7 @@ export function MirrorControlCapsule(props: {
           accessibilityHint="Choose a desktop on the Mac"
           onPress={props.spaces.onOpen}
           disabled={shareDisabled}
+          {...chipFocus("spaces")}
           className={`shrink-0 items-center justify-center rounded-full bg-secondary px-3 ${HIT_TARGET}`}
         >
           <SymbolView
@@ -161,6 +205,7 @@ export function MirrorControlCapsule(props: {
           accessibilityHint={props.fitHint}
           onPress={props.onFit}
           disabled={shareDisabled}
+          {...chipFocus("fit")}
           className={`shrink-0 items-center justify-center rounded-full bg-secondary px-4 ${HIT_TARGET}`}
         >
           <AppText className="text-sm font-t3-medium text-secondary-foreground">Fit</AppText>
@@ -180,22 +225,34 @@ export function MirrorControlCapsule(props: {
           // Capture ownership when the confirmation opens; the confirm
           // re-checks it, so a replacement in between fails closed.
           const token = props.captureToken();
+          // Each opening owns its hold: a late callback from an older alert
+          // cannot release the confirmation that replaced it.
+          const owner = newCapsuleHoldOwner();
+          props.chrome?.hold("confirm", true, owner);
           Dialog.confirm({
             title: `Disconnect from ${props.macName}?`,
             confirmText: "Disconnect",
             destructive: true,
+            onCancel: () => props.chrome?.hold("confirm", false, owner),
             onConfirm: () => {
-              void props.disconnect(token).then((message) => {
-                if (message !== null) {
-                  props.onDisconnectError(message);
-                  return;
-                }
-                props.onDisconnected();
-              });
+              // Keep this attempt's hold through the ownership check and the
+              // hand-off to teardown; release only when it settles. The
+              // disconnecting hold covers the in-flight part.
+              void props
+                .disconnect(token)
+                .then((message) => {
+                  if (message !== null) {
+                    props.onDisconnectError(message);
+                    return;
+                  }
+                  props.onDisconnected();
+                })
+                .finally(() => props.chrome?.hold("confirm", false, owner));
             },
           });
         }}
         disabled={props.disconnecting}
+        {...chipFocus("disconnect")}
         style={{ marginLeft: 8 }}
         className={`shrink-0 items-center justify-center rounded-full bg-danger px-4 ${HIT_TARGET}`}
       >

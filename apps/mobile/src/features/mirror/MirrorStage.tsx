@@ -16,7 +16,15 @@
  * and ended states show a reason with an exit action.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -59,6 +67,12 @@ import {
   MirrorControlHandle,
 } from "./MirrorControlCapsule";
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
+import {
+  autoTuckAllowed,
+  chromeReducer,
+  INITIAL_CHROME_STATE,
+  type ChromeEnv,
+} from "./mirrorChromePolicy.ts";
 import { deriveMirrorLayout } from "./mirrorLayout.ts";
 import {
   capsuleSpacesModel,
@@ -135,13 +149,12 @@ export function MirrorStage(props: {
   const hinge = useMirrorPosture(localMetrics, androidHinge);
   const [splitAtFold, setSplitAtFold] = useState(true);
   const [popoverOpen, setPopoverOpen] = useState(false);
-  const [chromeVisible, setChromeVisible] = useState(true);
+  const [chrome, dispatchChrome] = useReducer(chromeReducer, INITIAL_CHROME_STATE);
   /**
    * Laid-out capsule height: the popover anchor follows the real capsule,
    * which wraps past `MIRROR_CAPSULE_HEIGHT` at accessibility type sizes.
    */
   const [capsuleHeight, setCapsuleHeight] = useState(MIRROR_CAPSULE_HEIGHT);
-  const [tick, setTick] = useState(0);
   const [fitAvailable, setFitAvailable] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -234,6 +247,22 @@ export function MirrorStage(props: {
   const showPicture = showChrome && shareActive;
   const showFit = showPicture && fitAvailable;
 
+  /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
+  const chromeEnv = useMemo<ChromeEnv>(
+    () => ({
+      active: showChrome,
+      floating: layout.capsule.mode === "floating",
+      laptop: layout.posture === "laptop",
+      idleMs: MIRROR_CAPSULE_IDLE_MS,
+    }),
+    [showChrome, layout.capsule.mode, layout.posture],
+  );
+  const chromeEnvRef = useRef(chromeEnv);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- alert and focus callbacks outlive this render and must read the current gates
+  useEffect(() => {
+    chromeEnvRef.current = chromeEnv;
+  }, [chromeEnv]);
+
   const displayName = useMemo(
     () => describeDisplayButton(session.share, session.sources),
     [session.share, session.sources],
@@ -279,6 +308,8 @@ export function MirrorStage(props: {
   // Latest session for the removal guard below (the guard must not go stale).
   const sessionRef = useRef(session);
   const macNameRef = useRef(macName);
+  /** Each route confirmation opening owns its hold; an old alert cannot release a successor. */
+  const routeConfirmOwner = useRef(0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the navigation guard on the current session
   useEffect(() => {
     sessionRef.current = session;
@@ -305,19 +336,37 @@ export function MirrorStage(props: {
       }
       e.preventDefault();
       const token = sessionRef.current.captureToken();
+      // This opening owns its hold: a late callback from an older alert can
+      // neither release this one nor arm a wait while it still needs controls.
+      const owner = ++routeConfirmOwner.current;
+      // The setter is local to this effect, so the guard's deps stay
+      // [navigation, props.macId] and it never re-subscribes.
+      const holdRouteConfirm = (on: boolean) =>
+        dispatchChrome({
+          event: { type: "hold", key: "routeConfirm", on, owner },
+          env: chromeEnvRef.current,
+          now: Date.now(),
+        });
+      holdRouteConfirm(true);
       Dialog.confirm({
         title: `Disconnect from ${macNameRef.current}?`,
         confirmText: "Disconnect",
         destructive: true,
+        onCancel: () => holdRouteConfirm(false),
         onConfirm: () => {
-          void sessionRef.current.stopAndDisconnect(token).then((message) => {
-            if (message !== null) {
-              setNotice(message);
-              return;
-            }
-            leavingRef.current = true;
-            navigation.dispatch(e.data.action);
-          });
+          // Keep this attempt's hold through the ownership check and the
+          // hand-off to teardown; release only when it settles.
+          void sessionRef.current
+            .stopAndDisconnect(token)
+            .then((message) => {
+              if (message !== null) {
+                setNotice(message);
+                return;
+              }
+              leavingRef.current = true;
+              navigation.dispatch(e.data.action);
+            })
+            .finally(() => holdRouteConfirm(false));
         },
       });
     });
@@ -341,21 +390,53 @@ export function MirrorStage(props: {
     }
   }, [shareActive, actionable, connectionOwner, retireOpening]);
 
-  const idleable =
-    layout.capsule.mode === "floating" &&
-    layout.posture !== "laptop" &&
-    !popoverOpen &&
-    !screenReader;
-
+  // The tuck policy is pure; these effects only mirror the hold sources React
+  // and native already own. A hold keeps the chrome up, and the last release
+  // starts a full fresh wait rather than resuming a partly used one.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors popover, screen reader and teardown state into the pure tuck policy
   useEffect(() => {
-    if (!idleable) {
-      setChromeVisible(true);
-      return;
-    }
-    setChromeVisible(true);
-    const timer = setTimeout(() => setChromeVisible(false), MIRROR_CAPSULE_IDLE_MS);
+    const env = chromeEnvRef.current;
+    dispatchChrome({
+      event: { type: "hold", key: "popover", on: popoverOpen },
+      env,
+      now: Date.now(),
+    });
+    dispatchChrome({
+      event: { type: "hold", key: "screenReader", on: screenReader },
+      env,
+      now: Date.now(),
+    });
+    dispatchChrome({
+      event: { type: "hold", key: "disconnecting", on: session.disconnecting },
+      env,
+      now: Date.now(),
+    });
+  }, [popoverOpen, screenReader, session.disconnecting]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a new share or Fit availability restarts the wait, as it did before
+  useEffect(() => {
+    dispatchChrome({ event: { type: "interact" }, env: chromeEnvRef.current, now: Date.now() });
+  }, [session.share, fitAvailable]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mode, posture and route activity gate tucking
+  useEffect(() => {
+    dispatchChrome({ event: { type: "env" }, env: chromeEnv, now: Date.now() });
+  }, [chromeEnv]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the timer keeps the tuck deadline in step with the reducer while the route can draw the chrome
+  useEffect(() => {
+    if (chrome.deadline === null || !autoTuckAllowed(chrome, chromeEnv)) return;
+    const timer = setTimeout(
+      () =>
+        dispatchChrome({
+          event: { type: "tick" },
+          env: chromeEnvRef.current,
+          now: Date.now(),
+        }),
+      Math.max(0, chrome.deadline - Date.now()),
+    );
     return () => clearTimeout(timer);
-  }, [idleable, tick, session.share, fitAvailable, popoverOpen]);
+  }, [chrome, chromeEnv]);
 
   const MirrorView = useMemo(getOptionalAppShareMirrorView, []);
 
@@ -453,10 +534,7 @@ export function MirrorStage(props: {
   }, [popoverOpen, showChrome, props.isRouteActive, closePopover]);
 
   const interact = () => {
-    if (idleable) {
-      setChromeVisible(true);
-      setTick((value) => value + 1);
-    }
+    dispatchChrome({ event: { type: "interact" }, env: chromeEnvRef.current, now: Date.now() });
   };
 
   const exitAfterDisconnect = () => {
@@ -597,7 +675,7 @@ export function MirrorStage(props: {
             }}
             className="items-center"
           >
-            {chromeVisible ? (
+            {chrome.visible ? (
               <MirrorControlCapsule
                 displayName={displayName}
                 macName={macName}
@@ -609,6 +687,14 @@ export function MirrorStage(props: {
                 onHeight={onCapsuleHeight}
                 acting={session.acting}
                 disconnecting={session.disconnecting}
+                chrome={{
+                  hold: (key, on, owner) =>
+                    dispatchChrome({
+                      event: { type: "hold", key, on, owner },
+                      env: chromeEnvRef.current,
+                      now: Date.now(),
+                    }),
+                }}
                 displayButtonRef={displayRef}
                 spaces={capsuleSpacesControl}
                 captureToken={session.captureToken}
@@ -637,7 +723,7 @@ export function MirrorStage(props: {
             }}
             className="items-center px-4"
           >
-            {chromeVisible ? (
+            {chrome.visible ? (
               <MirrorControlCapsule
                 displayName={displayName}
                 macName={macName}
@@ -649,6 +735,14 @@ export function MirrorStage(props: {
                 onHeight={onCapsuleHeight}
                 acting={session.acting}
                 disconnecting={session.disconnecting}
+                chrome={{
+                  hold: (key, on, owner) =>
+                    dispatchChrome({
+                      event: { type: "hold", key, on, owner },
+                      env: chromeEnvRef.current,
+                      now: Date.now(),
+                    }),
+                }}
                 displayButtonRef={displayRef}
                 spaces={capsuleSpacesControl}
                 captureToken={session.captureToken}
