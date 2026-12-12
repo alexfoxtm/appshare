@@ -28,7 +28,7 @@
  * surface instead of a bare bar that vanishes over a white window.
  */
 
-import { Pressable, View } from "react-native";
+import { AccessibilityInfo, Platform, Pressable, View } from "react-native";
 import { useEffect, useRef, useState } from "react";
 import type { ElementRef, Ref } from "react";
 
@@ -52,6 +52,76 @@ export const MIRROR_CAPSULE_HEIGHT = 56;
 export const MIRROR_DOCKED_TOP_PAD = 12;
 
 const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]";
+
+const IOS_MATERIAL_PREFERENCES = [
+  {
+    event: "reduceTransparencyChanged",
+    read: () => AccessibilityInfo.isReduceTransparencyEnabled(),
+  },
+  {
+    // UIKit exposes Increase Contrast under the Darker System Colors name.
+    event: "darkerSystemColorsChanged",
+    read: () => AccessibilityInfo.isDarkerSystemColorsEnabled(),
+  },
+] as const;
+
+const ANDROID_MATERIAL_PREFERENCES = [
+  {
+    event: "highTextContrastChanged",
+    read: () => AccessibilityInfo.isHighTextContrastEnabled(),
+  },
+] as const;
+
+function useOpaqueMirrorCapsule() {
+  const [opaque, setOpaque] = useState(true);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirror the platform accessibility preferences while the capsule is mounted
+  useEffect(() => {
+    const preferences =
+      Platform.OS === "ios"
+        ? IOS_MATERIAL_PREFERENCES
+        : Platform.OS === "android"
+          ? ANDROID_MATERIAL_PREFERENCES
+          : [];
+    let active = true;
+    // A missing or pending native value keeps the backing opaque.
+    const needsOpaque = preferences.map(() => true);
+    const subscriptions = preferences.map(({ event, read }, index) => {
+      let receivedChange = false;
+      const update = (enabled: boolean) => {
+        if (!active) return;
+        needsOpaque[index] = enabled !== false;
+        setOpaque(needsOpaque.some(Boolean));
+      };
+
+      try {
+        const subscription = AccessibilityInfo.addEventListener(event, (enabled) => {
+          receivedChange = true;
+          update(enabled);
+        });
+        // A change delivered while the initial read is pending is newer.
+        void Promise.resolve()
+          .then(read)
+          .then(
+            (enabled) => {
+              if (!receivedChange) update(enabled);
+            },
+            () => {},
+          );
+        return subscription;
+      } catch {
+        return undefined;
+      }
+    });
+
+    return () => {
+      active = false;
+      subscriptions.forEach((subscription) => subscription?.remove());
+    };
+  }, []);
+
+  return opaque;
+}
 
 export function MirrorControlCapsule(props: {
   readonly displayName: string;
@@ -96,6 +166,7 @@ export function MirrorControlCapsule(props: {
   readonly disconnect: (token: MirrorActionToken) => Promise<string | null>;
 }) {
   const sizing = useAndroidControlSizing();
+  const opaque = useOpaqueMirrorCapsule();
   const shareDisabled = props.acting || props.disconnecting;
   /** This capsule instance's identity; a retired capsule never releases it. */
   const [holdOwner] = useState(newCapsuleHoldOwner);
@@ -136,8 +207,7 @@ export function MirrorControlCapsule(props: {
     spaces: props.spaces !== undefined,
   });
   return (
-    <GlassSurface
-      glassEffectStyle="regular"
+    <View
       accessibilityRole="toolbar"
       accessibilityLabel="Mirror controls"
       onLayout={(event) => props.onHeight?.(event.nativeEvent.layout.height)}
@@ -145,9 +215,21 @@ export function MirrorControlCapsule(props: {
         borderRadius: MOBILE_SHAPE.glass,
         maxWidth: props.maxWidth,
         minHeight: MIRROR_CAPSULE_HEIGHT,
+        overflow: "hidden",
       }}
-      className="flex-row flex-wrap items-center justify-center gap-2 px-3 py-1"
+      className="flex-row flex-wrap items-center justify-center gap-2 border border-transparent px-3 py-1"
     >
+      {/* The backing can swap native views without remounting controls. Its inset covers the reserved border. */}
+      <GlassSurface
+        glassEffectStyle="regular"
+        opaque={opaque}
+        pointerEvents="none"
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        className="absolute -inset-px"
+      >
+        {null}
+      </GlassSurface>
       <Pressable
         ref={props.displayButtonRef}
         accessibilityRole="button"
@@ -258,7 +340,7 @@ export function MirrorControlCapsule(props: {
       >
         <AppText className="text-sm font-t3-bold text-danger-foreground">Disconnect</AppText>
       </Pressable>
-    </GlassSurface>
+    </View>
   );
 }
 

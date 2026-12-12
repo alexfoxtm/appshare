@@ -12,6 +12,7 @@ import { withUniwind } from "uniwind";
 
 import { MOBILE_SHAPE } from "../../lib/designTokens";
 import { cn } from "../../lib/cn";
+import { themeColorWithAlpha } from "../../lib/mobileTheme";
 import { useAppearancePreferences } from "../../features/settings/appearance/AppearancePreferencesProvider";
 import { GlassBackdrop } from "./GlassBackdrop";
 
@@ -29,6 +30,7 @@ interface GlassSurfaceProps extends ViewProps {
   readonly tintColor?: ColorValue | null;
   readonly tintColorClassName?: string;
   readonly chrome?: "default" | "none";
+  readonly opaque?: boolean;
   readonly fallbackColor?: ColorValue;
   readonly fallbackClassName?: string;
 }
@@ -38,6 +40,7 @@ export function GlassSurface({
   children,
   glassEffectStyle = "regular",
   chrome = "default",
+  opaque = false,
   tintColor,
   tintColorClassName,
   fallbackColor,
@@ -46,9 +49,9 @@ export function GlassSurface({
   style,
   ...props
 }: GlassSurfaceProps) {
-  const { themeAppearance } = useAppearancePreferences();
+  const { themeAppearance, themeVariables } = useAppearancePreferences();
   const isDarkMode = themeAppearance === "dark";
-  const supportsGlass = Platform.OS === "ios" && isGlassEffectAPIAvailable();
+  const supportsGlass = !opaque && Platform.OS === "ios" && isGlassEffectAPIAvailable();
   const hasShadow = chrome !== "none" && Platform.OS !== "android";
   const surfaceStyle: ViewStyle = {
     borderRadius: MOBILE_SHAPE.glass,
@@ -93,9 +96,16 @@ export function GlassSurface({
         fallbackClassName,
         className,
       )}
-      style={[surfaceStyle, style]}
+      style={[
+        surfaceStyle,
+        opaque && {
+          backgroundColor: themeColorWithAlpha(themeVariables["--color-glass-fallback"], 1),
+          ...(chrome !== "none" && { borderColor: themeVariables["--color-foreground"] }),
+        },
+        style,
+      ]}
     >
-      <GlassBackdrop fallbackColor={fallbackColor} />
+      {opaque ? null : <GlassBackdrop fallbackColor={fallbackColor} />}
       {children}
     </View>
   );
