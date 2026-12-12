@@ -412,7 +412,7 @@ private class MirrorLiveSocket(
     if (goodbye.opt("reason") !is String || (message != null && message !is String) ||
       (reconnect != null && reconnect !is Boolean)
     ) return neutral
-    return MirrorGoodbye(message as? String, reconnect == true)
+    return MirrorGoodbye(message as? String, reconnect == true, goodbye.opt("reason") == "removed")
   }
 
   private companion object {

@@ -23,7 +23,12 @@ const plist = NodeModule.createRequire(require.resolve("expo/config-plugins"))(
 
 // Keep config parsing independent of local env files and build credentials.
 vi.mock("../../scripts/lib/public-config.ts", () => ({
-  loadRepoEnv: () => ({ APP_VARIANT: process.env.APP_VARIANT }),
+  loadRepoEnv: () => ({
+    APP_VARIANT: process.env.APP_VARIANT,
+    APPSHARE_HOME_PAIRING: process.env.APPSHARE_HOME_PAIRING,
+    T3CODE_IOS_PERSONAL_TEAM: process.env.T3CODE_IOS_PERSONAL_TEAM,
+    T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID: process.env.T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID,
+  }),
 }));
 
 afterEach(() => {
@@ -88,6 +93,30 @@ it.each([
     expect(config.ios?.associatedDomains ?? []).toEqual([]);
     expect(config.android?.intentFilters ?? []).toEqual([]);
     expect(config.scheme).toBe("appshare");
+    const plugin = "./plugins/withAppShareHomeAndroid.cjs";
+    expect(config.plugins).toContainEqual([plugin, { enabled: false }]);
+    expect(config.ios?.infoPlist?.AppShareHomePairingEnabled).toBeUndefined();
+    vi.stubEnv("APPSHARE_HOME_PAIRING", "1");
+    const acceptance = await loadConfig(value);
+    expect(acceptance.plugins).toContainEqual([plugin, { enabled: true }]);
+    expect(acceptance.android?.package).toBe("dev.appshare.android.debug");
+    expect(acceptance.ios?.infoPlist).toMatchObject({
+      AppShareHomePairingEnabled: true,
+      AppSharePairingEnabled: true,
+      AppShareMirrorLiveEnabled: true,
+    });
+    for (const other of ["development", "preview"]) {
+      const disabled = await loadConfig(other);
+      expect(disabled.plugins).toContainEqual([plugin, { enabled: false }]);
+      expect(disabled.android?.package).not.toBe("dev.appshare.android.debug");
+      expect(disabled.ios?.infoPlist?.AppShareHomePairingEnabled).toBeUndefined();
+    }
+    vi.stubEnv("T3CODE_IOS_PERSONAL_TEAM", "1");
+    vi.stubEnv("T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID", "dev.example.personal");
+    const personal = await loadConfig(value);
+    expect(personal.plugins).toContainEqual([plugin, { enabled: false }]);
+    expect(personal.ios?.infoPlist?.AppShareHomePairingEnabled).toBeUndefined();
+    expect(personal.ios?.infoPlist?.AppShareMirrorLiveEnabled).toBeUndefined();
   },
 );
 

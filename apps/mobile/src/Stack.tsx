@@ -2,6 +2,7 @@ import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { Platform } from "react-native";
 
 import { ConnectionsRouteScreen } from "./features/connection/ConnectionsRouteScreen";
+import type { HomeSelection } from "./features/connection/savedMacs";
 import { MirrorRouteScreen } from "./features/mirror/MirrorRouteScreen";
 import { SettingsAppShareNetworkRouteScreen } from "./features/settings/appshare-network/SettingsAppShareNetworkRouteScreen";
 import { SettingsAppearanceRouteScreen } from "./features/settings/SettingsAppearanceRouteScreen";
@@ -12,7 +13,7 @@ import {
 
 export type RootStackParamList = {
   Connections: undefined;
-  Mirror: { macId: string };
+  Mirror: { selection: HomeSelection };
   SettingsAppearance: undefined;
   SettingsAppShareNetwork: undefined;
   SettingsOpenSourceLicenses: undefined;

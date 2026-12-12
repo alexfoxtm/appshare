@@ -6,13 +6,13 @@ public enum HomeMirrorRouteError: Error {
 }
 
 protocol HomeMirrorObservation {
-    var savedOwner: PairedMacs.Authorization { get }
+    var savedOwner: HomeAuthorization { get }
     var advertisedMacID: String { get }
     var isCurrent: Bool { get }
 }
 
 extension LANRouteLease: HomeMirrorObservation {
-    var advertisedMacID: String { candidate.macID }
+    var advertisedMacID: String { saved.macID }
 }
 
 /// The ready session and the matching browser use retire together.
@@ -48,23 +48,20 @@ public final class HomeMirrorRoute: @unchecked Sendable {
 
     private init() {}
 
-    public func open(macId: String, deadline: ContinuousClock.Instant, isCurrent: @escaping @Sendable () -> Bool)
+    public func select(macId: String, revision: String) async throws -> HomeSelection {
+        let owner = try await HomePairingStore.shared.capture(macId, revision)
+        return HomeSelection(owner)
+    }
+
+    public func open(macId: String, revision: String, deadline: ContinuousClock.Instant, isCurrent: @escaping @Sendable () -> Bool)
         async throws -> HomeMirrorConnection
     {
         try Task.checkCancellation()
         guard isCurrent() else { throw CancellationError() }
-        let owner = await PairedMacs.store.homeOwner(macId: macId, identityKnownMissing: {
-            DeviceIdentity.knownMissing() || DeviceIdentity.existing() == nil
-        })
+        let saved = try await HomePairingStore.shared.capture(macId, revision)
         try Task.checkCancellation()
-        guard isCurrent() else { throw CancellationError() }
+        guard isCurrent(), saved.isCurrent else { throw CancellationError() }
         guard ContinuousClock.now < deadline else { throw HomeMirrorRouteError.timeout }
-        let saved: PairedMacs.Authorization
-        switch owner {
-        case .saved(let value): saved = value
-        case .unavailable: throw HomeMirrorRouteError.unavailable
-        case .identityUnavailable: throw HomeMirrorRouteError.identityUnavailable
-        }
         let use = UUID()
         let source = acquire(use)
         let keep: @Sendable () -> Bool = { isCurrent() && saved.isCurrent }
@@ -73,14 +70,17 @@ public final class HomeMirrorRoute: @unchecked Sendable {
             let browseDeadline = min(deadline, ContinuousClock.now.advanced(by: .seconds(3)))
             while keep(), ContinuousClock.now < browseDeadline {
                 try Task.checkCancellation()
-                let observations = await source.routeLeases()
+                let observations = await source.routeLeases(for: saved)
                 try Task.checkCancellation()
                 guard keep(), ContinuousClock.now < browseDeadline else { break }
                 if let lease = try Self.exactLease(observations, for: saved) {
                     let session = try await LANSessionOpener.open(
-                        lease: lease, isCurrent: keep, identityIfPresent: { DeviceIdentity.existing() })
+                        lease: lease, isCurrent: keep, identityIfPresent: { saved.identity() })
                     do {
-                        let current = await source.routeLeases()
+                        guard try await HomePairingStore.shared.capture(macId, revision) === saved else {
+                            throw HomeMirrorRouteError.unavailable
+                        }
+                        let current = await source.routeLeases(for: saved)
                         try Task.checkCancellation()
                         guard isCurrent() else { throw CancellationError() }
                         guard ContinuousClock.now < deadline else { throw HomeMirrorRouteError.timeout }
@@ -121,7 +121,7 @@ public final class HomeMirrorRoute: @unchecked Sendable {
     }
 
     static func exactLease<Observation: HomeMirrorObservation>(
-        _ observations: [Observation], for saved: PairedMacs.Authorization
+        _ observations: [Observation], for saved: HomeAuthorization
     ) throws -> Observation? {
         let matching = observations.filter {
             $0.savedOwner === saved && $0.advertisedMacID == saved.record.macID && $0.isCurrent
@@ -148,4 +148,14 @@ public final class HomeMirrorRoute: @unchecked Sendable {
             browser = nil
         }
     }
+}
+
+public final class HomeSelection: Sendable {
+    private let saved: HomeAuthorization
+    fileprivate init(_ saved: HomeAuthorization) { self.saved = saved }
+    public var isCurrent: Bool { saved.isCurrent }
+    public func observe(_ close: @escaping @Sendable () -> Void) -> (@Sendable () -> Void)? {
+        saved.observeRevocation(close)
+    }
+    public func removed() { HomePairingStore.shared.removed(saved) }
 }

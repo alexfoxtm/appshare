@@ -4,21 +4,23 @@ import Network
 /// The dialer transfers one ready, authenticated paired-LAN connection with no app bytes exchanged.
 /// It owns any resources that it has not yet returned, including when its deadline or task expires.
 typealias MirrorLocalDialer = @MainActor (
-  String, ContinuousClock.Instant, @escaping @Sendable () -> Bool
+  String, MirrorHomeSelection?, ContinuousClock.Instant, @escaping @Sendable () -> Bool
 ) async throws -> MirrorAuthenticatedConnection
 
 final class MirrorAuthenticatedConnection: @unchecked Sendable {
   let connection: NWConnection
   let isCurrent: @Sendable () -> Bool
+  let removed: @Sendable () -> Void
   private let lock = NSLock()
   private var dispose: (@Sendable () -> Void)?
 
   init(
     connection: NWConnection, isCurrent: @escaping @Sendable () -> Bool = { true },
-    close: @escaping @Sendable () -> Void
+    removed: @escaping @Sendable () -> Void = {}, close: @escaping @Sendable () -> Void
   ) {
     self.connection = connection
     self.isCurrent = isCurrent
+    self.removed = removed
     self.dispose = close
   }
 
@@ -85,7 +87,7 @@ final class MirrorLiveTransport: MirrorTransport {
   }
 
   func open(
-    macId: String, owner: Int,
+    macId: String, selection: MirrorHomeSelection? = nil, owner: Int,
     onMessage: @escaping @MainActor (MirrorInbound) -> Void,
     onClose: @escaping @MainActor (MirrorGoodbye) -> Void
   ) async throws -> any MirrorLink {
@@ -95,7 +97,7 @@ final class MirrorLiveTransport: MirrorTransport {
     let isCurrent: @Sendable () -> Bool = { [isCurrentOwner] in isCurrentOwner(owner) }
     let connection = try await withTaskCancellationHandler {
       try Task.checkCancellation()
-      return try await attempt.open(dial, macId: macId, deadline: deadline, isCurrent: isCurrent)
+      return try await attempt.open(dial, macId: macId, selection: selection, deadline: deadline, isCurrent: isCurrent)
     } onCancel: {
       Task { @MainActor in attempt.finish(.failure(CancellationError())) }
     }
@@ -105,7 +107,7 @@ final class MirrorLiveTransport: MirrorTransport {
     do {
       try await link.sendHello(payload, deadline: deadline) { isCurrent() && connection.isCurrent() }
       try Task.checkCancellation()
-      guard isCurrent() else { throw MirrorLiveTransportError.unauthorized }
+      guard isCurrent(), connection.isCurrent() else { throw MirrorLiveTransportError.unauthorized }
       link.startReading()
       return link
     } catch {
@@ -122,13 +124,13 @@ private final class MirrorLiveDialAttempt {
   private var timer: Task<Void, Never>?
 
   func open(
-    _ dial: @escaping MirrorLocalDialer, macId: String, deadline: ContinuousClock.Instant,
+    _ dial: @escaping MirrorLocalDialer, macId: String, selection: MirrorHomeSelection?, deadline: ContinuousClock.Instant,
     isCurrent: @escaping @Sendable () -> Bool
   ) async throws -> MirrorAuthenticatedConnection {
     try await withCheckedThrowingContinuation { continuation in
       self.continuation = continuation
       worker = Task {
-        do { finish(.success(try await dial(macId, deadline, isCurrent))) }
+        do { finish(.success(try await dial(macId, selection, deadline, isCurrent))) }
         catch { finish(.failure(error)) }
       }
       timer = Task {
@@ -275,7 +277,7 @@ private final class MirrorLiveSocket: MirrorLink {
       next.completion.resume(throwing: MirrorLiveTransportError.timeout)
       return
     }
-    guard case .ready = connection.state else {
+    guard authenticated.isCurrent(), case .ready = connection.state else {
       next.completion.resume(throwing: MirrorLiveTransportError.closed)
       fail()
       return
@@ -431,9 +433,11 @@ private final class MirrorLiveSocket: MirrorLink {
     guard let kind, !closed else { return }
     if kind == .goodbye {
       let goodbye = try? JSONDecoder().decode(Goodbye.self, from: payload)
-      fail(goodbye: goodbye.map { MirrorGoodbye(message: $0.message, mayReconnect: $0.reconnect == true) })
+      if goodbye?.reason == "removed" { authenticated.removed() }
+      fail(goodbye: MirrorGoodbye(message: nil, mayReconnect: false))
       return
     }
+    guard authenticated.isCurrent() else { fail(MirrorLiveTransportError.unauthorized); return }
     let inbound = MirrorInbound(owner: owner, kind: kind, payload: payload, isKeyframe: isKeyframe)
     if let grant {
       pictureSink?.accept(MirrorLivePicture(grant: grant, inbound: inbound))

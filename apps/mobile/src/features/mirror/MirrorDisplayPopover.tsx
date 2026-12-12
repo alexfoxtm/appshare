@@ -93,7 +93,7 @@ export function MirrorDisplayPopover(props: {
   readonly onSelectSpace?: (
     request: MirrorSpaceRequest,
   ) => MirrorSpaceAdmission | Promise<MirrorSpaceAdmission>;
-  readonly onShareScreen: (displayId?: string) => void;
+  readonly onShareScreen: (displayId?: string, label?: string) => void;
   readonly onShareWindowId: (windowId: number) => void;
   readonly onShareWindowChoice: (opts: { offerId: string; choiceId: string }) => void;
   readonly requestWindowChoices: (opts?: {
@@ -245,7 +245,7 @@ export function MirrorDisplayPopover(props: {
   const screen = props.sources.screen;
   const displayNames = new Set(screen.displays.map((display) => display.name));
   const showDefaultScreenAction =
-    screen.displays.length === 0 && props.currentDisplayId === undefined;
+    screen.displays.length === 0 && screen.currentDisplayId === undefined;
 
   return (
     <OverlayPortal>
@@ -327,7 +327,7 @@ export function MirrorDisplayPopover(props: {
                         accessibilityLabel={`${label}${selected ? ", selected" : ""}`}
                         accessibilityState={{ selected }}
                         disabled={props.disabled}
-                        onPress={() => props.onShareScreen(display.id)}
+                        onPress={() => props.onShareScreen(display.id, label)}
                         className={
                           selected
                             ? "rounded-2xl border-2 border-primary bg-secondary px-4 py-3"

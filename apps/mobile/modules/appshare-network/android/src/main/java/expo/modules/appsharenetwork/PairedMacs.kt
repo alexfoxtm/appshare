@@ -39,25 +39,25 @@ interface KeyValueStore {
  * the records. Only an explicit reset clears it.
  */
 class PairedMacs(private val prefs: KeyValueStore) {
-  class Authorization internal constructor(record: PairedMac) {
+  private class Authorization(record: PairedMac) {
     private val selected = record.snapshot()
-    private val lifetime = LanRouteLifetime()
-    val record: PairedMac get() = selected.snapshot()
-    val isCurrent: Boolean get() = lifetime.isCurrent
+    val owner = LanOwner(
+      selected.macID, selected.name, selected.fingerprint, requireNotNull(selected.recognitionKey), selected.nodeID,
+    )
 
-    internal fun matches(record: PairedMac): Boolean = selected.exactlyMatches(record)
-    internal fun observeRevocation(close: () -> Unit): (() -> Unit)? = lifetime.observe(close)
-    internal fun revoke() = lifetime.revoke()
+    fun matches(record: PairedMac): Boolean = selected.exactlyMatches(record)
+    fun revoke() = owner.revoke()
   }
 
   @Volatile
   private var authorizations = emptyList<Authorization>()
 
-  internal fun currentAuthorizations(): List<Authorization> = authorizations
+  internal val lanOwners = object : LanOwnerSource {
+    override fun currentOwners(): List<LanOwner> = authorizations.map { it.owner }
 
-  @Synchronized
-  internal fun refreshAuthorizations() {
-    try { list() } catch (_: StorageUnreadable) { }
+    override fun refreshOwners() {
+      try { list() } catch (_: StorageUnreadable) { }
+    }
   }
 
   @Synchronized
@@ -170,27 +170,3 @@ private fun PairedMac.snapshot() = copy(
   fingerprint = fingerprint.copyOf(),
   recognitionKey = recognitionKey?.copyOf(),
 )
-
-internal class LanRouteLifetime {
-  private val lock = Any()
-  private var revoked = false
-  private val closers = mutableMapOf<Any, () -> Unit>()
-  val isCurrent: Boolean get() = synchronized(lock) { !revoked }
-
-  fun observe(close: () -> Unit): (() -> Unit)? {
-    val id = Any()
-    synchronized(lock) {
-      if (revoked) return null
-      closers[id] = close
-    }
-    return { synchronized(lock) { closers.remove(id) } }
-  }
-
-  fun revoke() {
-    val callbacks = synchronized(lock) {
-      revoked = true
-      closers.values.toList().also { closers.clear() }
-    }
-    callbacks.forEach { it() }
-  }
-}

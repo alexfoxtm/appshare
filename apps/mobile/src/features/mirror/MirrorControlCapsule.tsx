@@ -24,7 +24,7 @@
  * accessibility type sizes. The Display chip shows the shared name from
  * trusted session state on phones too, as much of it as the capsule's actual
  * width allows beside the chips this row shows (`capsuleIdentity`), and the
- * tucked handle is a glass chip with that same name on an opaque token
+ * tucked handle labels the restore action on an opaque token
  * surface instead of a bare bar that vanishes over a white window.
  */
 
@@ -39,7 +39,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
-import { capsuleIdentity, handleAccessibilityLabel } from "./mirrorCapsuleModel.ts";
+import { capsuleIdentity } from "./mirrorCapsuleModel.ts";
 import { newCapsuleHoldOwner, type ChromeHoldOwner } from "./mirrorChromePolicy.ts";
 import { disconnectConfirmation } from "./mirrorCopy";
 import type { DisconnectName } from "./useMirrorDisconnectName";
@@ -351,24 +351,21 @@ export function MirrorControlCapsule(props: {
 }
 
 /**
- * The tucked handle: a glass chip at the capsule's anchor that names what is
- * shared. It is the only way back to Disconnect while the controls are
- * hidden, so it carries its own surface (the capsule's glass) instead of a
- * bare bar that disappears over a white window. The name comes from trusted
- * session state (`describeDisplayButton`), never from a window title.
+ * The handle is the only way back to Disconnect while the controls are
+ * hidden. It names the action because a display grant can precede the
+ * first picture from that display.
  *
- * The grip and name sit on the opaque `secondary` token pair the capsule's
+ * The grip and label sit on the opaque `secondary` token pair the capsule's
  * own chips use, so their contrast comes from the theme and not from the
  * picture or the glass material behind them.
  */
-export function MirrorControlHandle(props: {
-  readonly displayName: string;
-  readonly onShow: () => void;
-}) {
+export function MirrorControlHandle(props: { readonly onShow: () => void }) {
+  const gt = useGT();
+  const label = gt`Show controls`;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={handleAccessibilityLabel(props.displayName)}
+      accessibilityLabel={label}
       onPress={props.onShow}
       className={`items-center justify-center ${HIT_TARGET}`}
     >
@@ -384,7 +381,7 @@ export function MirrorControlHandle(props: {
             ellipsizeMode="middle"
             className="shrink text-sm font-t3-medium text-secondary-foreground"
           >
-            {props.displayName}
+            {label}
           </AppText>
         </View>
       </GlassSurface>

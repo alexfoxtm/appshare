@@ -1,31 +1,43 @@
-/**
- * The saved-Mac read goes through the same optional Expo resolver as the
- * connection runtime, and an absent module is simply an empty list.
- */
-
 import { expect, it, vi } from "vite-plus/test";
 
-const expo = vi.hoisted(() => ({ native: null as unknown }));
+const expo = vi.hoisted(() => ({
+  android: process.env.T3_MOBILE_TEST_PLATFORM === "android",
+  listHomeMacs: vi.fn(),
+  forgetHomeMac: vi.fn(),
+}));
+vi.mock("react-native", () => ({ Platform: { OS: expo.android ? "android" : "ios", Version: 34 } }));
+vi.mock("expo", () => ({
+  requireOptionalNativeModule: (name: string) =>
+    name === (expo.android ? "AppShareHome" : "AppShareNetwork") ? expo : null,
+}));
 
-vi.mock("expo", () => ({ requireOptionalNativeModule: () => expo.native }));
+const row = {
+  macId: "0123456789ABCDEF", name: "Studio", source: "wifi", state: "saved", revision: "r1",
+};
 
-it("reads saved Macs through the optional Expo resolver", async () => {
-  expo.native = {
-    getMacs: () =>
-      JSON.stringify([
-        { peer: "p1", macId: "mac-1", name: "Studio" },
-        { peer: "p2", macId: "mac-2", name: "Office" },
-      ]),
-  };
-  const { readSavedMacs } = await import("./savedMacsNative");
-  expect(readSavedMacs()).toEqual([
-    { macId: "mac-1", name: "Studio" },
-    { macId: "mac-2", name: "Office" },
-  ]);
+it("lists without scanner or decoder and names only the selected revision", async () => {
+  const { readSavedMacs, readDisconnectName } = await import("./savedMacsNative");
+  const { home } = await import("../../connection/homePairing");
+  expo.listHomeMacs.mockResolvedValue({ status: "ready", rows: [row] });
+  expect(await readSavedMacs()).toEqual({ status: "ready", rows: [row] });
+  expect(await readDisconnectName(row, "owner")).toBe("Studio");
+  expect(await readDisconnectName({ ...row, revision: "r2" }, "owner")).toBeNull();
+  expo.forgetHomeMac.mockResolvedValue({ status: "stale" });
+  expect(await home.forgetHomeMac(row.macId, row.revision)).toEqual({ status: "stale" });
+  expect(expo.forgetHomeMac).toHaveBeenCalledExactlyOnceWith(row.macId, row.revision);
 });
 
-it("returns nothing when the optional module is absent", async () => {
-  expo.native = null;
+it("rejects malformed or conflicting lists and never imports an Android overlay", async () => {
   const { readSavedMacs } = await import("./savedMacsNative");
-  expect(readSavedMacs()).toEqual([]);
+  for (const rows of [[row, row], [{ ...row, peer: "extra" }], [{ ...row, revision: " " }],
+                      [{ ...row, name: "bad\nname" }], [{ ...row, macId: "short" }]]) {
+    expo.listHomeMacs.mockResolvedValue({ status: "ready", rows });
+    expect(await readSavedMacs()).toEqual({ status: "unreadable" });
+  }
+  for (const source of ["legacy", "network"]) {
+    expo.listHomeMacs.mockResolvedValue({ status: "ready", rows: [{ ...row, source }] });
+    expect((await readSavedMacs()).status).toBe(expo.android ? "unreadable" : "ready");
+  }
+  expo.listHomeMacs.mockResolvedValue({ status: "locked" });
+  expect(await readSavedMacs()).toEqual({ status: "locked" });
 });

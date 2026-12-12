@@ -1,26 +1,22 @@
 import { expect, it } from "vite-plus/test";
 
-import { parseSavedMacs } from "./savedMacs";
+import { beginView, consumeView } from "./savedMacs";
 
-it("keeps only the stable id and the visible label", () => {
-  expect(
-    parseSavedMacs(
-      JSON.stringify([
-        { peer: "p1", macId: "mac-1", name: "Studio", fingerprint: "secret" },
-        { peer: "p2", macId: "mac-2", name: "  " },
-        { peer: "p3", macId: "mac-1", name: "Duplicate" },
-        { peer: "p4", name: "No id" },
-        { macId: 42, name: "Not a string" },
-      ]),
-    ),
-  ).toEqual([
-    { macId: "mac-1", name: "Studio" },
-    { macId: "mac-2", name: "Saved Mac" },
-  ]);
+const row = {
+  macId: "0123456789ABCDEF", name: "Studio", source: "wifi", state: "saved", revision: "r1",
+} as const;
+
+it("consumes the displayed revision once, never a restored route", () => {
+  const selection = beginView(row);
+  expect(selection).toEqual({ macId: row.macId, revision: "r1" });
+  expect(consumeView({ ...selection })).toBe(false);
+  expect(consumeView(selection)).toBe(true);
+  expect(consumeView(selection)).toBe(false);
 });
 
-it("fails closed on malformed native JSON", () => {
-  expect(parseSavedMacs("{not json")).toEqual([]);
-  expect(parseSavedMacs(undefined)).toEqual([]);
-  expect(parseSavedMacs(JSON.stringify({ macId: "mac-1" }))).toEqual([]);
+it("refuses the old selection after a same-ID replacement", () => {
+  const stale = beginView(row);
+  const current = beginView({ ...row, revision: "r2" });
+  expect(consumeView(stale)).toBe(false);
+  expect(consumeView(current)).toBe(true);
 });

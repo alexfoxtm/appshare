@@ -36,6 +36,10 @@ enum PairingHostRoute {
 
 @MainActor
 final class PairingPresentationSlot {
+    static let shared = PairingPresentationSlot()
+    #if os(iOS)
+    var home: HomePresentation?
+    #endif
     private(set) var activePairing: PairingPresentationDriver?
     private let waitForAttachmentCheck: PairingAttachmentWait
 
@@ -64,6 +68,9 @@ final class PairingPresentationSlot {
 
     func present(_ options: AppSharePairingOptions, boundary: any PairingBoundaryPort, in bundle: Bundle = .main,
                  route: (Int) -> PairingHostRoute, resolve: @escaping (String) -> Void) {
+        #if os(iOS)
+        guard home == nil else { resolve(NetworkPairing.safeError("busy")); return }
+        #endif
         guard activePairing == nil else {
             resolve(NetworkPairing.safeError("busy"))
             return
@@ -237,6 +244,10 @@ final class PairingPresentationDriver {
         return boundary?.dismissCard(attempt: attempt) ?? false
     }
 
+    func cancelIfOwned(by caller: any PairingBoundaryPort) {
+        if boundary === caller { requestClose() }
+    }
+
     private func requestClose() {
         guard !lease.closing else { return }
         lease.closing = true
@@ -371,7 +382,7 @@ extension AppShareNetworkModule: PairingBoundaryPort {
                 promise.resolve(NetworkPairing.safeError("cancelled"))
                 return
             }
-            self.pairingPresentation.present(parsed, boundary: self, route: { tag in
+            PairingPresentationSlot.shared.present(parsed, boundary: self, route: { tag in
                 guard let context = self.appContext,
                       let anchor = context.findView(withTag: tag, ofType: AppSharePairingAnchorView.self) else {
                     return .unavailable

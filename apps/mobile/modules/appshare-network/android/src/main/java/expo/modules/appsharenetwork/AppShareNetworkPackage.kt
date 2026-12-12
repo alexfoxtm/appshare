@@ -9,7 +9,7 @@ class AppShareNetworkPackage : Package {
   override fun createApplicationLifecycleListeners(context: Context): List<ApplicationLifecycleListener> =
     listOf(object : ApplicationLifecycleListener {
       override fun onCreate(application: Application) {
-        HomeMirrorComposer.start(application)
+        startHomeComposition(application) { NetworkRuntime.lanInputs(application) }
       }
     })
 }

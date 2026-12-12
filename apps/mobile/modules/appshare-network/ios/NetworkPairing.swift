@@ -88,6 +88,7 @@ struct VerifiedPairing: Equatable {
     var macKey: String
     var environmentID: String
     var mac: PairedMac
+    var deviceDigest: Data
 }
 
 enum NetworkPairing {
@@ -449,7 +450,8 @@ enum NetworkPairing {
             let mac = PairedMac(peer: link.node, macID: checked.macID, fingerprint: macKey,
                                 recognitionKey: checked.recognitionKey, name: checked.name)
             return .success(VerifiedPairing(peer: link.node, appID: checked.macID, macKey: macKey,
-                                            environmentID: environmentID(link.node), mac: mac))
+                                            environmentID: environmentID(link.node), mac: mac,
+                                            deviceDigest: channel.deviceFingerprint))
         }
     }
 

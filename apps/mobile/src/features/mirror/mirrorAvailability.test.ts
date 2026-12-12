@@ -12,7 +12,8 @@ const expo = vi.hoisted(() => ({
   native: null as unknown,
   viewThrows: true,
   stage: vi.fn(() => null),
-  readSavedMacs: vi.fn(() => []),
+  readSavedMacs: vi.fn(async () => ({ status: "ready", rows: [] })),
+  navigation: { isFocused: () => true, canGoBack: () => true, addListener: () => () => {} },
 }));
 
 vi.mock("expo", () => ({
@@ -25,7 +26,7 @@ vi.mock("expo", () => ({
 
 vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => true,
-  useNavigation: () => ({ isFocused: () => true, canGoBack: () => true }),
+  useNavigation: () => expo.navigation,
 }));
 vi.mock("react-native", () => ({
   View: () => null,
@@ -34,7 +35,8 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: () => null }));
 vi.mock("../../components/ui/Button", () => ({ Button: () => null }));
-vi.mock("../../components/ui/ListRow", () => ({ ListRow: () => null }));
+vi.mock("../../components/ui/Dialog", () => ({ confirm: vi.fn() }));
+vi.mock("../../connection/homePairing", () => ({ home: {} }));
 vi.mock("../../components/ui/ListSection", () => ({ ListSection: () => null }));
 vi.mock("./MirrorStage", () => ({ MirrorStage: expo.stage }));
 vi.mock("../connection/savedMacsNative", () => ({ readSavedMacs: expo.readSavedMacs }));
@@ -96,7 +98,7 @@ it("keeps the legacy bridge callable when the native route methods are absent", 
 });
 
 it("passes required route arguments to a supporting native module", async () => {
-  const prepareRoute = vi.fn(async () => "attempt-1");
+  const prepareHomeRoute = vi.fn(async () => "attempt-1");
   const connectRoute = vi.fn(async () => ({ macId: "mac-1", macName: "Studio" }));
   const releaseRoute = vi.fn(async () => {});
   const beginRouteFocus = vi.fn(() => "focus-1");
@@ -106,7 +108,7 @@ it("passes required route arguments to a supporting native module", async () => 
   const disconnectRoute = vi.fn(async () => {});
   const native = {
     isHomeMirrorAvailable: async () => true,
-    prepareRoute,
+    prepareHomeRoute,
     connectRoute,
     releaseRoute,
     beginRouteFocus,
@@ -119,7 +121,7 @@ it("passes required route arguments to a supporting native module", async () => 
   const mirror = await loadMirror();
   expect(await mirror.isHomeMirrorAvailable()).toBe(true);
   const api = mirror.getAppShareMirror();
-  const attempt = await api.prepareRoute("mac-1");
+  const attempt = await api.prepareHomeRoute("mac-1", "r1");
   await api.connectRoute("mac-1", attempt);
   await api.releaseRoute(attempt);
   const focus = api.beginRouteFocus("mac-1");
@@ -129,7 +131,7 @@ it("passes required route arguments to a supporting native module", async () => 
   api.endRouteFocus(focus);
   await api.stopSharingRoute("owner-1");
   await api.disconnectRoute("owner-1");
-  expect(prepareRoute.mock.calls).toEqual([["mac-1"]]);
+  expect(prepareHomeRoute.mock.calls).toEqual([["mac-1", "r1"]]);
   expect(connectRoute.mock.calls).toEqual([["mac-1", "attempt-1"]]);
   expect(releaseRoute.mock.calls).toEqual([["attempt-1"]]);
   expect(beginRouteFocus.mock.calls).toEqual([["mac-1"]]);
@@ -139,7 +141,8 @@ it("passes required route arguments to a supporting native module", async () => 
   ]);
   expect(stopSharingRoute.mock.calls).toEqual([["owner-1"]]);
   expect(disconnectRoute.mock.calls).toEqual([["owner-1"]]);
-  Reflect.deleteProperty(native, "endRouteFocus");
+  Reflect.deleteProperty(native, "prepareHomeRoute");
+  Object.assign(native, { prepareRoute: prepareHomeRoute });
   expect(await mirror.isHomeMirrorAvailable()).toBe(false);
 });
 
@@ -150,7 +153,7 @@ it("normalizes a refused native focus lease to an absent ticket", async () => {
 });
 
 it.each(["disabled", "rejected", "missing"])(
-  "skips direct route admission and the saved Mac read when the Home gate is %s",
+  "reads saved Macs but skips direct route admission when the Mirror gate is %s",
   async (mode) => {
     const getConnectionState = vi.fn();
     const routeCall = vi.fn();
@@ -164,7 +167,7 @@ it.each(["disabled", "rejected", "missing"])(
             },
           }),
       getConnectionState,
-      prepareRoute: routeCall,
+      prepareHomeRoute: routeCall,
       connectRoute: routeCall,
       releaseRoute: routeCall,
       beginRouteFocus: routeCall,
@@ -198,14 +201,14 @@ it.each(["disabled", "rejected", "missing"])(
             Fragment,
             null,
             createElement(MirrorRouteScreen, {
-              route: { name: "Mirror", key: "mirror-1", params: { macId: "mac-1" } },
+              route: { name: "Mirror", key: "mirror-1", params: { selection: { macId: "mac-1", revision: "r1" } } },
             }),
             createElement(SavedMacMirrorSection),
           ),
         );
       });
       expect(expo.stage).not.toHaveBeenCalled();
-      expect(expo.readSavedMacs).not.toHaveBeenCalled();
+      expect(expo.readSavedMacs).toHaveBeenCalledOnce();
       expect(getConnectionState).not.toHaveBeenCalled();
       expect(routeCall).not.toHaveBeenCalled();
     } finally {

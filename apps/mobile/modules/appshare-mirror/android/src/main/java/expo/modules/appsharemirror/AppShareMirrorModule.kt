@@ -66,6 +66,14 @@ class AppShareMirrorModule : Module() {
       appContext.reactContext?.let { MirrorSessionStore.get(it).homeTransport != null } ?: false
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("prepareHomeRoute").Coroutine { macId: String, revision: String ->
+      val foreground = lifetime.foreground(owner)
+      MirrorSessionStore.awaitHomeSettled()
+      ensureObservers()
+      require(macId.matches(Regex("[0-9A-HJKMNP-TV-Z]{16}")) && revision.matches(Regex("[A-Za-z0-9_-]{1,96}")))
+      session.prepareRoute(macId, foreground, revision)
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("prepareRoute").Coroutine { macId: String ->
       val foreground = lifetime.foreground(owner)
       MirrorSessionStore.awaitHomeSettled()

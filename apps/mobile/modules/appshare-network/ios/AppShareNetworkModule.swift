@@ -64,6 +64,15 @@ public final class AppShareNetworkModule: Module {
     // Set by the Expo lifetime hooks, on the shared store boundary.
     private static weak var pairingOwner: AppShareNetworkModule?
     private let coordinator = PairingCoordinator()
+    let homeRequests = HomeRequests()
+
+    private func endPresentations() {
+        homeRequests.cancel(end: true)
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            PairingPresentationSlot.shared.activePairing?.cancelIfOwned(by: self)
+        }
+    }
     private let discoveryLock = NSLock()
     private var discoveries: [String: HomeDiscoveryObservation] = [:]
     private var discoveryClosed = false
@@ -80,7 +89,10 @@ public final class AppShareNetworkModule: Module {
             discoveryLock.withLock { self.discoveries[token] = nil }
         }
 
-        OnAppContextDestroys { [weak self] in self?.closeDiscovery() }
+        OnAppContextDestroys { [weak self] in
+            self?.endPresentations()
+            self?.closeDiscovery()
+        }
 
         OnCreate { [weak self] in
             guard let self else { return }
@@ -88,6 +100,7 @@ public final class AppShareNetworkModule: Module {
                 let previous = Self.pairingOwner
                 Self.pairingOwner = self
                 if let previous, previous !== self {
+                    previous.endPresentations()
                     previous.closeDiscovery()
                     if previous.coordinator.livePeer != nil { previous.cancelPairingLocked() }
                 }
@@ -96,6 +109,7 @@ public final class AppShareNetworkModule: Module {
 
         OnDestroy { [weak self] in
             guard let self else { return }
+            self.endPresentations()
             self.closeDiscovery()
             self.boundary.sync {
                 guard self.ownsPairingLocked else { return }
@@ -106,6 +120,31 @@ public final class AppShareNetworkModule: Module {
 
         View(AppSharePairingAnchorView.self) {
             ViewName("PairingAnchor")
+        }
+
+        Function("isHomePairingAvailable") { HomeRequest.available }
+        AsyncFunction("presentHomePairing") { (request: [String: Any], promise: Promise) in
+            self.presentHome(request, promise: promise)
+        }
+        Function("cancelHomePairing") { (id: String) in self.homeRequests.cancel(id) }
+        AsyncFunction("listHomeMacs") { (promise: Promise) in
+            self.boundary.async {
+                guard self.ownsPairingLocked else { promise.resolve(["status": "unavailable"]); return }
+                promise.resolve(HomePairingStore.shared.list())
+            }
+        }
+        AsyncFunction("forgetHomeMac") { (id: String, revision: String, promise: Promise) in
+            self.boundary.async {
+                guard self.ownsPairingLocked, MacID.isWellFormed(id), revision.utf8.count <= 96 else {
+                    promise.resolve(["status": "stale"])
+                    return
+                }
+                let status = HomePairingStore.shared.forget(id, revision) {
+                    self.homeRequests.cancel()
+                    if self.coordinator.livePeer != nil { self.cancelPairingLocked() }
+                }
+                promise.resolve(["status": status])
+            }
         }
 
         AsyncFunction("call") { (request: String, promise: Promise) in
@@ -153,7 +192,10 @@ public final class AppShareNetworkModule: Module {
                 guard !peer.isEmpty else { return NetworkPairing.safeError("wrong-mac") }
                 var list = self.loadLocked()
                 list.removeAll(where: { $0.peer == peer })
-                PairedMacs.store.persistLocked(list, forgetting: peer)
+                self.homeRequests.cancel()
+                guard HomePairingStore.shared.networkWrite(list, peer: peer) else {
+                    return NetworkPairing.safeError("identity-mismatch")
+                }
                 // A forget beats an in-flight pair to the same Mac: if the
                 // live attempt targets this peer, cancel it so it can neither
                 // save nor flip the card after the forget.
@@ -167,13 +209,9 @@ public final class AppShareNetworkModule: Module {
         Function("resetPairings") { () -> String in
             self.boundary.sync {
                 guard self.ownsPairingLocked else { return NetworkPairing.safeError("cancelled") }
-                PairedMacs.store.resetLocked()
+                self.homeRequests.cancel()
                 self.cancelPairingLocked()
-                // Inside the same boundary: a start that lands after this
-                // point snapshots the cleared store, and key creation is
-                // checked and minted atomically with currency, so the
-                // forgotten key can never serve a new attempt.
-                DeviceIdentity.forget()
+                guard HomePairingStore.shared.reset() else { return NetworkPairing.safeError("identity-mismatch") }
                 return "{\"ok\":true}"
             }
         }
@@ -218,8 +256,7 @@ public final class AppShareNetworkModule: Module {
     private func loadMacs() -> [PairedMac] {
         boundary.sync {
             guard ownsPairingLocked else { return [] }
-            return PairedMacs.store.chooserLocked(identityKnownMissing: DeviceIdentity.knownMissing,
-                                                  hasIdentity: { DeviceIdentity.existing() != nil })
+            return HomePairingStore.shared.networkChooser()
         }
     }
 
@@ -241,16 +278,16 @@ public final class AppShareNetworkModule: Module {
                     coordinator.retirePeer(attempt)
                     return
                 }
-                var list = loadLocked()
-                if PairedMacs.conflicts(peer: verified.peer, fingerprint: fp, in: list) {
+                let list = loadLocked()
+                if PairedMacs.conflicts(peer: verified.peer, fingerprint: fp, in: list) ||
+                    !HomePairingStore.shared.networkWrite(PairedMacs.saving(verified.mac, in: list),
+                                                          peer: nil, verified: verified) {
                     coordinator.publishOutcome(success: false, error: "identity-mismatch")
                     settleResultLocked(for: attempt, reply: NetworkPairing.safeError("identity-mismatch"))
                     settleCardLocked(for: attempt, succeeded: false, code: "identity-mismatch")
                     coordinator.retirePeer(attempt)
                     return
                 }
-                list = PairedMacs.saving(verified.mac, in: list)
-                PairedMacs.store.persistLocked(list)
                 coordinator.publishOutcome(success: true, error: nil)
                 // Resolve-once, after the durable save: the safe envelope.
                 settleResultLocked(for: attempt, reply: NetworkPairing.safeReply(verified))
@@ -413,7 +450,7 @@ public final class AppShareNetworkModule: Module {
                                                                      }
                                                                      do {
                                                                          return try DeviceIdentity.loadOrCreate(
-                                                                             beforeCreate: PairedMacs.store.beforeIdentityCreationLocked)
+                                                                             beforeCreate: HomePairingStore.shared.checkCreation)
                                                                      } catch {
                                                                          throw DialError.identityUnavailable
                                                                      }
@@ -473,8 +510,6 @@ public final class AppShareNetworkModule: Module {
             return true
         }
     }
-
-    @MainActor lazy var pairingPresentation = PairingPresentationSlot()
 
     private static func deviceModel() -> String? {
         var system = utsname()

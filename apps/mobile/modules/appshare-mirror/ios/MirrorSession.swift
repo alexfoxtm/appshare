@@ -82,18 +82,36 @@ final class MirrorSession {
     var sent = false
   }
 
+  private enum StartOutcome: String {
+    case emptyOffer, offerTimeout, screenLocked
+  }
+
+  private struct HomeRouteFailure {
+    let epoch: Int
+    let admission: MirrorModuleLifecycle.Admission
+    let macId: String
+    let attempt: String
+    let code: String
+  }
+
   private struct ConnectionOwner {
     var epoch = 0
     var admission: MirrorModuleLifecycle.Admission?
     var routeAttempt: String?
+    var homeFailure: HomeRouteFailure?
+    var selection: MirrorHomeSelection?
+    var startOutcome: HomeRouteFailure?
   }
 
   private let connectionOwner = OSAllocatedUnfairLock(initialState: ConnectionOwner())
   private var connectEpoch: Int { connectionOwner.withLock { $0.epoch } }
   private let viewOnly: Bool
   private var routeSequence: UInt64 = 0
-  private var pendingRoute: (token: String, macId: String, admission: MirrorModuleLifecycle.Admission?)?
+  private var pendingRoute: (token: String, macId: String, admission: MirrorModuleLifecycle.Admission?, selection: MirrorHomeSelection?)?
+  private var unwatchPending: (@Sendable () -> Void)?
+  private var unwatchLive: (@Sendable () -> Void)?
   private var closing = false
+  private var pendingStartOutcome: HomeRouteFailure?
   private var link: (any MirrorLink)?
   private var transportTurn: Task<Result<[String: String], MirrorModuleError>, Never>?
   private var wireTurn: Task<Void, Never>?
@@ -121,13 +139,38 @@ final class MirrorSession {
   }
 
   nonisolated func isCurrent(owner: Int) -> Bool {
-    connectionOwner.withLock { $0.epoch == owner && $0.admission?.failure == nil }
+    connectionOwner.withLock { $0.epoch == owner && $0.admission?.failure == nil && $0.selection?.current() != false }
+  }
+
+  // The module pins the active admission for this read. Never wait on a dial or writer.
+  nonisolated func currentHomeRouteFailure(
+    macId: String, attempt: String, admission: MirrorModuleLifecycle.Admission
+  ) -> String? {
+    connectionOwner.withLockIfAvailable { owner -> String? in
+      guard let failure = owner.homeFailure, failure.epoch == owner.epoch,
+        failure.admission === admission, failure.attempt.utf8.elementsEqual(attempt.utf8),
+        failure.macId.utf8.elementsEqual(macId.utf8)
+      else { return nil }
+      return failure.code
+    } ?? nil
+  }
+
+  nonisolated func currentMirrorStartOutcome(
+    macId: String, attempt: String, admission: MirrorModuleLifecycle.Admission
+  ) -> String? {
+    connectionOwner.withLockIfAvailable { owner -> String? in
+      guard let result = owner.startOutcome, result.epoch == owner.epoch,
+        result.admission === admission, result.attempt.utf8.elementsEqual(attempt.utf8),
+        result.macId.utf8.elementsEqual(macId.utf8)
+      else { return nil }
+      return result.code
+    } ?? nil
   }
 
   var ownerToken: String? {
     guard hasLiveOwner else { return nil }
     return connectionOwner.withLock { owner in
-      guard owner.admission?.failure == nil else { return nil }
+      guard owner.admission?.failure == nil, owner.selection?.current() != false else { return nil }
       return owner.routeAttempt ?? "legacy-\(owner.epoch)"
     }
   }
@@ -144,16 +187,27 @@ final class MirrorSession {
   private func advanceEpoch(
     admission: MirrorModuleLifecycle.Admission? = nil, routeAttempt: String? = nil
   ) -> Int {
-    connectionOwner.withLock { owner in
+    pendingStartOutcome = nil
+    return connectionOwner.withLock { owner in
+      owner.startOutcome = nil
+      owner.homeFailure = nil
       owner.epoch += 1
       owner.admission = admission
       owner.routeAttempt = routeAttempt
+      owner.selection = nil
       return owner.epoch
     }
   }
 
   func retireEndedAdmission() {
     let owner = connectionOwner.withLock { $0 }
+    if pendingStartOutcome?.admission.failure != nil { pendingStartOutcome = nil }
+    if owner.startOutcome?.admission.failure != nil {
+      connectionOwner.withLock { $0.startOutcome = nil }
+    }
+    if let failed = owner.homeFailure, failed.admission.failure != nil {
+      connectionOwner.withLock { $0.homeFailure = nil }
+    }
     guard let failure = owner.admission?.failure else { return }
     closeConnection(expectedEpoch: owner.epoch, reason: failure.connectionReason, message: failure.message, error: failure)
   }
@@ -168,18 +222,30 @@ final class MirrorSession {
   func connect(macId: String, macName: String, admission: MirrorModuleLifecycle.Admission? = nil)
     async throws -> [String: String]
   {
+    guard pendingRoute?.selection == nil, connectionOwner.withLock({ $0.selection == nil }) else {
+      throw MirrorModuleError.homeRouteUnavailable
+    }
     let turn = try beginConnect(macId: macId, macName: macName, admission: admission, routeAttempt: nil)
     return try await turn.value.get()
   }
 
-  func prepareRoute(macId: String, admission: MirrorModuleLifecycle.Admission? = nil) throws -> String {
+  func prepareRoute(macId: String, selection: MirrorHomeSelection? = nil, admission: MirrorModuleLifecycle.Admission? = nil) throws -> String {
     if let failure = admission?.failure { throw failure }
     guard routeSequence < UInt64.max else { throw MirrorModuleError.cancelled }
     routeSequence += 1
     let token = "route-\(routeSequence)"
     // Only this reservation can be admitted. Replacing or releasing it invalidates
     // the old token permanently, even if its bridge call has yet to run.
-    pendingRoute = (token, macId, admission)
+    unwatchPending?()
+    pendingRoute = nil
+    unwatchPending = nil
+    if let selection {
+      guard selection.current(), let remove = selection.observe({ [weak self] in
+        Task { @MainActor in await self?.releaseRoute(token) }
+      }) else { throw MirrorModuleError.homeRouteUnavailable }
+      unwatchPending = remove
+    }
+    pendingRoute = (token, macId, admission, selection)
     return token
   }
 
@@ -190,15 +256,28 @@ final class MirrorSession {
       pendingRoute.macId == macId, pendingRoute.admission === admission
     else { throw MirrorModuleError.cancelled }
     self.pendingRoute = nil
+    unwatchPending?()
+    unwatchPending = nil
+    guard pendingRoute.selection?.current() != false else { throw MirrorModuleError.homeRouteUnavailable }
     retireEndedAdmission()
     guard !hasLiveOwner else { throw MirrorModuleError.superseded }
-    let turn = try beginConnect(macId: macId, macName: macId, admission: admission, routeAttempt: attempt)
+    let turn = try beginConnect(macId: macId, macName: macId, admission: admission, routeAttempt: attempt, selection: pendingRoute.selection)
     return try await turn.value.get()
   }
 
   func releaseRoute(_ attempt: String) async {
-    if pendingRoute?.token == attempt { pendingRoute = nil }
-    guard connectionOwner.withLock({ $0.routeAttempt == attempt }) else { return }
+    if pendingRoute?.token == attempt {
+      pendingRoute = nil
+      unwatchPending?()
+      unwatchPending = nil
+    }
+    if pendingStartOutcome?.attempt == attempt { pendingStartOutcome = nil }
+    let live = connectionOwner.withLock { owner in
+      if owner.startOutcome?.attempt == attempt { owner.startOutcome = nil }
+      if owner.homeFailure?.attempt == attempt { owner.homeFailure = nil }
+      return owner.routeAttempt == attempt
+    }
+    guard live else { return }
     await closeConnection(expectedEpoch: connectEpoch, reason: "userDisconnected")?.value
   }
 
@@ -213,13 +292,21 @@ final class MirrorSession {
   }
 
   private func beginConnect(
-    macId: String, macName: String, admission: MirrorModuleLifecycle.Admission?, routeAttempt: String?
+    macId: String, macName: String, admission: MirrorModuleLifecycle.Admission?, routeAttempt: String?,
+    selection: MirrorHomeSelection? = nil
   ) throws -> Task<Result<[String: String], MirrorModuleError>, Never> {
     guard let transport else { throw MirrorModuleError.notConnected }
     if let failure = admission?.failure { throw failure }
     let owner = advanceEpoch(admission: admission, routeAttempt: routeAttempt)
     closing = false
     _ = retireConnection(error: .cancelled)
+    if let selection {
+      connectionOwner.withLock { $0.selection = selection }
+      guard let remove = selection.observe({ [weak self] in
+        Task { @MainActor in await self?.disconnect(expectedEpoch: owner) }
+      }) else { throw MirrorModuleError.homeRouteUnavailable }
+      unwatchLive = remove
+    }
     let opening = Connection.connecting(macId: macId)
     if connection == opening { onConnection?(opening) }
     else { connection = opening }
@@ -239,7 +326,7 @@ final class MirrorSession {
     do {
       if let failure = admission?.failure { throw failure }
       let opened = try await transport.open(
-        macId: macId, owner: owner,
+        macId: macId, selection: connectionOwner.withLock { $0.selection }, owner: owner,
         onMessage: { [weak self] inbound in
           guard inbound.owner == owner, admission?.failure == nil else { return }
           self?.receive(inbound)
@@ -271,8 +358,30 @@ final class MirrorSession {
     } catch {
       guard connectEpoch == owner else { return .failure(admission?.failure ?? .superseded) }
       let failure = admission?.failure ?? MirrorModuleError.connectFailure(error)
-      advanceEpoch()
+      let attempt = connectionOwner.withLock { $0.routeAttempt }
+      let retirement = advanceEpoch()
       _ = retireConnection(error: failure)
+      switch failure {
+      case .homeIdentityUnavailable, .homePinMismatch, .homeRouteAmbiguous:
+        // Bound the synchronous comparison even for an oversized saved identifier.
+        if let attempt, let admission, admission.failure == nil, macId.utf8.count <= 1024 {
+          connectionOwner.withLock { state in
+            guard state.epoch == retirement else { return }
+            state.homeFailure = HomeRouteFailure(
+              epoch: retirement, admission: admission, macId: macId, attempt: attempt, code: failure.code)
+          }
+        }
+      case .homeRouteUnavailable, .homeProtocolMismatch:
+        if viewOnly, let attempt, let admission, admission.failure == nil, macId.utf8.count <= 1024 {
+          connectionOwner.withLock { state in
+            guard state.epoch == retirement else { return }
+            state.startOutcome = HomeRouteFailure(
+              epoch: retirement, admission: admission, macId: macId, attempt: attempt,
+              code: failure.code)
+          }
+        }
+      default: break
+      }
       connection = .closed(macId: macId, reason: failure.connectionReason, message: failure.message, willRetry: false)
       return .failure(failure)
     }
@@ -290,7 +399,7 @@ final class MirrorSession {
   @discardableResult
   private func closeConnection(
     expectedEpoch: Int?, reason: String, message: String? = nil,
-    error: MirrorModuleError = .cancelled
+    error: MirrorModuleError = .cancelled, startOutcome: StartOutcome? = nil
   ) -> Task<Void, Never>? {
     guard !closing, expectedEpoch == nil || connectEpoch == expectedEpoch else { return nil }
     let macId: String
@@ -298,12 +407,24 @@ final class MirrorSession {
     case let .connecting(id), let .connected(id, _, _), let .reconnecting(id, _): macId = id
     case .idle, .closed: return nil
     }
+    let retiring = connectionOwner.withLock { $0 }
     let owner = advanceEpoch()
+    if let startOutcome, let attempt = retiring.routeAttempt, let admission = retiring.admission,
+      admission.failure == nil, macId.utf8.count <= 1024
+    {
+      pendingStartOutcome = HomeRouteFailure(
+        epoch: owner, admission: admission, macId: macId, attempt: attempt, code: startOutcome.rawValue)
+    }
     closing = true
     let close = retireConnection(error: error)
     return Task { @MainActor in
       await close?.value
       guard self.connectEpoch == owner else { return }
+      // Release can retire the attempt while close is suspended. Publish only with its winning close.
+      if let result = self.pendingStartOutcome, result.epoch == owner, result.admission.failure == nil {
+        self.connectionOwner.withLock { $0.startOutcome = result }
+      }
+      self.pendingStartOutcome = nil
       self.closing = false
       self.connection = .closed(macId: macId, reason: reason, message: message, willRetry: false)
     }
@@ -312,6 +433,8 @@ final class MirrorSession {
   /// Claim the old link and invalidate its writes in the same actor turn.
   /// The unstructured close outlives a cancelled caller or deadline task.
   private func retireConnection(error: MirrorModuleError) -> Task<Void, Never>? {
+    unwatchLive?()
+    unwatchLive = nil
     transportTurn?.cancel()
     let owned = link
     link = nil
@@ -338,7 +461,7 @@ final class MirrorSession {
   @discardableResult
   func expireOfferWait(owner: Int) -> Bool {
     guard let offerWait, isCurrent(owner: owner), offerNow() >= offerWait.deadline else { return false }
-    closeConnection(expectedEpoch: owner, reason: "refused", error: .notOffered)
+    closeConnection(expectedEpoch: owner, reason: "refused", error: .notOffered, startOutcome: .offerTimeout)
     return true
   }
 
@@ -351,12 +474,18 @@ final class MirrorSession {
     guard let modes = list?.viewerModes, eligibility.share == .viewerMode else {
       // A view-only owner retains its first offer until retirement. An empty
       // catalog after that point withdraws the offer, even before a press.
-      if viewOnly, windowList == nil, pendingShare == nil, runningPicture == nil,
-        list?.isPreOfferWaitingList == true { return }
+      let first = viewOnly && windowList == nil && pendingShare == nil && runningPicture == nil
+      if first, list?.isPreOfferWaitingList == true { return }
+      var outcome: StartOutcome?
+      if first, let list {
+        if list.locked == true || list.offConsole == true { outcome = .screenLocked }
+        else if list.isEmptyModeOffer { outcome = .emptyOffer }
+      }
       windowList = nil
       reservedGeneration = nil
       if viewOnly || pendingShare != nil || runningPicture != nil {
-        closeConnection(expectedEpoch: inbound.owner, reason: "refused", error: .notOffered)
+        closeConnection(
+          expectedEpoch: inbound.owner, reason: "refused", error: .notOffered, startOutcome: outcome)
       } else {
         sources = Sources()
       }
@@ -434,6 +563,11 @@ final class MirrorSession {
     focus: MirrorRouteFocus? = nil, isAppActive: @escaping @MainActor () -> Bool = { true }
   ) async throws {
     try await performShareOperation { id, continuation in
+      let selected = connectionOwner.withLock { $0.selection != nil }
+      if selected {
+        guard expectedOwner != nil, focus != nil else { throw MirrorModuleError.cancelled }
+        guard runningPicture != nil || displayId == nil else { throw MirrorModuleError.notOffered }
+      }
       if let expectedOwner, ownerToken != expectedOwner { throw MirrorModuleError.superseded }
       if let focus {
         guard focus.isActive, isAppActive() else { throw MirrorModuleError.cancelled }
@@ -446,10 +580,11 @@ final class MirrorSession {
       guard link != nil else { throw MirrorModuleError.notConnected }
       guard pendingShare?.grant == nil else { throw MirrorModuleError.notOffered }
       guard let list = windowList, mirrorEligibility(list).share == .viewerMode,
-        let request = mirrorViewerModeRequest(windowList: list, displayId: displayId, control: control ?? false),
-        let payload = try? JSONEncoder().encode(request),
+        var request = mirrorViewerModeRequest(windowList: list, displayId: displayId, control: control ?? false),
         reservedGeneration != request.generation
       else { throw MirrorModuleError.notOffered }
+      if selected && runningPicture == nil { request.display = nil }
+      guard let payload = try? JSONEncoder().encode(request) else { throw MirrorModuleError.notOffered }
       if let picture = runningPicture, let modes = list.viewerModes, modes.active == "mirror",
         let mirror = modes.mirror, mirror.pictureScope == picture.scope, request.display == mirror.display
       {
@@ -617,7 +752,7 @@ final class MirrorSession {
           guard current.epoch == owner else { return false }
 
           @MainActor func commit() -> Bool {
-            guard authorize(self, true) else { return false }
+            guard current.selection?.current() != false, authorize(self, true) else { return false }
             write()
             return true
           }

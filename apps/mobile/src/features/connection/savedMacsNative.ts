@@ -1,34 +1,16 @@
-import type { AppShareConnection } from "@t3tools/client-runtime/connection";
-import { requireOptionalNativeModule } from "expo";
+import { home } from "../../connection/homePairing";
+import type { HomeSelection } from "./savedMacs";
 
-import { parseSavedMacs, type SavedMac } from "./savedMacs";
+export const readSavedMacs = () => home.listHomeMacs();
 
-/**
- * The saved Macs now, through the same optional Expo resolution the
- * connection runtime uses. Empty when the module or the call is absent.
- */
-export function readSavedMacs(): SavedMac[] {
-  const native =
-    requireOptionalNativeModule<AppShareConnection.AppShareNativeModule>("AppShareNetwork");
+export async function readDisconnectName({ macId, revision }: HomeSelection, owner: string) {
   try {
-    return parseSavedMacs(native?.getMacs?.());
-  } catch {
-    return [];
-  }
-}
-
-/** The chooser deduplicates and invents missing labels. Neither is safe in a confirmation. */
-export function readDisconnectName(macId: string, owner: string): string | null {
-  try {
-    const native =
-      requireOptionalNativeModule<AppShareConnection.AppShareNativeModule>("AppShareNetwork");
-    const raw = native?.getMacs?.();
-    if (typeof raw !== "string") return null;
-    const rows: unknown = JSON.parse(raw);
-    if (!Array.isArray(rows)) return null;
-    const records: { macId?: unknown; name?: unknown; peer?: unknown }[] = rows;
-    const matches = records.filter((row) => row?.macId === macId);
-    const name = matches.length === 1 ? matches[0]?.name : null;
+    const snapshot = await readSavedMacs();
+    if (snapshot.status !== "ready") return null;
+    const records = snapshot.rows;
+    const name = records.find((row) =>
+      row.macId === macId && row.revision === revision && row.state === "saved"
+    )?.name;
     // Check before trimming so even leading or trailing control characters are rejected.
     if (typeof name !== "string" || name.length > 48 || /[^a-zA-Z ’']/.test(name)) return null;
     const label = name.trim();
@@ -59,7 +41,7 @@ export function readDisconnectName(macId: string, owner: string): string | null 
       const id = value.trim().toLowerCase();
       return id.length > 0 && (id.length < 4 ? lower.split(" ").includes(id) : lower.includes(id));
     };
-    if (contains(owner) || records.some((row) => contains(row?.macId) || contains(row?.peer))) {
+    if (contains(owner) || records.some((row) => contains(row.macId) || contains(row.revision))) {
       return null;
     }
     return label;

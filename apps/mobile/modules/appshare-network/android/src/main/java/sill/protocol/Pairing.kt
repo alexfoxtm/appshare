@@ -89,14 +89,7 @@ class PairResult(val raw: Map<String, Any?>) {
  * proof_M it sends. Nothing about them goes over the wire.
  */
 object PairingCompareCode {
-    private const val LABEL = "appshare-pair-v1 compare"
-
-    fun code(macProof: ByteArray): String {
-        val d = Crypto.sha256(LABEL.toByteArray() + byteArrayOf(0) + macProof)
-        var n = 0L
-        for (i in 0 until 4) n = (n shl 8) or (d[i].toLong() and 0xFF)
-        return (n % 1_000_000L).toString().padStart(6, '0')
-    }
+    fun code(macProof: ByteArray): String = LanCompareCode.code(macProof)
 
     /**
      * Whether a phone may save the Mac after a checked kind 20 ok: always for the QR, and for the typed code

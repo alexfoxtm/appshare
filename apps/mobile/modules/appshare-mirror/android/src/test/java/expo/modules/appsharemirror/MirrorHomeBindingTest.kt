@@ -44,7 +44,7 @@ class MirrorHomeBindingTest {
         val firstTicket = Ticket(firstPeer, releaseClose = allowFirstClose)
         val secondTicket = Ticket(secondPeer)
         val captured = ArrayList<Pair<String, Long>>()
-        val source = MirrorHomeRouteSource { mac, deadline, _ ->
+        val source = MirrorHomeRouteSource { mac, _, deadline, _ ->
           captured += mac to deadline
           if (mac == "first") firstTicket else secondTicket
         }
@@ -128,7 +128,7 @@ class MirrorHomeBindingTest {
 
   @Test
   fun firstGetAndForegroundReplacementInvalidateUnconsumedAuthority() = onMain {
-    val source = MirrorHomeRouteSource { _, _, _ -> error("stale reservation captured a ticket") }
+    val source = MirrorHomeRouteSource { _, _, _, _ -> error("stale reservation captured a ticket") }
     val registry = MirrorSessionRegistry()
     registry.awaitHomeSettled()
     val claim = requireNotNull(registry.beginHomeComposition())
@@ -168,7 +168,7 @@ class MirrorHomeBindingTest {
     Peer().use { peer ->
       val ticket = Ticket(peer)
       lateinit var routeCurrent: () -> Boolean
-      val source = MirrorHomeRouteSource { macId, deadline, current ->
+      val source = MirrorHomeRouteSource { macId, _, deadline, current ->
         assertSame(main, Thread.currentThread())
         assertEquals("saved", macId)
         assertTrue(deadline - System.nanoTime() in 1..8_000_000_000)
@@ -263,7 +263,7 @@ class MirrorHomeBindingTest {
           val oldTicket = Ticket(oldPeer)
           val newTicket = Ticket(newPeer)
           val sink = TestDecoder()
-          val source = MirrorHomeRouteSource { id, _, _ -> if (id == "old") oldTicket else newTicket }
+          val source = MirrorHomeRouteSource { id, _, _, _ -> if (id == "old") oldTicket else newTicket }
           val session = MirrorHomeBinding.createSession(true, "0.7", 317, "Fixture", source) { sink }
           val allowTeardown = CompletableDeferred<Unit>()
           val teardownDone = CompletableDeferred<Unit>()
@@ -340,7 +340,7 @@ class MirrorHomeBindingTest {
       val session = MirrorSession(sink, now::get)
       val binding = MirrorPictureBinding(session, sink)
       session.homeTransport = MirrorHomeTransport(
-        MirrorHomeRouteSource { _, _, _ -> ticket },
+        MirrorHomeRouteSource { _, _, _, _ -> ticket },
         MirrorNegotiatedHello("0.7", "317", 1, "Fixture"),
         binding.pictureSink,
         8_000,
@@ -389,7 +389,7 @@ class MirrorHomeBindingTest {
       MirrorHomeRouteSource.Reason.TIMEOUT to "timeout",
     )
     for ((reason, code) in fixed) {
-      val session = makeSession { _, _, _ -> throw MirrorHomeRouteSource.OpenError(reason) }
+      val session = makeSession { _, _, _, _ -> throw MirrorHomeRouteSource.OpenError(reason) }
       expectError(code) { session.connect("saved", "Fixture") }
       val closed = session.connection as MirrorSession.Connection.Closed
       val reasonCode = when (reason) {
@@ -406,7 +406,7 @@ class MirrorHomeBindingTest {
       val lifetime = MirrorModuleLifetime {}
       lifetime.create(module, resumed = true)
       val ticket = Ticket(queued)
-      val session = makeSession { _, _, _ ->
+      val session = makeSession { _, _, _, _ ->
         lifetime.pause(module)
         ticket
       }
@@ -422,7 +422,7 @@ class MirrorHomeBindingTest {
           val releaseClose = CountDownLatch(1)
           val ticket = Ticket(late, releaseOpen, releaseClose)
           val replacement = Ticket(next)
-          val session = makeSession(timeout = if (stop == "deadline") 500 else 8_000) { macId, _, _ ->
+          val session = makeSession(timeout = if (stop == "deadline") 500 else 8_000) { macId, _, _, _ ->
             if (macId == "first") ticket else replacement
           }
           val module = Any()
@@ -469,7 +469,7 @@ class MirrorHomeBindingTest {
     Peer().use { stale ->
       val releaseClose = CountDownLatch(1)
       val ticket = Ticket(stale, releaseClose = releaseClose, canBorrow = false)
-      val session = makeSession { _, _, _ -> ticket }
+      val session = makeSession { _, _, _, _ -> ticket }
       try {
         expectError("homeRouteUnavailable") { session.connect("saved", "Fixture") }
         ticket.closing.await()
@@ -485,7 +485,7 @@ class MirrorHomeBindingTest {
     Peer().use { heldHello ->
       val releaseAdmission = CountDownLatch(1)
       val ticket = Ticket(heldHello, releaseAdmission = releaseAdmission)
-      val session = makeSession(timeout = 500) { _, _, _ -> ticket }
+      val session = makeSession(timeout = 500) { _, _, _, _ -> ticket }
       try {
         val opening = async { expectError("timeout") { session.connect("saved", "Fixture") } }
         ticket.checkingAdmission.await()

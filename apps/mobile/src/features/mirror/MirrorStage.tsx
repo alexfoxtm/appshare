@@ -52,11 +52,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { getOptionalAppShareMirrorView } from "../../../modules/appshare-mirror/src/index.ts";
-import {
-  describeDisplayButton,
-  describeShareTarget,
-  isConnectionActionable,
-} from "./mirrorGuards.ts";
+import { isConnectionActionable } from "./mirrorGuards.ts";
 import {
   MIRROR_CAPSULE_HEIGHT,
   MIRROR_CAPSULE_IDLE_MS,
@@ -128,6 +124,7 @@ function useScreenReaderEnabled() {
 
 export function MirrorStage(props: {
   readonly macId: string;
+  readonly revision: string;
   /** The app and route are in front; a session connects only then. */
   readonly active: boolean;
   readonly isRouteActive: () => boolean;
@@ -167,6 +164,7 @@ export function MirrorStage(props: {
 
   const session = useMirrorSession(
     props.macId,
+    props.revision,
     props.active,
     props.isRouteActive,
     props.subscribeToRouteInactive,
@@ -283,23 +281,14 @@ export function MirrorStage(props: {
     chromeEnvRef.current = chromeEnv;
   }, [chromeEnv]);
 
-  const displayName = useMemo(
-    () => describeDisplayButton(session.share, session.sources),
-    [session.share, session.sources],
+  const windowShare =
+    session.share?.phase === "sharing" && session.share.target === "window" ? session.share : null;
+  const displayName = windowShare?.app ?? session.shownScreen?.label ?? "Display";
+  const currentWindowLabel = windowShare ? `${windowShare.app} — ${windowShare.title}` : null;
+  const shareTitle = currentWindowLabel ?? session.shownScreen?.label;
+  const macName = useMirrorDisconnectName(
+    props.macId, props.revision, props.active, props.isRouteActive, session,
   );
-  const currentWindowLabel =
-    session.share?.phase === "sharing" && session.share.target === "window"
-      ? `${session.share.app} — ${session.share.title}`
-      : null;
-  const shareTitle = useMemo(
-    () =>
-      session.share?.phase === "sharing" &&
-      (session.share.target === "window" || session.sources.screen.displays.length > 0)
-        ? describeShareTarget(session.share, session.sources)
-        : null,
-    [session.share, session.sources],
-  );
-  const macName = useMirrorDisconnectName(props.macId, props.active, props.isRouteActive, session);
   const closedReasonText = describeCloseReason(closedReason);
   const shareEndedReason = describeShareEndReason(
     session.share?.phase === "ended" ? (session.share.reason ?? "ended") : null,
@@ -449,7 +438,12 @@ export function MirrorStage(props: {
 
   // The chip belongs over the native view only: without it the fallback panel
   // states the same line, and the status must never be drawn twice.
-  const showPendingStatus = showPicture && MirrorView !== null && pendingShareStatus(session.share);
+  const pendingStatus =
+    session.switchingTo !== null
+      ? resolve(msg`Switching to ${{ label: session.switchingTo }}…`)
+      : pendingShareStatus(session.share)
+        ? status.title
+        : null;
 
   const openPopover = () => {
     // A held Spaces shortcut or closed-state toggle must not orphan a newer
@@ -783,7 +777,7 @@ export function MirrorStage(props: {
                 disconnect={session.stopAndDisconnect}
               />
             ) : (
-              <MirrorControlHandle displayName={displayName} onShow={() => interact()} />
+              <MirrorControlHandle onShow={() => interact()} />
             )}
           </View>
         ) : null}
@@ -839,11 +833,7 @@ export function MirrorStage(props: {
               sources={session.sources}
               windowEpoch={session.windowEpoch}
               getWindowEpoch={session.getWindowEpoch}
-              currentDisplayId={
-                session.share?.phase === "sharing" && session.share.target === "screen"
-                  ? (session.sources.screen.currentDisplayId ?? session.share.displayId)
-                  : session.sources.screen.currentDisplayId
-              }
+              currentDisplayId={session.shownScreen?.id}
               currentWindowLabel={currentWindowLabel}
               unavailableNotice={session.unavailableNotice}
               showSplitToggle={showSplitToggle}
@@ -855,10 +845,11 @@ export function MirrorStage(props: {
               canSelectSpaces={canSelectSpaces && !session.acting && !session.disconnecting}
               spacesOwnership={spacesOwnership}
               onSelectSpace={props.onSelectSpace}
-              onShareScreen={(displayId) => {
+              onShareScreen={(displayId, label) => {
                 if (session.acting || session.disconnecting) return;
                 if (!canDispatch()) return;
-                void session.shareRoute({ target: "screen", displayId }).then((result) => {
+                void session.shareRoute({ target: "screen", displayId }, label).then((result) => {
+                  if (!result || !session.isCurrentShareResult(result)) return;
                   // A completion from an older opening must not surface in a
                   // newer one; the same opening keeps its failure notice even
                   // after the person closed the card.
@@ -871,6 +862,7 @@ export function MirrorStage(props: {
                 if (session.acting || session.disconnecting) return;
                 if (!canDispatch()) return;
                 void session.shareRoute({ target: "windowId", windowId }).then((result) => {
+                  if (!result || !session.isCurrentShareResult(result)) return;
                   if (!result.ok && isSameOpening(openingRef.current, held)) {
                     setNotice(result.message);
                   }
@@ -882,6 +874,7 @@ export function MirrorStage(props: {
                 void session
                   .shareRoute({ target: "windowChoice", offerId, choiceId })
                   .then((result) => {
+                    if (!result || !session.isCurrentShareResult(result)) return;
                     if (!result.ok) {
                       if (isSameOpening(openingRef.current, held)) setNotice(result.message);
                       return;
@@ -938,7 +931,7 @@ export function MirrorStage(props: {
             }
             loading={session.loading}
             error={showChrome ? null : session.error}
-            foreignMac={foreignMac}
+            foreignMac={foreignMac || session.displaced === true}
             closedReason={closedReasonText}
             shareEnded={shareEnded}
             topInset={insets.top}
@@ -946,14 +939,14 @@ export function MirrorStage(props: {
             onExit={props.onClose}
           />
         )}
-        {showPendingStatus ? (
+        {showPicture && MirrorView !== null && pendingStatus !== null ? (
           <View pointerEvents="none" className="absolute inset-0 items-center justify-center px-6">
             <GlassSurface
               glassEffectStyle="regular"
               className="max-w-full flex-row items-center px-4 py-2.5"
             >
               <AppText className="text-center text-base font-t3-medium text-foreground">
-                {status.title}
+                {pendingStatus}
               </AppText>
             </GlassSurface>
           </View>

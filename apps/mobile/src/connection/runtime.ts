@@ -22,8 +22,9 @@ declare const module: { readonly hot?: FoundationHotModule } | undefined;
  * seam reports a configuration error instead of opening any upstream socket.
  */
 const nativeAppShareNetwork =
-  requireOptionalNativeModule<AppShareConnection.AppShareNativeModule>("AppShareNetwork") ??
-  undefined;
+  Platform.OS === "ios"
+    ? requireOptionalNativeModule<AppShareConnection.AppShareNativeModule>("AppShareNetwork") ?? undefined
+    : undefined;
 // Expo module functions may rely on their module receiver, so keep it bound.
 const nativeGetMacs = nativeAppShareNetwork?.getMacs?.bind(nativeAppShareNetwork);
 

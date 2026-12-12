@@ -7,6 +7,7 @@ import UIKit
 final class MirrorPictureSurface: UIView {
   private nonisolated let driver = MirrorRenderDriver()
   private nonisolated static let context = CIContext(options: [.cacheIntermediates: false])
+  private weak var session: MirrorSession?
   private weak var intendedHost: AppShareMirrorView?
   private var liveAck: (@MainActor (MirrorRenderDriver.Ack) -> Bool)?
 
@@ -35,6 +36,7 @@ final class MirrorPictureSurface: UIView {
   }
 
   func host(in view: AppShareMirrorView?, session: MirrorSession) {
+    self.session = session
     let previous = intendedHost
     intendedHost = view
     session.liveViewHost = view
@@ -86,7 +88,7 @@ final class MirrorPictureSurface: UIView {
 
   private func drainCommits() {
     if driver.drainTurn({ commit in
-      guard driver.checkCommit(commit) else { return }
+      guard session?.isCurrent(owner: commit.grant.owner) == true, driver.checkCommit(commit) else { return }
       setPictureContents(commit.image)
       driver.confirmCommit(commit)
       reevaluateReady()

@@ -70,18 +70,22 @@ private final class RouteLink: MirrorLink {
 @MainActor
 private final class RouteTransport: MirrorTransport {
   var links: [RouteLink] = []
-  let opening = RouteSignal()
+  var opening = RouteSignal()
   var holdOpen: RouteSignal?
+  var refusal: MirrorModuleError?
+  var revisions: [String?] = []
 
   func open(
-    macId: String, owner: Int,
+    macId: String, selection: MirrorHomeSelection?, owner: Int,
     onMessage: @escaping @MainActor (MirrorInbound) -> Void,
     onClose: @escaping @MainActor (MirrorGoodbye) -> Void
   ) async throws -> any MirrorLink {
+    revisions.append(selection?.revision)
     let link = RouteLink(owner: owner, receive: onMessage)
     links.append(link)
     opening.fire()
     await holdOpen?.wait()
+    if let refusal { throw refusal }
     return link
   }
 }
@@ -100,11 +104,29 @@ struct MirrorRouteOwnerProbe {
     let session = MirrorSession()
     let transport = RouteTransport()
     session.transport = transport
-    let first = try session.prepareRoute(macId: "A")
+    let selected = MirrorHomeSelection(revision: "first", current: { true }, observe: { _ in {} }, removed: {})
+    let first = try session.prepareRoute(macId: "A", selection: selected)
     _ = try await session.connectRoute(macId: "A", attempt: first)
     check(session.ownerToken == first, "A exposes its exact admitted owner")
+    check(transport.revisions == ["first"], "The admitted attempt supplies its own immutable revision")
+
+    do {
+      _ = try await session.connect(macId: "A", macName: "A")
+      preconditionFailure("An unversioned connect replaced the selected route")
+    } catch let failure as MirrorModuleError {
+      check(failure.code == "homeRouteUnavailable" && session.ownerToken == first &&
+        transport.links.count == 1 && transport.links[0].closes == 0, "Unversioned connect leaves the live route untouched")
+    }
 
     let oldLink = transport.links[0]
+    oldLink.offerScreen()
+    do {
+      try await session.shareScreen(displayId: nil)
+      preconditionFailure("Unscoped share reached Home")
+    } catch let failure as MirrorModuleError {
+      check(failure.code == "cancelled" && session.ownerToken == first && oldLink.writeCount == 0,
+        "A Home share needs both focus and owner")
+    }
     let hold = RouteSignal()
     oldLink.holdClose = hold
     let close = Task { await session.disconnectRoute(first) }
@@ -195,10 +217,92 @@ struct MirrorRouteOwnerProbe {
     check(session.ownerToken == nil && newLink.closes == 1, "Current owner closes exactly once")
   }
 
+  private static func homeFailurePath() async throws {
+    let lifecycle = MirrorModuleLifecycle()
+    let module = UUID()
+    lifecycle.activate(module)
+    let admission = try lifecycle.admission(for: module).get()
+    let session = MirrorSession()
+    let transport = RouteTransport()
+    session.transport = transport
+    func read(_ attempt: String) -> String? {
+      session.currentHomeRouteFailure(macId: "A", attempt: attempt, admission: admission)
+    }
+
+    var prior = ""
+    for refusal in [MirrorModuleError.homePinMismatch, .homeIdentityUnavailable, .homeRouteAmbiguous,
+                    .homeRouteUnavailable, .timeout, .cancelled] {
+      let expected = ["homePinMismatch", "homeIdentityUnavailable", "homeRouteAmbiguous"]
+        .contains(refusal.code) ? refusal.code : nil
+      let attempt = try session.prepareRoute(macId: "A", admission: admission)
+      transport.refusal = refusal
+      transport.opening = RouteSignal()
+      let hold = RouteSignal()
+      transport.holdOpen = hold
+      var observed = false
+      session.onConnection = { state in
+        if case .closed("A", let reason, _, false) = state {
+          observed = true
+          check(reason == refusal.connectionReason && session.ownerToken == nil, "Ownerless terminal")
+          check(read(attempt) == expected, "Published with the close before promise settlement")
+        } else {
+          check(read(attempt) == nil && read(prior) == nil, "A new opening retires the old refusal")
+        }
+      }
+      let dial = Task { try await session.connectRoute(macId: "A", attempt: attempt, admission: admission) }
+      await transport.opening.wait()
+      check(read(attempt) == nil && session.ownerToken == attempt, "No diagnosis during open")
+      hold.fire()
+      transport.holdOpen = nil
+      do {
+        _ = try await dial.value
+        preconditionFailure("A failed route connected")
+      } catch let failure as MirrorModuleError {
+        check(failure.code == refusal.code && observed, "Original rejection survives")
+      }
+      session.onConnection = nil
+      check(read(attempt) == expected && read(prior) == nil, "Only the latest consumed attempt")
+      check(session.currentHomeRouteFailure(macId: "B", attempt: attempt, admission: admission) == nil,
+        "Wrong Mac")
+      check(session.currentHomeRouteFailure(macId: "A", attempt: attempt, admission: .init()) == nil,
+        "Wrong ticket")
+      let unused = try session.prepareRoute(macId: "A", admission: admission)
+      await session.releaseRoute(unused)
+      await session.releaseRoute(prior)
+      transport.links.last?.grantScreen()
+      check(read(attempt) == expected && read(unused) == nil && session.ownerToken == nil,
+        "A losing reservation, stale release and delayed grant cannot change the terminal")
+      if refusal == .homeRouteAmbiguous {
+        await session.releaseRoute(attempt)
+        check(read(attempt) == nil, "An exact release forgets the diagnosis")
+      }
+      prior = attempt
+    }
+
+    let attempt = try session.prepareRoute(macId: "A", admission: admission)
+    transport.refusal = .homePinMismatch
+    _ = try? await session.connectRoute(macId: "A", attempt: attempt, admission: admission)
+    check(read(attempt) == "homePinMismatch", "Failure before background")
+    lifecycle.enterBackground(module)
+    lifecycle.enterForeground(module)
+    let next = try lifecycle.admission(for: module).get()
+    check(session.currentHomeRouteFailure(macId: "A", attempt: attempt, admission: next) == nil,
+      "Fresh foreground admission cannot see a prior failure")
+    session.retireEndedAdmission()
+    check(read(attempt) == nil, "Ended admission discarded")
+  }
+
   private static func failurePath() async throws {
     let session = MirrorSession()
     let transport = RouteTransport()
     session.transport = transport
+    let revoked = MirrorHomeSelection(revision: "old", current: { false }, observe: { _ in {} }, removed: {})
+    do {
+      _ = try session.prepareRoute(macId: "A", selection: revoked)
+      preconditionFailure("A revoked revision was reserved")
+    } catch let failure as MirrorModuleError {
+      check(failure.code == "homeRouteUnavailable" && transport.links.isEmpty, "Revoked before preparation")
+    }
     let released = try session.prepareRoute(macId: "A")
     await session.releaseRoute(released)
     for _ in 0..<32 {
@@ -254,6 +358,7 @@ struct MirrorRouteOwnerProbe {
   static func main() async throws {
     try await run("replacement during held close", mainPath)
     try await run("release and refusal", failurePath)
+    try await run("current Home refusal", homeFailurePath)
     print("ROUTE OWNER PROBE: \(assertions) assertions passed in main and failure cases")
   }
 }

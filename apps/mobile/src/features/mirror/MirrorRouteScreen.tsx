@@ -1,13 +1,14 @@
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import type { RouteProp } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, AppState, View } from "react-native";
 
 import { isHomeMirrorAvailable } from "../../../modules/appshare-mirror/src/index.ts";
 import type { RootStackParamList } from "../../Stack";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { consumeView, type HomeSelection } from "../connection/savedMacs";
 import { MirrorStage } from "./MirrorStage";
 
 function subscribeToAppState(notify: () => void) {
@@ -26,7 +27,9 @@ export function MirrorRouteScreen(props: {
   const navigation = useNavigation();
   const isFocused = useIsFocused();
   const appActive = useSyncExternalStore(subscribeToAppState, appIsActive);
-  const [available, setAvailable] = useState<boolean | null>(null);
+  const selection = props.route.params?.selection;
+  const claimed = useRef<HomeSelection | null>(null);
+  const [admitted, admit] = useState<HomeSelection | null | undefined>(undefined);
   const isRouteActive = useCallback(() => navigation.isFocused() && appIsActive(), [navigation]);
   const subscribeToRouteInactive = useCallback(
     (retire: () => void) => {
@@ -46,21 +49,33 @@ export function MirrorRouteScreen(props: {
     else navigation.navigate("Connections");
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the optional native Home Mirror capability
-  useEffect(() => {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- consume a live press once and retire it even during the capability read
+  useLayoutEffect(() => {
+    if (!selection || (claimed.current !== selection && !consumeView(selection)) || !isRouteActive()) {
+      claimed.current = null;
+      admit(null);
+      return;
+    }
+    claimed.current = selection;
     let alive = true;
+    const unsubscribe = subscribeToRouteInactive(() => {
+      alive = false;
+      claimed.current = null;
+      admit(null);
+    });
     void isHomeMirrorAvailable().then((supported) => {
-      if (alive) setAvailable(supported);
+      if (alive) admit(supported && isRouteActive() ? selection : null);
     });
     return () => {
       alive = false;
+      unsubscribe();
     };
-  }, []);
+  }, [selection, isRouteActive, subscribeToRouteInactive]);
 
-  if (available !== true) {
+  if (!selection || admitted !== selection) {
     return (
       <View className="flex-1 items-center justify-center gap-4 bg-black px-8">
-        {available === null ? (
+        {admitted === undefined ? (
           <ActivityIndicator
             accessibilityLabel={gt`Checking Mirror availability`}
             color="#ffffff"
@@ -75,8 +90,9 @@ export function MirrorRouteScreen(props: {
 
   return (
     <MirrorStage
-      key={props.route.params.macId}
-      macId={props.route.params.macId}
+      key={selection.macId + ":" + selection.revision}
+      macId={selection.macId}
+      revision={selection.revision}
       active={isFocused && appActive}
       isRouteActive={isRouteActive}
       subscribeToRouteInactive={subscribeToRouteInactive}

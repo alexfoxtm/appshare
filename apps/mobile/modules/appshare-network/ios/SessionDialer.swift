@@ -355,7 +355,7 @@ public enum SessionDialer {
     ///   Budgets derive from the monotonic clock across stages.
     static func openPairingChannel(link: EmbeddedPairLink,
                                    timeout: TimeInterval = PairingWire.wholeDial,
-                                   mintIdentity: @escaping () throws -> RemoteIdentity = { try DeviceIdentity.loadOrCreate() }) async throws -> NWPairingChannel {
+                                   mintIdentity: @escaping () throws -> RemoteIdentity) async throws -> NWPairingChannel {
         let startedNanos = PairingClock.now()
         let waiter = BridgeWaiter()
         let winner: BridgeResult = await withTaskCancellationHandler(operation: {
@@ -414,12 +414,20 @@ public enum SessionDialer {
                            pin: Data,
                            verification: Verification,
                            alpn: String,
+                           requireChallenge: Bool = false,
                            queue: DispatchQueue) -> NWProtocolTLS.Options {
         let options = NWProtocolTLS.Options()
         let sec = options.securityProtocolOptions
         sec_protocol_options_set_min_tls_protocol_version(sec, .TLSv13)
         sec_protocol_options_set_max_tls_protocol_version(sec, .TLSv13)
-        sec_protocol_options_set_local_identity(sec, identity.tls)
+        if requireChallenge {
+            sec_protocol_options_set_challenge_block(sec, { _, complete in
+                verification.challenged(identity.fingerprint)
+                complete(identity.tls)
+            }, queue)
+        } else {
+            sec_protocol_options_set_local_identity(sec, identity.tls)
+        }
         sec_protocol_options_set_tls_tickets_enabled(sec, false)
         sec_protocol_options_set_tls_resumption_enabled(sec, false)
         sec_protocol_options_add_tls_application_protocol(sec, alpn)
@@ -701,6 +709,9 @@ final class Verification: @unchecked Sendable {
     private let lock = NSLock()
     private var _presented: Data?
     private var _matched = false
+    private var _client: Data?
+    var client: Data? { lock.withLock { _client } }
+    func challenged(_ digest: Data) { lock.withLock { _client = digest } }
 
     var presented: Data? { lock.withLock { _presented } }
     var matched: Bool { lock.withLock { _matched } }

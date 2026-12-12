@@ -98,6 +98,7 @@ data class MirrorWindowList(
    * not a legacy host: kind 6 needs the recipient's current grant.
    */
   val scopedWindow: Boolean?,
+  val isPreOfferWaitingList: Boolean = false,
 )
 
 /** The host's `ViewerModes.State`: one offer generation and what it offers. */
@@ -173,6 +174,13 @@ fun parseMirrorWindowList(payload: ByteArray): MirrorWindowList? = try {
     locked = root.strictBooleanOrNull("locked"),
     offConsole = root.strictBooleanOrNull("offConsole"),
     scopedWindow = root.strictBooleanOrNull("scopedWindow"),
+    isPreOfferWaitingList = root.opt("scopedWindow") == true &&
+      root.getJSONArray("windows").length() == 0 && !root.has("viewerModes") &&
+      (!root.has("locked") || root.opt("locked") == false) &&
+      (!root.has("offConsole") || root.opt("offConsole") == false) &&
+      root.optJSONObject("active")?.let {
+        it.length() == 1 && it.optJSONObject("none")?.length() == 0
+      } == true,
   )
 } catch (_: Exception) {
   null
@@ -422,6 +430,7 @@ data class MirrorGoodbye(
    * change) or the close is final until the caller connects again.
    */
   val mayReconnect: Boolean,
+  val removed: Boolean = false,
 )
 
 /**

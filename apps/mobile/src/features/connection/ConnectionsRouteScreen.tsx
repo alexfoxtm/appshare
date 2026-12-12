@@ -13,6 +13,7 @@ import type { AppBarAction } from "../../components/ui/AppBar.types";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { home } from "../../connection/homePairing";
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { ConnectionScrollView } from "./ConnectionScrollView";
@@ -98,7 +99,8 @@ export function ConnectionsRouteScreen() {
       setPinFailure(intent);
     }
   };
-  const offerPairing = Platform.OS !== "android" || canScanPairingCode();
+  const local = home.isHomePairingAvailable();
+  const offerPairing = local || canScanPairingCode();
   const openPairing = () => {
     if (navigation.isFocused() && offerPairing) setPairingOpen(true);
   };
@@ -240,7 +242,7 @@ export function ConnectionsRouteScreen() {
                 tone="primary"
               />
               <Text className="text-center text-sm leading-5 text-foreground-muted">
-                <T>Adding a Mac requires an AppShare Network QR code.</T>
+                {local ? gt`Pair over Wi-Fi` : gt`Wi-Fi pairing is unavailable in this build.`}
               </Text>
             </View>
           ) : (
@@ -249,7 +251,7 @@ export function ConnectionsRouteScreen() {
             </Text>
           )}
         </View>
-        {focused ? (
+        {focused && !pairingOpen ? (
           <SavedMacMirrorSection key={savedMacsVersion} refreshVersion={discoveryVersion} />
         ) : null}
         {focused && Platform.OS === "ios" ? (

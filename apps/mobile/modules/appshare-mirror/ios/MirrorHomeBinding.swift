@@ -37,17 +37,27 @@ final class MirrorHomeBinding {
     return MirrorHomeBinding(handoff: handoff, session: session)
   }
 
-  static func dial(macId: String, deadline: ContinuousClock.Instant, isCurrent: @escaping @Sendable () -> Bool)
+  static func select(macId: String, revision: String) async throws -> MirrorHomeSelection {
+    do {
+      let ticket = try await HomeMirrorRoute.shared.select(macId: macId, revision: revision)
+      return MirrorHomeSelection(revision: revision, current: { ticket.isCurrent },
+        observe: { ticket.observe($0) }, removed: { ticket.removed() })
+    } catch let error as HomeMirrorRouteError { throw failure(error) }
+  }
+
+  static func dial(macId: String, selection: MirrorHomeSelection?, deadline: ContinuousClock.Instant, isCurrent: @escaping @Sendable () -> Bool)
     async throws -> MirrorAuthenticatedConnection
   {
     do {
-      let opened = try await HomeMirrorRoute.shared.open(macId: macId, deadline: deadline, isCurrent: isCurrent)
+      guard let selection, selection.current() else { throw MirrorModuleError.homeRouteUnavailable }
+      let opened = try await HomeMirrorRoute.shared.open(macId: macId, revision: selection.revision, deadline: deadline, isCurrent: isCurrent)
       guard let connection = opened.session.connectionIfCurrent() else {
         opened.close()
         throw MirrorModuleError.homeRouteUnavailable
       }
       return MirrorAuthenticatedConnection(
-        connection: connection, isCurrent: { opened.session.connectionIfCurrent() != nil }, close: { opened.close() })
+        connection: connection, isCurrent: { selection.current() && opened.session.connectionIfCurrent() != nil },
+        removed: { if isCurrent() && selection.current() { selection.removed() } }, close: { opened.close() })
     } catch let error as HomeMirrorRouteError {
       throw failure(error)
     }

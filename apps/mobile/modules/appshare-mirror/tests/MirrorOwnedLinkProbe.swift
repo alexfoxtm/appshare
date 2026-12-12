@@ -76,7 +76,7 @@ private final class FakeTransport: MirrorTransport {
   var holdOpen: Signal?
 
   func open(
-    macId: String, owner: Int,
+    macId: String, selection: MirrorHomeSelection?, owner: Int,
     onMessage: @escaping @MainActor (MirrorInbound) -> Void,
     onClose: @escaping @MainActor (MirrorGoodbye) -> Void
   ) async throws -> any MirrorLink {

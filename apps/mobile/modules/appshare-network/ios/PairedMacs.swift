@@ -20,7 +20,7 @@ import Foundation
 public struct PairedMac: Codable, Equatable {
     /// Empty for Home-only rows. An empty string is never a Network peer.
     public var peer: String
-    fileprivate var legacyPairedAt: Date?
+    var legacyPairedAt: Date?
     /// `MacID.make(fingerprint)`: keyed by the pin, never by name.
     public var macID: String
     /// base64url SHA-256 of the Mac's SPKI (the pin). Canonical: no padding.
@@ -49,9 +49,9 @@ enum PairingSaveDecision: Equatable {
 enum PairedMacs {
     static let storageKey = "AppShare.networkPairedMacs"
     static let cap = 16
-    private static let retiredKey = "AppShare.retiredHomeMacIDs"
+    static let retiredKey = "AppShare.retiredHomeMacIDs"
 
-    private struct SavedMac318: Decodable {
+    struct SavedMac318: Decodable {
         struct Address: Decodable {
             let host, kind, via: String
             let port: Int?
@@ -189,6 +189,7 @@ enum PairedMacs {
         private let retired: @Sendable () -> Set<String>
         private let retire: @Sendable (Set<String>) -> Void
         private var didReconcileRestore = false
+        var protectsHome = false
 
         init(read: @escaping @Sendable () -> String?, write: @escaping @Sendable (String) -> Void,
              readLegacy: @escaping @Sendable () -> String? = { nil },
@@ -217,7 +218,7 @@ enum PairedMacs {
         func loadLocked(identityKnownMissing: () -> Bool) -> [PairedMac] {
             dispatchPrecondition(condition: .onQueue(boundary))
             let records = PairedMacs.decode(read())
-            guard !didReconcileRestore else { return records }
+            guard !protectsHome, !didReconcileRestore else { return records }
             didReconcileRestore = true
             if (!records.isEmpty || readLegacy() != nil) && identityKnownMissing() {
                 resetLocked()
@@ -291,7 +292,8 @@ enum PairedMacs {
         }
     }
 
-    static let store = Store(
+    static let store: Store = {
+        let store = Store(
         read: { UserDefaults.standard.string(forKey: storageKey) },
         write: { UserDefaults.standard.set($0, forKey: storageKey) },
         readLegacy: {
@@ -301,6 +303,9 @@ enum PairedMacs {
         },
         retired: { Set(UserDefaults.standard.stringArray(forKey: retiredKey) ?? []) },
         retire: { UserDefaults.standard.set(Array($0), forKey: retiredKey) })
+        store.protectsHome = true
+        return store
+    }()
 
     static func captureAuthorizations() -> [Authorization] {
         store.captureAuthorizations()

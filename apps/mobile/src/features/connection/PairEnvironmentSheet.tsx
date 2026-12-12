@@ -1,15 +1,17 @@
+import { useNavigation } from "@react-navigation/native";
 import { AppShareConnection } from "@t3tools/client-runtime/connection";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import { T, msg, useGT } from "gt-react-native";
-import { type RefObject, use, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { type ElementRef, type RefObject, use, useCallback, useLayoutEffect, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   AppState,
   type EventSubscription,
   findNodeHandle,
   Platform,
+  Pressable,
   View,
 } from "react-native";
 
@@ -17,6 +19,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetOpenContext } from "../../components/ui/SheetOpenContext";
+import { home, unsupportedAndroid, type Copy, type Failure } from "../../connection/homePairing";
 import { scanPairing } from "../../connection/onboarding";
 import { isAppSharePairingAvailable } from "../../connection/runtime";
 import { m } from "../../i18n/messages";
@@ -28,10 +31,12 @@ import { appSharePairingErrorText } from "./pairing";
 const isAppShareError = Schema.is(AppShareConnection.AppShareError);
 
 export function canScanPairingCode() {
-  return PairingAnchor !== null && isAppSharePairingAvailable();
+  return Platform.OS === "ios" && PairingAnchor !== null && isAppSharePairingAvailable();
 }
 
 export function PairingUnavailable() {
+  const gt = useGT();
+  if (unsupportedAndroid) return gt`Wi-Fi pairing requires Android 14 or later.`;
   return (
     <T>Pairing isn't available in this build. Use a version of AppShare that supports pairing.</T>
   );
@@ -73,6 +78,8 @@ export function PairEnvironmentSheet(props: {
   readonly onSaved: () => void;
 }) {
   const gt = useGT();
+  const navigation = useNavigation();
+  const local = home.isHomePairingAvailable();
   const scanAvailable = canScanPairingCode();
   const scanPairingMutation = useAtomCommand(scanPairing, { reportFailure: false });
   // This mount's identity, never reused. It keys the command and rides the
@@ -81,10 +88,21 @@ export function PairEnvironmentSheet(props: {
   const anchorRef = useRef<unknown>(null);
   // Scan and Close must exclude each other even before the next render.
   const busyRef = useRef(false);
+  const request = useRef<string | null>(null);
+  const findButton = useRef<ElementRef<typeof Pressable>>(null);
+  const currentTag = useRef<number | null>(null);
+  const cancelLocal = useCallback(() => {
+    const id = request.current;
+    if (id === null) return;
+    request.current = null;
+    busyRef.current = false;
+    home.cancelHomePairing(id);
+  }, []);
   const mountedRef = useRef(true);
   const [anchorTag, setAnchorTag] = useState<number | null>(null);
   const [closing, setClosing] = useState(false);
-  const [scanning, setScanning] = useState(false);
+  const [pending, setPending] = useState<"local" | "network" | null>(null);
+  const scanning = pending !== null;
   const [error, setError] = useState<SheetError | null>(null);
   const activitySubscription = useRef<EventSubscription | null>(null);
   const pendingAnnouncement = useRef<symbol | null>(null);
@@ -92,11 +110,17 @@ export function PairEnvironmentSheet(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps a ref in step with this mount's lifetime so a held native reply cannot dismiss a newer sheet
   useLayoutEffect(() => {
     mountedRef.current = true;
-    return () => {
+    const close = () => {
       pendingAnnouncement.current = null;
       mountedRef.current = false;
+      cancelLocal();
     };
-  }, []);
+    const blur = navigation.addListener("blur", close);
+    return () => {
+      blur();
+      close();
+    };
+  }, [cancelLocal, navigation]);
 
   // The form sheet can attach its content after the parent mounts.
   const observeSurface = useCallback((node: unknown) => {
@@ -111,13 +135,80 @@ export function PairEnvironmentSheet(props: {
 
   // The tag comes from the mounted Fabric view, never from a guess. A view
   // that unmounts or reports anything but a positive int32 disables Scan.
-  const readAnchorTag = useCallback((node: unknown) => {
-    const tag = node === null ? null : findNodeHandle(node as never);
-    setAnchorTag(isPairingAnchorTag(tag) ? tag : null);
-  }, []);
+  const bindAnchor = useCallback((node: unknown) => {
+    const value = node === null ? null : findNodeHandle(node as never);
+    const next = isPairingAnchorTag(value) ? value : null;
+    if (request.current && (node !== anchorRef.current || next !== currentTag.current)) {
+      cancelLocal();
+      if (mountedRef.current) setPending(null);
+    }
+    anchorRef.current = node;
+    currentTag.current = next;
+    setAnchorTag(next);
+  }, [cancelLocal]);
+  const readLayout = useCallback(() => bindAnchor(anchorRef.current), [bindAnchor]);
+
+  const find = async () => {
+    if (!mountedRef.current || !navigation.isFocused() || busyRef.current || AppState.currentState !== "active" ||
+        anchorTag === null || anchorTag !== currentTag.current || !local) return;
+    const copy: Copy = {
+      choose: gt`Choose one nearby Mac`,
+      unverified: gt`Unverified`,
+      scan: gt`Scan Mac QR`,
+      cancel: gt`Cancel`,
+      permission: gt`Allow camera access to scan your Mac’s QR code.`,
+      compare: gt`Compare the digits. If they match, confirm here and press Trust on your Mac.`,
+      accept: gt`Codes Match`,
+      decline: gt`Don't Match`,
+      waiting: gt`Waiting for Mac`,
+      unconfirmed: gt`Pairing wasn’t confirmed here. Check Devices on your Mac and remove this device before trying a new code.`,
+    };
+    const id = newMountToken();
+    request.current = id;
+    busyRef.current = true;
+    setPending("local");
+    setError(null);
+    const result = await home.presentHomePairing({ anchorTag, mountToken, requestId: id, copy });
+    if (!mountedRef.current || request.current !== id) return;
+    request.current = null;
+    if (result.status === "saved") {
+      props.onSaved();
+      props.onClose();
+      return;
+    }
+    busyRef.current = false;
+    setPending(null);
+    if (AppState.currentState === "active" && findButton.current) {
+      const target = findNodeHandle(findButton.current);
+      if (isPairingAnchorTag(target)) AccessibilityInfo.setAccessibilityFocus(target);
+    }
+    if (result.status !== "failed") return;
+    const messages: Record<Failure, string> = {
+      "local-denied": gt`Allow local network access and try again.`,
+      "no-wifi": gt`Join the same Wi-Fi as your Mac and try again.`,
+      none: gt`No Macs found. Open Pair Device… on your Mac and try again.`,
+      ambiguous: gt`Give the Macs distinct names and try again.`,
+      "camera-denied": gt`Allow camera access in Settings, then reopen the scanner.`,
+      "camera-unavailable": gt`Camera unavailable. Try again later.`,
+      "wrong-code": gt`Use a Wi-Fi code from Pair Device… in the AppShare menu.`,
+      expired: gt`Code expired. Get a new code on your Mac.`,
+      declined: gt`Pairing declined. Get a new code on your Mac.`,
+      busy: gt`Close the other pairing screen and try again.`,
+      locked: gt`Unlock this device and try again.`,
+      unavailable: gt`Wi-Fi pairing is unavailable. Try again later.`,
+      unconfirmed: copy.unconfirmed,
+      duplicate: gt`Check Saved Macs for this Mac.`,
+      "re-pair-required": gt`Forget the old pairing on this device before pairing again.`,
+      "route-lost": gt`Lost contact with the Mac. Find it again on the same Wi-Fi.`,
+    };
+    const attempt = activitySubscription.current && AppState.currentState === "active" ? Symbol() : null;
+    pendingAnnouncement.current = attempt;
+    setError({ text: messages[result.code], attempt });
+  };
 
   const scan = async () => {
-    if (!mountedRef.current || busyRef.current || anchorTag === null) return;
+    if (!mountedRef.current || !navigation.isFocused() || busyRef.current || anchorTag === null ||
+        anchorTag !== currentTag.current || !scanAvailable || AppState.currentState !== "active") return;
     busyRef.current = true;
     const attempt =
       activitySubscription.current !== null && AppState.currentState === "active" ? Symbol() : null;
@@ -126,7 +217,7 @@ export function PairEnvironmentSheet(props: {
       setError({ text, attempt: announce ? attempt : null });
     // Captured once: a tag that is lost mid-flight must not be reused.
     const anchorTagForCall = anchorTag;
-    setScanning(true);
+    setPending("network");
     setError(null);
     try {
       const cameraPermission = gt`Allow camera access in Settings, then reopen the scanner.`;
@@ -198,7 +289,7 @@ export function PairEnvironmentSheet(props: {
       showError(m(msg("Pairing didn't finish. Try again.")), false);
     } finally {
       busyRef.current = false;
-      if (mountedRef.current) setScanning(false);
+      if (mountedRef.current) setPending(null);
     }
   };
 
@@ -207,7 +298,10 @@ export function PairEnvironmentSheet(props: {
       title={gt`Add Mac`}
       onClose={() => {
         pendingAnnouncement.current = null;
-        if (mountedRef.current) props.onClose();
+        if (!mountedRef.current) return;
+        mountedRef.current = false;
+        cancelLocal();
+        props.onClose();
       }}
       closing={closing}
       dismissDisabled={scanning}
@@ -219,45 +313,63 @@ export function PairEnvironmentSheet(props: {
         contentContainerClassName="gap-5"
         contentContainerStyle={{ padding: 20 }}
       >
-        {!scanAvailable || PairingAnchor === null ? null : (
+        {(!local && !scanAvailable) || PairingAnchor === null ? null : (
           <PairingAnchor
             collapsable={false}
-            onLayout={() => readAnchorTag(anchorRef.current)}
+            onLayout={readLayout}
             pointerEvents="none"
-            ref={(node) => {
-              anchorRef.current = node;
-              readAnchorTag(node);
-            }}
+            ref={bindAnchor}
             style={{ position: "absolute", width: 1, height: 1 }}
             testID={mountToken}
           />
         )}
+        {local ? (
+          <View className="gap-2">
+            <Text accessibilityRole="header" className="font-t3-bold text-foreground">
+              {gt`Pair over Wi-Fi`}
+            </Text>
+            <Text className="text-sm text-foreground-muted">
+              {gt`On your Mac, open AppShare → Pair Device… No account needed.`}
+            </Text>
+            {anchorTag === null ? <Text>{gt`Wi-Fi pairing is unavailable. Try again later.`}</Text> : (
+              <Pressable
+                ref={findButton}
+                accessibilityRole="button"
+                disabled={scanning || closing}
+                accessibilityState={{ disabled: scanning || closing }}
+                onPress={() => void find()}
+                className="min-h-[48px] justify-center rounded-full bg-primary px-6 active:opacity-70"
+              >
+                <Text className="text-center font-t3-medium text-primary-foreground">{gt`Find nearby Macs`}</Text>
+              </Pressable>
+            )}
+          </View>
+        ) : scanAvailable ? (
+          <Text className="text-sm text-foreground-muted">{gt`Wi-Fi pairing is unavailable in this build.`}</Text>
+        ) : null}
+        {error === null ? null : <PairingError error={error} pending={pendingAnnouncement} />}
         {scanAvailable && (scanning || anchorTag !== null) ? (
           <View collapsable={false} className="gap-2">
+            <Text accessibilityRole="header" className="font-t3-bold text-foreground">
+              AppShare Network
+            </Text>
             <Text className="text-sm text-foreground-muted">
-              {Platform.OS === "ios" ? (
-                <T>
-                  Both devices must already be signed in to AppShare Network. This app can’t sign
-                  you in. On your Mac, choose Settings → AppShare Network → Pair Device…
-                </T>
-              ) : (
-                <T>
-                  Sign in to AppShare Network on both devices if needed. On your Mac, choose
-                  Settings → AppShare Network → Pair Device…
-                </T>
-              )}
+              <T>
+                Both devices must already be signed in to AppShare Network. This app can’t sign
+                you in. On your Mac, choose Settings → AppShare Network → Pair Device…
+              </T>
             </Text>
             <Button
               disabled={scanning || closing}
               fullWidth
               icon="qrcode.viewfinder"
-              label={scanning ? gt`Opening scanner` : gt`Scan your Mac's code`}
-              loading={scanning}
+              label={pending === "network" ? gt`Opening scanner` : gt`Scan your Mac's code`}
+              loading={pending === "network"}
               onPress={() => {
                 void scan();
               }}
               scaleOnPress
-              tone="primary"
+              tone={local ? "secondary" : "primary"}
             />
             <Text className="text-sm text-foreground-muted">
               <T>
@@ -266,7 +378,7 @@ export function PairEnvironmentSheet(props: {
               </T>
             </Text>
           </View>
-        ) : (
+        ) : local && !scanAvailable ? null : (
           <Text className="text-sm text-foreground-muted">
             {scanAvailable ? (
               <T>The scanner isn't ready. Close this sheet and try again.</T>
@@ -275,8 +387,8 @@ export function PairEnvironmentSheet(props: {
             )}
           </Text>
         )}
-        {error === null ? null : <PairingError error={error} pending={pendingAnnouncement} />}
-        {Platform.OS === "android" ? (
+      </ConnectionScrollView>
+      {Platform.OS === "android" ? (
           <Button
             fullWidth
             label={gt`Close`}
@@ -288,7 +400,6 @@ export function PairEnvironmentSheet(props: {
             }}
           />
         ) : null}
-      </ConnectionScrollView>
     </Sheet>
   );
 }

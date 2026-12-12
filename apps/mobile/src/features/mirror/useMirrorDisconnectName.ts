@@ -14,6 +14,7 @@ export type DisconnectName = {
 
 export function useMirrorDisconnectName(
   macId: string,
+  revision: string,
   active: boolean,
   isRouteActive: () => boolean,
   session: MirrorSessionSnapshot,
@@ -42,10 +43,11 @@ export function useMirrorDisconnectName(
       if (!isRouteActive()) return;
       const isCurrent = (candidate: string | undefined) =>
         read === generation && candidate === owner && isRouteActive();
+      const name = await readDisconnectName({ macId, revision }, owner);
+      if (!name || !isCurrent(owner)) return;
       const live = await api.getConnectionState().catch(() => null);
       if (live?.phase !== "connected" || live.macId !== macId || !isCurrent(live.owner)) return;
-      const name = readDisconnectName(macId, owner);
-      if (name && isCurrent(owner)) setIdentity({ name, owner, isCurrent });
+      setIdentity({ name, owner, isCurrent });
     };
     const invalidate = () => {
       generation++;
@@ -73,7 +75,7 @@ export function useMirrorDisconnectName(
       focus();
       app.remove();
     };
-  }, [macId, owner, navigation, isRouteActive]);
+  }, [macId, revision, owner, navigation, isRouteActive]);
 
   return identity?.owner === owner ? identity : null;
 }

@@ -10,7 +10,7 @@
 
 import { expect, test } from "vite-plus/test";
 
-import { capsuleIdentity, handleAccessibilityLabel } from "./mirrorCapsuleModel.ts";
+import { capsuleIdentity } from "./mirrorCapsuleModel.ts";
 
 test("a pane keeps the name it can afford beside Fit, Spaces and Disconnect", () => {
   // 360 pt phone without Fit: the whole short name fits.
@@ -37,7 +37,6 @@ test("a pane keeps the name it can afford beside Fit, Spaces and Disconnect", ()
       spaces: true,
     }),
   ).toEqual({ mode: "short", nameMaxWidth: 128 });
-  expect(handleAccessibilityLabel("Safari")).toBe("Show controls, sharing Safari");
 });
 
 test("the name never crowds Disconnect and drops at large type", () => {

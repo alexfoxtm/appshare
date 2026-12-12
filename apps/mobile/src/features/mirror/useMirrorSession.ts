@@ -1,5 +1,5 @@
 import { msg } from "gt-react-native";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { m } from "../../i18n/messages";
 
@@ -8,6 +8,7 @@ import {
   getOptionalAppShareMirrorView,
   isMirrorError,
   type ConnectionState,
+  type MirrorStartOutcome,
   type RouteShareSelection,
   type ShareState,
   type Sources,
@@ -22,6 +23,7 @@ export type MirrorSessionSnapshot = {
   readonly windowEpoch: number;
   readonly share: ShareState | null;
   readonly loading: boolean;
+  readonly displaced?: boolean;
   /** Safe-to-show line, or null. */
   readonly error: string | null;
   readonly unavailableNotice: string | null;
@@ -38,6 +40,8 @@ type MirrorActionResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly message: string };
 
+type ScreenPicture = { owner: string; id: string; label: string };
+
 export type MirrorActionToken = {
   readonly macId: string;
   readonly gen: number;
@@ -49,6 +53,140 @@ type ConnectionFeedback = {
   phase: "preparing" | "connecting" | "connected" | "failed" | "closed";
   announced?: boolean;
 };
+
+type HomeFailureReader = NonNullable<ReturnType<typeof getAppShareMirror>["currentHomeRouteFailure"]>;
+type HomeFailureCode = NonNullable<ReturnType<HomeFailureReader>>;
+
+function isHomeFailure(code: string): code is HomeFailureCode {
+  return (
+    code === "homeIdentityUnavailable" ||
+    code === "homePinMismatch" ||
+    code === "homeRouteAmbiguous"
+  );
+}
+
+type StartReader = ReturnType<typeof getAppShareMirror>["currentMirrorStartOutcome"];
+type StartRejection = "superseded" | "homeRouteUnavailable" | "homeProtocolMismatch";
+
+function startMessage(outcome: MirrorStartOutcome): string {
+  switch (outcome) {
+    case "emptyOffer":
+      return m(msg("The Mac is not offering a mirror right now."));
+    case "offerTimeout":
+      return m(
+        msg("No screen offer arrived in time. Check AppShare on your Mac and try again."),
+      );
+    case "screenLocked":
+      return m(msg("Check that your Mac is unlocked and try again."));
+    case "homeRouteUnavailable":
+      return describeMirrorError(outcome);
+    case "homeProtocolMismatch":
+      return m(
+        msg("The connection protocol didn’t match. Update AppShare on both devices and try again."),
+      );
+  }
+}
+
+// A notification can prompt a read, but only the dispatched call supplies its identity.
+function createHomeDiagnosis() {
+  let current: {
+    macId: string;
+    attempt: string;
+    read: HomeFailureReader | undefined;
+    readStart: StartReader;
+    announced: boolean;
+    mayAct: () => boolean;
+    refused: boolean;
+    rejected?: HomeFailureCode | StartRejection;
+  } | null = null;
+  let notify: (() => void) | undefined;
+
+  function retire() {
+    if (!current) return;
+    current = null;
+    notify?.();
+  }
+
+  return {
+    subscribe(listener: () => void) {
+      notify = listener;
+      return () => {
+        notify = undefined;
+      };
+    },
+    retire,
+    dispatch(
+      macId: string,
+      attempt: string,
+      read: HomeFailureReader | undefined,
+      readStart: StartReader,
+      mayAct: () => boolean,
+    ) {
+      current = { macId, attempt, read, readStart, mayAct, refused: false, announced: false };
+    },
+    observe(connection: ConnectionState) {
+      if (!current) return;
+      if (connection.phase === "idle" || connection.macId !== current.macId || !current.mayAct()) {
+        retire();
+      } else if (
+        connection.phase === "closed" &&
+        connection.reason === "refused" &&
+        connection.willRetry === false &&
+        ownerOf(connection) === undefined
+      ) {
+        current.refused = true;
+        notify?.();
+      } else if (
+        connection.phase === "connected" &&
+        connection.owner === current.attempt &&
+        current.readStart
+      ) {
+        current.read = undefined;
+      } else if (connection.phase !== "connecting" || connection.owner !== current.attempt) {
+        retire();
+      }
+    },
+    settle(attempt: string, rejected?: HomeFailureCode | StartRejection, opened = false) {
+      if (current?.attempt !== attempt) return;
+      if (opened && current.readStart && current.mayAct()) {
+        current.read = undefined;
+        return;
+      }
+      if (!rejected || !current.mayAct()) return retire();
+      current.rejected = rejected;
+      notify?.();
+    },
+    takeAnnouncement(macId: string, mayAct: () => boolean, outcome: MirrorStartOutcome) {
+      if (!current || current.announced || this.snapshot(macId, mayAct) !== outcome) return false;
+      current.announced = true;
+      return true;
+    },
+    snapshot(macId: string, mayAct: () => boolean) {
+      if (
+        !current ||
+        current.macId !== macId ||
+        current.mayAct !== mayAct ||
+        !mayAct() ||
+        (!current.refused && !current.rejected)
+      ) {
+        return null;
+      }
+      const start = current.readStart?.(macId, current.attempt);
+      if (start) {
+        const expected =
+          start === "homeRouteUnavailable" || start === "homeProtocolMismatch" ? start : "superseded";
+        return current.rejected && current.rejected !== expected ? false : start;
+      }
+      // Admission can reject before opening, without a matching close or a native record.
+      if (current.rejected && !isHomeFailure(current.rejected) && !current.refused) {
+        return "connectionFailed" as const;
+      }
+      const code = current.read?.(macId, current.attempt) ?? null;
+      // A rejected call must still wake generic failure feedback when proof is unavailable.
+      return current.rejected && current.rejected !== code ? false : code;
+    },
+  };
+}
 
 function ownerOf(connection: ConnectionState | null): string | undefined {
   return connection && "owner" in connection ? connection.owner : undefined;
@@ -74,6 +212,7 @@ function unavailableLine(sources: Sources): string | null {
 
 export function useMirrorSession(
   macId: string,
+  revision: string,
   active = true,
   isRouteActive?: () => boolean,
   subscribeToRouteInactive?: (retire: () => void) => () => void,
@@ -89,7 +228,13 @@ export function useMirrorSession(
     error: null,
     unavailableNotice: null,
   });
+  const [diagnosis] = useState(createHomeDiagnosis);
   const [acting, setActing] = useState(false);
+  const [confirmed, setConfirmed] = useState<ScreenPicture | null>(null);
+  const [switchingTo, setSwitchingTo] = useState<string | null>(null);
+  const shareRef = useRef<{ dispatched: boolean; silent: boolean } | null>(null);
+  const resultRef = useRef<MirrorActionResult | null>(null);
+  const teardownRef = useRef(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [retry, setRetry] = useState<symbol | null>(null);
   const pendingRetryRef = useRef<symbol | null>(null);
@@ -106,53 +251,80 @@ export function useMirrorSession(
   const routeFocusRef = useRef<string | undefined>(undefined);
   const activeRef = useRef(active);
   const connectAttemptedRef = useRef(false);
-  const tryConnectRef = useRef<() => void>(() => {});
+
   const mayAct = useCallback(
     () => activeRef.current && (isRouteActive?.() ?? true),
     [isRouteActive],
   );
 
+  const homeFailure = useSyncExternalStore(diagnosis.subscribe, () =>
+    active ? diagnosis.snapshot(macId, mayAct) : null,
+  );
+
+  const startOutcome =
+    homeFailure && homeFailure !== "connectionFailed" && !isHomeFailure(homeFailure)
+      ? homeFailure
+      : null;
+  const startLine = startOutcome && !snapshot.error ? startMessage(startOutcome) : null;
+
+  // Blur revokes unsent work. A sent request still owns the next native settlement.
+  const silenceShare = useCallback(() => {
+    resultRef.current = null;
+    setSwitchingTo(null);
+    if (shareRef.current?.dispatched) {
+      shareRef.current.silent = true;
+    } else {
+      shareRef.current = null;
+      setActing(false);
+    }
+  }, []);
+
+  const retireShare = useCallback(() => {
+    shareRef.current = null;
+    silenceShare();
+    setConfirmed(null);
+  }, [silenceShare]);
+
   const retireRouteFocus = useCallback(() => {
+    activeRef.current = false;
+    diagnosis.retire();
+    retireShare();
     pendingRetryRef.current = null;
     feedbackRef.current = null;
     genRef.current += 1;
     const focus = routeFocusRef.current;
     routeFocusRef.current = undefined;
     if (focus !== undefined) getAppShareMirror().endRouteFocus(focus);
-  }, []);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes native route admission with focus
-  useLayoutEffect(() => {
-    activeRef.current = active;
-    if (active) {
-      tryConnectRef.current();
-      return;
-    }
-    retireRouteFocus();
     const attempt = attemptRef.current;
-    const live = connectionRef.current;
-    if (attempt !== null && !(live?.phase === "connected" && live.owner === attempt)) {
-      attemptRef.current = null;
-      releaseAttempt(attempt);
-      setSnapshot((prev) => ({ ...prev, error: m(msg("Mirror paused. Try again to connect.")) }));
-    }
-  }, [active, macId, retireRouteFocus]);
+    attemptRef.current = null;
+    if (attempt !== null) releaseAttempt(attempt);
+  }, [retireShare, diagnosis]);
+
+  const retire = useCallback(() => {
+    retireRouteFocus();
+    connectionRef.current = null;
+    sourcesRef.current = null;
+    setSnapshot((prev) => ({
+      ...prev, connection: null, sources: null, share: null, loading: false,
+      error: null, unavailableNotice: null,
+    }));
+  }, [retireRouteFocus]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a new selected revision owns a new native attempt
+  useLayoutEffect(() => {
+    activeRef.current = isRouteActive?.() ?? true;
+    return retireRouteFocus;
+  }, [macId, revision, isRouteActive, retireRouteFocus]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- React can batch a blur and refocus, so also retire at the event
+  useLayoutEffect(() => {
+    if (!active) retire();
+  }, [active, retire]);
 
   useLayoutEffect(
-    () => subscribeToRouteInactive?.(retireRouteFocus),
-    [retireRouteFocus, subscribeToRouteInactive],
+    () => subscribeToRouteInactive?.(retire),
+    [retire, subscribeToRouteInactive],
   );
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases the exact native attempt on removal
-  useLayoutEffect(() => {
-    return () => {
-      activeRef.current = false;
-      retireRouteFocus();
-      const attempt = attemptRef.current;
-      attemptRef.current = null;
-      if (attempt !== null) releaseAttempt(attempt);
-    };
-  }, [macId, retireRouteFocus]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the native session subscription in step while the route mounts
   useEffect(() => {
@@ -162,7 +334,7 @@ export function useMirrorSession(
     connectAttemptedRef.current = false;
     // Channels that received an event after subscribing; stale getter values
     // for those channels are dropped in favour of the event state.
-    const eventSeen = { connection: false, sources: false, share: false };
+    let connectionSeen = false;
     let api: ReturnType<typeof getAppShareMirror>;
     try {
       api = getAppShareMirror();
@@ -170,10 +342,32 @@ export function useMirrorSession(
       setSnapshot((prev) => ({ ...prev, loading: false, error: toMessage(value) }));
       return;
     }
+    const foreign = (state: ConnectionState) =>
+      state.phase !== "idle" && state.phase !== "closed" &&
+      (state.macId !== macId || !state.owner || state.owner !== attemptRef.current);
+    const rejectForeign = () => {
+      retireRouteFocus();
+      connectionRef.current = null;
+      sourcesRef.current = null;
+      setSnapshot((prev) => ({
+        ...prev, loading: false, connection: null, sources: null, share: null,
+        displaced: true, error: describeMirrorError("busy"), unavailableNotice: null,
+      }));
+    };
+    const acceptConnection = (connection: ConnectionState) => {
+      if (
+        ownerOf(connectionRef.current) !== ownerOf(connection) ||
+        !isConnectionActionable(connection, macId)
+      ) {
+        retireShare();
+      }
+      connectionRef.current = connection;
+    };
     const listeners = [
       api.addListener("onConnectionStateChanged", (connection) => {
-        if (!alive) return;
-        eventSeen.connection = true;
+        if (!alive || !mayAct()) return;
+        connectionSeen = true;
+        if (foreign(connection)) return rejectForeign();
         if (ownerOf(connection) !== undefined) pendingRetryRef.current = null;
         if (shouldInvalidatePending(connectionRef.current, connection, macId)) {
           genRef.current += 1;
@@ -203,12 +397,12 @@ export function useMirrorSession(
             feedbackRef.current = { phase: "connected", owner: feedback.owner };
           }
         }
-        connectionRef.current = connection;
+        diagnosis.observe(connection);
+        acceptConnection(connection);
         setSnapshot((prev) => ({ ...prev, connection }));
       }),
       api.addListener("onSourcesChanged", (sources) => {
-        if (!alive) return;
-        eventSeen.sources = true;
+        if (!alive || !mayAct() || !attemptRef.current) return;
         sourcesRef.current = sources;
         if (!sources.window.offered) windowEpochRef.current += 1;
         const windowEpoch = windowEpochRef.current;
@@ -220,8 +414,9 @@ export function useMirrorSession(
         }));
       }),
       api.addListener("onShareStateChanged", (share) => {
-        if (!alive) return;
-        eventSeen.share = true;
+        if (!alive || !mayAct() || !attemptRef.current) return;
+        if (share.phase === "none" || share.phase === "ended") retireShare();
+        if (share.phase === "sharing" && share.target === "window") setConfirmed(null);
         setSnapshot((prev) => ({ ...prev, share }));
       }),
     ];
@@ -241,13 +436,19 @@ export function useMirrorSession(
         }
         return;
       }
+      const readFailure = api.currentHomeRouteFailure;
+      const readStart = api.currentMirrorStartOutcome;
       const feedback: ConnectionFeedback = { phase: "preparing" };
       feedbackRef.current = feedback;
       const generation = genRef.current;
       void (async () => {
         let attempt: string | undefined;
         try {
-          attempt = await api.prepareRoute(macId);
+          attempt = await api.prepareHomeRoute(macId, revision);
+          if (typeof attempt !== "string" || !attempt.trim()) {
+            attempt = undefined;
+            throw { code: "notConnected" };
+          }
           if (
             !alive ||
             retry !== pendingRetryRef.current ||
@@ -266,20 +467,39 @@ export function useMirrorSession(
           }
           feedback.owner = attempt;
           attemptRef.current = attempt;
+          if ((readFailure || readStart) && attempt) {
+            diagnosis.dispatch(macId, attempt, readFailure, readStart, mayAct);
+          }
           await api.connectRoute(macId, attempt);
+          if (alive && (readFailure || readStart)) diagnosis.settle(attempt, undefined, true);
         } catch (error) {
           if (!alive || !mayAct()) return;
           if (attempt !== undefined && attemptRef.current !== attempt) return;
           if (attempt !== undefined) attemptRef.current = null;
+          const rejected =
+            readFailure && isMirrorError(error) && isHomeFailure(error.code) ? error.code : undefined;
+          const startRejection =
+            readStart &&
+            attempt &&
+            isMirrorError(error) &&
+            (error.code === "homeRouteUnavailable" ||
+              error.code === "homeProtocolMismatch" ||
+              error.code === "superseded")
+              ? error.code
+              : undefined;
+          if (attempt !== undefined && (readFailure || readStart)) {
+            diagnosis.settle(attempt, rejected ?? startRejection);
+          }
           const latest = connectionRef.current;
           if (latest !== current && (attempt === undefined || ownerOf(latest) !== attempt)) return;
           if (attempt === undefined && genRef.current !== generation) return;
           if (feedbackRef.current === feedback) feedbackRef.current = { phase: "failed" };
+          if ((rejected && attempt !== undefined) || startRejection) return;
           setSnapshot((prev) => ({ ...prev, error: toMessage(error) }));
         }
       })();
     };
-    tryConnectRef.current = tryConnect;
+
     // Each getter stands alone: one rejection must not skip the others.
     void (async () => {
       const [connection, sources, share] = await Promise.all([
@@ -287,48 +507,51 @@ export function useMirrorSession(
         api.getSources().catch(() => null),
         api.getShareState().catch(() => null),
       ]);
-      if (!alive) return;
+      if (!alive || !mayAct()) return;
       // Fresh only: a failed getter with no event never admits a connect from
       // a value retained by an earlier run.
-      const nextConnection = eventSeen.connection ? connectionRef.current : connection;
-      if (nextConnection !== null) connectionRef.current = nextConnection;
+      const nextConnection = connectionSeen ? connectionRef.current : connection;
+      if (nextConnection && foreign(nextConnection)) return rejectForeign();
+      if (!connectionSeen && connection !== null) diagnosis.observe(connection);
+      if (!connectionSeen && nextConnection !== null) acceptConnection(nextConnection);
       snapshotReady = nextConnection !== null;
-      if (!eventSeen.sources) sourcesRef.current = sources;
-      if (!eventSeen.sources && sources !== null && !sources.window.offered) {
-        windowEpochRef.current += 1;
-      }
-      const windowEpoch = windowEpochRef.current;
-      setSnapshot((prev) => {
-        const nextSources = eventSeen.sources || sources === null ? prev.sources : sources;
-        const nextShare = eventSeen.share || share === null ? prev.share : share;
-        const failed = connection === null || sources === null || share === null;
-        return {
-          connection: nextConnection ?? prev.connection,
-          sources: nextSources,
-          windowEpoch,
-          share: nextShare,
-          loading: false,
-          error: failed ? "Could not load the session. Some controls may be stale." : null,
-          unavailableNotice: nextSources ? unavailableLine(nextSources) : null,
-        };
-      });
+      // Initial singleton getters can describe a previous viewer. Only the new attempt supplies offers.
+      sourcesRef.current = null;
+      setSnapshot((prev) => ({
+        ...prev,
+        connection: nextConnection,
+        sources: null,
+        share: null,
+        loading: false,
+        error: connection === null || sources === null || share === null
+          ? "Could not load the session. Some controls may be stale." : null,
+        unavailableNotice: null,
+      }));
       tryConnect();
     })();
     return () => {
       alive = false;
+      diagnosis.retire();
+      retireShare();
       feedbackRef.current = null;
       // Invalidate pending work synchronously at unmount: a check captured
       // before this cleanup must not act after the route is gone.
       genRef.current += 1;
-      tryConnectRef.current = () => {};
+
       for (const listener of listeners) listener.remove();
     };
-  }, [macId, retry, mayAct]);
+  }, [macId, revision, retry, mayAct, retireShare, diagnosis, retireRouteFocus]);
 
   const renderedOwner = ownerOf(snapshot.connection);
   useEffect(() => {
     const feedback = feedbackRef.current;
-    if (!feedback || feedback.announced || readerEnabled === null || !mayAct() || !announce) return;
+    if (readerEnabled === null || !mayAct() || !announce) return;
+    if (startOutcome && startLine) {
+      if (feedback) feedback.announced = true;
+      if (diagnosis.takeAnnouncement(macId, mayAct, startOutcome) && readerEnabled) announce(startLine);
+      return;
+    }
+    if (!feedback || feedback.announced) return;
     if (feedback.phase === "preparing") return;
     if (feedback.phase !== "connected") {
       feedback.announced = true;
@@ -378,11 +601,16 @@ export function useMirrorSession(
     snapshot.connection?.phase,
     renderedOwner,
     snapshot.error,
+    homeFailure,
+    diagnosis,
+    startOutcome,
+    startLine,
     snapshot.share?.phase,
   ]);
 
   const reload = useCallback(() => {
     if (!mayAct() || ownerOf(connectionRef.current) !== undefined) return;
+    diagnosis.retire();
     feedbackRef.current = null;
     const attempt = attemptRef.current;
     if (attempt !== null) {
@@ -392,7 +620,7 @@ export function useMirrorSession(
     setSnapshot((prev) => ({ ...prev, loading: true, error: null }));
     pendingRetryRef.current = Symbol();
     setRetry(pendingRetryRef.current);
-  }, [mayAct]);
+  }, [mayAct, diagnosis]);
 
   /** Capture the current ownership for an intent that confirms later. */
   const captureToken = useCallback((): MirrorActionToken => {
@@ -428,39 +656,80 @@ export function useMirrorSession(
     [isActionCurrent],
   );
 
+  const shownScreen =
+    confirmed?.owner === renderedOwner &&
+    isConnectionActionable(snapshot.connection, macId) &&
+    snapshot.share?.phase === "sharing" &&
+    snapshot.share.target === "screen"
+      ? confirmed
+      : null;
+
+  // Settlement and the picker continuation run in separate microtasks.
+  const isCurrentShareResult = useCallback(
+    (result: MirrorActionResult) => resultRef.current === result && mayAct(),
+    [mayAct],
+  );
+
   const shareRoute = useCallback(
-    async (selection: RouteShareSelection): Promise<MirrorActionResult> => {
+    async (selection: RouteShareSelection, label?: string): Promise<MirrorActionResult | null> => {
+      if (shareRef.current || teardownRef.current) return null;
       const token = captureToken();
+      const { owner } = token;
       const windowRevoked = () =>
         selection.target !== "screen" && snapshot.windowEpoch !== windowEpochRef.current;
       const staleStart = () =>
         selection.target === "screen" &&
         selection.displayId === undefined &&
         (snapshot.sources === null || snapshot.sources !== sourcesRef.current);
-      if (token.owner !== renderedOwner || staleStart() || windowRevoked()) {
-        return { ok: false, message: "The connection changed. Nothing was sent." };
-      }
-      const blocked = await checkOwnership(token);
-      if (blocked !== null) return { ok: false, message: blocked };
-      if (!isActionCurrent(token) || staleStart() || windowRevoked()) {
-        return { ok: false, message: "The connection changed. Nothing was sent." };
-      }
-      if (token.owner === undefined) {
-        return { ok: false, message: "This Mac is no longer connected. Nothing was sent." };
-      }
+      const eligible = () =>
+        isActionCurrent(token) &&
+        isConnectionActionable(connectionRef.current, token.macId) &&
+        !staleStart() &&
+        !windowRevoked();
+      if (owner === undefined || owner !== renderedOwner || !eligible()) return null;
+
+      const request = { dispatched: false, silent: false };
+      shareRef.current = request;
+      resultRef.current = null;
       setActing(true);
+      const finish = (result: MirrorActionResult) => {
+        if (shareRef.current !== request) return null;
+        if (!request.silent && isActionCurrent(token)) resultRef.current = result;
+        return result;
+      };
       try {
+        const blocked = await checkOwnership(token);
+        if (shareRef.current !== request || !eligible()) return null;
+        if (blocked !== null) return finish({ ok: false, message: blocked });
         const api = getAppShareMirror();
-        const focus = (routeFocusRef.current ??= api.beginRouteFocus(token.macId));
-        if (focus === undefined) {
-          return { ok: false, message: "Could not confirm the connection. Nothing was sent." };
+        const focus = routeFocusRef.current ?? api.beginRouteFocus(token.macId);
+        if (shareRef.current !== request || !eligible()) {
+          if (focus !== undefined && routeFocusRef.current !== focus) api.endRouteFocus(focus);
+          return null;
         }
-        await api.shareRoute(token.owner, focus, selection);
-        return { ok: true };
+        if (focus === undefined) {
+          return finish({ ok: false, message: "Could not confirm the connection. Nothing was sent." });
+        }
+        routeFocusRef.current = focus;
+        const picture =
+          selection.target === "screen" && selection.displayId !== undefined && label?.trim()
+            ? { owner, id: selection.displayId, label }
+            : null;
+        request.dispatched = true;
+        if (picture && shownScreen && picture.id !== shownScreen.id) setSwitchingTo(picture.label);
+        await api.shareRoute(owner, focus, selection);
+        // Native resolves after surface acceptance or a regrant of the running picture.
+        if (shareRef.current !== request) return null;
+        setConfirmed(picture);
+        return finish({ ok: true });
       } catch (value) {
-        return { ok: false, message: toMessage(value) };
+        return finish({ ok: false, message: toMessage(value) });
       } finally {
-        setActing(false);
+        if (shareRef.current === request) {
+          shareRef.current = null;
+          setSwitchingTo(null);
+          setActing(false);
+        }
       }
     },
     [
@@ -468,6 +737,7 @@ export function useMirrorSession(
       checkOwnership,
       isActionCurrent,
       renderedOwner,
+      shownScreen,
       snapshot.sources,
       snapshot.windowEpoch,
     ],
@@ -499,6 +769,11 @@ export function useMirrorSession(
       if (blocked !== null) return blocked;
       const { owner } = token;
       if (owner === undefined) return "This Mac is no longer connected. Nothing was sent.";
+      if (!isActionCurrent(token) || teardownRef.current) {
+        return "The connection changed. Nothing was sent.";
+      }
+      teardownRef.current = true;
+      silenceShare();
       setDisconnecting(true);
       try {
         const api = getAppShareMirror();
@@ -509,17 +784,22 @@ export function useMirrorSession(
       } catch (value) {
         return toMessage(value);
       } finally {
+        teardownRef.current = false;
         setDisconnecting(false);
       }
     },
-    [captureToken, checkOwnership, macId],
+    [captureToken, checkOwnership, isActionCurrent, macId, silenceShare],
   );
 
   const sources = snapshot.sources ?? emptySources;
   return {
     ...snapshot,
+    error: snapshot.error ?? startLine ?? (homeFailure ? describeMirrorError(homeFailure) : null),
     sources,
     acting,
+    shownScreen,
+    switchingTo: shownScreen ? switchingTo : null,
+    isCurrentShareResult,
     disconnecting,
     reload,
     captureToken,

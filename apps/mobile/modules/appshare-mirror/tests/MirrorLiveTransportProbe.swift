@@ -135,7 +135,7 @@ private struct MirrorLiveTransportProbe {
   private static func transport(
     _ peer: Peer, writeTimeout: Duration = .seconds(2), pictureSink: MirrorLivePictureSink? = nil
   ) -> MirrorLiveTransport {
-    MirrorLiveTransport(dial: { id, deadline, isCurrent in
+    MirrorLiveTransport(dial: { id, _, deadline, isCurrent in
       precondition(id == "paired" && ContinuousClock.now < deadline && isCurrent())
       let connection = try await peer.dial()
       return MirrorAuthenticatedConnection(connection: connection, close: { connection.forceCancel() })
@@ -302,7 +302,7 @@ private struct MirrorLiveTransportProbe {
       var wait = waiting.stream.makeAsyncIterator()
       let gate = LateGate()
       let closes = OSAllocatedUnfairLock(initialState: 0)
-      let late = MirrorLiveTransport(dial: { _, _, _ in
+      let late = MirrorLiveTransport(dial: { _, _, _, _ in
         let connection = try await peer.dial()
         waiting.continuation.yield(())
         await gate.wait()

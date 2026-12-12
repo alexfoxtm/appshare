@@ -36,6 +36,11 @@ import java.util.concurrent.atomic.AtomicReference
  * Mac, key or device.
  */
 class NetworkPairingTest {
+  @Test
+  fun theEnvironmentIdRuleMatchesA1() {
+    assertEquals("appshare-node-1", EnvironmentIdentity.environmentId("node-1"))
+  }
+
   private val node = "Mac-_" + "7".repeat(120)
   private val bridgeProofHex = "12".repeat(32)
   private val recognition = B64u.encode(ByteArray(32) { 7 })

@@ -8,6 +8,9 @@ import { PairEnvironmentSheet } from "./PairEnvironmentSheet";
 const harness = vi.hoisted(() => ({
   platform: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
   available: false,
+  local: false,
+  present: vi.fn(),
+  cancel: vi.fn(),
   anchorTag: null as unknown,
   anchorTestIDs: [] as Array<string | undefined>,
   scanCalls: [] as Array<{ anchorTag: number; mountToken: string; copy?: Record<string, string> }>,
@@ -21,7 +24,7 @@ vi.hoisted(() => {
   // PairingAnchor looks up the Android view while its module is imported.
   vi.stubGlobal("expo", {
     getViewConfig: (moduleName: string, viewName?: string) =>
-      moduleName === "AppShareNetwork" && viewName === "PairingAnchor" ? {} : null,
+      moduleName === (harness.platform === "android" ? "AppShareHome" : "AppShareNetwork") && viewName === "PairingAnchor" ? {} : null,
   });
 });
 
@@ -32,13 +35,19 @@ afterAll(() => {
 vi.mock("expo", async () => {
   const React = await import("react");
   return {
-    requireOptionalNativeModule: () => ({}),
+    requireOptionalNativeModule: () => ({
+      isHomePairingAvailable: () => harness.local,
+      presentHomePairing: harness.present,
+      cancelHomePairing: harness.cancel,
+      listHomeMacs: vi.fn(),
+      forgetHomeMac: vi.fn(),
+    }),
     requireNativeView: () =>
       React.forwardRef(function FakeAnchor(
         props: { readonly onLayout?: () => void; readonly testID?: string },
         ref: unknown,
       ) {
-        React.useImperativeHandle(ref as never, () => ({ fakeAnchor: true }));
+        React.useImperativeHandle(ref as never, () => ({ fakeAnchor: true }), []);
         React.useEffect(() => {
           harness.anchorTestIDs.push(props.testID);
           props.onLayout?.();
@@ -48,10 +57,19 @@ vi.mock("expo", async () => {
   };
 });
 
+vi.mock("@react-navigation/native", () => {
+  const navigation = { isFocused: () => true, addListener: () => () => {} };
+  return { useNavigation: () => navigation };
+});
+
 vi.mock("react-native", async () => {
   const React = await import("react");
   return {
-    Platform: { OS: harness.platform },
+    Platform: { OS: harness.platform, Version: 34 },
+    AppState: { currentState: "active", isAvailable: false },
+    Pressable: ({ onPress, disabled, children }: {
+      onPress: () => void; disabled?: boolean; children: ReactNode;
+    }) => <button disabled={disabled} onClick={onPress}>{children}</button>,
     View: (props: { readonly children?: ReactNode }) =>
       React.createElement("div", null, props.children),
     findNodeHandle: () => harness.anchorTag,
@@ -145,6 +163,9 @@ const registered = { _tag: "Success", value: { _tag: "registered", environmentId
 
 afterEach(() => {
   harness.available = false;
+  harness.local = false;
+  harness.present.mockReset();
+  harness.cancel.mockReset();
   harness.anchorTag = null;
   harness.anchorTestIDs.length = 0;
   harness.scanCalls.length = 0;
@@ -164,7 +185,42 @@ it("has no text ingress and shows neutral unavailable copy when the capability i
   expect(sheet.text()).not.toContain("Scan");
 });
 
-it("has no text ingress and hides Scan until the anchor reports an exact int32 tag", () => {
+it("starts only the native local chooser on Find and retires its exact request on dismissal", async () => {
+  harness.local = true;
+  harness.available = true;
+  harness.anchorTag = 42;
+  const closed = vi.fn();
+  const result = { status: "saved", macId: "0123456789ABCDEF" };
+  harness.present.mockResolvedValueOnce(result);
+  using sheet = setup(closed);
+  expect(harness.present).not.toHaveBeenCalled();
+  expect(Boolean(sheet.button("Scan your Mac's code"))).toBe(harness.platform === "ios");
+  await sheet.press("Find nearby Macs");
+  const request = harness.present.mock.calls[0]![0];
+  expect(Object.keys(request).sort()).toEqual(["anchorTag", "copy", "mountToken", "requestId"]);
+  expect(request.anchorTag).toBe(42);
+  expect(request.mountToken).toBe(harness.anchorTestIDs.at(-1));
+  expect(Object.keys(request.copy).sort()).toEqual([
+    "accept", "cancel", "choose", "compare", "decline", "permission", "scan",
+    "unconfirmed", "unverified", "waiting",
+  ]);
+  expect(sheet.onSaved).toHaveBeenCalledOnce();
+  expect(closed).toHaveBeenCalledOnce();
+  expect(harness.scanCalls).toHaveLength(0);
+  let settle!: (value: unknown) => void;
+  harness.present.mockReturnValueOnce(new Promise((resolve) => { settle = resolve; }));
+  const held = setup(closed);
+  await held.press("Find nearby Macs");
+  held[Symbol.dispose]();
+  expect(harness.cancel).toHaveBeenCalledExactlyOnceWith(harness.present.mock.calls[1]![0].requestId);
+  await act(async () => settle(result));
+  expect(held.onSaved).not.toHaveBeenCalled();
+  expect(closed).toHaveBeenCalledOnce();
+});
+
+const networkTest = it.runIf(harness.platform === "ios");
+
+networkTest("has no text ingress and hides Scan until the anchor reports an exact int32 tag", () => {
   harness.available = true;
   for (const tag of [null, 0, -1, 1.5, 2 ** 31, true, "5"]) {
     harness.anchorTag = tag;
@@ -177,7 +233,7 @@ it("has no text ingress and hides Scan until the anchor reports an exact int32 t
   expect(sheet.button("Scan your Mac's code")).not.toBeNull();
 });
 
-it("sends the mounted tag once, disables dismissal while pending and closes on success", async () => {
+networkTest("sends the mounted tag once, disables dismissal while pending and closes on success", async () => {
   harness.available = true;
   harness.anchorTag = 42;
   let resolve!: (value: unknown) => void;
@@ -212,7 +268,7 @@ it("sends the mounted tag once, disables dismissal while pending and closes on s
   expect(harness.sheetDismissDisabled.at(-1)).toBe(false);
 });
 
-it("guards two presses in one frame synchronously, before state re-renders", async () => {
+networkTest("guards two presses in one frame synchronously, before state re-renders", async () => {
   harness.available = true;
   harness.anchorTag = 42;
   harness.pending = new Promise(() => {});
@@ -230,7 +286,7 @@ it("guards two presses in one frame synchronously, before state re-renders", asy
   expect(harness.scanCalls).toHaveLength(1);
 });
 
-it("shows fixed anchor copy and never the native code", async () => {
+networkTest("shows fixed anchor copy and never the native code", async () => {
   const { AppShareError } = await import("@t3tools/client-runtime/connection").then(
     (module) => module.AppShareConnection,
   );
@@ -251,7 +307,7 @@ it("shows fixed anchor copy and never the native code", async () => {
   expect(sheet.onSaved).not.toHaveBeenCalled();
 });
 
-it("keeps a genuinely saved Mac truthful when the JS record is missing", async () => {
+networkTest("keeps a genuinely saved Mac truthful when the JS record is missing", async () => {
   harness.available = true;
   harness.anchorTag = 42;
   harness.result = { _tag: "Success", value: { _tag: "not-added", environmentId: "mac" } };
@@ -264,7 +320,7 @@ it("keeps a genuinely saved Mac truthful when the JS record is missing", async (
   expect(sheet.text()).not.toContain("Connected");
 });
 
-it("says setup did not finish when the record exists but enabling failed", async () => {
+networkTest("says setup did not finish when the record exists but enabling failed", async () => {
   harness.available = true;
   harness.anchorTag = 42;
   harness.result = { _tag: "Success", value: { _tag: "partial", environmentId: "mac" } };
@@ -275,7 +331,7 @@ it("says setup did not finish when the record exists but enabling failed", async
   expect(sheet.text()).not.toContain("Connected");
 });
 
-it("does not claim a platform-owned record was added", async () => {
+networkTest("does not claim a platform-owned record was added", async () => {
   harness.available = true;
   harness.anchorTag = 42;
   harness.result = { _tag: "Success", value: { _tag: "skipped", environmentId: "mac" } };
@@ -286,7 +342,7 @@ it("does not claim a platform-owned record was added", async () => {
   expect(sheet.text()).not.toContain("Connected");
 });
 
-it("does not let a stale completion dismiss a newer sheet", async () => {
+networkTest("does not let a stale completion dismiss a newer sheet", async () => {
   harness.available = true;
   harness.anchorTag = 42;
   const held: Array<(value: unknown) => void> = [];
@@ -323,7 +379,7 @@ it("does not let a stale completion dismiss a newer sheet", async () => {
   b[Symbol.dispose]();
 });
 
-it("stays silent on an interrupt and generic on a defect", async () => {
+networkTest("stays silent on an interrupt and generic on a defect", async () => {
   const Cause = await import("effect/Cause");
   harness.available = true;
   harness.anchorTag = 42;

@@ -12,6 +12,8 @@ process.env.EXPO_NO_TYPESCRIPT_SETUP = "1";
 
 const APP_VARIANT = resolveAppVariant(repoEnv.APP_VARIANT);
 const isIosPersonalTeamBuild = repoEnv.T3CODE_IOS_PERSONAL_TEAM === "1";
+const homePairing =
+  APP_VARIANT === "production" && !isIosPersonalTeamBuild && repoEnv.APPSHARE_HOME_PAIRING === "1";
 const runtimeVersionPolicy =
   process.env.MOBILE_VERSION_POLICY ??
   (APP_VARIANT === "development" ? "appVersion" : "fingerprint");
@@ -170,6 +172,7 @@ const config: ExpoConfig = {
       ...(APP_VARIANT === "production" && !isIosPersonalTeamBuild
         ? { AppSharePairingEnabled: true, AppShareMirrorLiveEnabled: true }
         : {}),
+      ...(homePairing ? { AppShareHomePairingEnabled: true } : {}),
       UISupportedInterfaceOrientations: [
         "UIInterfaceOrientationPortrait",
         "UIInterfaceOrientationLandscapeLeft",
@@ -203,7 +206,7 @@ const config: ExpoConfig = {
   },
   android: {
     icon: variant.assets.appIcon,
-    package: variant.androidPackage,
+    package: homePairing ? "dev.appshare.android.debug" : variant.androidPackage,
     ...(repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
       ? { googleServicesFile: repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE }
       : {}),
@@ -361,6 +364,7 @@ const config: ExpoConfig = {
     ...(APP_VARIANT === "production" ? ["./plugins/withAndroidProductionDevClientScheme.cjs"] : []),
     "./plugins/withAndroidGradleHeap.cjs",
     "./plugins/withAndroidObserve.cjs",
+    ["./plugins/withAppShareHomeAndroid.cjs", { enabled: homePairing }],
     "./plugins/withAndroidInputBackground.cjs",
     "./plugins/withAndroidModernPopupMenu.cjs",
     "./plugins/withAndroidModernAlertDialog.cjs",

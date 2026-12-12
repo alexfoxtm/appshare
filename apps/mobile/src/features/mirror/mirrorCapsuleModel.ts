@@ -1,8 +1,7 @@
 /**
- * Pure face rules for the Mirror control capsule and its tucked handle
- * (round 3/3, lane A).
+ * Pure face rules for the Mirror control capsule (round 3/3, lane A).
  *
- * Both faces name what is shared from trusted session state
+ * The Display chip uses the name from trusted session state
  * (`describeDisplayButton` output): the app of a shared window, else the
  * display. A window title is never used here.
  *
@@ -105,9 +104,4 @@ export function capsuleIdentity(input: {
   return textWidth(input.name, scale) <= nameMaxWidth
     ? { mode: "full", nameMaxWidth }
     : { mode: "short", nameMaxWidth };
-}
-
-/** The tucked handle's accessible name; the visible chip shows the same name. */
-export function handleAccessibilityLabel(name: string): string {
-  return `Show controls, sharing ${name}`;
 }

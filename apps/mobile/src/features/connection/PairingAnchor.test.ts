@@ -18,6 +18,7 @@ vi.mock("expo", () => ({
 
 vi.mock("react-native", () => ({
   Platform: {
+    Version: 34,
     get OS() {
       return harness.platform;
     },
@@ -74,7 +75,7 @@ it("composes the Android anchor only when its named Expo view is present", async
   expect(anchor.PairingAnchor).not.toBeNull();
   expect(harness.nativeViewCalls).toBe(1);
   expect(harness.viewConfigCalls).toEqual([
-    { moduleName: "AppShareNetwork", viewName: "PairingAnchor" },
+    { moduleName: "AppShareHome", viewName: "PairingAnchor" },
   ]);
 
   // Failure: a partial module without the view stays inert, not a render crash.
@@ -92,11 +93,11 @@ it("composes the Android anchor only when its named Expo view is present", async
   expect(harness.nativeViewCalls).toBe(0);
   expect(harness.viewConfigCalls).toEqual([]);
 
-  // iOS keeps its module-only resolution: the view registry is not consulted.
+  // Both platforms require a registered view. Apple shares the Network anchor.
   harness.platform = "ios";
   harness.modulePresent = true;
-  vi.unstubAllGlobals();
   anchor = await loadAnchor();
+  expect(harness.viewConfigCalls).toEqual([{ moduleName: "AppShareNetwork", viewName: "PairingAnchor" }]);
   expect(anchor.PairingAnchor).not.toBeNull();
   expect(harness.nativeViewCalls).toBe(1);
 });

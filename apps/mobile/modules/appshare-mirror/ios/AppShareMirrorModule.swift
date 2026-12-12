@@ -11,6 +11,15 @@ import UIKit
 /// calls the view from there, and the view reads the session state there too.
 public final class AppShareMirrorModule: Module {
   private static let lifecycle = MirrorModuleLifecycle()
+  // Pin the installed session and ticket across a nonblocking read. Admission.failure
+  // can wait behind a socket handoff, so invalidate this binding with each lifecycle end.
+  private struct HomeReader: Sendable {
+    let owner: UUID
+    let session: MirrorSession
+    let admission: MirrorModuleLifecycle.Admission
+  }
+
+  private static let homeReader = OSAllocatedUnfairLock<HomeReader?>(initialState: nil)
   private let ownerID = UUID()
   private let routeFocus = OSAllocatedUnfairLock<MirrorRouteFocus?>(initialState: nil)
   @MainActor private var session: MirrorSession { MirrorSessionStore.shared.session }
@@ -53,21 +62,11 @@ public final class AppShareMirrorModule: Module {
     // MARK: - Connect (§4.2)
 
     AsyncFunction("connect") { (macId: String, promise: Promise) in
-      let requested = Self.lifecycle.admission(for: self.ownerID)
       Task { @MainActor in
         do {
           let store = MirrorSessionStore.shared
-          let admission: MirrorModuleLifecycle.Admission?
-          if store.home != nil {
-            let ticket = try requested.get()
-            if let failure = ticket.failure { throw failure }
-            guard store.moduleOwner == self.ownerID else { throw MirrorModuleError.moduleInactive }
-            if UIApplication.shared.applicationState == .background { throw MirrorModuleError.appBackgrounded }
-            admission = ticket
-          } else {
-            admission = nil
-          }
-          let result = try await store.session.connect(macId: macId, macName: macId, admission: admission)
+          guard store.home == nil else { throw MirrorModuleError.homeRouteUnavailable }
+          let result = try await store.session.connect(macId: macId, macName: macId)
           promise.resolve(result)
         } catch {
           let failure = MirrorModuleError.connectFailure(error)
@@ -83,12 +82,19 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
-    AsyncFunction("prepareRoute") { (macId: String, promise: Promise) in
+    AsyncFunction("prepareRoute") { (_: String, promise: Promise) in
+      let failure = MirrorModuleError.homeRouteUnavailable
+      promise.reject(failure.code, failure.message)
+    }
+
+    AsyncFunction("prepareHomeRoute") { (macId: String, revision: String, promise: Promise) in
       let requested = Self.lifecycle.admission(for: self.ownerID)
       Task { @MainActor in
         do {
           let admission = try self.routeAdmission(requested)
-          promise.resolve(try self.session.prepareRoute(macId: macId, admission: admission))
+          let selection = try await MirrorHomeBinding.select(macId: macId, revision: revision)
+          _ = try self.routeAdmission(requested)
+          promise.resolve(try self.session.prepareRoute(macId: macId, selection: selection, admission: admission))
         } catch {
           let failure = MirrorModuleError.connectFailure(error)
           promise.reject(failure.code, failure.message)
@@ -101,13 +107,37 @@ public final class AppShareMirrorModule: Module {
       Task { @MainActor in
         do {
           let admission = try self.routeAdmission(requested)
-          let result = try await self.session.connectRoute(macId: macId, attempt: attempt, admission: admission)
+          let session = self.session
+          Self.homeReader.withLock { reader in
+            if admission.failure == nil {
+              reader = HomeReader(owner: self.ownerID, session: session, admission: admission)
+            }
+          }
+          let result = try await session.connectRoute(macId: macId, attempt: attempt, admission: admission)
           promise.resolve(result)
         } catch {
           let failure = MirrorModuleError.connectFailure(error)
           promise.reject(failure.code, failure.message)
         }
       }
+    }
+
+    Function("currentHomeRouteFailure") { (macId: String, attempt: String) -> String? in
+      let owner = self.ownerID
+      return Self.homeReader.withLockIfAvailable { reader -> String? in
+        guard let reader, reader.owner == owner else { return nil }
+        return reader.session.currentHomeRouteFailure(
+          macId: macId, attempt: attempt, admission: reader.admission)
+      } ?? nil
+    }
+
+    Function("currentMirrorStartOutcome") { (macId: String, attempt: String) -> String? in
+      let owner = self.ownerID
+      return Self.homeReader.withLockIfAvailable { reader -> String? in
+        guard let reader, reader.owner == owner else { return nil }
+        return reader.session.currentMirrorStartOutcome(
+          macId: macId, attempt: attempt, admission: reader.admission)
+      } ?? nil
     }
 
     AsyncFunction("releaseRoute") { (attempt: String, promise: Promise) in
@@ -194,7 +224,7 @@ public final class AppShareMirrorModule: Module {
     AsyncFunction("shareScreen") { (options: [String: Any]?, promise: Promise) in
       Task { @MainActor in
         do {
-          guard self.ownsSession else { throw MirrorModuleError.cancelled }
+          guard self.ownsSession, MirrorSessionStore.shared.home == nil else { throw MirrorModuleError.cancelled }
           let displayId = options?["displayId"] as? String
           let control = options?["control"] as? Bool
           try await self.session.shareScreen(displayId: displayId, control: control)
@@ -319,13 +349,16 @@ public final class AppShareMirrorModule: Module {
     OnCreate { [weak self] in
       guard let self else { return }
       let owner = self.ownerID
-      Self.lifecycle.activate(owner)
+      Self.homeReader.withLock { reader in
+        if reader?.owner != owner { reader = nil }
+        Self.lifecycle.activate(owner)
+      }
       Task { @MainActor [weak self] in
         guard let self, Self.lifecycle.isOwner(owner) else { return }
         let store = MirrorSessionStore.shared
         if store.home != nil {
           let state = UIApplication.shared.applicationState
-          if state == .background { Self.lifecycle.enterBackground(owner) }
+          if state == .background { Self.enterBackground(owner) }
           if state == .active { Self.lifecycle.enterForeground(owner) }
           store.session.retireEndedAdmission()
         }
@@ -339,7 +372,10 @@ public final class AppShareMirrorModule: Module {
     OnDestroy {
       self.setRouteFocus(nil)
       let owner = self.ownerID
-      Self.lifecycle.destroy(owner)
+      Self.homeReader.withLock { reader in
+        if reader?.owner == owner { reader = nil }
+        Self.lifecycle.destroy(owner)
+      }
       Task { @MainActor in
         let store = MirrorSessionStore.shared
         guard store.moduleOwner == owner else { return }
@@ -351,7 +387,7 @@ public final class AppShareMirrorModule: Module {
     OnAppEntersBackground {
       self.setRouteFocus(nil)
       let owner = self.ownerID
-      Self.lifecycle.enterBackground(owner)
+      Self.enterBackground(owner)
       Task { @MainActor in
         let store = MirrorSessionStore.shared
         guard store.home != nil, store.moduleOwner == owner else { return }
@@ -361,6 +397,13 @@ public final class AppShareMirrorModule: Module {
 
     OnAppEntersForeground {
       Self.lifecycle.enterForeground(self.ownerID)
+    }
+  }
+
+  private static func enterBackground(_ owner: UUID) {
+    homeReader.withLock { reader in
+      if reader?.owner == owner { reader = nil }
+      lifecycle.enterBackground(owner)
     }
   }
 

@@ -83,9 +83,14 @@ internal class MirrorSessionRegistry {
 /** Installed by native composition using the runtime's shared, already loaded saved store. */
 fun interface MirrorHomeRouteSource {
   /** Capture the published authorization synchronously. This must do no I/O. */
-  fun captureTicket(macId: String, deadlineNanos: Long, isCurrent: () -> Boolean): Ticket
+  fun captureTicket(macId: String, revision: String?, deadlineNanos: Long, isCurrent: () -> Boolean): Ticket
+  fun captureTicket(macId: String, deadlineNanos: Long, isCurrent: () -> Boolean) =
+    captureTicket(macId, null, deadlineNanos, isCurrent)
+  val requiresRevision: Boolean get() = false
 
   interface Ticket {
+    fun removed() {}
+    fun observeRevocation(retire: () -> Unit): () -> Unit = {}
     /** Open on I/O and dispose partial resources on failure. */
     fun open(): Link
 
@@ -142,9 +147,11 @@ internal class MirrorHomeTransport(
   private val pictureSink: MirrorLivePictureSink,
   private val openTimeoutMillis: Long,
 ) {
-  fun capture(macId: String, owner: Int, isCurrent: () -> Boolean): MirrorHomeOpen {
+  val requiresRevision get() = source.requiresRevision
+
+  fun capture(macId: String, revision: String?, owner: Int, isCurrent: () -> Boolean): MirrorHomeOpen {
     val deadline = System.nanoTime() + openTimeoutMillis * 1_000_000
-    val ticket = homeRouteCall { source.captureTicket(macId, deadline, isCurrent) }
+    val ticket = homeRouteCall { source.captureTicket(macId, revision, deadline, isCurrent) }
     return MirrorHomeOpen(macId, owner, ticket, deadline, isCurrent, hello, pictureSink)
   }
 }
@@ -152,7 +159,7 @@ internal class MirrorHomeTransport(
 internal class MirrorHomeOpen(
   private val macId: String,
   private val owner: Int,
-  ticket: MirrorHomeRouteSource.Ticket,
+  val ticket: MirrorHomeRouteSource.Ticket,
   private val deadline: Long,
   private val isCurrent: () -> Boolean,
   hello: MirrorNegotiatedHello,

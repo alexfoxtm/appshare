@@ -53,6 +53,9 @@ struct MirrorWindowList: Decodable {
   /// not a legacy host: kind 6 needs the recipient's current grant.
   var scopedWindow: Bool?
   let isPreOfferWaitingList: Bool
+  let isEmptyModeOffer: Bool
+
+  private enum ModeKeys: CodingKey { case active, mirror }
 
   private enum CodingKeys: String, CodingKey {
     case macName, windows, viewerModes, locked, offConsole, scopedWindow, active
@@ -69,10 +72,20 @@ struct MirrorWindowList: Decodable {
 
     // Before Hello the host omits viewerModes and encodes StreamSource.none.
     // Explicit nulls and a missing or malformed source are not that catalog.
-    isPreOfferWaitingList = scopedWindow == true && windows.isEmpty && !fields.contains(.viewerModes)
+    let idleCatalog = scopedWindow == true && windows.isEmpty
       && (!fields.contains(.locked) || locked == false)
       && (!fields.contains(.offConsole) || offConsole == false)
       && (try? fields.decode([String: [String: String]].self, forKey: .active)) == ["none": [:]]
+    isPreOfferWaitingList = idleCatalog && !fields.contains(.viewerModes)
+    // Optional decoding alone conflates absent grants with explicit nulls.
+    if idleCatalog, let viewerModes, viewerModes.offered.isEmpty,
+      MirrorMirrorGrant.isLowercaseUUID(viewerModes.generation),
+      let keys = try? fields.nestedContainer(keyedBy: ModeKeys.self, forKey: .viewerModes)
+    {
+      isEmptyModeOffer = !keys.contains(.active) && !keys.contains(.mirror)
+    } else {
+      isEmptyModeOffer = false
+    }
   }
 }
 
@@ -362,6 +375,13 @@ extension MirrorLink {
   }
 }
 
+struct MirrorHomeSelection: Sendable {
+  let revision: String
+  let current: @Sendable () -> Bool
+  let observe: @Sendable (@escaping @Sendable () -> Void) -> (@Sendable () -> Void)?
+  let removed: @Sendable () -> Void
+}
+
 @MainActor
 protocol MirrorTransport: AnyObject {
   /// Open an authenticated, paired LAN session. Send hello first with Mirror
@@ -369,7 +389,7 @@ protocol MirrorTransport: AnyObject {
   /// its callbacks to this socket and owner, in wire order. Success returns a new
   /// link. A failed open cleans up its own socket.
   func open(
-    macId: String, owner: Int,
+    macId: String, selection: MirrorHomeSelection?, owner: Int,
     onMessage: @escaping @MainActor (MirrorInbound) -> Void,
     onClose: @escaping @MainActor (MirrorGoodbye) -> Void
   ) async throws -> any MirrorLink

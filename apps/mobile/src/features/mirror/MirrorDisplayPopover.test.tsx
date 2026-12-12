@@ -4,12 +4,14 @@ import { expect, it, vi } from "vite-plus/test";
 
 import type {
   RouteShareSelection,
+  ShareState,
   Sources,
   WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { MirrorStage } from "./MirrorStage";
 
 const native = vi.hoisted(() => ({
+  getConnectionState: vi.fn(),
   getSources: vi.fn<() => Promise<Sources>>(),
   shareRoute:
     vi.fn<(owner: string, focus: string, selection: RouteShareSelection) => Promise<void>>(),
@@ -24,16 +26,30 @@ const captured = vi.hoisted(() => ({
   measure: vi.fn<(callback: (x: number, y: number, w: number, h: number) => void) => void>(),
 }));
 
+let live = false;
+const connected = () => ({
+  phase: "connected", macId: "fixture-mac", macName: "Studio", route: "network", owner: "fixture-owner",
+});
+
 vi.mock("expo", () => ({
+  requireNativeView: () =>
+    ({ accessibilityLabel }: { accessibilityLabel: string }) => (
+      <div role="img" aria-label={accessibilityLabel} />
+    ),
   requireOptionalNativeModule: () => ({
     ...native,
-    getConnectionState: async () => ({
-      phase: "connected",
-      macId: "fixture-mac",
-      macName: "Studio",
-      route: "network",
-      owner: "fixture-owner",
-    }),
+    prepareHomeRoute: async () => "fixture-owner",
+    releaseRoute: async () => {},
+    connectRoute: async () => {
+      live = true;
+      const emit = (event: string, value: unknown) => {
+        for (const [name, listener] of native.addListener.mock.calls) {
+          if (name === event) listener(value);
+        }
+      };
+      emit("onConnectionStateChanged", await connected());
+      emit("onSourcesChanged", await native.getSources());
+    },
     getShareState: async () => ({ phase: "none" }),
     beginRouteFocus: () => "fixture-focus",
     endRouteFocus: () => {},
@@ -70,12 +86,14 @@ vi.mock("react-native", () => {
     useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
     Pressable: ({
       accessibilityLabel,
+      accessibilityState,
       ref,
       children,
       disabled,
       onPress,
     }: {
       accessibilityLabel?: string;
+      accessibilityState?: { selected?: boolean };
       ref?: RefObject<unknown>;
       children?: ReactNode | (() => ReactNode);
       disabled?: boolean;
@@ -87,6 +105,7 @@ vi.mock("react-native", () => {
           if (node && onPress) captured.presses.set(node, onPress);
         }}
         aria-label={accessibilityLabel}
+        aria-selected={accessibilityState?.selected}
         disabled={disabled}
         onClick={onPress}
       >
@@ -137,8 +156,10 @@ vi.mock("./MirrorControlCapsule", () => ({
   MIRROR_CAPSULE_HEIGHT: 56,
   MIRROR_CAPSULE_IDLE_MS: 5_000,
   MIRROR_DOCKED_TOP_PAD: 12,
-  MirrorControlCapsule: ({ onOpenDisplay }: { onOpenDisplay: () => void }) => (
-    <button aria-label="Open display options" onClick={onOpenDisplay} />
+  MirrorControlCapsule: (props: { displayName: string; onOpenDisplay: () => void }) => (
+    <button aria-label="Open display options" onClick={props.onOpenDisplay}>
+      {props.displayName}
+    </button>
   ),
   MirrorControlHandle: () => null,
 }));
@@ -159,10 +180,15 @@ const offeredWindow: WindowOffer = {
 
 async function openPopover() {
   vi.resetAllMocks();
+  live = false;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("expo", { getViewConfig: () => ({}) });
+  native.getConnectionState.mockImplementation(async () => live ? connected() : { phase: "idle" });
   let emit!: (sources: Sources) => void;
+  let share!: (state: ShareState) => void;
   native.addListener.mockImplementation((event, listener) => {
     if (event === "onSourcesChanged") emit = listener;
+    if (event === "onShareStateChanged") share = listener;
     return { remove() {} };
   });
   native.getSources.mockResolvedValue(available);
@@ -174,6 +200,7 @@ async function openPopover() {
     root.render(
       <MirrorStage
         macId="fixture-mac"
+        revision="fixture-revision"
         active
         isRouteActive={() => true}
         subscribeToRouteInactive={() => () => {}}
@@ -188,6 +215,9 @@ async function openPopover() {
   return {
     button,
     press,
+    emit,
+    share,
+    container,
     callback: (label: string) => captured.presses.get(button(label)!)!,
     sheet: () => container.querySelector('[role="dialog"]'),
     reoffer() {
@@ -292,4 +322,77 @@ it("drops queued focus, stale presses and dismissals before the reoffer commits"
     target: "screen",
     displayId: undefined,
   });
+});
+
+const screens = {
+  ...available,
+  screen: {
+    ...available.screen,
+    displays: [
+      { id: "a", name: "Studio" },
+      { id: "b", name: "Desk" },
+      { id: "c", name: "Desk" },
+    ],
+  },
+};
+const sharing = {
+  phase: "sharing",
+  target: "screen",
+  picture: { width: 900, height: 600 },
+} as const;
+
+it("keeps the accepted screen through overlapping taps and early catalog changes", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emit(screens));
+  await ui.press("Studio");
+  await act(async () => ui.share(sharing));
+  const frame = Promise.withResolvers<void>();
+  native.shareRoute.mockClear().mockReturnValueOnce(frame.promise);
+  native.getConnectionState.mockClear();
+  const first = ui.callback("1. Desk");
+  const second = ui.callback("2. Desk");
+  await act(async () => {
+    first();
+    second();
+  });
+  expect(native.getConnectionState).toHaveBeenCalledTimes(1);
+  expect(native.shareRoute).toHaveBeenCalledExactlyOnceWith("fixture-owner", "fixture-focus", {
+    target: "screen",
+    displayId: "b",
+  });
+  await act(async () => {
+    ui.emit({
+      ...screens,
+      screen: {
+        ...screens.screen,
+        currentDisplayId: "b",
+        displays: [screens.screen.displays[0]!, { id: "b", name: "Renamed" }],
+      },
+    });
+  });
+  const picture = () => ui.container.querySelector('[role="img"]')?.getAttribute("aria-label");
+  expect(ui.button("Open display options")?.textContent).toBe("Studio");
+  expect(picture()).toBe("Mac screen, Studio");
+  expect(ui.button("Studio, selected")?.getAttribute("aria-selected")).toBe("true");
+  expect(ui.container.textContent).toContain("Switching to 1. Desk…");
+  expect(ui.button("Renamed")?.disabled).toBe(true);
+  await act(async () => frame.resolve());
+  expect(ui.button("Open display options")?.textContent).toBe("1. Desk");
+  expect(picture()).toBe("Mac screen, 1. Desk");
+  expect(ui.button("Renamed, selected")?.getAttribute("aria-selected")).toBe("true");
+  expect(ui.container.textContent).not.toContain("Switching to");
+});
+
+it("keeps the prior picture on rejection and admits a fresh selection", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emit(screens));
+  await ui.press("Studio");
+  await act(async () => ui.share(sharing));
+  native.shareRoute.mockRejectedValueOnce({ code: "notOffered", message: "raw" });
+  await ui.press("2. Desk");
+  expect(ui.container.textContent).toContain("The Mac is not offering a mirror right now.");
+  expect(ui.container.textContent).not.toContain("raw");
+  expect(ui.button("Studio, selected")?.disabled).toBe(false);
+  await ui.press("1. Desk");
+  expect(ui.button("1. Desk, selected")?.disabled).toBe(false);
 });

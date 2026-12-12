@@ -531,10 +531,11 @@ enum ScannerStartError: Error, Equatable {
 /// is ignored. Payloads go straight to the model, which parses natively;
 /// nothing is logged and no secret crosses a string boundary out of this
 /// module.
-private struct ScannerRepresentable: UIViewControllerRepresentable {
+struct ScannerRepresentable: UIViewControllerRepresentable {
     var presentation: Int
     var onPayload: (Int, String) -> Void
     var onStartError: (Int, ScannerStartError) -> Void
+    var allowed: (() -> Bool)? = nil
 
     func makeUIViewController(context: Context) -> DataScannerViewController {
         let scanner = DataScannerViewController(
@@ -553,6 +554,8 @@ private struct ScannerRepresentable: UIViewControllerRepresentable {
         context.coordinator.presentation = presentation
         context.coordinator.onPayload = onPayload
         context.coordinator.onStartError = onStartError
+        if let allowed, !allowed() { scanner.stopScanning(); return }
+        context.coordinator.single = allowed != nil
         guard !scanner.isScanning else { return }
         guard DataScannerViewController.isSupported, DataScannerViewController.isAvailable else {
             // Async: `updateUIViewController` must not mutate view state
@@ -576,6 +579,7 @@ private struct ScannerRepresentable: UIViewControllerRepresentable {
     }
 
     final class Coordinator: NSObject, DataScannerViewControllerDelegate {
+        var single = false
         var presentation: Int
         var onPayload: (Int, String) -> Void
         var onStartError: (Int, ScannerStartError) -> Void
@@ -593,7 +597,9 @@ private struct ScannerRepresentable: UIViewControllerRepresentable {
                          allItems: [RecognizedItem]) {
             for item in addedItems {
                 if case .barcode(let code) = item, let text = code.payloadStringValue {
+                    if single { dataScanner.stopScanning() }
                     onPayload(presentation, text)
+                    if single { return }
                 }
             }
         }

@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 
-import { act, type ComponentProps } from "react";
+import { initializeGT } from "gt-react-native/testing";
+import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vite-plus/test";
+
+import es from "../../i18n/translations/es.json";
 
 const native = vi.hoisted(() => {
   const listeners = new Map<string, (enabled: boolean) => void>();
@@ -50,8 +53,20 @@ vi.mock("react-native", () => ({
       </div>
     );
   },
-  Pressable: ({ accessibilityLabel }: ComponentProps<typeof import("react-native").Pressable>) => (
-    <button aria-label={accessibilityLabel} />
+  Pressable: ({
+    accessibilityLabel,
+    accessibilityRole,
+    children,
+    onPress,
+  }: {
+    accessibilityLabel?: string;
+    accessibilityRole?: string;
+    children?: ReactNode;
+    onPress?: () => void;
+  }) => (
+    <button role={accessibilityRole} aria-label={accessibilityLabel} onClick={onPress}>
+      {children}
+    </button>
   ),
 }));
 vi.mock("expo-glass-effect", async () => {
@@ -68,7 +83,9 @@ vi.mock("expo-glass-effect", async () => {
 vi.mock("expo-blur", () => ({ BlurView: () => <div data-blur="" /> }));
 vi.mock("uniwind", () => ({ withUniwind: (component: unknown) => component }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
-vi.mock("../../components/ui/AppText", () => ({ AppText: () => null }));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
+}));
 vi.mock("../../components/ui/Dialog", () => ({ confirm: vi.fn() }));
 vi.mock("../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ iconSize: 24 }),
@@ -83,7 +100,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   }),
 }));
 
-import { MirrorControlCapsule } from "./MirrorControlCapsule";
+import { MirrorControlCapsule, MirrorControlHandle } from "./MirrorControlCapsule";
 
 function setup(platform: "ios" | "android", glassAvailable = true) {
   native.platform.OS = platform;
@@ -122,6 +139,12 @@ function setup(platform: "ios" | "android", glassAvailable = true) {
         ),
       );
     },
+    async mountHandle(onShow: () => void) {
+      await act(async () => root.render(<MirrorControlHandle onShow={onShow} />));
+      const handle = container.querySelector<HTMLButtonElement>('button[role="button"]');
+      if (!handle) throw new Error("Mirror handle was not rendered as a button");
+      return handle;
+    },
     async dispose() {
       await act(async () => root.unmount());
       vi.unstubAllGlobals();
@@ -143,6 +166,23 @@ function setup(platform: "ios" | "android", glassAvailable = true) {
     },
   };
 }
+
+test("the tucked handle uses the same localized action for its text and accessible name", async () => {
+  const screen = setup("ios");
+  const onShow = vi.fn();
+  try {
+    initializeGT({ defaultLocale: "en", locale: "es", translations: { es } });
+    const handle = await screen.mountHandle(onShow);
+    expect(handle.textContent).toBe("Mostrar controles");
+    expect(handle.getAttribute("aria-label")).toBe(handle.textContent);
+    expect(onShow).not.toHaveBeenCalled();
+    act(() => handle.click());
+    expect(onShow).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+    initializeGT();
+  }
+});
 
 // Expo folds Platform.OS in the react project. Unit still exercises both mutable mock values.
 function compiledPlatform(projectName: string | undefined) {

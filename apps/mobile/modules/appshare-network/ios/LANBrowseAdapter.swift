@@ -44,40 +44,62 @@ struct LANBrowseRow {
     var interface: NWInterface
 }
 
-/// Only LANBrowseSource can issue this authorization from an accepted row.
-final class LANRouteLease: @unchecked Sendable {
-    let candidate: LANMatchedCandidate
-    let savedOwner: PairedMacs.Authorization
-    var saved: PairedMac { savedOwner.record }
+protocol LANLease: AnyObject, Sendable {
+    var observation: LANEnrollmentLease { get }
+    var isCurrent: Bool { get }
+    func observeRevocation(_ close: @escaping @Sendable () -> Void) -> (@Sendable () -> Void)?
+}
+
+// A resolved service carries no device authority. Only the browser issues it.
+final class LANEnrollmentLease: LANLease, Identifiable, @unchecked Sendable {
+    let id = UUID()
+    let hit: LANBrowseHit
     let interface: NWInterface
     let interfaceIndex: UInt32
     let generation: Int
+    let resolveID: Int64
     private let lifetime = LANRouteLifetime()
+    var observation: LANEnrollmentLease { self }
 
-    fileprivate init(candidate: LANMatchedCandidate, savedOwner: PairedMacs.Authorization,
-                     interface: NWInterface, generation: Int) {
-        self.candidate = candidate
-        self.savedOwner = savedOwner
+    fileprivate init(hit: LANBrowseHit, interface: NWInterface, generation: Int, resolveID: Int64) {
+        self.hit = hit
         self.interface = interface
         self.interfaceIndex = UInt32(interface.index)
         self.generation = generation
+        self.resolveID = resolveID
     }
 
     var isCurrent: Bool {
-        lifetime.isCurrent && savedOwner.isCurrent && if_nametoindex(interface.name) == interfaceIndex
-            && savedOwner.isCurrent && lifetime.isCurrent
+        lifetime.isCurrent && if_nametoindex(interface.name) == interfaceIndex && lifetime.isCurrent
     }
 
     func observeRevocation(_ close: @escaping @Sendable () -> Void) -> (@Sendable () -> Void)? {
-        guard let unwatchRoute = lifetime.observe(close) else { return nil }
+        lifetime.observe(close)
+    }
+
+    fileprivate func revoke() { lifetime.revoke() }
+}
+
+final class LANRouteLease: LANLease, @unchecked Sendable {
+    let observation: LANEnrollmentLease
+    let savedOwner: HomeAuthorization
+    var saved: HomeRecord { savedOwner.record }
+
+    fileprivate init(observation: LANEnrollmentLease, savedOwner: HomeAuthorization) {
+        self.observation = observation
+        self.savedOwner = savedOwner
+    }
+
+    var isCurrent: Bool { observation.isCurrent && savedOwner.isCurrent }
+
+    func observeRevocation(_ close: @escaping @Sendable () -> Void) -> (@Sendable () -> Void)? {
+        guard let unwatchRoute = observation.observeRevocation(close) else { return nil }
         guard let unwatchSaved = savedOwner.observeRevocation(close) else {
             unwatchRoute()
             return nil
         }
         return { unwatchRoute(); unwatchSaved() }
     }
-
-    fileprivate func revoke() { lifetime.revoke() }
 }
 
 /// Interface-bound archived resolver (RemoteConnector.resolve/resolveHost,
@@ -120,20 +142,23 @@ enum LANDNSResolve {
             }
             reply.complete = true
         }, context)
-        receive(service, status: status, isDone: { box.complete }, isCancelled: isCancelled, deadline: deadline)
-        guard box.complete, let host = box.host, !host.isEmpty, box.port > 0 else { return nil }
+        guard receive(service, status: status, isDone: { box.complete }, isCancelled: isCancelled, deadline: deadline),
+              let host = box.host, !host.isEmpty, box.port > 0 else { return nil }
         return (host, box.port, box.txt)
     }
 
-    /// Return the numeric address set at the end of a complete DNS-SD batch.
-    static func numericHosts(target: String,
-                             interfaceIndex: UInt32,
-                             isCancelled: () -> Bool,
-                             deadline: Double) -> [String] {
-        guard interfaceIndex != 0, !target.isEmpty else { return [] }
+    /// Keep one query alive across completed batches until a usable answer
+    /// arrives. A later removal must also withdraw an earlier off-link Add.
+    static func resolveAddress(target: String, base: LANResolvedEndpoint,
+                               isCancelled: () -> Bool, deadline: Double) -> LANResolvedEndpoint? {
+        guard let interfaceIndex = base.iface.interfaceIndex, interfaceIndex > 0, !target.isEmpty,
+              let door = LANBrowseSeam.door(for: base), door != .plain,
+              LANBrowseSeam.tag(for: base) != nil, !isCancelled(),
+              ProcessInfo.processInfo.systemUptime < deadline else { return nil }
         final class Box {
             let expected: UInt32
             var hosts: [String] = []
+            var failed = false
             var complete = false
             init(expected: UInt32) { self.expected = expected }
         }
@@ -148,32 +173,42 @@ enum LANDNSResolve {
             target, { _, flags, interface, error, _, address, _, raw in
                 guard let raw else { return }
                 let reply = Unmanaged<Box>.fromOpaque(raw).takeUnretainedValue()
+                guard error == kDNSServiceErr_NoError else { reply.failed = true; return }
                 guard interface == reply.expected else { return }
-                if error == kDNSServiceErr_NoError, let address {
-                    var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                    if getnameinfo(address, socklen_t(address.pointee.sa_len),
-                                   &name, socklen_t(name.count), nil, 0,
-                                   NI_NUMERICHOST) == 0 {
-                        let literal = String(cString: name)
-                        if (flags & kDNSServiceFlagsAdd) == 0 {
-                            reply.hosts.removeAll { $0 == literal }
-                        } else if !reply.hosts.contains(literal) {
-                            reply.hosts.append(literal)
-                        }
-                    }
+                var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                guard let address, getnameinfo(address, socklen_t(address.pointee.sa_len),
+                                               &name, socklen_t(name.count), nil, 0,
+                                               NI_NUMERICHOST) == 0 else { reply.failed = true; return }
+                let literal = String(cString: name)
+                if (flags & kDNSServiceFlagsAdd) == 0 {
+                    reply.hosts.removeAll { $0 == literal }
+                } else if !reply.hosts.contains(literal) {
+                    reply.hosts.append(literal)
                 }
                 reply.complete = (flags & kDNSServiceFlagsMoreComing) == 0
             }, context)
-        receive(lookup, status: status, isDone: { box.complete }, isCancelled: isCancelled, deadline: deadline)
-        return box.complete && !isCancelled() ? box.hosts : []
+        var winner: LANResolvedEndpoint?
+        let done = receive(lookup, status: status, isDone: {
+            if box.failed { return true }
+            guard box.complete else { return false }
+            box.complete = false
+            let sources = LANLinkSource.current(name: base.iface.name, index: interfaceIndex)
+            winner = LANBrowseSeam.normalizeFirst(box.hosts, base: base) { hit in
+                guard let (_, destination) = LANLinkSource.destination(hit.hostHint, index: interfaceIndex)
+                else { return false }
+                return sources.contains { $0.reaches(destination) }
+            }?.0
+            return winner != nil
+        }, isCancelled: isCancelled, deadline: deadline)
+        return done ? winner : nil
     }
 
     private static func receive(_ ref: DNSServiceRef?, status: DNSServiceErrorType,
                                 isDone: () -> Bool, isCancelled: () -> Bool,
-                                deadline: Double, pollSlice: Double = 0.1) {
-        guard status == kDNSServiceErr_NoError, let ref else { return }
+                                deadline: Double, pollSlice: Double = 0.1) -> Bool {
+        guard status == kDNSServiceErr_NoError, let ref else { return false }
         defer { DNSServiceRefDeallocate(ref) }
-        while !isDone() && !isCancelled() {
+        while !isCancelled() {
             let left = deadline - ProcessInfo.processInfo.systemUptime
             guard left > 0 else { break }
             var descriptor = pollfd(fd: DNSServiceRefSockFD(ref),
@@ -182,8 +217,11 @@ enum LANDNSResolve {
             if status == 0 || (status < 0 && errno == EINTR) { continue }
             guard status > 0, descriptor.revents & Int16(POLLIN) != 0,
                   descriptor.revents & Int16(POLLERR | POLLHUP | POLLNVAL) == 0,
-                  DNSServiceProcessResult(ref) == kDNSServiceErr_NoError else { break }
+                  DNSServiceProcessResult(ref) == kDNSServiceErr_NoError,
+                  !isCancelled(), ProcessInfo.processInfo.systemUptime < deadline else { break }
+            if isDone() { return !isCancelled() && ProcessInfo.processInfo.systemUptime < deadline }
         }
+        return false
     }
 }
 
@@ -255,7 +293,7 @@ final class LANBrowseSource: @unchecked Sendable {
     private struct Observation {
         let row: LANBrowseRow
         let found: LANResolvedEndpoint
-        var accepted: LANBrowseHit?
+        var accepted: LANEnrollmentLease?
         var lease: LANRouteLease?
         var attempts = 0
     }
@@ -270,6 +308,21 @@ final class LANBrowseSource: @unchecked Sendable {
     private var rows: [String: Observation] = [:]
     private let admission = LANResolveAdmission()
 
+    typealias Enrollment = @Sendable ([LANEnrollmentLease], String?) -> Void
+    private let enrollment: Enrollment?
+
+    init(enrollment: Enrollment? = nil) { self.enrollment = enrollment }
+
+    private func publishChoices() {
+        guard let enrollment, !closed else { return }
+        let choices = rows.values.compactMap(\.accepted).filter {
+            $0.interface.type == .wifi && $0.isCurrent && Base64URL.decode($0.hit.tag)?.count == 12
+        }.sorted { $0.hit.serviceName < $1.hit.serviceName }
+        let labels = choices.map { HomePolicy.clean($0.hit.serviceName).lowercased() }
+        if Set(labels).count != labels.count { enrollment([], "ambiguous") }
+        else { enrollment(choices, nil) }
+    }
+
     deinit { retireBrowser() }
 
     func start() {
@@ -283,10 +336,13 @@ final class LANBrowseSource: @unchecked Sendable {
             browser.stateUpdateHandler = { [weak self] state in
                 guard let self, gen == generation else { return }
                 switch state {
-                case .failed, .cancelled:
-                    retireBrowser()
-                case .waiting:
+                case .failed(let error), .waiting(let error):
                     for key in Array(rows.keys) { lose(key) }
+                    if case .dns(let code) = error, code == DNSServiceErrorType(kDNSServiceErr_PolicyDenied) {
+                        enrollment?([], "local-denied")
+                    } else if case .failed = state { enrollment?([], "unavailable") }
+                case .cancelled:
+                    retireBrowser()
                 default:
                     break
                 }
@@ -295,9 +351,14 @@ final class LANBrowseSource: @unchecked Sendable {
                 guard let self, gen == generation else { return }
                 ingest(results: results, changes: changes)
             }
-            let monitor = NWPathMonitor()
-            monitor.pathUpdateHandler = { [weak self] _ in
+            let monitor = enrollment == nil ? NWPathMonitor() : NWPathMonitor(requiredInterfaceType: .wifi)
+            monitor.pathUpdateHandler = { [weak self] path in
                 guard let self, gen == generation else { return }
+                if enrollment != nil && path.status != .satisfied {
+                    for key in Array(rows.keys) { lose(key) }
+                    enrollment?([], "no-wifi")
+                    return
+                }
                 let invalid = rows.filter { _, observation in
                     if_nametoindex(observation.row.interface.name) != observation.found.iface.interfaceIndex
                 }
@@ -320,7 +381,7 @@ final class LANBrowseSource: @unchecked Sendable {
         let retired = rows
         rows.removeAll()
         session.close()
-        for observation in retired.values { observation.lease?.revoke() }
+        for observation in retired.values { observation.accepted?.revoke() }
     }
 
     private func key(_ row: LANBrowseRow) -> String { "\(row.serviceName)\u{1F}\(row.interface.name)" }
@@ -353,6 +414,7 @@ final class LANBrowseSource: @unchecked Sendable {
                 ambiguous.insert(key)
             }
         }
+        if !ambiguous.isEmpty { enrollment?([], "ambiguous") }
         for key in ambiguous { observed.removeValue(forKey: key) }
         for key in Array(rows.keys) where observed[key] == nil { lose(key) }
 
@@ -368,6 +430,7 @@ final class LANBrowseSource: @unchecked Sendable {
         })
 
         for (key, row) in observed {
+            if enrollment != nil && row.interface.type != .wifi { continue }
             if let old = rows[key] {
                 if !changed.contains(key), old.row.interface == row.interface,
                    old.row.serviceType == row.serviceType, old.row.domain == row.domain { continue }
@@ -394,7 +457,8 @@ final class LANBrowseSource: @unchecked Sendable {
         guard let observation = rows.removeValue(forKey: key) else { return }
         _ = session.onLost(generation: generation, serviceName: observation.row.serviceName,
                            interfaceName: observation.row.interface.name)
-        observation.lease?.revoke()
+        observation.accepted?.revoke()
+        publishChoices()
     }
 
     private func pump() {
@@ -422,14 +486,12 @@ final class LANBrowseSource: @unchecked Sendable {
             isCancelled: { op.isCancelled },
             deadline: now + LANBrowseSeam.resolveTimeoutSeconds
         ), !op.isCancelled, let entries = LANTxtWire.parse(target.txt) else { return nil }
-        let hosts = LANDNSResolve.numericHosts(
-            target: target.host, interfaceIndex: index, isCancelled: { op.isCancelled },
-            deadline: now + 2 * LANBrowseSeam.resolveTimeoutSeconds)
         var endpoint = found
         endpoint.port = Int(target.port)
         endpoint.txtEntries = entries
         endpoint.resolveId = op.resolveId
-        return LANBrowseSeam.normalizeFirst(hosts, base: endpoint)?.0
+        return LANDNSResolve.resolveAddress(target: target.host, base: endpoint, isCancelled: { op.isCancelled },
+                                            deadline: now + 2 * LANBrowseSeam.resolveTimeoutSeconds)
     }
 
     private func finish(_ op: LANResolveOp, outcome: LANResolvedEndpoint?) {
@@ -438,34 +500,41 @@ final class LANBrowseSource: @unchecked Sendable {
         if let outcome, let hit = LANBrowseSeam.normalizeEndpoint(outcome),
            if_nametoindex(observation.row.interface.name) == observation.found.iface.interfaceIndex,
            session.onResolved(generation: generation, endpoint: outcome) {
-            observation.accepted = hit
+            observation.accepted = LANEnrollmentLease(hit: hit, interface: observation.row.interface,
+                                                       generation: generation, resolveID: op.resolveId)
             rows[op.key] = observation
+            publishChoices()
         } else if observation.attempts < 2 {
             admission.enqueue(op.key)
         }
     }
 
-    func routeLeases() async -> [LANRouteLease] {
-        let owners = PairedMacs.captureAuthorizations()
+    func routeLeases(for saved: HomeAuthorization) async -> [LANRouteLease] {
+        let owners = await HomePairingStore.shared.matchingOwners()
         return await withCheckedContinuation { continuation in
             queue.async { [self] in
-                let saved = owners.filter { $0.isCurrent }.map(\.record)
-                let leases = session.snapshotPairedCandidates(saved: saved).compactMap { candidate -> LANRouteLease? in
-                    let key = candidate.serviceName + "\u{1F}" + candidate.interfaceName
-                    guard var observation = rows[key], let hit = observation.accepted,
-                          let match = LANDiscoverySeam.matchSaved(tag: hit.tag, in: saved),
-                          let owner = owners.first(where: { $0.record == match }), owner.isCurrent,
-                          let index = observation.found.iface.interfaceIndex, index > 0,
-                          candidate.interfaceIndex == index, if_nametoindex(candidate.interfaceName) == index,
-                          LANBrowseSeam.ownerMatches(candidate: candidate, tag: hit.tag, saved: match,
-                                                     interfaceName: hit.interfaceName, interfaceIndex: index) else { return nil }
-                    if let lease = observation.lease, lease.isCurrent, lease.savedOwner === owner { return lease }
-                    observation.lease?.revoke()
-                    let lease = LANRouteLease(candidate: candidate, savedOwner: owner,
-                                              interface: observation.row.interface, generation: generation)
-                    observation.lease = lease
-                    rows[key] = observation
-                    return lease
+                var leases = [LANRouteLease]()
+                var targets = Set<String>()
+                for key in rows.keys.sorted() {
+                    guard var row = rows[key], let resolved = row.accepted, resolved.generation == generation,
+                          resolved.isCurrent, saved.isCurrent,
+                          saved.record.source != "wifi" || resolved.interface.type == .wifi,
+                          LANRecognitionTag.matches(resolved.hit.tag, recognitionKey: saved.record.recognition),
+                          owners.contains(where: { $0 === saved }),
+                          !owners.contains(where: { $0 !== saved && LANRecognitionTag.matches(
+                              resolved.hit.tag, recognitionKey: $0.record.recognition) })
+                    else { continue }
+                    let hit = resolved.hit
+                    let target = "\(hit.hostHint.lowercased())|\(hit.port)|\(resolved.interfaceIndex)"
+                    guard targets.insert(target).inserted else { continue }
+                    if let lease = row.lease, lease.savedOwner === saved, lease.isCurrent {
+                        leases.append(lease)
+                    } else {
+                        let lease = LANRouteLease(observation: resolved, savedOwner: saved)
+                        row.lease = lease
+                        rows[key] = row
+                        leases.append(lease)
+                    }
                 }
                 continuation.resume(returning: leases)
             }
