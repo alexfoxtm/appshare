@@ -31,16 +31,6 @@ vi.mock("@react-navigation/native", () => ({
   },
 }));
 
-vi.mock("gt-react-native", () => ({
-  useGT:
-    () =>
-    (strings: TemplateStringsArray, ...values: unknown[]) =>
-      strings.reduce(
-        (text, part, index) => text + part + (index < values.length ? String(values[index]) : ""),
-        "",
-      ),
-}));
-
 vi.mock("react-native", () => ({
   AccessibilityInfo: { announceForAccessibility: () => {} },
   Platform: { OS: "ios" },
