@@ -9,7 +9,7 @@ import { type EnvironmentId, resolveEnvironmentMachineKind } from "@t3tools/cont
 import { useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { m as resolveMessage } from "../../i18n/messages";
 
@@ -52,6 +52,7 @@ export function ConnectionEnvironmentRow(props: {
   readonly environment: ConnectedEnvironmentSummary;
   readonly expanded: boolean;
   readonly opensDetails?: boolean;
+  readonly getEditorRevision: () => number;
   readonly onToggle: () => void;
   readonly onReconnect: (environmentId: EnvironmentId) => void;
   readonly onRemove: (environmentId: EnvironmentId) => void;
@@ -67,6 +68,14 @@ export function ConnectionEnvironmentRow(props: {
   const gt = useGT();
   const m = useMessages();
   const [localUrl, setLocalUrl] = useState(props.environment.displayUrl);
+  const latestSave = useRef(0);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retire pending completions when the editable row goes away
+  useLayoutEffect(
+    () => () => {
+      latestSave.current++;
+    },
+    [props.environment.isRelayManaged],
+  );
   const url = props.draftUrl ?? localUrl;
   const setUrl = (nextUrl: string) => {
     setLocalUrl(nextUrl);
@@ -96,11 +105,15 @@ export function ConnectionEnvironmentRow(props: {
     (props.environment.connectionState === "connecting" ||
       props.environment.connectionState === "reconnecting");
   const handleSave = async () => {
+    const save = ++latestSave.current;
+    const revision = props.getEditorRevision();
     const trimmedUrl = url.trim();
     const result = await props.onUpdate(props.environment.environmentId, {
       displayUrl: trimmedUrl,
     });
+    if (save !== latestSave.current) return;
     if (AsyncResult.isSuccess(result)) {
+      if (revision !== props.getEditorRevision()) return;
       setLocalUrl(trimmedUrl);
       props.onDraftUrlChange?.(props.environment.environmentId, undefined);
       props.onToggle();

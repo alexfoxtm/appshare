@@ -17,6 +17,7 @@ export function LocalEnvironmentList({
   ...rowActions
 }: Pick<
   EnvironmentRowProps,
+  | "getEditorRevision"
   | "onDraftUrlChange"
   | "onReconnect"
   | "onRemove"

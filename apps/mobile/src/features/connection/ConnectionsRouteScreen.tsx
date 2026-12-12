@@ -3,7 +3,7 @@ import { T, useGT } from "gt-react-native";
 import { HeaderButton } from "@react-navigation/elements";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { Fragment, useLayoutEffect, useReducer, useState } from "react";
+import { Fragment, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -54,10 +54,15 @@ export function ConnectionsRouteScreen() {
     if (navigation.isFocused()) setPairingOpen(true);
   };
   const [draftUrls, setDraftUrls] = useState<Readonly<Partial<Record<EnvironmentId, string>>>>({});
+  // Invalidate pending saves at the event, even if React batches a collapse and reopen.
+  const editorRevision = useRef(0);
+  const getEditorRevision = () => editorRevision.current;
   const handleToggle = (environmentId: EnvironmentId) => {
+    editorRevision.current++;
     setExpandedId((prev) => (prev === environmentId ? null : environmentId));
   };
   const handleDraftUrlChange = (environmentId: EnvironmentId, nextUrl: string | undefined) => {
+    editorRevision.current++;
     setDraftUrls((prev) => {
       if (nextUrl === undefined) {
         if (!(environmentId in prev)) return prev;
@@ -130,6 +135,7 @@ export function ConnectionsRouteScreen() {
               </View>
               <LocalEnvironmentList
                 environments={pinnedEnvironments}
+                getEditorRevision={getEditorRevision}
                 expandedId={expandedId}
                 draftUrls={draftUrls}
                 onDraftUrlChange={handleDraftUrlChange}
@@ -156,6 +162,7 @@ export function ConnectionsRouteScreen() {
               ) : null}
               <LocalEnvironmentList
                 environments={unpinnedEnvironments}
+                getEditorRevision={getEditorRevision}
                 expandedId={expandedId}
                 draftUrls={draftUrls}
                 onDraftUrlChange={handleDraftUrlChange}
