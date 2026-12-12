@@ -1,4 +1,7 @@
-# Staged from the P0 build output by scripts/stage-network-libs.sh.
-# The engine slices are binaries and are never committed.
-src/main/jniLibs/
+# Gradle state and packaging lock. Keep build outputs out of the checkout.
+.gradle/
+build/
+
+# Old local staging files may still exist; builds reject them.
+src/main/jniLibs/**/libappshare_net.so
 src/main/assets/NetworkNotices.txt

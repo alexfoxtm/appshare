@@ -133,50 +133,39 @@ and the app's own `minSdkVersion` stays 24.
 
 ## Engine slices
 
-The `libappshare_net.so` ABIs and the Go dependency notices are P0 build
-outputs, not source. Stage them from the hash-verified P0 directory (default
-`~/orca/tmp/appshare-mobile-070/network-libs/android`, or
-`APPSHARE_NETWORK_LIBS`):
+The P0-built `libappshare_net.so` slices and Go dependency notice are read
+from `~/orca/tmp/appshare-mobile-070/network-libs/android` by default. Use
+`APPSHARE_NETWORK_LIBS` to select a different input directory.
+`network-libs.sha256` pins the exact engine files and their hashes.
+
+| Mode | Packaging behavior |
+| --- | --- |
+| `auto` (default) | Stage the full verified set when the source exists. An absent source produces an empty stage. |
+| `required` | Require the full verified set and a slice for every requested `reactNativeArchitectures` ABI. |
+| `none` | Produce an empty stage. |
+
+Use the `appshareNetworkLibs` Gradle property or `APPSHARE_NETWORK_LIBS_MODE`
+to select a mode. In an Android project where Network is registered, run the
+same checks as packaging from the Android Gradle root:
 
 ```bash
-cd apps/mobile/modules/appshare-network/android
-APPSHARE_NETWORK_LIBS=.../network-libs/android ./scripts/stage-network-libs.sh
+./gradlew :appshare-network:verifyAppShareNetworkLibsRelease -PappshareNetworkLibs=required
 ```
 
-`network-libs.sha256` carries the P0 receipt's hashes. `--check` verifies an
-existing stage. Gradle stages before `preBuild`, and every consuming packaging
-path (`merge*JniLibFolders`, `merge*Assets`, `package*Assets`, `bundle*Aar`)
-depends on `verifyAppShareNetworkLibs`, which checks all three hashes, not
-just the file names.
+Gradle owns both generated source directories under
+`build/generated/appshareNetwork/<variant>/`. Every packaging run validates
+the variant's static JNI and asset directories, including paths with
+symlinks. If the check finds an old engine file, remove it manually.
+On Gradle 9.4.1, the concurrency fixture observed the checkout-local lock
+remaining held during AGP's JNI merge. A second invocation for this module
+fails while the lock is held. Run Gradle from the checkout's physical path.
+The supplied P0 files and static source directories are read-only inputs.
 
-## Combined Expo registration (handoff; A1 owns the file)
+## Android Expo registration
 
-The shared `apps/mobile/modules/appshare-network/expo-module.config.json` must
-list both platforms. This lane does not edit it:
-
-```diff
--{
--  "platforms": ["apple"],
--  "apple": {
--    "modules": ["AppShareNetworkModule"],
--    "podspecPath": "ios/AppShareNetwork.podspec"
--  }
--}
-+{
-+  "platforms": ["apple", "android"],
-+  "apple": {
-+    "modules": ["AppShareNetworkModule"],
-+    "podspecPath": "ios/AppShareNetwork.podspec"
-+  },
-+  "android": {
-+    "modules": ["expo.modules.appsharenetwork.AppShareNetworkModule"]
-+  }
-+}
-```
-
-Autolinking and JNI loading are not claimed verified here: the module compiled
-inside the generated Android project with a temporary local registration, but
-the merged config and a packaged APK remain integration checks.
+The product `expo-module.config.json` lists Apple only. Android autolinking,
+pairing activation, consent policy, artifact provisioning and the production
+ABI decision are separate release gates.
 
 ## Tests
 
