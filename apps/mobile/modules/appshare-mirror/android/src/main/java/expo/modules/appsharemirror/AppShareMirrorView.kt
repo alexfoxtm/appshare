@@ -82,7 +82,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var press = MirrorPress()
   private var scrollInFrame = false
 
-  private enum class StrokeMode { NONE, POINTER, PINCH, SCROLL, CANCELLED }
+  private enum class StrokeMode { NONE, POINTER, UNDECIDED, PINCH, SCROLL, CANCELLED }
 
   private val density: Float get() = resources.displayMetrics.density
 
@@ -260,10 +260,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     } else {
       lastDrawable?.cover
     }
-    val resolved = resolveGeometry(pane, size, oldCover, pane)
-    zoom = resolved.zoom
-    pan = resolved.pan
-    lastDrawable = LastDrawable(pane, MirrorGeometry.coverZoom(pane, size))
+    updateViewportGeometry(pane, size, oldCover, pane)
     sendViewportChange()
   }
 
@@ -457,10 +454,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       // No drawable picture: keep the zoom and pan untouched.
       return
     }
-    val resolved = resolveGeometry(next, picture, oldCover, scalePane)
-    zoom = resolved.zoom
-    pan = resolved.pan
-    lastDrawable = LastDrawable(next, MirrorGeometry.coverZoom(next, picture))
+    updateViewportGeometry(next, picture, oldCover, scalePane)
   }
 
   /**
@@ -484,6 +478,23 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     }
   }
 
+  private fun updateViewportGeometry(
+    pane: MirrorGeometry.Size,
+    picture: MirrorGeometry.Size,
+    oldCover: Double?,
+    oldPane: MirrorGeometry.Size,
+  ) {
+    val resolved = resolveGeometry(zoom, pan, pane, picture, oldCover, oldPane)
+    zoom = resolved.zoom
+    pan = resolved.pan
+    if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) {
+      val rollback = resolveGeometry(strokeZoom, strokePan, pane, picture, oldCover, oldPane)
+      strokeZoom = rollback.zoom
+      strokePan = rollback.pan
+    }
+    lastDrawable = LastDrawable(pane, MirrorGeometry.coverZoom(pane, picture))
+  }
+
   /**
    * §5.5 for a new pane, a new picture, or both. Fit first: a view at zoom
    * 1 stays fitted, even when the shapes matched and zoom 1 was also the
@@ -492,6 +503,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    * limits.
    */
   private fun resolveGeometry(
+    zoom: Double,
+    pan: MirrorGeometry.Point,
     pane: MirrorGeometry.Size,
     picture: MirrorGeometry.Size,
     oldCover: Double?,
@@ -540,7 +553,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
             // A second finger takes over: balance the pointer already sent,
             // then the stroke is undecided until the first move.
             releasePointer(null, null)
-            strokeMode = StrokeMode.NONE // decided on the first move
+            strokeMode = StrokeMode.UNDECIDED
             strokeZoom = zoom
             strokePan = pan
           }
@@ -552,7 +565,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         }
       }
       MotionEvent.ACTION_MOVE -> when {
-        event.pointerCount == 2 && strokeMode == StrokeMode.NONE -> {
+        event.pointerCount == 2 && strokeMode == StrokeMode.UNDECIDED -> {
           // Classify, then apply the first step from the landing baseline
           // so the classifying move already zooms.
           if (classifyTwoFinger(event) == StrokeMode.PINCH && strokeSpacing > 0) {

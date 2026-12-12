@@ -193,10 +193,7 @@ final class AppShareMirrorView: ExpoView {
       let oldCover = MirrorGeometry.isDrawable(pane: pane, picture: current)
         ? MirrorGeometry.coverZoom(pane: pane, picture: current)
         : lastDrawable?.cover
-      let resolved = resolveGeometry(pane: pane, picture: size, oldCover: oldCover, oldPane: pane)
-      zoom = resolved.zoom
-      pan = resolved.pan
-      lastDrawable = LastDrawable(pane: pane, cover: MirrorGeometry.coverZoom(pane: pane, picture: size))
+      updateViewportGeometry(pane: pane, picture: size, oldCover: oldCover, oldPane: pane)
       sendViewportChange()
     }
   }
@@ -413,10 +410,7 @@ final class AppShareMirrorView: ExpoView {
       // No drawable picture: keep the zoom and pan untouched.
       return
     }
-    let resolved = resolveGeometry(pane: next, picture: picture, oldCover: oldCover, oldPane: scalePane)
-    zoom = resolved.zoom
-    pan = resolved.pan
-    lastDrawable = LastDrawable(pane: next, cover: MirrorGeometry.coverZoom(pane: next, picture: picture))
+    updateViewportGeometry(pane: next, picture: picture, oldCover: oldCover, oldPane: scalePane)
   }
 
   /// One emission per layout pass. A pending current frame is consumed first
@@ -447,12 +441,30 @@ final class AppShareMirrorView: ExpoView {
     }
   }
 
+  private func updateViewportGeometry(
+    pane: MirrorGeometry.Size, picture: MirrorGeometry.Size,
+    oldCover: Double?, oldPane: MirrorGeometry.Size
+  ) {
+    let resolved = resolveGeometry(
+      zoom: zoom, pan: pan, pane: pane, picture: picture, oldCover: oldCover, oldPane: oldPane)
+    zoom = resolved.zoom
+    pan = resolved.pan
+    if !activeTouches.isEmpty, strokeMode != .cancelled {
+      let rollback = resolveGeometry(
+        zoom: strokeStart.zoom, pan: strokeStart.pan, pane: pane, picture: picture,
+        oldCover: oldCover, oldPane: oldPane)
+      strokeStart = Stroke(zoom: rollback.zoom, pan: rollback.pan)
+    }
+    lastDrawable = LastDrawable(pane: pane, cover: MirrorGeometry.coverZoom(pane: pane, picture: picture))
+  }
+
   /// §5.5 for a new pane, a new picture, or both. Fit first: a view at zoom
   /// 1 stays fitted, even when the shapes matched and zoom 1 was also the
   /// cover. Cover only from above fit. Anything else keeps its value, held
   /// to the new range. The pan scales with the pane and is held to the new
   /// limits.
   private func resolveGeometry(
+    zoom: Double, pan: MirrorGeometry.Point,
     pane: MirrorGeometry.Size, picture: MirrorGeometry.Size,
     oldCover: Double?, oldPane: MirrorGeometry.Size
   ) -> (zoom: Double, pan: MirrorGeometry.Point) {
