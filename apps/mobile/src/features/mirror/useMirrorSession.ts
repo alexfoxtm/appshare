@@ -80,7 +80,8 @@ export function useMirrorSession(
   });
   const [acting, setActing] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
-  const [retry, setRetry] = useState(0);
+  const [retry, setRetry] = useState<symbol | null>(null);
+  const pendingRetryRef = useRef<symbol | null>(null);
   const genRef = useRef(0);
   /** Latest connection seen by an event or a getter, across effect runs. */
   const connectionRef = useRef<ConnectionState | null>(null);
@@ -97,6 +98,7 @@ export function useMirrorSession(
   );
 
   const retireRouteFocus = useCallback(() => {
+    pendingRetryRef.current = null;
     genRef.current += 1;
     const focus = routeFocusRef.current;
     routeFocusRef.current = undefined;
@@ -156,6 +158,7 @@ export function useMirrorSession(
       api.addListener("onConnectionStateChanged", (connection) => {
         if (!alive) return;
         eventSeen.connection = true;
+        if (ownerOf(connection) !== undefined) pendingRetryRef.current = null;
         if (shouldInvalidatePending(connectionRef.current, connection, macId)) {
           genRef.current += 1;
         }
@@ -184,6 +187,16 @@ export function useMirrorSession(
       if (current === null) return;
       connectAttemptedRef.current = true;
       if (ownerOf(current) !== undefined) return;
+      // Blur or a newer owner can come and go while Retry waits for its snapshot.
+      if (retry !== pendingRetryRef.current) {
+        if (current.phase === "idle") {
+          setSnapshot((prev) => ({
+            ...prev,
+            error: m(msg("Mirror paused. Try again to connect.")),
+          }));
+        }
+        return;
+      }
       const generation = genRef.current;
       void (async () => {
         let attempt: string | undefined;
@@ -191,6 +204,7 @@ export function useMirrorSession(
           attempt = await api.prepareRoute(macId);
           if (
             !alive ||
+            retry !== pendingRetryRef.current ||
             generation !== genRef.current ||
             !mayAct() ||
             ownerOf(connectionRef.current)
@@ -258,15 +272,16 @@ export function useMirrorSession(
   }, [macId, retry, mayAct]);
 
   const reload = useCallback(() => {
-    const live = connectionRef.current;
+    if (!mayAct() || ownerOf(connectionRef.current) !== undefined) return;
     const attempt = attemptRef.current;
-    if (attempt !== null && !(live?.phase === "connected" && live.owner === attempt)) {
+    if (attempt !== null) {
       attemptRef.current = null;
       releaseAttempt(attempt);
     }
     setSnapshot((prev) => ({ ...prev, loading: true, error: null }));
-    setRetry((value) => value + 1);
-  }, []);
+    pendingRetryRef.current = Symbol();
+    setRetry(pendingRetryRef.current);
+  }, [mayAct]);
 
   /** Capture the current ownership for an intent that confirms later. */
   const captureToken = useCallback((): MirrorActionToken => {
