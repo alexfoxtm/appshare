@@ -14276,5 +14276,10 @@
   "4ef437f5e3745e28": "Le Mac ne propose pas la recopie d’écran pour le moment.",
   "9802d4e51d878b81": "Vérifiez que votre Mac est déverrouillé et réessayez.",
   "e60dd9d3609dfc68": "Les protocoles de connexion ne correspondent pas. Mettez à jour AppShare sur les deux appareils et réessayez.",
-  "fc165928077df8d9": "Afficher les commandes"
+  "fc165928077df8d9": "Afficher les commandes",
+  "8fcfbb28f982d0c9": "Demander une fenêtre du Mac",
+  "812b84817a67ffa9": "En attente de l’approbation sur le Mac…",
+  "aaed7473fa27f4f7": "Fenêtre",
+  "495ad56948fb0648": "Fenêtre du Mac",
+  "4458c35a6c091ab0": ["Fenêtre du Mac, ", ["title"]]
 }

@@ -42,9 +42,10 @@ struct MirrorNegotiatedHello: Encodable {
   var protocolVersion: Int?
   var device: String?
   let viewerModes = 1
+  let singleWindow = 1
 
   enum CodingKeys: String, CodingKey {
-    case appVersion, build, device, viewerModes
+    case appVersion, build, device, viewerModes, singleWindow
     case protocolVersion = "protocol"
   }
 }

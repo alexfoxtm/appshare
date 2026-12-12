@@ -139,6 +139,10 @@ class AppShareMirrorModule : Module() {
       ensureObservers()
       when (selection["target"]) {
         "screen" -> session.shareScreenRoute(token, focus, selection["displayId"] as? String)
+        "macWindow" -> {
+          if (selection.size != 1) throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+          session.shareMacWindowRoute(token, focus)
+        }
         "windowId" -> {
           val id = (selection["windowId"] as? Number)?.toDouble()
           if (id == null || id % 1.0 != 0.0) throw MirrorModuleError("notOffered", "This Mac is not offering that.")
@@ -330,7 +334,10 @@ class AppShareMirrorModule : Module() {
     }
     return mapOf(
       "screen" to screen,
-      "window" to mapOf("offered" to sources.windowOffered),
+      "window" to buildMap {
+        put("offered", sources.windowOffered)
+        if (sources.macApproval && session.ownerToken != null) put("macApproval", true)
+      },
       "siblings" to emptyList<Map<String, Any>>(),
     )
   }

@@ -15327,5 +15327,10 @@
   "4ef437f5e3745e28": "Mac nie oferuje teraz klonowania ekranu.",
   "9802d4e51d878b81": "Sprawdź, czy Mac jest odblokowany, i spróbuj ponownie.",
   "e60dd9d3609dfc68": "Protokoły połączenia są niezgodne. Zaktualizuj AppShare na obu urządzeniach i spróbuj ponownie.",
-  "fc165928077df8d9": "Pokaż pasek narzędzi"
+  "fc165928077df8d9": "Pokaż pasek narzędzi",
+  "8fcfbb28f982d0c9": "Poproś o udostępnienie okna z Maca",
+  "812b84817a67ffa9": "Oczekiwanie na zgodę na Macu…",
+  "aaed7473fa27f4f7": "Okno",
+  "495ad56948fb0648": "Okno Maca",
+  "4458c35a6c091ab0": ["Okno Maca, ", ["title"]]
 }

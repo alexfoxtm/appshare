@@ -122,7 +122,7 @@ export type Sources = {
      */
     spacesOwnership?: string;
   };
-  window: { offered: boolean; offer?: WindowOffer };
+  window: { offered: boolean; offer?: WindowOffer; macApproval?: true };
   siblings: Array<{ windowId: number; app: string; title: string }>;
   unavailable?: "macLocked" | "otherUserOnScreen";
 };

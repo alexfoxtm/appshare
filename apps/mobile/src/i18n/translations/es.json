@@ -14239,5 +14239,10 @@
   "4ef437f5e3745e28": "El Mac no ofrece la duplicación de pantalla en este momento.",
   "9802d4e51d878b81": "Comprueba que el Mac esté desbloqueado e inténtalo de nuevo.",
   "e60dd9d3609dfc68": "Los protocolos de conexión no coinciden. Actualiza AppShare en ambos dispositivos e inténtalo de nuevo.",
-  "fc165928077df8d9": "Mostrar controles"
+  "fc165928077df8d9": "Mostrar controles",
+  "8fcfbb28f982d0c9": "Solicitar una ventana del Mac",
+  "812b84817a67ffa9": "Esperando la aprobación en el Mac…",
+  "aaed7473fa27f4f7": "Ventana",
+  "495ad56948fb0648": "Ventana del Mac",
+  "4458c35a6c091ab0": ["Ventana del Mac, ", ["title"]]
 }

@@ -22,6 +22,7 @@ export type MirrorSessionSnapshot = {
   readonly sources: Sources | null;
   readonly windowEpoch: number;
   readonly share: ShareState | null;
+  readonly pendingWindow?: MirrorActionToken | null;
   readonly loading: boolean;
   readonly displaced?: boolean;
   /** Safe-to-show line, or null. */
@@ -233,6 +234,7 @@ export function useMirrorSession(
   const [confirmed, setConfirmed] = useState<ScreenPicture | null>(null);
   const [switchingTo, setSwitchingTo] = useState<string | null>(null);
   const shareRef = useRef<{ dispatched: boolean; silent: boolean } | null>(null);
+  const macWindowRef = useRef<MirrorActionToken | null>(null);
   const resultRef = useRef<MirrorActionResult | null>(null);
   const teardownRef = useRef(false);
   const [disconnecting, setDisconnecting] = useState(false);
@@ -279,11 +281,24 @@ export function useMirrorSession(
     }
   }, []);
 
+  const retireWindow = useCallback(() => {
+    if (!macWindowRef.current) return;
+    macWindowRef.current = null;
+    sourcesRef.current = null;
+    setSnapshot((prev) => ({
+      ...prev,
+      pendingWindow: null,
+      share: { phase: "ended", reason: "stopped" },
+      sources: null,
+    }));
+  }, []);
+
   const retireShare = useCallback(() => {
+    retireWindow();
     shareRef.current = null;
     silenceShare();
     setConfirmed(null);
-  }, [silenceShare]);
+  }, [retireWindow, silenceShare]);
 
   const retireRouteFocus = useCallback(() => {
     activeRef.current = false;
@@ -357,9 +372,14 @@ export function useMirrorSession(
     const acceptConnection = (connection: ConnectionState) => {
       if (
         ownerOf(connectionRef.current) !== ownerOf(connection) ||
-        !isConnectionActionable(connection, macId)
+        !isConnectionActionable(connection, macId) ||
+        (connection.phase !== "connected" && macWindowRef.current !== null)
       ) {
         retireShare();
+      }
+      if (connection.phase !== "connected" && sourcesRef.current?.window.macApproval) {
+        sourcesRef.current = null;
+        setSnapshot((prev) => ({ ...prev, sources: null }));
       }
       connectionRef.current = connection;
     };
@@ -403,6 +423,19 @@ export function useMirrorSession(
       }),
       api.addListener("onSourcesChanged", (sources) => {
         if (!alive || !mayAct() || !attemptRef.current) return;
+        if (macWindowRef.current) {
+          if (!sources.unavailable) return;
+          retireShare();
+        }
+        if (
+          sources.window.macApproval !== undefined &&
+          (sources.window.macApproval !== true ||
+            sources.window.offered !== false ||
+            sources.window.offer !== undefined ||
+            sources.siblings.length !== 0)
+        ) {
+          sources = { ...sources, window: { offered: false }, siblings: [] };
+        }
         sourcesRef.current = sources;
         if (!sources.window.offered) windowEpochRef.current += 1;
         const windowEpoch = windowEpochRef.current;
@@ -415,7 +448,15 @@ export function useMirrorSession(
       }),
       api.addListener("onShareStateChanged", (share) => {
         if (!alive || !mayAct() || !attemptRef.current) return;
-        if (share.phase === "none" || share.phase === "ended") retireShare();
+        if (share.phase === "none" || share.phase === "ended") {
+          retireShare();
+        } else {
+          // Window events have no owner. Only the dispatched promise can confirm this picture.
+          if (macWindowRef.current) return;
+          if ("target" in share && share.target === "window" && !sourcesRef.current?.window.offered)
+            return;
+          if (sourcesRef.current?.window.macApproval) windowEpochRef.current += 1;
+        }
         if (share.phase === "sharing" && share.target === "window") setConfirmed(null);
         setSnapshot((prev) => ({ ...prev, share }));
       }),
@@ -573,6 +614,7 @@ export function useMirrorSession(
     }
     // Share events and frame callbacks lack an owner. Confirm the local session once.
     let current = true;
+    const windowOwner = macWindowRef.current;
     const api = getAppShareMirror();
     void (async () => {
       const share = await api.getShareState().catch(() => null);
@@ -582,6 +624,8 @@ export function useMirrorSession(
         current &&
         mayAct() &&
         feedbackRef.current === feedback &&
+        macWindowRef.current === windowOwner &&
+        (!windowOwner || share.target === "window") &&
         live?.phase === "connected" &&
         live.macId === macId &&
         live.owner === feedback.owner
@@ -635,7 +679,7 @@ export function useMirrorSession(
 
   /** Fail closed: verify this route still owns the live connection. */
   const checkOwnership = useCallback(
-    async (token: MirrorActionToken): Promise<string | null> => {
+    async (token: MirrorActionToken, requireConnected = false): Promise<string | null> => {
       if (!isActionCurrent(token)) {
         return "The connection changed. Nothing was sent.";
       }
@@ -645,7 +689,10 @@ export function useMirrorSession(
       } catch {
         return "Could not confirm the connection. Nothing was sent.";
       }
-      if (!isConnectionActionable(current, token.macId) || token.owner === undefined) {
+      if (
+        !isConnectionActionable(current, token.macId) || token.owner === undefined ||
+        (requireConnected && current.phase !== "connected")
+      ) {
         return "This Mac is no longer connected. Nothing was sent.";
       }
       if (!isActionCurrent(token) || ownerOf(current) !== token.owner) {
@@ -670,9 +717,27 @@ export function useMirrorSession(
     [mayAct],
   );
 
+  const canRequestWindow =
+    active &&
+    !acting &&
+    !disconnecting &&
+    !snapshot.loading &&
+    snapshot.connection?.phase === "connected" &&
+    snapshot.connection.macId === macId &&
+    !!renderedOwner &&
+    (snapshot.share === null || snapshot.share.phase === "none") &&
+    snapshot.sources?.unavailable === undefined &&
+    snapshot.sources?.window.macApproval === true &&
+    snapshot.sources.screen.canControl === false &&
+    snapshot.sources.screen.canSelectSpaces !== true &&
+    snapshot.sources.screen.spacesOwnership === undefined &&
+    getOptionalAppShareMirrorView() !== null;
+
   const shareRoute = useCallback(
     async (selection: RouteShareSelection, label?: string): Promise<MirrorActionResult | null> => {
-      if (shareRef.current || teardownRef.current) return null;
+      if (shareRef.current || teardownRef.current || macWindowRef.current) return null;
+      const macWindow = selection.target === "macWindow";
+      if (macWindow && (!canRequestWindow || Object.keys(selection).length !== 1)) return null;
       const token = captureToken();
       const { owner } = token;
       const windowRevoked = () =>
@@ -684,6 +749,10 @@ export function useMirrorSession(
       const eligible = () =>
         isActionCurrent(token) &&
         isConnectionActionable(connectionRef.current, token.macId) &&
+        (!macWindow ||
+          (connectionRef.current?.phase === "connected" &&
+            attemptRef.current === owner &&
+            snapshot.sources === sourcesRef.current)) &&
         !staleStart() &&
         !windowRevoked();
       if (owner === undefined || owner !== renderedOwner || !eligible()) return null;
@@ -698,7 +767,7 @@ export function useMirrorSession(
         return result;
       };
       try {
-        const blocked = await checkOwnership(token);
+        const blocked = await checkOwnership(token, macWindow);
         if (shareRef.current !== request || !eligible()) return null;
         if (blocked !== null) return finish({ ok: false, message: blocked });
         const api = getAppShareMirror();
@@ -707,7 +776,7 @@ export function useMirrorSession(
           if (focus !== undefined && routeFocusRef.current !== focus) api.endRouteFocus(focus);
           return null;
         }
-        if (focus === undefined) {
+        if (focus === undefined || (macWindow && (typeof focus !== "string" || !focus.trim()))) {
           return finish({ ok: false, message: "Could not confirm the connection. Nothing was sent." });
         }
         routeFocusRef.current = focus;
@@ -717,12 +786,41 @@ export function useMirrorSession(
             : null;
         request.dispatched = true;
         if (picture && shownScreen && picture.id !== shownScreen.id) setSwitchingTo(picture.label);
-        await api.shareRoute(owner, focus, selection);
+        if (macWindow) {
+          macWindowRef.current = token;
+          sourcesRef.current = null;
+          setSnapshot((prev) => ({
+            ...prev,
+            pendingWindow: token,
+            sources: null,
+            share: { phase: "starting", target: "window" },
+          }));
+        }
+        await api.shareRoute(owner, focus, macWindow ? { target: "macWindow" } : selection);
         // Native resolves after surface acceptance or a regrant of the running picture.
         if (shareRef.current !== request) return null;
+        if (macWindow) {
+          const share = await api.getShareState();
+          const lostOwner = await checkOwnership(token, true);
+          if (shareRef.current !== request || macWindowRef.current !== token) return null;
+          if (
+            lostOwner !== null || routeFocusRef.current !== focus ||
+            share?.phase !== "sharing" || share.target !== "window" ||
+            typeof share.app !== "string" || typeof share.title !== "string" ||
+            !Number.isFinite(share.picture?.width) || !Number.isFinite(share.picture?.height) ||
+            share.picture.width <= 0 || share.picture.height <= 0
+          ) {
+            throw { code: "noPicture" };
+          }
+          setSnapshot((prev) => ({ ...prev, pendingWindow: null, share }));
+        }
         setConfirmed(picture);
         return finish({ ok: true });
       } catch (value) {
+        if (macWindowRef.current === token) {
+          retireWindow();
+          void getAppShareMirror().stopSharingRoute(owner).catch(() => releaseAttempt(owner));
+        }
         return finish({ ok: false, message: toMessage(value) });
       } finally {
         if (shareRef.current === request) {
@@ -733,8 +831,10 @@ export function useMirrorSession(
       }
     },
     [
+      canRequestWindow,
       captureToken,
       checkOwnership,
+      retireWindow,
       isActionCurrent,
       renderedOwner,
       shownScreen,
@@ -762,6 +862,25 @@ export function useMirrorSession(
     [],
   );
 
+  const cancelWindow = useCallback(() => {
+    const token = snapshot.pendingWindow;
+    if (
+      !token?.owner ||
+      macWindowRef.current !== token ||
+      !shareRef.current ||
+      teardownRef.current ||
+      !isActionCurrent(token)
+    ) return;
+    retireShare();
+    const api = getAppShareMirror();
+    // Revoke queued admission as well as a start already waiting on the Mac.
+    const focus = routeFocusRef.current;
+    routeFocusRef.current = undefined;
+    if (focus !== undefined) api.endRouteFocus(focus);
+    const owner = token.owner;
+    void api.stopSharingRoute(owner).catch(() => releaseAttempt(owner));
+  }, [snapshot.pendingWindow, isActionCurrent, retireShare]);
+
   const stopAndDisconnect = useCallback(
     async (token = captureToken()): Promise<string | null> => {
       if (token.macId !== macId) return "The connection changed. Nothing was sent.";
@@ -773,7 +892,8 @@ export function useMirrorSession(
         return "The connection changed. Nothing was sent.";
       }
       teardownRef.current = true;
-      silenceShare();
+      if (macWindowRef.current) retireShare();
+      else silenceShare();
       setDisconnecting(true);
       try {
         const api = getAppShareMirror();
@@ -788,7 +908,7 @@ export function useMirrorSession(
         setDisconnecting(false);
       }
     },
-    [captureToken, checkOwnership, isActionCurrent, macId, silenceShare],
+    [captureToken, checkOwnership, isActionCurrent, macId, retireShare, silenceShare],
   );
 
   const sources = snapshot.sources ?? emptySources;
@@ -798,6 +918,8 @@ export function useMirrorSession(
     sources,
     acting,
     shownScreen,
+    canRequestWindow,
+    cancelWindow,
     switchingTo: shownScreen ? switchingTo : null,
     isCurrentShareResult,
     disconnecting,

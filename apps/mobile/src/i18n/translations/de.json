@@ -14269,5 +14269,10 @@
   "4ef437f5e3745e28": "Der Mac bietet derzeit keine Bildschirmspiegelung an.",
   "9802d4e51d878b81": "Prüfe, ob dein Mac entsperrt ist, und versuche es erneut.",
   "e60dd9d3609dfc68": "Die Verbindungsprotokolle stimmen nicht überein. Aktualisiere AppShare auf beiden Geräten und versuche es erneut.",
-  "fc165928077df8d9": "Steuerelemente anzeigen"
+  "fc165928077df8d9": "Steuerelemente anzeigen",
+  "8fcfbb28f982d0c9": "Ein Fenster vom Mac anfordern",
+  "812b84817a67ffa9": "Warten auf Freigabe am Mac…",
+  "aaed7473fa27f4f7": "Fenster",
+  "495ad56948fb0648": "Mac-Fenster",
+  "4458c35a6c091ab0": ["Mac-Fenster, ", ["title"]]
 }

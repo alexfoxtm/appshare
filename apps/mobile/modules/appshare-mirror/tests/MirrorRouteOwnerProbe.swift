@@ -23,6 +23,7 @@ private final class RouteLink: MirrorLink {
   let enteredWrite = RouteSignal()
   var holdWrite: RouteSignal?
   var writeCount = 0
+  var lastRequest: Data?
   let owner: Int
   let receive: (MirrorInbound) -> Void
   var holdClose: RouteSignal?
@@ -42,6 +43,7 @@ private final class RouteLink: MirrorLink {
     }
     guard commit({
       if kind == .viewerModeRequest {
+        lastRequest = payload
         writeCount += 1
         wrote.fire()
       }
@@ -56,7 +58,7 @@ private final class RouteLink: MirrorLink {
     list(#"{"macName":"Fixture","windows":[],"viewerModes":{"generation":"22222222-2222-4222-8222-222222222222","offered":["mirror"],"active":"mirror","mirror":{"displays":[{"id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","name":"Fixture"}],"display":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","canControl":false,"pictureScope":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"}}}"#)
   }
 
-  private func list(_ json: String) {
+  func list(_ json: String) {
     receive(MirrorInbound(owner: owner, kind: .windowList, payload: Data(json.utf8)))
   }
 
@@ -343,6 +345,268 @@ struct MirrorRouteOwnerProbe {
     check(session.ownerToken == nil && transport.links[0].closes == 1, "Late opened link is closed once")
   }
 
+  private struct WindowPackets {
+    let offer: String
+    let waiting: String
+    let approved: String
+    let freshOffer: String
+    let request: String
+    let hello: String
+    let sibling: String
+  }
+
+  private static let vectors = [
+    WindowPackets(
+      offer: #"{"macName":"Fixture Mac","protocol":1,"scopedWindow":true,"launchID":"70000000-0000-4000-8000-000000000007","active":{"none":{}},"windows":[],"viewerModes":{"generation":"10000000-0000-4000-8000-000000000001","offered":["mirror","windows"],"singleWindow":{"version":1,"phase":"offered"}}}"#,
+      waiting: #"{"macName":"Fixture Mac","protocol":1,"scopedWindow":true,"launchID":"70000000-0000-4000-8000-000000000007","active":{"none":{}},"windows":[],"viewerModes":{"generation":"20000000-0000-4000-8000-000000000002","offered":["windows"],"singleWindow":{"version":1,"phase":"pending","request":"10000000-0000-4000-8000-000000000001"}}}"#,
+      approved: #"{"macName":"Fixture Mac","protocol":1,"scopedWindow":true,"launchID":"70000000-0000-4000-8000-000000000007","active":{"window":{"_0":71}},"windows":[{"id":71,"title":"Approved sample","appName":"Fixture","bundleID":"example.fixture","width":640,"height":480}],"viewerModes":{"generation":"30000000-0000-4000-8000-000000000003","offered":["windows"],"singleWindow":{"version":1,"phase":"granted","request":"10000000-0000-4000-8000-000000000001","windowId":71,"pictureScope":"40000000-0000-4000-8000-000000000004"},"active":"windows"}}"#,
+      freshOffer: #"{"macName":"Fixture Mac","protocol":1,"scopedWindow":true,"launchID":"70000000-0000-4000-8000-000000000007","active":{"none":{}},"windows":[],"viewerModes":{"generation":"50000000-0000-4000-8000-000000000005","offered":["mirror","windows"],"singleWindow":{"version":1,"phase":"offered"}}}"#,
+      request: #"{"mode":"windows","generation":"10000000-0000-4000-8000-000000000001","singleWindow":1}"#,
+      hello: #"{"appVersion":"0.7.0","build":"1","protocol":1,"device":"Fixture","viewerModes":1,"singleWindow":1}"#,
+      sibling: #"{"id":72,"title":"Sibling sample","appName":"Fixture","bundleID":"example.fixture","width":640,"height":480}"#),
+    WindowPackets(
+      offer: #"{"macName":"Fixture Mac","protocol":1,"scopedWindow":true,"launchID":"f0000000-0000-4000-8000-000000000007","active":{"none":{}},"windows":[],"viewerModes":{"generation":"a0000000-0000-4000-8000-000000000001","offered":["mirror","windows"],"singleWindow":{"version":1,"phase":"offered"}}}"#,
+      waiting: #"{"macName":"Fixture Mac","protocol":1,"scopedWindow":true,"launchID":"f0000000-0000-4000-8000-000000000007","active":{"none":{}},"windows":[],"viewerModes":{"generation":"b0000000-0000-4000-8000-000000000002","offered":["windows"],"singleWindow":{"version":1,"phase":"pending","request":"a0000000-0000-4000-8000-000000000001"}}}"#,
+      approved: #"{"macName":"Fixture Mac","protocol":1,"scopedWindow":true,"launchID":"f0000000-0000-4000-8000-000000000007","active":{"window":{"_0":71}},"windows":[{"id":71,"title":"Approved sample","appName":"Fixture","bundleID":"example.fixture","width":640,"height":480}],"viewerModes":{"generation":"c0000000-0000-4000-8000-000000000003","offered":["windows"],"singleWindow":{"version":1,"phase":"granted","request":"a0000000-0000-4000-8000-000000000001","windowId":71,"pictureScope":"d0000000-0000-4000-8000-000000000004"},"active":"windows"}}"#,
+      freshOffer: #"{"macName":"Fixture Mac","protocol":1,"scopedWindow":true,"launchID":"f0000000-0000-4000-8000-000000000007","active":{"none":{}},"windows":[],"viewerModes":{"generation":"e0000000-0000-4000-8000-000000000005","offered":["mirror","windows"],"singleWindow":{"version":1,"phase":"offered"}}}"#,
+      request: #"{"mode":"windows","generation":"a0000000-0000-4000-8000-000000000001","singleWindow":1}"#,
+      hello: #"{"appVersion":"0.7.0","build":"1","protocol":1,"device":"Fixture","viewerModes":1,"singleWindow":1}"#,
+      sibling: #"{"id":72,"title":"Sibling sample","appName":"Fixture","bundleID":"example.fixture","width":640,"height":480}"#)
+  ]
+
+  @MainActor
+  private final class Viewer {
+    let transport = RouteTransport()
+    let ticket = MirrorModuleLifecycle.Admission()
+    let focus = MirrorRouteFocus(macId: "Fixture")
+    let ingress = MirrorIngressAdmission()
+    let surface = MirrorRenderDriver()
+    var now = ContinuousClock.now + .seconds(3600)
+    lazy var session = MirrorSession(viewOnly: true, offerNow: { [unowned self] in self.now })
+    var firstFrames = 0
+    var successes = 0
+    var clears = 0
+
+    init() {
+      session.transport = transport
+      session.onFirstFrame = { [weak self] _, _, target in
+        precondition(target == .window)
+        self?.firstFrames += 1
+      }
+      session.onShare = { [weak self] state in
+        if case .sharingWindow = state { self?.successes += 1 }
+      }
+      session.onShareEnded = { [weak self] in self?.clears += 1 }
+      precondition(session.installPictureBinding { [ingress, surface] grant in
+        if let grant {
+          guard let binding = ingress.attach(tag: grant) else { return false }
+          return surface.bind(tag: grant, nonce: binding.nonce)
+        }
+        guard let old = ingress.current() else { return true }
+        return ingress.revoke(expectedTag: old.tag, expectedNonce: old.nonce)
+          && surface.revoke(expectedTag: old.tag, expectedNonce: old.nonce)
+      })
+    }
+
+    func open(_ offer: String) async throws -> RouteLink {
+      let route = MirrorHomeSelection(revision: "fixture", current: { true },
+        observe: { _ in {} }, removed: {})
+      let token = try session.prepareRoute(macId: focus.macId, selection: route, admission: ticket)
+      _ = try await session.connectRoute(macId: focus.macId, attempt: token, admission: ticket)
+      let link = transport.links.last!
+      link.list(#"{"macName":"Fixture Mac","active":{"none":{}},"windows":[],"scopedWindow":true,"launchID":"F0000000-0000-4000-8000-000000000007","pointerTilt":1,"scopedViewport":1}"#)
+      precondition(session.ownerToken == token && session.sources == .init())
+      link.list(offer)
+      return link
+    }
+
+    func request(_ link: RouteLink) async -> Task<Void, Error> {
+      let owner = session.ownerToken!
+      let task = Task {
+        try await session.shareMacWindow(expectedOwner: owner, focus: focus, isAppActive: { true })
+      }
+      await link.wrote.wait()
+      return task
+    }
+
+    var blank: Bool {
+      ingress.current() == nil && surface.activeGrant == nil && !surface.hasPending
+        && session.lastFrame == nil && session.share == .none
+    }
+
+    func frame(_ link: RouteLink) -> MirrorRenderDriver.Commit {
+      let grant = session.pictureGrant(owner: link.owner)!
+      let binding = ingress.current()!
+      precondition(ingress.shouldAdmit(traveling: grant))
+      precondition(surface.offer(tag: grant, nonce: binding.nonce, sequence: 1,
+        size: .init(width: 640, height: 480), image: NSObject()))
+      return surface.takeCommit()!
+    }
+  }
+
+  private static func approvedWindow() async throws {
+    for packets in vectors {
+      let hello = MirrorNegotiatedHello(appVersion: "0.7.0", build: "1", protocolVersion: 1, device: "Fixture")
+      let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(hello)) as! NSDictionary
+      let expected = try JSONSerialization.jsonObject(with: Data(packets.hello.utf8)) as! NSDictionary
+      check(encoded == expected, "Hello negotiates only the two viewer capabilities")
+      let a = Viewer(), b = Viewer()
+      let link = try await a.open(packets.offer)
+      let other = try await b.open(packets.offer)
+      check(a.session.sources == .init(screenOffered: true, macApproval: true)
+        && link.writeCount == 0 && other.writeCount == 0, "Idle offer is not a request")
+      let offer = try JSONDecoder().decode(MirrorWindowList.self, from: Data(packets.offer.utf8))
+      let screen = mirrorViewerModeRequest(windowList: offer, displayId: nil, control: false)!
+      let screenBody = try JSONSerialization.jsonObject(with: JSONEncoder().encode(screen)) as! NSDictionary
+      check(screenBody == ["mode": "mirror", "generation": screen.generation, "control": false],
+        "The shared offer keeps the original view-only screen request")
+      let start = await a.request(link)
+      let sent = try JSONSerialization.jsonObject(with: link.lastRequest!) as! NSDictionary
+      let request = try JSONSerialization.jsonObject(with: Data(packets.request.utf8)) as! NSDictionary
+      check(sent == request && link.writeCount == 1, "Only the consumed offer and window mode cross kind 216")
+      link.list(packets.waiting)
+      check(a.session.share == .starting(target: "window") && a.session.sources == .init()
+        && a.session.pictureGrant(owner: link.owner) == nil && a.ingress.current() == nil,
+        "Waiting authorizes no media, metadata or further selection")
+      link.list(packets.approved)
+      let frame = a.frame(link)
+      check(frame.grant.windowId == 71 && a.session.share == .starting(target: "window")
+        && a.firstFrames == 0 && a.successes == 0 && b.blank && other.writeCount == 0,
+        "Only the requested viewer can accept a frame and no title is reported yet")
+      var wrong = frame.grant
+      wrong.windowId = 72
+      var foreign = frame.grant
+      foreign.owner += 1
+      var stale = frame.grant
+      stale.scope = "88888888-8888-4888-8888-888888888888"
+      var unrelated = frame.grant
+      unrelated.request = stale.scope
+      for invalid in [wrong, foreign, stale, unrelated] {
+        check(!a.ingress.shouldAdmit(traveling: invalid)
+          && !a.session.surfaceAccepted(invalid, sequence: 1, size: frame.size),
+          "The sibling, foreign owner, wrong request or wrong scope cannot acknowledge")
+      }
+      check(a.surface.checkCommit(frame), "The approved image is eligible for assignment")
+      let ack = a.surface.confirmCommit(frame)!
+      check(a.ingress.isCurrent(tag: ack.grant, nonce: ack.nonce)
+        && a.session.surfaceAccepted(ack.grant, sequence: ack.sequence, size: ack.size),
+        "The exact confirmed assignment acknowledges the grant")
+      try await start.value
+      check(a.session.share == .sharingWindow(app: "Fixture", title: "Approved sample", picture: ack.size)
+        && a.firstFrames == 1 && a.successes == 1 && b.blank, "Only 71 is reported after confirmation")
+      link.list(packets.freshOffer)
+      check(a.blank && a.clears == 1 && a.session.ownerToken == nil && b.blank
+        && !a.session.surfaceAccepted(ack.grant, sequence: 2, size: ack.size),
+        "Publication withdrawal clears A and cannot substitute the sibling")
+      await link.closing.wait()
+      await b.session.disconnectRoute(b.session.ownerToken!)
+    }
+  }
+
+  private static func deniedWindow() async throws {
+    for packets in vectors {
+      let a = Viewer()
+      let old = try await a.open(packets.offer)
+      let owner = a.session.ownerToken!
+      let start = await a.request(old)
+      old.list(packets.waiting)
+      old.list(packets.approved)
+      let frame = a.frame(old)
+      await a.session.releaseRoute(owner)
+      if case .success = await start.result { preconditionFailure("Exit resolved a pending start") }
+      let replacement = try await a.open(packets.freshOffer)
+      old.list(packets.approved)
+      await a.session.stopSharingRoute(owner)
+      check(a.blank && a.session.sources.macApproval && replacement.writeCount == 0
+        && !a.ingress.shouldAdmit(traveling: frame.grant)
+        && !a.surface.offer(tag: frame.grant, nonce: frame.nonce, sequence: 2, size: frame.size, image: NSObject())
+        && !a.surface.checkCommit(frame) && a.surface.confirmCommit(frame) == nil
+        && !a.session.surfaceAccepted(frame.grant, sequence: frame.sequence, size: frame.size)
+        && a.firstFrames == 0 && a.successes == 0, "Old list, pixel and ACK cannot revive a retired attempt")
+      do {
+        try await a.session.shareMacWindow(expectedOwner: owner, focus: a.focus, isAppActive: { true })
+        preconditionFailure("A stale owner requested a new window")
+      } catch let error as MirrorModuleError {
+        check(error.code == "superseded" && replacement.writeCount == 0, "Owner is scoped to one attempt")
+      }
+      replacement.list(packets.approved)
+      check(a.session.ownerToken == nil && a.blank, "A fresh socket cannot inherit a publication")
+      await replacement.closing.wait()
+
+      for reason in ["denied", "cancel", "skipWaiting", "blur", "timeout", "replacement", "sibling",
+                     "malformed", "wrongRequest"] {
+        let viewer = Viewer()
+        let link = try await viewer.open(packets.offer)
+        let pending = await viewer.request(link)
+        if reason != "skipWaiting" { link.list(packets.waiting) }
+        switch reason {
+        case "denied": link.list(packets.freshOffer)
+        case "cancel": await viewer.session.stopSharingRoute(viewer.session.ownerToken!)
+        case "skipWaiting": link.list(packets.approved)
+        case "malformed":
+          link.list(packets.approved.replacingOccurrences(of: #""_0":71"#, with: #""_0":72"#))
+        case "wrongRequest":
+          let decoded = try JSONDecoder().decode(MirrorWindowList.self, from: Data(packets.approved.utf8))
+          link.list(packets.approved.replacingOccurrences(of: decoded.viewerModes!.singleWindow!.request!,
+            with: "88888888-8888-4888-8888-888888888888"))
+        case "blur":
+          link.list(packets.approved)
+          let inflight = viewer.frame(link)
+          viewer.focus.retire()
+          check(!viewer.session.surfaceAccepted(inflight.grant, sequence: 1, size: inflight.size),
+            "Synchronous blur fences an ACK ahead of actor cleanup")
+          viewer.session.retireRouteFocus(viewer.focus)
+        case "timeout":
+          viewer.now += .seconds(64)
+          link.list(packets.waiting)
+          link.list(packets.approved)
+          let inflight = viewer.frame(link)
+          viewer.now += .seconds(1)
+          check(!viewer.session.surfaceAccepted(inflight.grant, sequence: 1, size: inflight.size),
+            "Repeated pending publication cannot extend the original start deadline")
+          link.list(packets.approved)
+        case "replacement":
+          link.list(packets.approved)
+          let scope = viewer.session.pictureGrant(owner: link.owner)!.scope
+          link.list(packets.approved.replacingOccurrences(of: scope, with: "88888888-8888-4888-8888-888888888888"))
+        default:
+          link.list(packets.approved)
+          link.list(packets.approved.replacingOccurrences(of: ":71", with: ":72"))
+        }
+        if case .success = await pending.result { preconditionFailure("Unexpected success for \(reason)") }
+        check(viewer.blank && viewer.session.ownerToken == nil && viewer.successes == 0,
+          "Denial clears all authority for \(reason)")
+        await link.closing.wait()
+      }
+
+      let approved = packets.approved
+      let list = try JSONDecoder().decode(MirrorWindowList.self, from: Data(approved.utf8))
+      let modes = list.viewerModes!, single = modes.singleWindow!
+      var invalid = [
+        approved.replacingOccurrences(of: #""_0":71"#, with: #""_0":72"#),
+        approved.replacingOccurrences(of: #""windowId":71"#, with: #""windowId":0"#),
+        approved.replacingOccurrences(of: #""windowId":71"#, with: #""windowId":4294967296"#),
+        approved.replacingOccurrences(of: #""version":1"#, with: #""version":true"#),
+        approved.replacingOccurrences(of: #""windows":["#, with: #""windows":["# + packets.sibling + ","),
+        approved.replacingOccurrences(of: single.pictureScope!, with: single.request!),
+        approved.replacingOccurrences(of: single.pictureScope!, with: modes.generation),
+        approved.replacingOccurrences(of: #""phase":"granted""#, with: #""phase":"granted","control":false"#),
+        approved.replacingOccurrences(of: #""active":"windows""#, with: #""active":"windows","mirror":null"#)
+      ]
+      for uuid in [list.launchID!, modes.generation, single.request!, single.pictureScope!] where uuid != uuid.uppercased() {
+        invalid.append(approved.replacingOccurrences(of: uuid, with: uuid.uppercased()))
+      }
+      for key in ["pointerTilt", "scopedViewport", "scopedWindowSwitch", "clipboard", "scopedAudio",
+                  "terminalInput", "uploadGrant", "siblingWindowPreviews", "locked", "offConsole"] {
+        invalid.append("{\"\(key)\":true," + approved.dropFirst())
+      }
+      for malformed in invalid {
+        check((try? JSONDecoder().decode(MirrorWindowList.self, from: Data(malformed.utf8))) == nil,
+          "Malformed or over-permissioned publication cannot become a catalog")
+      }
+    }
+  }
+
   private static func run(
     _ label: String, _ body: @MainActor () async throws -> Void
   ) async throws {
@@ -356,6 +620,8 @@ struct MirrorRouteOwnerProbe {
   }
 
   static func main() async throws {
+    try await run("one confirmed window", approvedWindow)
+    try await run("retired window", deniedWindow)
     try await run("replacement during held close", mainPath)
     try await run("release and refusal", failurePath)
     try await run("current Home refusal", homeFailurePath)

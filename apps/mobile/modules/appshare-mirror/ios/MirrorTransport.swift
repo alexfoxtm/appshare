@@ -23,13 +23,11 @@ enum MirrorWireKind: Int {
   case nextDisplay = 47 // out: move the Desktop to the next display
   case keyframeRequest = 44 // out: this picture was interrupted, send a keyframe
   case windowPicker = 202 // out: ask for / choose from the window list
-  case viewerModeRequest = 216 // out: `{ generation, mode: "mirror", display, control }`
+  case viewerModeRequest = 216 // out: a display request or a Mac-approved window request
 }
 
-/// What the module takes from a kind 2 `WindowList`: the viewer-mode offer,
-/// the Mirror grant inside it, and the lock flags. A subset of the host's
-/// `StreamProtocol.WindowList` (`Switcher.swift`); other keys are ignored,
-/// so a newer host never breaks an older module.
+/// Ordinary screen catalogs tolerate new keys. The negotiated window
+/// extension carries only the approved picture and its exact identity.
 struct MirrorWindowList: Decodable {
   struct Window: Decodable, Equatable {
     var id: UInt32
@@ -55,10 +53,19 @@ struct MirrorWindowList: Decodable {
   let isPreOfferWaitingList: Bool
   let isEmptyModeOffer: Bool
 
-  private enum ModeKeys: CodingKey { case active, mirror }
+  let launchID: String?
+
+  private enum ModeKeys: CodingKey { case active, mirror, singleWindow }
+  private struct Field: CodingKey {
+    let stringValue: String
+    var intValue: Int? { nil }
+    init(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { return nil }
+  }
 
   private enum CodingKeys: String, CodingKey {
-    case macName, windows, viewerModes, locked, offConsole, scopedWindow, active
+    case macName, windows, viewerModes, locked, offConsole, scopedWindow, active, launchID, hostVersion
+    case protocolVersion = "protocol"
   }
 
   init(from decoder: Decoder) throws {
@@ -76,6 +83,24 @@ struct MirrorWindowList: Decodable {
       && (!fields.contains(.locked) || locked == false)
       && (!fields.contains(.offConsole) || offConsole == false)
       && (try? fields.decode([String: [String: String]].self, forKey: .active)) == ["none": [:]]
+    if let modes = viewerModes,
+      try fields.nestedContainer(keyedBy: ModeKeys.self, forKey: .viewerModes).contains(.singleWindow)
+    {
+      if fields.contains(.launchID) { launchID = try fields.decode(String.self, forKey: .launchID) }
+      else { launchID = nil }
+      if fields.contains(.hostVersion) { _ = try fields.decode(String.self, forKey: .hostVersion) }
+      guard let single = modes.singleWindow, scopedWindow == true,
+        !fields.contains(.locked) || locked == false, !fields.contains(.offConsole) || offConsole == false,
+        !fields.contains(.protocolVersion) || (try? fields.decode(Int.self, forKey: .protocolVersion)) == 1,
+        launchID.map(MirrorMirrorGrant.isNonzeroUUID) ?? true,
+        try Self.validSingleWindow(single, modes: modes, windows: windows, idle: idleCatalog, decoder: decoder)
+      else {
+        throw DecodingError.dataCorruptedError(forKey: .viewerModes, in: fields,
+          debugDescription: "Invalid single-window catalog")
+      }
+    } else {
+      launchID = nil
+    }
     isPreOfferWaitingList = idleCatalog && !fields.contains(.viewerModes)
     // Optional decoding alone conflates absent grants with explicit nulls.
     if idleCatalog, let viewerModes, viewerModes.offered.isEmpty,
@@ -87,6 +112,46 @@ struct MirrorWindowList: Decodable {
       isEmptyModeOffer = false
     }
   }
+
+  // This extension is a closed, picture-only envelope. Checking the actual keys
+  // also rejects explicit nulls and permissions outside the decoded subset.
+  private static func validSingleWindow(
+    _ single: MirrorViewerModeState.SingleWindow, modes: MirrorViewerModeState,
+    windows: [Window], idle: Bool, decoder: Decoder
+  ) throws -> Bool {
+    let fields = try decoder.container(keyedBy: CodingKeys.self)
+    let catalog = try decoder.container(keyedBy: Field.self)
+    let state = try fields.nestedContainer(keyedBy: Field.self, forKey: .viewerModes)
+    let modesContainer = try fields.nestedContainer(keyedBy: ModeKeys.self, forKey: .viewerModes)
+    let body = try modesContainer.nestedContainer(keyedBy: Field.self, forKey: .singleWindow)
+    let bodyKeys = Set(body.allKeys.map(\.stringValue))
+    var modeKeys: Set<String> = ["generation", "offered", "singleWindow"]
+    if single.phase == .granted { modeKeys.insert("active") }
+    guard Set(catalog.allKeys.map(\.stringValue)).isSubset(of: [
+      "macName", "protocol", "hostVersion", "launchID", "scopedWindow", "active", "windows",
+      "viewerModes", "locked", "offConsole"
+    ]), Set(state.allKeys.map(\.stringValue)) == modeKeys,
+      single.version == 1, MirrorMirrorGrant.isNonzeroUUID(modes.generation),
+      modes.offered.contains("windows"), Set(modes.offered).count == modes.offered.count,
+      modes.offered.allSatisfy({ $0 == "windows" || $0 == "mirror" })
+    else { return false }
+
+    if single.phase == .offered { return idle && bodyKeys == ["version", "phase"] }
+    guard let request = single.request, MirrorMirrorGrant.isNonzeroUUID(request),
+      request != modes.generation else { return false }
+    if single.phase == .pending { return idle && bodyKeys == ["version", "phase", "request"] }
+
+    guard bodyKeys == ["version", "phase", "request", "windowId", "pictureScope"],
+      modes.active == "windows", let id = single.windowId, id > 0,
+      let scope = single.pictureScope, MirrorMirrorGrant.isNonzeroUUID(scope),
+      scope != request, scope != modes.generation, windows.count == 1,
+      windows[0].id == id, windows[0].width > 0, windows[0].height > 0,
+      try fields.decode([String: [String: UInt32]].self, forKey: .active) == ["window": ["_0": id]]
+    else { return false }
+    var rows = try fields.nestedUnkeyedContainer(forKey: .windows)
+    let row = try rows.nestedContainer(keyedBy: Field.self)
+    return Set(row.allKeys.map(\.stringValue)) == ["id", "title", "appName", "bundleID", "width", "height"]
+  }
 }
 
 /// The host's `ViewerModeState`: one offer generation, the modes it offers,
@@ -97,6 +162,16 @@ struct MirrorViewerModeState: Decodable, Equatable {
   var active: String?
   var note: String?
   var mirror: MirrorMirrorGrant?
+  var singleWindow: SingleWindow?
+
+  struct SingleWindow: Decodable, Equatable {
+    enum Phase: String, Decodable { case offered, pending, granted }
+    let version: Int
+    let phase: Phase
+    let request: String?
+    let windowId: UInt32?
+    let pictureScope: String?
+  }
 
   /// True while this list offers Mirror.
   var offersMirror: Bool { offered.contains("mirror") }
@@ -133,7 +208,7 @@ struct MirrorMirrorGrant: Decodable, Equatable {
     return parsed.uuidString.lowercased() == token
   }
 
-  static func isDisplayID(_ id: String) -> Bool {
+  static func isNonzeroUUID(_ id: String) -> Bool {
     isLowercaseUUID(id) && id != zeroUUID
   }
 
@@ -147,22 +222,22 @@ struct MirrorMirrorGrant: Decodable, Equatable {
     return ids.count <= Self.maxDisplays
       && Set(ids).count == ids.count
       && ids.contains(display)
-      && ids.allSatisfy(Self.isDisplayID)
+      && ids.allSatisfy(Self.isNonzeroUUID)
       && (controlScope.map { canControl && Self.isLowercaseUUID($0) } ?? true)
       && (pictureScope.map {
-        Self.isDisplayID($0) && $0 != controlScope && !ids.contains($0)
+        Self.isNonzeroUUID($0) && $0 != controlScope && !ids.contains($0)
       } ?? true)
   }
 }
 
 /// Kind 216 `ViewerModeRequest` as the host parses it (`ViewerModeRequest.parse`):
-/// at most 256 bytes, a lowercase UUID generation, `mode` "mirror", and a
-/// display only when it is one the offer lists.
+/// a lowercase UUID generation and only the fields for the requested mode.
 struct MirrorViewerModeRequest: Encodable, Equatable {
   var generation: String
   var mode: String
   var display: String?
   var control: Bool?
+  var singleWindow: Int?
 }
 
 /// Composes the kind 216 a screen share sends, or nil when this list does not

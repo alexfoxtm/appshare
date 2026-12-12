@@ -51,6 +51,7 @@ export type {
 export type ShareTarget = "screen" | "window";
 
 export type RouteShareSelection =
+  | { target: "macWindow" }
   | { target: "screen"; displayId?: string }
   | { target: "windowId"; windowId: number }
   | { target: "windowChoice"; offerId: string; choiceId: string };

@@ -14077,5 +14077,10 @@
   "4ef437f5e3745e28": "Mac-datorn erbjuder inte skärmdubblering just nu.",
   "9802d4e51d878b81": "Kontrollera att din Mac är upplåst och försök igen.",
   "e60dd9d3609dfc68": "Anslutningsprotokollen stämmer inte överens. Uppdatera AppShare på båda enheterna och försök igen.",
-  "fc165928077df8d9": "Visa kontroller"
+  "fc165928077df8d9": "Visa kontroller",
+  "8fcfbb28f982d0c9": "Begär ett fönster från Mac-datorn",
+  "812b84817a67ffa9": "Väntar på godkännande på Mac-datorn…",
+  "aaed7473fa27f4f7": "Fönster",
+  "495ad56948fb0648": "Mac-fönster",
+  "4458c35a6c091ab0": ["Mac-fönster, ", ["title"]]
 }

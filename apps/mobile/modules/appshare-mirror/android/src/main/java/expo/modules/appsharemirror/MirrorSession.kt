@@ -62,6 +62,7 @@ class MirrorSession internal constructor(
     val canControl: Boolean = false,
     val inputPaused: Boolean = false,
     val windowOffered: Boolean = false,
+    val macApproval: Boolean = false,
   )
 
   private var connectionState: Connection = Connection.Idle
@@ -103,7 +104,10 @@ class MirrorSession internal constructor(
   var transport: MirrorTransport? = null
   internal var homeTransport: MirrorHomeTransport? = null
 
-  data class PictureGrant(val owner: Int, val generation: Int, val scope: String)
+  data class PictureGrant(
+    val owner: Int, val generation: Int, val scope: String,
+    val window: MirrorSingleWindow.Granted? = null,
+  )
 
   internal data class PictureAccess(
     val ingress: PictureGrant?,
@@ -113,10 +117,18 @@ class MirrorSession internal constructor(
     val ingressDeadline: Long? = null,
   )
 
-  @Volatile
-  internal var pictureAccess = PictureAccess(null, null)
-    get() = if (revokedEpoch == connectEpoch) PictureAccess(null, null) else field
-    private set
+  @Volatile private var windowFocus: MirrorModuleLifetime.RouteFocus? = null
+  @Volatile private var publishedAccess = PictureAccess(null, null)
+  internal val pictureAccess: PictureAccess
+    get() {
+      val access = publishedAccess
+      val focus = windowFocus
+      val windowRevoked = access.ingress?.window != null &&
+        (focus == null || !focus.foreground.ownsFocus(focus) ||
+          access.ingressDeadline?.let { !beforeDeadline(it) } == true)
+      if (revokedEpoch == connectEpoch || windowRevoked) return access.copy(ingress = null, display = null)
+      return access
+    }
   internal var pictureBinding: MirrorPictureBinding? = null
     private set
 
@@ -333,6 +345,7 @@ class MirrorSession internal constructor(
         // Observers may acquire the module lifetime lock, so notify after releasing the foreground lock.
         if (home != null && windowList == null) armFirstOfferLocked(owner)
         onConnection?.invoke(connected)
+        if (windowList?.singleWindow == MirrorSingleWindow.Offered) publishSourcesLocked()
         null
       }
       if (failure != null) {
@@ -442,6 +455,7 @@ class MirrorSession internal constructor(
     reservedGeneration = null
     val hadPicture = lastFrame != null
     runningPicture = null
+    windowFocus = null
     readyPresentation = null
     publishPictureLocked()
     lastFrame = null
@@ -505,7 +519,18 @@ class MirrorSession internal constructor(
         closeConnectionLocked(inbound.owner, "refused", failure = error("notOffered"))
         return
       }
-      if (modes == null || eligibility.share != MirrorEligibility.Share.VIEWER_MODE) {
+      val single = list?.singleWindow
+      if (windowFocus != null || single is MirrorSingleWindow.Pending || single is MirrorSingleWindow.Granted) {
+        if (list == null || !acceptWindowStateLocked(list, inbound.owner)) {
+          closeConnectionLocked(inbound.owner, "refused", failure = error("notOffered"))
+          return
+        }
+        windowList = list
+        publishPictureLocked()
+        return
+      }
+      val windowOffer = home && routeOwner != null && single == MirrorSingleWindow.Offered
+      if (modes == null || (!windowOffer && eligibility.share != MirrorEligibility.Share.VIEWER_MODE)) {
         if (home) {
           if (windowList == null && pendingShare == null && runningPicture == null &&
             list?.isPreOfferWaitingList == true) return
@@ -527,10 +552,45 @@ class MirrorSession internal constructor(
       applyHostStateLocked(modes, inbound.owner)
       publishPictureLocked()
       if (connectEpoch != inbound.owner) return
-      sources = Sources(
-        screenOffered = true, displayId = eligibility.displayId, displays = eligibility.displays,
-        canControl = homeTransport == null && eligibility.canControl, inputPaused = eligibility.inputPaused,
-      )
+      publishSourcesLocked(eligibility)
+    }
+  }
+
+  private fun canRequestWindowLocked(list: MirrorWindowList): Boolean =
+    list.singleWindow == MirrorSingleWindow.Offered && routeOwner != null && ownerToken != null &&
+      link != null && connection is Connection.Connected && pictureBinding != null &&
+      pendingShare == null && runningPicture == null && pendingRegrant == null &&
+      reservedGeneration != list.viewerModes?.generation
+
+  private fun publishSourcesLocked(current: MirrorEligibility? = null) {
+    val list = windowList ?: return
+    val eligibility = current ?: mirrorEligibility(list)
+    sources = Sources(
+      screenOffered = eligibility.share == MirrorEligibility.Share.VIEWER_MODE,
+      displayId = eligibility.displayId, displays = eligibility.displays,
+      canControl = homeTransport == null && eligibility.canControl, inputPaused = eligibility.inputPaused,
+      macApproval = canRequestWindowLocked(list),
+    )
+  }
+
+  private fun acceptWindowStateLocked(list: MirrorWindowList, owner: Int): Boolean {
+    val focus = windowFocus ?: return false
+    if (!focus.isCurrent || ownerToken == null || list.launchID != windowList?.launchID) return false
+    val next = list.singleWindow
+    val pending = pendingShare
+    val bound = pending?.grant ?: runningPicture
+    if (pending != null && (!pending.sent || !beforeDeadline(pending.deadline))) return false
+    if (bound != null) return next is MirrorSingleWindow.Granted && bound.window == next
+    if (pending == null || pending.focus !== focus) return false
+    val request = pending.request.generation
+    return when (next) {
+      is MirrorSingleWindow.Pending -> next.request == request
+      is MirrorSingleWindow.Granted -> {
+        if (next.request != request || windowList?.singleWindow != MirrorSingleWindow.Pending(request)) return false
+        pending.grant = PictureGrant(owner, pending.generation, next.pictureScope, next)
+        true
+      }
+      else -> false
     }
   }
 
@@ -589,6 +649,18 @@ class MirrorSession internal constructor(
   internal suspend fun shareScreenRoute(owner: String, focus: MirrorModuleLifetime.RouteFocus, displayId: String?) =
     shareScreen(displayId, null, RouteShare(owner, focus))
 
+  internal suspend fun shareMacWindowRoute(owner: String, focus: MirrorModuleLifetime.RouteFocus) =
+    performShareOperation { id, deferred ->
+      val route = RouteShare(owner, focus)
+      requireRouteShareLocked(route)
+      val list = windowList?.takeIf(::canRequestWindowLocked) ?: throw error("notOffered")
+      val generation = list.viewerModes?.generation ?: throw error("notOffered")
+      val request = MirrorViewerModeRequest(generation, "windows", null, null)
+      reservedGeneration = generation
+      windowFocus = focus
+      beginShareLocked(id, request, deferred, focus.foreground, route)
+    }
+
   internal suspend fun rejectWindowShareRoute(owner: String, focus: MirrorModuleLifetime.RouteFocus): Unit =
     shareMutex.withLock {
       requireRouteShareLocked(RouteShare(owner, focus))
@@ -604,6 +676,7 @@ class MirrorSession internal constructor(
 
   private suspend fun shareScreen(displayId: String?, control: Boolean?, route: RouteShare?) =
     performShareOperation { id, deferred ->
+      if (windowFocus != null) throw error("notOffered")
       route?.let {
         requireRouteShareLocked(it)
         settleRevokedRouteFocusLocked(pendingShare?.focus)
@@ -670,12 +743,17 @@ class MirrorSession internal constructor(
   }
 
   private fun retireRouteFocusLocked(focus: MirrorModuleLifetime.RouteFocus) {
+    if (windowFocus === focus) {
+      closeConnectionLocked(connectEpoch, "userDisconnected")
+      return
+    }
     val pending = pendingShare
     if (pending != null && pending.focus === focus && !pending.sent) {
       if (reservedGeneration == pending.request.generation) reservedGeneration = null
       settleShareLocked(error("cancelled"))
       publishPictureLocked()
       if (runningPicture == null) share = Share.None else enqueueViewportLocked(replay = true)
+      if (windowList?.singleWindow == MirrorSingleWindow.Offered) publishSourcesLocked()
     }
     val regrant = pendingRegrant
     if (regrant != null && regrant.focus === focus && !regrant.sent) settleRegrantLocked(error("cancelled"))
@@ -694,7 +772,8 @@ class MirrorSession internal constructor(
     settleShareLocked(error("superseded"))
     shareGeneration += 1
     val owner = connectEpoch
-    val deadline = nanoTime() + DEADLINE_NANOS
+    val window = request.mode == "windows"
+    val deadline = nanoTime() + (if (window) WINDOW_DEADLINE_NANOS else DEADLINE_NANOS)
     val timeout = scope.launch(Dispatchers.Main) {
       delay((deadline - nanoTime()).nanoseconds)
       withContext(NonCancellable) {
@@ -708,7 +787,8 @@ class MirrorSession internal constructor(
     }
     pendingShare = PendingShare(id, shareGeneration, request, deadline, deferred, timeout, route?.focus)
     publishPictureLocked()
-    if (runningPicture == null) share = Share.Starting("screen")
+    if (runningPicture == null) share = Share.Starting(if (window) "window" else "screen")
+    if (window) sources = Sources() else if (sources.macApproval) sources = sources.copy(macApproval = false)
     enqueueWriteLocked(MirrorWireKind.VIEWER_MODE_REQUEST, request.payload(), admitted, route, authorize = { committing ->
       val pending = pendingShare
       if (pending?.id != id || pending.sent || !beforeDeadline(pending.deadline) ||
@@ -808,6 +888,7 @@ class MirrorSession internal constructor(
     val grant = pictureGrantLocked(owner) ?: return@withLock null
     val generation = pictureAccess.ingressGeneration
     val admitted = foreground
+    val focus = windowFocus
     MirrorPictureIngress(grant) { submit ->
       // Connection and picture publication share this fence. The captured foreground fences
       // lifecycle revocation independently of Main and of the session teardown coroutine.
@@ -820,7 +901,7 @@ class MirrorSession internal constructor(
             val deadline = access.ingressDeadline
             (deadline == null || beforeDeadline(deadline)) && submit()
           }
-          admitted?.submitIfCurrent(submit = submitBeforeDeadline) ?: submitBeforeDeadline()
+          admitted?.submitIfCurrent(focus, submitBeforeDeadline) ?: submitBeforeDeadline()
         }
       }
     }
@@ -834,6 +915,14 @@ class MirrorSession internal constructor(
   private fun pictureGrantLocked(owner: Int, checkDeadline: Boolean = true): PictureGrant? {
     if (revokedEpoch == owner || connectEpoch != owner || link == null || foreground?.isCurrent == false) return null
     val modes = windowList?.viewerModes ?: return null
+    val focus = windowFocus
+    if (focus != null) {
+      if (!focus.isCurrent) return null
+      val approved = windowList?.singleWindow as? MirrorSingleWindow.Granted ?: return null
+      val pending = pendingShare
+      if (pending != null && checkDeadline && !beforeDeadline(pending.deadline)) return null
+      return (pending?.grant ?: runningPicture)?.takeIf { it.window == approved }
+    }
     if (modes.active != "mirror") return null
     val scope = modes.mirror?.pictureScope ?: return null
     val pending = pendingShare ?: return runningPicture?.takeIf { it.scope == scope }
@@ -848,17 +937,18 @@ class MirrorSession internal constructor(
     // An ungranted switch pauses ingress while the host still owns the old
     // picture. A changed scope (or an accepted new grant) revokes those pixels.
     val display = runningPicture?.takeIf {
-      link != null && modes?.active == "mirror" && modes.mirror?.pictureScope == it.scope &&
+      if (it.window != null) ingress == it
+      else link != null && modes?.active == "mirror" && modes.mirror?.pictureScope == it.scope &&
         (ingress == null || ingress == it)
     }
-    val previous = pictureAccess
+    val previous = publishedAccess
     val ingressChanged = previous.ingress != ingress
     val displayChanged = previous.display != display
     if (!ingressChanged && !displayChanged && previous.ingressDeadline == ingressDeadline) return
     if (displayChanged) readyPresentation = null
     // Publish the fences under the session lock before any main-thread reconciliation.
     synchronized(pictureIngressLock) {
-      pictureAccess = PictureAccess(
+      publishedAccess = PictureAccess(
         ingress, display,
         previous.ingressGeneration + if (ingressChanged) 1 else 0,
         previous.displayGeneration + if (displayChanged) 1 else 0,
@@ -917,17 +1007,20 @@ class MirrorSession internal constructor(
     shareMutex.withLock {
       val binding = pictureBinding
       if ((binding != null && presentation == null) || binding?.presentation !== presentation ||
-        pictureGrantLocked(grant.owner) != grant || sequence < 0 ||
-        !size.width.isFinite() || !size.height.isFinite() || size.width <= 0 || size.height <= 0 ||
-        !isRenderCurrent()
+        sequence < 0 || !size.width.isFinite() || !size.height.isFinite() || size.width <= 0 || size.height <= 0 ||
+        !isRenderCurrent() || pictureGrantLocked(grant.owner) != grant
       ) return
       if (pendingShare != null) {
-        val target = ShareTarget.SCREEN
+        val window = grant.window?.let { approved ->
+          windowList?.windows?.singleOrNull()?.takeIf { it.id == approved.windowId } ?: return
+        }
+        val target = if (window == null) ShareTarget.SCREEN else ShareTarget.WINDOW
         val id = frameId++
         runningPicture = grant
         pictureSequence = sequence
         lastFrame = Triple(id, size, target)
-        share = Share.SharingScreen(size)
+        share = if (window == null) Share.SharingScreen(size)
+        else Share.SharingWindow(window.appName, window.title, size)
         settleShareLocked(null)
         publishPictureLocked()
         readyPresentation = presentation
@@ -942,7 +1035,7 @@ class MirrorSession internal constructor(
         readyPresentation = presentation
         if (last.second != size) {
           lastFrame = Triple(last.first, size, last.third)
-          share = sharing(last.third, size)
+          share = (share as? Share.SharingWindow)?.copy(picture = size) ?: Share.SharingScreen(size)
         } else if (!rehost) {
           return
         }
@@ -978,9 +1071,6 @@ class MirrorSession internal constructor(
     }
   }
 
-  private fun sharing(target: ShareTarget, size: MirrorGeometry.Size): Share =
-    if (target == ShareTarget.WINDOW) Share.SharingWindow("", "", size) else Share.SharingScreen(size)
-
   fun paneDidChange(pane: MirrorGeometry.Size, fps: Int, localCursor: Boolean) {
     val owner = connectEpoch
     val message = mirrorViewportMessage(pane, localCursor, fps) ?: return
@@ -997,6 +1087,7 @@ class MirrorSession internal constructor(
     if (replay) committedViewport = null
     if (pendingShare != null) return
     val picture = runningPicture ?: return
+    if (picture.window != null) return
     val message = desiredViewport ?: return
     if (committedViewport == message) return
     val payload = JSONObject()
@@ -1022,6 +1113,7 @@ class MirrorSession internal constructor(
 
   private companion object {
     const val DEADLINE_NANOS = 10_000_000_000L
+    const val WINDOW_DEADLINE_NANOS = 65_000_000_000L
 
     fun error(code: String, cause: Throwable? = null): MirrorModuleError = MirrorModuleError(
       code,

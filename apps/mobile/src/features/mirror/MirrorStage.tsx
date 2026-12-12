@@ -283,9 +283,17 @@ export function MirrorStage(props: {
 
   const windowShare =
     session.share?.phase === "sharing" && session.share.target === "window" ? session.share : null;
-  const displayName = windowShare?.app ?? session.shownScreen?.label ?? "Display";
-  const currentWindowLabel = windowShare ? `${windowShare.app} — ${windowShare.title}` : null;
-  const shareTitle = currentWindowLabel ?? session.shownScreen?.label;
+  const displayName = windowShare
+    ? windowShare.app.trim() || resolve(msg("Mac window"))
+    : session.shownScreen?.label ?? "Display";
+  const currentWindowLabel = windowShare
+    ? [windowShare.app.trim(), windowShare.title.trim()].filter(Boolean).join(" — ") ||
+      resolve(msg("Mac window"))
+    : null;
+  const shareTitle = session.shownScreen?.label;
+  const waitingForWindow = !!session.pendingWindow;
+  const waitingLabel = resolve(msg("Waiting for approval on the Mac…"));
+  const cancelLabel = resolve(msg("Cancel"));
   const macName = useMirrorDisconnectName(
     props.macId, props.revision, props.active, props.isRouteActive, session,
   );
@@ -393,7 +401,7 @@ export function MirrorStage(props: {
   useEffect(() => {
     const env = chromeEnvRef.current;
     dispatchChrome({
-      event: { type: "hold", key: "popover", on: popoverOpen },
+      event: { type: "hold", key: "popover", on: popoverOpen || waitingForWindow },
       env,
       now: Date.now(),
     });
@@ -407,7 +415,7 @@ export function MirrorStage(props: {
       env,
       now: Date.now(),
     });
-  }, [popoverOpen, screenReader, session.disconnecting]);
+  }, [popoverOpen, waitingForWindow, screenReader, session.disconnecting]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a new share or Fit availability restarts the wait, as it did before
   useEffect(() => {
@@ -858,6 +866,29 @@ export function MirrorStage(props: {
                   }
                 });
               }}
+              onRequestWindow={
+                session.canRequestWindow
+                  ? () => {
+                      if (
+                        session.acting ||
+                        session.disconnecting ||
+                        !isOpeningLive() ||
+                        session.windowEpoch !== session.getWindowEpoch()
+                      ) return;
+                      retireOpening();
+                      setNotice(null);
+                      void session.shareRoute({ target: "macWindow" }).then((result) => {
+                        if (
+                          result && !result.ok &&
+                          session.isCurrentShareResult(result) &&
+                          isSameOpening(openingRef.current, held)
+                        ) {
+                          setNotice(result.message);
+                        }
+                      });
+                    }
+                  : null
+              }
               onShareWindowId={(windowId) => {
                 if (session.acting || session.disconnecting) return;
                 if (!canDispatch()) return;
@@ -911,9 +942,17 @@ export function MirrorStage(props: {
             ref={zoom.ref}
             startAt="fit"
             pinchEnabled
-            accessible
+            accessible={!waitingForWindow}
+            accessibilityElementsHidden={waitingForWindow}
+            importantForAccessibility={waitingForWindow ? "no-hide-descendants" : "auto"}
             accessibilityLabel={
-              shareTitle ? resolve(msg`Mac screen, ${{ shareTitle }}`) : resolve(msg("Mac screen"))
+              waitingForWindow
+                ? waitingLabel
+                : currentWindowLabel
+                  ? resolve(msg`Mac window, ${{ title: currentWindowLabel }}`)
+                  : shareTitle
+                    ? resolve(msg`Mac screen, ${{ shareTitle }}`)
+                    : resolve(msg("Mac screen"))
             }
             accessibilityRole="image"
             accessibilityValue={zoom.value}
@@ -939,7 +978,40 @@ export function MirrorStage(props: {
             onExit={props.onClose}
           />
         )}
-        {showPicture && MirrorView !== null && pendingStatus !== null ? (
+        {showPicture && waitingForWindow ? (
+          <ScrollView
+            className="absolute inset-0 bg-black"
+            contentContainerStyle={{
+              flexGrow: 1,
+              justifyContent: "center",
+              alignItems: "center",
+              paddingHorizontal: 24,
+              paddingTop: insets.top + 12,
+              paddingBottom: layout.capsule.mode === "floating"
+                ? layout.capsule.bottom + capsuleHeight + 12
+                : 12,
+            }}
+          >
+            <AppText
+              accessibilityLiveRegion="polite"
+              className="text-center text-lg text-white"
+            >
+              {waitingLabel}
+            </AppText>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={cancelLabel}
+              accessibilityHint={waitingLabel}
+              disabled={session.disconnecting}
+              onPress={session.cancelWindow}
+              className="mt-4 min-h-[48px] min-w-[48px] items-center justify-center rounded-full bg-secondary px-5 py-2"
+            >
+              <AppText className="text-base font-t3-medium text-secondary-foreground">
+                {cancelLabel}
+              </AppText>
+            </Pressable>
+          </ScrollView>
+        ) : showPicture && MirrorView !== null && pendingStatus !== null ? (
           <View pointerEvents="none" className="absolute inset-0 items-center justify-center px-6">
             <GlassSurface
               glassEffectStyle="regular"

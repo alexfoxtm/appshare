@@ -14219,5 +14219,10 @@
   "4ef437f5e3745e28": "O Mac não está oferecendo o espelhamento de tela no momento.",
   "9802d4e51d878b81": "Verifique se o Mac está desbloqueado e tente novamente.",
   "e60dd9d3609dfc68": "Os protocolos de conexão não correspondem. Atualize o AppShare nos dois dispositivos e tente novamente.",
-  "fc165928077df8d9": "Mostrar controles"
+  "fc165928077df8d9": "Mostrar controles",
+  "8fcfbb28f982d0c9": "Solicitar uma janela do Mac",
+  "812b84817a67ffa9": "Aguardando aprovação no Mac…",
+  "aaed7473fa27f4f7": "Janela",
+  "495ad56948fb0648": "Janela do Mac",
+  "4458c35a6c091ab0": ["Janela do Mac, ", ["title"]]
 }
