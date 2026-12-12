@@ -44,7 +44,7 @@ export function AppTextInput({ className, ref, ...props }: AppTextInputProps) {
         className,
       )}
       placeholderTextColorClassName="accent-placeholder"
-      selectionColorClassName={"accent-focus/32"}
+      selectionColorClassName={Platform.OS === "ios" ? undefined : "accent-focus/32"}
       cursorColorClassName={"accent-focus"}
       selectionHandleColorClassName={Platform.OS === "android" ? "accent-focus" : undefined}
       {...props}
