@@ -14162,6 +14162,7 @@
   "7a101aceb8045610": [
     ["count", "plural", { "one": [["count"], " en cours"], "other": [["count"], " en cours"] }]
   ],
+  "cb041d1314fb2839": "Impossible de joindre ce Mac. Vérifiez le Wi-Fi et assurez-vous que les deux appareils sont sur le même réseau.",
   "e6ffd7d9b1cb0fbd": "La connexion de recopie d’écran a été fermée.",
   "ec74fc83f2d5830e": "Numéro de build"
 }

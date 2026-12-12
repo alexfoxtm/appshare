@@ -14155,6 +14155,7 @@
   "7a101aceb8045610": [
     ["count", "plural", { "one": [["count"], " läuft"], "other": [["count"], " laufen"] }]
   ],
+  "cb041d1314fb2839": "Dieser Mac war nicht erreichbar. Prüfe das WLAN und stelle sicher, dass beide Geräte im selben Netzwerk sind.",
   "e6ffd7d9b1cb0fbd": "Die Verbindung zur Bildschirmspiegelung wurde geschlossen.",
   "ec74fc83f2d5830e": "Buildnummer"
 }

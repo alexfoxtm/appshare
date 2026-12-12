@@ -13963,6 +13963,7 @@
   "7a101aceb8045610": [
     ["count", "plural", { "one": [["count"], " körs"], "other": [["count"], " körs"] }]
   ],
+  "cb041d1314fb2839": "Det gick inte att nå den här Mac-datorn. Kontrollera wifi och se till att båda enheterna är i samma nätverk.",
   "e6ffd7d9b1cb0fbd": "Anslutningen för skärmdubblering stängdes.",
   "ec74fc83f2d5830e": "Byggnummer"
 }
