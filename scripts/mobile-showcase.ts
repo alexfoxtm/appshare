@@ -17,6 +17,12 @@ import * as NodeURL from "node:url";
 
 import { PNG } from "pngjs";
 
+import {
+  SHOWCASE_APP_VARIANT,
+  type ShowcaseAppIdentity,
+  assertShowcaseScenesSupported,
+  resolveShowcaseAppIdentity,
+} from "./mobile-showcase-app-target.ts";
 import showcaseConfig, {
   type ShowcaseAppearance,
   type ShowcaseAndroidDevice,
@@ -38,8 +44,6 @@ import {
 
 const REPO_ROOT = NodePath.resolve(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..");
 const MOBILE_ROOT = NodePath.join(REPO_ROOT, "apps/mobile");
-const ANDROID_PACKAGE = "com.t3tools.t3code";
-const APP_SCHEME = "t3code";
 // Manifest flags update expo-dev-launcher preferences before loading, hiding dev chrome in captures.
 const DEV_CLIENT_LAUNCH_FLAGS = "disableOnboarding=1&disableFab=1&disableAutoLaunch=1";
 const IOS_READY_FILENAME = "T3ShowcaseReadyScene";
@@ -68,7 +72,7 @@ const ANDROID_SDK_ROOT = resolveAndroidSdkRoot(NodeProcess.env);
 const MOBILE_BUILD_ENV = {
   ...NodeProcess.env,
   ANDROID_HOME: ANDROID_SDK_ROOT,
-  APP_VARIANT: "production",
+  APP_VARIANT: SHOWCASE_APP_VARIANT,
   EXPO_NO_GIT_STATUS: "1",
   // iPad self-rotation needs the capture build's fullscreen mode (app.config.ts).
   T3_SHOWCASE_CAPTURE_BUILD: "1",
@@ -79,6 +83,15 @@ const MOBILE_BUILD_ENV = {
       : undefined),
   NODE_ENV: "development",
 };
+// Same variant and environment as the build, so the launcher cannot drift from the app.
+// Resolved on first use: --list/--help must not validate the environment.
+let resolvedAppIdentity: ShowcaseAppIdentity | null = null;
+function appIdentity(): ShowcaseAppIdentity {
+  resolvedAppIdentity ??= resolveShowcaseAppIdentity(SHOWCASE_APP_VARIANT, {
+    baseEnv: MOBILE_BUILD_ENV,
+  });
+  return resolvedAppIdentity;
+}
 
 interface CliOptions {
   readonly platforms: ReadonlySet<ShowcaseDevice["platform"]>;
@@ -983,7 +996,13 @@ async function ensureIosFullScreenAppsMode(udid: string): Promise<void> {
 
 async function iosAppContainer(udid: string): Promise<string> {
   return (
-    await commandOutput("xcrun", ["simctl", "get_app_container", udid, ANDROID_PACKAGE, "data"])
+    await commandOutput("xcrun", [
+      "simctl",
+      "get_app_container",
+      udid,
+      appIdentity().iosBundleIdentifier,
+      "data",
+    ])
   ).trim();
 }
 
@@ -1064,7 +1083,7 @@ async function presentIosLockScreen(udid: string): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const child = NodeChildProcess.execFile(
       "xcrun",
-      ["simctl", "push", udid, ANDROID_PACKAGE, "-"],
+      ["simctl", "push", udid, appIdentity().iosBundleIdentifier, "-"],
       { cwd: REPO_ROOT },
       (error) => (error ? reject(error) : resolve()),
     );
@@ -1159,9 +1178,12 @@ async function captureIos(
   }
   await normalizeIosSimulator(capture.appearance, simulator.udid);
   if (appPath) {
-    await runCommand("xcrun", ["simctl", "uninstall", simulator.udid, ANDROID_PACKAGE]).catch(
-      () => undefined,
-    );
+    await runCommand("xcrun", [
+      "simctl",
+      "uninstall",
+      simulator.udid,
+      appIdentity().iosBundleIdentifier,
+    ]).catch(() => undefined);
     await runCommand("xcrun", ["simctl", "install", simulator.udid, appPath]);
   }
 
@@ -1182,7 +1204,7 @@ async function captureIos(
       "launch",
       ...(terminateRunningProcess ? ["--terminate-running-process"] : []),
       simulator.udid,
-      ANDROID_PACKAGE,
+      appIdentity().iosBundleIdentifier,
       "--initialUrl",
       metroUrl,
       "--showcasePairingUrl",
@@ -1266,7 +1288,7 @@ async function snoozeAndroidSystemNotifications(serial: string): Promise<void> {
   const keys = (await adbOutput(serial, ["shell", "cmd", "notification", "list"]))
     .split("\n")
     .map((line) => line.trim())
-    .filter((key) => key.includes("|") && !key.includes(`|${ANDROID_PACKAGE}|`));
+    .filter((key) => key.includes("|") && !key.includes(`|${appIdentity().androidPackage}|`));
   for (const key of keys) {
     // adb joins shell args with spaces, so the key needs quoting for the pipes.
     await runAdb(serial, ["shell", `cmd notification snooze --for 3600000 '${key}'`]);
@@ -1378,7 +1400,7 @@ async function waitForAndroidShowcaseScene(
     const readyScene = await adbOutput(serial, [
       "shell",
       "run-as",
-      ANDROID_PACKAGE,
+      appIdentity().androidPackage,
       "cat",
       "files/t3-showcase-ready",
     ]).catch(() => "");
@@ -1391,7 +1413,7 @@ async function waitForAndroidShowcaseScene(
 async function writeAndroidShowcaseScene(serial: string, scene: ShowcaseScene): Promise<void> {
   await runAdb(serial, [
     "shell",
-    `run-as ${ANDROID_PACKAGE} sh -c 'mkdir -p files && rm -f files/t3-showcase-ready && printf %s ${scene} > files/t3-showcase-scene'`,
+    `run-as ${appIdentity().androidPackage} sh -c 'mkdir -p files && rm -f files/t3-showcase-ready && printf %s ${scene} > files/t3-showcase-scene'`,
   ]);
 }
 
@@ -1406,7 +1428,7 @@ async function prepareAndroidShowcaseApp(serial: string): Promise<void> {
   const encodedPreferences = Buffer.from(preferences).toString("base64");
   await runAdb(serial, [
     "shell",
-    `run-as ${ANDROID_PACKAGE} sh -c 'mkdir -p shared_prefs && printf %s ${encodedPreferences} | base64 -d > shared_prefs/expo.modules.devmenu.sharedpreferences.xml'`,
+    `run-as ${appIdentity().androidPackage} sh -c 'mkdir -p shared_prefs && printf %s ${encodedPreferences} | base64 -d > shared_prefs/expo.modules.devmenu.sharedpreferences.xml'`,
   ]);
 }
 
@@ -1449,12 +1471,12 @@ async function captureAndroid(
   if (apkPath) {
     await runAdb(serial, ["install", "-r", apkPath]);
   }
-  await runAdb(serial, ["shell", "pm", "clear", ANDROID_PACKAGE]);
+  await runAdb(serial, ["shell", "pm", "clear", appIdentity().androidPackage]);
   await runAdb(serial, [
     "shell",
     "pm",
     "grant",
-    ANDROID_PACKAGE,
+    appIdentity().androidPackage,
     "android.permission.POST_NOTIFICATIONS",
   ]);
   await prepareAndroidShowcaseApp(serial);
@@ -1469,7 +1491,7 @@ async function captureAndroid(
     "-a",
     "android.intent.action.VIEW",
     "-d",
-    `'${APP_SCHEME}://expo-development-client/?url=${metroUrl}&${DEV_CLIENT_LAUNCH_FLAGS}'`,
+    `'${appIdentity().scheme}://expo-development-client/?url=${metroUrl}&${DEV_CLIENT_LAUNCH_FLAGS}'`,
     "--es",
     "showcasePairingUrl",
     encodeAndroidPairingUrls(pairingUrls),
@@ -1479,7 +1501,7 @@ async function captureAndroid(
     "--es",
     "showcaseTheme",
     capture.theme,
-    ANDROID_PACKAGE,
+    appIdentity().androidPackage,
   ]);
   for (const [sceneIndex, scene] of capture.scenes.entries()) {
     if (sceneIndex > 0) await writeAndroidShowcaseScene(serial, scene);
@@ -1551,6 +1573,11 @@ async function main(): Promise<void> {
     }
     return;
   }
+  // Refuse legacy scenes before touching Metro, builds, pairing, devices or capture directories.
+  assertShowcaseScenesSupported(captures);
+  // Resolve the launcher identity before any capture side effect: an unverified Personal
+  // Team setup must fail here, while --list/--help and --validate-only stay self-contained.
+  appIdentity();
   const hasIos = captures.some((capture) => capture.device.platform === "ios");
   const hasAndroid = captures.some((capture) => capture.device.platform === "android");
   const metroHost = hasIos ? lanIpv4Address() : "127.0.0.1";
