@@ -1,4 +1,5 @@
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
@@ -110,6 +111,45 @@ it("generates separate Bonjour inputs for Debug and Release with the Expo dev la
     expect(target.buildPhases.map((phase: { comment: string }) => phase.comment)).not.toContain(
       "[Expo Dev Launcher] Strip Local Network Keys for Release",
     );
+  } finally {
+    await NodeFSP.rm(projectRoot, { recursive: true, force: true });
+  }
+});
+
+it("omits native Observe before Android autolinking unless EAS has a project ID", async () => {
+  const config = await loadConfig("production");
+  const plugin = "./plugins/withAndroidObserve.cjs";
+  expect(config.plugins).toContain(plugin);
+  const projectRoot = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "appshare-observe-"));
+  try {
+    NodeChildProcess.execFileSync("tar", [
+      "-xf",
+      require.resolve("expo/template.tgz"),
+      "--strip-components=1",
+      "-C",
+      projectRoot,
+      "package/android",
+    ]);
+    const settings = NodePath.join(projectRoot, "android/settings.gradle");
+    const original = await NodeFSP.readFile(settings, "utf8");
+    for (const [extra, configured] of [
+      [config.extra, false],
+      [{ eas: { projectId: "invalid" } }, false],
+      [{ eas: { projectId: NodeCrypto.randomUUID() } }, true],
+    ] as const) {
+      const patched = withPlugins({ ...config, extra, plugins: [], _internal: { projectRoot } }, [
+        require.resolve(plugin),
+      ]);
+      await compileModsAsync(patched, { projectRoot, platforms: ["android"] });
+      const contents = await NodeFSP.readFile(settings, "utf8");
+      if (configured) {
+        expect(contents).toBe(original);
+      } else {
+        expect(contents).toMatch(
+          /expoAutolinking\.exclude = .*"expo-observe"\]\nexpoAutolinking\.useExpoModules\(\)/,
+        );
+      }
+    }
   } finally {
     await NodeFSP.rm(projectRoot, { recursive: true, force: true });
   }
