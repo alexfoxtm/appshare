@@ -271,10 +271,6 @@
   "dfeb121b3d5b58c6": ["Actualiza AppShare en ", ["environment"]],
   "75468727bc97f171": ["Sin conexión con ", ["environment"]],
   "ef0966762e0bc8a2": ["No se puede acceder a ", ["host"]],
-  "af5b12bdf2165f3d": [
-    ["environment"],
-    " ejecuta una versión de AppShare que no puede abrir sus páginas de localhost en este dispositivo. Actualízala allí y vuelve a intentarlo."
-  ],
   "e0024a2eaf9b5531": [
     "Las páginas del localhost de ",
     ["environment"],
@@ -935,7 +931,6 @@
   "06f372b474ad4cc7": "Entorno sin conexión",
   "d499607681259951": "Vuelve a conectarte para cargar issues.",
   "9d4dd7d1d3c2c1bf": "Issues no disponibles",
-  "129754340233135d": "Actualiza el servidor de AppShare del entorno para explorar issues.",
   "a20baba0c6f9c47f": "Conectar un entorno",
   "6302509a41c43566": "Añade un entorno en Ajustes para explorar sus issues.",
   "ee07a37a7d4fa36f": "No se pudo cargar la página siguiente.",
@@ -7186,11 +7181,8 @@
     " para conectarte."
   ],
   "061db4286660c980": "Este dispositivo no tiene conexión",
-  "7ada273df5553bca": "Este dispositivo aún está cargando su inicio de sesión de relay",
   "bc1e9f13486ec3a5": [["host"], " está esperando a que alguien apruebe este dispositivo"],
-  "48914c27b7c236c1": [["host"], " ejecuta una versión antigua de AppShare"],
   "1264a8595d7f54c0": "El reloj de este dispositivo no está en hora",
-  "7f1fbbeca06af652": [["host"], " no está vinculado a tu cuenta de relay"],
   "a74cb03733de05dd": "relay devolvió un error",
   "9cb566bb725d2984": ["El túnel de ", ["host"], " aún se está configurando"],
   "57dea97fc7fb406f": ["relay no está activado en ", ["host"]],
@@ -7208,11 +7200,6 @@
   "5ec39810fe974f5c": ["relay no pudo acceder al túnel de ", ["host"]],
   "51ae508ed80acee6": ["AppShare en ", ["host"], " no aceptó este dispositivo"],
   "0bdc021cb93821d7": ["AppShare en ", ["host"], " no respondió"],
-  "bb54c41bcdcd711b": [
-    "En ",
-    ["host"],
-    ", revisa Ajustes > Compartir y acceso o ejecuta `t3 connect status`."
-  ],
   "b3fb340aca1c3cf1": "Conecta este dispositivo a internet. AppShare se vuelve a conectar solo.",
   "6c121f1343c70355": "Espera un momento. AppShare lo reintenta solo.",
   "50aa3d832d08ed63": "Si sigue esperando, recarga o reinicia AppShare en este dispositivo.",
@@ -7228,20 +7215,12 @@
     ["host"],
     ", abre Ajustes > Compartir y acceso y aprueba este dispositivo."
   ],
-  "f3e316ff9ac84c8f": [
-    "O ejecuta `t3 auth connect-device approve ",
-    ["code"],
-    "` en ",
-    ["host"],
-    "."
-  ],
   "2cdb53a074eaf3e2": ["Actualiza AppShare en ", ["host"], "."],
   "1bac9f2b328d0f1a": [
     "Activa la fecha y hora automáticas en este dispositivo y en ",
     ["host"],
     ", y vuelve a intentarlo."
   ],
-  "959db46811a67482": "Comprueba que este dispositivo ha iniciado sesión en la misma cuenta de relay que el host.",
   "08623649139481e8": ["En ", ["host"], ", abre Ajustes > Compartir y acceso y activa relay."],
   "5aa542d96a0586e4": "Espera un minuto. AppShare lo reintenta solo.",
   "da20a85d67fc4a71": "Espera unos minutos. AppShare lo reintenta solo.",
@@ -7336,7 +7315,6 @@
     ["host"],
     " manualmente; no puede actualizarse solo."
   ],
-  "eb5348123c451d7e": [["host"], " no volvió con una versión compatible de AppShare."],
   "967e098b5f1cd486": "Disponible",
   "e5178e2feb17b236": "Conectando...",
   "fc6c336587b4276a": "Esperando aprobación en el host",
@@ -7440,7 +7418,6 @@
   "d97bd3895f42af39": "El relay rechazó una prueba de vinculación de entorno caducada.",
   "ef1c3cc4ca798ef0": ["El relay rechazó la prueba de vinculación del entorno (", ["reason"], ")."],
   "f1d9007e232392b0": "El relay no tiene ningún vínculo activo para este entorno. Si se dio de baja de relay, vuelve a vincularlo en esa máquina.",
-  "8589743dd6d95593": "El túnel de relay del entorno aún se está configurando.",
   "7ce2293d65777d54": "Este entorno solo está vinculado para publicar la actividad de los agentes, así que no puede aceptar conexiones. En ese equipo, abre Ajustes > Compartir y acceso y activa relay.",
   "0185144978496216": ["El relay rechazó la solicitud de conexión al entorno (", ["reason"], ")."],
   "7862e9408c2e2094": "El relay rechazó la solicitud de conexión al entorno.",
@@ -7455,15 +7432,6 @@
     "."
   ],
   "0eb6b4d6d8d550e8": ["El relay no puede aprovisionar el endpoint gestionado (", ["reason"], ")."],
-  "9d908d3bc33e3492": [
-    "El relay rechazó el vínculo: esta cuenta ya tiene el máximo de ",
-    ["maxTunnels"],
-    " túneles gestionados. Desvincula un entorno o vincula una cuenta de pago de T3 Chat en los ajustes de tu cuenta de relay en la web o en el escritorio. Pro sube el límite predeterminado a ",
-    ["pro"],
-    " y Premier a ",
-    ["premier"],
-    "."
-  ],
   "393dd3ea657c1ffd": [
     "El relay rechazó el vínculo: esta cuenta ya tiene el máximo de ",
     ["maxTunnels"],
@@ -7478,7 +7446,6 @@
   "95690dfe04bff138": ["El relay encontró un error interno (", ["reason"], ")."],
   "451052f59781a678": "Se agotó el tiempo de espera del relay antes de terminar la solicitud (HTTP 504). Vuelve a intentarlo en unos minutos. Si sigue fallando, copia el ID de traza cuando lo informes.",
   "cd1b7f7fe4209f60": ["El relay devolvió un HTTP ", ["status"], " inesperado."],
-  "9aaa21da01497d8d": "Estuvo sin conexión un tiempo, así que se eliminó su túnel de relay. Inicia AppShare en ese equipo y actualízalo a la última versión para volver a conectar.",
   "2047a3b7ca77f365": "No se pudo cargar la clave de prueba DPoP del relay.",
   "9516251633488486": "Se agotó el tiempo del intercambio del token de acceso DPoP del relay.",
   "1860144bdea16f13": "Se agotó el tiempo al listar los entornos del relay.",
@@ -7533,10 +7500,7 @@
   "33a1468c910c1c59": "Se agotó el tiempo al obtener el token de sesión de relay.",
   "8d8c6560ae7c6983": "El token de sesión de relay no está disponible.",
   "5dcd1920bf4390e5": "Inicia sesión en relay antes de dar de baja un entorno.",
-  "90eecee7de5a621f": "Inicia sesión en relay antes de vincular T3 Chat.",
-  "165d0f587b040a74": "Inicia sesión en relay antes de desvincular T3 Chat.",
   "4ab74e5b04bcbbdb": "Inicia sesión en relay antes de cargar los datos del relay.",
-  "f50c2c167df8c59e": "No se pudieron cargar los datos de relay.",
   "3d04fa76db44a4c8": ["Esta conexión requiere ", ["scope"], "."],
   "849d98121b8e81c5": [["host"], " no está conectado."],
   "0521142bfed308ba": [
@@ -11145,11 +11109,6 @@
   "ce40c21be0818962": "Copia el ID de traza",
   "c084c4ddc415080e": ["Copiar ID de traza ", ["traceId"]],
   "5cfe84c84ebab779": ["Conectar con ", ["environment"]],
-  "063bcb497a48e505": [
-    "Crea un código de emparejamiento en ",
-    ["environment"],
-    ", en sus Ajustes → Compartir y acceso o con `t3 auth pairing create`, e introdúcelo aquí."
-  ],
   "7faad0b047fe4aa9": "Escanear código QR",
   "b39cfcc77695cca9": "O introdúcelo",
   "5aecefdf7630f733": "Toca para escanear",
@@ -11266,7 +11225,6 @@
   ],
   "93eb8ae0bf209025": "Leyendo el registro de fallos…",
   "4429ccae147b2b2f": "Pega el informe en una incidencia de GitHub. Contiene la versión de la app, el mensaje de error de JavaScript y la pila de componentes. Los mensajes de error pueden citar valores de la app, así que revísalo antes de compartirlo.",
-  "58df920ec2681250": "Cuando la app falla o encuentra un error, envía al equipo de AppShare el mensaje de error, la traza de la pila, la versión de la app y el modelo y la versión del sistema del dispositivo. Cada inicio también envía tiempos de arranque. Los informes llevan un ID aleatorio para esta instalación.",
   "1dd993097b000338": "No se pudo mostrar el diff",
   "9f5803fbf9c4c9f2": "Prueba a cargar de nuevo la vista del diff.",
   "6303d25312581389": "Reintentar diff",
@@ -14255,5 +14213,14 @@
   "b66e14ee54c67c2b": "En Ajustes, abre AppShare → Permisos → Dispositivos cercanos → Permitir. Luego toca Buscar Macs cercanos.",
   "973fd2716e0d81ae": "En Ajustes, activa Red local para AppShare. Luego toca Buscar Macs cercanos.",
   "13b977e630eb5b89": "Escanear QR de AppShare Network",
-  "c8323e65ff0beaef": "4. Confirma que los dígitos coinciden en ambos dispositivos y luego toca tu Mac guardado para empezar a ver la pantalla."
+  "c8323e65ff0beaef": "4. Confirma que los dígitos coinciden en ambos dispositivos y luego toca tu Mac guardado para empezar a ver la pantalla.",
+  "1fc42bf7f95925a4": "Rosa",
+  "e46b25843db86fc9": "Este Mac no puede abrir una sesión de espacio de trabajo en AppShare.",
+  "3fa79153f47677fb": [
+    "En ",
+    [
+      "host"
+    ],
+    ", comprueba que esté activada la función de compartir en AppShare."
+  ]
 }

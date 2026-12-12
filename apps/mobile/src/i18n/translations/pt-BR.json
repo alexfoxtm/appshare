@@ -271,10 +271,6 @@
   "dfeb121b3d5b58c6": ["Atualize o AppShare em ", ["environment"]],
   "75468727bc97f171": ["Sem conexão com ", ["environment"]],
   "ef0966762e0bc8a2": ["Não é possível acessar ", ["host"]],
-  "af5b12bdf2165f3d": [
-    ["environment"],
-    " executa uma versão do AppShare que não consegue abrir as páginas de localhost dele neste dispositivo. Atualize-o lá e tente novamente."
-  ],
   "e0024a2eaf9b5531": [
     "As páginas do localhost de ",
     ["environment"],
@@ -935,7 +931,6 @@
   "06f372b474ad4cc7": "Ambiente offline",
   "d499607681259951": "Reconecte para carregar as issues.",
   "9d4dd7d1d3c2c1bf": "Issues indisponíveis",
-  "129754340233135d": "Atualize o servidor do AppShare do ambiente para navegar pelas issues.",
   "a20baba0c6f9c47f": "Conectar um ambiente",
   "6302509a41c43566": "Adicione um ambiente em Configurações para navegar pelas issues dele.",
   "ee07a37a7d4fa36f": "Falha ao carregar a próxima página.",
@@ -7170,11 +7165,8 @@
     " para se conectar."
   ],
   "061db4286660c980": "Este dispositivo está offline",
-  "7ada273df5553bca": "Este dispositivo ainda está carregando o login do relay",
   "bc1e9f13486ec3a5": [["host"], " está aguardando alguém aprovar este dispositivo"],
-  "48914c27b7c236c1": [["host"], " usa uma versão antiga do AppShare"],
   "1264a8595d7f54c0": "O relógio deste dispositivo está errado",
-  "7f1fbbeca06af652": [["host"], " não está vinculado à sua conta do relay"],
   "a74cb03733de05dd": "O relay retornou um erro",
   "9cb566bb725d2984": ["O túnel de ", ["host"], " ainda está sendo configurado"],
   "57dea97fc7fb406f": ["O relay não está ativado em ", ["host"]],
@@ -7192,11 +7184,6 @@
   "5ec39810fe974f5c": ["O relay não conseguiu acessar o túnel de ", ["host"]],
   "51ae508ed80acee6": ["O AppShare em ", ["host"], " não aceitou este dispositivo"],
   "0bdc021cb93821d7": ["O AppShare em ", ["host"], " não respondeu"],
-  "bb54c41bcdcd711b": [
-    "Em ",
-    ["host"],
-    ", verifique Configurações > Compartilhamento e acesso ou execute `t3 connect status`."
-  ],
   "b3fb340aca1c3cf1": "Conecte este dispositivo à internet. O AppShare se reconecta sozinho.",
   "6c121f1343c70355": "Aguarde um momento. O AppShare tenta novamente sozinho.",
   "50aa3d832d08ed63": "Se continuar aguardando, recarregue ou reinicie o AppShare neste dispositivo.",
@@ -7212,20 +7199,12 @@
     ["host"],
     ", abra Configurações > Compartilhamento e acesso e aprove este dispositivo."
   ],
-  "f3e316ff9ac84c8f": [
-    "Ou execute `t3 auth connect-device approve ",
-    ["code"],
-    "` em ",
-    ["host"],
-    "."
-  ],
   "2cdb53a074eaf3e2": ["Atualize o AppShare em ", ["host"], "."],
   "1bac9f2b328d0f1a": [
     "Ative data e hora automáticas neste dispositivo e em ",
     ["host"],
     " e tente novamente."
   ],
-  "959db46811a67482": "Verifique se este dispositivo está conectado à mesma conta do relay que o host.",
   "08623649139481e8": [
     "Em ",
     ["host"],
@@ -7320,7 +7299,6 @@
     ["host"],
     " manualmente; ele não consegue se atualizar sozinho."
   ],
-  "eb5348123c451d7e": [["host"], " não voltou em uma versão compatível do AppShare."],
   "967e098b5f1cd486": "Disponível",
   "e5178e2feb17b236": "Conectando...",
   "fc6c336587b4276a": "Aguardando aprovação no host",
@@ -7420,7 +7398,6 @@
   "d97bd3895f42af39": "O relay rejeitou uma prova de vínculo de ambiente expirada.",
   "ef1c3cc4ca798ef0": ["O relay rejeitou a prova de vínculo do ambiente (", ["reason"], ")."],
   "f1d9007e232392b0": "O relay não tem vínculo ativo para este ambiente. Se ele foi removido do relay, vincule-o novamente naquela máquina.",
-  "8589743dd6d95593": "O túnel do relay do ambiente ainda está sendo configurado.",
   "7ce2293d65777d54": "Este ambiente está vinculado apenas para publicar a atividade dos agentes, então não aceita conexões. Naquele computador, abra Configurações > Compartilhamento e acesso e ative o relay.",
   "0185144978496216": ["O relay rejeitou a solicitação de conexão do ambiente (", ["reason"], ")."],
   "7862e9408c2e2094": "O relay rejeitou a solicitação de conexão do ambiente.",
@@ -7439,15 +7416,6 @@
     ["reason"],
     ")."
   ],
-  "9d908d3bc33e3492": [
-    "O relay recusou o vínculo: esta conta já atingiu o máximo de ",
-    ["maxTunnels"],
-    " túneis gerenciados. Desvincule um ambiente ou vincule uma conta paga do T3 Chat nas configurações da sua conta do relay na web ou no desktop. O Pro aumenta o limite padrão para ",
-    ["pro"],
-    " e o Premier para ",
-    ["premier"],
-    "."
-  ],
   "393dd3ea657c1ffd": [
     "O relay recusou o vínculo: esta conta já atingiu o máximo de ",
     ["maxTunnels"],
@@ -7462,7 +7430,6 @@
   "95690dfe04bff138": ["O relay encontrou um erro interno (", ["reason"], ")."],
   "451052f59781a678": "O relay atingiu o tempo limite antes de concluir a solicitação (HTTP 504). Tente novamente em alguns minutos. Se continuar falhando, copie o ID de rastreamento ao relatar o problema.",
   "cd1b7f7fe4209f60": ["O relay retornou um HTTP ", ["status"], " inesperado."],
-  "9aaa21da01497d8d": "Ficou offline por um tempo, então o túnel do relay foi removido. Inicie o AppShare naquele computador e atualize-o para a versão mais recente para reconectar.",
   "2047a3b7ca77f365": "Não foi possível carregar a chave de prova DPoP do relay.",
   "9516251633488486": "A troca do token de acesso DPoP do relay atingiu o tempo limite.",
   "1860144bdea16f13": "A listagem de ambientes do relay atingiu o tempo limite.",
@@ -7517,10 +7484,7 @@
   "33a1468c910c1c59": "Tempo esgotado ao obter o token de sessão do relay.",
   "8d8c6560ae7c6983": "O token de sessão do relay não está disponível.",
   "5dcd1920bf4390e5": "Entre no relay antes de cancelar o registro de um ambiente.",
-  "90eecee7de5a621f": "Entre no relay antes de vincular o T3 Chat.",
-  "165d0f587b040a74": "Entre no relay antes de desvincular o T3 Chat.",
   "4ab74e5b04bcbbdb": "Entre no relay antes de carregar os dados do relay.",
-  "f50c2c167df8c59e": "Não foi possível carregar os dados do relay.",
   "3d04fa76db44a4c8": ["Esta conexão exige ", ["scope"], "."],
   "849d98121b8e81c5": [["host"], " não está conectado."],
   "0521142bfed308ba": [
@@ -11129,11 +11093,6 @@
   "ce40c21be0818962": "Copia o ID do trace",
   "c084c4ddc415080e": ["Copiar ID do trace ", ["traceId"]],
   "5cfe84c84ebab779": ["Conectar a ", ["environment"]],
-  "063bcb497a48e505": [
-    "Crie um código de pareamento em ",
-    ["environment"],
-    ", em Configurações → Compartilhamento e acesso ou com `t3 auth pairing create`, e insira-o aqui."
-  ],
   "7faad0b047fe4aa9": "Escanear QR code",
   "b39cfcc77695cca9": "Ou digite",
   "5aecefdf7630f733": "Toque para escanear",
@@ -11249,7 +11208,6 @@
   ],
   "93eb8ae0bf209025": "Lendo log de falhas…",
   "4429ccae147b2b2f": "Cole o relatório em uma issue do GitHub. Ele contém a versão do app, a mensagem de erro do JavaScript e a pilha de componentes. As mensagens de erro podem citar valores do app, então revise antes de compartilhar.",
-  "58df920ec2681250": "Quando o app falha ou encontra um erro, ele envia a mensagem de erro, o stack trace, a versão do app e o modelo e a versão do sistema do dispositivo à equipe do AppShare. Cada inicialização também envia os tempos de inicialização. Os relatórios levam um ID aleatório desta instalação.",
   "1dd993097b000338": "Não foi possível exibir o diff",
   "9f5803fbf9c4c9f2": "Tente carregar a visualização do diff novamente.",
   "6303d25312581389": "Tentar o diff novamente",
@@ -14235,5 +14193,14 @@
   "b66e14ee54c67c2b": "Em Ajustes, abra AppShare → Permissões → Dispositivos próximos → Permitir. Depois, toque em Buscar Macs próximos.",
   "973fd2716e0d81ae": "Em Ajustes, ative Rede local para o AppShare. Depois, toque em Buscar Macs próximos.",
   "13b977e630eb5b89": "Escanear QR do AppShare Network",
-  "c8323e65ff0beaef": "4. Confirme que os dígitos coincidem nos dois dispositivos e toque no seu Mac salvo para começar a ver a tela."
+  "c8323e65ff0beaef": "4. Confirme que os dígitos coincidem nos dois dispositivos e toque no seu Mac salvo para começar a ver a tela.",
+  "1fc42bf7f95925a4": "Rosa",
+  "e46b25843db86fc9": "Este Mac não pode abrir uma sessão de espaço de trabalho no AppShare.",
+  "3fa79153f47677fb": [
+    "Em ",
+    [
+      "host"
+    ],
+    ", confira se o compartilhamento está ativado no AppShare."
+  ]
 }

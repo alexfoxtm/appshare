@@ -274,10 +274,6 @@
   "dfeb121b3d5b58c6": ["Uppdatera AppShare på ", ["environment"]],
   "75468727bc97f171": ["Inte ansluten till ", ["environment"]],
   "ef0966762e0bc8a2": ["Kan inte nå ", ["host"]],
-  "af5b12bdf2165f3d": [
-    ["environment"],
-    " kör en version av AppShare som inte kan öppna sina localhost-sidor på den här enheten. Uppdatera den där och försök sedan igen."
-  ],
   "e0024a2eaf9b5531": [
     "Sidor på localhost i ",
     ["environment"],
@@ -929,7 +925,6 @@
   "06f372b474ad4cc7": "Miljön är offline",
   "d499607681259951": "Anslut igen för att läsa in ärenden.",
   "9d4dd7d1d3c2c1bf": "Ärenden är inte tillgängliga",
-  "129754340233135d": "Uppdatera miljöns AppShare-server för att bläddra bland ärenden.",
   "a20baba0c6f9c47f": "Anslut en miljö",
   "6302509a41c43566": "Lägg till en miljö i Inställningar för att bläddra bland dess ärenden.",
   "ee07a37a7d4fa36f": "Nästa sida misslyckades.",
@@ -7151,11 +7146,8 @@
     " för att ansluta."
   ],
   "061db4286660c980": "Den här enheten är offline",
-  "7ada273df5553bca": "Den här enheten läser fortfarande in sin relay-inloggning",
   "bc1e9f13486ec3a5": [["host"], " väntar på att någon ska godkänna den här enheten"],
-  "48914c27b7c236c1": [["host"], " kör en äldre AppShare"],
   "1264a8595d7f54c0": "Den här enhetens klocka går fel",
-  "7f1fbbeca06af652": [["host"], " är inte länkad till ditt relay-konto"],
   "a74cb03733de05dd": "relay returnerade ett fel",
   "9cb566bb725d2984": ["Tunneln för ", ["host"], " håller fortfarande på att konfigureras"],
   "57dea97fc7fb406f": ["relay är inte aktiverat för ", ["host"]],
@@ -7173,11 +7165,6 @@
   "5ec39810fe974f5c": ["relay kunde inte nå tunneln för ", ["host"]],
   "51ae508ed80acee6": ["AppShare på ", ["host"], " godtog inte den här enheten"],
   "0bdc021cb93821d7": ["AppShare på ", ["host"], " svarade inte"],
-  "bb54c41bcdcd711b": [
-    "Öppna Inställningar > Delning och åtkomst på ",
-    ["host"],
-    " eller kör `t3 connect status`."
-  ],
   "b3fb340aca1c3cf1": "Anslut den här enheten till internet. AppShare återansluter av sig själv.",
   "6c121f1343c70355": "Vänta en stund. AppShare försöker igen av sig själv.",
   "50aa3d832d08ed63": "Om den fortsätter att vänta, läs in igen eller starta om AppShare på den här enheten.",
@@ -7193,20 +7180,12 @@
     ["host"],
     " och godkänn den här enheten."
   ],
-  "f3e316ff9ac84c8f": [
-    "Eller kör `t3 auth connect-device approve ",
-    ["code"],
-    "` på ",
-    ["host"],
-    "."
-  ],
   "2cdb53a074eaf3e2": ["Uppdatera AppShare på ", ["host"], "."],
   "1bac9f2b328d0f1a": [
     "Aktivera automatiskt datum och tid på den här enheten och på ",
     ["host"],
     " och försök sedan igen."
   ],
-  "959db46811a67482": "Kontrollera att den här enheten är inloggad på samma relay-konto som värden.",
   "08623649139481e8": [
     "Öppna Inställningar > Delning och åtkomst på ",
     ["host"],
@@ -7305,7 +7284,6 @@
     ["host"],
     " manuellt; det kan inte uppdatera sig självt."
   ],
-  "eb5348123c451d7e": [["host"], " kom inte tillbaka med en kompatibel version av AppShare."],
   "967e098b5f1cd486": "Tillgänglig",
   "e5178e2feb17b236": "Ansluter...",
   "fc6c336587b4276a": "Väntar på godkännande på värden",
@@ -7397,7 +7375,6 @@
   "d97bd3895f42af39": "Reläet avvisade ett utgånget bevis för miljölänken.",
   "ef1c3cc4ca798ef0": ["Reläet avvisade beviset för miljölänken (", ["reason"], ")."],
   "f1d9007e232392b0": "Reläet har ingen aktiv länk för den här miljön. Om den avregistrerades från relay, länka den igen på den datorn.",
-  "8589743dd6d95593": "Miljöns relay-tunnel håller fortfarande på att konfigureras.",
   "7ce2293d65777d54": "Den här miljön är bara länkad för att publicera agentaktivitet, så den kan inte ta emot anslutningar. Öppna Inställningar > Delning och åtkomst på den datorn och aktivera relay.",
   "0185144978496216": ["Reläet avvisade miljöns anslutningsbegäran (", ["reason"], ")."],
   "7862e9408c2e2094": "Reläet avvisade miljöns anslutningsbegäran.",
@@ -7412,15 +7389,6 @@
     "."
   ],
   "0eb6b4d6d8d550e8": ["Reläet kan inte etablera den hanterade slutpunkten (", ["reason"], ")."],
-  "9d908d3bc33e3492": [
-    "Reläet nekade länken: kontot har redan sitt maximala antal på ",
-    ["maxTunnels"],
-    " hanterade tunnlar. Ta bort länken till en miljö, eller länka ett betalt T3 Chat-konto i kontoinställningarna för relay på webben eller i skrivbordsappen. Pro höjer standardgränsen till ",
-    ["pro"],
-    " och Premier till ",
-    ["premier"],
-    "."
-  ],
   "393dd3ea657c1ffd": [
     "Reläet nekade länken: kontot har redan sitt maximala antal på ",
     ["maxTunnels"],
@@ -7435,7 +7403,6 @@
   "95690dfe04bff138": ["Reläet råkade ut för ett internt fel (", ["reason"], ")."],
   "451052f59781a678": "Reläet fick timeout innan begäran var klar (HTTP 504). Försök igen om några minuter. Om det fortsätter att misslyckas, kopiera spårnings-ID:t när du rapporterar det.",
   "cd1b7f7fe4209f60": ["Reläet returnerade en oväntad HTTP ", ["status"], "."],
-  "9aaa21da01497d8d": "Har varit offline ett tag, så dess relay-tunnel togs bort. Starta AppShare på den datorn och uppdatera till den senaste versionen för att återansluta.",
   "2047a3b7ca77f365": "Kunde inte läsa in reläets DPoP-bevisnyckel.",
   "9516251633488486": "Tidsgränsen nåddes vid utbyte av reläets DPoP-åtkomsttoken.",
   "1860144bdea16f13": "Tidsgränsen nåddes vid listning av reläets miljöer.",
@@ -7490,10 +7457,7 @@
   "33a1468c910c1c59": "Tidsgränsen nåddes när sessionstoken för relay skulle hämtas.",
   "8d8c6560ae7c6983": "Sessionstoken för relay är inte tillgänglig.",
   "5dcd1920bf4390e5": "Logga in på relay innan du avregistrerar en miljö.",
-  "90eecee7de5a621f": "Logga in på relay innan du länkar T3 Chat.",
-  "165d0f587b040a74": "Logga in på relay innan du tar bort länken till T3 Chat.",
   "4ab74e5b04bcbbdb": "Logga in på relay innan du läser in reläets data.",
-  "f50c2c167df8c59e": "Kunde inte läsa in data från relay.",
   "3d04fa76db44a4c8": ["Den här anslutningen kräver ", ["scope"], "."],
   "849d98121b8e81c5": [["host"], " är inte ansluten."],
   "0521142bfed308ba": [
@@ -11060,11 +11024,6 @@
   "ce40c21be0818962": "Kopierar spårnings-id:t",
   "c084c4ddc415080e": ["Kopiera spårnings-id ", ["traceId"]],
   "5cfe84c84ebab779": ["Anslut till ", ["environment"]],
-  "063bcb497a48e505": [
-    "Skapa en parkopplingskod på ",
-    ["environment"],
-    ", i dess Inställningar → Delning och åtkomst eller med `t3 auth pairing create`, och ange den här."
-  ],
   "7faad0b047fe4aa9": "Skanna QR-kod",
   "b39cfcc77695cca9": "Eller ange den",
   "5aecefdf7630f733": "Tryck för att skanna",
@@ -11181,7 +11140,6 @@
   ],
   "93eb8ae0bf209025": "Läser kraschloggen…",
   "4429ccae147b2b2f": "Klistra in rapporten i ett GitHub-ärende. Den innehåller appversionen, JavaScript-felmeddelandet och komponentstacken. Felmeddelanden kan citera värden från appen, så läs igenom den innan du delar den.",
-  "58df920ec2681250": "När appen kraschar eller stöter på ett fel skickas felmeddelandet, stackspårningen, appversionen samt enhetsmodell och OS-version till AppShare-teamet. Varje start skickar också starttider. Rapporterna har ett slumpmässigt id för den här installationen.",
   "1dd993097b000338": "Kunde inte visa diffen",
   "9f5803fbf9c4c9f2": "Försök läsa in diff-vyn igen.",
   "6303d25312581389": "Försök med diffen igen",
@@ -14093,5 +14051,14 @@
   "b66e14ee54c67c2b": "Öppna AppShare → Behörigheter → Enheter i närheten → Tillåt i Inställningar. Tryck sedan på Sök efter Mac-datorer i närheten.",
   "973fd2716e0d81ae": "Slå på Lokalt nätverk för AppShare i Inställningar. Tryck sedan på Sök efter Mac-datorer i närheten.",
   "13b977e630eb5b89": "Skanna QR-koden från AppShare Network",
-  "c8323e65ff0beaef": "4. Bekräfta att siffrorna stämmer på båda enheterna och tryck sedan på din sparade Mac för att börja visa skärmen."
+  "c8323e65ff0beaef": "4. Bekräfta att siffrorna stämmer på båda enheterna och tryck sedan på din sparade Mac för att börja visa skärmen.",
+  "1fc42bf7f95925a4": "Ros",
+  "e46b25843db86fc9": "Den här Macen kan inte öppna en session för arbetsytan i AppShare.",
+  "3fa79153f47677fb": [
+    "Kontrollera att delning är aktiverad i AppShare på ",
+    [
+      "host"
+    ],
+    "."
+  ]
 }

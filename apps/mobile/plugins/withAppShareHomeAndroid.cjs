@@ -1,4 +1,4 @@
-const { withSettingsGradle, withAppBuildGradle } = require("expo/config-plugins");
+const { withSettingsGradle, withAppBuildGradle, withAndroidStyles } = require("expo/config-plugins");
 
 function inject(config, anchor, code) {
   const file = config.modResults;
@@ -13,6 +13,24 @@ function inject(config, anchor, code) {
 module.exports = function withAppShareHomeAndroid(config, { enabled }) {
   if (typeof enabled !== "boolean" || (enabled && config.android?.package !== "dev.appshare.android.debug")) {
     throw new Error("Invalid AppShare Home selection.");
+  }
+  if (enabled) {
+    // Screens positions the capped sheet within the current display or hinge pane.
+    // Material's side insets otherwise overwrite that offset after measurement.
+    config = withAndroidStyles(config, (mod) => {
+      const resources = mod.modResults.resources;
+      const modal = "Widget.Material3.BottomSheet.Modal";
+      resources.style = (resources.style ?? []).filter((style) => style.$?.name !== modal);
+      resources.style.push({
+        $: { name: modal, parent: "Widget.Material3.BottomSheet" },
+        item: [
+          { _: "@dimen/m3_bottom_sheet_modal_elevation", $: { name: "android:elevation" } },
+          { _: "false", $: { name: "marginLeftSystemWindowInsets" } },
+          { _: "false", $: { name: "marginRightSystemWindowInsets" } },
+        ],
+      });
+      return mod;
+    });
   }
   const live = enabled && process.env.APPSHARE_HOME_MIRROR === "1";
   const settings = `
