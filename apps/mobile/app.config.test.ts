@@ -72,7 +72,10 @@ it("generates separate Bonjour inputs for Debug and Release with the Expo dev la
     ]);
     const plugin = "./plugins/withIosBonjourBuildConfigurations.cjs";
     expect(config.plugins).toContain(plugin);
+    const camera = config.plugins?.find((entry) => Array.isArray(entry) && entry[0] === "expo-camera");
+    if (!Array.isArray(camera)) throw new Error("Missing camera configuration");
     const patched = withPlugins({ ...config, plugins: [], _internal: { projectRoot } }, [
+      [require.resolve("expo-camera/app.plugin"), camera[1]],
       require.resolve(plugin),
       require.resolve("expo-dev-client/app.plugin"),
     ]);
@@ -98,6 +101,9 @@ it("generates separate Bonjour inputs for Debug and Release with the Expo dev la
     const { Debug, Release } = Object.fromEntries(plists);
     expect(Debug.NSBonjourServices).toEqual(["_appshare._tcp", "_expo._tcp"]);
     expect(Release).toEqual({ ...Debug, NSBonjourServices: ["_appshare._tcp"] });
+    expect(Release.AppSharePairingEnabled).toBe(true);
+    expect(Release.AppShareMirrorLiveEnabled).toBe(true);
+    expect(Release.NSCameraUsageDescription).toContain("scan pairing QR codes");
     expect(Release.NSLocalNetworkUsageDescription).toBe(
       "Allow AppShare to find and connect to your paired Mac on your local network.",
     );

@@ -330,7 +330,88 @@ struct MirrorOwnedLinkProbe {
     check(timeoutLink.closes == 1, "Closed timeout published after one close")
   }
 
+  private static let waiting = #"{"macName":"Fixture","windows":[],"active":{"none":{}},"scopedWindow":true,"pointerTilt":1}"#
+  private static let offered = #"{"macName":"Fixture","windows":[],"active":{"none":{}},"scopedWindow":true,"viewerModes":{"generation":"11111111-1111-4111-8111-111111111111","offered":["mirror","windows"]}}"#
+
+  private static func viewOnlyAdmission() async throws {
+    let session = MirrorSession(viewOnly: true)
+    let transport = FakeTransport()
+    session.transport = transport
+    var bindings: [MirrorSession.PictureGrant] = []
+    check(session.installPictureBinding { grant in
+      if let grant { bindings.append(grant) }
+      return true
+    }, "Install picture binding")
+    let token = try session.prepareRoute(macId: "A")
+    _ = try await session.connectRoute(macId: "A", attempt: token)
+    let link = transport.links[0]
+    link.list(waiting)
+    link.receive(MirrorInbound(owner: link.owner, kind: .macInfo, payload: Data()))
+    link.list(waiting)
+    check(session.ownerToken == token && session.sources == .init(), "Repeated catalogs keep the owner without an offer")
+    let early = Task { try await session.shareScreen(displayId: nil) }
+    check(await errorCode(early) == "notOffered", "Waiting grants nothing")
+    link.list(offered)
+    check(session.sources == .init(screenOffered: true), "Default screen only")
+    let control = Task { try await session.shareScreen(displayId: nil, control: true) }
+    check(await errorCode(control) == "notOffered", "No Control")
+    check(link.attempts.isEmpty && bindings.isEmpty, "No automatic action")
+    let start = Task { try await session.shareScreen(displayId: nil, expectedOwner: token) }
+    await link.attempted.wait()
+    check(link.writes.map { $0.0 } == [.viewerModeRequest], "One explicit kind 216")
+    let request = try JSONSerialization.jsonObject(with: link.writes[0].1!) as? NSDictionary
+    check(request == ["generation": "11111111-1111-4111-8111-111111111111", "mode": "mirror", "control": false],
+      "View only, no display")
+    link.list(offer(2))
+    let grant = session.pictureGrant(owner: link.owner)!
+    check(bindings == [grant] && grant.scope == picture && !session.sources.canControl, "Only the host's picture grant")
+    check(session.surfaceAccepted(grant, sequence: 1, size: size), "Current picture accepted")
+    try await start.value
+    link.list(waiting)
+    check(session.ownerToken == nil && link.attempts == [.viewerModeRequest], "Running withdrawal retires the owner")
+    await link.closeFinished.wait()
+  }
+
+  private static func viewOnlyRefusal() async throws {
+    var now = ContinuousClock.now + .seconds(3600)
+    let session = MirrorSession(viewOnly: true, offerNow: { now })
+    let transport = FakeTransport()
+    session.transport = transport
+    let first = try session.prepareRoute(macId: "A")
+    _ = try await session.connectRoute(macId: "A", attempt: first)
+    let old = transport.links[0]
+    old.list(waiting)
+    await session.releaseRoute(first)
+    let second = try session.prepareRoute(macId: "A")
+    _ = try await session.connectRoute(macId: "A", attempt: second)
+    let link = transport.links[1]
+    link.list(waiting)
+    now += .seconds(2)
+    link.list(waiting)
+    now += .seconds(1)
+    check(!session.expireOfferWait(owner: old.owner), "Stale expiry cannot retire the replacement")
+    old.list(offered)
+    check(session.ownerToken == second && !session.sources.screenOffered, "Old offer ignored")
+    link.list(offered)
+    check(session.ownerToken == nil && !session.sources.screenOffered, "Late offer cannot outrun the original deadline")
+    await link.closeFinished.wait()
+
+    let malformed = waiting.dropLast() + #","viewerModes":null}"#
+    for messages in [[String(malformed)], [offered, waiting], [waiting]] {
+      _ = try await session.connect(macId: "A", macName: "A")
+      let current = transport.links.last!
+      for message in messages { current.list(message) }
+      now += .seconds(3)
+      let expired = session.expireOfferWait(owner: current.owner)
+      check(expired == (messages == [waiting]) && session.ownerToken == nil, "Only pre-offer catalogs may wait")
+      await current.closeFinished.wait()
+    }
+    check(transport.links.allSatisfy { $0.attempts.isEmpty && $0.closes == 1 }, "No stale writes or leaked links")
+  }
+
   static func main() async throws {
+    try await viewOnlyAdmission()
+    try await viewOnlyRefusal()
     try await mainPath()
     try await failurePath()
     print("OWNED LINK PROBE: \(assertions) assertions passed in main and failure cases")

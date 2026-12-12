@@ -167,6 +167,9 @@ const config: ExpoConfig = {
     },
     infoPlist: {
       AppShareDefaultKeychainGroup: iosKeychainGroup,
+      ...(APP_VARIANT === "production" && !isIosPersonalTeamBuild
+        ? { AppSharePairingEnabled: true, AppShareMirrorLiveEnabled: true }
+        : {}),
       UISupportedInterfaceOrientations: [
         "UIInterfaceOrientationPortrait",
         "UIInterfaceOrientationLandscapeLeft",

@@ -87,7 +87,7 @@ enum DeviceIdentity {
     /// live bridge, just before TLS: a failed attempt must not mint a key.
     /// Any other failed read (device locked, Keychain refusing for a moment)
     /// throws, and never makes a second key under the tag.
-    static func loadOrCreate() throws -> RemoteIdentity {
+    static func loadOrCreate(beforeCreate: () -> Void = {}) throws -> RemoteIdentity {
         lock.lock(); defer { lock.unlock() }
         if let cached { return cached }
         let (stored, answer) = read(tag)
@@ -99,6 +99,8 @@ enum DeviceIdentity {
             cached = identity
             return identity
         case .make:
+            // A previously locked Keychain may only now have proved the old key absent.
+            beforeCreate()
             let key = try makeKey()
             guard let identity = RemoteIdentity(privateKey: key) else {
                 throw IdentityError(description: "the key couldn't make a certificate")

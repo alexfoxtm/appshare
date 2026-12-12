@@ -1,7 +1,7 @@
 /**
  * The display popover: an anchored card in the in-window `OverlayPortal`.
  *
- * Sections in order: Screens (one card per display), Window (current, then
+ * Sections in order: Screens (named or default), Window (current, then
  * siblings, then "Share a window…" with a Sheet pager), Spaces (only from a
  * native capability, ownership and a valid current host offer), and the
  * iOS-only "Split at fold" toggle while the crease reports no angle. The
@@ -21,6 +21,7 @@
  * so a pick, a late native callback or a reopened chooser cannot steal focus.
  */
 
+import { useGT } from "gt-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef } from "react";
 import {
   AccessibilityInfo,
@@ -82,7 +83,7 @@ export function MirrorDisplayPopover(props: {
   readonly onSelectSpace?: (
     request: MirrorSpaceRequest,
   ) => MirrorSpaceAdmission | Promise<MirrorSpaceAdmission>;
-  readonly onShareScreen: (displayId: string) => void;
+  readonly onShareScreen: (displayId?: string) => void;
   readonly onShareWindowId: (windowId: number) => void;
   readonly onShareWindowChoice: (opts: { offerId: string; choiceId: string }) => void;
   readonly requestWindowChoices: (opts?: {
@@ -97,6 +98,8 @@ export function MirrorDisplayPopover(props: {
   readonly isOpeningLive: () => boolean;
   readonly onClose: () => void;
 }) {
+  const gt = useGT();
+  const startScreenMirrorLabel = gt`Start screen mirror`;
   const insets = useSafeAreaInsets();
   const [chooserOpen, setChooserOpen] = useState(false);
   /** Focus returns here, not to the stage, when the chooser closes. */
@@ -203,6 +206,9 @@ export function MirrorDisplayPopover(props: {
   // dismissal, so the sheet's own close stays the one path.
 
   const chooserId = chooserIdRef.current;
+  const screen = props.sources.screen;
+  const showDefaultScreenAction =
+    screen.displays.length === 0 && props.currentDisplayId === undefined;
 
   return (
     <OverlayPortal>
@@ -247,12 +253,25 @@ export function MirrorDisplayPopover(props: {
             </AppText>
           ) : (
             <View className="gap-4">
-              {props.sources.screen.offered ? (
+              {screen.offered && (screen.displays.length > 0 || showDefaultScreenAction) ? (
                 <View className="gap-2">
                   <AppText className="px-2 text-xs font-t3-bold uppercase text-foreground-muted">
                     Screens
                   </AppText>
-                  {props.sources.screen.displays.map((display) => {
+                  {showDefaultScreenAction ? (
+                    <RowPressable
+                      accessibilityRole="button"
+                      accessibilityLabel={startScreenMirrorLabel}
+                      disabled={props.disabled}
+                      onPress={() => props.onShareScreen()}
+                      className="items-center rounded-2xl border border-border px-4 py-3"
+                    >
+                      <AppText className="text-base font-t3-medium text-foreground">
+                        {startScreenMirrorLabel}
+                      </AppText>
+                    </RowPressable>
+                  ) : null}
+                  {screen.displays.map((display) => {
                     const selected = display.id === props.currentDisplayId;
                     return (
                       <RowPressable

@@ -41,6 +41,9 @@ export function appShareIdentityForEntry(
 /** How the catalog's saved identity compares with the native saved Mac record. */
 export type AppShareScanRecordMatch = "matched" | "missing" | "mismatch";
 
+// Home-only Macs have no Network peer. Only a pairing producer's node ID can match.
+const APPSHARE_PEER = /^[0-9A-Za-z_-]{1,128}$/;
+
 /**
  * Classifies the catalog entry against the native saved Mac records. The peer
  * must be saved, and its Mac id must be the one the pairing pin produced; a
@@ -51,7 +54,7 @@ export function scanRecordMatches(
   macs: ReadonlyArray<AppShare.AppShareMacRecord>,
 ): AppShareScanRecordMatch {
   const identity = appShareIdentityForEntry(entry);
-  if (identity === null) return "missing";
+  if (identity === null || !APPSHARE_PEER.test(identity.peer)) return "missing";
   const record = macs.find((candidate) => candidate.peer === identity.peer);
   if (record === undefined) return "missing";
   return record.macId === identity.appId ? "matched" : "mismatch";

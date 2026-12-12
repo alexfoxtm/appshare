@@ -18,6 +18,7 @@ import { useMobileNavigationTheme } from "./lib/useMobileNavigationTheme";
 import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
 import { RootStack } from "./Stack";
 import { appAtomRegistry } from "./state/atom-registry";
+import "../global.css";
 
 installAppearanceRuntime();
 
