@@ -1,14 +1,18 @@
 import { T, useGT } from "gt-react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 
+import { HeaderButton } from "@react-navigation/elements";
 import { useNavigation } from "@react-navigation/native";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { Fragment, useState } from "react";
-import { View } from "react-native";
+import { Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
+import type { AppBarAction } from "../../components/ui/AppBar.types";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { LocalEnvironmentList } from "./LocalEnvironmentList";
 import { LinkedEnvironmentsSection } from "./LinkedEnvironmentsSection";
@@ -48,25 +52,48 @@ export function ConnectionsRouteScreen() {
     });
   };
 
+  const actions = [
+    {
+      accessibilityLabel: gt`Appearance settings`,
+      icon: "gearshape",
+      onPress: () => navigation.navigate("SettingsAppearance"),
+    },
+    {
+      accessibilityLabel: gt`Add environment`,
+      icon: "plus",
+      onPress: () => setPairingOpen(true),
+    },
+  ] satisfies ReadonlyArray<AppBarAction>;
+
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
       <AppBar
         title={gt`Environments`}
         onClose={() => navigation.goBack()}
         closeAccessibilityLabel={gt`Close environments`}
-        actions={[
-          {
-            accessibilityLabel: gt`Appearance settings`,
-            icon: "gearshape",
-            onPress: () => navigation.navigate("SettingsAppearance"),
-          },
-          {
-            accessibilityLabel: gt`Add environment`,
-            icon: "plus",
-            onPress: () => setPairingOpen(true),
-          },
-        ]}
+        actions={Platform.OS === "android" ? undefined : actions}
       />
+      {Platform.OS === "android" ? (
+        // Android's native stack accepts a headerRight view, while AppBar toolbar items use UIKit.
+        <NativeStackScreenOptions
+          options={{
+            headerRight: ({ tintColor }) => (
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                {actions.map(({ accessibilityLabel, icon, onPress }) => (
+                  <HeaderButton
+                    key={icon}
+                    accessibilityLabel={accessibilityLabel}
+                    onPress={onPress}
+                    style={{ minHeight: 48, minWidth: 48, justifyContent: "center" }}
+                  >
+                    <SymbolView name={icon} size={24} tintColor={tintColor} />
+                  </HeaderButton>
+                ))}
+              </View>
+            ),
+          }}
+        />
+      ) : null}
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
