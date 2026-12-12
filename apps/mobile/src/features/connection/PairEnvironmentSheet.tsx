@@ -168,7 +168,7 @@ export function PairEnvironmentSheet(props: {
               }}
               tone="primary"
             />
-            <Text className="text-sm leading-5 text-foreground-muted">
+            <Text className="text-sm text-foreground-muted">
               {Platform.OS === "ios" ? (
                 <T>
                   Both devices must already be signed in to AppShare Network. This app can’t sign
@@ -181,7 +181,7 @@ export function PairEnvironmentSheet(props: {
                 </T>
               )}
             </Text>
-            <Text className="text-sm leading-5 text-foreground-muted">
+            <Text className="text-sm text-foreground-muted">
               <T>
                 Scan the AppShare Network QR code and allow camera access when prompted. Local Wi-Fi
                 QR codes and typed codes won’t work here.
@@ -189,7 +189,7 @@ export function PairEnvironmentSheet(props: {
             </Text>
           </View>
         ) : (
-          <Text className="text-sm leading-5 text-foreground-muted">
+          <Text className="text-sm text-foreground-muted">
             {scanAvailable ? (
               <T>The scanner isn't ready. Close this sheet and try again.</T>
             ) : (
