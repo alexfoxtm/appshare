@@ -22,7 +22,8 @@ export function SettingsRow(props: {
   const navigation = useNavigation();
   const sidebar = use(SettingsSidebarContext);
   // The Settings list opens pages in place of the detail column; a page's own rows push below.
-  const inList = ["Home", "Settings"].includes(useRoute().name);
+  const routeName = useRoute().name;
+  const inList = ["Home", "Settings"].includes(routeName);
   const valueBelow =
     props.valuePosition === "below" ||
     (props.valuePosition === undefined && Platform.OS === "android");
@@ -35,6 +36,7 @@ export function SettingsRow(props: {
   };
   const onPress = () => {
     if (props.target) {
+      if (routeName === "SettingsAppearance" && !navigation.isFocused()) return;
       if (inList) openSettings(navigation, props.target);
       else navigation.navigate(props.target);
     } else {
