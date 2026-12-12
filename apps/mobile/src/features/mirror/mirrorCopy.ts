@@ -47,7 +47,7 @@ const errorCopy: Partial<Record<MirrorError["code"], () => string>> = {
   macLocked: () => m(msg("The Mac is locked.")),
   noPicture: () => m(msg("There is no picture yet.")),
   superseded: () => m(msg("A newer connection took its place.")),
-  homeRouteUnavailable: () => m(msg("This saved Mac isn’t available on your local network.")),
+  homeRouteUnavailable: () => m(msg("AppShare couldn’t reach this saved Mac on your local network.")),
   homeRouteAmbiguous: () => m(msg("More than one local route was found for this Mac.")),
   homeRouteAuthenticationUnavailable: () =>
     m(msg("This Mac’s local connection could not be authenticated.")),
