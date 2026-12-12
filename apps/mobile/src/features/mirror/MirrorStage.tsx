@@ -106,13 +106,18 @@ import {
 import { useMirrorPosture } from "./useMirrorPosture";
 import { useMirrorSession } from "./useMirrorSession";
 
-function useScreenReaderEnabled(): boolean {
-  const [enabled, setEnabled] = useState(false);
+function useScreenReaderEnabled() {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
   useEffect(() => {
     let alive = true;
-    void AccessibilityInfo.isScreenReaderEnabled().then((value) => {
-      if (alive) setEnabled(value);
-    });
+    void AccessibilityInfo.isScreenReaderEnabled().then(
+      (value) => {
+        if (alive) setEnabled((current) => current ?? value);
+      },
+      () => {
+        if (alive) setEnabled((current) => current ?? false);
+      },
+    );
     const subscription = AccessibilityInfo.addEventListener("screenReaderChanged", setEnabled);
     return () => {
       alive = false;
@@ -142,7 +147,8 @@ export function MirrorStage(props: {
   const { width, height, fontScale } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
-  const screenReader = useScreenReaderEnabled();
+  const readerEnabled = useScreenReaderEnabled();
+  const screenReader = readerEnabled === true;
   const navigation = useNavigation();
 
   const [localMetrics, setLocalMetrics] = useState<NativeLayoutMetrics | null>(null);
@@ -165,6 +171,8 @@ export function MirrorStage(props: {
     props.active,
     props.isRouteActive,
     props.subscribeToRouteInactive,
+    readerEnabled,
+    AccessibilityInfo.announceForAccessibility,
   );
   /** Getter-failure lines dismiss independently of action notices. */
   const [errorDismissed, setErrorDismissed] = useState(false);

@@ -14163,5 +14163,6 @@
     ["count", "plural", { "one": [["count"], " en cours"], "other": [["count"], " en cours"] }]
   ],
   "e6ffd7d9b1cb0fbd": "La connexion de recopie d’écran a été fermée.",
+  "b22576303a661e93": "La recopie d’écran est prête.",
   "ec74fc83f2d5830e": "Numéro de build"
 }
