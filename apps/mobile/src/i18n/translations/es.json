@@ -14109,5 +14109,6 @@
       "plural",
       { "one": [["count"], " en ejecución"], "other": [["count"], " en ejecución"] }
     ]
-  ]
+  ],
+  "e6ffd7d9b1cb0fbd": "Se cerró la conexión de duplicación de pantalla."
 }

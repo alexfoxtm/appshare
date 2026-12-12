@@ -17,7 +17,7 @@ const closeReasonCopy: Record<CloseReason, () => string> = {
   updateRequired: () => m(msg("Update AppShare to keep mirroring.")),
   busy: () => m(msg("The Mac is busy.")),
   networkLost: () => m(msg("Lost the connection to the Mac.")),
-  refused: () => m(msg("The Mac refused the connection.")),
+  refused: () => m(msg("The mirror connection closed.")),
   timeout: () => m(msg("The Mac did not answer in time.")),
   appBackgrounded: () => m(msg("Mirroring stopped when the app went to the background.")),
   moduleInactive: () => m(msg("Mirror is unavailable in this app session.")),

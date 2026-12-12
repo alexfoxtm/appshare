@@ -13947,5 +13947,6 @@
   ],
   "7a101aceb8045610": [
     ["count", "plural", { "one": [["count"], " körs"], "other": [["count"], " körs"] }]
-  ]
+  ],
+  "e6ffd7d9b1cb0fbd": "Anslutningen för skärmdubblering stängdes."
 }
