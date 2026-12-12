@@ -76,7 +76,7 @@ export function ConnectionsRouteScreen() {
       onPress: () => navigation.navigate("SettingsAppearance"),
     },
     {
-      accessibilityLabel: gt`Add environment`,
+      accessibilityLabel: gt`Add Mac`,
       icon: "plus",
       onPress: openPairing,
     },
