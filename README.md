@@ -12,10 +12,14 @@ This repository contains the AppShare mobile client for iPhone, iPad, and Androi
 
 The fork can generate native projects and bundle the mobile app. Pairing with a Mac and live Mirror streaming still require host and native integration.
 
+AppShare 0.7 disables incoming shares on iOS and Android. Use a clean prebuild to remove
+previously generated share-sheet entries. Save any local changes in `apps/mobile/ios` and
+`apps/mobile/android` before running this command, which recreates those projects.
+
 ```bash
 pnpm install
 cd apps/mobile
-pnpm exec expo prebuild --no-install
+pnpm exec expo prebuild --clean --no-install
 ```
 
 ## Contributing
