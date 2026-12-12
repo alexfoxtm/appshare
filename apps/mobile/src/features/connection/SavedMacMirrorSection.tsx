@@ -75,6 +75,7 @@ export function SavedMacMirrorSection({ refreshVersion }: { readonly refreshVers
     <View className="mt-5">
       <ListSection
         title={gt({ context: "section heading for saved Macs that can be mirrored" })`Mirror`}
+        titleAccessibilityRole="header"
       >
         {macs.map((mac) => (
           <ListRow
