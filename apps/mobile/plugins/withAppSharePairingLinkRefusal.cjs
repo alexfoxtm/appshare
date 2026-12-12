@@ -9,6 +9,92 @@ const {
 
 const plugin = "withAppSharePairingLinkRefusal";
 
+// The only schemes this app answers to. Keep the set explicit: parser vocabulary such as
+// appshare-<letters> is deliberately not refused here (the JS scan-only lane covers it).
+const PRIMARY_SCHEMES = ["appshare", "appshare-dev", "appshare-preview"];
+// expo-dev-client derives this from the slug on both platforms (pinned 58.0.21).
+const PINNED_DEV_CLIENT_SCHEME = "exp+appshare";
+const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+// RFC 3986: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )
+const URL_SCHEME_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*$/;
+
+function getPrimarySchemes(config) {
+  const schemes = (Array.isArray(config.scheme) ? config.scheme : [config.scheme]).filter(
+    (scheme) => typeof scheme === "string" && scheme.length > 0,
+  );
+  if (schemes.length === 0 || schemes.some((scheme) => !PRIMARY_SCHEMES.includes(scheme))) {
+    throw new Error(`${plugin}: expected a configured AppShare URL scheme.`);
+  }
+  return schemes;
+}
+
+// Mirrors expo-dev-client's getDefaultScheme. Pin the result so a slug rename fails prebuild
+// instead of silently changing which scheme is refused.
+function getDevClientScheme(config) {
+  if (!config.slug || typeof config.slug !== "string") {
+    throw new Error(`${plugin}: config is missing the "slug" required by expo-dev-client.`);
+  }
+  const scheme = `exp+${config.slug.replace(/[^A-Za-z0-9+\-.]/g, "").toLowerCase()}`;
+  if (scheme !== PINNED_DEV_CLIENT_SCHEME) {
+    throw new Error(
+      `${plugin}: expo-dev-client scheme ${scheme} is not the pinned ${PINNED_DEV_CLIENT_SCHEME}; update the pairing refusal aliases.`,
+    );
+  }
+  return scheme;
+}
+
+function getIosBundleScheme(config) {
+  const bundleIdentifier = config.ios?.bundleIdentifier;
+  if (
+    typeof bundleIdentifier !== "string" ||
+    !IOS_BUNDLE_IDENTIFIER_PATTERN.test(bundleIdentifier)
+  ) {
+    throw new Error(`${plugin}: expected an iOS bundle identifier such as dev.appshare.ipad.`);
+  }
+  // The scheme plugin registers the bundle id verbatim; the generated predicate lowercases
+  // url.scheme, so a mixed-case Personal Team id has to be normalized here.
+  return bundleIdentifier.toLowerCase();
+}
+
+// Closed, explicit set of first-party schemes the native guard refuses. Android keeps the
+// dev-client alias even in production: MainActivity is exported, so an explicit-component
+// intent can carry exp+appshare://pair past the (removed) intent filter.
+function pairingLinkAliases(config, platform) {
+  if (platform !== "ios" && platform !== "android") {
+    throw new Error(`${plugin}: unsupported platform ${platform}.`);
+  }
+  const aliases = [...getPrimarySchemes(config), getDevClientScheme(config)];
+  if (platform === "ios") {
+    aliases.push(getIosBundleScheme(config));
+  }
+  const normalized = [...new Set(aliases.map((alias) => alias.toLowerCase()))].sort();
+  for (const alias of normalized) {
+    if (!URL_SCHEME_PATTERN.test(alias)) {
+      throw new Error(`${plugin}: ${alias} is not a valid URL scheme.`);
+    }
+  }
+  assertConfiguredPlatformSchemes(config, platform, normalized);
+  return normalized;
+}
+
+// Expo's built-in scheme plugin also registers the per-platform scheme input, so it is part of
+// our API and must already be a refused alias. This is a config-input check only: a scheme
+// registered later by some other plugin is not guessed at from its name.
+function assertConfiguredPlatformSchemes(config, platform, aliases) {
+  const configured = config[platform]?.scheme;
+  const schemes = (Array.isArray(configured) ? configured : [configured]).filter(
+    (scheme) => typeof scheme === "string" && scheme.length > 0,
+  );
+  const refused = new Set(aliases);
+  for (const scheme of schemes) {
+    if (!refused.has(scheme.toLowerCase())) {
+      throw new Error(
+        `${plugin}: configured ${platform} scheme ${scheme} is not a refused pairing alias`,
+      );
+    }
+  }
+}
+
 function replaceOnce(contents, anchor, replacement) {
   if (contents.split(anchor).length !== 2) {
     throw new Error(`${plugin}: native template changed near ${anchor.trim()}; update the plugin.`);
@@ -239,19 +325,14 @@ function applyMainActivity(contents, schemes) {
 }
 
 module.exports = function withAppSharePairingLinkRefusal(config) {
-  const schemes = Array.isArray(config.scheme) ? config.scheme : [config.scheme];
-  if (
-    schemes.length === 0 ||
-    schemes.some((scheme) => !["appshare", "appshare-dev", "appshare-preview"].includes(scheme))
-  ) {
-    throw new Error(`${plugin}: expected a configured AppShare URL scheme.`);
-  }
+  const iosSchemes = pairingLinkAliases(config, "ios");
+  const androidSchemes = pairingLinkAliases(config, "android");
 
   config = withAppDelegate(config, (next) => {
     if (next.modResults.language !== "swift") {
       throw new Error(`${plugin}: AppDelegate must be Swift.`);
     }
-    next.modResults.contents = applyAppDelegate(next.modResults.contents, schemes);
+    next.modResults.contents = applyAppDelegate(next.modResults.contents, iosSchemes);
     return next;
   });
   config = withDangerousMod(config, [
@@ -267,11 +348,18 @@ module.exports = function withAppSharePairingLinkRefusal(config) {
       return next;
     },
   ]);
-  return withMainActivity(config, (next) => {
+  config = withMainActivity(config, (next) => {
     if (next.modResults.language !== "kt") {
       throw new Error(`${plugin}: MainActivity must be Kotlin.`);
     }
-    next.modResults.contents = applyMainActivity(next.modResults.contents, schemes);
+    next.modResults.contents = applyMainActivity(next.modResults.contents, androidSchemes);
     return next;
   });
+  // No native registration check: mods run in reverse registration order, so plugins listed
+  // before this one write their schemes after it runs. The alias set above and the generated
+  // literal tests in app.config.test.ts are the guarantee; the final native scheme lists are
+  // asserted there instead of being guessed at from names inside a partial mod chain.
+  return config;
 };
+
+module.exports.pairingLinkAliases = pairingLinkAliases;

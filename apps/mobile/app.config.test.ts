@@ -3,7 +3,15 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { AndroidConfig, compileModsAsync, IOSConfig, withPlugins } from "expo/config-plugins";
+import type { ExpoConfig } from "expo/config";
+import {
+  AndroidConfig,
+  compileModsAsync,
+  IOSConfig,
+  withAndroidManifest,
+  withInfoPlist,
+  withPlugins,
+} from "expo/config-plugins";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 const require = NodeModule.createRequire(import.meta.url);
@@ -141,4 +149,132 @@ it("keeps exp+appshare out of the production Android manifest only", async () =>
       await NodeFSP.rm(projectRoot, { recursive: true, force: true });
     }
   }
+});
+
+it("refuses pairing links on the exact first-party alias set", async () => {
+  const refusalPlugin = "./plugins/withAppSharePairingLinkRefusal.cjs";
+  const productionDevClientPlugin = "./plugins/withAndroidProductionDevClientScheme.cjs";
+
+  // A third-party plugin may register a scheme that merely looks like ours; prebuild must
+  // still succeed, because ownership is not guessed from a name.
+  const withExtraScheme =
+    (scheme: string) =>
+    (config: ExpoConfig): ExpoConfig => {
+      config = withInfoPlist(config, (next) => {
+        next.modResults = IOSConfig.Scheme.appendScheme(scheme, next.modResults);
+        return next;
+      });
+      return withAndroidManifest(config, (next) => {
+        next.modResults = AndroidConfig.Scheme.appendScheme(scheme, next.modResults);
+        return next;
+      });
+    };
+
+  const prebuild = async (config: ExpoConfig, extra?: (config: ExpoConfig) => ExpoConfig) => {
+    const configured = (config.plugins ?? []).filter(
+      (entry): entry is string => entry === productionDevClientPlugin || entry === refusalPlugin,
+    );
+    const projectRoot = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "appshare-alias-"));
+    try {
+      NodeChildProcess.execFileSync("tar", [
+        "-xf",
+        require.resolve("expo/template.tgz"),
+        "--strip-components=1",
+        "-C",
+        projectRoot,
+        "package/ios",
+        "package/android",
+      ]);
+      // Same registration order as app.config.ts: configured plugins, expo-dev-client as an
+      // auto plugin, then the built-in scheme plugins. Mods run in reverse.
+      const patched = withPlugins({ ...config, plugins: [], _internal: { projectRoot } }, [
+        ...configured.map((entry) => require.resolve(entry)),
+        ...(extra ? [extra] : []),
+        require.resolve("expo-dev-client/app.plugin"),
+        IOSConfig.Scheme.withScheme,
+        AndroidConfig.Scheme.withScheme,
+      ]);
+      await compileModsAsync(patched, { projectRoot, platforms: ["ios", "android"] });
+      const read = (...segments: string[]) =>
+        NodeFSP.readFile(NodePath.join(projectRoot, ...segments), "utf8");
+      return {
+        appDelegate: await read("ios/HelloWorld/AppDelegate.swift"),
+        mainActivity: await read("android/app/src/main/java/com/helloworld/MainActivity.kt"),
+        infoPlist: plist.parse(await read("ios/HelloWorld/Info.plist")),
+        manifest: await AndroidConfig.Manifest.readAndroidManifestAsync(
+          NodePath.join(projectRoot, "android/app/src/main/AndroidManifest.xml"),
+        ),
+      };
+    } finally {
+      await NodeFSP.rm(projectRoot, { recursive: true, force: true });
+    }
+  };
+
+  for (const [variant, scheme, bundleIdentifier, registeredAndroid] of [
+    ["production", "appshare", "dev.appshare.ipad", ["appshare"]],
+    [
+      "preview",
+      "appshare-preview",
+      "dev.appshare.ipad.preview",
+      ["appshare-preview", "exp+appshare"],
+    ],
+    ["development", "appshare-dev", "dev.appshare.ipad.dev", ["appshare-dev", "exp+appshare"]],
+  ] as const) {
+    const expectedIos = [scheme, bundleIdentifier, "exp+appshare"].sort();
+    const expectedAndroid = [scheme, "exp+appshare"].sort();
+    const generated = await prebuild(await loadConfig(variant));
+    const literal = (values: string[]) => values.map((value) => JSON.stringify(value)).join(", ");
+    expect(generated.appDelegate).toContain(`Set<String> = [${literal(expectedIos)}]`);
+    expect(generated.mainActivity).toContain(
+      `appSharePairingSchemes = setOf(${literal(expectedAndroid)})`,
+    );
+    // The final registered lists, not a mid-chain snapshot: iOS keeps the variant scheme, the
+    // bundle id and the Expo dev alias; production Android keeps only appshare after removal.
+    expect([...new Set(IOSConfig.Scheme.getSchemesFromPlist(generated.infoPlist))].sort()).toEqual(
+      expectedIos,
+    );
+    expect(AndroidConfig.Scheme.getSchemesFromManifest(generated.manifest)).toEqual(
+      registeredAndroid,
+    );
+    // The guard stays on exact hosts only, so unrelated schemes and non-pairing routes pass.
+    expect(generated.appDelegate).toContain('return host == "network-pair" || host == "pair"');
+    expect(generated.mainActivity).toContain('(host == "network-pair" || host == "pair")');
+  }
+
+  // Unrelated and merely similar third-party registrations are not ours to reject.
+  for (const thirdParty of ["com.third.party.example", "com.vendor.appshare.callback"]) {
+    const generated = await prebuild(await loadConfig("production"), withExtraScheme(thirdParty));
+    expect(IOSConfig.Scheme.getSchemesFromPlist(generated.infoPlist)).toContain(thirdParty);
+    expect(AndroidConfig.Scheme.getSchemesFromManifest(generated.manifest)).toContain(thirdParty);
+  }
+
+  // ios.scheme / android.scheme are config inputs we own, and the built-in scheme plugin
+  // registers them, so they must be refused aliases too.
+  const production = await loadConfig("production");
+  await expect(
+    prebuild({
+      ...production,
+      ios: { ...production.ios, scheme: ["appshare", "dev.appshare.ipad"] },
+      android: { ...production.android, scheme: "appshare" },
+    }),
+  ).resolves.toBeDefined();
+  await expect(
+    prebuild({ ...production, ios: { ...production.ios, scheme: "appshare-beta" } }),
+  ).rejects.toThrow("configured ios scheme appshare-beta is not a refused pairing alias");
+  await expect(
+    prebuild({ ...production, android: { ...production.android, scheme: "appshare-preview" } }),
+  ).rejects.toThrow("configured android scheme appshare-preview is not a refused pairing alias");
+
+  // The bundle alias is normalized because the generated predicate lowercases url.scheme.
+  const { pairingLinkAliases } = require("./plugins/withAppSharePairingLinkRefusal.cjs");
+  expect(
+    pairingLinkAliases(
+      { ...production, ios: { ...production.ios, bundleIdentifier: "Com.Example.AppShare" } },
+      "ios",
+    ),
+  ).toContain("com.example.appshare");
+  expect(() => pairingLinkAliases({ ...production, slug: "renamed" }, "android")).toThrow("pinned");
+  expect(() => pairingLinkAliases({ ...production, scheme: "appshare-other" }, "android")).toThrow(
+    "expected a configured AppShare URL scheme",
+  );
 });
