@@ -167,6 +167,10 @@ The product `expo-module.config.json` lists Apple only. Android autolinking,
 pairing activation, consent policy, artifact provisioning and the production
 ABI decision are separate release gates.
 
+When registered, the Network package's application startup listener prepares
+the Galaxy Home route only on API 34 or newer with
+`AppShareMirrorLiveEnabled` set.
+
 ## Tests
 
 `src/test` holds JVM tests only: the call allowlist and field rules, strict
