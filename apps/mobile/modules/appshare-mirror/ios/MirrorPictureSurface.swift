@@ -10,7 +10,29 @@ final class MirrorPictureSurface: UIView {
   private weak var intendedHost: AppShareMirrorView?
   private var liveAck: (@MainActor (MirrorRenderDriver.Ack) -> Bool)?
 
+  private lazy var pictureLayer: CALayer = {
+    let pictureLayer = CALayer()
+    pictureLayer.contentsGravity = .resize
+    layer.masksToBounds = true
+    layer.addSublayer(pictureLayer)
+    return pictureLayer
+  }()
+
   override class var layerClass: AnyClass { CALayer.self }
+
+  func applyPictureRect(_ rect: MirrorGeometry.Rect) {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    pictureLayer.frame = CGRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height)
+    CATransaction.commit()
+  }
+
+  private func setPictureContents(_ image: Any?) {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    pictureLayer.contents = image
+    CATransaction.commit()
+  }
 
   func host(in view: AppShareMirrorView?, session: MirrorSession) {
     let previous = intendedHost
@@ -27,6 +49,7 @@ final class MirrorPictureSurface: UIView {
       autoresizingMask = [.flexibleWidth, .flexibleHeight]
       view.insertSubview(self, at: 0)
     }
+    view.syncLivePictureGeometry()
     reevaluateReady()
   }
 
@@ -37,14 +60,14 @@ final class MirrorPictureSurface: UIView {
   func attach(tag: MirrorPictureGrantTag, nonce: UInt64, onAck: @escaping @MainActor (MirrorRenderDriver.Ack) -> Bool) {
     guard driver.bind(tag: tag, nonce: nonce) else { return }
     liveAck = onAck
-    layer.contents = nil
+    setPictureContents(nil)
   }
 
   @discardableResult
   func revoke(expectedTag: MirrorPictureGrantTag, expectedNonce: UInt64) -> Bool {
     guard driver.revoke(expectedTag: expectedTag, expectedNonce: expectedNonce) else { return false }
     liveAck = nil
-    layer.contents = nil
+    setPictureContents(nil)
     return true
   }
 
@@ -64,7 +87,7 @@ final class MirrorPictureSurface: UIView {
   private func drainCommits() {
     if driver.drainTurn({ commit in
       guard driver.checkCommit(commit) else { return }
-      layer.contents = commit.image
+      setPictureContents(commit.image)
       driver.confirmCommit(commit)
       reevaluateReady()
     }) {

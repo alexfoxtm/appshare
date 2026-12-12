@@ -180,7 +180,10 @@ internal class MirrorSurfaceController(
     var retained: Boolean = false,
   )
 
-  private val texture = TextureView(host.context)
+  private val texture = TextureView(host.context).apply {
+    // Fit exposes the stage background outside the transformed picture.
+    isOpaque = false
+  }
   private val records = IdentityHashMap<SurfaceTexture, Record>()
   private var stopped = false
 
@@ -242,9 +245,7 @@ internal class MirrorSurfaceController(
     pan: MirrorGeometry.Point,
     density: Float,
   ) {
-    if (picture == null || !MirrorGeometry.isDrawable(pane, picture) ||
-      texture.width == 0 || texture.height == 0
-    ) {
+    if (picture == null || !MirrorGeometry.isDrawable(pane, picture)) {
       texture.setTransform(Matrix())
       return
     }
@@ -254,7 +255,11 @@ internal class MirrorSurfaceController(
     val scaleX = (fitted.width * zoom / pane.width).toFloat()
     val scaleY = (fitted.height * zoom / pane.height).toFloat()
     val matrix = Matrix()
-    matrix.setScale(scaleX, scaleY, texture.width / 2f, texture.height / 2f)
+    // The parent receives its new size before the match-parent TextureView.
+    // Both the scale and its pivot must use the new pane.
+    val centerX = (pane.width * density / 2).toFloat()
+    val centerY = (pane.height * density / 2).toFloat()
+    matrix.setScale(scaleX, scaleY, centerX, centerY)
     matrix.postTranslate((pan.x * density).toFloat(), (pan.y * density).toFloat())
     texture.setTransform(matrix)
   }

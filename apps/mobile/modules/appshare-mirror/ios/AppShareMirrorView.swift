@@ -235,18 +235,9 @@ final class AppShareMirrorView: ExpoView {
         "gesture": gesture,
       ]
     }
-    let cover = MirrorGeometry.coverZoom(pane: pane, picture: picture)
-    let ceiling = MirrorGeometry.maxZoom(coverZoom: cover)
-    let clamped = MirrorGeometry.clampZoom(zoom, maxZoom: ceiling)
-    let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
-    let settledPan = clamped == MirrorGeometry.minZoom
-      ? MirrorGeometry.Point.zero
-      : MirrorGeometry.clampPan(
-        pan, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: clamped))
-    let drawnWidth = fitted.width * clamped
-    let drawnHeight = fitted.height * clamped
-    let left = pane.width / 2 - drawnWidth / 2 + settledPan.x
-    let top = pane.height / 2 - drawnHeight / 2 + settledPan.y
+    let drawing = pictureDrawing(picture)
+    let (cover, ceiling, clamped, fitted, settledPan, rect) = drawing
+    let (left, top, drawnWidth, drawnHeight) = (rect.x, rect.y, rect.width, rect.height)
     let shownLeft = Swift.max(0, left)
     let shownTop = Swift.max(0, top)
     let shownRight = Swift.min(pane.width, left + drawnWidth)
@@ -273,7 +264,36 @@ final class AppShareMirrorView: ExpoView {
     ]
   }
 
+  private func pictureDrawing(_ picture: MirrorGeometry.Size) -> (
+    cover: Double, ceiling: Double, zoom: Double, fitted: MirrorGeometry.Size, pan: MirrorGeometry.Point, rect: MirrorGeometry.Rect
+  ) {
+    let cover = MirrorGeometry.coverZoom(pane: pane, picture: picture)
+    let ceiling = MirrorGeometry.maxZoom(coverZoom: cover)
+    let clamped = MirrorGeometry.clampZoom(zoom, maxZoom: ceiling)
+    let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
+    let settledPan = clamped == MirrorGeometry.minZoom
+      ? MirrorGeometry.Point.zero
+      : MirrorGeometry.clampPan(
+        pan, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: clamped))
+    let width = fitted.width * clamped
+    let height = fitted.height * clamped
+    let rect = MirrorGeometry.Rect(
+      x: (pane.width - width) / 2 + settledPan.x,
+      y: (pane.height - height) / 2 + settledPan.y,
+      width: width, height: height)
+    return (cover, ceiling, clamped, fitted, settledPan, rect)
+  }
+
+  func syncLivePictureGeometry() {
+    guard let liveSurface, liveSurface.isIntendedHost(self) else { return }
+    let rect = picture.flatMap {
+      MirrorGeometry.isDrawable(pane: pane, picture: $0) ? pictureDrawing($0).rect : nil
+    }
+    liveSurface.applyPictureRect(rect ?? .zero)
+  }
+
   private func sendViewportChange() {
+    syncLivePictureGeometry()
     onViewportChange(currentViewport())
   }
 
