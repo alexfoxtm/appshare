@@ -75,6 +75,7 @@ vi.mock("react-native", async () => {
   const React = await import("react");
   return {
     Platform: { OS: harness.platform, Version: 34 },
+    useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
     AppState: {
       get currentState() {
         return harness.appState.current;

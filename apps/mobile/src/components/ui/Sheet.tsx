@@ -1,6 +1,6 @@
 import { useGT } from "gt-react-native";
 import { useId, useState } from "react";
-import { Platform, View } from "react-native";
+import { Platform, useWindowDimensions, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { FormSheet, ScreenStack } from "react-native-screens";
 import { useResolveClassNames } from "uniwind";
@@ -21,8 +21,14 @@ import type { SheetProps } from "./Sheet.types";
 export function Sheet(props: SheetProps) {
   const gt = useGT();
   const containerStyle = useResolveClassNames("bg-sheet");
+  const { fontScale } = useWindowDimensions();
   const screenId = useId();
   const [isOpen, setIsOpen] = useState(true);
+  // Android accessibility text can outgrow the half-height sheet; keep the cap below 0.9.
+  const initialDetent =
+    Platform.OS === "android" && props.onAndroidCloseRequest
+      ? Math.min(0.75, 0.5 * Math.max(1, fontScale))
+      : 0.5;
   const open = isOpen && !props.closing;
   const close = () => {
     if (!props.dismissDisabled) setIsOpen(false);
@@ -33,7 +39,7 @@ export function Sheet(props: SheetProps) {
   return (
     <FormSheet
       isOpen={open}
-      detents={formSheetDetents(0.5, 0.9)}
+      detents={formSheetDetents(initialDetent, 0.9)}
       prefersGrabberVisible
       preventNativeDismiss={props.dismissDisabled}
       // The header holds the close button, so the Duo needs no rail inside this sheet.
