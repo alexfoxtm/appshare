@@ -1,7 +1,7 @@
 import { act } from "react";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vite-plus/test";
+import { afterAll, afterEach, expect, it, vi } from "vite-plus/test";
 
 import { PairEnvironmentSheet } from "./PairEnvironmentSheet";
 
@@ -15,6 +15,18 @@ const harness = vi.hoisted(() => ({
   respond: undefined as ((input: unknown) => Promise<unknown>) | undefined,
   sheetDismissDisabled: [] as Array<boolean | undefined>,
 }));
+
+vi.hoisted(() => {
+  // PairingAnchor looks up the Android view while its module is imported.
+  vi.stubGlobal("expo", {
+    getViewConfig: (moduleName: string, viewName?: string) =>
+      moduleName === "AppShareNetwork" && viewName === "PairingAnchor" ? {} : null,
+  });
+});
+
+afterAll(() => {
+  vi.unstubAllGlobals();
+});
 
 vi.mock("expo", async () => {
   const React = await import("react");
