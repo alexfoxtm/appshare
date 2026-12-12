@@ -139,6 +139,17 @@ node ../../scripts/mobile-native-static-check.ts
 
 The native lint task runs SwiftLint for Swift plus ktlint and detekt for Kotlin. Missing native tools are reported as warnings and skipped locally. CI installs the default toolset from `apps/mobile/Brewfile` before running the native checks.
 
+## Translation catalogs
+
+Run the pinned GT check from `apps/mobile`:
+
+```bash
+node node_modules/gt/bin/main.js generate --check
+```
+
+This compares source messages with the saved catalogs without writing files. In a disposable
+source export, include `apps/mobile/package.json` so GT can detect React Native.
+
 ## EAS Builds
 
 Preview and production variants use Expo fingerprinting so OTA updates only reach binaries with matching native dependencies, config plugins, and patches. CI uses the `preview:dev` profile to reuse a compatible native build when possible.
