@@ -39,6 +39,7 @@ import {
 } from "react-native";
 import type { ElementRef } from "react";
 import { useNavigation } from "@react-navigation/native";
+import { useGT } from "gt-react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -986,6 +987,7 @@ function InactiveMirrorPanel(props: {
   readonly onRetry: () => void;
   readonly onExit: () => void;
 }) {
+  const gt = useGT();
   return (
     <View
       collapsable={false}
@@ -993,7 +995,7 @@ function InactiveMirrorPanel(props: {
       style={{ paddingTop: props.topInset }}
     >
       {props.loading ? (
-        <ActivityIndicator accessibilityLabel="Loading the mirror session" color="#ffffff" />
+        <ActivityIndicator accessibilityLabel={gt`Loading the mirror session`} color="#ffffff" />
       ) : null}
       <AppText className="text-center text-lg text-white">{props.title}</AppText>
       {/* Loading always offers an exit: leaving never waits on hung getters,
@@ -1008,9 +1010,9 @@ function InactiveMirrorPanel(props: {
           {!props.foreignMac &&
           !props.loading &&
           (props.error !== null || props.closedReason !== null) ? (
-            <Button label="Retry" icon="arrow.clockwise" onPress={props.onRetry} />
+            <Button label={gt`Retry`} icon="arrow.clockwise" onPress={props.onRetry} />
           ) : null}
-          <Button label="Back" icon="chevron.left" tone="secondary" onPress={props.onExit} />
+          <Button label={gt`Back`} icon="chevron.left" tone="secondary" onPress={props.onExit} />
         </View>
       ) : null}
     </View>
