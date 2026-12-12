@@ -212,7 +212,6 @@ export function ConnectionEnvironmentRow(props: {
                 props.environment.isPinned ? "accent-foreground" : "accent-icon-subtle"
               }
               type="monochrome"
-              style={{ opacity: props.environment.isPinned ? 1 : 0.45 }}
             />
           </Pressable>
         ) : null}
