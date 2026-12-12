@@ -11,11 +11,21 @@
  * Round 2: chooser rows each carry their own offer (choice ids are
  * offer-scoped), rows act only on `ready` offers, and the card answers the
  * assistive escape gesture. The selected ring uses the theme token.
+ *
+ * Round 3: the card head carries the title and the one close control (the
+ * scrim leaves the reading order while it exists), the container reads as a
+ * dialog instead of a menu, and closing the window chooser returns focus to
+ * its "Share a window…" row. The head close is never disabled by an action in
+ * flight: dismissal is not cancellation. The chooser restore is fenced by its
+ * own instance, the live route and the row's actual positive-area visibility,
+ * so a pick, a late native callback or a reopened chooser cannot steal focus.
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef } from "react";
 import {
+  AccessibilityInfo,
   ActivityIndicator,
+  findNodeHandle,
   Platform,
   Pressable,
   ScrollView,
@@ -32,18 +42,14 @@ import { ListToggleRow } from "../../components/ui/ListToggleRow";
 import { OverlayPortal } from "../../components/ui/OverlayPortal";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { Sheet } from "../../components/ui/Sheet";
-import type {
-  Sources,
-  Spaces,
-  WindowOffer,
-} from "../../../modules/appshare-mirror/src/index.ts";
-import {
-  flattenOfferPages,
-  isOfferActionable,
-  type WindowOfferPage,
-} from "./mirrorOffers.ts";
+import type { Sources, Spaces, WindowOffer } from "../../../modules/appshare-mirror/src/index.ts";
+import { flattenOfferPages, isOfferActionable, type WindowOfferPage } from "./mirrorOffers.ts";
 import { MirrorSpacesRow } from "./MirrorSpacesRow";
 import type { MirrorSpaceAdmission, MirrorSpaceRequest } from "./mirrorSpaces.ts";
+import { canRestoreChooserFocus } from "./popoverDismiss.ts";
+
+/** Icon-only controls keep a 44 pt / 48 dp target (the capsule's rule). */
+const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]";
 
 export function MirrorDisplayPopover(props: {
   readonly cardStyle: ViewStyle;
@@ -83,18 +89,127 @@ export function MirrorDisplayPopover(props: {
     catalog?: "running" | "installed";
     page?: number;
   }) => Promise<WindowOffer>;
+  /**
+   * Whether this render's opening is still live: same record, route front,
+   * same owner and generation. Checked again at every delayed chooser focus
+   * delivery, so a blur/refocus, an owner change or a reopen cannot revive it.
+   */
+  readonly isOpeningLive: () => boolean;
   readonly onClose: () => void;
 }) {
   const insets = useSafeAreaInsets();
   const [chooserOpen, setChooserOpen] = useState(false);
+  /** Focus returns here, not to the stage, when the chooser closes. */
+  const shareWindowRowRef = useRef<ElementRef<typeof Pressable>>(null);
+  const scrollRef = useRef<ElementRef<typeof ScrollView>>(null);
+  /** Chooser instance: a late callback from an older sheet is ignored. */
+  const chooserIdRef = useRef(0);
+  const chooserPickedRef = useRef(false);
+  const chooserHandledRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    // Setup restores the flag: an effect replay (cleanup then setup) must not
+    // leave a mounted popover looking unmounted.
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   // The row lives inside the card's 12 pt content padding.
   const rowWidth =
     typeof props.cardStyle.width === "number" ? Math.max(0, props.cardStyle.width - 24) : 0;
+
+  const openChooser = () => {
+    chooserIdRef.current += 1;
+    chooserPickedRef.current = false;
+    chooserHandledRef.current = null;
+    setChooserOpen(true);
+  };
+
+  /**
+   * Ordinary dismissal of the chooser. The native sheet's onDismiss and
+   * onNativeDismiss can both arrive, and a row pick unmounts it too, so the
+   * restore is consumed once per chooser instance, only on the current
+   * chooser, and only after the row is proven visible with a positive area in
+   * the scroll viewport. The instance id arrives from the sheet's own render:
+   * a late callback from an older sheet can never close or focus the
+   * reopened one. The row node captured for measurement is the same node
+   * resolved for focus.
+   */
+  const dismissChooser = useCallback(
+    (chooser: number) => {
+      if (chooserIdRef.current !== chooser) return;
+      // A dead opening may still close its own sheet, but schedules no focus.
+      const openingLive = props.isOpeningLive();
+      setChooserOpen(false);
+      if (chooserHandledRef.current === chooser) return;
+      chooserHandledRef.current = chooser;
+      if (!openingLive) return;
+      requestAnimationFrame(() => {
+        if (!mountedRef.current || chooserIdRef.current !== chooser) return;
+        if (chooserPickedRef.current) return;
+        if (!props.isOpeningLive()) return;
+        const row = shareWindowRowRef.current;
+        const scroll = scrollRef.current?.getNativeScrollRef() ?? null;
+        if (row === null || scroll === null) return;
+        row.measureInWindow((rowX, rowY, rowW, rowH) => {
+          scroll.measureInWindow((scrollX, scrollY, scrollW, scrollH) => {
+            if (!mountedRef.current || chooserIdRef.current !== chooser) return;
+            if (chooserPickedRef.current) return;
+            // A zero-width, zero-height or disjoint rectangle is not visible.
+            const rowVisible =
+              rowW > 0 &&
+              rowH > 0 &&
+              scrollW > 0 &&
+              scrollH > 0 &&
+              Math.min(rowY + rowH, scrollY + scrollH) > Math.max(rowY, scrollY) &&
+              Math.min(rowX + rowW, scrollX + scrollW) > Math.max(rowX, scrollX);
+            let rowTag: number | null = null;
+            try {
+              rowTag = findNodeHandle(row) ?? null;
+            } catch {
+              rowTag = null;
+            }
+            if (
+              rowTag === null ||
+              !canRestoreChooserFocus({
+                requestedChooser: chooser,
+                currentChooser: chooserIdRef.current,
+                mounted: mountedRef.current,
+                picked: chooserPickedRef.current,
+                openingLive: props.isOpeningLive(),
+                rowVisible,
+                rowTag,
+              })
+            ) {
+              return;
+            }
+            try {
+              AccessibilityInfo.setAccessibilityFocus(rowTag);
+            } catch {
+              // Best effort: the sheet still closes.
+            }
+          });
+        });
+      });
+    },
+    [props.isOpeningLive],
+  );
+
+  // The chooser is a native sheet in its own dialog window: Android Back is
+  // dispatched to that dialog first and dismisses it natively, which reports
+  // onDismiss/onNativeDismiss back to dismissChooser. A JS Back listener here
+  // would be inert while the sheet is focused and could only race the native
+  // dismissal, so the sheet's own close stays the one path.
+
+  const chooserId = chooserIdRef.current;
+
   return (
     <OverlayPortal>
       <GlassSurface
         glassEffectStyle="regular"
-        accessibilityRole="menu"
+        role="dialog"
+        accessibilityViewIsModal
         accessibilityLabel="Display options"
         onAccessibilityEscape={props.onClose}
         style={[
@@ -106,7 +221,23 @@ export function MirrorDisplayPopover(props: {
           props.cardStyle,
         ]}
       >
+        <View className="flex-row items-center justify-between gap-3 pl-5 pr-2 pt-2">
+          <AppText accessibilityRole="header" className="text-base font-t3-bold text-foreground">
+            Display
+          </AppText>
+          {/* Dismissal is not cancellation: this stays enabled while a share
+              action is in flight, exactly like the scrim behind it. */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close display options"
+            onPress={props.onClose}
+            className={`items-center justify-center rounded-full ${HIT_TARGET}`}
+          >
+            <SymbolView name="xmark" size={18} tintColorClassName="accent-foreground" />
+          </Pressable>
+        </View>
         <ScrollView
+          ref={scrollRef}
           showsVerticalScrollIndicator
           contentContainerStyle={{ padding: 12, paddingBottom: Math.max(insets.bottom, 12) }}
         >
@@ -186,11 +317,12 @@ export function MirrorDisplayPopover(props: {
                   </RowPressable>
                 ))}
                 <RowPressable
+                  ref={shareWindowRowRef}
                   accessibilityRole="button"
                   accessibilityLabel="Share a window"
                   accessibilityHint="Opens the window chooser"
                   disabled={props.disabled}
-                  onPress={() => setChooserOpen(true)}
+                  onPress={openChooser}
                   className="items-center rounded-2xl border border-border px-4 py-3"
                 >
                   <AppText className="text-base font-t3-medium text-foreground">
@@ -221,9 +353,17 @@ export function MirrorDisplayPopover(props: {
       </GlassSurface>
       {chooserOpen ? (
         <WindowChooserSheet
-          onClose={() => setChooserOpen(false)}
+          onClose={() => dismissChooser(chooserId)}
           liveOffer={props.liveOffer}
           onPick={(offerId, choiceId) => {
+            // A stale sheet's pick must not close or dispatch for the
+            // reopened one; a pick is not a dismissal, so it consumes the
+            // restore before the native sheet reports its disappear. The
+            // opening check is repeated by the Stage handler on purpose.
+            if (chooserIdRef.current !== chooserId) return;
+            if (!props.isOpeningLive()) return;
+            chooserPickedRef.current = true;
+            chooserHandledRef.current = chooserId;
             setChooserOpen(false);
             props.onShareWindowChoice({ offerId, choiceId });
           }}

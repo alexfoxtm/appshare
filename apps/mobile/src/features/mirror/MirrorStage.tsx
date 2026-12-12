@@ -16,7 +16,7 @@
  * and ended states show a reason with an exit action.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -41,9 +41,7 @@ import { Button } from "../../components/ui/Button";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
 import { GlassSurface } from "../../components/ui/GlassSurface";
-import type {
-  AppShareMirrorViewHandle,
-} from "../../../modules/appshare-mirror/src/index.ts";
+import type { AppShareMirrorViewHandle } from "../../../modules/appshare-mirror/src/index.ts";
 import {
   getOptionalAppShareMirrorView,
   isMirrorError,
@@ -75,6 +73,20 @@ import {
   mirrorStatusCopy,
 } from "./mirrorCopy";
 import { mirrorStatusModel, pendingShareStatus } from "./mirrorStatusModel";
+import {
+  beginOpening,
+  canRestoreFocus,
+  isLiveOpening,
+  isSameOpening,
+  makeDispatchGate,
+  makeOpeningLive,
+  makeToggle,
+  mayBeginOpening,
+  requestDismissal,
+  retire,
+  sameToken,
+  type PopoverOpening,
+} from "./popoverDismiss.ts";
 import { useMirrorPosture } from "./useMirrorPosture";
 import { useMirrorSession } from "./useMirrorSession";
 
@@ -146,17 +158,47 @@ export function MirrorStage(props: {
   }, [session.error]);
   const viewRef = useRef<AppShareMirrorViewHandle | null>(null);
   const displayRef = useRef<ElementRef<typeof Pressable> | null>(null);
+  /** The current popover opening; identity fences every older callback. */
+  const openingRef = useRef<PopoverOpening | null>(null);
+  /** The one pending focus restore, consumed when its frame is scheduled. */
+  const pendingFocusRef = useRef<PopoverOpening | null>(null);
   /** Set synchronously on a successful owned disconnect: the one navigation
       that follows must not re-confirm, even before React updates. */
   const leavingRef = useRef(false);
   /** Last known Mac name, so the dialog never shows a raw id on reconnect. */
   const lastMacNameRef = useRef<string | null>(null);
 
+  /**
+   * The opening loses authority without a person dismissal: a blur, AppState
+   * loss or owner change. The record keeps its id so a share already in
+   * flight can still report its failure, but nothing may close or focus for it.
+   */
+  const retireOpening = useCallback(() => {
+    const current = openingRef.current;
+    if (current === null) return;
+    openingRef.current = retire(current);
+    pendingFocusRef.current = null;
+    setPopoverOpen(false);
+  }, []);
+
+  // One token per opening: the session's own retireRouteFocus bumps the
+  // generation on the same events, so the opening must retire with it rather
+  // than stay live under a token that can no longer be true.
+  useLayoutEffect(
+    () => props.subscribeToRouteInactive(retireOpening),
+    [props.subscribeToRouteInactive, retireOpening],
+  );
+
   const layout = useMemo(
     () =>
       deriveMirrorLayout({
         window: { width, height },
-        safeArea: { top: insets.top, bottom: insets.bottom, left: insets.left, right: insets.right },
+        safeArea: {
+          top: insets.top,
+          bottom: insets.bottom,
+          left: insets.left,
+          right: insets.right,
+        },
         hinge,
         screenReader,
         keyboardHeight,
@@ -170,6 +212,11 @@ export function MirrorStage(props: {
     "owner" in session.connection &&
     session.connection.owner !== undefined &&
     isConnectionActionable(session.connection, props.macId);
+  /** Current native owner: an opening captured under another one is retired. */
+  const connectionOwner =
+    session.connection !== null && "owner" in session.connection
+      ? session.connection.owner
+      : undefined;
   const foreignMac =
     session.connection !== null &&
     session.connection.phase !== "idle" &&
@@ -277,11 +324,22 @@ export function MirrorStage(props: {
     return unsubscribe;
   }, [navigation, props.macId]);
 
-  // A dead share or connection clears transient chrome state.
+  // A dead share or connection clears transient chrome state. A popover
+  // whose connection is gone is not a dismissal: nothing may restore focus.
+  // An owner change keeps the card openable but retires its opening: the
+  // token captured at open can no longer become true again.
   useEffect(() => {
     if (!shareActive) setFitAvailable(false);
-    if (!actionable) setPopoverOpen(false);
-  }, [shareActive, actionable]);
+    if (!actionable) {
+      openingRef.current = null;
+      pendingFocusRef.current = null;
+      setPopoverOpen(false);
+      return;
+    }
+    if (openingRef.current !== null && connectionOwner !== openingRef.current.token.owner) {
+      retireOpening();
+    }
+  }, [shareActive, actionable, connectionOwner, retireOpening]);
 
   const idleable =
     layout.capsule.mode === "floating" &&
@@ -299,37 +357,100 @@ export function MirrorStage(props: {
     return () => clearTimeout(timer);
   }, [idleable, tick, session.share, fitAvailable, popoverOpen]);
 
-  // Android hardware back closes the popover; the route itself is guarded by
-  // beforeRemove above. Escape on assistive tech is on the popover card.
-  useEffect(() => {
-    if (!popoverOpen) return;
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      closePopover();
-      return true;
-    });
-    return () => subscription.remove();
-  }, [popoverOpen]);
-
   const MirrorView = useMemo(getOptionalAppShareMirrorView, []);
 
   // The chip belongs over the native view only: without it the fallback panel
   // states the same line, and the status must never be drawn twice.
-  const showPendingStatus =
-    showPicture && MirrorView !== null && pendingShareStatus(session.share);
+  const showPendingStatus = showPicture && MirrorView !== null && pendingShareStatus(session.share);
 
-  const restoreDisplayFocus = () => {
+  const openPopover = () => {
+    // A held Spaces shortcut or closed-state toggle must not orphan a newer
+    // opening: only begin while nothing is live.
+    if (!mayBeginOpening(openingRef.current)) return;
+    let originTag: number | null = null;
     try {
-      const tag = findNodeHandle(displayRef.current);
-      if (typeof tag === "number") AccessibilityInfo.setAccessibilityFocus(tag);
+      originTag = findNodeHandle(displayRef.current) ?? null;
     } catch {
-      // Best effort: no focus API, no trap. The popover still closes.
+      originTag = null;
     }
+    openingRef.current = beginOpening(session.captureToken(), originTag);
+    pendingFocusRef.current = null;
+    setPopoverOpen(true);
   };
 
-  const closePopover = () => {
+  /**
+   * One dismissal path: the popover's head close, the scrim, Android back and
+   * the assistive escape gesture all land here with the opening they belong
+   * to. Each opening is dismissed at most once, and a callback from an older
+   * opening can neither dismiss nor focus a newer one. Focus returns only
+   * after the card is gone, to the same opening, while the route still owns
+   * the connection captured at open and the same native Display button is
+   * mounted.
+   */
+  const closePopover = useCallback((opening: PopoverOpening) => {
+    if (!isLiveOpening(openingRef.current, opening)) return;
+    const result = requestDismissal(opening);
+    openingRef.current = result.opening;
+    if (result.dismissal !== null) pendingFocusRef.current = result.dismissal;
     setPopoverOpen(false);
-    restoreDisplayFocus();
-  };
+  }, []);
+
+  // The restore waits one frame: by then the overlay host has rendered the
+  // removed entry, so focus never targets a card that is still present. Every
+  // condition is rechecked at delivery; the frame is harmless otherwise.
+  useEffect(() => {
+    if (popoverOpen) return;
+    const pending = pendingFocusRef.current;
+    if (pending === null) return;
+    pendingFocusRef.current = null;
+    requestAnimationFrame(() => {
+      if (openingRef.current !== pending) return;
+      if (!props.isRouteActive()) return;
+      if (!sameToken(sessionRef.current.captureToken(), pending.token)) return;
+      let originTag: number | null = null;
+      try {
+        originTag = findNodeHandle(displayRef.current) ?? null;
+      } catch {
+        originTag = null;
+      }
+      if (
+        originTag === null ||
+        !canRestoreFocus({
+          requested: pending,
+          current: openingRef.current,
+          routeActive: true,
+          tokenCurrent: true,
+          originTag,
+        })
+      ) {
+        return;
+      }
+      try {
+        AccessibilityInfo.setAccessibilityFocus(originTag);
+      } catch {
+        // Best effort: no focus API, no trap.
+      }
+    });
+  }, [popoverOpen, props.isRouteActive]);
+
+  // Android hardware back closes the popover; the route itself is guarded by
+  // beforeRemove above. A listener left over from a blurred or hidden opening
+  // must not swallow Back, so consumption is decided at delivery against the
+  // opening that registered it. The window chooser is a separate native dialog
+  // window, so its Back never reaches this listener.
+  useEffect(() => {
+    if (!popoverOpen || !showChrome) return;
+    const opening = openingRef.current;
+    if (opening === null) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      const current = openingRef.current;
+      if (current !== opening || current.dismissed) return false;
+      if (!props.isRouteActive()) return false;
+      closePopover(opening);
+      return true;
+    });
+    return () => subscription.remove();
+  }, [popoverOpen, showChrome, props.isRouteActive, closePopover]);
 
   const interact = () => {
     if (idleable) {
@@ -344,17 +465,13 @@ export function MirrorStage(props: {
   };
 
   const handleFit = () => {
-    void viewRef
-      .current?.fit({ animated: true })
-      .catch((error: unknown) => {
-        // Newer bases normalize rejections to plain {code, message} objects;
-        // the code picks fixed local copy, never the bridge message.
-        setNotice(
-          isMirrorError(error)
-            ? describeMirrorError(error.code)
-            : "Fit is not available right now.",
-        );
-      });
+    void viewRef.current?.fit({ animated: true }).catch((error: unknown) => {
+      // Newer bases normalize rejections to plain {code, message} objects;
+      // the code picks fixed local copy, never the bridge message.
+      setNotice(
+        isMirrorError(error) ? describeMirrorError(error.code) : "Fit is not available right now.",
+      );
+    });
   };
 
   const showSplitToggle =
@@ -428,9 +545,34 @@ export function MirrorStage(props: {
           ...capsuleSpaces,
           onOpen: () => {
             interact();
-            setPopoverOpen(true);
+            openPopover();
           },
         };
+
+  const opening = openingRef.current;
+  /**
+   * The opening this render belongs to. Every closure below is bound to it:
+   * at delivery it may act only while this record still holds authority.
+   */
+  const held = popoverOpen && showChrome ? opening : null;
+  const toggleDisplay = makeToggle(() => openingRef.current, held);
+  const canDispatch = makeDispatchGate(() => openingRef.current, held);
+  const isOpeningLive = makeOpeningLive({
+    getCurrent: () => openingRef.current,
+    held,
+    isRouteActive: props.isRouteActive,
+    captureToken: () => sessionRef.current.captureToken(),
+  });
+  /** One Display handler for both capsule instances, so they cannot drift. */
+  const onOpenDisplay = () => {
+    interact();
+    const decision = toggleDisplay();
+    if (decision.close !== null) {
+      closePopover(decision.close);
+      return;
+    }
+    if (decision.open) openPopover();
+  };
 
   return (
     <View collapsable={false} pointerEvents="box-none" className="flex-1 bg-black">
@@ -470,11 +612,7 @@ export function MirrorStage(props: {
                 displayButtonRef={displayRef}
                 spaces={capsuleSpacesControl}
                 captureToken={session.captureToken}
-                onOpenDisplay={() => {
-                  interact();
-                  if (popoverOpen) closePopover();
-                  else setPopoverOpen(true);
-                }}
+                onOpenDisplay={onOpenDisplay}
                 onFit={() => {
                   interact();
                   handleFit();
@@ -514,11 +652,7 @@ export function MirrorStage(props: {
                 displayButtonRef={displayRef}
                 spaces={capsuleSpacesControl}
                 captureToken={session.captureToken}
-                onOpenDisplay={() => {
-                  interact();
-                  if (popoverOpen) closePopover();
-                  else setPopoverOpen(true);
-                }}
+                onOpenDisplay={onOpenDisplay}
                 onFit={() => {
                   interact();
                   handleFit();
@@ -564,14 +698,22 @@ export function MirrorStage(props: {
           </View>
         ) : null}
 
-        {popoverOpen && showChrome ? (
+        {popoverOpen && showChrome && opening !== null ? (
           <>
+            {/* The card head owns the one close in the reading order; the
+                scrim stays for sighted taps but leaves the accessibility tree. */}
             <Pressable
+              accessibilityRole="button"
               accessibilityLabel="Close display options"
-              onPress={closePopover}
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              onPress={() => {
+                if (opening !== null) closePopover(opening);
+              }}
               style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
             />
             <MirrorDisplayPopover
+              key={opening.id}
               cardStyle={popoverCardStyle}
               sources={session.sources}
               currentDisplayId={
@@ -587,39 +729,51 @@ export function MirrorStage(props: {
               disabled={session.acting || session.disconnecting}
               liveOffer={session.sources.window.offer}
               spaces={session.sources.screen.spaces}
-              canSelectSpaces={
-                canSelectSpaces && !session.acting && !session.disconnecting
-              }
+              canSelectSpaces={canSelectSpaces && !session.acting && !session.disconnecting}
               spacesOwnership={spacesOwnership}
               onSelectSpace={props.onSelectSpace}
               onShareScreen={(displayId) => {
                 if (session.acting || session.disconnecting) return;
+                if (!canDispatch()) return;
                 void session.shareRoute({ target: "screen", displayId }).then((result) => {
-                  if (!result.ok) {
+                  // A completion from an older opening must not surface in a
+                  // newer one; the same opening keeps its failure notice even
+                  // after the person closed the card.
+                  if (!result.ok && isSameOpening(openingRef.current, held)) {
                     setNotice(result.message);
                   }
                 });
               }}
               onShareWindowId={(windowId) => {
                 if (session.acting || session.disconnecting) return;
+                if (!canDispatch()) return;
                 void session.shareRoute({ target: "windowId", windowId }).then((result) => {
-                  if (!result.ok) {
+                  if (!result.ok && isSameOpening(openingRef.current, held)) {
                     setNotice(result.message);
                   }
                 });
               }}
               onShareWindowChoice={({ offerId, choiceId }) => {
                 if (session.acting || session.disconnecting) return;
-                void session.shareRoute({ target: "windowChoice", offerId, choiceId }).then((result) => {
-                  if (!result.ok) {
-                    setNotice(result.message);
-                    return;
-                  }
-                  setPopoverOpen(false);
-                });
+                if (!canDispatch()) return;
+                void session
+                  .shareRoute({ target: "windowChoice", offerId, choiceId })
+                  .then((result) => {
+                    if (!result.ok) {
+                      if (isSameOpening(openingRef.current, held)) setNotice(result.message);
+                      return;
+                    }
+                    // A confirmed choice closes only its own live opening: a
+                    // newer opener is never closed and a closed card is not
+                    // closed twice.
+                    if (held !== null) closePopover(held);
+                  });
               }}
               requestWindowChoices={session.requestWindowChoices}
-              onClose={closePopover}
+              isOpeningLive={isOpeningLive}
+              onClose={() => {
+                if (opening !== null) closePopover(opening);
+              }}
             />
           </>
         ) : null}
@@ -664,10 +818,7 @@ export function MirrorStage(props: {
           />
         )}
         {showPendingStatus ? (
-          <View
-            pointerEvents="none"
-            className="absolute inset-0 items-center justify-center px-6"
-          >
+          <View pointerEvents="none" className="absolute inset-0 items-center justify-center px-6">
             <GlassSurface
               glassEffectStyle="regular"
               className="max-w-full flex-row items-center px-4 py-2.5"
