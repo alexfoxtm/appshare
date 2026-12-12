@@ -14,6 +14,24 @@ import { ListSection } from "../../components/ui/ListSection";
 import type { SavedMac } from "./savedMacs";
 import { readSavedMacs } from "./savedMacsNative";
 
+function duplicateEntryNumbers(macs: readonly SavedMac[]) {
+  const groups = new Map<string, string[]>();
+  for (const { name, macId } of macs) {
+    const label = name.trim().normalize();
+    const ids = groups.get(label);
+    if (ids) ids.push(macId);
+    else groups.set(label, [macId]);
+  }
+
+  const numbers = new Map<string, number>();
+  for (const ids of groups.values()) {
+    if (ids.length < 2) continue;
+    // Keep numbers stable across native list reorders without changing the displayed order.
+    ids.sort().forEach((id, index) => numbers.set(id, index + 1));
+  }
+  return numbers;
+}
+
 export function SavedMacMirrorSection() {
   const gt = useGT();
   const navigation = useNavigation();
@@ -48,6 +66,14 @@ export function SavedMacMirrorSection() {
 
   if (macs === null || macs.length === 0) return null;
 
+  const entryNumbers = duplicateEntryNumbers(macs);
+  const descriptionFor = (macId: string) => {
+    const entry = entryNumbers.get(macId);
+    return entry === undefined
+      ? gt`View this Mac's screen`
+      : gt`Entry ${{ entry }} · View this Mac's screen`;
+  };
+
   return (
     <View className="mt-5">
       <ListSection
@@ -58,7 +84,7 @@ export function SavedMacMirrorSection() {
             key={mac.macId}
             icon="desktopcomputer"
             label={mac.name}
-            description={gt`View this Mac's screen`}
+            description={descriptionFor(mac.macId)}
             onPress={() => {
               if (navigation.isFocused() && AppState.currentState === "active") {
                 navigation.navigate("Mirror", { macId: mac.macId });

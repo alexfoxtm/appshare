@@ -14156,5 +14156,6 @@
     ["count", "plural", { "one": [["count"], " läuft"], "other": [["count"], " laufen"] }]
   ],
   "e6ffd7d9b1cb0fbd": "Die Verbindung zur Bildschirmspiegelung wurde geschlossen.",
-  "ec74fc83f2d5830e": "Buildnummer"
+  "ec74fc83f2d5830e": "Buildnummer",
+  "f7091cafbc9f86aa": ["Eintrag ", ["entry"], " · Bildschirm dieses Mac anzeigen"]
 }

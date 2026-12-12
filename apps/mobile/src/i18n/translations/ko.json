@@ -13258,5 +13258,6 @@
     ["count", "plural", { "one": [["count"], "개 실행 중"], "other": [["count"], "개 실행 중"] }]
   ],
   "e6ffd7d9b1cb0fbd": "화면 미러링 연결이 종료되었습니다.",
-  "ec74fc83f2d5830e": "빌드"
+  "ec74fc83f2d5830e": "빌드",
+  "f7091cafbc9f86aa": ["항목 ", ["entry"], " · 이 Mac의 화면 보기"]
 }

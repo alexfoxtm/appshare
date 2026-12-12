@@ -12956,5 +12956,6 @@
     ["count", "plural", { "one": [["count"], " 个正在运行"], "other": [["count"], " 个正在运行"] }]
   ],
   "e6ffd7d9b1cb0fbd": "屏幕镜像连接已关闭。",
-  "ec74fc83f2d5830e": "构建号"
+  "ec74fc83f2d5830e": "构建号",
+  "f7091cafbc9f86aa": ["条目 ", ["entry"], " · 查看这台 Mac 的屏幕"]
 }

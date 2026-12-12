@@ -14163,5 +14163,6 @@
     ["count", "plural", { "one": [["count"], " en cours"], "other": [["count"], " en cours"] }]
   ],
   "e6ffd7d9b1cb0fbd": "La connexion de recopie d’écran a été fermée.",
-  "ec74fc83f2d5830e": "Numéro de build"
+  "ec74fc83f2d5830e": "Numéro de build",
+  "f7091cafbc9f86aa": ["Entrée ", ["entry"], " · Voir l’écran de ce Mac"]
 }

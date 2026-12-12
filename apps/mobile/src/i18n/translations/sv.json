@@ -13964,5 +13964,6 @@
     ["count", "plural", { "one": [["count"], " körs"], "other": [["count"], " körs"] }]
   ],
   "e6ffd7d9b1cb0fbd": "Anslutningen för skärmdubblering stängdes.",
-  "ec74fc83f2d5830e": "Byggnummer"
+  "ec74fc83f2d5830e": "Byggnummer",
+  "f7091cafbc9f86aa": ["Post ", ["entry"], " · Visa skärmen på den här Macen"]
 }
