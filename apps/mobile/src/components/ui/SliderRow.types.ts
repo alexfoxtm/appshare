@@ -4,6 +4,7 @@ import type { SymbolView } from "./AppSymbol";
 type SymbolName = ComponentProps<typeof SymbolView>["name"];
 
 export interface SliderRowProps {
+  readonly accessibilityLabel?: string;
   readonly disabled?: boolean;
   readonly icon: SymbolName;
   readonly minimumIcon?: SymbolName;
