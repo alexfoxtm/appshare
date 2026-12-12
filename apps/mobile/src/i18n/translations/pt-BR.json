@@ -13610,6 +13610,8 @@
   "aeb972e11dbabcdc": "Outros ambientes",
   "58781dc210c29b9b": "Fixar",
   "7e5ae6b7615b70f6": "Os ambientes fixados aparecem primeiro nos seletores de ambiente.",
+  "a2aab5e6572a36c0": "Não foi possível fixar este ambiente. Tente novamente.",
+  "2a8f9682c0d9a854": "Não foi possível desafixar este ambiente. Tente novamente.",
   "5ad6230195833b32": ["Desafixar ", ["environment"]],
   "d386d27d93fd803a": ["Fixar ", ["environment"]],
   "3f48a92617b7e6ce": "Fixados",

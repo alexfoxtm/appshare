@@ -14675,6 +14675,8 @@
   "aeb972e11dbabcdc": "Pozostałe środowiska",
   "58781dc210c29b9b": "Przypnij",
   "7e5ae6b7615b70f6": "Przypięte środowiska są pierwsze w selektorach środowisk.",
+  "a2aab5e6572a36c0": "Nie udało się przypiąć tego środowiska. Spróbuj ponownie.",
+  "2a8f9682c0d9a854": "Nie udało się odpiąć tego środowiska. Spróbuj ponownie.",
   "5ad6230195833b32": ["Odepnij ", ["environment"]],
   "d386d27d93fd803a": ["Przypnij ", ["environment"]],
   "3f48a92617b7e6ce": "Przypięte",

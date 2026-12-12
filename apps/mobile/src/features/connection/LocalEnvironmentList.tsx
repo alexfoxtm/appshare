@@ -13,6 +13,7 @@ export function LocalEnvironmentList({
   environments,
   expandedId,
   onToggle,
+  pinFailureId,
   draftUrls,
   ...rowActions
 }: Pick<
@@ -27,6 +28,7 @@ export function LocalEnvironmentList({
 > & {
   readonly environments: ReadonlyArray<EnvironmentRowProps["environment"]>;
   readonly expandedId: EnvironmentId | null;
+  readonly pinFailureId: EnvironmentId | null;
   readonly onToggle: (environmentId: EnvironmentId) => void;
   readonly draftUrls?: Readonly<Partial<Record<EnvironmentId, string>>>;
 }) {
@@ -62,6 +64,7 @@ export function LocalEnvironmentList({
           <ConnectionEnvironmentRow
             environment={environment}
             expanded={expandedId === environment.environmentId}
+            pinFailed={pinFailureId === environment.environmentId}
             draftUrl={draftUrls?.[environment.environmentId]}
             onToggle={() => onToggle(environment.environmentId)}
             {...rowActions}

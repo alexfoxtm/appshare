@@ -13660,6 +13660,8 @@
   "aeb972e11dbabcdc": "Andere Umgebungen",
   "58781dc210c29b9b": "Anheften",
   "7e5ae6b7615b70f6": "Angeheftete Umgebungen stehen in der Umgebungsauswahl oben.",
+  "a2aab5e6572a36c0": "Diese Umgebung konnte nicht angeheftet werden. Versuch es erneut.",
+  "2a8f9682c0d9a854": "Diese Umgebung konnte nicht losgelöst werden. Versuch es erneut.",
   "5ad6230195833b32": [["environment"], " loslösen"],
   "d386d27d93fd803a": [["environment"], " anheften"],
   "3f48a92617b7e6ce": "Angeheftet",

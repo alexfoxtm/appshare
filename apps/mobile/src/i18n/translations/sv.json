@@ -13480,6 +13480,8 @@
   "aeb972e11dbabcdc": "Andra miljöer",
   "58781dc210c29b9b": "Fäst",
   "7e5ae6b7615b70f6": "Fästa miljöer visas först i miljöväljare.",
+  "a2aab5e6572a36c0": "Det gick inte att fästa den här miljön. Försök igen.",
+  "2a8f9682c0d9a854": "Det gick inte att lossa den här miljön. Försök igen.",
   "5ad6230195833b32": ["Lossa ", ["environment"]],
   "d386d27d93fd803a": ["Fäst ", ["environment"]],
   "3f48a92617b7e6ce": "Fästa",

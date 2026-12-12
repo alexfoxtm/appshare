@@ -9,8 +9,8 @@ import { type EnvironmentId, resolveEnvironmentMachineKind } from "@t3tools/cont
 import { useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { useState } from "react";
-import { Platform, Pressable, View } from "react-native";
+import { useLayoutEffect, useState } from "react";
+import { AccessibilityInfo, Platform, Pressable, View } from "react-native";
 import { m as resolveMessage } from "../../i18n/messages";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -57,6 +57,7 @@ export function ConnectionEnvironmentRow(props: {
   readonly onRemove: (environmentId: EnvironmentId) => void;
   readonly onSetEnabled: (environmentId: EnvironmentId, enabled: boolean) => void;
   readonly onSetPinned?: (environmentId: EnvironmentId, pinned: boolean) => void;
+  readonly pinFailed: boolean;
   readonly draftUrl?: string | undefined;
   readonly onDraftUrlChange?: (environmentId: EnvironmentId, url: string | undefined) => void;
   readonly onUpdate: (
@@ -67,6 +68,15 @@ export function ConnectionEnvironmentRow(props: {
   const gt = useGT();
   const m = useMessages();
   const [localUrl, setLocalUrl] = useState(props.environment.displayUrl);
+  const pinError = props.pinFailed
+    ? props.environment.isPinned
+      ? gt`Couldn't unpin this environment. Try again.`
+      : gt`Couldn't pin this environment. Try again.`
+    : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- iOS does not announce live regions
+  useLayoutEffect(() => {
+    if (Platform.OS === "ios" && pinError) AccessibilityInfo.announceForAccessibility(pinError);
+  }, [pinError]);
   const url = props.draftUrl ?? localUrl;
   const setUrl = (nextUrl: string) => {
     setLocalUrl(nextUrl);
@@ -245,6 +255,12 @@ export function ConnectionEnvironmentRow(props: {
           />
         </Pressable>
       </View>
+
+      {pinError ? (
+        <Text accessibilityLiveRegion="polite" className="px-4 pb-3 text-sm text-danger-foreground">
+          {pinError}
+        </Text>
+      ) : null}
 
       {/* Opens in place without a resize or fade: those animations held the details back for
           about half a second on slower Android phones. */}

@@ -13667,6 +13667,8 @@
   "aeb972e11dbabcdc": "Autres environnements",
   "58781dc210c29b9b": "Épingler",
   "7e5ae6b7615b70f6": "Les environnements épinglés apparaissent en premier dans les sélecteurs d’environnement.",
+  "a2aab5e6572a36c0": "Impossible d’épingler cet environnement. Réessayez.",
+  "2a8f9682c0d9a854": "Impossible de désépingler cet environnement. Réessayez.",
   "5ad6230195833b32": ["Désépingler ", ["environment"]],
   "d386d27d93fd803a": ["Épingler ", ["environment"]],
   "3f48a92617b7e6ce": "Épinglés",

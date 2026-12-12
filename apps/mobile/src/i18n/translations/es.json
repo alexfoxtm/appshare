@@ -13622,6 +13622,8 @@
   "aeb972e11dbabcdc": "Otros entornos",
   "58781dc210c29b9b": "Fijar",
   "7e5ae6b7615b70f6": "Los entornos fijados aparecen primero en los selectores de entornos.",
+  "a2aab5e6572a36c0": "No se pudo fijar este entorno. Vuelve a intentarlo.",
+  "2a8f9682c0d9a854": "No se pudo desfijar este entorno. Vuelve a intentarlo.",
   "5ad6230195833b32": ["Desfijar ", ["environment"]],
   "d386d27d93fd803a": ["Fijar ", ["environment"]],
   "3f48a92617b7e6ce": "Fijados",

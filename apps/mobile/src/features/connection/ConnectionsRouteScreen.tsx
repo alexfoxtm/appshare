@@ -3,7 +3,8 @@ import { T, useGT } from "gt-react-native";
 import { HeaderButton } from "@react-navigation/elements";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { Fragment, useLayoutEffect, useReducer, useState } from "react";
+import { AsyncResult } from "effect/reactivity";
+import { Fragment, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -22,6 +23,8 @@ import { LinkSeveralEnvironmentsAction } from "./LinkSeveralEnvironments";
 import { PairEnvironmentSheet } from "./PairEnvironmentSheet";
 import { SavedMacMirrorSection } from "./SavedMacMirrorSection";
 
+type PinIntent = { readonly environmentId: EnvironmentId; readonly pinned: boolean };
+
 export function ConnectionsRouteScreen() {
   const gt = useGT();
   const {
@@ -38,18 +41,43 @@ export function ConnectionsRouteScreen() {
   const insets = useSafeAreaInsets();
   const [expandedId, setExpandedId] = useState<EnvironmentId | null>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
+  const pinIntent = useRef<PinIntent | null>(null);
+  const [pinFailure, setPinFailure] = useState<PinIntent | null>(null);
   const focused = useIsFocused();
   const [savedMacsVersion, refreshSavedMacs] = useReducer((version: number) => version + 1, 0);
   const [discoveryVersion, refreshAfterDiscovery] = useReducer((version: number) => version + 1, 0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retire the sheet and saved read even when blur and refocus are batched
-  useLayoutEffect(
-    () =>
-      navigation.addListener("blur", () => {
-        setPairingOpen(false);
-        refreshSavedMacs();
-      }),
-    [navigation],
-  );
+  useLayoutEffect(() => {
+    const unsubscribe = navigation.addListener("blur", () => {
+      pinIntent.current = null;
+      setPinFailure(null);
+      setPairingOpen(false);
+      refreshSavedMacs();
+    });
+    return () => {
+      pinIntent.current = null;
+      unsubscribe();
+    };
+  }, [navigation]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a removed or moved row no longer owns the pending result
+  useLayoutEffect(() => {
+    const intent = pinIntent.current;
+    if (!intent) return;
+    const row = connectedEnvironments.find((item) => item.environmentId === intent.environmentId);
+    if (!row || row.isPinned === intent.pinned) {
+      pinIntent.current = null;
+      setPinFailure(null);
+    }
+  }, [connectedEnvironments]);
+  const handleSetPinned = async (environmentId: EnvironmentId, pinned: boolean) => {
+    const intent = { environmentId, pinned };
+    pinIntent.current = navigation.isFocused() ? intent : null;
+    setPinFailure(null);
+    const result = await onSetEnvironmentPinned(environmentId, pinned);
+    if (pinIntent.current === intent && navigation.isFocused() && AsyncResult.isFailure(result)) {
+      setPinFailure(intent);
+    }
+  };
   const openPairing = () => {
     if (navigation.isFocused()) setPairingOpen(true);
   };
@@ -137,7 +165,8 @@ export function ConnectionsRouteScreen() {
                 onReconnect={onReconnectEnvironment}
                 onRemove={onRemoveEnvironmentPress}
                 onSetEnabled={onSetEnvironmentEnabled}
-                onSetPinned={onSetEnvironmentPinned}
+                onSetPinned={handleSetPinned}
+                pinFailureId={pinFailure?.pinned === false ? pinFailure.environmentId : null}
                 onUpdate={onUpdateEnvironment}
               />
             </View>
@@ -163,7 +192,8 @@ export function ConnectionsRouteScreen() {
                 onReconnect={onReconnectEnvironment}
                 onRemove={onRemoveEnvironmentPress}
                 onSetEnabled={onSetEnvironmentEnabled}
-                onSetPinned={onSetEnvironmentPinned}
+                onSetPinned={handleSetPinned}
+                pinFailureId={pinFailure?.pinned ? pinFailure.environmentId : null}
                 onUpdate={onUpdateEnvironment}
               />
             </View>
