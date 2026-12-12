@@ -3,6 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeVM from "node:vm";
 import type { ExpoConfig } from "expo/config";
 import {
   AndroidConfig,
@@ -33,6 +34,36 @@ async function loadConfig(variant: string | undefined) {
   vi.stubEnv("APP_VARIANT", variant);
   return (await import("./app.config.ts")).default;
 }
+
+it("loads the Uniwind stylesheet before installing appearance in the release app", () => {
+  // Lazy dev graphs inject the CSS entry automatically. Release relies on App's side-effect import.
+  const app = require.resolve("./src/App.tsx");
+  const fromApp = NodeModule.createRequire(app);
+  const requireReactNative = NodeModule.createRequire(require.resolve("react-native/package.json"));
+  const { code } = require("@babel/core").transformFileSync(app, {
+    configFile: require.resolve("./babel.config.js"),
+    envName: "production",
+    caller: {
+      name: "metro",
+      platform: process.env.T3_MOBILE_TEST_PLATFORM ?? "ios",
+      isDev: false,
+      isServer: false,
+    },
+  });
+  const startup: string[] = [];
+  NodeVM.runInNewContext(code, {
+    exports: {},
+    require(id: string) {
+      if (id === "../global.css") startup.push(fromApp.resolve(id));
+      if (id.startsWith("@babel/runtime/")) return requireReactNative(id);
+      if (id === "./features/settings/appearance/AppearancePreferencesProvider") {
+        return { installAppearanceRuntime: () => startup.push("appearance") };
+      }
+      return {};
+    },
+  });
+  expect(startup).toEqual([require.resolve("./global.css"), "appearance"]);
+});
 
 it.each(["prod"])("rejects APP_VARIANT=%j before selecting production IDs", async (value) => {
   await expect(loadConfig(value)).rejects.toThrow(
