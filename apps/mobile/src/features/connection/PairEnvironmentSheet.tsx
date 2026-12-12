@@ -3,12 +3,20 @@ import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import { T, msg, useGT } from "gt-react-native";
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { findNodeHandle, Platform, View } from "react-native";
+import { type RefObject, use, useCallback, useLayoutEffect, useRef, useState } from "react";
+import {
+  AccessibilityInfo,
+  AppState,
+  type EventSubscription,
+  findNodeHandle,
+  Platform,
+  View,
+} from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { Sheet } from "../../components/ui/Sheet";
+import { SheetOpenContext } from "../../components/ui/SheetOpenContext";
 import { scanPairing } from "../../connection/onboarding";
 import { isAppSharePairingAvailable } from "../../connection/runtime";
 import { m } from "../../i18n/messages";
@@ -18,6 +26,32 @@ import { PairingAnchor, isPairingAnchorTag, newMountToken } from "./PairingAncho
 import { appSharePairingErrorText } from "./pairing";
 
 const isAppShareError = Schema.is(AppShareConnection.AppShareError);
+
+type SheetError = { readonly text: string; readonly attempt: symbol | null };
+
+function PairingError({
+  error,
+  pending,
+}: {
+  readonly error: SheetError;
+  readonly pending: RefObject<symbol | null>;
+}) {
+  const open = use(SheetOpenContext);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- deliver once after the error commits, even if the sheet stays mounted while closing
+  useLayoutEffect(() => {
+    if (error.attempt === null || pending.current !== error.attempt) return;
+    pending.current = null;
+    if (open && AppState.currentState === "active") {
+      AccessibilityInfo.announceForAccessibility(error.text);
+    }
+  }, [error, open, pending]);
+
+  return (
+    <Text accessibilityLiveRegion="polite" className="text-sm text-danger-foreground">
+      {error.text}
+    </Text>
+  );
+}
 
 /**
  * Pairs this app with a Mac through the native scan screen. There is no text
@@ -40,14 +74,28 @@ export function PairEnvironmentSheet(props: {
   const mountedRef = useRef(true);
   const [anchorTag, setAnchorTag] = useState<number | null>(null);
   const [scanning, setScanning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<SheetError | null>(null);
+  const activitySubscription = useRef<EventSubscription | null>(null);
+  const pendingAnnouncement = useRef<symbol | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps a ref in step with this mount's lifetime so a held native reply cannot dismiss a newer sheet
   useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
+      pendingAnnouncement.current = null;
       mountedRef.current = false;
     };
+  }, []);
+
+  // The form sheet can attach its content after the parent mounts.
+  const observeSurface = useCallback((node: unknown) => {
+    activitySubscription.current?.remove();
+    activitySubscription.current = null;
+    pendingAnnouncement.current = null;
+    if (node === null || Platform.OS !== "ios" || !AppState.isAvailable) return;
+    activitySubscription.current = AppState.addEventListener("change", (state) => {
+      if (state !== "active") pendingAnnouncement.current = null;
+    });
   }, []);
 
   // The tag comes from the mounted Fabric view, never from a guess. A view
@@ -60,6 +108,11 @@ export function PairEnvironmentSheet(props: {
   const scan = async () => {
     if (!mountedRef.current || scanningRef.current || anchorTag === null) return;
     scanningRef.current = true;
+    const attempt =
+      activitySubscription.current !== null && AppState.currentState === "active" ? Symbol() : null;
+    pendingAnnouncement.current = attempt;
+    const showError = (text: string, announce = true) =>
+      setError({ text, attempt: announce ? attempt : null });
     // Captured once: a tag that is lost mid-flight must not be reused.
     const anchorTagForCall = anchorTag;
     setScanning(true);
@@ -93,19 +146,19 @@ export function PairEnvironmentSheet(props: {
         if (result.value._tag === "registered") {
           props.onClose();
         } else if (result.value._tag === "not-added") {
-          setError(
+          showError(
             m(
               msg`Your Mac is saved on this device but wasn't added. Ask your Mac for a new code and scan again.`,
             ),
           );
         } else if (result.value._tag === "skipped") {
-          setError(
+          showError(
             m(
               msg`Your Mac is saved, but this connection is managed by the platform and wasn't added here.`,
             ),
           );
         } else {
-          setError(
+          showError(
             m(
               msg`Your Mac is saved and listed here, but setup didn't finish. Check Connections, then ask your Mac for a new code and scan again.`,
             ),
@@ -118,10 +171,20 @@ export function PairEnvironmentSheet(props: {
       const cause = Cause.squash(result.cause);
       if (isAppShareError(cause)) {
         const text = appSharePairingErrorText(cause.code);
-        if (text !== null) setError(text);
+        // Only presentation failures are distinct from a failure already reported by the scanner.
+        if (text !== null) {
+          showError(
+            text,
+            cause.code === "anchor-required" ||
+              cause.code === "anchor-unavailable" ||
+              cause.code === "not-presentable" ||
+              cause.code === "pairing-unavailable" ||
+              cause.code === "camera-unconfigured",
+          );
+        }
         return;
       }
-      setError(m(msg("Pairing didn't finish. Try again.")));
+      showError(m(msg("Pairing didn't finish. Try again.")), false);
     } finally {
       scanningRef.current = false;
       if (mountedRef.current) setScanning(false);
@@ -132,11 +195,13 @@ export function PairEnvironmentSheet(props: {
     <Sheet
       title={gt`Add Mac`}
       onClose={() => {
+        pendingAnnouncement.current = null;
         if (mountedRef.current) props.onClose();
       }}
       dismissDisabled={scanning}
     >
       <ConnectionScrollView
+        ref={observeSurface}
         nestedScrollEnabled
         className="flex-1 bg-sheet-solid"
         contentContainerClassName="gap-5"
@@ -200,11 +265,7 @@ export function PairEnvironmentSheet(props: {
             )}
           </Text>
         )}
-        {error === null ? null : (
-          <Text accessibilityLiveRegion="polite" className="text-sm text-danger-foreground">
-            {error}
-          </Text>
-        )}
+        {error === null ? null : <PairingError error={error} pending={pendingAnnouncement} />}
       </ConnectionScrollView>
     </Sheet>
   );
