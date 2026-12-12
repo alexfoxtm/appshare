@@ -9,7 +9,16 @@
  * Design source: `orca/tmp/appshare-mobile-070/design/receipt.md` §Design.
  * The module contract (`modules/appshare-mirror`) owns zoom and fit; this
  * file only decides where the picture, deck, capsule and popover go.
+ *
+ * Round 3 (tabletop deck): the picture keeps its rectangle in every laptop
+ * state. An additive `deck` field plans the docked controls and the display
+ * panel inside the region that is actually visible: the safe top, the hinge
+ * and the keyboard all bound it. A pane too short for the measured capsule is
+ * still reachable (the stage scrolls it), and a card with no room for its
+ * head is marked unreachable instead of opening at zero height.
  */
+
+import { MOBILE_MIRROR_DECK } from "../../lib/designTokens";
 
 export type MirrorRect = {
   readonly x: number;
@@ -43,9 +52,66 @@ export type MirrorLayoutInput = {
   readonly keyboardHeight: number;
   /** "Split at fold" user toggle; default true. Only read when bent is null. */
   readonly splitAtFold: boolean;
+  /**
+   * Measured docked capsule height and its top padding. Defaults to the
+   * capsule's nominal 56/12. The stage passes its `onLayout` height and
+   * `MIRROR_DOCKED_TOP_PAD`, so this pure module never imports the capsule
+   * component.
+   */
+  readonly dockedCapsule?: {
+    readonly height: number;
+    readonly pad: number;
+  };
 };
 
 export type MirrorPosture = "flat" | "laptop" | "book";
+
+/** Where the display-options card sits while the popover is open. */
+export type MirrorDeckPlacement = "below" | "beside" | "above";
+
+/**
+ * Laptop-only plan for the docked controls and the display panel. Every
+ * rectangle stays clear of the hinge band and inside the visible region; the
+ * picture is never resized.
+ */
+export type MirrorDeck = {
+  /**
+   * roomy: capsule and an inline panel fit in the deck.
+   * short: capsule fits, a below panel does not (keyboard or small fold).
+   * covered: not even the capsule band fits (keyboard over the deck).
+   */
+  readonly state: "roomy" | "short" | "covered";
+  /**
+   * The visible band the docked capsule may occupy: `deckRect`, or (covered)
+   * the bottom of the upper pane, clamped by the safe top, the hinge and the
+   * keyboard. Shorter than the capsule band means the stage scrolls it.
+   */
+  readonly controlsRect: MirrorRect;
+  /**
+   * Display options card when the popover is open. `reachable` is false when
+   * the visible region cannot show the card head: the stage then refuses to
+   * open instead of drawing an unreachable card.
+   */
+  readonly panel: {
+    readonly placement: MirrorDeckPlacement;
+    readonly reachable: boolean;
+    readonly rect: MirrorRect;
+  };
+};
+
+/**
+ * Whether the current deck plan can draw the display card at all. A flat or
+ * book posture has no deck and keeps today's floating card. A docked plan
+ * must be marked reachable AND carry a positive area: `deriveDeck` marks a
+ * card with no room for its head unreachable, and a zero-width column can
+ * still be marked reachable, so the area is checked here too.
+ */
+export function isDeckPanelReachable(deck: MirrorDeck | null): boolean {
+  return (
+    deck === null ||
+    (deck.panel.reachable && deck.panel.rect.width > 0 && deck.panel.rect.height > 0)
+  );
+}
 
 export type MirrorLayout = {
   readonly posture: MirrorPosture;
@@ -65,13 +131,156 @@ export type MirrorLayout = {
     readonly side: "left" | "right" | null;
   };
   readonly popoverBounds: MirrorRect;
+  /** Non-null exactly when posture === "laptop". */
+  readonly deck: MirrorDeck | null;
 };
 
 /** Nothing may sit on the crease: 8pt each side, by the design note. */
 export const MIRROR_HINGE_CLEARANCE = 8;
 
+/** Smallest card that still shows its head and one nominal row. */
+export const MIRROR_DECK_PANEL_MIN_HEIGHT = MOBILE_MIRROR_DECK.panelMinHeight;
+export const MIRROR_DECK_PANEL_MIN_WIDTH = MOBILE_MIRROR_DECK.panelMinWidth;
+/** Today's floating card cap, reused as the `above` height cap. */
+export const MIRROR_DECK_PANEL_MAX = MOBILE_MIRROR_DECK.panelMax;
+
+/** The gap everywhere in the deck: the docked pad, below the capsule. */
+const MIRROR_DECK_GAP = 12;
+/** 16pt horizontal inset of the panel inside the pane. */
+const MIRROR_DECK_PANEL_INSET = 16;
+/** Nominal capsule until the stage reports its measured height. */
+const MIRROR_DECK_NOMINAL_CAPSULE = { height: 56, pad: 12 } as const;
+/**
+ * Card head: the 48dp Android close target plus its 8pt top padding. A card
+ * shorter than this clips the one close control, so it is not opened.
+ */
+const MIRROR_DECK_PANEL_HEADER = 56;
+
 function clampNonNegative(value: number): number {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
+}
+
+/** Centred column of the docked capsule and the inline panel. */
+function deckColumn(deckRect: MirrorRect, maxWidth: number): { x: number; width: number } {
+  const width = clampNonNegative(Math.min(maxWidth, deckRect.width - MIRROR_DECK_PANEL_INSET * 2));
+  return { x: deckRect.x + Math.max(0, (deckRect.width - width) / 2), width };
+}
+
+/**
+ * Plans the docked deck for a laptop posture. The band the controls need is
+ * `pad + measured capsule + one gap`; the panel goes below that band when the
+ * deck holds it, beside the capsule on a wide short deck, and in the upper
+ * pane when the keyboard covers the deck. No rectangle crosses the hinge or
+ * the keyboard, and the picture is never resized.
+ */
+function deriveDeck(args: {
+  readonly hinge: MirrorHinge;
+  readonly deckRect: MirrorRect;
+  readonly safeTop: number;
+  readonly windowHeight: number;
+  readonly keyboardHeight: number;
+  readonly maxWidth: number;
+  readonly capsule: { readonly height: number; readonly pad: number };
+}): MirrorDeck {
+  const { hinge, deckRect, safeTop, maxWidth } = args;
+  const cap = clampNonNegative(args.capsule.height);
+  const pad = clampNonNegative(args.capsule.pad);
+  const band = pad + cap + MIRROR_DECK_GAP;
+  const hingeTop = hinge.rect.y - MIRROR_HINGE_CLEARANCE;
+  const keyboardTop = args.windowHeight - clampNonNegative(args.keyboardHeight);
+  /** The upper pane ends at the hinge or the keyboard, whichever comes first. */
+  const visibleBottom = Math.min(hingeTop, keyboardTop);
+
+  const state: MirrorDeck["state"] =
+    deckRect.height < band
+      ? "covered"
+      : deckRect.height >= band + MIRROR_DECK_PANEL_MIN_HEIGHT + MIRROR_DECK_GAP
+        ? "roomy"
+        : "short";
+
+  // Covered: the capsule moves to the bottom of the visible upper pane, over
+  // the picture's bottom edge, and the picture keeps its size. The band is
+  // clamped so it never crosses the hinge, the keyboard or the safe top; when
+  // it does not fit, the stage scrolls the capsule inside this height.
+  let controlsRect: MirrorRect = deckRect;
+  if (state === "covered") {
+    const available = clampNonNegative(visibleBottom - safeTop);
+    const height = Math.min(band, available);
+    controlsRect = {
+      x: deckRect.x,
+      y: safeTop + Math.max(0, available - height),
+      width: deckRect.width,
+      height,
+    };
+  }
+
+  const column = deckColumn(deckRect, maxWidth);
+
+  let panel: MirrorDeck["panel"];
+  if (state === "roomy") {
+    const y = deckRect.y + band;
+    panel = {
+      placement: "below",
+      reachable: true,
+      rect: {
+        x: column.x,
+        y,
+        width: column.width,
+        height: clampNonNegative(deckRect.y + deckRect.height - MIRROR_DECK_GAP - y),
+      },
+    };
+  } else if (state === "short" && canPlacePanelBeside(deckRect, maxWidth)) {
+    const x = deckRect.x + (deckRect.width + maxWidth) / 2 + MIRROR_DECK_GAP;
+    panel = {
+      placement: "beside",
+      reachable: true,
+      rect: {
+        x,
+        y: deckRect.y + MIRROR_DECK_GAP,
+        width: clampNonNegative(
+          Math.min(
+            MIRROR_DECK_PANEL_MAX,
+            deckRect.x + deckRect.width - MIRROR_DECK_PANEL_INSET - x,
+          ),
+        ),
+        height: clampNonNegative(deckRect.height - MIRROR_DECK_GAP * 2),
+      },
+    };
+  } else {
+    const width = clampNonNegative(
+      Math.min(MIRROR_DECK_PANEL_MAX, deckRect.width - MIRROR_DECK_PANEL_INSET * 2),
+    );
+    const x = deckRect.x + Math.max(0, (deckRect.width - width) / 2);
+    // Above the capsule in covered, above the hinge in short: both sit in the
+    // same visible upper region the controls were clamped to.
+    const slotBottom =
+      state === "short" ? hingeTop - MIRROR_DECK_GAP : controlsRect.y - MIRROR_DECK_GAP;
+    const slotHeight = clampNonNegative(slotBottom - safeTop);
+    const height = Math.min(MIRROR_DECK_PANEL_MAX, slotHeight);
+    // Below the head height the close control would be clipped: refuse.
+    const reachable = height >= MIRROR_DECK_PANEL_HEADER;
+    panel = {
+      placement: "above",
+      reachable,
+      rect: {
+        x,
+        y: Math.max(safeTop, slotBottom - height),
+        width,
+        height: reachable ? height : 0,
+      },
+    };
+  }
+
+  return { state, controlsRect, panel };
+}
+
+/** A short deck can host the panel beside the capsule only with real space. */
+function canPlacePanelBeside(deckRect: MirrorRect, maxWidth: number): boolean {
+  const sideSpace = (deckRect.width - maxWidth) / 2 - MIRROR_DECK_GAP - MIRROR_DECK_PANEL_INSET;
+  return (
+    sideSpace >= MIRROR_DECK_PANEL_MIN_WIDTH &&
+    deckRect.height - MIRROR_DECK_GAP * 2 >= MIRROR_DECK_PANEL_MIN_HEIGHT
+  );
 }
 
 function isHorizontalLaptop(input: MirrorLayoutInput): boolean {
@@ -91,9 +300,9 @@ function isBook(input: MirrorLayoutInput): boolean {
 
 /**
  * `deriveMirrorLayout(input)`: flat keeps the zoom-1 fit inside the safe
- * area; laptop puts the picture above the hinge and docks the capsule at the
- * top of the deck below it; book keeps one full picture and pushes the
- * floating capsule wholly to the wider side of the crease.
+ * area; laptop puts the picture above the hinge and docks the capsule in the
+ * deck below it; book keeps one full picture and pushes the floating capsule
+ * wholly to the wider side of the crease.
  */
 export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
   const w = input.window.width;
@@ -144,16 +353,20 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
         side,
       },
       popoverBounds: sideRect,
+      deck: null,
     };
   }
 
   if (isHorizontalLaptop(input)) {
     const hinge = input.hinge as MirrorHinge;
+    const keyboard = Math.max(0, input.keyboardHeight);
     const pictureHeight = clampNonNegative(hinge.rect.y - MIRROR_HINGE_CLEARANCE - top);
     const deckY = hinge.rect.y + hinge.rect.height + MIRROR_HINGE_CLEARANCE;
-    const deckHeight = clampNonNegative(
-      h - deckY - bottom - Math.max(0, input.keyboardHeight),
-    );
+    // The keyboard already covers the bottom inset when it is up, so the deck
+    // ends at the nearer of the keyboard top and the safe bottom. The old sum
+    // subtracted both and cut the deck short by the home indicator.
+    const deckBottom = Math.min(h - bottom, h - keyboard);
+    const deckHeight = clampNonNegative(deckBottom - deckY);
     const pictureRect: MirrorRect = {
       x: left,
       y: top,
@@ -166,12 +379,22 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
       width: clampNonNegative(w - left - right),
       height: deckHeight,
     };
+    const deck = deriveDeck({
+      hinge,
+      deckRect,
+      safeTop: top,
+      windowHeight: h,
+      keyboardHeight: keyboard,
+      maxWidth,
+      capsule: input.dockedCapsule ?? MIRROR_DECK_NOMINAL_CAPSULE,
+    });
     return {
       posture: "laptop",
       pictureRect,
       deckRect,
       capsule: { mode: "docked", maxWidth, bottom: 0, labels, side: null },
       popoverBounds: deckRect,
+      deck,
     };
   }
 
@@ -187,5 +410,6 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
       side: null,
     },
     popoverBounds: safeRect,
+    deck: null,
   };
 }

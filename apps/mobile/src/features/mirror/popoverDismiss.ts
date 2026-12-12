@@ -94,6 +94,20 @@ export function retire(opening: PopoverOpening): PopoverOpening {
   return opening.dismissed ? opening : { ...opening, dismissed: true };
 }
 
+/**
+ * Retires exactly the opening a render can no longer draw: only when `held`
+ * is the identical live record. A newer opening, an already dismissed or
+ * retired one, or null returns null. This is a retirement, not a person's
+ * dismissal: the id stays for feedback, and nothing restores focus.
+ */
+export function retireHeldOpening(
+  current: PopoverOpening | null,
+  held: PopoverOpening | null,
+): PopoverOpening | null {
+  if (held === null || !isLiveOpening(current, held)) return null;
+  return retire(held);
+}
+
 /** What the Display toggle should do for the opening this render belongs to. */
 export interface ToggleDecision {
   /** The opening to close, when this render's opening is still live. */

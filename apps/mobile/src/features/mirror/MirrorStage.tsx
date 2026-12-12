@@ -32,6 +32,7 @@ import {
   findNodeHandle,
   Platform,
   Pressable,
+  ScrollView,
   View,
   useWindowDimensions,
   type ViewStyle,
@@ -73,7 +74,7 @@ import {
   INITIAL_CHROME_STATE,
   type ChromeEnv,
 } from "./mirrorChromePolicy.ts";
-import { deriveMirrorLayout } from "./mirrorLayout.ts";
+import { deriveMirrorLayout, isDeckPanelReachable } from "./mirrorLayout.ts";
 import {
   capsuleSpacesModel,
   isSpaceOwnership,
@@ -98,6 +99,7 @@ import {
   mayBeginOpening,
   requestDismissal,
   retire,
+  retireHeldOpening,
   sameToken,
   type PopoverOpening,
 } from "./popoverDismiss.ts";
@@ -216,8 +218,12 @@ export function MirrorStage(props: {
         screenReader,
         keyboardHeight,
         splitAtFold,
+        // The deck plans around the capsule's real measured height, so a
+        // wrapped capsule at accessibility sizes keeps its controls and the
+        // panel clear of the hinge and the keyboard.
+        dockedCapsule: { height: capsuleHeight, pad: MIRROR_DOCKED_TOP_PAD },
       }),
-    [width, height, insets, hinge, screenReader, keyboardHeight, splitAtFold],
+    [width, height, insets, hinge, screenReader, keyboardHeight, splitAtFold, capsuleHeight],
   );
 
   const actionable =
@@ -448,6 +454,9 @@ export function MirrorStage(props: {
     // A held Spaces shortcut or closed-state toggle must not orphan a newer
     // opening: only begin while nothing is live.
     if (!mayBeginOpening(openingRef.current)) return;
+    // A pane with no room for the card head would open an unreachable card;
+    // the deck plan refuses it instead.
+    if (!isDeckPanelReachable(layout.deck)) return;
     let originTag: number | null = null;
     try {
       originTag = findNodeHandle(displayRef.current) ?? null;
@@ -564,16 +573,22 @@ export function MirrorStage(props: {
   const popoverCardStyle: ViewStyle = useMemo(() => {
     const bounds = layout.popoverBounds;
     const cardWidth = Math.min(360, Math.max(0, bounds.width - 32));
-    if (layout.capsule.mode === "docked" && layout.deckRect) {
-      // 12pt gap below the docked controls; scrolls inside a short deck.
-      const cardTop = layout.deckRect.y + MIRROR_DOCKED_TOP_PAD + capsuleHeight + 12;
-      return {
+    if (layout.capsule.mode === "docked" && layout.deck !== null) {
+      // The deck plan owns the docked card: inline under the capsule when
+      // the deck holds it, beside the capsule on a wide short deck, or in
+      // the upper pane when the keyboard covers the deck.
+      const card = layout.deck.panel.rect;
+      const base: ViewStyle = {
         position: "absolute",
-        left: bounds.x + 16,
-        top: cardTop,
-        width: cardWidth,
-        maxHeight: Math.max(0, bounds.y + bounds.height - cardTop),
+        left: card.x,
+        width: card.width,
+        maxHeight: card.height,
       };
+      // Above the capsule the card grows up from its trigger; a top anchor
+      // would leave a short list floating far from the control it belongs to.
+      return layout.deck.panel.placement === "above"
+        ? { ...base, bottom: height - (card.y + card.height) }
+        : { ...base, top: card.y };
     }
     // Clamp to the space above the capsule anchor so a long list never
     // extends past the safe top, in landscape or with the keyboard up. The
@@ -627,12 +642,28 @@ export function MirrorStage(props: {
           },
         };
 
+  const panelReachable = isDeckPanelReachable(layout.deck);
   const opening = openingRef.current;
   /**
    * The opening this render belongs to. Every closure below is bound to it:
    * at delivery it may act only while this record still holds authority.
+   * An unreachable panel is never held: the card it belongs to cannot draw.
    */
-  const held = popoverOpen && showChrome ? opening : null;
+  const held = popoverOpen && showChrome && panelReachable ? opening : null;
+  /** The live opening this render can no longer draw; retired before paint. */
+  const unreachableOpening = popoverOpen && showChrome && !panelReachable ? opening : null;
+  // A held opening whose card the current layout can no longer draw is retired
+  // in the same commit, before paint: no scrim, no card, no focus restore and
+  // no notice. Only the exact live record is retired; a newer opening or a
+  // person's dismissal is left alone.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retires the exact opening the layout can no longer draw; refs cannot change during render
+  useLayoutEffect(() => {
+    const retired = retireHeldOpening(openingRef.current, unreachableOpening);
+    if (retired === null) return;
+    openingRef.current = retired;
+    pendingFocusRef.current = null;
+    setPopoverOpen(false);
+  }, [unreachableOpening]);
   const toggleDisplay = makeToggle(() => openingRef.current, held);
   const canDispatch = makeDispatchGate(() => openingRef.current, held);
   const isOpeningLive = makeOpeningLive({
@@ -661,19 +692,24 @@ export function MirrorStage(props: {
         style={{ zIndex: 10 }}
         className="absolute inset-0"
       >
-        {showChrome && layout.capsule.mode === "docked" && layout.deckRect ? (
-          <View
+        {showChrome && layout.capsule.mode === "docked" && layout.deck !== null ? (
+          <ScrollView
             collapsable={false}
             pointerEvents="box-none"
             style={{
               position: "absolute",
-              left: layout.deckRect.x,
-              top: layout.deckRect.y,
-              width: layout.deckRect.width,
-              height: layout.deckRect.height,
+              left: layout.deck.controlsRect.x,
+              top: layout.deck.controlsRect.y,
+              width: layout.deck.controlsRect.width,
+              height: layout.deck.controlsRect.height,
+            }}
+            contentContainerStyle={{
+              alignItems: "center",
               paddingTop: MIRROR_DOCKED_TOP_PAD,
             }}
-            className="items-center"
+            bounces={false}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="always"
           >
             {chrome.visible ? (
               <MirrorControlCapsule
@@ -708,7 +744,7 @@ export function MirrorStage(props: {
                 disconnect={session.stopAndDisconnect}
               />
             ) : null}
-          </View>
+          </ScrollView>
         ) : null}
 
         {showChrome && layout.capsule.mode === "floating" ? (
@@ -792,7 +828,7 @@ export function MirrorStage(props: {
           </View>
         ) : null}
 
-        {popoverOpen && showChrome && opening !== null ? (
+        {popoverOpen && showChrome && panelReachable && opening !== null ? (
           <>
             {/* The card head owns the one close in the reading order; the
                 scrim stays for sighted taps but leaves the accessibility tree. */}

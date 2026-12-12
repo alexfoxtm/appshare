@@ -9,7 +9,11 @@
 
 import { describe, expect, test } from "vite-plus/test";
 
-import { deriveMirrorLayout, type MirrorLayoutInput } from "./mirrorLayout.ts";
+import {
+  deriveMirrorLayout,
+  isDeckPanelReachable,
+  type MirrorLayoutInput,
+} from "./mirrorLayout.ts";
 
 const phone: MirrorLayoutInput = {
   window: { width: 393, height: 852 },
@@ -211,4 +215,509 @@ test("keyboard lifts the floating capsule and shrinks the docked deck", () => {
   const docked = deriveMirrorLayout(laptop);
   expect(docked.capsule.mode).toBe("docked");
   expect(docked.deckRect?.height).toBe(438 - 300);
+});
+
+describe("tabletop deck geometry (additive, laptop only)", () => {
+  const duoOpen: MirrorLayoutInput = {
+    window: { width: 1350, height: 900 },
+    safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+    hinge: {
+      orientation: "horizontal",
+      bent: null,
+      rect: { x: 0, y: 446, width: 1350, height: 8 },
+    },
+    screenReader: false,
+    keyboardHeight: 0,
+    splitAtFold: true,
+  };
+  const galaxyTabletop: MirrorLayoutInput = {
+    window: { width: 1812, height: 2176 },
+    safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+    hinge: {
+      orientation: "horizontal",
+      bent: true,
+      rect: { x: 0, y: 1084, width: 1812, height: 8 },
+    },
+    screenReader: false,
+    keyboardHeight: 0,
+    splitAtFold: true,
+  };
+  const narrowTabletop: MirrorLayoutInput = {
+    window: { width: 412, height: 914 },
+    safeArea: { top: 36, bottom: 24, left: 0, right: 0 },
+    hinge: {
+      orientation: "horizontal",
+      bent: true,
+      rect: { x: 0, y: 457, width: 412, height: 0 },
+    },
+    screenReader: false,
+    keyboardHeight: 0,
+    splitAtFold: true,
+  };
+
+  const fixtures: ReadonlyArray<{
+    readonly name: string;
+    readonly input: MirrorLayoutInput;
+    readonly deckRect: { x: number; y: number; width: number; height: number };
+    readonly state: "roomy" | "short" | "covered";
+    readonly controlsRect: { x: number; y: number; width: number; height: number };
+    readonly placement: "below" | "beside" | "above";
+    readonly reachable: boolean;
+    readonly panelRect: { x: number; y: number; width: number; height: number };
+  }> = [
+    {
+      name: "Duo roomy: the panel starts under the capsule, no fold-row slot",
+      input: duoOpen,
+      deckRect: { x: 0, y: 462, width: 1350, height: 438 },
+      state: "roomy",
+      controlsRect: { x: 0, y: 462, width: 1350, height: 438 },
+      placement: "below",
+      reachable: true,
+      panelRect: { x: 395, y: 542, width: 560, height: 346 },
+    },
+    {
+      name: "Duo roomy with a wrapped capsule",
+      input: { ...duoOpen, dockedCapsule: { height: 112, pad: 12 } },
+      deckRect: { x: 0, y: 462, width: 1350, height: 438 },
+      state: "roomy",
+      controlsRect: { x: 0, y: 462, width: 1350, height: 438 },
+      placement: "below",
+      reachable: true,
+      panelRect: { x: 395, y: 598, width: 560, height: 290 },
+    },
+    {
+      name: "Duo short and wide: the panel sits beside the capsule",
+      input: { ...duoOpen, keyboardHeight: 260 },
+      deckRect: { x: 0, y: 462, width: 1350, height: 178 },
+      state: "short",
+      controlsRect: { x: 0, y: 462, width: 1350, height: 178 },
+      placement: "beside",
+      reachable: true,
+      panelRect: { x: 967, y: 474, width: 360, height: 154 },
+    },
+    {
+      name: "Duo short, too low for beside: above the hinge",
+      input: { ...duoOpen, keyboardHeight: 300 },
+      deckRect: { x: 0, y: 462, width: 1350, height: 138 },
+      state: "short",
+      controlsRect: { x: 0, y: 462, width: 1350, height: 138 },
+      placement: "above",
+      reachable: true,
+      panelRect: { x: 495, y: 66, width: 360, height: 360 },
+    },
+    {
+      name: "Duo covered by the keyboard",
+      input: { ...duoOpen, keyboardHeight: 400 },
+      deckRect: { x: 0, y: 462, width: 1350, height: 38 },
+      state: "covered",
+      controlsRect: { x: 0, y: 358, width: 1350, height: 80 },
+      placement: "above",
+      reachable: true,
+      panelRect: { x: 495, y: 0, width: 360, height: 346 },
+    },
+    {
+      name: "Galaxy tabletop",
+      input: galaxyTabletop,
+      deckRect: { x: 0, y: 1100, width: 1812, height: 1076 },
+      state: "roomy",
+      controlsRect: { x: 0, y: 1100, width: 1812, height: 1076 },
+      placement: "below",
+      reachable: true,
+      panelRect: { x: 626, y: 1180, width: 560, height: 984 },
+    },
+    {
+      name: "Narrow tabletop",
+      input: narrowTabletop,
+      deckRect: { x: 0, y: 465, width: 412, height: 425 },
+      state: "roomy",
+      controlsRect: { x: 0, y: 465, width: 412, height: 425 },
+      placement: "below",
+      reachable: true,
+      panelRect: { x: 16, y: 545, width: 380, height: 333 },
+    },
+    {
+      name: "Narrow tabletop, keyboard top at 354: controls stay above it",
+      input: { ...narrowTabletop, keyboardHeight: 560 },
+      deckRect: { x: 0, y: 465, width: 412, height: 0 },
+      state: "covered",
+      controlsRect: { x: 0, y: 274, width: 412, height: 80 },
+      placement: "above",
+      reachable: true,
+      panelRect: { x: 26, y: 36, width: 360, height: 226 },
+    },
+    {
+      name: "Narrow tabletop, keyboard over the deck",
+      input: { ...narrowTabletop, keyboardHeight: 400 },
+      deckRect: { x: 0, y: 465, width: 412, height: 49 },
+      state: "covered",
+      controlsRect: { x: 0, y: 369, width: 412, height: 80 },
+      placement: "above",
+      reachable: true,
+      panelRect: { x: 26, y: 36, width: 360, height: 321 },
+    },
+    {
+      name: "Narrow tabletop, keyboard leaves a short deck",
+      input: { ...narrowTabletop, keyboardHeight: 336 },
+      deckRect: { x: 0, y: 465, width: 412, height: 113 },
+      state: "short",
+      controlsRect: { x: 0, y: 465, width: 412, height: 113 },
+      placement: "above",
+      reachable: true,
+      panelRect: { x: 26, y: 77, width: 360, height: 360 },
+    },
+    {
+      name: "Short pane: the measured capsule exceeds the region, picker refused",
+      input: {
+        ...duoOpen,
+        safeArea: { top: 36, bottom: 0, left: 0, right: 0 },
+        hinge: {
+          orientation: "horizontal",
+          bent: true,
+          rect: { x: 0, y: 190, width: 1350, height: 8 },
+        },
+        keyboardHeight: 600,
+        dockedCapsule: { height: 160, pad: 12 },
+      },
+      deckRect: { x: 0, y: 206, width: 1350, height: 94 },
+      state: "covered",
+      controlsRect: { x: 0, y: 36, width: 1350, height: 146 },
+      placement: "above",
+      reachable: false,
+      panelRect: { x: 495, y: 36, width: 360, height: 0 },
+    },
+    {
+      name: "Short pane with a head: bounded scroll card",
+      input: {
+        ...duoOpen,
+        safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+        hinge: {
+          orientation: "horizontal",
+          bent: true,
+          rect: { x: 0, y: 300, width: 1350, height: 8 },
+        },
+        keyboardHeight: 600,
+        dockedCapsule: { height: 160, pad: 12 },
+      },
+      deckRect: { x: 0, y: 316, width: 1350, height: 0 },
+      state: "covered",
+      controlsRect: { x: 0, y: 108, width: 1350, height: 184 },
+      placement: "above",
+      reachable: true,
+      panelRect: { x: 495, y: 0, width: 360, height: 96 },
+    },
+  ];
+
+  const overlaps = (
+    a: { x: number; y: number; width: number; height: number },
+    b: { x: number; y: number; width: number; height: number },
+  ) =>
+    a.width > 0 &&
+    a.height > 0 &&
+    b.width > 0 &&
+    b.height > 0 &&
+    a.x < b.x + b.width &&
+    b.x < a.x + a.width &&
+    a.y < b.y + b.height &&
+    b.y < a.y + a.height;
+
+  test("T1-T9: the picture never moves; controls and panel stay in the visible region", () => {
+    for (const fixture of fixtures) {
+      const layout = deriveMirrorLayout(fixture.input);
+      const hinge = fixture.input.hinge;
+      expect(hinge).not.toBeNull();
+      if (hinge === null || layout.deck === null) {
+        expect(layout.deck).not.toBeNull();
+        continue;
+      }
+      const hingeTop = hinge.rect.y - 8;
+      const keyboardTop = fixture.input.window.height - fixture.input.keyboardHeight;
+      const visibleBottom = Math.min(hingeTop, keyboardTop);
+      const label = fixture.name;
+
+      // Existing fields keep their value: only the deck is new.
+      expect(layout.deckRect, label).toEqual(fixture.deckRect);
+      expect(layout.popoverBounds, label).toEqual(fixture.deckRect);
+      expect(layout.capsule.mode, label).toBe("docked");
+      expect(layout.pictureRect.height, label).toBe(hingeTop - fixture.input.safeArea.top);
+      expect(layout.deck.state, label).toBe(fixture.state);
+      expect(layout.deck.controlsRect, label).toEqual(fixture.controlsRect);
+      expect(layout.deck.panel.placement, label).toBe(fixture.placement);
+      expect(layout.deck.panel.reachable, label).toBe(fixture.reachable);
+      expect(layout.deck.panel.rect, label).toEqual(fixture.panelRect);
+
+      // The Split row is not rendered: no field and no reserved slot.
+      expect(Object.keys(layout.deck).sort(), label).toEqual(["controlsRect", "panel", "state"]);
+
+      // Hinge clearance: nothing in the deck touches the hinge band.
+      for (const rect of [layout.deck.controlsRect, layout.deck.panel.rect]) {
+        expect(
+          overlaps(rect, {
+            x: hinge.rect.x,
+            y: hingeTop,
+            width: hinge.rect.width,
+            height: hinge.rect.height + 16,
+          }),
+          label,
+        ).toBe(false);
+      }
+
+      // Covered controls clamp to the visible region, keyboard included.
+      if (layout.deck.state === "covered") {
+        expect(layout.deck.controlsRect.y, label).toBeGreaterThanOrEqual(
+          fixture.input.safeArea.top,
+        );
+        expect(
+          layout.deck.controlsRect.y + layout.deck.controlsRect.height,
+          label,
+        ).toBeLessThanOrEqual(visibleBottom + 0.001);
+        // The nominal capsule fits above the keyboard whenever the band does.
+        if (
+          layout.deck.controlsRect.height >=
+          (fixture.input.dockedCapsule?.pad ?? 12) +
+            (fixture.input.dockedCapsule?.height ?? 56) +
+            12
+        ) {
+          expect(
+            layout.deck.controlsRect.y +
+              (fixture.input.dockedCapsule?.pad ?? 12) +
+              (fixture.input.dockedCapsule?.height ?? 56),
+            label,
+          ).toBeLessThanOrEqual(keyboardTop);
+        }
+        // An unreachable card is never opened at zero height.
+        if (!layout.deck.panel.reachable) {
+          expect(layout.deck.panel.rect.height, label).toBe(0);
+        }
+      }
+
+      // A below/beside panel stays inside the deck.
+      if (layout.deck.panel.placement !== "above") {
+        const panel = layout.deck.panel.rect;
+        expect(panel.y, label).toBeGreaterThanOrEqual(layout.deckRect?.y ?? 0);
+        expect(panel.y + panel.height, label).toBeLessThanOrEqual(
+          (layout.deckRect?.y ?? 0) + (layout.deckRect?.height ?? 0),
+        );
+      }
+
+      // Non-laptop postures keep deck null: toggle off on a null crease and
+      // no hinge at all.
+      if (hinge.bent === null) {
+        expect(deriveMirrorLayout({ ...fixture.input, splitAtFold: false }).deck, label).toBeNull();
+      }
+      expect(deriveMirrorLayout({ ...fixture.input, hinge: null }).deck, label).toBeNull();
+    }
+  });
+
+  test("degenerate panes stay finite, non-negative and off the hinge", () => {
+    const degenerate: MirrorLayoutInput[] = [
+      // Keyboard taller than the whole window.
+      { ...duoOpen, keyboardHeight: 2000 },
+      // Hinge above the safe area and a keyboard over the deck.
+      {
+        ...duoOpen,
+        safeArea: { top: 80, bottom: 40, left: 0, right: 0 },
+        hinge: {
+          orientation: "horizontal",
+          bent: true,
+          rect: { x: 0, y: 20, width: 1350, height: 8 },
+        },
+        keyboardHeight: 800,
+      },
+      // Window smaller than the capsule band.
+      {
+        window: { width: 80, height: 60 },
+        safeArea: { top: 10, bottom: 10, left: 10, right: 10 },
+        hinge: {
+          orientation: "horizontal",
+          bent: true,
+          rect: { x: 0, y: 20, width: 80, height: 4 },
+        },
+        screenReader: false,
+        keyboardHeight: 0,
+        splitAtFold: true,
+      },
+      // A broken capsule report never produces a negative band.
+      { ...duoOpen, dockedCapsule: { height: -10, pad: -5 } },
+      { ...duoOpen, dockedCapsule: { height: Number.NaN, pad: Number.NaN } },
+    ];
+    for (const input of degenerate) {
+      const layout = deriveMirrorLayout(input);
+      const deck = layout.deck;
+      expect(deck).not.toBeNull();
+      if (deck === null) continue;
+      const hinge = input.hinge;
+      if (hinge === null) continue;
+      const hingeTop = hinge.rect.y - 8;
+      const rects = [deck.controlsRect, deck.panel.rect];
+      for (const rect of rects) {
+        for (const value of [rect.x, rect.y, rect.width, rect.height]) {
+          expect(Number.isFinite(value)).toBe(true);
+          expect(value).toBeGreaterThanOrEqual(0);
+        }
+        expect(
+          overlaps(rect, {
+            x: hinge.rect.x,
+            y: hingeTop,
+            width: hinge.rect.width,
+            height: hinge.rect.height + 16,
+          }),
+        ).toBe(false);
+      }
+      const keyboardTop = input.window.height - input.keyboardHeight;
+      if (deck.state === "covered") {
+        expect(deck.controlsRect.y).toBeGreaterThanOrEqual(input.safeArea.top);
+        if (keyboardTop >= input.safeArea.top && deck.controlsRect.height > 0) {
+          expect(deck.controlsRect.y + deck.controlsRect.height).toBeLessThanOrEqual(
+            Math.min(hingeTop, keyboardTop) + 0.001,
+          );
+        }
+      }
+      // An unreachable card never carries height.
+      if (!deck.panel.reachable) expect(deck.panel.rect.height).toBe(0);
+    }
+  });
+
+  test("K1-K7, S1-S4, P1: reachability needs a positive card area", () => {
+    const duoLow: MirrorLayoutInput = {
+      window: { width: 1350, height: 900 },
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      hinge: {
+        orientation: "horizontal",
+        bent: true,
+        rect: { x: 0, y: 300, width: 1350, height: 8 },
+      },
+      screenReader: false,
+      keyboardHeight: 600,
+      splitAtFold: true,
+    };
+    // A roomy deck whose column has no width: reachable but undrawable.
+    const zeroWidth: MirrorLayoutInput = {
+      window: { width: 400, height: 900 },
+      safeArea: { top: 0, bottom: 0, left: 184, right: 184 },
+      hinge: {
+        orientation: "horizontal",
+        bent: true,
+        rect: { x: 0, y: 446, width: 400, height: 8 },
+      },
+      screenReader: false,
+      keyboardHeight: 0,
+      splitAtFold: true,
+    };
+    const fixtures: ReadonlyArray<{
+      readonly name: string;
+      readonly input: MirrorLayoutInput;
+      readonly controlsRect: { x: number; y: number; width: number; height: number };
+      readonly panelRect: { x: number; y: number; width: number; height: number };
+      readonly layoutReachable: boolean;
+      readonly reachable: boolean;
+    }> = [
+      {
+        name: "K1 narrow covered, keyboard top 354",
+        input: { ...narrowTabletop, keyboardHeight: 560 },
+        controlsRect: { x: 0, y: 274, width: 412, height: 80 },
+        panelRect: { x: 26, y: 36, width: 360, height: 226 },
+        layoutReachable: true,
+        reachable: true,
+      },
+      {
+        name: "K2 narrow covered, keyboard top 184: exactly the 56 head",
+        input: { ...narrowTabletop, keyboardHeight: 730 },
+        controlsRect: { x: 0, y: 104, width: 412, height: 80 },
+        panelRect: { x: 26, y: 36, width: 360, height: 56 },
+        layoutReachable: true,
+        reachable: true,
+      },
+      {
+        name: "K3 narrow covered, keyboard top 183: one point short",
+        input: { ...narrowTabletop, keyboardHeight: 731 },
+        controlsRect: { x: 0, y: 103, width: 412, height: 80 },
+        panelRect: { x: 26, y: 36, width: 360, height: 0 },
+        layoutReachable: false,
+        reachable: false,
+      },
+      {
+        name: "K4 narrow covered, keyboard top 160",
+        input: { ...narrowTabletop, keyboardHeight: 754 },
+        controlsRect: { x: 0, y: 80, width: 412, height: 80 },
+        panelRect: { x: 26, y: 36, width: 360, height: 0 },
+        layoutReachable: false,
+        reachable: false,
+      },
+      {
+        name: "K5 narrow covered, keyboard taller than the window",
+        input: { ...narrowTabletop, keyboardHeight: 2000 },
+        controlsRect: { x: 0, y: 36, width: 412, height: 0 },
+        panelRect: { x: 26, y: 36, width: 360, height: 0 },
+        layoutReachable: false,
+        reachable: false,
+      },
+      {
+        name: "K6 narrow short",
+        input: { ...narrowTabletop, keyboardHeight: 336 },
+        controlsRect: { x: 0, y: 465, width: 412, height: 113 },
+        panelRect: { x: 26, y: 77, width: 360, height: 360 },
+        layoutReachable: true,
+        reachable: true,
+      },
+      {
+        name: "K7 narrow roomy",
+        input: narrowTabletop,
+        controlsRect: { x: 0, y: 465, width: 412, height: 425 },
+        panelRect: { x: 16, y: 545, width: 380, height: 333 },
+        layoutReachable: true,
+        reachable: true,
+      },
+      {
+        name: "S1 Duo low, capsule 160: bounded card",
+        input: { ...duoLow, dockedCapsule: { height: 160, pad: 12 } },
+        controlsRect: { x: 0, y: 108, width: 1350, height: 184 },
+        panelRect: { x: 495, y: 0, width: 360, height: 96 },
+        layoutReachable: true,
+        reachable: true,
+      },
+      {
+        name: "S2 Duo low, capsule 200: exactly the 56 head",
+        input: { ...duoLow, dockedCapsule: { height: 200, pad: 12 } },
+        controlsRect: { x: 0, y: 68, width: 1350, height: 224 },
+        panelRect: { x: 495, y: 0, width: 360, height: 56 },
+        layoutReachable: true,
+        reachable: true,
+      },
+      {
+        name: "S3 Duo low, capsule 201: one point short",
+        input: { ...duoLow, dockedCapsule: { height: 201, pad: 12 } },
+        controlsRect: { x: 0, y: 67, width: 1350, height: 225 },
+        panelRect: { x: 495, y: 0, width: 360, height: 0 },
+        layoutReachable: false,
+        reachable: false,
+      },
+      {
+        name: "S4 roomy deck with a zero-width column",
+        input: zeroWidth,
+        controlsRect: { x: 184, y: 462, width: 32, height: 438 },
+        panelRect: { x: 200, y: 542, width: 0, height: 346 },
+        layoutReachable: true,
+        reachable: false,
+      },
+    ];
+
+    for (const fixture of fixtures) {
+      const layout = deriveMirrorLayout(fixture.input);
+      expect(layout.deck, fixture.name).not.toBeNull();
+      if (layout.deck === null) continue;
+      expect(layout.deck.controlsRect, fixture.name).toEqual(fixture.controlsRect);
+      expect(layout.deck.panel.rect, fixture.name).toEqual(fixture.panelRect);
+      expect(layout.deck.panel.reachable, fixture.name).toBe(fixture.layoutReachable);
+      expect(isDeckPanelReachable(layout.deck), fixture.name).toBe(fixture.reachable);
+    }
+
+    // P1: no deck (flat, book, toggle off) keeps the floating path open.
+    const noHinge = deriveMirrorLayout({
+      ...narrowTabletop,
+      hinge: null,
+      keyboardHeight: 754,
+    });
+    expect(noHinge.deck).toBeNull();
+    expect(isDeckPanelReachable(noHinge.deck)).toBe(true);
+  });
 });

@@ -28,6 +28,7 @@ import {
   mayBeginOpening,
   requestDismissal,
   retire,
+  retireHeldOpening,
   sameToken,
   type PopoverOpening,
 } from "./popoverDismiss.ts";
@@ -234,5 +235,43 @@ describe("display popover dismissal", () => {
     current = beginOpening(token, 7);
     expect(isSameOpening(current, f)).toBe(false);
     expect(isLiveOpening(current, f)).toBe(false);
+  });
+
+  test("R1-R6: only the exact live held opening is retired", () => {
+    const a = beginOpening(token, 7);
+    const b = beginOpening(token, 7);
+
+    // R1: the held record itself is retired in place, keeping its identity
+    // for feedback while losing authority to act or focus.
+    const retiredA = retireHeldOpening(a, a);
+    expect(retiredA).not.toBeNull();
+    expect(retiredA).not.toBe(a);
+    expect(retiredA?.id).toBe(a.id);
+    expect(retiredA?.dismissed).toBe(true);
+    expect(retiredA?.token).toEqual(a.token);
+    expect(retiredA?.originTag).toBe(a.originTag);
+    if (retiredA === null) return;
+    expect(isSameOpening(retiredA, a)).toBe(true);
+    expect(isLiveOpening(retiredA, a)).toBe(false);
+    expect(mayBeginOpening(retiredA)).toBe(true);
+
+    // R2: a newer opening is current; the older held record is untouched.
+    expect(retireHeldOpening(b, a)).toBeNull();
+    expect(isLiveOpening(b, b)).toBe(true);
+
+    // R3: an already retired or dismissed record is not retired again.
+    expect(retireHeldOpening(retiredA, retiredA)).toBeNull();
+    expect(retireHeldOpening(requestDismissal(a).opening, a)).toBeNull();
+
+    // R4: a person's dismissal is never re-labelled as a retirement.
+    const dismissal = requestDismissal(b);
+    expect(retireHeldOpening(dismissal.opening, dismissal.opening)).toBeNull();
+    expect(dismissal.opening.dismissed).toBe(true);
+
+    // R5: nothing is held.
+    expect(retireHeldOpening(a, null)).toBeNull();
+
+    // R6: the record was cleared (connection lost) while a render still held it.
+    expect(retireHeldOpening(null, a)).toBeNull();
   });
 });
