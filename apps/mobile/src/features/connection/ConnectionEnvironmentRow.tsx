@@ -128,6 +128,10 @@ export function ConnectionEnvironmentRow(props: {
           className="min-w-0 flex-1 gap-0.5 active:opacity-70"
           accessibilityRole="button"
           accessibilityLabel={toggleLabel}
+          // Android would advertise separate expand/collapse actions that this button doesn't handle.
+          accessibilityState={
+            Platform.OS === "ios" && !props.opensDetails ? { expanded: props.expanded } : undefined
+          }
           onPress={props.onToggle}
         >
           <View className="flex-row items-center gap-1.5">
@@ -304,6 +308,7 @@ export function ConnectionEnvironmentRow(props: {
             <View className="flex-row justify-end gap-2">
               {props.environment.isRelayManaged ? null : (
                 <Pressable
+                  accessibilityRole="button"
                   className="min-h-[42px] flex-1 flex-row items-center justify-center gap-1.5 rounded-[14px] bg-primary px-3.5 py-2.5 active:opacity-70"
                   onPress={handleSave}
                 >
