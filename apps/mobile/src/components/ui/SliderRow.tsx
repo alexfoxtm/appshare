@@ -54,7 +54,7 @@ export function SliderRow(props: SliderRowProps) {
             modifiers={[
               tint(colors["--color-primary"]),
               disabled(Boolean(props.disabled)),
-              accessibilityLabel(props.label),
+              accessibilityLabel(props.accessibilityLabel ?? props.label),
               accessibilityValue(props.valueLabel),
             ]}
             onValueChange={(value) => {

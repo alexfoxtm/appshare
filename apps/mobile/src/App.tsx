@@ -1,7 +1,9 @@
 import { RegistryContext } from "@effect/atom-react";
-import { NavigationContainer } from "@react-navigation/native";
+import { NavigationContainer, useNavigationContainerRef } from "@react-navigation/native";
+import { requireNativeView } from "expo";
 import * as SplashScreen from "expo-splash-screen";
-import { StatusBar } from "react-native";
+import { useRef, useState } from "react";
+import { StatusBar, type ViewProps } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -16,11 +18,16 @@ import {
 import { I18nProvider } from "./i18n/I18nProvider";
 import { useMobileNavigationTheme } from "./lib/useMobileNavigationTheme";
 import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
-import { RootStack } from "./Stack";
+import { RootStack, type RootStackParamList } from "./Stack";
 import { appAtomRegistry } from "./state/atom-registry";
 import "../global.css";
 
 installAppearanceRuntime();
+
+const OrientationOwner = requireNativeView<ViewProps & { snapshot: string }>(
+  "T3NativeControls",
+  "MirrorOrientation",
+);
 
 export default function App() {
   return (
@@ -37,6 +44,19 @@ export default function App() {
 function AppContent() {
   const { themeAppearance } = useAppearancePreferences();
   const navigationTheme = useMobileNavigationTheme();
+  const navigation = useNavigationContainerRef<RootStackParamList>();
+  const revision = useRef(0);
+  const mirrorTransition = useRef(false);
+  const [orientation, setOrientation] = useState({ revision: 0, key: "" });
+  const reconcileOrientation = (settled = false) => {
+    if (!navigation.isReady()) return;
+    const route = navigation.getCurrentRoute();
+    const key = route?.name === "Mirror" ? route.key : "";
+    if (!key && !mirrorTransition.current) return;
+    mirrorTransition.current = !!key || !settled;
+    const next = { revision: ++revision.current, key };
+    setOrientation((current) => (next.revision > current.revision ? next : current));
+  };
 
   return (
     <GestureHandlerRootView className="flex-1">
@@ -44,13 +64,23 @@ function AppContent() {
         <SafeAreaProvider>
           <StatusBar barStyle={themeAppearance === "dark" ? "light-content" : "dark-content"} />
           <NativeLayoutMetricsProvider>
+            <OrientationOwner
+              collapsable={false}
+              pointerEvents="none"
+              accessible={false}
+              style={{ position: "absolute", width: 0, height: 0 }}
+              snapshot={`${orientation.revision}:${orientation.key}`}
+            />
             <NavigationContainer
+              ref={navigation}
               theme={navigationTheme}
               onReady={() => {
+                reconcileOrientation();
                 void SplashScreen.hideAsync().catch(() => {});
               }}
+              onStateChange={() => reconcileOrientation()}
             >
-              <RootStack />
+              <RootStack reconcileOrientation={reconcileOrientation} />
             </NavigationContainer>
           </NativeLayoutMetricsProvider>
           <Dialog.Host />

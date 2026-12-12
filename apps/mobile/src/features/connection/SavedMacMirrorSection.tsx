@@ -71,17 +71,30 @@ export function SavedMacMirrorSection({ refreshVersion }: { readonly refreshVers
 
   if (macs.length === 0) return null;
 
+  // Keep entry numbers stable across reorders without comparing display names.
+  const entryNumbers = new Map(
+    macs
+      .map((mac) => mac.macId)
+      .sort()
+      .map((id, index) => [id, index + 1]),
+  );
+
   return (
     <View className="mt-5">
       <ListSection
         title={gt({ context: "section heading for saved Macs that can be mirrored" })`Mirror`}
+        titleAccessibilityRole="header"
       >
         {macs.map((mac) => (
           <ListRow
             key={mac.macId}
             icon="desktopcomputer"
             label={mac.name}
-            description={gt`View this Mac's screen`}
+            description={
+              macs.length > 1
+                ? gt`Saved entry ${{ entry: entryNumbers.get(mac.macId) }} · View screen`
+                : gt`View this Mac's screen`
+            }
             onPress={() => {
               if (
                 currentRows.current.includes(mac) &&

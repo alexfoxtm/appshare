@@ -1,0 +1,182 @@
+import { msg, useMessages } from "gt-react-native";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AccessibilityInfo } from "react-native";
+
+import {
+  isMirrorError,
+  type AppShareMirrorViewHandle,
+  type Viewport,
+} from "../../../modules/appshare-mirror/src/index.ts";
+import { m, type MessageResolver } from "../../i18n/messages";
+import { describeMirrorError } from "./mirrorCopy";
+import { sameToken } from "./popoverDismiss.ts";
+import type { MirrorActionToken } from "./useMirrorSession";
+
+type Mount = { view: AppShareMirrorViewHandle; token: MirrorActionToken };
+
+function zoomValue(viewport: Viewport, resolve: MessageResolver) {
+  if (viewport.isFit) return resolve(msg("Fit"));
+  const percent = Math.round(viewport.zoom * 100);
+  return viewport.zoom >= viewport.maxZoom
+    ? resolve(msg`Maximum zoom, ${{ percent }}%`)
+    : resolve(msg`${{ percent }}%`);
+}
+
+function zoomResult(before: Viewport, after: Viewport, action: string) {
+  if (after.zoom !== before.zoom) return zoomValue(after, m);
+  if (action === "zoomOut" && after.isFit) return m(msg("Already fit"));
+  if (action === "zoomIn" && after.zoom >= after.maxZoom) {
+    return m(msg("Already at maximum zoom"));
+  }
+  // A native stroke can block the command before its first event reaches JS.
+  return undefined;
+}
+
+export function useMirrorZoomAccess({
+  macId,
+  owner,
+  busy,
+  windowShare,
+  captureToken,
+  isRouteActive,
+  subscribeToRouteInactive,
+  setNotice,
+}: {
+  macId: string;
+  owner: string | undefined;
+  busy: boolean;
+  windowShare: boolean;
+  captureToken: () => MirrorActionToken;
+  isRouteActive: () => boolean;
+  subscribeToRouteInactive: (retire: () => void) => () => void;
+  setNotice: (message: string) => void;
+}) {
+  const resolve = useMessages();
+  const [focus, setFocus] = useState(0);
+  const [mount, setMount] = useState<Mount | null>(null);
+  const live = useRef<Mount | null>(null);
+  const [viewport, setViewport] = useState<Viewport | null>(null);
+  const latest = useRef<Viewport | null>(null);
+  const request = useRef(0);
+  const controls = useMemo(() => ({ busy }), [busy]);
+  const enabled = useRef(controls);
+
+  const ref = useCallback(
+    (view: AppShareMirrorViewHandle | null) => {
+      const next = view && { view, token: captureToken() };
+      live.current = next;
+      latest.current = null;
+      setMount(next);
+      setViewport(null);
+    },
+    [captureToken],
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- even a batched blur and refocus must replace the native view
+  useLayoutEffect(
+    () =>
+      subscribeToRouteInactive(() => {
+        ref(null);
+        setFocus((generation) => generation + 1);
+      }),
+    [ref, subscribeToRouteInactive],
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- already queued actions and promises must see the committed busy state
+  useLayoutEffect(() => {
+    enabled.current = controls;
+  }, [controls]);
+
+  const owned =
+    mount !== null &&
+    owner !== undefined &&
+    mount.token.owner === owner &&
+    mount.token.macId === macId;
+  const current = () =>
+    owned && live.current === mount && isRouteActive() && sameToken(mount.token, captureToken());
+
+  function record(next: Viewport) {
+    if (!current()) return;
+    if (!next.pictureReady || next.gesture !== "idle") {
+      request.current++;
+      if (latest.current !== null) {
+        latest.current = null;
+        setViewport(null);
+      }
+      return;
+    }
+    const previous = latest.current;
+    if (
+      previous?.zoom === next.zoom &&
+      previous.maxZoom === next.maxZoom &&
+      previous.fitAvailable === next.fitAvailable &&
+      previous.isFit === next.isFit
+    ) {
+      return;
+    }
+    latest.current = next;
+    setViewport(next);
+  }
+
+  async function run(action: string) {
+    const before = latest.current;
+    if (
+      !mount ||
+      !current() ||
+      busy ||
+      enabled.current !== controls ||
+      !before ||
+      before !== viewport
+    )
+      return;
+    if (action === "fit" && !before.fitAvailable) return;
+    if (action !== "fit" && action !== "zoomIn" && action !== "zoomOut") return;
+    const id = ++request.current;
+    const pending = () => id === request.current && current() && enabled.current === controls;
+    try {
+      const after =
+        action === "fit"
+          ? await mount.view.fit({ animated: true })
+          : await mount.view.zoomBy(action === "zoomIn" ? 2 : 0.5, { animated: true });
+      if (!pending()) return;
+      if (!after.pictureReady || after.gesture !== "idle") {
+        record(after);
+        return;
+      }
+      if (
+        latest.current !== before &&
+        (latest.current?.zoom !== after.zoom || latest.current.maxZoom !== after.maxZoom)
+      ) {
+        return;
+      }
+      record(after);
+      const outcome = zoomResult(before, after, action);
+      if (outcome) AccessibilityInfo.announceForAccessibility(outcome);
+    } catch (error) {
+      if (pending() && latest.current === before) {
+        setNotice(describeMirrorError(isMirrorError(error) ? error.code : "unknown"));
+      }
+    }
+  }
+
+  const fitLabel = windowShare ? resolve(msg("Fit window")) : resolve(msg("Fit screen"));
+  const available = owned && !busy && viewport !== null;
+  const fitAvailable = available && viewport.fitAvailable;
+  return {
+    key: JSON.stringify([macId, owner, focus]),
+    ref,
+    fitAvailable,
+    fitLabel,
+    fitHint: resolve(msg("Shows the whole picture")),
+    value: available ? { text: zoomValue(viewport, resolve) } : undefined,
+    actions: available
+      ? [
+          { name: "zoomIn", label: resolve(msg("Zoom in")) },
+          { name: "zoomOut", label: resolve(msg("Zoom out")) },
+          ...(fitAvailable ? [{ name: "fit", label: fitLabel }] : []),
+        ]
+      : undefined,
+    record,
+    run,
+  };
+}

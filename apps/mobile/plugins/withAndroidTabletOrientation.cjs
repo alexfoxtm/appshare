@@ -3,19 +3,30 @@ const { AndroidConfig, withAndroidManifest, withMainActivity } = require("expo/c
 // FULL_USER respects rotation lock. Foldables change smallestScreenWidthDp without recreating the activity.
 
 const ORIENTATION_METHODS = `
-  // Applied in onCreate and re-applied on fold/unfold; added by
-  // withAndroidTabletOrientation.
+  private val mirrorOrientation = expo.modules.t3nativecontrols.T3MirrorOrientation(::applyTabletOrientation)
+
+  override fun onResume() {
+    super.onResume()
+    applyTabletOrientation()
+  }
+
+  override fun onDestroy() {
+    mirrorOrientation.destroy(window.decorView)
+    super.onDestroy()
+  }
+
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
     applyTabletOrientation()
   }
 
   private fun applyTabletOrientation() {
-    requestedOrientation = if (resources.configuration.smallestScreenWidthDp >= 600) {
+    val target = if (mirrorOrientation.focused || resources.configuration.smallestScreenWidthDp >= 600) {
       ActivityInfo.SCREEN_ORIENTATION_FULL_USER
     } else {
       ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     }
+    if (requestedOrientation != target) requestedOrientation = target
   }
 `;
 
@@ -44,7 +55,25 @@ module.exports = function withAndroidTabletOrientation(config) {
     if (nextConfig.modResults.language !== "kt") {
       throw new Error("withAndroidTabletOrientation: MainActivity must be Kotlin.");
     }
-    if (!contents.includes("SCREEN_ORIENTATION_FULL_USER")) {
+    if (contents.includes("SCREEN_ORIENTATION_FULL_USER")) {
+      const withoutMetrics = contents.replace(
+        "super.onConfigurationChanged(newConfig)\n    bindWindowDisplayMetrics()",
+        "super.onConfigurationChanged(newConfig)",
+      );
+      if (
+        !withoutMetrics.includes(ORIENTATION_METHODS) ||
+        !contents.includes("mirrorOrientation.bind(window.decorView)")
+      ) {
+        throw new Error(
+          "withAndroidTabletOrientation: unexpected existing policy; run expo prebuild with --clean.",
+        );
+      }
+    } else {
+      if (/override fun (onConfigurationChanged|onResume|onDestroy)\(/.test(contents)) {
+        throw new Error(
+          "withAndroidTabletOrientation: conflicting MainActivity lifecycle override.",
+        );
+      }
       contents = insertAfter(
         contents,
         "import android.os.Bundle",
@@ -56,6 +85,12 @@ module.exports = function withAndroidTabletOrientation(config) {
         "class MainActivity : ReactActivity() {",
         ORIENTATION_METHODS,
         "the MainActivity class declaration",
+      );
+      contents = insertAfter(
+        contents,
+        "super.onCreate(null)",
+        "\n    mirrorOrientation.bind(window.decorView)",
+        "the super.onCreate call",
       );
     }
 

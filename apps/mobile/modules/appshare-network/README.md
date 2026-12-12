@@ -31,8 +31,7 @@ authors. Ported from the pinned sources at
 - `vendor/sill/Sources/StreamProtocol/RemoteIdentity.swift` (Base64URL, SPKI,
   MacID, self-signed certificate, `RemoteIdentity` TLS identity, DER)
   -> `ios/RemoteIdentity.swift`
-- `vendor/sill/iOSClient/SavedMacs.swift` (pin rules; the legacy list itself
-  is *not* read here) -> `ios/PairedMacs.swift` (minimal store)
+- `vendor/sill/iOSClient/SavedMacs.swift` (pin rules) -> `ios/PairedMacs.swift`
 - `vendor/sill/Sources/StreamProtocol/EmbeddedPairLink.swift` ->
   `ios/EmbeddedPairLink.swift`
 - `vendor/sill/Sources/StreamProtocol/Pairing.swift` (`PairingProof` QR path,
@@ -62,20 +61,27 @@ authors. Ported from the pinned sources at
 - `vendor/sill/Sources/SillHost/Door.swift` (kind-19 intake: 4 s / 4 KiB
   bound, one kind 20 back, then close) documents the host half.
 
-The fork's production bundle IDs are the native apps' own
-(`dev.appshare.ipad`), so after an upgrade the same Keychain entry resolves
-to the device key a Mac already trusts. No saved-Mac migration is performed
-in 0.7.0.
+The standard iOS production config (`dev.appshare.ipad`) sets both
+`AppShareMirrorLiveEnabled` and `AppSharePairingEnabled` to true.
+Development, preview and Personal Team configurations omit both flags.
+
+The bridge reads the legacy 318 list (`Sill.savedMacs`) only when
+`AppShareMirrorLiveEnabled` is true. With a usable existing device identity,
+`getMacs` can include validated legacy rows in a read-only Home Mirror overlay.
+It skips duplicate Mac IDs, retired rows and conflicts with Network pairings.
+Each overlay row has an empty `peer` and stays out of the persistent Network
+store. Bonjour names in Nearby Macs are unverified. Discovery neither
+establishes trust nor authorizes a Network connection.
 
 ## Native interface (consumer seam)
 
 Expo surface (all safe; no raw secrets, tokens or URLs cross):
 
-- `isPairingAvailable() -> Bool`: synchronous, configuration-only (the
-  `AppSharePairingEnabled` switch plus `NSCameraUsageDescription`). No
-  camera, no UI. False in every committed config (the flag stays absent).
-- `scanAndPair({selectedPeer?, copy?}) -> Promise<string>`: re-checks the
-  same gate before constructing any UI or touching the camera, presents one
+- `isPairingAvailable() -> Bool`: checks synchronously for an enabled
+  `AppSharePairingEnabled` flag and a nonblank `NSCameraUsageDescription`.
+  It does not request camera access or present UI.
+- `scanAndPair({anchorTag, mountToken?, selectedPeer?, copy?}) -> Promise<string>`:
+  re-checks the gate before constructing UI or touching the camera, presents one
   fresh native screen + model per call, and resolves once with the safe
   envelope JSON (`{ok, peer, appId, macKey, environmentId}` after the
   durable save) or safe-error JSON (`{ok:false, error:<safe-code>}`). Never
@@ -111,17 +117,13 @@ forgotten or reset attempt). No raw QR, secret, token or key material
 crosses; prompt authority stays native. Handlers run on the module
 boundary and must hop to the UI thread — never call back synchronously.
 
-QR intake is native-only: no Expo function takes a pairing URL. The future
+QR intake is native-only: no Expo function takes a pairing URL. The
 native scanner passes a parsed `EmbeddedPairLink` straight into
 `startNativePairing(link:selectedPeer:)` (in-process; the secret is wiped in
-`defer` at every scope it crosses). The Route A entry is `scanAndPair`
-(one fresh screen + model per call, gated before any UI/camera, resolve-once
-with the safe envelope; the flag stays absent in every committed config, so
-a disabled build rejects `pairing-unavailable` with no camera). The UI and
-TS layers must treat pairing as unavailable until then; nothing here claims
-a live host. Typed-code (PAKE)
-redemption is not offered: the UI must not offer it until a later round
-lands it.
+`defer` at every scope it crosses). With `AppSharePairingEnabled` absent or false,
+`scanAndPair` resolves with `pairing-unavailable` before camera or UI access.
+With the flag enabled but no usable camera description, it resolves with
+`camera-unconfigured`. Typed-code (PAKE) redemption is not offered.
 
 One serialized ownership boundary: every store read-modify-write (verified
 save, forget, reset, load) and every UI-success publication runs on one
@@ -147,10 +149,9 @@ Swift-only cross-pod API (verified from a distinct importing module — see
 - `SessionDialer.openPairingChannel(link:queue:)` + `PairingChannel` stay
   internal to this pod: the pairing exchange only.
 
-The current TypeScript seam reads `NativeModules.AppShareNetwork.call`;
-the later TS binding round adapts the flat native functions to
-`{call, pairing: {pair}}`-shaped layers. Until then pairing stays
-unavailable in JS rather than succeeding falsely.
+The Add Mac sheet offers scanning only when the native module exposes
+`scanAndPair`, `isPairingAvailable()` returns true and the sheet has a
+mounted presentation anchor. Availability says nothing about host reachability.
 
 ## Secrets
 

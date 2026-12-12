@@ -60,6 +60,17 @@ function FontMenuRow<Id extends string>(props: {
 }) {
   const m = useMessages();
   const selected = props.choices.find((choice) => choice.id === props.selected);
+  const row = (
+    <SettingsRow
+      disabled={props.disabled}
+      icon={props.icon}
+      label={props.label}
+      valuePosition="trailing"
+      value={selected === undefined ? undefined : m(selected.label)}
+    />
+  );
+  if (props.disabled) return row;
+
   return (
     <Menu
       title={props.label}
@@ -74,13 +85,7 @@ function FontMenuRow<Id extends string>(props: {
         if (choice) props.onSelect(choice.id);
       }}
     >
-      <SettingsRow
-        disabled={props.disabled}
-        icon={props.icon}
-        label={props.label}
-        valuePosition="trailing"
-        value={selected === undefined ? undefined : m(selected.label)}
-      />
+      {row}
     </Menu>
   );
 }

@@ -6,6 +6,16 @@ import { msg } from "gt-react-native";
 
 import { m } from "../../i18n/messages";
 import type { CloseReason, MirrorError } from "../../../modules/appshare-mirror/src/index.ts";
+import type { DisconnectName } from "./useMirrorDisconnectName";
+
+export function disconnectConfirmation(identity: DisconnectName | null, owner: string | undefined) {
+  return {
+    title: identity?.isCurrent(owner)
+      ? m(msg`Disconnect from ${{ name: identity.name }}?`)
+      : m(msg("Disconnect from this Mac?")),
+    confirmText: m(msg("Disconnect")),
+  };
+}
 
 const closeReasonCopy: Record<CloseReason, () => string> = {
   userDisconnected: () => m(msg("You disconnected.")),
@@ -47,7 +57,10 @@ const errorCopy: Partial<Record<MirrorError["code"], () => string>> = {
   macLocked: () => m(msg("The Mac is locked.")),
   noPicture: () => m(msg("There is no picture yet.")),
   superseded: () => m(msg("A newer connection took its place.")),
-  homeRouteUnavailable: () => m(msg("AppShare couldn’t reach this saved Mac on your local network.")),
+  homeRouteUnavailable: () =>
+    m(
+      msg("Couldn’t reach this Mac. Check Wi-Fi and make sure both devices are on the same network."),
+    ),
   homeRouteAmbiguous: () => m(msg("More than one local route was found for this Mac.")),
   homeRouteAuthenticationUnavailable: () =>
     m(msg("This Mac’s local connection could not be authenticated.")),

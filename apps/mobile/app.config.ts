@@ -353,6 +353,7 @@ const config: ExpoConfig = {
     ],
     "./plugins/withIosCocoaPodsUuidCache.cjs",
     "./plugins/withIosBonjourBuildConfigurations.cjs",
+    "./plugins/withIosSceneOrientation.cjs",
     // Compile out the unused pedometer to avoid an iOS motion purpose string.
     ["expo-sensors", { motionPermission: false }],
     "./plugins/withAndroidNetworkSecurityConfig.cjs",

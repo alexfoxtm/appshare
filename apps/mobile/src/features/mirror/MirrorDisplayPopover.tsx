@@ -1,9 +1,9 @@
 /**
  * The display popover: an anchored card in the in-window `OverlayPortal`.
  *
- * Sections in order: Screens (named or default), Window (current, then
- * siblings, then "Share a window…" with a Sheet pager), Spaces (only from a
- * native capability, ownership and a valid current host offer), and the
+ * Sections in order: Screens (named displays or the default start action),
+ * Window (when offered: current, siblings, and a chooser), Spaces (only from
+ * a native capability, ownership and a valid current host offer), and the
  * iOS-only "Split at fold" toggle while the crease reports no angle. The
  * contract forbids resizing the Mac from the viewer. The window list keeps
  * window focus (no RN Modal), so the keyboard stays up while choosing.
@@ -22,7 +22,15 @@
  */
 
 import { useGT } from "gt-react-native";
-import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ElementRef,
+} from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -55,6 +63,8 @@ const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w
 export function MirrorDisplayPopover(props: {
   readonly cardStyle: ViewStyle;
   readonly sources: Sources;
+  readonly windowEpoch: number;
+  readonly getWindowEpoch: () => number;
   readonly currentDisplayId?: string;
   readonly currentWindowLabel: string | null;
   readonly unavailableNotice: string | null;
@@ -101,16 +111,19 @@ export function MirrorDisplayPopover(props: {
   const gt = useGT();
   const startScreenMirrorLabel = gt`Start screen mirror`;
   const insets = useSafeAreaInsets();
+  const windowOffered = props.sources.window.offered;
   const [chooserOpen, setChooserOpen] = useState(false);
   /** Focus returns here, not to the stage, when the chooser closes. */
   const shareWindowRowRef = useRef<ElementRef<typeof Pressable>>(null);
   const scrollRef = useRef<ElementRef<typeof ScrollView>>(null);
   /** Chooser instance: a late callback from an older sheet is ignored. */
   const chooserIdRef = useRef(0);
+  const chooserEpochRef = useRef(props.windowEpoch);
+  const committedEpochRef = useRef(props.windowEpoch);
   const chooserPickedRef = useRef(false);
   const chooserHandledRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
-  useEffect(() => {
+  useLayoutEffect(() => {
     // Setup restores the flag: an effect replay (cleanup then setup) must not
     // leave a mounted popover looking unmounted.
     mountedRef.current = true;
@@ -118,11 +131,31 @@ export function MirrorDisplayPopover(props: {
       mountedRef.current = false;
     };
   }, []);
+
+  // Retire even a closed chooser whose native dismissal still has focus work queued.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retire the native chooser during the capability-loss commit
+  useLayoutEffect(() => {
+    if (windowOffered && committedEpochRef.current === props.windowEpoch) return;
+    committedEpochRef.current = props.windowEpoch;
+    chooserIdRef.current += 1;
+    setChooserOpen(false);
+  }, [windowOffered, props.windowEpoch]);
+
+  const chooserId = chooserIdRef.current;
+  const isChooserLive = () =>
+    mountedRef.current &&
+    chooserIdRef.current === chooserId &&
+    chooserEpochRef.current === props.getWindowEpoch() &&
+    chooserHandledRef.current !== chooserId &&
+    props.isOpeningLive();
   // The row lives inside the card's 12 pt content padding.
   const rowWidth =
     typeof props.cardStyle.width === "number" ? Math.max(0, props.cardStyle.width - 24) : 0;
 
   const openChooser = () => {
+    if (chooserOpen || props.windowEpoch !== props.getWindowEpoch() || !props.isOpeningLive())
+      return;
+    chooserEpochRef.current = props.windowEpoch;
     chooserIdRef.current += 1;
     chooserPickedRef.current = false;
     chooserHandledRef.current = null;
@@ -143,22 +176,26 @@ export function MirrorDisplayPopover(props: {
     (chooser: number) => {
       if (chooserIdRef.current !== chooser) return;
       // A dead opening may still close its own sheet, but schedules no focus.
-      const openingLive = props.isOpeningLive();
+      const openingLive = () =>
+        chooserEpochRef.current === props.getWindowEpoch() && props.isOpeningLive();
+      const canMeasure = () =>
+        mountedRef.current &&
+        chooserIdRef.current === chooser &&
+        !chooserPickedRef.current &&
+        openingLive();
       setChooserOpen(false);
       if (chooserHandledRef.current === chooser) return;
       chooserHandledRef.current = chooser;
-      if (!openingLive) return;
+      if (!openingLive()) return;
       requestAnimationFrame(() => {
-        if (!mountedRef.current || chooserIdRef.current !== chooser) return;
-        if (chooserPickedRef.current) return;
-        if (!props.isOpeningLive()) return;
+        if (!canMeasure()) return;
         const row = shareWindowRowRef.current;
         const scroll = scrollRef.current?.getNativeScrollRef() ?? null;
         if (row === null || scroll === null) return;
         row.measureInWindow((rowX, rowY, rowW, rowH) => {
+          if (!canMeasure()) return;
           scroll.measureInWindow((scrollX, scrollY, scrollW, scrollH) => {
-            if (!mountedRef.current || chooserIdRef.current !== chooser) return;
-            if (chooserPickedRef.current) return;
+            if (!canMeasure()) return;
             // A zero-width, zero-height or disjoint rectangle is not visible.
             const rowVisible =
               rowW > 0 &&
@@ -180,7 +217,7 @@ export function MirrorDisplayPopover(props: {
                 currentChooser: chooserIdRef.current,
                 mounted: mountedRef.current,
                 picked: chooserPickedRef.current,
-                openingLive: props.isOpeningLive(),
+                openingLive: openingLive(),
                 rowVisible,
                 rowTag,
               })
@@ -196,7 +233,7 @@ export function MirrorDisplayPopover(props: {
         });
       });
     },
-    [props.isOpeningLive],
+    [props.isOpeningLive, props.getWindowEpoch],
   );
 
   // The chooser is a native sheet in its own dialog window: Android Back is
@@ -205,8 +242,8 @@ export function MirrorDisplayPopover(props: {
   // would be inert while the sheet is focused and could only race the native
   // dismissal, so the sheet's own close stays the one path.
 
-  const chooserId = chooserIdRef.current;
   const screen = props.sources.screen;
+  const displayNames = new Set(screen.displays.map((display) => display.name));
   const showDefaultScreenAction =
     screen.displays.length === 0 && props.currentDisplayId === undefined;
 
@@ -273,11 +310,21 @@ export function MirrorDisplayPopover(props: {
                   ) : null}
                   {screen.displays.map((display) => {
                     const selected = display.id === props.currentDisplayId;
+                    const sameName = screen.displays.filter((other) => other.name === display.name);
+                    let label = display.name;
+                    if (sameName.length > 1) {
+                      // Rank by ID across reorders, skipping numbers taken by supplied names.
+                      let remaining = sameName.filter((other) => other.id <= display.id).length;
+                      for (let n = 1; remaining > 0; n++) {
+                        label = `${n}. ${display.name}`;
+                        if (!displayNames.has(label)) remaining--;
+                      }
+                    }
                     return (
                       <RowPressable
                         key={display.id}
                         accessibilityRole="button"
-                        accessibilityLabel={`${display.name}${selected ? ", selected" : ""}`}
+                        accessibilityLabel={`${label}${selected ? ", selected" : ""}`}
                         accessibilityState={{ selected }}
                         disabled={props.disabled}
                         onPress={() => props.onShareScreen(display.id)}
@@ -297,7 +344,7 @@ export function MirrorDisplayPopover(props: {
                             numberOfLines={1}
                             className="flex-1 text-base font-t3-medium text-secondary-foreground"
                           >
-                            {display.name}
+                            {label}
                           </AppText>
                         </View>
                       </RowPressable>
@@ -306,49 +353,51 @@ export function MirrorDisplayPopover(props: {
                 </View>
               ) : null}
 
-              <View className="gap-2">
-                <AppText className="px-2 text-xs font-t3-bold uppercase text-foreground-muted">
-                  Window
-                </AppText>
-                {props.currentWindowLabel ? (
-                  <View className="rounded-2xl bg-secondary px-4 py-3">
-                    <AppText
-                      numberOfLines={1}
-                      className="text-base font-t3-medium text-secondary-foreground"
-                    >
-                      {props.currentWindowLabel}
-                    </AppText>
-                  </View>
-                ) : null}
-                {props.sources.siblings.map((sibling) => (
-                  <RowPressable
-                    key={sibling.windowId}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Share ${sibling.app}, ${sibling.title}`}
-                    disabled={props.disabled}
-                    onPress={() => props.onShareWindowId(sibling.windowId)}
-                    className="rounded-2xl bg-secondary px-4 py-3"
-                  >
-                    <AppText
-                      numberOfLines={1}
-                      className="text-base text-secondary-foreground"
-                    >{`${sibling.app} — ${sibling.title}`}</AppText>
-                  </RowPressable>
-                ))}
-                <RowPressable
-                  ref={shareWindowRowRef}
-                  accessibilityRole="button"
-                  accessibilityLabel="Share a window"
-                  accessibilityHint="Opens the window chooser"
-                  disabled={props.disabled}
-                  onPress={openChooser}
-                  className="items-center rounded-2xl border border-border px-4 py-3"
-                >
-                  <AppText className="text-base font-t3-medium text-foreground">
-                    Share a window…
+              {windowOffered ? (
+                <View className="gap-2">
+                  <AppText className="px-2 text-xs font-t3-bold uppercase text-foreground-muted">
+                    Window
                   </AppText>
-                </RowPressable>
-              </View>
+                  {props.currentWindowLabel ? (
+                    <View className="rounded-2xl bg-secondary px-4 py-3">
+                      <AppText
+                        numberOfLines={1}
+                        className="text-base font-t3-medium text-secondary-foreground"
+                      >
+                        {props.currentWindowLabel}
+                      </AppText>
+                    </View>
+                  ) : null}
+                  {props.sources.siblings.map((sibling) => (
+                    <RowPressable
+                      key={sibling.windowId}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Share ${sibling.app}, ${sibling.title}`}
+                      disabled={props.disabled}
+                      onPress={() => props.onShareWindowId(sibling.windowId)}
+                      className="rounded-2xl bg-secondary px-4 py-3"
+                    >
+                      <AppText
+                        numberOfLines={1}
+                        className="text-base text-secondary-foreground"
+                      >{`${sibling.app} — ${sibling.title}`}</AppText>
+                    </RowPressable>
+                  ))}
+                  <RowPressable
+                    ref={shareWindowRowRef}
+                    accessibilityRole="button"
+                    accessibilityLabel="Share a window"
+                    accessibilityHint="Opens the window chooser"
+                    disabled={props.disabled}
+                    onPress={openChooser}
+                    className="items-center rounded-2xl border border-border px-4 py-3"
+                  >
+                    <AppText className="text-base font-t3-medium text-foreground">
+                      Share a window…
+                    </AppText>
+                  </RowPressable>
+                </View>
+              ) : null}
 
               <MirrorSpacesRow
                 spaces={props.spaces}
@@ -370,17 +419,13 @@ export function MirrorDisplayPopover(props: {
           )}
         </ScrollView>
       </GlassSurface>
-      {chooserOpen ? (
+      {windowOffered && chooserOpen ? (
         <WindowChooserSheet
           onClose={() => dismissChooser(chooserId)}
+          isLive={isChooserLive}
           liveOffer={props.liveOffer}
           onPick={(offerId, choiceId) => {
-            // A stale sheet's pick must not close or dispatch for the
-            // reopened one; a pick is not a dismissal, so it consumes the
-            // restore before the native sheet reports its disappear. The
-            // opening check is repeated by the Stage handler on purpose.
-            if (chooserIdRef.current !== chooserId) return;
-            if (!props.isOpeningLive()) return;
+            if (!isChooserLive()) return;
             chooserPickedRef.current = true;
             chooserHandledRef.current = chooserId;
             setChooserOpen(false);
@@ -395,6 +440,7 @@ export function MirrorDisplayPopover(props: {
 
 function WindowChooserSheet(props: {
   readonly onClose: () => void;
+  readonly isLive: () => boolean;
   readonly onPick: (offerId: string, choiceId: string) => void;
   readonly liveOffer?: WindowOffer;
   readonly requestWindowChoices: (opts?: {
@@ -408,8 +454,10 @@ function WindowChooserSheet(props: {
   const liveOfferId = props.liveOffer?.offerId;
 
   const fetchPage = (page: number, reset: boolean) => {
+    if (!props.isLive()) return;
     setLoading(true);
     void props.requestWindowChoices({ page }).then((offer) => {
+      if (!props.isLive()) return;
       const next: WindowOfferPage = {
         offerId: offer.offerId,
         phase: offer.phase,

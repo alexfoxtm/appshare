@@ -102,7 +102,7 @@ function setup(platform: "ios" | "android", glassAvailable = true) {
         root.render(
           <MirrorControlCapsule
             displayName="Display 1"
-            macName="Studio Mac"
+            macName={null}
             fitAvailable
             fitLabel="Fit screen"
             fitHint="Shows the whole picture"
@@ -144,10 +144,18 @@ function setup(platform: "ios" | "android", glassAvailable = true) {
   };
 }
 
-test("switches the backing in place for platform preferences", async () => {
+// Expo folds Platform.OS in the react project. Unit still exercises both mutable mock values.
+function compiledPlatform(projectName: string | undefined) {
+  if (projectName !== "react") return null;
+  return process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios";
+}
+
+async function checkIOSBacking() {
   const ios = setup("ios");
   try {
     await ios.mount();
+    expect(native.accessibility.isReduceTransparencyEnabled).toHaveBeenCalledTimes(1);
+    expect(native.accessibility.isDarkerSystemColorsEnabled).toHaveBeenCalledTimes(1);
     const display = ios.toolbar().querySelector("button");
     expect(ios.toolbar().style.overflow).toBe("hidden");
     expect(ios.material()).toBe("glass");
@@ -179,10 +187,13 @@ test("switches the backing in place for platform preferences", async () => {
   } finally {
     await olderIOS.dispose();
   }
+}
 
+async function checkAndroidBacking() {
   const android = setup("android");
   try {
     await android.mount();
+    expect(native.accessibility.isHighTextContrastEnabled).toHaveBeenCalledTimes(1);
     expect(android.material()).toBe("opaque");
     expect(android.toolbar().firstElementChild).toHaveProperty("style.borderColor", "");
     android.emit("highTextContrastChanged", true);
@@ -195,9 +206,38 @@ test("switches the backing in place for platform preferences", async () => {
   } finally {
     await android.dispose();
   }
+}
+
+test("switches the backing in place for platform preferences", async ({ task }) => {
+  const platform = compiledPlatform(task.file.projectName);
+  if (platform !== "android") await checkIOSBacking();
+  if (platform !== "ios") await checkAndroidBacking();
 });
 
-test("keeps unknown preferences opaque, ignores stale reads, and removes listeners", async () => {
+async function checkPendingAndroidContrast() {
+  const android = setup("android");
+  const contrast = Promise.withResolvers<boolean>();
+  native.accessibility.isHighTextContrastEnabled.mockReturnValue(contrast.promise);
+  try {
+    await android.mount();
+    const backing = () => android.toolbar().firstElementChild;
+    expect(backing()).toHaveProperty("style.borderColor", "rgb(39, 39, 42)");
+    android.emit("highTextContrastChanged", false);
+    expect(backing()).toHaveProperty("style.borderColor", "");
+    await act(async () => contrast.resolve(true));
+    expect(backing()).toHaveProperty("style.borderColor", "");
+  } finally {
+    await android.dispose();
+  }
+  expect(native.remove.mock.calls).toEqual([["highTextContrastChanged"]]);
+  expect(native.listeners.size).toBe(0);
+}
+
+test("keeps unknown preferences opaque, ignores stale reads, and removes listeners", async ({
+  task,
+}) => {
+  if (compiledPlatform(task.file.projectName) === "android") return checkPendingAndroidContrast();
+
   const ios = setup("ios");
   const transparency = Promise.withResolvers<boolean>();
   native.accessibility.isReduceTransparencyEnabled.mockReturnValue(transparency.promise);

@@ -3,7 +3,8 @@ import { T, useGT } from "gt-react-native";
 import { HeaderButton } from "@react-navigation/elements";
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { Fragment, useLayoutEffect, useReducer, useState } from "react";
+import { AsyncResult } from "effect/reactivity";
+import { Fragment, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -16,13 +17,27 @@ import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { ConnectionScrollView } from "./ConnectionScrollView";
 import { HomeDiscoverySection } from "./HomeDiscoverySection";
-import { LocalEnvironmentList } from "./LocalEnvironmentList";
+import { type DraftUrls, LocalEnvironmentList } from "./LocalEnvironmentList";
 import { LinkedEnvironmentsSection } from "./LinkedEnvironmentsSection";
 import { LinkSeveralEnvironmentsAction } from "./LinkSeveralEnvironments";
-import { PairEnvironmentSheet } from "./PairEnvironmentSheet";
+import {
+  canScanPairingCode,
+  PairEnvironmentSheet,
+  PairingUnavailable,
+} from "./PairEnvironmentSheet";
 import { SavedMacMirrorSection } from "./SavedMacMirrorSection";
 
+type PinIntent = { readonly environmentId: EnvironmentId; readonly pinned: boolean };
+
+function withoutDraft(drafts: DraftUrls, environmentId: EnvironmentId) {
+  if (!(environmentId in drafts)) return drafts;
+  const next = { ...drafts };
+  delete next[environmentId];
+  return next;
+}
+
 export function ConnectionsRouteScreen() {
+  const [draftUrls, setDraftUrls] = useState<DraftUrls>({});
   const gt = useGT();
   const {
     connectedEnvironments,
@@ -31,62 +46,98 @@ export function ConnectionsRouteScreen() {
     onSetEnvironmentEnabled,
     onSetEnvironmentPinned,
     onUpdateEnvironment,
-  } = useRemoteConnections();
+  } = useRemoteConnections((environmentId) => {
+    // A newer edit can have the same text, even after re-adding the same peer.
+    const removedDraft = draftUrls[environmentId];
+    setDraftUrls((prev) =>
+      removedDraft && prev[environmentId] === removedDraft
+        ? withoutDraft(prev, environmentId)
+        : prev,
+    );
+  });
   const pinnedEnvironments = connectedEnvironments.filter((environment) => environment.isPinned);
   const unpinnedEnvironments = connectedEnvironments.filter((environment) => !environment.isPinned);
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const [expandedId, setExpandedId] = useState<EnvironmentId | null>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
+  const pinIntent = useRef<PinIntent | null>(null);
+  const [pinFailure, setPinFailure] = useState<PinIntent | null>(null);
   const focused = useIsFocused();
   const [savedMacsVersion, refreshSavedMacs] = useReducer((version: number) => version + 1, 0);
   const [discoveryVersion, refreshAfterDiscovery] = useReducer((version: number) => version + 1, 0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retire the sheet and saved read even when blur and refocus are batched
-  useLayoutEffect(
-    () =>
-      navigation.addListener("blur", () => {
-        setPairingOpen(false);
-        refreshSavedMacs();
-      }),
-    [navigation],
-  );
-  const openPairing = () => {
-    if (navigation.isFocused()) setPairingOpen(true);
+  useLayoutEffect(() => {
+    const unsubscribe = navigation.addListener("blur", () => {
+      pinIntent.current = null;
+      setPinFailure(null);
+      setPairingOpen(false);
+      refreshSavedMacs();
+    });
+    return () => {
+      pinIntent.current = null;
+      unsubscribe();
+    };
+  }, [navigation]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a removed or moved row no longer owns the pending result
+  useLayoutEffect(() => {
+    const intent = pinIntent.current;
+    if (!intent) return;
+    const row = connectedEnvironments.find((item) => item.environmentId === intent.environmentId);
+    if (!row || row.isPinned === intent.pinned) {
+      pinIntent.current = null;
+      setPinFailure(null);
+    }
+  }, [connectedEnvironments]);
+  const handleSetPinned = async (environmentId: EnvironmentId, pinned: boolean) => {
+    const intent = { environmentId, pinned };
+    pinIntent.current = navigation.isFocused() ? intent : null;
+    setPinFailure(null);
+    const result = await onSetEnvironmentPinned(environmentId, pinned);
+    if (pinIntent.current === intent && navigation.isFocused() && AsyncResult.isFailure(result)) {
+      setPinFailure(intent);
+    }
   };
-  const [draftUrls, setDraftUrls] = useState<Readonly<Partial<Record<EnvironmentId, string>>>>({});
+  const offerPairing = Platform.OS !== "android" || canScanPairingCode();
+  const openPairing = () => {
+    if (navigation.isFocused() && offerPairing) setPairingOpen(true);
+  };
+  // Invalidate pending saves at the event, even if React batches a collapse and reopen.
+  const editorRevision = useRef(0);
+  const getEditorRevision = () => editorRevision.current;
   const handleToggle = (environmentId: EnvironmentId) => {
+    editorRevision.current++;
     setExpandedId((prev) => (prev === environmentId ? null : environmentId));
   };
   const handleDraftUrlChange = (environmentId: EnvironmentId, nextUrl: string | undefined) => {
-    setDraftUrls((prev) => {
-      if (nextUrl === undefined) {
-        if (!(environmentId in prev)) return prev;
-        const next = { ...prev };
-        delete next[environmentId];
-        return next;
-      }
-      return prev[environmentId] === nextUrl ? prev : { ...prev, [environmentId]: nextUrl };
-    });
+    editorRevision.current++;
+    setDraftUrls((prev) =>
+      nextUrl === undefined
+        ? withoutDraft(prev, environmentId)
+        : { ...prev, [environmentId]: { url: nextUrl } },
+    );
   };
 
-  const actions = [
+  const actions: Array<AppBarAction & { icon: string }> = [
     {
       accessibilityLabel: gt`Appearance settings`,
       icon: "gearshape",
       onPress: () => navigation.navigate("SettingsAppearance"),
     },
-    {
-      accessibilityLabel: gt`Add environment`,
+  ];
+  if (offerPairing) {
+    actions.push({
+      accessibilityLabel: gt`Add Mac`,
       icon: "plus",
       onPress: openPairing,
-    },
-  ] satisfies ReadonlyArray<AppBarAction>;
+    });
+  }
 
   return (
     <View collapsable={false} className="flex-1 bg-sheet">
       <AppBar
         title={gt`Environments`}
-        onClose={() => navigation.goBack()}
+        onClose={focused && navigation.canGoBack() ? () => navigation.goBack() : undefined}
         closeAccessibilityLabel={gt`Close environments`}
         actions={Platform.OS === "android" ? undefined : actions}
       />
@@ -124,12 +175,16 @@ export function ConnectionsRouteScreen() {
           {pinnedEnvironments.length > 0 ? (
             <View collapsable={false} className="gap-3">
               <View className="px-1">
-                <Text className="text-sm font-t3-bold uppercase text-foreground-muted">
+                <Text
+                  accessibilityRole="header"
+                  className="text-sm font-t3-bold uppercase text-foreground-muted"
+                >
                   <T context="section heading for pinned environments">Pinned</T>
                 </Text>
               </View>
               <LocalEnvironmentList
                 environments={pinnedEnvironments}
+                getEditorRevision={getEditorRevision}
                 expandedId={expandedId}
                 draftUrls={draftUrls}
                 onDraftUrlChange={handleDraftUrlChange}
@@ -137,7 +192,8 @@ export function ConnectionsRouteScreen() {
                 onReconnect={onReconnectEnvironment}
                 onRemove={onRemoveEnvironmentPress}
                 onSetEnabled={onSetEnvironmentEnabled}
-                onSetPinned={onSetEnvironmentPinned}
+                onSetPinned={handleSetPinned}
+                pinFailureId={pinFailure?.pinned === false ? pinFailure.environmentId : null}
                 onUpdate={onUpdateEnvironment}
               />
             </View>
@@ -149,13 +205,17 @@ export function ConnectionsRouteScreen() {
             >
               {pinnedEnvironments.length > 0 ? (
                 <View className="px-1">
-                  <Text className="text-sm font-t3-bold uppercase text-foreground-muted">
+                  <Text
+                    accessibilityRole="header"
+                    className="text-sm font-t3-bold uppercase text-foreground-muted"
+                  >
                     <T context="section heading for unpinned environments">Other environments</T>
                   </Text>
                 </View>
               ) : null}
               <LocalEnvironmentList
                 environments={unpinnedEnvironments}
+                getEditorRevision={getEditorRevision}
                 expandedId={expandedId}
                 draftUrls={draftUrls}
                 onDraftUrlChange={handleDraftUrlChange}
@@ -163,23 +223,31 @@ export function ConnectionsRouteScreen() {
                 onReconnect={onReconnectEnvironment}
                 onRemove={onRemoveEnvironmentPress}
                 onSetEnabled={onSetEnvironmentEnabled}
-                onSetPinned={onSetEnvironmentPinned}
+                onSetPinned={handleSetPinned}
+                pinFailureId={pinFailure?.pinned ? pinFailure.environmentId : null}
                 onUpdate={onUpdateEnvironment}
               />
             </View>
           ) : null}
-          <View className="gap-2">
-            <Button
-              fullWidth
-              icon="plus"
-              label={gt`Add Mac`}
-              onPress={openPairing}
-              tone="primary"
-            />
+          {offerPairing ? (
+            <View className="gap-2">
+              <Button
+                fullWidth
+                icon="plus"
+                label={gt`Add Mac`}
+                onPress={openPairing}
+                scaleOnPress
+                tone="primary"
+              />
+              <Text className="text-center text-sm leading-5 text-foreground-muted">
+                <T>Adding a Mac requires an AppShare Network QR code.</T>
+              </Text>
+            </View>
+          ) : (
             <Text className="text-center text-sm leading-5 text-foreground-muted">
-              <T>Adding a Mac requires an AppShare Network QR code.</T>
+              <PairingUnavailable />
             </Text>
-          </View>
+          )}
         </View>
         {focused ? (
           <SavedMacMirrorSection key={savedMacsVersion} refreshVersion={discoveryVersion} />

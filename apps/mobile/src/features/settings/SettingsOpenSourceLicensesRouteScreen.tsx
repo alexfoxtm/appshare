@@ -11,7 +11,7 @@ import {
   thirdPartyLicenseEntryKey,
   type ThirdPartyLicenseEntry,
 } from "@t3tools/shared/thirdPartyLicenses";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Platform, Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -117,6 +117,50 @@ export function SettingsOpenSourceLicensesRouteScreen() {
   );
 }
 
+function ProjectSourceLink({ sourceUrl }: { readonly sourceUrl: string }) {
+  const gt = useGT();
+  const [failed, setFailed] = useState(false);
+  const latestAttempt = useRef(0);
+
+  async function openSource() {
+    const attempt = ++latestAttempt.current;
+    setFailed(false);
+    const opened = await tryOpenExternalUrl(sourceUrl);
+    if (attempt === latestAttempt.current) setFailed(!opened);
+  }
+
+  return (
+    <>
+      <Pressable
+        accessibilityHint={gt`Opens the project website`}
+        accessibilityRole="link"
+        onPress={() => void openSource()}
+        className="min-h-12 flex-row items-center gap-2 self-start py-2 active:opacity-60"
+      >
+        <Text className="font-t3-medium text-primary-text">
+          <T>Project source</T>
+        </Text>
+        <SymbolView
+          name="arrow.up.right"
+          size={16}
+          tintColorClassName={"accent-primary-text"}
+          type="monochrome"
+          weight="semibold"
+        />
+      </Pressable>
+      {failed ? (
+        <Text
+          accessibilityRole="alert"
+          accessibilityLiveRegion="polite"
+          className="text-sm text-danger-foreground"
+        >
+          <T>Could not open the project website.</T>
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
 type LicenseDetailProps = StaticScreenProps<{ readonly entryKey: string }>;
 
 export function SettingsOpenSourceLicenseRouteScreen({ route }: LicenseDetailProps) {
@@ -158,23 +202,7 @@ export function SettingsOpenSourceLicenseRouteScreen({ route }: LicenseDetailPro
               .join(" · ")}
           </Text>
           {sourceUrl ? (
-            <Pressable
-              accessibilityHint={gt`Opens the project website`}
-              accessibilityRole="link"
-              onPress={() => void tryOpenExternalUrl(sourceUrl)}
-              className="min-h-12 flex-row items-center gap-2 self-start py-2 active:opacity-60"
-            >
-              <Text className="font-t3-medium text-primary-text">
-                <T>Project source</T>
-              </Text>
-              <SymbolView
-                name="arrow.up.right"
-                size={16}
-                tintColorClassName={"accent-primary-text"}
-                type="monochrome"
-                weight="semibold"
-              />
-            </Pressable>
+            <ProjectSourceLink key={route.params.entryKey} sourceUrl={sourceUrl} />
           ) : null}
         </View>
 

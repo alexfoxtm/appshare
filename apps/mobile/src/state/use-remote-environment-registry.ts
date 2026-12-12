@@ -3,11 +3,11 @@ import { useAtomValue } from "@effect/atom-react";
 import { Discovery } from "@t3tools/client-runtime/relay";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { msg, type Msg } from "gt-react-native";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 
 import { m } from "../i18n/messages";
 import { useConnectionController } from "../features/connection/useConnectionController";
-import { useRetryEnvironment } from "../features/connection/useRetryEnvironment";
+import { useAtomCommand } from "./use-atom-command";
 import { environmentPresentations } from "./presentation";
 import { useWorkspaceConnectionState, useWorkspaceEnvironments } from "./workspace";
 import type { SavedRemoteConnection } from "../lib/connection";
@@ -120,11 +120,18 @@ export function useRemoteConnectionStatus() {
   };
 }
 
-export function useRemoteConnections() {
+export function useRemoteConnections(onRemoved: (environmentId: EnvironmentId) => void) {
   const controller = useConnectionController();
   const { connectedEnvironments, connectionError, connectionState } = useRemoteConnectionStatus();
 
-  const onReconnectEnvironment = useRetryEnvironment();
+  const retryNow = useAtomCommand(environmentCatalog.retryNow, "environment retry");
+  const onReconnectEnvironment = (environmentId: EnvironmentId) => {
+    // A press can finish after the row was switched off.
+    const current = appAtomRegistry.get(environmentPresentations.presentationAtom(environmentId));
+    if (current?.entry.enabled && current.connection.phase !== "unsupported") {
+      void retryNow(environmentId);
+    }
+  };
   const onSetEnvironmentEnabled = (environmentId: EnvironmentId, enabled: boolean) =>
     controller.setEnvironmentEnabled(environmentId, enabled);
   const onSetEnvironmentPinned = (environmentId: EnvironmentId, pinned: boolean) =>
@@ -145,7 +152,9 @@ export function useRemoteConnections() {
       text: m(msg("Remove")),
       style: "destructive",
       onPress: () => {
-        void controller.removeEnvironment(environmentId);
+        void controller.removeEnvironment(environmentId).then((result) => {
+          if (AsyncResult.isSuccess(result)) onRemoved(environmentId);
+        });
       },
     } as const;
     if (environment.isRelayManaged) {

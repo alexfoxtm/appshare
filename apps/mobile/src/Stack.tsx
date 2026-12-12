@@ -1,4 +1,5 @@
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
+import { Platform } from "react-native";
 
 import { ConnectionsRouteScreen } from "./features/connection/ConnectionsRouteScreen";
 import { MirrorRouteScreen } from "./features/mirror/MirrorRouteScreen";
@@ -26,9 +27,21 @@ declare global {
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
-export function RootStack() {
+export function RootStack({
+  reconcileOrientation,
+}: {
+  reconcileOrientation: (settled: boolean) => void;
+}) {
   return (
-    <Stack.Navigator initialRouteName="Connections" screenOptions={{ headerShown: false }}>
+    <Stack.Navigator
+      initialRouteName="Connections"
+      screenOptions={{ headerShown: false }}
+      screenListeners={{
+        focus: () => reconcileOrientation(false),
+        transitionEnd: () => reconcileOrientation(true),
+        gestureCancel: () => reconcileOrientation(true),
+      }}
+    >
       <Stack.Screen name="Connections" component={ConnectionsRouteScreen} />
       <Stack.Screen
         name="Mirror"
@@ -36,7 +49,12 @@ export function RootStack() {
         // The left edge belongs to the Mac's one-finger drags: no system
         // swipe-back here. Leaving still passes the Disconnect confirmation
         // via beforeRemove while the route owns a live session.
-        options={{ orientation: "all", gestureEnabled: false }}
+        options={{
+          ...(Platform.OS === "ios"
+            ? { orientation: "all" as const, statusBarStyle: "light" as const }
+            : {}),
+          gestureEnabled: false,
+        }}
       />
       <Stack.Screen name="SettingsAppearance" component={SettingsAppearanceRouteScreen} />
       <Stack.Screen

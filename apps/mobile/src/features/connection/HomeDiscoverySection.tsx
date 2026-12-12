@@ -1,7 +1,7 @@
 import { useNavigation } from "@react-navigation/native";
 import { T, useGT } from "gt-react-native";
-import { useLayoutEffect, useState } from "react";
-import { AppState, View } from "react-native";
+import { useLayoutEffect, useRef, useState } from "react";
+import { AccessibilityInfo, AppState, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { observeHomeDiscovery, type HomeDiscoverySnapshot } from "../../connection/homeDiscovery";
@@ -40,11 +40,17 @@ export function HomeDiscoverySection({ onUpdate }: { readonly onUpdate: () => vo
   const gt = useGT();
   const navigation = useNavigation();
   const [snapshot, setSnapshot] = useState<HomeDiscoverySnapshot | null>(null);
+  const [initialReaderEnabled, setInitialReaderEnabled] = useState(false);
+  const readerOverride = useRef<boolean | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stop native browsing at the event boundary, even for batched blur and focus
   useLayoutEffect(() => {
     let mounted = true;
     let current: { dispose?: () => void } | null = null;
+    // A reader change supersedes the initial query without replaying the visible status.
+    const reader = AccessibilityInfo.addEventListener("screenReaderChanged", (enabled) => {
+      readerOverride.current = enabled;
+    });
     const stop = () => {
       const previous = current;
       current = null;
@@ -57,6 +63,14 @@ export function HomeDiscoverySection({ onUpdate }: { readonly onUpdate: () => vo
       const owner: { dispose?: () => void } = {};
       current = owner;
       setSnapshot({ phase: "searching", names: [], unnamedCount: 0 });
+      readerOverride.current = null;
+      setInitialReaderEnabled(false);
+      void AccessibilityInfo.isScreenReaderEnabled()
+        .catch(() => false)
+        .then((enabled) => {
+          if (current === owner && readerOverride.current === null)
+            setInitialReaderEnabled(enabled);
+        });
       try {
         const dispose = observeHomeDiscovery((next) => {
           if (current !== owner || !navigation.isFocused() || AppState.currentState !== "active")
@@ -83,9 +97,24 @@ export function HomeDiscoverySection({ onUpdate }: { readonly onUpdate: () => vo
       blur();
       focus();
       state.remove();
+      reader.remove();
       stop();
     };
   }, [navigation, onUpdate]);
+
+  const status = snapshot && discoveryStatus(gt, snapshot);
+  const announcement = snapshot?.phase === "searching" ? null : status;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- iOS ignores live regions, so announce only committed status changes
+  useLayoutEffect(() => {
+    if (
+      announcement &&
+      (readerOverride.current ?? initialReaderEnabled) &&
+      navigation.isFocused() &&
+      AppState.currentState === "active"
+    ) {
+      AccessibilityInfo.announceForAccessibility(announcement);
+    }
+  }, [announcement, initialReaderEnabled, navigation]);
 
   if (!snapshot) return null;
   const names = snapshot.phase === "ready" ? snapshot.names.filter(isDisplayName) : [];
@@ -98,7 +127,7 @@ export function HomeDiscoverySection({ onUpdate }: { readonly onUpdate: () => vo
         <T>Nearby Macs</T>
       </Text>
       <Text accessibilityLiveRegion="polite" textRole="footnote" className="text-foreground-muted">
-        {discoveryStatus(gt, snapshot)}
+        {status}
       </Text>
       {[...new Set(names)].map((name) => (
         <Text key={name}>{name}</Text>

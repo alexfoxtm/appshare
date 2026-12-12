@@ -6,6 +6,7 @@ import { AppText as Text } from "./AppText";
 
 export function ListSection(props: {
   readonly title?: string;
+  readonly titleAccessibilityRole?: "header";
   readonly titleIcon?: ReactNode;
   readonly trailing?: ReactNode;
   readonly children: ReactNode;
@@ -23,7 +24,11 @@ export function ListSection(props: {
             }
           >
             {props.titleIcon}
-            <Text textRole="footnote" className="shrink font-t3-medium text-foreground-muted">
+            <Text
+              accessibilityRole={props.titleAccessibilityRole}
+              textRole="footnote"
+              className="shrink font-t3-medium text-foreground-muted"
+            >
               {props.title}
             </Text>
           </View>

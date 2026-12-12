@@ -1,9 +1,11 @@
 import { useFocusEffect } from "@react-navigation/native";
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useGT } from "gt-react-native";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Platform } from "react-native";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AccessibilityInfo, AppState, Platform } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import type { RootStackParamList } from "../../../Stack";
 import { AppActivityIndicator } from "../../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { Button } from "../../../components/ui/Button";
@@ -30,11 +32,11 @@ function signOutNotice(gt: ReturnType<typeof useGT>, result: AppShareSignOutResu
     case "signed-out":
       switch (result.removal.marker) {
         case "remote-revocation-unconfirmed":
-          return gt`The sign-out completed on this phone. Remote sign-out couldn't be confirmed.`;
+          return gt`The sign-out completed on this device. Remote sign-out couldn't be confirmed.`;
         case "logout-preference":
-          return gt`The sign-out completed on this phone. Couldn't save the auto-start setting.`;
+          return gt`The sign-out completed on this device. Couldn't save the auto-start setting.`;
         default:
-          return gt`The sign-out completed on this phone.`;
+          return gt`The sign-out completed on this device.`;
       }
     case "pending":
       return gt`AppShare Network is still finishing. Check the status before trying again.`;
@@ -51,7 +53,11 @@ function signOutNotice(gt: ReturnType<typeof useGT>, result: AppShareSignOutResu
   }
 }
 
-export function SettingsAppShareNetworkRouteScreen() {
+export function SettingsAppShareNetworkRouteScreen({
+  navigation,
+}: {
+  navigation?: NativeStackNavigationProp<RootStackParamList, "SettingsAppShareNetwork">;
+}) {
   const gt = useGT();
   const insets = useSafeAreaInsets();
   const management = useAppShareNetworkManagement();
@@ -70,7 +76,14 @@ export function SettingsAppShareNetworkRouteScreen() {
     },
     [],
   );
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNoticeText] = useState<string | null>(null);
+  const canAnnounce = useRef<(() => boolean) | null>(null);
+  const pendingAnnouncement = useRef<string | null>(null);
+  const setNotice = useCallback((text: string | null) => {
+    // Resume or gesture cancellation can precede the commit of an already stale notice.
+    pendingAnnouncement.current = text && canAnnounce.current?.() ? text : null;
+    setNoticeText(text);
+  }, []);
   const mounted = useRef(true);
   /** Only the newest status read may update the page. */
   const readGeneration = useRef(0);
@@ -84,8 +97,32 @@ export function SettingsAppShareNetworkRouteScreen() {
     };
   }, []);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- native Back can start and cancel while the route stays focused
+  useLayoutEffect(() => {
+    if (!navigation) return;
+    let closing = false;
+    canAnnounce.current = () =>
+      !closing && navigation.isFocused() && AppState.currentState === "active";
+    const stopTransition = navigation.addListener("transitionStart", ({ data }) => {
+      closing = data.closing;
+      if (closing) pendingAnnouncement.current = null;
+    });
+    const stopCancel = navigation.addListener("gestureCancel", () => {
+      closing = false;
+    });
+    return () => {
+      canAnnounce.current = null;
+      pendingAnnouncement.current = null;
+      stopTransition();
+      stopCancel();
+    };
+  }, [navigation]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- announce only once the notice is on screen
   useEffect(() => {
-    if (notice) AccessibilityInfo.announceForAccessibility(notice);
+    if (!notice || pendingAnnouncement.current !== notice) return;
+    pendingAnnouncement.current = null;
+    if (canAnnounce.current?.()) AccessibilityInfo.announceForAccessibility(notice);
   }, [notice]);
 
   const applyStatus = useCallback((status: AppShareAccountStatus) => {
@@ -228,7 +265,7 @@ export function SettingsAppShareNetworkRouteScreen() {
             />
           </SettingsSection>
         ) : read.kind === "unavailable" ? (
-          <SettingsSection title={gt`This phone`}>
+          <SettingsSection title={gt`This device`}>
             <ListRowLayout
               icon="wifi.slash"
               label={gt`Unavailable`}
@@ -241,7 +278,7 @@ export function SettingsAppShareNetworkRouteScreen() {
           </SettingsSection>
         ) : read.kind === "failed" ? (
           <>
-            <SettingsSection title={gt`This phone`}>
+            <SettingsSection title={gt`This device`}>
               <ListRowLayout
                 icon="exclamationmark.triangle"
                 label={gt`Couldn't read the account`}
@@ -270,9 +307,9 @@ export function SettingsAppShareNetworkRouteScreen() {
                 description={
                   status?.account ??
                   (accountKind === "signed-in"
-                    ? gt`AppShare Network has this phone's sign-in.`
+                    ? gt`AppShare Network has this device's sign-in.`
                     : accountKind === "signed-out"
-                      ? gt`This phone has no AppShare Network sign-in.`
+                      ? gt`This device has no AppShare Network sign-in.`
                       : gt`AppShare Network didn't report a sign-in state.`)
                 }
                 detail={status?.name ?? undefined}
@@ -280,12 +317,12 @@ export function SettingsAppShareNetworkRouteScreen() {
             </SettingsSection>
             {!pendingSignOut && signOutAvailable(status) ? (
               <SettingsSection
-                footer={gt`Signing out removes this phone's AppShare sign-in. Saved Macs stay on this phone.`}
+                footer={gt`Signing out removes this device's AppShare sign-in. Saved Macs stay on this device.`}
               >
                 <RowPressable
                   accessibilityRole="button"
                   accessibilityLabel={gt`Sign out of AppShare Network`}
-                  accessibilityHint={gt`Removes this phone's sign-in. Saved Macs stay.`}
+                  accessibilityHint={gt`Removes this device's sign-in. Saved Macs stay.`}
                   accessibilityState={{ disabled: signingOut, busy: signingOut }}
                   disabled={signingOut}
                   onPress={() => void signOut()}
