@@ -3,7 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { Discovery } from "@t3tools/client-runtime/relay";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { msg, type Msg } from "gt-react-native";
-import { Atom } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 
 import { m } from "../i18n/messages";
 import { useConnectionController } from "../features/connection/useConnectionController";
@@ -120,7 +120,7 @@ export function useRemoteConnectionStatus() {
   };
 }
 
-export function useRemoteConnections() {
+export function useRemoteConnections(onRemoved: (environmentId: EnvironmentId) => void) {
   const controller = useConnectionController();
   const { connectedEnvironments, connectionError, connectionState } = useRemoteConnectionStatus();
 
@@ -145,7 +145,9 @@ export function useRemoteConnections() {
       text: m(msg("Remove")),
       style: "destructive",
       onPress: () => {
-        void controller.removeEnvironment(environmentId);
+        void controller.removeEnvironment(environmentId).then((result) => {
+          if (AsyncResult.isSuccess(result)) onRemoved(environmentId);
+        });
       },
     } as const;
     if (environment.isRelayManaged) {

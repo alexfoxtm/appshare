@@ -69,7 +69,7 @@ export function ConnectionEnvironmentRow(props: {
   const [localUrl, setLocalUrl] = useState(props.environment.displayUrl);
   const url = props.draftUrl ?? localUrl;
   const setUrl = (nextUrl: string) => {
-    setLocalUrl(nextUrl);
+    if (!props.onDraftUrlChange) setLocalUrl(nextUrl);
     props.onDraftUrlChange?.(props.environment.environmentId, nextUrl);
   };
   const serverConfig = useAtomValue(

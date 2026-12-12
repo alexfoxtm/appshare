@@ -16,13 +16,21 @@ import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { ConnectionScrollView } from "./ConnectionScrollView";
 import { HomeDiscoverySection } from "./HomeDiscoverySection";
-import { LocalEnvironmentList } from "./LocalEnvironmentList";
+import { type DraftUrls, LocalEnvironmentList } from "./LocalEnvironmentList";
 import { LinkedEnvironmentsSection } from "./LinkedEnvironmentsSection";
 import { LinkSeveralEnvironmentsAction } from "./LinkSeveralEnvironments";
 import { PairEnvironmentSheet } from "./PairEnvironmentSheet";
 import { SavedMacMirrorSection } from "./SavedMacMirrorSection";
 
+function withoutDraft(drafts: DraftUrls, environmentId: EnvironmentId) {
+  if (!(environmentId in drafts)) return drafts;
+  const next = { ...drafts };
+  delete next[environmentId];
+  return next;
+}
+
 export function ConnectionsRouteScreen() {
+  const [draftUrls, setDraftUrls] = useState<DraftUrls>({});
   const gt = useGT();
   const {
     connectedEnvironments,
@@ -31,7 +39,15 @@ export function ConnectionsRouteScreen() {
     onSetEnvironmentEnabled,
     onSetEnvironmentPinned,
     onUpdateEnvironment,
-  } = useRemoteConnections();
+  } = useRemoteConnections((environmentId) => {
+    // A newer edit can have the same text, even after re-adding the same peer.
+    const removedDraft = draftUrls[environmentId];
+    setDraftUrls((prev) =>
+      removedDraft && prev[environmentId] === removedDraft
+        ? withoutDraft(prev, environmentId)
+        : prev,
+    );
+  });
   const pinnedEnvironments = connectedEnvironments.filter((environment) => environment.isPinned);
   const unpinnedEnvironments = connectedEnvironments.filter((environment) => !environment.isPinned);
   const navigation = useNavigation();
@@ -53,20 +69,15 @@ export function ConnectionsRouteScreen() {
   const openPairing = () => {
     if (navigation.isFocused()) setPairingOpen(true);
   };
-  const [draftUrls, setDraftUrls] = useState<Readonly<Partial<Record<EnvironmentId, string>>>>({});
   const handleToggle = (environmentId: EnvironmentId) => {
     setExpandedId((prev) => (prev === environmentId ? null : environmentId));
   };
   const handleDraftUrlChange = (environmentId: EnvironmentId, nextUrl: string | undefined) => {
-    setDraftUrls((prev) => {
-      if (nextUrl === undefined) {
-        if (!(environmentId in prev)) return prev;
-        const next = { ...prev };
-        delete next[environmentId];
-        return next;
-      }
-      return prev[environmentId] === nextUrl ? prev : { ...prev, [environmentId]: nextUrl };
-    });
+    setDraftUrls((prev) =>
+      nextUrl === undefined
+        ? withoutDraft(prev, environmentId)
+        : { ...prev, [environmentId]: { url: nextUrl } },
+    );
   };
 
   const actions = [
