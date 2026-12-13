@@ -409,8 +409,7 @@ package final class StreamCoordinator {
     /// never gets one: its in-place retarget requires a plain stream with no adaptive encoder.
     package var adaptiveDesktopFrames = false {
         didSet {
-            guard adaptiveDesktopFrames != oldValue, plainDesktopStreaming else { return }
-            refreshDesktopAdaptive()
+            guard adaptiveDesktopFrames != oldValue, refreshDesktopAdaptive() else { return }
             status.update { $0.stream?.adaptiveFrames = adaptiveDesktopFrames }
         }
     }
@@ -423,14 +422,20 @@ package final class StreamCoordinator {
     /// on every viewport, departure and reset. A ceiling change keeps the pending picture and its
     /// trailing wake (AdaptiveFrameGate.setCeiling, with its hard hold cap), so the last frame is
     /// still delivered; only a toggle replaces the gate, after flushing it.
-    private func refreshDesktopAdaptive() {
-        guard plainDesktopStreaming else { return }
+    ///
+    /// Addressed to the live capture's exact epoch, never the nil-scope wildcard, which would reach
+    /// another capture (a share's, or a successor's). The test pattern and the black placeholder
+    /// have no adaptive capture to configure. Returns whether it configured a real stream.
+    @discardableResult
+    private func refreshDesktopAdaptive() -> Bool {
+        guard plainDesktopStreaming, !synthetic, !placeholderStreams else { return false }
         // One map is populated per mode: clientFPS on a whole-Desktop host, scopedFrameRates on a
         // one-window one (its viewport handler is the scoped path).
         let viewerFPS = DesktopAdaptive.viewerFPS(clientFPS.values)
             ?? DesktopAdaptive.viewerFPS(scopedFrameRates.values)
-        capture.configureAdaptive(scope: nil, enabled: adaptiveDesktopFrames,
+        capture.configureAdaptive(scope: streamCallbackEpoch, enabled: adaptiveDesktopFrames,
                                   viewerFPS: viewerFPS, fullCadence: false)
+        return true
     }
     private var stoppedITermRestore: (generation: UUID, task: Task<Void, Never>)?
     private let publication = ScopedPublication()
@@ -4326,6 +4331,10 @@ package final class StreamCoordinator {
                          enabled: adaptiveDesktopFrames, fullCadence: false,
                          encoderID: ObjectIdentifier(enc), isCurrent: { true })
         }()
+        // What the gate is actually set to: the start's setting, or the live plan re-applied after
+        // the await. The menu publishes this, never the stale pre-await snapshot.
+        let startedAdaptive = adaptive.map { DesktopAdaptive.Plan(enabled: $0.enabled, viewerFPS: $0.viewerFPS) }
+        var appliedAdaptive: DesktopAdaptive.Plan?
         if picture == .placeholder {
             // A locked Mac: a black still, no ScreenCaptureKit, nothing of the Mac (StillCapture).
             stillCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts) }
@@ -4499,6 +4508,10 @@ package final class StreamCoordinator {
                 // A cadence change can arrive while the replacement stream is starting.
                 if let share = scopedShare, share.publication.generation == scopedGeneration {
                     updateAdaptiveFrames(for: share)
+                    if adaptive != nil {
+                        appliedAdaptive = DesktopAdaptive.Plan(enabled: adaptiveAppFrames,
+                                                               viewerFPS: adaptiveCeiling(for: share))
+                    }
                 }
             } else if source == .desktop, capture.currentStream === started,
                       let reapply = DesktopAdaptive.reapply(
@@ -4507,7 +4520,9 @@ package final class StreamCoordinator {
                           viewerFPS: DesktopAdaptive.viewerFPS(clientFPS.values)
                               ?? DesktopAdaptive.viewerFPS(scopedFrameRates.values)) {
                 // A toggle or a viewport can arrive while ScreenCaptureKit starts, before this
-                // capture exists. Re-apply what the setting says now to this exact epoch.
+                // capture exists. Re-apply what the setting says now to this exact epoch, and
+                // publish that plan rather than the snapshot.
+                appliedAdaptive = reapply.plan
                 capture.configureAdaptive(scope: reapply.scope, enabled: reapply.plan.enabled,
                                           viewerFPS: reapply.plan.viewerFPS, fullCadence: false)
             }
@@ -4576,7 +4591,8 @@ package final class StreamCoordinator {
                                                   mbps: bitrate / 1_000_000,
                                                   onVirtualDisplay: sourceRect != nil || picture == .verifiedSurface,
                                                   softwareEncoder: useSoftwareEncoder || enc.measuredHardware == false,
-                                                  adaptiveFrames: adaptive?.enabled == true)
+                                                  adaptiveFrames: DesktopAdaptive.published(started: startedAdaptive,
+                                                                                           applied: appliedAdaptive)?.enabled == true)
         }
         let publishFirstFrame: () -> Void = {
             exactCaptureFrames?.withLockUnchecked {

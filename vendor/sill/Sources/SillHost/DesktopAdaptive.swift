@@ -53,6 +53,11 @@ enum DesktopAdaptive {
         return Reapply(scope: scope, plan: Plan(enabled: enabled, viewerFPS: viewerFPS))
     }
 
+    /// What the menu publishes for a running stream: the plan actually applied to the gate (the
+    /// post-await re-application), else the setting the start was made with. A stale snapshot
+    /// never wins over a live re-application, so the menu cannot show a rate the gate no longer has.
+    static func published(started: Plan?, applied: Plan?) -> Plan? { applied ?? started }
+
     /// What `WindowCapture.configureAdaptive` does to a running capture. A toggle replaces the gate,
     /// flushing the pending picture first when it goes off; a viewport, a departure or a reset only
     /// moves the ceiling, so the pending picture keeps its trailing wake (and its hard hold cap).

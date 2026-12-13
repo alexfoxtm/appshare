@@ -17,10 +17,11 @@ enum EncoderIdentity: Equatable {
         }
     }
 
-    /// The identity a raw VideoToolbox property value carries: only a CFBoolean is an answer.
-    /// Any other number (or no value at all) is unknown, never read as false.
-    static func measured(_ value: CFTypeRef?) -> EncoderIdentity {
-        guard let value, CFGetTypeID(value) == CFBooleanGetTypeID() else { return .unknown }
+    /// The identity a raw VideoToolbox property read carries: only a successful read of a
+    /// CFBoolean is an answer. A failed read is unknown even when the output value was filled in,
+    /// and any other number is unknown too, never read as false.
+    static func measured(_ value: CFTypeRef?, status: OSStatus) -> EncoderIdentity {
+        guard status == noErr, let value, CFGetTypeID(value) == CFBooleanGetTypeID() else { return .unknown }
         return EncoderIdentity((value as? NSNumber)?.boolValue)
     }
 

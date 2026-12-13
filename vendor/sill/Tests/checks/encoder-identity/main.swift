@@ -25,15 +25,22 @@ check(EncoderIdentity(true) == .hardware && EncoderIdentity(true).label == "hard
 check(EncoderIdentity(true).takesHardware(created: true), "a created hardware session takes the size")
 check(!EncoderIdentity(true).takesHardware(created: false), "hardware identity without a session takes nothing")
 
-// The raw VideoToolbox property: only a CFBoolean is an answer, never an arbitrary NSNumber.
+// The raw VideoToolbox property: only a successful read of a CFBoolean is an answer.
 let yes: CFTypeRef? = kCFBooleanTrue
 let no: CFTypeRef? = kCFBooleanFalse
-check(EncoderIdentity.measured(yes) == .hardware, "a CFBoolean true is hardware")
-check(EncoderIdentity.measured(no) == .software, "a CFBoolean false is software")
-check(EncoderIdentity.measured(NSNumber(value: 1)) == .unknown, "an arbitrary number is never read as hardware")
-check(EncoderIdentity.measured(NSNumber(value: 0)) == .unknown, "an arbitrary number is never read as software")
-check(EncoderIdentity.measured(nil) == .unknown, "no value is unknown")
-check(EncoderIdentity.measured(yes).measured == true && EncoderIdentity.measured(NSNumber(value: 1)).measured == nil,
+check(EncoderIdentity.measured(yes, status: noErr) == .hardware, "a CFBoolean true is hardware")
+check(EncoderIdentity.measured(no, status: noErr) == .software, "a CFBoolean false is software")
+check(EncoderIdentity.measured(NSNumber(value: 1), status: noErr) == .unknown,
+      "an arbitrary number is never read as hardware")
+check(EncoderIdentity.measured(NSNumber(value: 0), status: noErr) == .unknown,
+      "an arbitrary number is never read as software")
+check(EncoderIdentity.measured(nil, status: noErr) == .unknown, "no value is unknown")
+check(EncoderIdentity.measured(yes, status: -1) == .unknown,
+      "a failed read is unknown even when the output value was filled in")
+check(EncoderIdentity.measured(NSNumber(value: 1), status: -1) == .unknown,
+      "a failed read of an arbitrary number is unknown too")
+check(EncoderIdentity.measured(yes, status: noErr).measured == true
+      && EncoderIdentity.measured(yes, status: -1).measured == nil,
       "only a measured answer carries a Bool")
 
 print("encoder-identity: \(checks - failures) of \(checks) checks passed")

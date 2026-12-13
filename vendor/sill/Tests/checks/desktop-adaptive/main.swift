@@ -86,5 +86,29 @@ if let reapply {
 }
 check(committed?.ceiling == 120, "the committed capture is gated at the viewport's rate")
 
+// MARK: The menu follows the live gate
+
+// A start was made with the toggle off; during its await the toggle turned on and the
+// re-application made the gate at 120. The menu must show the gate that is live.
+let startedOff = DesktopAdaptive.Plan(enabled: false, viewerFPS: nil)
+let appliedOn = DesktopAdaptive.reapply(scope: epoch, live: epoch, placeholder: false,
+                                        enabled: true, viewerFPS: 120)?.plan
+check(DesktopAdaptive.published(started: startedOff, applied: appliedOn)?.enabled == true,
+      "the menu shows the gate that is live, not the start's snapshot")
+check(DesktopAdaptive.published(started: startedOff, applied: appliedOn)?.viewerFPS == 120,
+      "at the viewport's rate")
+
+// The reverse: the start had it on, the toggle went off during the await. The menu must not keep
+// showing a rate the live gate no longer has.
+let startedOn = DesktopAdaptive.Plan(enabled: true, viewerFPS: 60)
+let appliedOff = DesktopAdaptive.reapply(scope: epoch, live: epoch, placeholder: false,
+                                         enabled: false, viewerFPS: 60)?.plan
+check(DesktopAdaptive.published(started: startedOn, applied: appliedOff)?.enabled == false,
+      "the menu stops showing adaptive when the live gate was turned off")
+
+// Nothing was re-applied: the start's setting stands.
+check(DesktopAdaptive.published(started: startedOn, applied: nil) == startedOn,
+      "without a re-application the start's setting stands")
+
 print("desktop-adaptive: \(checks - failures) of \(checks) checks passed")
 exit(failures == 0 ? 0 : 1)

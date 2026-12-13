@@ -171,9 +171,9 @@ final class HEVCEncoder {
     /// (Saffsanity/sill#278). Nil when the property cannot be read.
     static func acceleration(of session: VTCompressionSession) -> Bool? {
         var value: CFTypeRef?
-        guard VTSessionCopyProperty(session, key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
-                                    allocator: nil, valueOut: &value) == noErr else { return nil }
-        return EncoderIdentity.measured(value).measured
+        let status = VTSessionCopyProperty(session, key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+                                           allocator: nil, valueOut: &value)
+        return EncoderIdentity.measured(value, status: status).measured
     }
 
     /// Records the measured identity, never the requested one. A quiet probe keeps no counter and
