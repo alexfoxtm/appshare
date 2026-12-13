@@ -10,6 +10,10 @@ func check(_ condition: Bool, _ message: String) {
 struct Playback {
     var gate: AdaptiveFrameGate<Int>
     var submitted: [(frame: Int, at: TimeInterval)] = []
+    /// When each offered picture was captured, and the rate the gate admitted at then, so a
+    /// delivery's hold can be checked against the interval that applied to it.
+    var offered: [Int: TimeInterval] = [:]
+    var admittedAt: [Int: Int] = [:]
     var deadline: TimeInterval?
 
     init(bundle: String?, ceiling: Int = 60) {
@@ -36,7 +40,24 @@ struct Playback {
 
     mutating func offer(_ frame: Int, damage: Double?, now: TimeInterval) {
         advance(to: now)
+        offered[frame] = now
+        admittedAt[frame] = gate.rate
         apply(gate.offer(frame, damage: damage, now: now), now: now)
+    }
+
+    /// The longest any delivered picture waited between capture and hand-over.
+    var worstHold: TimeInterval {
+        submitted.compactMap { entry in offered[entry.frame].map { entry.at - $0 } }.max() ?? 0
+    }
+}
+
+/// No delivered picture may wait longer than one admission interval after it was captured.
+func checkHoldBound(_ playback: Playback, _ label: String, epsilon: TimeInterval = 1e-6) {
+    for entry in playback.submitted {
+        guard let captured = playback.offered[entry.frame], let rate = playback.admittedAt[entry.frame] else { continue }
+        let interval = 1.0 / Double(rate)
+        check(entry.at - captured <= interval + epsilon,
+              "\(label): frame \(entry.frame) was held \(entry.at - captured) s, over one \(rate) fps interval")
     }
 }
 
@@ -162,7 +183,94 @@ func failurePath() {
     print("adaptive-frame-gate: forced recovery, malformed metadata and retired callbacks passed")
 }
 
+func traces() {
+    // Static text: nothing but a caret or a small label repainting.
+    var text = Playback(bundle: "com.apple.TextEdit")
+    for frame in 0...360 { text.offer(frame, damage: 0.004, now: Double(frame) / 60) }
+    text.advance(to: 6.2)
+    check(text.gate.rate == 12, "static text settles at the 12 fps text floor")
+    check(text.gate.counters.rateChanges >= 1, "settling to the text floor is counted as a rate transition")
+    check(text.gate.counters.holds > 0 && text.gate.counters.heldSeconds > 0,
+          "the gate counts delivered pictures and their hold time")
+    checkHoldBound(text, "static text")
+
+    // Scrolling: a steady band of damage.
+    var scrolling = Playback(bundle: "com.apple.TextEdit")
+    for frame in 0...240 { scrolling.offer(frame, damage: 0.08, now: Double(frame) / 60) }
+    scrolling.advance(to: 4.2)
+    check(scrolling.gate.rate == 60, "sustained scrolling keeps the full permitted cadence")
+    checkHoldBound(scrolling, "scrolling")
+
+    // Embedded video in a browser: moderate damage, repeated.
+    var video = Playback(bundle: "com.apple.Safari")
+    for frame in 0...240 { video.offer(frame, damage: 0.06, now: Double(frame) / 60) }
+    video.advance(to: 4.2)
+    check(video.gate.rate == 60, "embedded video retains full cadence through its motion window")
+    checkHoldBound(video, "embedded video")
+
+    // Mixed quiet -> scroll -> quiet: down, up, and down again on one gate.
+    var mixed = Playback(bundle: "com.apple.TextEdit")
+    var frame = 0
+    func run(_ count: Int, damage: Double) {
+        for _ in 0..<count {
+            mixed.offer(frame, damage: damage, now: Double(frame) / 60)
+            frame += 1
+        }
+    }
+    run(240, damage: 0.004)
+    check(mixed.gate.rate == 12, "mixed trace: quiet first settles at the text floor")
+    run(180, damage: 0.09)
+    check(mixed.gate.rate == 60, "mixed trace: scrolling restores full cadence")
+    run(360, damage: 0.004)
+    mixed.advance(to: Double(frame) / 60 + 0.2)
+    check(mixed.gate.rate == 12, "mixed trace: quiet after scrolling settles at the floor again")
+    checkHoldBound(mixed, "mixed")
+
+    // Input boost: a pending picture is handed over at the input instant once its interval is up,
+    // and a recovery flush takes it at the input instant even earlier.
+    var input = Playback(bundle: "com.apple.TextEdit")
+    for frame in 0...180 { input.offer(frame, damage: 0, now: Double(frame) / 60) }
+    check(input.gate.rate == 12, "input trace starts at the text floor")
+    input.offer(181, damage: 0, now: 3.02)
+    check(input.deadline != nil && input.submitted.last?.frame != 181,
+          "input trace: the newest picture is pending before the input arrives")
+    if let deadline = input.deadline {
+        check(deadline <= 3.02 + 1.0 / 12.0 + 1e-9, "the trailing wake is never later than one interval")
+        input.apply(input.gate.boost(now: deadline), now: deadline)
+        check(input.submitted.last?.frame == 181 && input.submitted.last?.at == deadline,
+              "accepted input at the wake instant flushes the pending picture there")
+        let next = deadline + 0.004
+        input.offer(182, damage: 0, now: next)
+        if let wake = input.deadline {
+            let forcedAt = next + 0.001
+            check(forcedAt < wake, "input trace: the recovery instant is before the trailing wake")
+            input.apply(input.gate.boost(now: forcedAt, forcePending: true), now: forcedAt)
+            check(input.submitted.last?.frame == 182 && input.submitted.last?.at == forcedAt,
+                  "keyframe recovery flushes the pending picture at the recovery instant")
+        } else {
+            check(false, "input trace: a pending picture must have a wake")
+        }
+    } else {
+        check(false, "input trace: a pending picture must have a wake")
+    }
+
+    // Ceiling flapping: alternating quiet and heavy damage must not oscillate the rate.
+    var flap = Playback(bundle: "example.unknown")
+    for frame in 0...600 {
+        flap.offer(frame, damage: frame % 4 < 2 ? 0.01 : 0.2, now: Double(frame) / 60)
+        check(flap.gate.rate <= flap.gate.ceiling, "alternating damage never exceeds the ceiling")
+    }
+    flap.advance(to: 10.2)
+    check(flap.gate.counters.rateChanges <= 8,
+          "alternating damage changes the rate a bounded number of times (\(flap.gate.counters.rateChanges))")
+    check(flap.gate.rate == 60, "alternating damage ends at the ceiling")
+    checkHoldBound(flap, "alternating damage")
+
+    print("adaptive-frame-gate: text, scrolling, video, mixed, input-boost and flapping traces passed")
+}
+
 mainPath()
 failurePath()
+traces()
 print("adaptive-frame-gate: \(checks - failures) of \(checks) checks passed")
 exit(failures == 0 ? 0 : 1)
