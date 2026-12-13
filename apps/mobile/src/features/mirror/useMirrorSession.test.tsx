@@ -170,6 +170,11 @@ function makeApi() {
       await gates.shareScreen.promise;
       if (currentFocus !== focus) throw { code: "cancelled" };
     },
+    requestRouteControl: vi.fn(async (_owner: string, _focus: string, _revision: string) => {}),
+    stopRouteControl: vi.fn(async (_owner: string, _focus: string, _revision: string) => {}),
+    setRouteKeyboard: vi.fn(
+      async (_owner: string, _focus: string, _visible: boolean, _revision: string) => {},
+    ),
     requestWindowChoices: async () => ({
       offerId: "",
       phase: "denied" as const,
@@ -230,7 +235,13 @@ function setup() {
   const root = createRoot(container as unknown as HTMLElement);
   let latest: ReturnType<UseMirrorSession> | null = null;
   function Probe() {
-    latest = useMirrorSession(MAC_A, "revision-a", api.flags.active, undefined, api.subscribeToRouteInactive);
+    latest = useMirrorSession(
+      MAC_A,
+      "revision-a",
+      api.flags.active,
+      undefined,
+      api.subscribeToRouteInactive,
+    );
     return null;
   }
   return {
@@ -332,9 +343,12 @@ it("retires both an in-flight share and its exact connected owner on blur", asyn
   try {
     let result: unknown;
     await act(async () => {
-      void harness.latest().shareRoute(selection).then((value) => {
-        result = value;
-      });
+      void harness
+        .latest()
+        .shareRoute(selection)
+        .then((value) => {
+          result = value;
+        });
     });
     expect(harness.api.calls).toEqual(["connect", "shareScreen"]);
     // Navigation can blur and refocus before React commits a focus change.
@@ -389,7 +403,11 @@ it("sends the captured owner when the same Mac reattaches between Stop and Disco
     harness.api.gates.stopSharing.resolve();
     expect(await stopPromise).toBeNull();
   });
-  expect(harness.api.attemptCalls).toEqual(["stopSharing:attempt-a", "release:attempt-a", "disconnect:attempt-a"]);
+  expect(harness.api.attemptCalls).toEqual([
+    "stopSharing:attempt-a",
+    "release:attempt-a",
+    "disconnect:attempt-a",
+  ]);
   expect(harness.api.calls).toEqual(["connect", "stopSharing"]);
   expect(harness.api.currentAttempt()).toBe("owner-replacement");
   await harness.dispose();
@@ -595,6 +613,147 @@ it("withdraws the exact Home refusal on replacement or blur in either delivery o
       await harness.dispose();
     }
   }
+});
+
+/**
+ * `isControlRevision` accepts only a canonical lowercase UUIDv4, so each
+ * distinct consent presentation needs a distinct valid revision.
+ */
+function controlRevisionOf(digit: number): string {
+  const d = String(digit);
+  return `${d.repeat(8)}-${d.repeat(4)}-4${d.repeat(3)}-8${d.repeat(3)}-${d.repeat(12)}`;
+}
+
+const controlDisplays = [
+  { id: "d1", name: "Studio" },
+  { id: "d2", name: "Desk" },
+];
+
+function screenSources(input: {
+  controlState?: "available" | "pending" | "active";
+  controlRevision?: string;
+  currentDisplayId?: string;
+}): Sources {
+  return {
+    screen: {
+      offered: true,
+      canControl: true,
+      displays: controlDisplays,
+      ...input,
+    },
+    window: { offered: false },
+    siblings: [],
+  };
+}
+
+const sharingD1: ShareState = {
+  phase: "sharing",
+  target: "screen",
+  displayId: "d1",
+  picture: { width: 900, height: 600 },
+};
+
+it("asks for control once per explicit open or switch and never again on its own", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  const revision1 = controlRevisionOf(1);
+  const revision2 = controlRevisionOf(2);
+  const revision3 = controlRevisionOf(3);
+
+  // One explicit screen open arms the one-shot display start.
+  let openResult: unknown;
+  await act(async () => {
+    void harness
+      .latest()
+      .shareRoute({ target: "screen", displayId: "d1" })
+      .then((result) => {
+        openResult = result;
+      });
+  });
+  expect(harness.api.calls).toEqual(["connect", "shareScreen"]);
+  await act(async () => {
+    harness.api.emit("onShareStateChanged", sharingD1);
+    harness.api.gates.shareScreen.resolve();
+  });
+  expect(openResult).toEqual({ ok: true });
+  expect(harness.api.requestRouteControl).not.toHaveBeenCalled();
+
+  // First available offer: exactly one automatic ask with the drawn revision.
+  const available = screenSources({ controlState: "available", controlRevision: revision1 });
+  await act(async () => harness.api.emit("onSourcesChanged", available));
+  expect(harness.api.requestRouteControl).toHaveBeenCalledExactlyOnceWith(
+    "attempt-a",
+    "focus-1",
+    revision1,
+  );
+  expect(harness.latest().control.phase).toBe("requesting");
+
+  // A duplicate republish is the same offer, not a new one.
+  await act(async () => harness.api.emit("onSourcesChanged", { ...available }));
+  expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
+
+  // The same ask moving to pending and active keeps its single call.
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({ controlState: "pending", controlRevision: revision1 }),
+    ),
+  );
+  expect(harness.latest().control.phase).toBe("pending");
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({
+        controlState: "active",
+        controlRevision: revision1,
+        controlKeyboard: false,
+      }),
+    ),
+  );
+  expect(harness.latest().control.phase).toBe("active");
+  expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
+
+  // Host Stop republishes available with a new revision: no automatic re-ask.
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({ controlState: "available", controlRevision: revision2 }),
+    ),
+  );
+  expect(harness.latest().control.phase).toBe("available");
+  expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
+
+  // An explicit display switch arms one fresh start for the new display.
+  await act(async () => {
+    await harness.latest().selectDisplay("d2", "Desk", () => true);
+  });
+  await act(async () => {
+    harness.api.emit("onShareStateChanged", { ...sharingD1, displayId: "d2" });
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({
+        controlState: "available",
+        controlRevision: revision3,
+        currentDisplayId: "d2",
+      }),
+    );
+  });
+  expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(2);
+  expect(harness.api.requestRouteControl).toHaveBeenLastCalledWith(
+    "attempt-a",
+    "focus-1",
+    revision3,
+  );
+
+  // The public snapshot no longer exposes any request or stop affordance.
+  const control = harness.latest().control as unknown as Record<string, unknown>;
+  for (const removed of ["request", "canRequest", "stop", "canStop"]) {
+    expect(control).not.toHaveProperty(removed);
+  }
+  await harness.dispose();
 });
 
 it("cannot close a newer same-Mac viewer from stale cleanup", async () => {

@@ -6,9 +6,12 @@ import type {
   RouteShareSelection,
   ShareState,
   Sources,
+  Viewport,
   WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { MirrorStage } from "./MirrorStage";
+
+const environment = vi.hoisted(() => ({ screenReader: true }));
 
 const native = vi.hoisted(() => ({
   getConnectionState: vi.fn(),
@@ -19,6 +22,10 @@ const native = vi.hoisted(() => ({
   disconnectRoute: vi.fn<(owner: string) => Promise<void>>(),
   shareRoute:
     vi.fn<(owner: string, focus: string, selection: RouteShareSelection) => Promise<void>>(),
+  requestRouteControl: vi.fn<(owner: string, focus: string, revision: string) => Promise<void>>(),
+  stopRouteControl: vi.fn<(owner: string, focus: string, revision: string) => Promise<void>>(),
+  setRouteKeyboard:
+    vi.fn<(owner: string, focus: string, visible: boolean, revision: string) => Promise<void>>(),
   requestWindowChoices: vi.fn<(options?: { page?: number }) => Promise<WindowOffer>>(),
   addListener: vi.fn(),
 }));
@@ -29,6 +36,7 @@ const captured = vi.hoisted(() => ({
   focus: vi.fn(),
   announce: vi.fn(),
   measure: vi.fn<(callback: (x: number, y: number, w: number, h: number) => void) => void>(),
+  viewport: null as ((viewport: Viewport) => void) | null,
 }));
 
 let live = false;
@@ -53,9 +61,15 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
 vi.mock("expo", () => ({
   requireNativeView:
     () =>
-    ({ accessibilityLabel }: { accessibilityLabel: string }) => (
-      <div role="img" aria-label={accessibilityLabel} />
-    ),
+    (props: {
+      accessibilityLabel?: string;
+      onViewportChange?: (event: { nativeEvent: Viewport }) => void;
+    }) => {
+      captured.viewport = props.onViewportChange
+        ? (viewport) => props.onViewportChange!({ nativeEvent: viewport })
+        : null;
+      return <div role="img" aria-label={props.accessibilityLabel} />;
+    },
   requireOptionalNativeModule: () => ({
     ...native,
     prepareHomeRoute: async () => owner,
@@ -89,7 +103,7 @@ vi.mock("react-native", () => {
     Platform: { OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios" },
     findNodeHandle: () => 42,
     AccessibilityInfo: {
-      isScreenReaderEnabled: async () => true,
+      isScreenReaderEnabled: async () => environment.screenReader,
       addEventListener: () => ({ remove() {} }),
       setAccessibilityFocus: captured.focus,
       announceForAccessibility: captured.announce,
@@ -183,7 +197,7 @@ vi.mock("./MirrorControlCapsule", () => ({
     keyboard?: { checked: boolean; disabled: boolean; onToggle: () => void };
     zoomSlot?: ReactNode;
   }) => (
-    <>
+    <div role="toolbar" aria-label="Mirror controls">
       <button aria-label="Open display options" onClick={props.onOpenDisplay}>
         {props.displayName}
       </button>
@@ -201,7 +215,7 @@ vi.mock("./MirrorControlCapsule", () => ({
         disabled={props.disconnecting}
         onClick={() => void props.disconnect()}
       />
-    </>
+    </div>
   ),
   MirrorControlHandle: ({ onShow }: { onShow: () => void }) => (
     <button aria-label="Show controls" onClick={onShow} />
@@ -226,6 +240,7 @@ async function openPopover() {
   vi.resetAllMocks();
   live = false;
   owner = "fixture-owner";
+  captured.viewport = null;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("expo", { getViewConfig: () => ({}) });
   native.getConnectionState.mockImplementation(async () =>
@@ -267,6 +282,10 @@ async function openPopover() {
     press,
     emit: (sources: Sources) => emit(sources),
     share: (state: ShareState) => share(state),
+    emitViewport(viewport: Viewport) {
+      captured.viewport?.(viewport);
+    },
+    toolbars: () => [...container.querySelectorAll<HTMLElement>('[role="toolbar"]')],
     async reconnect(nextOwner: string, sources: Sources) {
       live = false;
       await act(async () =>
@@ -625,4 +644,91 @@ it("rejects invalid offers and fences a cancelled start and late ACK across a fr
   await act(async () => last.resolve());
   expect(ui.container.querySelector('[role="img"]')).toBeNull();
   expect(native.requestWindowChoices).not.toHaveBeenCalled();
+});
+
+const viewport: Viewport = {
+  pictureReady: true,
+  zoom: 2,
+  minZoom: 1,
+  coverZoom: 2,
+  maxZoom: 10,
+  canZoom: true,
+  pan: { x: 0, y: 0 },
+  pane: { width: 390, height: 500 },
+  picture: { width: 900, height: 600 },
+  fitted: { width: 390, height: 260 },
+  visible: { x: 0, y: 0, width: 1, height: 1 },
+  isFit: false,
+  isCover: false,
+  fitAvailable: true,
+  gesture: "idle",
+};
+
+const activeControl: Sources = {
+  ...screens,
+  window: { offered: false },
+  siblings: [],
+  screen: {
+    ...screens.screen,
+    controlState: "active",
+    controlRevision: "11111111-1111-4111-8111-111111111111",
+    controlKeyboard: false,
+  },
+};
+
+it("yields Keyboard and zoom to the Display card and tucks them together", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  try {
+    await using ui = await openPopover();
+    await act(async () => ui.emit(screens));
+    await ui.press("Studio");
+    await ui.press("Close display options");
+    await act(async () => ui.share(sharing));
+    await act(async () => ui.emit(activeControl));
+    await act(async () => ui.emitViewport(viewport));
+
+    // Active control: one capsule toolbar carries Keyboard and the zoom trigger.
+    expect(ui.toolbars()).toHaveLength(1);
+    expect(ui.button("Keyboard")).not.toBeNull();
+    expect(ui.button("Zoom")).not.toBeNull();
+
+    // Open zoom: every command joins that same toolbar, no second surface.
+    await ui.press("Zoom");
+    const toolbar = ui.toolbars()[0]!;
+    for (const label of ["Zoom out", "Zoom in", "Fit screen", "Fill"]) {
+      expect(toolbar.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
+    }
+
+    // Open Display: its card takes the slot and retires Keyboard and zoom.
+    await ui.press("Open display options");
+    expect(ui.button("Close display options")).not.toBeNull();
+    expect(ui.button("Studio, selected")).not.toBeNull();
+    expect(ui.button("Keyboard")).toBeNull();
+    expect(ui.button("Zoom")).toBeNull();
+    expect(ui.button("Close zoom options")).toBeNull();
+
+    // Close it: both controls return to the capsule.
+    await ui.press("Close display options");
+    expect(ui.button("Close display options")).toBeNull();
+    expect(ui.button("Keyboard")).not.toBeNull();
+    expect(ui.button("Zoom")).not.toBeNull();
+
+    // Idle: the capsule tucks to the grip, taking Keyboard and zoom with it.
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("Show controls")).not.toBeNull();
+    expect(ui.toolbars()).toHaveLength(0);
+    expect(ui.button("Keyboard")).toBeNull();
+    expect(ui.button("Zoom")).toBeNull();
+
+    // The grip brings the whole capsule back together.
+    await ui.press("Show controls");
+    expect(ui.toolbars()).toHaveLength(1);
+    expect(ui.button("Keyboard")).not.toBeNull();
+    expect(ui.button("Zoom")).not.toBeNull();
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
 });
