@@ -392,13 +392,25 @@ export function MirrorStage(props: {
   const showCapsule = chrome.visible;
   // A tuck never draws a bottom row over the Dock: the full controls open as a
   // safe column above the handle, or the person gets only the reachable handle.
+  // The revealed column stays on one side of a vertical crease, like the rail.
+  const tuckMaxWidth = Math.min(148, Math.max(48, width - insets.left - insets.right - 16));
+  let tuckX = Math.max(insets.left + 8, width - insets.right - 8 - tuckMaxWidth);
+  let tuckWidth = tuckMaxWidth;
+  if (hinge !== null && hinge.orientation === "vertical") {
+    const leftRoom = hinge.rect.x - 8 - (insets.left + 8);
+    const rightRoom = width - insets.right - 8 - (hinge.rect.x + hinge.rect.width + 8);
+    if (rightRoom >= leftRoom) {
+      tuckX = hinge.rect.x + hinge.rect.width + 8;
+      tuckWidth = Math.max(48, Math.min(tuckMaxWidth, rightRoom));
+    } else {
+      tuckWidth = Math.max(48, Math.min(tuckMaxWidth, leftRoom));
+      tuckX = Math.max(insets.left + 8, hinge.rect.x - 8 - tuckWidth);
+    }
+  }
   const tuckColumn: MirrorRect = {
-    x: Math.max(
-      insets.left + 8,
-      width - insets.right - 8 - Math.min(148, Math.max(48, toolbarMaxWidth)),
-    ),
+    x: tuckX,
     y: insets.top + 8,
-    width: Math.min(148, Math.max(48, width - insets.left - insets.right - 16)),
+    width: tuckWidth,
     // The column draws only as tall as its measured chips, bounded by the
     // space above the handle: claiming the whole side would leave the
     // Display sheet no room anywhere.

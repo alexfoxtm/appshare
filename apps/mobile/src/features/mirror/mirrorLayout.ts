@@ -674,11 +674,24 @@ export function derivePopoverSlot(input: {
     size.height - Math.max(0, input.keyboardHeight ?? 0),
   );
   const deck = input.inputDeck ?? null;
-  const area = input.bounds ?? {
+  // The caller's bounds may be stale (an old rail position or the full safe
+  // area); the card must always fit the actual IME-safe rect as well.
+  const safeRect: MirrorRect = {
     x: safeLeft,
     y: safeTop,
     width: safeRight - safeLeft,
     height: safeBottom - safeTop,
+  };
+  const requested = input.bounds ?? safeRect;
+  const left = Math.max(requested.x, safeRect.x);
+  const top = Math.max(requested.y, safeRect.y);
+  const right = Math.min(requested.x + requested.width, safeRect.x + safeRect.width);
+  const bottom = Math.min(requested.y + requested.height, safeRect.y + safeRect.height);
+  const area: MirrorRect = {
+    x: left,
+    y: top,
+    width: Math.max(0, right - left),
+    height: Math.max(0, bottom - top),
   };
   /** Clamp to the layout's own area, then reject the deck. */
   const free = (rect: MirrorRect): MirrorRect | null => {
