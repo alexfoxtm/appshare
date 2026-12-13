@@ -86,6 +86,8 @@ export function ZoomControls(props: {
         readonly hold: (key: "focus", on: boolean, owner?: ChromeHoldOwner) => void;
       }
     | undefined;
+  /** Draws inside the capsule row instead of its own card: chips share the capsule. */
+  readonly embedded?: boolean;
   /** Reports the mounted trigger, or null when it is withdrawn. */
   readonly onTrigger?: ((trigger: ZoomTrigger | null) => void) | undefined;
   /** `wasOpen` is the state the press was drawn in, not the delivered one. */
@@ -202,6 +204,56 @@ export function ZoomControls(props: {
       ) : null}
     </>
   );
+  const embedded = props.embedded === true;
+  const trigger = (
+    <Pressable
+      key={toggleKey}
+      accessibilityRole="button"
+      accessibilityLabel={props.open ? gt`Close zoom options` : gt`Zoom`}
+      accessibilityHint={props.open ? undefined : gt`Opens zoom options`}
+      accessibilityValue={stateText ? { text: stateText } : undefined}
+      accessibilityState={{ disabled: toggleDisabled, expanded: props.open }}
+      disabled={toggleDisabled}
+      onPress={() => props.onToggle(triggerToken, props.open)}
+      onFocus={() => toggleFocus.onFocus(toggleToken)}
+      onBlur={() => toggleFocus.onBlur(toggleToken)}
+      className={[
+        "flex-row items-center gap-1.5 rounded-full",
+        HIT_TARGET,
+        props.open
+          ? embedded
+            ? "justify-between self-stretch bg-secondary px-3"
+            : "justify-between self-stretch bg-screen px-3"
+          : embedded
+            ? "justify-center bg-secondary px-3"
+            : "justify-center border border-border bg-screen px-3",
+        toggleDisabled ? "opacity-40" : "",
+      ].join(" ")}
+    >
+      <SymbolView
+        name="magnifyingglass"
+        size={18}
+        tintColorClassName={embedded ? "accent-secondary-foreground" : "accent-foreground"}
+      />
+      <AppText
+        numberOfLines={1}
+        className={`shrink text-sm font-t3-medium ${
+          embedded ? "text-secondary-foreground" : "text-foreground"
+        } ${props.open ? "flex-1 text-left" : ""}`}
+      >
+        {stateText ?? gt`Zoom`}
+      </AppText>
+      {props.open ? (
+        <SymbolView
+          name="xmark"
+          size={16}
+          tintColorClassName={embedded ? "accent-secondary-foreground" : "accent-foreground"}
+        />
+      ) : null}
+    </Pressable>
+  );
+  // Embedded and closed: the trigger is one chip in the capsule's row.
+  if (embedded && !props.open) return trigger;
   return (
     <View
       style={
@@ -209,47 +261,19 @@ export function ZoomControls(props: {
           ? {
               maxWidth: props.maxWidth,
               maxHeight: props.maxHeight,
-              borderRadius: MOBILE_SHAPE.glass,
+              borderRadius: embedded ? undefined : MOBILE_SHAPE.glass,
             }
           : { maxWidth: props.maxWidth }
       }
       className={
-        props.open ? "items-stretch gap-2 border border-border bg-screen p-2" : "items-center"
+        props.open
+          ? embedded
+            ? "basis-full items-stretch gap-2"
+            : "items-stretch gap-2 border border-border bg-screen p-2"
+          : "items-center"
       }
     >
-      <Pressable
-        key={toggleKey}
-        accessibilityRole="button"
-        accessibilityLabel={props.open ? gt`Close zoom options` : gt`Zoom`}
-        accessibilityHint={props.open ? undefined : gt`Opens zoom options`}
-        accessibilityValue={stateText ? { text: stateText } : undefined}
-        accessibilityState={{ disabled: toggleDisabled, expanded: props.open }}
-        disabled={toggleDisabled}
-        onPress={() => props.onToggle(triggerToken, props.open)}
-        onFocus={() => toggleFocus.onFocus(toggleToken)}
-        onBlur={() => toggleFocus.onBlur(toggleToken)}
-        className={[
-          "flex-row items-center gap-1.5 rounded-full bg-screen",
-          HIT_TARGET,
-          props.open
-            ? "justify-between self-stretch px-3"
-            : "justify-center border border-border px-3",
-          toggleDisabled ? "opacity-40" : "",
-        ].join(" ")}
-      >
-        <SymbolView name="magnifyingglass" size={18} tintColorClassName="accent-foreground" />
-        <AppText
-          numberOfLines={1}
-          className={`shrink text-sm font-t3-medium text-foreground ${
-            props.open ? "flex-1 text-left" : ""
-          }`}
-        >
-          {stateText ?? gt`Zoom`}
-        </AppText>
-        {props.open ? (
-          <SymbolView name="xmark" size={16} tintColorClassName="accent-foreground" />
-        ) : null}
-      </Pressable>
+      {trigger}
       {props.open ? (
         props.maxHeight === undefined ? (
           <View className="flex-row flex-wrap items-center justify-center gap-2">{chips}</View>

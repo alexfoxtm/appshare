@@ -15,7 +15,13 @@ import { capsuleIdentity } from "./mirrorCapsuleModel.ts";
 test("a pane keeps the name it can afford beside Fit, Spaces and Disconnect", () => {
   // 360 pt phone without Fit: the whole short name fits.
   expect(
-    capsuleIdentity({ width: 328, fontScale: 1, name: "Safari", fitAvailable: false, spaces: false }),
+    capsuleIdentity({
+      width: 328,
+      fontScale: 1,
+      name: "Safari",
+      fitAvailable: false,
+      spaces: false,
+    }),
   ).toEqual({ mode: "full", nameMaxWidth: 83 });
   // 393 pt phone with Fit: the name is capped at what is left, not at 128.
   expect(
@@ -68,6 +74,45 @@ test("the name never crowds Disconnect and drops at large type", () => {
       name: "Visual Studio Code",
       fitAvailable: true,
       spaces: true,
+    }),
+  ).toEqual({ mode: "icon", nameMaxWidth: null });
+});
+
+test("keyboard and zoom chips shorten the name before Disconnect loses room", () => {
+  // iPad cap with the Keyboard switch and zoom expander: still one line.
+  expect(
+    capsuleIdentity({
+      width: 560,
+      fontScale: 1,
+      name: "Visual Studio Code",
+      fitAvailable: true,
+      spaces: false,
+      keyboard: true,
+      zoomToggle: true,
+    }),
+  ).toEqual({ mode: "short", nameMaxWidth: 91 });
+  // The 360 phone cannot keep a useful name beside both; the icon remains.
+  expect(
+    capsuleIdentity({
+      width: 328,
+      fontScale: 1,
+      name: "Visual Studio Code",
+      fitAvailable: true,
+      spaces: false,
+      keyboard: true,
+      zoomToggle: true,
+    }),
+  ).toEqual({ mode: "icon", nameMaxWidth: null });
+  // AX1.5 drops the name regardless of the extra chips.
+  expect(
+    capsuleIdentity({
+      width: 560,
+      fontScale: 1.5,
+      name: "Safari",
+      fitAvailable: false,
+      spaces: false,
+      keyboard: true,
+      zoomToggle: true,
     }),
   ).toEqual({ mode: "icon", nameMaxWidth: null });
 });

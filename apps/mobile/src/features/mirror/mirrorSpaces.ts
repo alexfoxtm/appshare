@@ -204,6 +204,10 @@ export const CAPSULE_GAP = 8;
 export const CAPSULE_DISPLAY_CHIP = 72;
 export const CAPSULE_DISPLAY_NAME = 128;
 export const CAPSULE_FIT_CHIP = 56;
+/** Keyboard switch (icon, gap, word, px-4), present only while control is active. */
+export const CAPSULE_KEYBOARD_CHIP = 124;
+/** Collapsed zoom expander chip (icon, gap, word, px-3). */
+export const CAPSULE_ZOOM_CHIP = 84;
 export const CAPSULE_DIVIDER = 1;
 export const CAPSULE_DISCONNECT_CHIP = 124;
 export const CAPSULE_DISCONNECT_LEAD = 8;

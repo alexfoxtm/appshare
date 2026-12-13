@@ -101,6 +101,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
 }));
 
 import { MirrorControlCapsule, MirrorControlHandle } from "./MirrorControlCapsule";
+import { ZoomControls } from "./ZoomControls";
 
 function setup(platform: "ios" | "android", glassAvailable = true) {
   native.platform.OS = platform;
@@ -114,7 +115,7 @@ function setup(platform: "ios" | "android", glassAvailable = true) {
   const root = createRoot(container);
   const noop = () => {};
   return {
-    async mount() {
+    async mount(extra?: Partial<ComponentProps<typeof MirrorControlCapsule>>) {
       await act(async () =>
         root.render(
           <MirrorControlCapsule
@@ -135,6 +136,7 @@ function setup(platform: "ios" | "android", glassAvailable = true) {
             onDisconnected={noop}
             onDisconnectError={noop}
             disconnect={async () => null}
+            {...extra}
           />,
         ),
       );
@@ -164,6 +166,7 @@ function setup(platform: "ios" | "android", glassAvailable = true) {
       if (!toolbar) throw new Error("Mirror toolbar was not rendered");
       return toolbar;
     },
+    container,
   };
 }
 
@@ -181,6 +184,64 @@ test("the tucked handle uses the same localized action for its text and accessib
   } finally {
     await screen.dispose();
     initializeGT();
+  }
+});
+
+test("folds keyboard and zoom into the single toolbar", async () => {
+  const screen = setup("ios");
+  const onToggle = vi.fn();
+  try {
+    await screen.mount({
+      keyboard: { checked: false, disabled: false, onToggle },
+      zoomSlot: <button aria-label="Zoom">Zoom</button>,
+    });
+    const toolbars = screen.container.querySelectorAll('[role="toolbar"]');
+    expect(toolbars).toHaveLength(1);
+    const toolbar = toolbars[0] as HTMLElement;
+    const keyboard = toolbar.querySelector<HTMLButtonElement>('button[role="switch"]');
+    if (!keyboard) throw new Error("Keyboard switch was not folded into the toolbar");
+    expect(keyboard.getAttribute("aria-label")).toBe("Keyboard");
+    expect(toolbar.querySelector('button[aria-label="Zoom"]')).not.toBeNull();
+    expect(toolbar.querySelector('button[aria-label="Fit screen"]')).toBeNull();
+    act(() => keyboard.click());
+    expect(onToggle).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("keeps the open zoom options inside the same toolbar", async () => {
+  const screen = setup("ios");
+  const noop = () => {};
+  try {
+    await screen.mount({
+      zoomSlot: (
+        <ZoomControls
+          open
+          embedded
+          maxWidth={328}
+          percent="100%"
+          canZoomIn
+          canZoomOut
+          fitAvailable
+          fitLabel="Fit screen"
+          fitHint="Shows the whole picture"
+          fillAvailable
+          disabled={false}
+          onToggle={noop}
+          onZoomIn={noop}
+          onZoomOut={noop}
+          onFit={noop}
+          onFill={noop}
+        />
+      ),
+    });
+    const toolbar = screen.toolbar();
+    for (const label of ["Zoom out", "Zoom in", "Fit screen", "Fill"]) {
+      expect(toolbar.querySelector(`button[aria-label="${label}"]`)).not.toBeNull();
+    }
+  } finally {
+    await screen.dispose();
   }
 });
 

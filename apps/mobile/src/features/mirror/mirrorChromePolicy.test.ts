@@ -26,6 +26,7 @@ const holdKeys: ChromeHoldKey[] = [
   "popover",
   "disconnecting",
   "screenReader",
+  "zoom",
 ];
 
 function at(deadline: number | null): ChromeState {

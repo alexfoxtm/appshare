@@ -34,7 +34,11 @@ const captured = vi.hoisted(() => ({
 let live = false;
 let owner = "fixture-owner";
 const connected = () => ({
-  phase: "connected", macId: "fixture-mac", macName: "Studio", route: "network", owner,
+  phase: "connected",
+  macId: "fixture-mac",
+  macName: "Studio",
+  route: "network",
+  owner,
 });
 
 function emitNative(event: string, value: unknown) {
@@ -47,7 +51,8 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ appearance: { baseFontSize: 16 } }),
 }));
 vi.mock("expo", () => ({
-  requireNativeView: () =>
+  requireNativeView:
+    () =>
     ({ accessibilityLabel }: { accessibilityLabel: string }) => (
       <div role="img" aria-label={accessibilityLabel} />
     ),
@@ -145,7 +150,9 @@ vi.mock("../../components/ui/AppText", () => ({
 }));
 vi.mock("../../components/ui/Button", () => ({
   Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
-    <button aria-label={label} onClick={onPress}>{label}</button>
+    <button aria-label={label} onClick={onPress}>
+      {label}
+    </button>
   ),
 }));
 vi.mock("../../components/ui/Dialog", () => ({ confirm: vi.fn() }));
@@ -173,15 +180,32 @@ vi.mock("./MirrorControlCapsule", () => ({
     onOpenDisplay: () => void;
     disconnect: () => Promise<string | null>;
     disconnecting: boolean;
+    keyboard?: { checked: boolean; disabled: boolean; onToggle: () => void };
+    zoomSlot?: ReactNode;
   }) => (
     <>
       <button aria-label="Open display options" onClick={props.onOpenDisplay}>
         {props.displayName}
       </button>
-      <button aria-label="Disconnect" disabled={props.disconnecting} onClick={() => void props.disconnect()} />
+      {props.keyboard ? (
+        <button
+          role="switch"
+          aria-label="Keyboard"
+          disabled={props.keyboard.disabled}
+          onClick={props.keyboard.onToggle}
+        />
+      ) : null}
+      {props.zoomSlot}
+      <button
+        aria-label="Disconnect"
+        disabled={props.disconnecting}
+        onClick={() => void props.disconnect()}
+      />
     </>
   ),
-  MirrorControlHandle: () => null,
+  MirrorControlHandle: ({ onShow }: { onShow: () => void }) => (
+    <button aria-label="Show controls" onClick={onShow} />
+  ),
 }));
 
 const available: Sources = {
@@ -204,7 +228,9 @@ async function openPopover() {
   owner = "fixture-owner";
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("expo", { getViewConfig: () => ({}) });
-  native.getConnectionState.mockImplementation(async () => live ? connected() : { phase: "idle" });
+  native.getConnectionState.mockImplementation(async () =>
+    live ? connected() : { phase: "idle" },
+  );
   let emit!: (sources: Sources) => void;
   let share!: (state: ShareState) => void;
   native.addListener.mockImplementation((event, listener) => {
@@ -243,9 +269,14 @@ async function openPopover() {
     share: (state: ShareState) => share(state),
     async reconnect(nextOwner: string, sources: Sources) {
       live = false;
-      await act(async () => emitNative("onConnectionStateChanged", {
-        phase: "closed", reason: "cancelled", macId: "fixture-mac", willRetry: false,
-      }));
+      await act(async () =>
+        emitNative("onConnectionStateChanged", {
+          phase: "closed",
+          reason: "cancelled",
+          macId: "fixture-mac",
+          willRetry: false,
+        }),
+      );
       owner = nextOwner;
       native.getSources.mockResolvedValue(sources);
       await press("Retry");
@@ -448,9 +479,19 @@ const choiceOffer: Sources = {
   window: {
     offered: false,
     offer: {
-      offerId: "71aaadc2-9524-4315-8610-aec757b8fc6f", phase: "ready",
-      catalog: "running", page: 0, pageCount: 1,
-      choices: [{ id: "4b75a75c-b0a3-4899-bddc-f0d3289847d8", app: "Fixture", title: "Draft", kind: "window" }],
+      offerId: "71aaadc2-9524-4315-8610-aec757b8fc6f",
+      phase: "ready",
+      catalog: "running",
+      page: 0,
+      pageCount: 1,
+      choices: [
+        {
+          id: "4b75a75c-b0a3-4899-bddc-f0d3289847d8",
+          app: "Fixture",
+          title: "Draft",
+          kind: "window",
+        },
+      ],
     },
   },
 };
@@ -488,7 +529,8 @@ it("chooses one exact window on the paired device and waits for its own visible 
   await act(async () => retained());
   expect(native.shareRoute).toHaveBeenCalledTimes(2);
   expect(native.shareRoute).toHaveBeenLastCalledWith("fixture-owner", "fixture-focus", {
-    target: "windowChoice", offerId: choiceOffer.window.offer!.offerId,
+    target: "windowChoice",
+    offerId: choiceOffer.window.offer!.offerId,
     choiceId: choiceOffer.window.offer!.choices[0]!.id,
   });
   const lateCancel = ui.callback("Cancel");
@@ -500,8 +542,9 @@ it("chooses one exact window on the paired device and waits for its own visible 
   expect(ui.button("Cancel")).toBeNull();
   expect(captured.announce).toHaveBeenCalledWith("Mirror is ready.");
   expect(ui.button("Open display options")?.textContent).toBe("Fixture");
-  expect(ui.container.querySelector('[role="img"]')?.getAttribute("aria-label"))
-    .toBe("Mac window, Fixture — Approved sample");
+  expect(ui.container.querySelector('[role="img"]')?.getAttribute("aria-label")).toBe(
+    "Mac window, Fixture — Approved sample",
+  );
   await act(async () => lateCancel());
   expect(native.stopSharingRoute).not.toHaveBeenCalled();
   await ui.press("Open display options");
@@ -525,9 +568,12 @@ it("rejects invalid offers and fences a cancelled start and late ACK across a fr
     expect(ui.button(requestWindow)).toBeNull();
     expect(ui.button("Share a window")).toBeNull();
   }
-  await act(async () => ui.emit({
-    ...macOffer, screen: { ...macOffer.screen, canControl: true },
-  }));
+  await act(async () =>
+    ui.emit({
+      ...macOffer,
+      screen: { ...macOffer.screen, canControl: true },
+    }),
+  );
   expect(ui.button(requestWindow)).toBeNull();
   await act(async () => ui.emit(macOffer));
   const stale = ui.callback(requestWindow);

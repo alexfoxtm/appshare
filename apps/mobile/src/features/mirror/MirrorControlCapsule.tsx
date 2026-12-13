@@ -31,7 +31,7 @@
 import { useGT } from "gt-react-native";
 import { AccessibilityInfo, Platform, Pressable, View } from "react-native";
 import { useEffect, useRef, useState } from "react";
-import type { ElementRef, Ref } from "react";
+import type { ElementRef, ReactNode, Ref } from "react";
 
 import { MOBILE_MOTION, MOBILE_SHAPE } from "../../lib/designTokens";
 import { AppText } from "../../components/ui/AppText";
@@ -160,6 +160,21 @@ export function MirrorControlCapsule(props: {
     readonly count: number;
     readonly onOpen: () => void;
   };
+  /**
+   * Keyboard switch, present only while remote control is active. It folds
+   * into this capsule's row instead of a separate floating bar.
+   */
+  readonly keyboard?: {
+    readonly checked: boolean;
+    readonly disabled: boolean;
+    readonly onToggle: () => void;
+  };
+  /**
+   * The stage's zoom controls, drawn inside this capsule instead of their own
+   * row. When present it replaces the direct Fit chip; Fit stays one tap
+   * inside the expanded options.
+   */
+  readonly zoomSlot?: ReactNode;
   /** Ownership captured when the confirmation opens, checked at confirm. */
   readonly captureToken: () => MirrorActionToken;
   readonly onOpenDisplay: () => void;
@@ -203,12 +218,20 @@ export function MirrorControlCapsule(props: {
       if (focusedChips.current.size === 0) chromeRef.current?.hold("focus", false, holdOwner);
     },
   });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a removed focused chip may never blur; release its hold
+  useEffect(() => {
+    if (props.keyboard !== undefined) return;
+    if (!focusedChips.current.delete("keyboard")) return;
+    if (focusedChips.current.size === 0) chromeRef.current?.hold("focus", false, holdOwner);
+  }, [props.keyboard, holdOwner]);
   const identity = capsuleIdentity({
     width: props.maxWidth,
     fontScale: props.fontScale,
     name: props.displayName,
     fitAvailable: props.fitAvailable,
     spaces: props.spaces !== undefined,
+    keyboard: props.keyboard !== undefined,
+    zoomToggle: props.zoomSlot !== undefined,
   });
   return (
     <View
@@ -283,19 +306,60 @@ export function MirrorControlCapsule(props: {
         </Pressable>
       ) : null}
 
-      {props.fitAvailable ? (
+      {props.keyboard ? (
         <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={props.fitLabel}
-          accessibilityHint={props.fitHint}
-          onPress={props.onFit}
-          disabled={shareDisabled}
-          {...chipFocus("fit")}
-          className={`shrink-0 items-center justify-center rounded-full bg-secondary px-4 ${HIT_TARGET}`}
+          accessibilityRole="switch"
+          accessibilityLabel={gt`Keyboard`}
+          accessibilityState={{
+            checked: props.keyboard.checked,
+            disabled: props.keyboard.disabled,
+          }}
+          disabled={props.keyboard.disabled}
+          onPress={props.keyboard.onToggle}
+          {...chipFocus("keyboard")}
+          className={[
+            "shrink-0 flex-row items-center justify-center gap-1.5 rounded-full px-4",
+            HIT_TARGET,
+            props.keyboard.checked ? "bg-primary" : "bg-secondary",
+            props.keyboard.disabled ? "opacity-60" : "active:opacity-70",
+          ].join(" ")}
         >
-          <AppText className="text-sm font-t3-medium text-secondary-foreground">Fit</AppText>
+          <SymbolView
+            name={
+              props.keyboard.checked
+                ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
+                : { ios: "keyboard", android: "keyboard" }
+            }
+            size={18}
+            tintColorClassName={
+              props.keyboard.checked ? "accent-primary-foreground" : "accent-secondary-foreground"
+            }
+          />
+          <AppText
+            className={[
+              "shrink text-sm font-t3-medium",
+              props.keyboard.checked ? "text-primary-foreground" : "text-secondary-foreground",
+            ].join(" ")}
+          >
+            {gt`Keyboard`}
+          </AppText>
         </Pressable>
       ) : null}
+
+      {props.zoomSlot ??
+        (props.fitAvailable ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={props.fitLabel}
+            accessibilityHint={props.fitHint}
+            onPress={props.onFit}
+            disabled={shareDisabled}
+            {...chipFocus("fit")}
+            className={`shrink-0 items-center justify-center rounded-full bg-secondary px-4 ${HIT_TARGET}`}
+          >
+            <AppText className="text-sm font-t3-medium text-secondary-foreground">Fit</AppText>
+          </Pressable>
+        ) : null)}
 
       <View
         accessibilityElementsHidden

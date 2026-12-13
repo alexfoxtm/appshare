@@ -73,13 +73,7 @@ export type MirrorControlSnapshot = {
   readonly presentationKey: string;
   readonly phase: MirrorControlPhase;
   readonly keyboardVisible: boolean;
-  readonly canRequest: boolean;
-  readonly canStop: boolean;
   readonly canToggleKeyboard: boolean;
-  /** Asks the Mac; resolves to a safe error line or null, never a grant. */
-  readonly request: () => Promise<string | null>;
-  /** Withdraws a pending ask or stops the active grant, locally first. */
-  readonly stop: () => Promise<string | null>;
   readonly toggleKeyboard: () => Promise<string | null>;
 };
 
@@ -2017,16 +2011,7 @@ export function useMirrorSession(
       ]),
       phase: controlPhase,
       keyboardVisible: controlPhase === "active" && shownSources?.screen.controlKeyboard === true,
-      canRequest: controlPhase === "available",
-      canStop:
-        controlPhase === "requesting" || controlPhase === "pending" || controlPhase === "active",
       canToggleKeyboard: controlPhase === "active" && !keyboardBusy,
-      request: () =>
-        controlPresentation === null ? Promise.resolve(null) : requestControl(controlPresentation),
-      stop: () =>
-        controlPresentation === null
-          ? Promise.resolve(null)
-          : stopControl(controlPresentation, controlRequest?.id),
       toggleKeyboard: () =>
         controlPresentation === null
           ? Promise.resolve(null)

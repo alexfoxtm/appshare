@@ -61,7 +61,6 @@ import {
   MirrorControlCapsule,
   MirrorControlHandle,
 } from "./MirrorControlCapsule";
-import { MirrorControlBar } from "./MirrorControlBar";
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { zoomPanelMinHeight, ZoomControls, type ZoomTrigger } from "./ZoomControls";
@@ -168,7 +167,6 @@ export function MirrorStage(props: {
    * which wraps past `MIRROR_CAPSULE_HEIGHT` at accessibility type sizes.
    */
   const [capsuleHeight, setCapsuleHeight] = useState(MIRROR_CAPSULE_HEIGHT);
-  const [controlHeight, setControlHeight] = useState(48);
   const resolve = useMessages();
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -307,15 +305,28 @@ export function MirrorStage(props: {
   const showFit = showPicture && zoom.fitAvailable;
   const waitingForWindow = !!session.pendingWindow;
   const MirrorView = useMemo(getOptionalAppShareMirrorView, []);
-  const controlBarVisible =
+  // The Keyboard switch folds into the capsule: it exists only while control
+  // is active and no other surface owns the slot.
+  const keyboardControl =
     showChrome &&
     showPicture &&
     !popoverOpen &&
     !waitingForWindow &&
     MirrorView !== null &&
     zoom.mounted &&
-    session.control.phase === "active" &&
-    chrome.visible;
+    session.control.phase === "active"
+      ? {
+          checked: session.control.keyboardVisible,
+          disabled: !session.control.canToggleKeyboard,
+          onToggle: () => {
+            if (!mayBeginOpening(openingRef.current) || !props.isRouteActive()) return;
+            if (!session.control.canToggleKeyboard) return;
+            void session.control.toggleKeyboard().then((message) => {
+              if (message !== null) setNotice(message);
+            });
+          },
+        }
+      : undefined;
   /**
    * The floating controls share one bounded column above the bottom anchor.
    * It never reaches past the safe top, so a 320-high pane with a 230 keyboard
@@ -325,11 +336,10 @@ export function MirrorStage(props: {
     0,
     height - Math.max(insets.top, 0) - layout.capsule.bottom,
   );
-  // Both rows share the same bounded pane, including after keyboard changes.
-  const reservedControl = controlBarVisible ? controlHeight + 8 : 0;
+  // The capsule owns its row now; the zoom panel shares that bounded pane.
   const zoomSpace =
     layout.capsule.mode === "floating"
-      ? Math.max(0, floatingControlsMaxHeight - capsuleHeight - 8 - reservedControl)
+      ? Math.max(0, floatingControlsMaxHeight - capsuleHeight - 8)
       : undefined;
   const footnote = useScaledTextRole("footnote");
   const zoomFits =
@@ -338,9 +348,6 @@ export function MirrorStage(props: {
     layout.capsule.mode === "docked" && layout.deck !== null
       ? Math.max(0, Math.min(layout.capsule.maxWidth, layout.deck.controlsRect.width))
       : layout.capsule.maxWidth;
-  // An intrinsic width can round down after Yoga measures a single row. Give
-  // the wrapping bar its final width before the scroll view measures its height.
-  const controlBarWidth = Math.min(360, toolbarMaxWidth);
   /**
    * One gate for the pill, the card, the hold and every press: a picture that
    * can act, no Display card in the same slot, no open window chooser whose
@@ -553,12 +560,12 @@ export function MirrorStage(props: {
   }, [zoom.key, zoomDrawable, zoomFits]);
 
   // A newly drawn or advanced consent surface refreshes the tuck wait; focused
-  // actions hold it through the bar's own chrome hold.
+  // actions hold it through the capsule's own chrome hold.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the consent surface is a chrome activity source
   useEffect(() => {
-    if (!controlBarVisible) return;
+    if (session.control.phase !== "active") return;
     dispatchChrome({ event: { type: "interact" }, env: chromeEnvRef.current, now: Date.now() });
-  }, [controlBarVisible, session.control.phase]);
+  }, [session.control.phase]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mode, posture and route activity gate tucking
   useEffect(() => {
@@ -868,6 +875,7 @@ export function MirrorStage(props: {
   const zoomControls = zoomDrawable ? (
     <ZoomControls
       open={drawnZoomOptions !== null}
+      embedded
       maxWidth={toolbarMaxWidth}
       maxHeight={zoomSpace}
       percent={zoom.percent}
@@ -934,59 +942,40 @@ export function MirrorStage(props: {
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="always"
             >
-              {controlBarVisible ? (
-                <View style={{ width: controlBarWidth, marginBottom: 8 }}>
-                  <MirrorControlBar
-                    key={session.control.presentationKey}
-                    visible={() => mayBeginOpening(openingRef.current) && props.isRouteActive()}
-                    control={session.control}
-                    onNotice={setNotice}
-                    chrome={{
-                      hold: (key, on, owner) =>
-                        dispatchChrome({
-                          event: { type: "hold", key, on, owner },
-                          env: chromeEnvRef.current,
-                          now: Date.now(),
-                        }),
-                    }}
-                  />
-                </View>
-              ) : null}
               {chrome.visible ? (
-                <>
-                  <MirrorControlCapsule
-                    displayName={displayName}
-                    macName={macName}
-                    fitAvailable={showFit}
-                    fitLabel={zoom.fitLabel}
-                    fitHint={zoom.fitHint}
-                    fontScale={fontScale}
-                    maxWidth={layout.capsule.maxWidth}
-                    onHeight={onCapsuleHeight}
-                    acting={session.acting}
-                    disconnecting={session.disconnecting}
-                    chrome={{
-                      hold: (key, on, owner) =>
-                        dispatchChrome({
-                          event: { type: "hold", key, on, owner },
-                          env: chromeEnvRef.current,
-                          now: Date.now(),
-                        }),
-                    }}
-                    displayButtonRef={displayRef}
-                    spaces={capsuleSpacesControl}
-                    captureToken={session.captureToken}
-                    onOpenDisplay={onOpenDisplay}
-                    onFit={() => {
-                      interact();
-                      void zoom.run("fit");
-                    }}
-                    onDisconnected={exitAfterDisconnect}
-                    onDisconnectError={setNotice}
-                    disconnect={session.stopAndDisconnect}
-                  />
-                  {zoomControls}
-                </>
+                <MirrorControlCapsule
+                  displayName={displayName}
+                  macName={macName}
+                  fitAvailable={showFit}
+                  fitLabel={zoom.fitLabel}
+                  fitHint={zoom.fitHint}
+                  fontScale={fontScale}
+                  maxWidth={layout.capsule.maxWidth}
+                  onHeight={onCapsuleHeight}
+                  acting={session.acting}
+                  disconnecting={session.disconnecting}
+                  chrome={{
+                    hold: (key, on, owner) =>
+                      dispatchChrome({
+                        event: { type: "hold", key, on, owner },
+                        env: chromeEnvRef.current,
+                        now: Date.now(),
+                      }),
+                  }}
+                  displayButtonRef={displayRef}
+                  spaces={capsuleSpacesControl}
+                  keyboard={keyboardControl}
+                  zoomSlot={zoomControls ?? undefined}
+                  captureToken={session.captureToken}
+                  onOpenDisplay={onOpenDisplay}
+                  onFit={() => {
+                    interact();
+                    void zoom.run("fit");
+                  }}
+                  onDisconnected={exitAfterDisconnect}
+                  onDisconnectError={setNotice}
+                  disconnect={session.stopAndDisconnect}
+                />
               ) : null}
             </ScrollView>
           </View>
@@ -1021,65 +1010,40 @@ export function MirrorStage(props: {
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="always"
             >
-              {controlBarVisible ? (
-                <View
-                  style={{ width: controlBarWidth }}
-                  onLayout={({ nativeEvent }) => {
-                    const next = nativeEvent.layout.height;
-                    if (Number.isFinite(next) && next > 0) setControlHeight(Math.ceil(next));
-                  }}
-                >
-                  <MirrorControlBar
-                    key={session.control.presentationKey}
-                    visible={() => mayBeginOpening(openingRef.current) && props.isRouteActive()}
-                    control={session.control}
-                    onNotice={setNotice}
-                    chrome={{
-                      hold: (key, on, owner) =>
-                        dispatchChrome({
-                          event: { type: "hold", key, on, owner },
-                          env: chromeEnvRef.current,
-                          now: Date.now(),
-                        }),
-                    }}
-                  />
-                </View>
-              ) : null}
               {chrome.visible ? (
-                <>
-                  {zoomControls}
-                  <MirrorControlCapsule
-                    displayName={displayName}
-                    macName={macName}
-                    fitAvailable={showFit}
-                    fitLabel={zoom.fitLabel}
-                    fitHint={zoom.fitHint}
-                    fontScale={fontScale}
-                    maxWidth={layout.capsule.maxWidth}
-                    onHeight={onCapsuleHeight}
-                    acting={session.acting}
-                    disconnecting={session.disconnecting}
-                    chrome={{
-                      hold: (key, on, owner) =>
-                        dispatchChrome({
-                          event: { type: "hold", key, on, owner },
-                          env: chromeEnvRef.current,
-                          now: Date.now(),
-                        }),
-                    }}
-                    displayButtonRef={displayRef}
-                    spaces={capsuleSpacesControl}
-                    captureToken={session.captureToken}
-                    onOpenDisplay={onOpenDisplay}
-                    onFit={() => {
-                      interact();
-                      void zoom.run("fit");
-                    }}
-                    onDisconnected={exitAfterDisconnect}
-                    onDisconnectError={setNotice}
-                    disconnect={session.stopAndDisconnect}
-                  />
-                </>
+                <MirrorControlCapsule
+                  displayName={displayName}
+                  macName={macName}
+                  fitAvailable={showFit}
+                  fitLabel={zoom.fitLabel}
+                  fitHint={zoom.fitHint}
+                  fontScale={fontScale}
+                  maxWidth={layout.capsule.maxWidth}
+                  onHeight={onCapsuleHeight}
+                  acting={session.acting}
+                  disconnecting={session.disconnecting}
+                  chrome={{
+                    hold: (key, on, owner) =>
+                      dispatchChrome({
+                        event: { type: "hold", key, on, owner },
+                        env: chromeEnvRef.current,
+                        now: Date.now(),
+                      }),
+                  }}
+                  displayButtonRef={displayRef}
+                  spaces={capsuleSpacesControl}
+                  keyboard={keyboardControl}
+                  zoomSlot={zoomControls ?? undefined}
+                  captureToken={session.captureToken}
+                  onOpenDisplay={onOpenDisplay}
+                  onFit={() => {
+                    interact();
+                    void zoom.run("fit");
+                  }}
+                  onDisconnected={exitAfterDisconnect}
+                  onDisconnectError={setNotice}
+                  disconnect={session.stopAndDisconnect}
+                />
               ) : (
                 <MirrorControlHandle onShow={() => interact()} />
               )}
