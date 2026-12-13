@@ -1,9 +1,13 @@
 import { expect, it } from "vite-plus/test";
 
-import { beginView, consumeView } from "./savedMacs";
+import { beginView, consumeView, deviceFavoriteKey, filterSavedMacRows } from "./savedMacs";
 
 const row = {
-  macId: "0123456789ABCDEF", name: "Studio", source: "wifi", state: "saved", revision: "r1",
+  macId: "0123456789ABCDEF",
+  name: "Studio",
+  source: "wifi",
+  state: "saved",
+  revision: "r1",
 } as const;
 
 it("consumes the displayed revision once, never a restored route", () => {
@@ -20,4 +24,55 @@ it("refuses the old selection after a same-ID replacement", () => {
   expect(current.press).not.toBe(stale.press);
   expect(consumeView(stale)).toBe(false);
   expect(consumeView(current)).toBe(true);
+});
+
+const studio = { ...row, name: "Mac Studio" } as const;
+const mini = {
+  macId: "ABCDEFGHJKMNPQRS",
+  name: "Mac mini",
+  source: "wifi",
+  state: "saved",
+  revision: "r2",
+} as const;
+
+it("never merges a same-name nearby Mac into the saved list", () => {
+  // Discovery labels are unauthenticated strings and are not an input here:
+  // a saved Mac named like a nearby one stays its own trusted row.
+  const unknownNearby = { ...studio, macId: "ABCDEFGHJKMNPQRS", revision: "r9" };
+  expect(
+    filterSavedMacRows([studio, unknownNearby], {
+      query: "",
+      tab: "devices",
+      favorites: new Set(),
+    }),
+  ).toEqual([studio, unknownNearby]);
+});
+
+it("keeps the empty list and applies search and favorites unchanged", () => {
+  expect(filterSavedMacRows([], { query: "", tab: "devices", favorites: new Set() })).toEqual([]);
+
+  expect(
+    filterSavedMacRows([studio, mini], {
+      query: "  STUDIO ",
+      tab: "devices",
+      favorites: new Set(),
+    }),
+  ).toEqual([studio]);
+
+  expect(
+    filterSavedMacRows([studio, mini], {
+      query: "",
+      tab: "favorites",
+      favorites: new Set([deviceFavoriteKey(studio)]),
+    }),
+  ).toEqual([studio]);
+
+  // A favorites-only filter never drops a row from the devices tab.
+  expect(
+    filterSavedMacRows([studio, mini], {
+      query: "",
+      tab: "devices",
+      favorites: new Set([deviceFavoriteKey(studio)]),
+    }),
+  ).toEqual([studio, mini]);
 });

@@ -4,7 +4,7 @@ import { useIsFocused, useNavigation } from "@react-navigation/native";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { Fragment, useLayoutEffect, useReducer, useRef, useState } from "react";
-import { Platform, Pressable, TextInput, View } from "react-native";
+import { Pressable, TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle, Path } from "react-native-svg";
 
@@ -16,7 +16,6 @@ import { useRemoteConnections } from "../../state/use-remote-environment-registr
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { ConnectionScrollView } from "./ConnectionScrollView";
 import { ConnectionsTabBar, type ConnectionsTab } from "./DeviceNavigation";
-import { HomeDiscoverySection } from "./HomeDiscoverySection";
 import { type DraftUrls, LocalEnvironmentList } from "./LocalEnvironmentList";
 import { LinkedEnvironmentsSection } from "./LinkedEnvironmentsSection";
 import { LinkSeveralEnvironmentsAction } from "./LinkSeveralEnvironments";
@@ -82,19 +81,16 @@ export function ConnectionsRouteScreen() {
   const insets = useSafeAreaInsets();
   const [expandedId, setExpandedId] = useState<EnvironmentId | null>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
-  const [policyDenied, setPolicyDenied] = useState(false);
   const pinIntent = useRef<PinIntent | null>(null);
   const [pinFailure, setPinFailure] = useState<PinIntent | null>(null);
   const focused = useIsFocused();
   const [savedMacsVersion, refreshSavedMacs] = useReducer((version: number) => version + 1, 0);
-  const [discoveryVersion, refreshAfterDiscovery] = useReducer((version: number) => version + 1, 0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retire the sheet and saved read even when blur and refocus are batched
   useLayoutEffect(() => {
     const unsubscribe = navigation.addListener("blur", () => {
       pinIntent.current = null;
       setPinFailure(null);
       setPairingOpen(false);
-      setPolicyDenied(false);
       setSearchOpen(false);
       setQuery("");
       refreshSavedMacs();
@@ -145,8 +141,6 @@ export function ConnectionsRouteScreen() {
   };
   const selectTab = (next: ConnectionsTab) => {
     setTab(next);
-    // Discovery stops with its tab; a denial it left behind would block pairing from the others.
-    if (next !== "devices") setPolicyDenied(false);
   };
   const toggleSearch = () => {
     if (searchOpen) {
@@ -328,7 +322,6 @@ export function ConnectionsRouteScreen() {
           {focused && !pairingOpen ? (
             <SavedMacMirrorSection
               key={savedMacsVersion}
-              refreshVersion={discoveryVersion}
               tab={tab}
               layout={layout}
               query={query}
@@ -355,15 +348,6 @@ export function ConnectionsRouteScreen() {
                 ) : undefined
               }
             />
-          ) : null}
-          {tab === "devices" && focused && Platform.OS === "ios" ? (
-            <View style={trimmedQuery.length > 0 ? { display: "none" } : undefined}>
-              <HomeDiscoverySection
-                pairingOpen={pairingOpen || trimmedQuery.length > 0}
-                onUpdate={refreshAfterDiscovery}
-                onPolicyDenied={setPolicyDenied}
-              />
-            </View>
           ) : null}
           {tab === "devices" ? (
             <>
@@ -459,7 +443,6 @@ export function ConnectionsRouteScreen() {
       />
       {focused && pairingOpen ? (
         <PairEnvironmentSheet
-          policyDenied={policyDenied}
           onSaved={refreshSavedMacs}
           onClose={() => {
             setPairingOpen(false);

@@ -8,8 +8,8 @@ export async function readDisconnectName({ macId, revision }: HomeSelection, own
     const snapshot = await readSavedMacs();
     if (snapshot.status !== "ready") return null;
     const records = snapshot.rows;
-    const name = records.find((row) =>
-      row.macId === macId && row.revision === revision && row.state === "saved"
+    const name = records.find(
+      (row) => row.macId === macId && row.revision === revision && row.state === "saved",
     )?.name;
     // Check before trimming so even leading or trailing control characters are rejected.
     if (typeof name !== "string" || name.length > 48 || /[^a-zA-Z ’']/.test(name)) return null;

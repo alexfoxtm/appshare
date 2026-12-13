@@ -28,18 +28,20 @@ import { confirm } from "../../components/ui/Dialog";
 import { home, type Row, type Snapshot } from "../../connection/homePairing";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { DeviceArtwork } from "./DeviceArtwork";
-import { beginView } from "./savedMacs";
+import {
+  beginView,
+  deviceFavoriteKey,
+  filterSavedMacRows,
+  type SavedMacsLayout,
+  type SavedMacsTab,
+} from "./savedMacs";
 import { readSavedMacs } from "./savedMacsNative";
 import { launchTerminal } from "./terminalSelection";
-import { deviceFavoriteKey } from "./useDevicePreferences";
 
 const SWIPE_ACTION_WIDTH = 80;
 const SWIPE_OPEN_THRESHOLD = SWIPE_ACTION_WIDTH / 2;
 const GRID_GAP = 20;
 const NO_FAVORITES: ReadonlySet<string> = new Set();
-
-type SavedMacsTab = "favorites" | "devices" | "windows";
-type SavedMacsLayout = "grid" | "list";
 
 type SavedMacsPalette = {
   readonly background: string;
@@ -236,8 +238,7 @@ function SavedMacRow(props: {
   const unavailableNotice =
     saved && props.viewable === false ? gt`Viewing is unavailable in this build.` : null;
   const rowEnabled = props.canView || props.anyOpen;
-  const primaryAction =
-    props.tab === "windows" ? gt`Choose a window` : gt`Start screen mirror`;
+  const primaryAction = props.tab === "windows" ? gt`Choose a window` : gt`Start screen mirror`;
   const accessibleName = [
     props.canView ? primaryAction + " · " + props.label : props.label,
     networkNotice,
@@ -260,8 +261,7 @@ function SavedMacRow(props: {
   };
 
   const showTerminal = props.tab !== "windows" && saved && props.row.source !== "legacy";
-  const terminalTint =
-    props.variant === "grid" ? "rgba(255, 255, 255, 0.85)" : props.palette.muted;
+  const terminalTint = props.variant === "grid" ? "rgba(255, 255, 255, 0.85)" : props.palette.muted;
   const favoriteTint =
     props.variant === "grid"
       ? props.favorite
@@ -292,41 +292,42 @@ function SavedMacRow(props: {
     </Pressable>
   ) : null;
 
-  const favoriteButton = saved && props.onToggleFavorite ? (
-    <Pressable
-      accessibilityLabel={
-        (props.favorite ? gt`Remove from Favorites` : gt`Add to Favorites`) + " · " + props.label
-      }
-      accessibilityRole="button"
-      accessibilityState={{ selected: props.favorite }}
-      onPress={pressFavorite}
-      className="active:opacity-60"
-      style={
-        props.variant === "grid"
-          ? {
-              position: "absolute",
-              top: 0,
-              right: 0,
-              width: 48,
-              height: 48,
-              alignItems: "center",
-              justifyContent: "center",
-            }
-          : {
-              minHeight: 48,
-              minWidth: 48,
-              alignItems: "center",
-              justifyContent: "center",
-            }
-      }
-    >
-      <SymbolView
-        name={props.favorite ? "star.fill" : "star"}
-        size={props.variant === "grid" ? 16 : 18}
-        tintColor={favoriteTint}
-      />
-    </Pressable>
-  ) : null;
+  const favoriteButton =
+    saved && props.onToggleFavorite ? (
+      <Pressable
+        accessibilityLabel={
+          (props.favorite ? gt`Remove from Favorites` : gt`Add to Favorites`) + " · " + props.label
+        }
+        accessibilityRole="button"
+        accessibilityState={{ selected: props.favorite }}
+        onPress={pressFavorite}
+        className="active:opacity-60"
+        style={
+          props.variant === "grid"
+            ? {
+                position: "absolute",
+                top: 0,
+                right: 0,
+                width: 48,
+                height: 48,
+                alignItems: "center",
+                justifyContent: "center",
+              }
+            : {
+                minHeight: 48,
+                minWidth: 48,
+                alignItems: "center",
+                justifyContent: "center",
+              }
+        }
+      >
+        <SymbolView
+          name={props.favorite ? "star.fill" : "star"}
+          size={props.variant === "grid" ? 16 : 18}
+          tintColor={favoriteTint}
+        />
+      </Pressable>
+    ) : null;
 
   const trash = props.canRemove ? (
     <View style={{ position: "absolute", top: 0, bottom: 0, right: 0, width: SWIPE_ACTION_WIDTH }}>
@@ -354,9 +355,7 @@ function SavedMacRow(props: {
       <View
         style={[
           { position: "relative", backgroundColor: props.palette.background },
-          props.separated
-            ? { borderTopWidth: 1, borderTopColor: props.palette.hairline }
-            : null,
+          props.separated ? { borderTopWidth: 1, borderTopColor: props.palette.hairline } : null,
         ]}
       >
         {trash}
@@ -374,14 +373,14 @@ function SavedMacRow(props: {
                 className="min-h-[72px] min-w-0 flex-1 flex-row items-center gap-3 py-3 pl-4 pr-2 active:bg-subtle"
               >
                 <DeviceArtwork
-                    style={{
-                      width: 86,
-                      height: 55,
-                      borderRadius: 8,
-                      overflow: "hidden",
-                      flexShrink: 0,
-                    }}
-                  />
+                  style={{
+                    width: 86,
+                    height: 55,
+                    borderRadius: 8,
+                    overflow: "hidden",
+                    flexShrink: 0,
+                  }}
+                />
                 <View style={{ minWidth: 0, flex: 1, gap: 2 }}>
                   <Text
                     numberOfLines={1}
@@ -393,25 +392,16 @@ function SavedMacRow(props: {
                   >
                     {props.label}
                   </Text>
-                  <Text
-                    numberOfLines={2}
-                    style={{ fontSize: 14, color: props.palette.muted }}
-                  >
+                  <Text numberOfLines={2} style={{ fontSize: 14, color: props.palette.muted }}>
                     {status}
                   </Text>
                   {networkNotice ? (
-                    <Text
-                      numberOfLines={2}
-                      style={{ fontSize: 14, color: props.palette.muted }}
-                    >
+                    <Text numberOfLines={2} style={{ fontSize: 14, color: props.palette.muted }}>
                       {networkNotice}
                     </Text>
                   ) : null}
                   {unavailableNotice ? (
-                    <Text
-                      numberOfLines={2}
-                      style={{ fontSize: 14, color: props.palette.muted }}
-                    >
+                    <Text numberOfLines={2} style={{ fontSize: 14, color: props.palette.muted }}>
                       {unavailableNotice}
                     </Text>
                   ) : null}
@@ -446,9 +436,7 @@ function SavedMacRow(props: {
       <GestureDetector gesture={pan}>
         <Animated.View style={animatedStyle}>
           <Pressable {...pressableProps} style={{ position: "absolute", inset: 0 }}>
-                <DeviceArtwork
-                style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
-              />
+            <DeviceArtwork style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }} />
           </Pressable>
           <View
             pointerEvents="box-none"
@@ -470,16 +458,10 @@ function SavedMacRow(props: {
               importantForAccessibility="no-hide-descendants"
               style={{ minWidth: 0, flex: 1, gap: 3 }}
             >
-              <Text
-                numberOfLines={2}
-                style={{ fontSize: 15, fontWeight: "600", color: "#ffffff" }}
-              >
+              <Text numberOfLines={2} style={{ fontSize: 15, fontWeight: "600", color: "#ffffff" }}>
                 {props.label}
               </Text>
-              <Text
-                numberOfLines={2}
-                style={{ fontSize: 13, color: "rgba(255, 255, 255, 0.88)" }}
-              >
+              <Text numberOfLines={2} style={{ fontSize: 13, color: "rgba(255, 255, 255, 0.88)" }}>
                 {status}
               </Text>
               {detail ? <Text style={{ color: "#ffffff", fontSize: 13 }}>{detail}</Text> : null}
@@ -493,10 +475,7 @@ function SavedMacRow(props: {
   );
 }
 
-function SavedMacsHeader(props: {
-  readonly collapsed: boolean;
-  readonly onToggle: () => void;
-}) {
+function SavedMacsHeader(props: { readonly collapsed: boolean; readonly onToggle: () => void }) {
   const gt = useGT();
   return (
     <Pressable
@@ -633,9 +612,7 @@ function SavedMacsContent(props: {
           </Text>
         </View>
       ) : props.layout === "list" ? (
-        <View
-          style={{ overflow: "hidden", backgroundColor: palette.background }}
-        >
+        <View style={{ overflow: "hidden", backgroundColor: palette.background }}>
           {props.filtered.map(renderRow)}
         </View>
       ) : (
@@ -711,10 +688,20 @@ export function SavedMacMirrorSection({
       if (next.status === "ready") reconcile.current?.(next.rows);
       const old = current.current;
       // Discovery also wakes the list. An unchanged read must not cancel a confirmation.
-      if (next.status === "ready" && old.length > 0 && next.rows.length === old.length &&
-          next.rows.every((row, i) => row.macId === old[i]?.macId &&
-            row.revision === old[i]?.revision && row.source === old[i]?.source &&
-            row.name === old[i]?.name && row.state === old[i]?.state)) return;
+      if (
+        next.status === "ready" &&
+        old.length > 0 &&
+        next.rows.length === old.length &&
+        next.rows.every(
+          (row, i) =>
+            row.macId === old[i]?.macId &&
+            row.revision === old[i]?.revision &&
+            row.source === old[i]?.source &&
+            row.name === old[i]?.name &&
+            row.state === old[i]?.state,
+        )
+      )
+        return;
       confirming.current = null;
       committed.current = null;
       revealed.current = null;
@@ -728,12 +715,7 @@ export function SavedMacMirrorSection({
   }, [active]);
 
   const rows = snapshot?.status === "ready" ? snapshot.rows : [];
-  const normalizedQuery = query.trim().toLocaleLowerCase();
-  const filteredRows = rows.filter((row) => {
-    if (normalizedQuery && !row.name.toLocaleLowerCase().includes(normalizedQuery)) return false;
-    if (tab === "favorites" && !favorites.has(deviceFavoriteKey(row))) return false;
-    return true;
-  });
+  const filteredRows = filterSavedMacRows(rows, { query, tab, favorites });
   const visibleSignature = collapsed ? "" : filteredRows.map(rowKey).join("|");
 
   // An open confirmation and even a queued callback belong to the visible
@@ -785,11 +767,19 @@ export function SavedMacMirrorSection({
   useLayoutEffect(refresh, [refresh, refreshVersion]);
 
   const eligible = (row: Row) =>
-    committed.current === presentation && active() && !presentation.collapsed && !removing.current &&
-    !confirming.current && current.current.includes(row) && filteredRows.includes(row);
+    committed.current === presentation &&
+    active() &&
+    !presentation.collapsed &&
+    !removing.current &&
+    !confirming.current &&
+    current.current.includes(row) &&
+    filteredRows.includes(row);
 
   const available = (row: Row) =>
-    eligible(row) && revealed.current === null && row.state === "saved" && presentation.viewable === true;
+    eligible(row) &&
+    revealed.current === null &&
+    row.state === "saved" &&
+    presentation.viewable === true;
 
   function viewScreen(row: Row) {
     if (presentation.tab === "windows" || !available(row)) return;
@@ -804,8 +794,14 @@ export function SavedMacMirrorSection({
   }
 
   function openTerminal(row: Row) {
-    if (presentation.tab === "windows" || row.source === "legacy" || row.state !== "saved" ||
-      !eligible(row) || revealed.current !== null) return;
+    if (
+      presentation.tab === "windows" ||
+      row.source === "legacy" ||
+      row.state !== "saved" ||
+      !eligible(row) ||
+      revealed.current !== null
+    )
+      return;
     invalidate();
     launchTerminal(navigation, row);
   }
@@ -818,7 +814,8 @@ export function SavedMacMirrorSection({
     confirming.current = prompt;
     confirm({
       title: gt`Forget on this device?`,
-      message: label + "\n" + gt`To revoke access on your Mac, remove this device in Settings → Devices.`,
+      message:
+        label + "\n" + gt`To revoke access on your Mac, remove this device in Settings → Devices.`,
       confirmText: gt`Forget`,
       destructive: true,
       onCancel: () => {
@@ -837,10 +834,15 @@ export function SavedMacMirrorSection({
         if (request !== generation.current) return;
         removing.current = false;
         if (!active()) return;
-        report(result.status === "forgotten" ? gt`Forgotten on this device.` :
-          result.status === "stale" ? gt`This pairing changed. Check Saved Macs again.` :
-          result.status === "managed-elsewhere" ? gt`Manage this Mac in AppShare Network.` :
-          gt`Removal wasn’t confirmed. Check Saved Macs before trying again.`);
+        report(
+          result.status === "forgotten"
+            ? gt`Forgotten on this device.`
+            : result.status === "stale"
+              ? gt`This pairing changed. Check Saved Macs again.`
+              : result.status === "managed-elsewhere"
+                ? gt`Manage this Mac in AppShare Network.`
+                : gt`Removal wasn’t confirmed. Check Saved Macs before trying again.`,
+        );
         refresh();
       },
     });
@@ -850,9 +852,12 @@ export function SavedMacMirrorSection({
   return (
     <View className="gap-3">
       {rows.length > 0 ? (
-        <SavedMacsHeader collapsed={collapsed} onToggle={() => {
-          if (committed.current === presentation && active()) setCollapsed((value) => !value);
-        }} />
+        <SavedMacsHeader
+          collapsed={collapsed}
+          onToggle={() => {
+            if (committed.current === presentation && active()) setCollapsed((value) => !value);
+          }}
+        />
       ) : (
         <View style={{ minHeight: 48, justifyContent: "center", paddingLeft: 4 }}>
           <Text
@@ -895,9 +900,13 @@ export function SavedMacMirrorSection({
             onViewScreen={viewScreen}
             onViewWindow={viewWindow}
             onOpenTerminal={openTerminal}
-            onToggleFavorite={onToggleFavorite && ((row) => {
-              if (row.state === "saved" && eligible(row) && revealed.current === null) onToggleFavorite(row);
-            })}
+            onToggleFavorite={
+              onToggleFavorite &&
+              ((row) => {
+                if (row.state === "saved" && eligible(row) && revealed.current === null)
+                  onToggleFavorite(row);
+              })
+            }
             onForget={forget}
           />
         )
@@ -907,13 +916,19 @@ export function SavedMacMirrorSection({
           className="border-border-subtle bg-grouped-card"
         >
           <Text accessibilityLiveRegion="polite" className="text-foreground-muted">
-            {snapshot.status === "locked" ? gt`Unlock this device to see saved Macs.` :
-              snapshot.status === "unreadable" ? gt`Saved Macs couldn’t be read. Try again later.` :
-              gt`No Macs saved on this device.`}
+            {snapshot.status === "locked"
+              ? gt`Unlock this device to see saved Macs.`
+              : snapshot.status === "unreadable"
+                ? gt`Saved Macs couldn’t be read. Try again later.`
+                : gt`No Macs saved on this device.`}
           </Text>
         </View>
       )}
-      {tab === "devices" && emptyAction && !collapsed && snapshot.status === "ready" && rows.length === 0 &&
+      {tab === "devices" &&
+      emptyAction &&
+      !collapsed &&
+      snapshot.status === "ready" &&
+      rows.length === 0 &&
       !query.trim()
         ? emptyAction
         : null}

@@ -97,7 +97,9 @@ it("composes the Android anchor only when its named Expo view is present", async
   harness.platform = "ios";
   harness.modulePresent = true;
   anchor = await loadAnchor();
-  expect(harness.viewConfigCalls).toEqual([{ moduleName: "AppShareNetwork", viewName: "PairingAnchor" }]);
+  expect(harness.viewConfigCalls).toEqual([
+    { moduleName: "AppShareNetwork", viewName: "PairingAnchor" },
+  ]);
   expect(anchor.PairingAnchor).not.toBeNull();
   expect(harness.nativeViewCalls).toBe(1);
 });

@@ -5,14 +5,20 @@ const expo = vi.hoisted(() => ({
   listHomeMacs: vi.fn(),
   forgetHomeMac: vi.fn(),
 }));
-vi.mock("react-native", () => ({ Platform: { OS: expo.android ? "android" : "ios", Version: 34 } }));
+vi.mock("react-native", () => ({
+  Platform: { OS: expo.android ? "android" : "ios", Version: 34 },
+}));
 vi.mock("expo", () => ({
   requireOptionalNativeModule: (name: string) =>
     name === (expo.android ? "AppShareHome" : "AppShareNetwork") ? expo : null,
 }));
 
 const row = {
-  macId: "0123456789ABCDEF", name: "Studio", source: "wifi", state: "saved", revision: "r1",
+  macId: "0123456789ABCDEF",
+  name: "Studio",
+  source: "wifi",
+  state: "saved",
+  revision: "r1",
 };
 
 it("lists without scanner or decoder and names only the selected revision", async () => {
@@ -29,8 +35,13 @@ it("lists without scanner or decoder and names only the selected revision", asyn
 
 it("rejects malformed or conflicting lists and never imports an Android overlay", async () => {
   const { readSavedMacs } = await import("./savedMacsNative");
-  for (const rows of [[row, row], [{ ...row, peer: "extra" }], [{ ...row, revision: " " }],
-                      [{ ...row, name: "bad\nname" }], [{ ...row, macId: "short" }]]) {
+  for (const rows of [
+    [row, row],
+    [{ ...row, peer: "extra" }],
+    [{ ...row, revision: " " }],
+    [{ ...row, name: "bad\nname" }],
+    [{ ...row, macId: "short" }],
+  ]) {
     expo.listHomeMacs.mockResolvedValue({ status: "ready", rows });
     expect(await readSavedMacs()).toEqual({ status: "unreadable" });
   }
