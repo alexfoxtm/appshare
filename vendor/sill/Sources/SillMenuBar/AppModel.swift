@@ -312,10 +312,6 @@ final class AppModel {
             settings.onAdaptiveAppFramesChange = { [settings, weak c] in
                 c?.adaptiveAppFrames = settings.adaptiveAppFrames
             }
-            c.adaptiveDesktopFrames = settings.adaptiveDesktopFrames
-            settings.onAdaptiveDesktopFramesChange = { [settings, weak c] in
-                c?.adaptiveDesktopFrames = settings.adaptiveDesktopFrames
-            }
             c.virtualDesktopApproval = settings.virtualDesktopApproval
             settings.onVirtualDesktopChange = { [settings, weak c] in
                 c?.virtualDesktopApproval = settings.virtualDesktopApproval
@@ -327,6 +323,12 @@ final class AppModel {
             settings.onPickerPolicyChange = { [settings, weak c] in
                 c?.windowPickerPolicy = WindowPickerPolicy(routeDefaultInput: settings.pickerDefaultInput)
             }
+        }
+        // The Desktop test toggle paces a plain Desktop stream, which is the whole-Desktop mode's
+        // own, so it is wired whatever the mode; the gate itself only ever attaches there.
+        c.adaptiveDesktopFrames = settings.adaptiveDesktopFrames
+        settings.onAdaptiveDesktopFramesChange = { [settings, weak c] in
+            c?.adaptiveDesktopFrames = settings.adaptiveDesktopFrames
         }
         settings.onChange = { [settings, weak self, weak c] in
             guard let self else { return }

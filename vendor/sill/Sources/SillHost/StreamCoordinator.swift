@@ -410,17 +410,27 @@ package final class StreamCoordinator {
     package var adaptiveDesktopFrames = false {
         didSet {
             guard adaptiveDesktopFrames != oldValue, plainDesktopStreaming else { return }
-            capture.configureAdaptive(scope: nil, enabled: adaptiveDesktopFrames,
-                                      viewerFPS: desktopAdaptiveViewerFPS, fullCadence: false)
+            refreshDesktopAdaptive()
             status.update { $0.stream?.adaptiveFrames = adaptiveDesktopFrames }
         }
     }
-    /// The slowest viewer rate the Desktop gate was last given; nil until a viewport says.
-    private var desktopAdaptiveViewerFPS: Int?
     /// A whole Desktop picture, not a Mirror, a virtual display or a shared app.
     private var plainDesktopStreaming: Bool {
         active == .desktop && mirrorCapture == nil && virtualDesktopGrant == nil && virtualDesktopAttempt == nil
             && scopedShare == nil
+    }
+    /// The plain Desktop gate's ceiling follows the connected viewers' negotiated rates, recomputed
+    /// on every viewport, departure and reset. A ceiling change keeps the pending picture and its
+    /// trailing wake (AdaptiveFrameGate.setCeiling, with its hard hold cap), so the last frame is
+    /// still delivered; only a toggle replaces the gate, after flushing it.
+    private func refreshDesktopAdaptive() {
+        guard plainDesktopStreaming else { return }
+        // One map is populated per mode: clientFPS on a whole-Desktop host, scopedFrameRates on a
+        // one-window one (its viewport handler is the scoped path).
+        let viewerFPS = DesktopAdaptive.viewerFPS(clientFPS.values)
+            ?? DesktopAdaptive.viewerFPS(scopedFrameRates.values)
+        capture.configureAdaptive(scope: nil, enabled: adaptiveDesktopFrames,
+                                  viewerFPS: viewerFPS, fullCadence: false)
     }
     private var stoppedITermRestore: (generation: UUID, task: Task<Void, Never>)?
     private let publication = ScopedPublication()
@@ -1444,6 +1454,8 @@ package final class StreamCoordinator {
                 self.routes[id] = nil
                 self.scopedViewports[id] = nil
                 self.scopedFrameRates[id] = nil
+                // A departure lowers or raises the plain Desktop's ceiling like a viewport does.
+                self.refreshDesktopAdaptive()
                 self.lastPairingWanted[id] = nil
                 self.preHelloCatalog[id]?.cancel()
                 self.preHelloCatalog[id] = nil
@@ -1494,6 +1506,7 @@ package final class StreamCoordinator {
                 self.catalog.clientCount = count          // the catalog idles itself at 0
                 // Nobody is watching: stop capturing and encoding. The next client picks afresh.
                 if count == 0 { self.viewport = nil; self.clientFPS = [:]; self.fitScales = [:] }   // the next device starts from scratch
+                if count == 0 { self.refreshDesktopAdaptive() }
                 if count == 0 { self.gestureChords.forget() }                 // and did not open a view it could close
                 // On the software encoder, the hardware is checked only while someone watches.
                 if count == 0 { self.stopRecheck() } else { self.devicesPresent(firstArrived: wasEmpty) }
@@ -2871,6 +2884,7 @@ package final class StreamCoordinator {
             }
             viewport = v
             clientFPS[id] = v.fps ?? 60
+            refreshDesktopAdaptive()
             // The flip its connection made waited for this, its rate (`flipAwaits`): the restart the
             // rate needs takes the flip too, and the flip alone restarts once when the rate needs none.
             let flipWaited = flipWait == id
@@ -4304,8 +4318,11 @@ package final class StreamCoordinator {
             // A plain Desktop display stream only: a Mirror or virtual display has its own
             // retarget/proof path, and the Mirror retarget requires a stream with no gate.
             guard scopedGeneration == nil, !mirror, picture == .display, source == .desktop else { return nil }
-            desktopAdaptiveViewerFPS = scopedFrameRates.values.min()
-            return .init(scope: callbackEpoch, bundleID: nil, display: true, viewerFPS: desktopAdaptiveViewerFPS,
+            // One map is populated per mode: clientFPS on a whole-Desktop host, scopedFrameRates on
+            // a one-window one. Nil: the capture's own rate is the ceiling.
+            let viewerFPS = DesktopAdaptive.viewerFPS(clientFPS.values)
+                ?? DesktopAdaptive.viewerFPS(scopedFrameRates.values)
+            return .init(scope: callbackEpoch, bundleID: nil, display: true, viewerFPS: viewerFPS,
                          enabled: adaptiveDesktopFrames, fullCadence: false,
                          encoderID: ObjectIdentifier(enc), isCurrent: { true })
         }()
@@ -10513,9 +10530,7 @@ extension StreamCoordinator {
             if let share = scopedShare, share.connection === connection {
                 updateAdaptiveFrames(for: share)
             } else if plainDesktopStreaming {
-                desktopAdaptiveViewerFPS = scopedFrameRates.values.min()
-                capture.configureAdaptive(scope: nil, enabled: adaptiveDesktopFrames,
-                                          viewerFPS: desktopAdaptiveViewerFPS, fullCadence: false)
+                refreshDesktopAdaptive()
             }
         }
         let previous = scopedViewports[id].flatMap { $0.connection === connection ? $0.viewport : nil }
