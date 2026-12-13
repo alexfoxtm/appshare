@@ -31,7 +31,9 @@ export function useMirrorKeyboardLift() {
       lift.stopAnimation();
       Animated.timing(lift, {
         toValue,
-        duration: duration !== undefined && duration > 0 ? duration : 250,
+        // The system reports the real duration; zero is an instant change and
+        // must stay instant.
+        duration: duration ?? 250,
         easing: Easing.bezier(0.25, 0.1, 0.25, 1),
         useNativeDriver: true,
       }).start();
@@ -52,7 +54,11 @@ export function useMirrorKeyboardLift() {
         lift.setValue(keyboardLiftFor(false, 0));
       }),
     ];
-    return () => subscriptions.forEach((subscription) => subscription.remove());
+    return () => {
+      // A resize that unmounts the stage must not keep animating a dead value.
+      lift.stopAnimation();
+      subscriptions.forEach((subscription) => subscription.remove());
+    };
   }, [lift]);
 
   return lift;
