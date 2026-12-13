@@ -322,6 +322,61 @@ it("keeps explicit teardown reachable while a share request awaits its first fra
   await harness.dispose();
 });
 
+it("opens only the current window offer once when a choice ID is reused", async () => {
+  const harness = setup();
+  const { api } = harness;
+  const publish = (window: Sources["window"]) =>
+    act(async () => api.emit("onSourcesChanged", { ...emptySources, window }));
+  const offer = (offerId: string): Sources["window"] => ({
+    offered: false,
+    offer: {
+      offerId,
+      phase: "ready",
+      catalog: "running",
+      page: 0,
+      pageCount: 1,
+      choices: [{ id: "choice", kind: "window", app: "Fixture", title: "Draft" }],
+    },
+  });
+  await harness.ready();
+  try {
+    await harness.render();
+    await resolveSnapshot({ api });
+    api.live.connection = connectedA;
+    const share = vi.spyOn(api, "shareRoute");
+    await publish({ offered: false, devicePicker: true });
+    await act(async () => {
+      void harness.latest().shareRoute({ target: "macWindow" });
+    });
+    await publish(offer("first"));
+    expect(harness.latest().pendingOffer?.offerId).toBe("first");
+    const stalePick = harness.latest().chooseWindow;
+    await publish(offer("second"));
+    const picture: ShareState = {
+      phase: "sharing",
+      target: "window",
+      app: "Fixture",
+      title: "Draft",
+      picture: { width: 960, height: 640 },
+    };
+    vi.spyOn(api, "getShareState").mockResolvedValue(picture);
+    await act(async () => {
+      void stalePick("choice");
+      void harness.latest().chooseWindow("choice");
+      void harness.latest().chooseWindow("choice");
+      api.gates.shareScreen.resolve();
+    });
+    expect(share.mock.calls).toEqual([
+      ["attempt-a", "focus-1", { target: "macWindow" }],
+      ["attempt-a", "focus-1", { target: "windowChoice", offerId: "second", choiceId: "choice" }],
+    ]);
+    expect(harness.latest().share).toEqual(picture);
+    expect(harness.latest().pendingOffer).toBeUndefined();
+  } finally {
+    await harness.dispose();
+  }
+});
+
 it("retires both an in-flight share and its exact connected owner on blur", async () => {
   const harness = setup();
   await harness.ready();
