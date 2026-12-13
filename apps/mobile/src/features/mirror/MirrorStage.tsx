@@ -429,6 +429,10 @@ export function MirrorStage(props: {
   const controlsColumn = tucked
     ? chrome.visible
     : settledRail.kind === "rail" && settledRail.column;
+  // What the person actually sees at rest: the settled rail, or the revealed
+  // column. The keyboard ride only changes the animation origin, never this -
+  // the Display card must anchor to the visual position, not the origin.
+  const visualRail: MirrorRect = tucked && chrome.visible ? tuckColumn : settledRail.rect;
   const controlsLift = ridesKeyboard;
   /**
    * One gate for the pill, the card, the hold and every press: a picture that
@@ -696,7 +700,7 @@ export function MirrorStage(props: {
   const popoverSlot = derivePopoverSlot({
     window: { width, height },
     safeArea: insets,
-    rail: controlsRect,
+    rail: visualRail,
     bounds: layout.popoverBounds,
     inputDeck: trackpadDeck,
     keyboardHeight,

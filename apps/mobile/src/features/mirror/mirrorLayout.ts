@@ -755,7 +755,8 @@ export function derivePopoverSlot(input: {
       candidate.rect.width >= MIRROR_POPOVER_MIN.width + 32 &&
       candidate.rect.height >= MIRROR_POPOVER_MIN.height,
   );
-  if (usable.length > 0) return { kind: "card", ...usable[0] };
+  const first = usable[0];
+  if (first !== undefined) return { kind: "card", ...first };
   let sheet: MirrorRect | null = free({
     x: safeLeft + RAIL_EDGE,
     y: safeTop + RAIL_EDGE,
