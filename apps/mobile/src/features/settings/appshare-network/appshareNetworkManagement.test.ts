@@ -178,6 +178,13 @@ it("preserves the account on failed removal and never confirms from another gene
     signOutFailure: null,
     generation: 10,
     lastLogout: undefined,
+    path: {
+      kind: "unknown" as const,
+      interface: "unknown" as const,
+      localAddress: null,
+      peerAddress: null,
+      stale: false,
+    },
   };
   expect(recoverPendingSignOut(10, { kind: "status", status: waitingStatus }).kind).toBe("waiting");
   expect(
@@ -473,4 +480,71 @@ it("discards a delayed native sign-in reply after cancellation and rejects a URL
   }));
   expect(partial.beginSignIn).toBeUndefined();
   expect(await partial.stop?.()).toMatchObject({ kind: "failed", code: "stop-unconfirmed" });
+});
+
+it("projects only observed path facts and keeps addresses for the local path alone", async () => {
+  const managementFor = (path: unknown) =>
+    createAppShareNetworkManagement(() => ({
+      call: async () => JSON.stringify({ ok: true, state: "running", peers: [], path }),
+    }));
+
+  const local = await managementFor({
+    kind: "local",
+    interface: "wifi",
+    localAddress: "192.168.1.5",
+    peerAddress: "192.168.1.20",
+    stale: false,
+  }).readStatus();
+  if (local.kind !== "status") throw new Error("expected status");
+  expect(local.status.path).toEqual({
+    kind: "local",
+    interface: "wifi",
+    localAddress: "192.168.1.5",
+    peerAddress: "192.168.1.20",
+    stale: false,
+  });
+
+  // The overlay path is managed by AppShare Network: no address is carried,
+  // even if a future native reply tried to attach one.
+  const overlay = await managementFor({
+    kind: "overlay",
+    interface: "cellular",
+    localAddress: "192.168.1.5",
+    peerAddress: "100.64.0.9",
+  }).readStatus();
+  if (overlay.kind !== "status") throw new Error("expected status");
+  expect(overlay.status.path).toEqual({
+    kind: "overlay",
+    interface: "cellular",
+    localAddress: null,
+    peerAddress: null,
+    stale: false,
+  });
+
+  // Unknown kinds, non-numeric "addresses" (a token or host name) and
+  // malformed shapes never reach the UI as facts.
+  for (const path of [
+    { kind: "local", interface: "wifi", localAddress: "token-abc", peerAddress: "mac.local" },
+    { kind: "local", interface: "wifi", localAddress: "10.0.0.1:7455" },
+    { kind: "relay", interface: "wifi", localAddress: "10.0.0.1" },
+    { kind: "local", interface: "wifi", localAddress: "999.0.0.1" },
+    "not-a-record",
+    null,
+  ]) {
+    const read = await managementFor(path).readStatus();
+    if (read.kind !== "status") throw new Error("expected status");
+    expect(["local", "unknown"]).toContain(read.status.path.kind);
+    expect(read.status.path.localAddress).toBeNull();
+    expect(read.status.path.peerAddress).toBeNull();
+  }
+
+  const stale = await managementFor({
+    kind: "local",
+    interface: "ethernet",
+    localAddress: "fd00::5",
+    peerAddress: "fd00::20",
+    stale: true,
+  }).readStatus();
+  if (stale.kind !== "status") throw new Error("expected status");
+  expect(stale.status.path).toMatchObject({ kind: "local", interface: "ethernet", stale: true });
 });

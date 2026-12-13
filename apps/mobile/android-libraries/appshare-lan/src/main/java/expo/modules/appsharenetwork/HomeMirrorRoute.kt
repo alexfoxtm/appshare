@@ -46,6 +46,7 @@ internal class HomeMirrorRoute internal constructor(
             object : Attempt {
               override fun open() = attempt.open()
               override fun close() = attempt.close()
+              override val path get() = attempt.path
             }
           }
         })
@@ -85,6 +86,9 @@ internal class HomeMirrorRoute internal constructor(
 
   internal interface Attempt : AutoCloseable {
     fun open(): LanAuthenticatedSession
+
+    /** Observed path facts; overlay unless a LAN attempt overrides it. */
+    val path: HomePathFacts get() = HomePathFacts.OVERLAY
   }
 
   private val browseLock = Any()
@@ -131,9 +135,16 @@ internal class HomeMirrorRoute internal constructor(
   class Link internal constructor(
     private val session: LanAuthenticatedSession,
     private val ticket: Ticket,
+    private val pathToken: Long,
   ) : AutoCloseable {
     fun socketIfCurrent(): Socket? = session.socketIfCurrent()
-    override fun close() = ticket.close()
+    override fun close() {
+      try {
+        ticket.close()
+      } finally {
+        HomePathStatus.clear(pathToken)
+      }
+    }
   }
 
   private enum class Phase { NEW, OPENING, READY, CLOSED }
@@ -268,7 +279,9 @@ internal class HomeMirrorRoute internal constructor(
         if (!owner.isCurrent) throw OpenError(Reason.UNAVAILABLE)
         phase = Phase.READY
       }
-      return Link(authenticated, this)
+      // The decision is final: publish exactly this path until its owner closes.
+      val pathToken = HomePathStatus.begin(selected.path, fallback?.generation ?: 0L)
+      return Link(authenticated, this, pathToken)
     }
 
     private fun fallbackIsCurrent(): Boolean = try {

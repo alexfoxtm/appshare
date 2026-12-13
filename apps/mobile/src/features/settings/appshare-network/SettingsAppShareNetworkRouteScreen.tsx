@@ -19,6 +19,8 @@ import {
   recoverPendingSignOut,
   signOutAvailable,
   type AppShareAccountStatus,
+  type AppSharePathInterface,
+  type AppSharePathStatus,
   type AppShareSignInAttempt,
   type AppShareSignOutResult,
   type AppShareStatusRead,
@@ -52,6 +54,54 @@ function signOutNotice(gt: ReturnType<typeof useGT>, result: AppShareSignOutResu
     case "unavailable":
       return gt`AppShare Network isn't available in this build.`;
   }
+}
+
+function interfaceLabel(gt: ReturnType<typeof useGT>, kind: AppSharePathInterface): string {
+  switch (kind) {
+    case "wifi":
+      return gt`Wi-Fi`;
+    case "cellular":
+      return gt`Cellular`;
+    case "ethernet":
+      return gt`Ethernet`;
+    case "unknown":
+      return gt`Unknown`;
+  }
+}
+
+/**
+ * The path actually in use, as native observed it. Addresses are shown only
+ * for a fresh local path: the overlay path is managed by AppShare Network and
+ * a stale observation may no longer describe anything.
+ */
+function ConnectionPathSection({ path }: { path: AppSharePathStatus }) {
+  const gt = useGT();
+  const local = path.kind === "local";
+  const overlay = path.kind === "overlay";
+  const pathLabel = local ? gt`Local network` : overlay ? gt`AppShare Network` : gt`Not reported`;
+  const footer = path.stale
+    ? gt`This path was observed earlier and may be out of date.`
+    : local
+      ? gt`Direct connection to your Mac on the same network.`
+      : overlay
+        ? gt`Your Mac is reached through AppShare Network.`
+        : gt`AppShare Network hasn't reported a connection path.`;
+  return (
+    <SettingsSection title={gt`Connection path`} footer={footer}>
+      <ListRowLayout
+        icon="point.3.connected.trianglepath.dotted"
+        label={gt`Path`}
+        detail={pathLabel}
+      />
+      <ListRowLayout label={gt`Interface`} detail={interfaceLabel(gt, path.interface)} />
+      {local && !path.stale && path.localAddress ? (
+        <ListRowLayout label={gt`This device`} detail={path.localAddress} />
+      ) : null}
+      {local && !path.stale && path.peerAddress ? (
+        <ListRowLayout label={gt`Mac`} detail={path.peerAddress} />
+      ) : null}
+    </SettingsSection>
+  );
 }
 
 export function SettingsAppShareNetworkRouteScreen({
@@ -231,7 +281,12 @@ export function SettingsAppShareNetworkRouteScreen({
   );
 
   const signOut = useCallback(async () => {
-    if (signingOutRef.current || signingInRef.current || stoppingRef.current || pendingSignOutRef.current)
+    if (
+      signingOutRef.current ||
+      signingInRef.current ||
+      stoppingRef.current ||
+      pendingSignOutRef.current
+    )
       return;
     signingOutRef.current = true;
     setSigningOut(true);
@@ -299,7 +354,8 @@ export function SettingsAppShareNetworkRouteScreen({
       stoppingRef.current ||
       signingOutRef.current ||
       pendingSignOutRef.current
-    ) return;
+    )
+      return;
     signingInRef.current = true;
     setNotice(null);
     readGeneration.current += 1;
@@ -320,7 +376,8 @@ export function SettingsAppShareNetworkRouteScreen({
         !mounted.current ||
         owner !== signInOwner.current ||
         generation !== readGeneration.current
-      ) return;
+      )
+        return;
       setRead(next);
     }
 
@@ -351,9 +408,17 @@ export function SettingsAppShareNetworkRouteScreen({
 
   const stopNetwork = useCallback(async () => {
     const stop = management.stop;
-    if (!stop || !mounted.current || (navigation && !navigation.isFocused()) ||
-      AppState.currentState !== "active" || stoppingRef.current || signingInRef.current ||
-      signingOutRef.current || pendingSignOutRef.current) return;
+    if (
+      !stop ||
+      !mounted.current ||
+      (navigation && !navigation.isFocused()) ||
+      AppState.currentState !== "active" ||
+      stoppingRef.current ||
+      signingInRef.current ||
+      signingOutRef.current ||
+      pendingSignOutRef.current
+    )
+      return;
     stoppingRef.current = true;
     setStopping(true);
     setNotice(null);
@@ -491,17 +556,18 @@ export function SettingsAppShareNetworkRouteScreen({
                         ? gt`Sign in to connect AppShare Network.`
                         : status?.state === "starting"
                           ? gt`Connecting to AppShare Network…`
-                          : status?.account ??
+                          : (status?.account ??
                             (accountKind === "signed-in"
                               ? gt`AppShare Network has this device's sign-in.`
                               : accountKind === "signed-out"
                                 ? gt`This device has no AppShare Network sign-in.`
-                                : gt`AppShare Network didn't report a sign-in state.`)
+                                : gt`AppShare Network didn't report a sign-in state.`))
                   }
                   detail={status?.name ?? undefined}
                 />
               </SettingsSection>
             )}
+            {status ? <ConnectionPathSection path={status.path} /> : null}
             {canSignIn ? (
               <Button
                 label={accountKind === "signed-in" ? gt`Start` : gt`Sign In`}
