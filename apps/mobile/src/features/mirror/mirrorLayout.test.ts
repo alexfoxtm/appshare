@@ -952,14 +952,29 @@ describe("popover slot around the rail", () => {
     expect(result).toMatchObject({ kind: "card", placement: "above" });
   });
 
-  test("a trackpad deck forces the safe-area sheet", () => {
+  test("a deck that leaves no clear side is unreachable, never a covered sheet", () => {
     const result = slot(
       { x: 16, y: 750, width: 361, height: 56 },
       {
         inputDeck: { x: 0, y: 0, width: 393, height: 820 },
       },
     );
-    expect(result).toMatchObject({ kind: "sheet" });
+    expect(result).toBeNull();
+  });
+
+  test("a book slot stays on its side of the crease", () => {
+    const result = slot(
+      { x: 16, y: 750, width: 361, height: 56 },
+      {
+        window: { width: 1080, height: 1920 },
+        safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+        bounds: { x: 0, y: 0, width: 526, height: 1920 },
+      },
+    );
+    expect(result).toMatchObject({ kind: "card" });
+    if (result?.kind === "card") {
+      expect(result.rect.x + result.rect.width).toBeLessThanOrEqual(526);
+    }
   });
 
   test("a safe area too small for a card is unreachable", () => {

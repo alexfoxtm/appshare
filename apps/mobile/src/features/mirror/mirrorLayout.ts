@@ -652,6 +652,11 @@ export function derivePopoverSlot(input: {
     readonly right: number;
   };
   readonly rail: MirrorRect;
+  /**
+   * The layout's own popover area (a book posture's side of the crease): the
+   * card may never cross the hinge just because the safe area spans it.
+   */
+  readonly bounds?: MirrorRect;
   /** The trackpad deck once it exists: never covered by the card either. */
   readonly inputDeck?: MirrorRect | null;
 }): MirrorPopoverSlot | null {
@@ -662,10 +667,22 @@ export function derivePopoverSlot(input: {
   const safeTop = safeArea.top;
   const safeBottom = size.height - safeArea.bottom;
   const deck = input.inputDeck ?? null;
+  const area = input.bounds ?? {
+    x: safeLeft,
+    y: safeTop,
+    width: safeRight - safeLeft,
+    height: safeBottom - safeTop,
+  };
+  /** Clamp to the layout's own area, then reject the deck. */
   const free = (rect: MirrorRect): MirrorRect | null => {
-    if (rect.width <= 0 || rect.height <= 0) return null;
-    if (deck !== null && intersects(rect, deck)) return null;
-    return rect;
+    const x = Math.max(rect.x, area.x);
+    const y = Math.max(rect.y, area.y);
+    const right = Math.min(rect.x + rect.width, area.x + area.width);
+    const bottom = Math.min(rect.y + rect.height, area.y + area.height);
+    if (right <= x || bottom <= y) return null;
+    const clamped = { x, y, width: right - x, height: bottom - y };
+    if (deck !== null && intersects(clamped, deck)) return null;
+    return clamped;
   };
   const candidates: Array<{
     placement: "above" | "below" | "left" | "right";
@@ -708,22 +725,38 @@ export function derivePopoverSlot(input: {
       }),
     },
   ];
+  // The drawn card loses 32 pt of padding inside its slot, so the slot must
+  // hold the minimum CARD, not merely the minimum number.
   const usable = candidates.filter(
     (
       candidate,
     ): candidate is { placement: "above" | "below" | "left" | "right"; rect: MirrorRect } =>
       candidate.rect !== null &&
-      candidate.rect.width >= MIRROR_POPOVER_MIN.width &&
+      candidate.rect.width >= MIRROR_POPOVER_MIN.width + 32 &&
       candidate.rect.height >= MIRROR_POPOVER_MIN.height,
   );
   if (usable.length > 0) return { kind: "card", ...usable[0] };
-  const sheet: MirrorRect = {
+  let sheet: MirrorRect | null = free({
     x: safeLeft + RAIL_EDGE,
     y: safeTop + RAIL_EDGE,
     width: Math.max(0, safeRight - safeLeft - 2 * RAIL_EDGE),
     height: Math.max(0, safeBottom - safeTop - 2 * RAIL_EDGE),
-  };
-  return sheet.width >= MIRROR_POPOVER_MIN.width && sheet.height >= MIRROR_POPOVER_MIN.height
+  });
+  if (sheet !== null && intersects(sheet, rail)) {
+    // The sheet keeps off the rail too: the larger free half above or below it.
+    const halves = [
+      { ...sheet, height: Math.max(0, rail.y - gap - sheet.y) },
+      {
+        ...sheet,
+        y: rail.y + rail.height + gap,
+        height: Math.max(0, sheet.y + sheet.height - (rail.y + rail.height + gap)),
+      },
+    ].filter((rect) => rect.height >= MIRROR_POPOVER_MIN.height);
+    sheet = halves.sort((a, b) => b.height - a.height)[0] ?? null;
+  }
+  return sheet !== null &&
+    sheet.width >= MIRROR_POPOVER_MIN.width &&
+    sheet.height >= MIRROR_POPOVER_MIN.height
     ? { kind: "sheet", rect: sheet }
     : null;
 }

@@ -398,7 +398,9 @@ export function MirrorStage(props: {
     ),
     y: insets.top + 8,
     width: Math.min(148, Math.max(48, width - insets.left - insets.right - 16)),
-    height: Math.max(0, settledRail.rect.y - (insets.top + 8) - 8),
+    // The column draws only as tall as its measured chips; claiming the
+    // whole side would leave the Display sheet no room anywhere.
+    height: Math.max(columnHeight, capsuleHeight),
   };
   const controlsRect: MirrorRect = tucked
     ? chrome.visible

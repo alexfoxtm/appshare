@@ -367,11 +367,13 @@ describe("popover slot matrix", () => {
     expect(overlap(slot.rect, rail)).toBe(false);
   });
 
-  test("P4 trackpad deck on every side: the safe-area sheet is the only card", () => {
+  test("P4 trackpad deck on every side: no card is offered over it", () => {
+    // A sheet that covers the deck would be a covered control surface, so the
+    // honest answer is no slot at all.
     const slot = phoneSlot(
       { x: 16, y: 750, width: 361, height: 56 },
       { inputDeck: { x: 0, y: 0, width: 393, height: 820 } },
     );
-    expect(slot).toEqual({ kind: "sheet", rect: { x: 8, y: 67, width: 377, height: 743 } });
+    expect(slot).toBeNull();
   });
 });
