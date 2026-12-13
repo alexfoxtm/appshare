@@ -71,9 +71,7 @@ export function PairingScanCard(props: {
             type="monochrome"
             weight="light"
           />
-          <Text
-            className={cn("font-t3-medium text-sm", light ? "text-black/70" : "text-white/80")}
-          >
+          <Text className={cn("font-t3-medium text-sm", light ? "text-black/70" : "text-white/80")}>
             <T>Tap to scan</T>
           </Text>
         </View>

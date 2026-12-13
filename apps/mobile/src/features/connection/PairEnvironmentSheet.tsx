@@ -4,7 +4,15 @@ import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
 import { T, msg, useGT } from "gt-react-native";
-import { type ElementRef, type RefObject, use, useCallback, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ElementRef,
+  type RefObject,
+  use,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   AccessibilityInfo,
   AppState,
@@ -36,6 +44,7 @@ import { m } from "../../i18n/messages";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { createApprovalPromptQueue } from "./approvalPromptQueue";
 import { ConnectionScrollView } from "./ConnectionScrollView";
+import { HomeDiscoverySection } from "./HomeDiscoverySection";
 import { PairingAnchor, isPairingAnchorTag, newMountToken } from "./PairingAnchor";
 import { PairingScanCard } from "./PairingScanCard";
 import { appSharePairingErrorText } from "./pairing";
@@ -88,7 +97,13 @@ function PermissionSettings(props: { readonly disabled: boolean; readonly onPres
   );
 }
 
-function SettingsNotice({ text, failure = false }: { readonly text: string; readonly failure?: boolean }) {
+function SettingsNotice({
+  text,
+  failure = false,
+}: {
+  readonly text: string;
+  readonly failure?: boolean;
+}) {
   const open = use(SheetOpenContext);
   const navigation = useNavigation();
   const last = useRef<string | null>(null);
@@ -96,7 +111,12 @@ function SettingsNotice({ text, failure = false }: { readonly text: string; read
   useLayoutEffect(() => {
     if (last.current === text) return;
     last.current = text;
-    if (open && Platform.OS === "ios" && AppState.currentState === "active" && navigation.isFocused()) {
+    if (
+      open &&
+      Platform.OS === "ios" &&
+      AppState.currentState === "active" &&
+      navigation.isFocused()
+    ) {
       AccessibilityInfo.announceForAccessibility(text);
     }
   }, [navigation, open, text]);
@@ -144,7 +164,6 @@ function PairingError({
 export function PairEnvironmentSheet(props: {
   readonly onClose: () => void;
   readonly onSaved: () => void;
-  readonly policyDenied?: boolean;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
@@ -167,15 +186,17 @@ export function PairEnvironmentSheet(props: {
   const scanning = pending !== null;
   const [error, setError] = useState<SheetError | null>(null);
   const [networkError, setNetworkError] = useState<SheetError | null>(null);
-  const [access, setAccess] = useState(() => local ? readLocalNetworkAccess() : "unknown");
+  const [access, setAccess] = useState(() => (local ? readLocalNetworkAccess() : "unknown"));
+  const [discoveryDenied, setDiscoveryDenied] = useState(false);
   const openingSettings = useRef(false);
   // Only the return from our own Settings press may retire permission feedback.
   // Returning from the native chooser must keep a denial it just reported.
   const settingsTrip = useRef(false);
   const [settingsFailed, setSettingsFailed] = useState(false);
-  const networkHelp = Platform.OS === "android"
-    ? gt`In Settings, open AppShare → Permissions → Nearby devices → Allow. Then tap Find nearby Macs.`
-    : gt`In Settings, turn on Local Network for AppShare. Then tap Find nearby Macs.`;
+  const networkHelp =
+    Platform.OS === "android"
+      ? gt`In Settings, open AppShare → Permissions → Nearby devices → Allow. Then tap Find nearby Macs.`
+      : gt`In Settings, turn on Local Network for AppShare. Then tap Find nearby Macs.`;
   const settingsFailure = gt`Couldn’t open Settings. Open your device settings and choose AppShare.`;
   const activitySubscription = useRef<EventSubscription | null>(null);
   const pendingAnnouncement = useRef<symbol | null>(null);
@@ -233,7 +254,7 @@ export function PairEnvironmentSheet(props: {
       const fromSettings = backgrounded && settingsTrip.current;
       settingsTrip.current = false;
       if (fromSettings && !busyRef.current) {
-        setError((previous) => previous?.settings ? null : previous);
+        setError((previous) => (previous?.settings ? null : previous));
       }
       if (backgrounded && !busyRef.current) setSettingsFailed(false);
       backgrounded = false;
@@ -242,8 +263,14 @@ export function PairEnvironmentSheet(props: {
   }, [local, navigation]);
 
   const openSettings = async () => {
-    if (!mountedRef.current || !navigation.isFocused() || AppState.currentState !== "active" ||
-        busyRef.current || openingSettings.current) return;
+    if (
+      !mountedRef.current ||
+      !navigation.isFocused() ||
+      AppState.currentState !== "active" ||
+      busyRef.current ||
+      openingSettings.current
+    )
+      return;
     openingSettings.current = true;
     settingsTrip.current = true;
     setSettingsFailed(false);
@@ -270,21 +297,31 @@ export function PairEnvironmentSheet(props: {
 
   // The tag comes from the mounted Fabric view, never from a guess. A view
   // that unmounts or reports anything but a positive int32 disables Scan.
-  const bindAnchor = useCallback((node: unknown) => {
-    const value = node === null ? null : findNodeHandle(node as never);
-    const next = isPairingAnchorTag(value) ? value : null;
-    if (request.current && (node !== anchorRef.current || next !== currentTag.current)) {
-      retireRequest();
-    }
-    anchorRef.current = node;
-    currentTag.current = next;
-    setAnchorTag(next);
-  }, [retireRequest]);
+  const bindAnchor = useCallback(
+    (node: unknown) => {
+      const value = node === null ? null : findNodeHandle(node as never);
+      const next = isPairingAnchorTag(value) ? value : null;
+      if (request.current && (node !== anchorRef.current || next !== currentTag.current)) {
+        retireRequest();
+      }
+      anchorRef.current = node;
+      currentTag.current = next;
+      setAnchorTag(next);
+    },
+    [retireRequest],
+  );
   const readLayout = useCallback(() => bindAnchor(anchorRef.current), [bindAnchor]);
 
   const find = async (requestId: string) => {
-    if (!mountedRef.current || !navigation.isFocused() || AppState.currentState !== "active" ||
-        anchorTag === null || anchorTag !== currentTag.current || !local) return;
+    if (
+      !mountedRef.current ||
+      !navigation.isFocused() ||
+      AppState.currentState !== "active" ||
+      anchorTag === null ||
+      anchorTag !== currentTag.current ||
+      !local
+    )
+      return;
     // A new attempt supersedes any pending return from Settings.
     settingsTrip.current = false;
     const copy: Copy = {
@@ -316,8 +353,8 @@ export function PairEnvironmentSheet(props: {
     const latestAccess = readLocalNetworkAccess();
     setAccess(latestAccess);
     if (result.status !== "failed") return;
-    const checkNearby = Platform.OS === "android" && result.code === "no-wifi" &&
-      latestAccess !== "granted";
+    const checkNearby =
+      Platform.OS === "android" && result.code === "no-wifi" && latestAccess !== "granted";
     const messages: Record<Failure, string> = {
       "local-denied": networkHelp,
       "no-wifi": checkNearby
@@ -340,7 +377,8 @@ export function PairEnvironmentSheet(props: {
       "re-pair-required": gt`Forget the old pairing on this device before pairing again.`,
       "route-lost": gt`Lost contact with the Mac. Find it again on the same Wi-Fi.`,
     };
-    const attempt = activitySubscription.current && AppState.currentState === "active" ? Symbol() : null;
+    const attempt =
+      activitySubscription.current && AppState.currentState === "active" ? Symbol() : null;
     pendingAnnouncement.current = attempt;
     setError({
       text: messages[result.code],
@@ -350,8 +388,15 @@ export function PairEnvironmentSheet(props: {
   };
 
   const scan = async (requestId: string) => {
-    if (!mountedRef.current || !navigation.isFocused() || anchorTag === null ||
-        anchorTag !== currentTag.current || !scanAvailable || AppState.currentState !== "active") return;
+    if (
+      !mountedRef.current ||
+      !navigation.isFocused() ||
+      anchorTag === null ||
+      anchorTag !== currentTag.current ||
+      !scanAvailable ||
+      AppState.currentState !== "active"
+    )
+      return;
     // A new attempt supersedes any pending return from Settings.
     settingsTrip.current = false;
     const attempt =
@@ -442,22 +487,31 @@ export function PairEnvironmentSheet(props: {
         // One settlement, one answer: a vote or a scan is never retried.
         answer("done");
       };
-      const run = prompt.route === "local" ? find(prompt.pairingLinkId) : scan(prompt.pairingLinkId);
+      const run =
+        prompt.route === "local" ? find(prompt.pairingLinkId) : scan(prompt.pairingLinkId);
       // A rejection settles like a failure; the queue is answered exactly once.
       void run.then(settle, settle);
     };
   });
 
   const offer = (route: PairingRoute) => {
-    if (!mountedRef.current || !navigation.isFocused() || busyRef.current || closing ||
-        openingSettings.current || AppState.currentState !== "active") return;
-    if (route === "local" ? (!local || anchorTag === null) : (!scanAvailable || anchorTag === null)) {
+    if (
+      !mountedRef.current ||
+      !navigation.isFocused() ||
+      busyRef.current ||
+      closing ||
+      openingSettings.current ||
+      AppState.currentState !== "active"
+    )
+      return;
+    if (route === "local" ? !local || anchorTag === null : !scanAvailable || anchorTag === null) {
       return;
     }
     queue.offer([{ pairingLinkId: newMountToken(), route }]);
   };
 
-  const showNetworkHelp = local && pending !== "local" && !error?.settings && (access === "denied" || props.policyDenied);
+  const showNetworkHelp =
+    local && pending !== "local" && !error?.settings && (access === "denied" || discoveryDenied);
 
   return (
     <Sheet
@@ -508,7 +562,9 @@ export function PairEnvironmentSheet(props: {
                 ? gt`2. Join the same Wi-Fi as your Mac. Allow Nearby devices if asked.`
                 : gt`2. Join the same Wi-Fi as your Mac. Allow Local Network access if asked.`}
             </Text>
-            {anchorTag === null ? <Text>{gt`Wi-Fi pairing is unavailable. Try again later.`}</Text> : (
+            {anchorTag === null ? (
+              <Text>{gt`Wi-Fi pairing is unavailable. Try again later.`}</Text>
+            ) : (
               <Pressable
                 ref={findButton}
                 accessibilityRole="button"
@@ -523,7 +579,10 @@ export function PairEnvironmentSheet(props: {
             {error?.settings ? <PairingError error={error} pending={pendingAnnouncement} /> : null}
             {showNetworkHelp ? <SettingsNotice text={networkHelp} /> : null}
             {showNetworkHelp || error?.settings ? (
-              <PermissionSettings disabled={scanning || closing} onPress={() => void openSettings()} />
+              <PermissionSettings
+                disabled={scanning || closing}
+                onPress={() => void openSettings()}
+              />
             ) : null}
             {settingsFailed ? <SettingsNotice text={settingsFailure} failure /> : null}
             <Text className="text-sm text-foreground-muted">
@@ -536,12 +595,17 @@ export function PairEnvironmentSheet(props: {
         ) : scanAvailable ? (
           <Text className="text-sm text-foreground-muted">{gt`Wi-Fi pairing is unavailable in this build.`}</Text>
         ) : null}
+        {local && Platform.OS === "ios" ? (
+          <HomeDiscoverySection onPolicyDenied={setDiscoveryDenied} />
+        ) : null}
         {local || scanAvailable ? (
           <Text className="text-sm text-foreground-muted">
             {gt`Pair only devices you trust. A paired device can control your Mac and use Terminal.`}
           </Text>
         ) : null}
-        {error === null || error.settings ? null : <PairingError error={error} pending={pendingAnnouncement} />}
+        {error === null || error.settings ? null : (
+          <PairingError error={error} pending={pendingAnnouncement} />
+        )}
         {scanAvailable && (scanning || anchorTag !== null || networkError !== null) ? (
           <View collapsable={false} className="gap-2">
             <Text accessibilityRole="header" className="font-t3-bold text-foreground">
@@ -553,7 +617,9 @@ export function PairEnvironmentSheet(props: {
                 Settings → AppShare Network → Pair Device… on your Mac.
               </T>
             </Text>
-            {networkError ? <PairingError error={networkError} pending={pendingAnnouncement} /> : null}
+            {networkError ? (
+              <PairingError error={networkError} pending={pendingAnnouncement} />
+            ) : null}
             <PairingScanCard
               disabled={scanning || closing || anchorTag === null}
               onScanPress={() => offer("network")}

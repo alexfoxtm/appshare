@@ -20,9 +20,20 @@ const harness = vi.hoisted(() => ({
   present: vi.fn(),
   cancel: vi.fn(),
   cancelNetwork: vi.fn(),
+  discovery: {
+    listeners: [] as Array<(event: Record<string, unknown>) => void>,
+    token: "",
+    starts: 0,
+    stop: vi.fn(),
+  },
   anchorTag: null as unknown,
   anchorTestIDs: [] as Array<string | undefined>,
-  scanCalls: [] as Array<{ anchorTag: number; mountToken: string; requestId: string; copy?: Record<string, string> }>,
+  scanCalls: [] as Array<{
+    anchorTag: number;
+    mountToken: string;
+    requestId: string;
+    copy?: Record<string, string>;
+  }>,
   result: undefined as unknown,
   pending: undefined as Promise<unknown> | undefined,
   respond: undefined as ((input: unknown) => Promise<unknown>) | undefined,
@@ -33,7 +44,10 @@ vi.hoisted(() => {
   // PairingAnchor looks up the Android view while its module is imported.
   vi.stubGlobal("expo", {
     getViewConfig: (moduleName: string, viewName?: string) =>
-      moduleName === (harness.platform === "android" ? "AppShareHome" : "AppShareNetwork") && viewName === "PairingAnchor" ? {} : null,
+      moduleName === (harness.platform === "android" ? "AppShareHome" : "AppShareNetwork") &&
+      viewName === "PairingAnchor"
+        ? {}
+        : null,
   });
 });
 
@@ -51,6 +65,21 @@ vi.mock("expo", async () => {
       cancelHomePairing: harness.cancel,
       listHomeMacs: vi.fn(),
       forgetHomeMac: vi.fn(),
+      addListener: (_name: string, listener: (event: Record<string, unknown>) => void) => {
+        harness.discovery.listeners.push(listener);
+        return {
+          remove: () => {
+            const index = harness.discovery.listeners.indexOf(listener);
+            if (index >= 0) harness.discovery.listeners.splice(index, 1);
+          },
+        };
+      },
+      startHomeDiscovery: () => {
+        harness.discovery.starts += 1;
+        harness.discovery.token = `discovery-${harness.discovery.starts}`;
+        return harness.discovery.token;
+      },
+      stopHomeDiscovery: harness.discovery.stop,
     }),
     requireNativeView: () =>
       React.forwardRef(function FakeAnchor(
@@ -95,11 +124,23 @@ vi.mock("react-native", async () => {
     AccessibilityInfo: {
       announceForAccessibility: harness.announce,
       setAccessibilityFocus: harness.focus,
+      addEventListener: () => ({ remove: () => {} }),
+      isScreenReaderEnabled: async () => false,
     },
     Linking: { openSettings: harness.openSettings },
-    Pressable: ({ onPress, disabled, children }: {
-      onPress: () => void; disabled?: boolean; children: ReactNode;
-    }) => <button disabled={disabled} onClick={onPress}>{children}</button>,
+    Pressable: ({
+      onPress,
+      disabled,
+      children,
+    }: {
+      onPress: () => void;
+      disabled?: boolean;
+      children: ReactNode;
+    }) => (
+      <button disabled={disabled} onClick={onPress}>
+        {children}
+      </button>
+    ),
     View: (props: { readonly children?: ReactNode }) =>
       React.createElement("div", null, props.children),
     findNodeHandle: () => harness.anchorTag,
@@ -113,6 +154,8 @@ vi.mock("../../components/ui/AppText", async () => {
       React.createElement("span", null, props.children),
   };
 });
+
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 
 vi.mock("../../components/ui/Button", async () => {
   const React = await import("react");
@@ -146,11 +189,7 @@ vi.mock("../../native/ThemedScreenStack", () => ({
 }));
 
 vi.mock("react-native-screens", () => ({
-  FormSheet: (props: {
-    children: ReactNode;
-    isOpen: boolean;
-    preventNativeDismiss?: boolean;
-  }) => {
+  FormSheet: (props: { children: ReactNode; isOpen: boolean; preventNativeDismiss?: boolean }) => {
     harness.sheetDismissDisabled.push(props.preventNativeDismiss);
     return <div data-open={props.isOpen}>{props.children}</div>;
   },
@@ -182,7 +221,12 @@ vi.mock("./PairingScanCard", async () => {
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand:
     () =>
-    async (input: { anchorTag: number; mountToken: string; requestId: string; copy?: Record<string, string> }) => {
+    async (input: {
+      anchorTag: number;
+      mountToken: string;
+      requestId: string;
+      copy?: Record<string, string>;
+    }) => {
       harness.scanCalls.push(input);
       return harness.respond === undefined
         ? (harness.pending ?? harness.result)
@@ -228,6 +272,10 @@ afterEach(() => {
   harness.present.mockReset();
   harness.cancel.mockReset();
   harness.cancelNetwork.mockReset();
+  harness.discovery.listeners.length = 0;
+  harness.discovery.token = "";
+  harness.discovery.starts = 0;
+  harness.discovery.stop.mockReset();
   harness.anchorTag = null;
   harness.anchorTestIDs.length = 0;
   harness.scanCalls.length = 0;
@@ -275,20 +323,34 @@ it("starts only the native local chooser on Find and retires its exact request o
   expect(request.anchorTag).toBe(42);
   expect(request.mountToken).toBe(harness.anchorTestIDs.at(-1));
   expect(Object.keys(request.copy).sort()).toEqual([
-    "accept", "cancel", "choose", "compare", "decline", "permission", "scan",
-    "unconfirmed", "unverified", "waiting",
+    "accept",
+    "cancel",
+    "choose",
+    "compare",
+    "decline",
+    "permission",
+    "scan",
+    "unconfirmed",
+    "unverified",
+    "waiting",
   ]);
   expect(sheet.onSaved).toHaveBeenCalledOnce();
   expect(closed).toHaveBeenCalledOnce();
   expect(harness.scanCalls).toHaveLength(0);
   let settle!: (value: unknown) => void;
-  harness.present.mockReturnValueOnce(new Promise((resolve) => { settle = resolve; }));
+  harness.present.mockReturnValueOnce(
+    new Promise((resolve) => {
+      settle = resolve;
+    }),
+  );
   const held = setup(closed);
   await held.press("Find nearby Macs");
   expect(harness.sheetDismissDisabled.at(-1)).toBe(true);
   if (harness.platform === "android") expect(held.button("Close")?.disabled).toBe(true);
   held[Symbol.dispose]();
-  expect(harness.cancel).toHaveBeenCalledExactlyOnceWith(harness.present.mock.calls[1]![0].requestId);
+  expect(harness.cancel).toHaveBeenCalledExactlyOnceWith(
+    harness.present.mock.calls[1]![0].requestId,
+  );
   await act(async () => settle(result));
   expect(held.onSaved).not.toHaveBeenCalled();
   expect(closed).toHaveBeenCalledOnce();
@@ -296,53 +358,82 @@ it("starts only the native local chooser on Find and retires its exact request o
 
 const networkTest = it.runIf(harness.platform === "ios");
 
-networkTest("has no text ingress and hides Scan until the anchor reports an exact int32 tag", () => {
-  harness.available = true;
-  for (const tag of [null, 0, -1, 1.5, 2 ** 31, true, "5"]) {
-    harness.anchorTag = tag;
-    using sheet = setup();
-    expect(sheet.container.querySelector("input, textarea")).toBeNull();
-    expect(sheet.button("Scan AppShare Network QR"), String(tag)).toBeNull();
-  }
+networkTest("keeps nearby discovery inside the Add Mac flow as unverified information", () => {
+  harness.local = true;
   harness.anchorTag = 42;
   using sheet = setup();
-  expect(sheet.button("Scan AppShare Network QR")).not.toBeNull();
+  expect(sheet.text()).toContain("Nearby Macs");
+  act(() => {
+    for (const listener of [...harness.discovery.listeners]) {
+      listener({
+        token: harness.discovery.token,
+        phase: "ready",
+        names: ["AppShare on Mac Studio"],
+        unnamedCount: 0,
+      });
+    }
+  });
+  expect(sheet.text()).toContain("Mac Studio");
+  expect(sheet.text()).toContain("Nearby names are unverified");
+  // Discovery adds no second pairing route: the existing controls still own pairing.
+  expect(
+    Array.from(sheet.container.querySelectorAll("button"), (button) => button.textContent),
+  ).toEqual(["Find nearby Macs"]);
 });
 
-networkTest("sends the mounted tag once, disables dismissal while pending and closes on success", async () => {
-  harness.available = true;
-  harness.anchorTag = 42;
-  let resolve!: (value: unknown) => void;
-  harness.pending = new Promise((done) => {
-    resolve = done;
-  });
-  let closed = 0;
-  using sheet = setup(() => {
-    closed += 1;
-  });
-  await act(async () => {
-    sheet.button("Scan AppShare Network QR")?.click();
-  });
-  expect(harness.scanCalls).toEqual([
-    {
-      anchorTag: 42,
-      mountToken: expect.any(String),
-      requestId: expect.any(String),
-      copy: expect.objectContaining({ screenTitle: "Pair a Mac" }),
-    },
-  ]);
-  // The token the command names is the one the mounted view carries.
-  expect(harness.anchorTestIDs.at(-1)).toBe(harness.scanCalls[0]!.mountToken);
-  expect(harness.sheetDismissDisabled.at(-1)).toBe(true);
+networkTest(
+  "has no text ingress and hides Scan until the anchor reports an exact int32 tag",
+  () => {
+    harness.available = true;
+    for (const tag of [null, 0, -1, 1.5, 2 ** 31, true, "5"]) {
+      harness.anchorTag = tag;
+      using sheet = setup();
+      expect(sheet.container.querySelector("input, textarea")).toBeNull();
+      expect(sheet.button("Scan AppShare Network QR"), String(tag)).toBeNull();
+    }
+    harness.anchorTag = 42;
+    using sheet = setup();
+    expect(sheet.button("Scan AppShare Network QR")).not.toBeNull();
+  },
+);
 
-  await act(async () => {
-    resolve(paired);
-    await harness.pending;
-  });
-  expect(sheet.onSaved).toHaveBeenCalledExactlyOnceWith();
-  expect(closed).toBe(1);
-  expect(harness.sheetDismissDisabled.at(-1)).toBe(false);
-});
+networkTest(
+  "sends the mounted tag once, disables dismissal while pending and closes on success",
+  async () => {
+    harness.available = true;
+    harness.anchorTag = 42;
+    let resolve!: (value: unknown) => void;
+    harness.pending = new Promise((done) => {
+      resolve = done;
+    });
+    let closed = 0;
+    using sheet = setup(() => {
+      closed += 1;
+    });
+    await act(async () => {
+      sheet.button("Scan AppShare Network QR")?.click();
+    });
+    expect(harness.scanCalls).toEqual([
+      {
+        anchorTag: 42,
+        mountToken: expect.any(String),
+        requestId: expect.any(String),
+        copy: expect.objectContaining({ screenTitle: "Pair a Mac" }),
+      },
+    ]);
+    // The token the command names is the one the mounted view carries.
+    expect(harness.anchorTestIDs.at(-1)).toBe(harness.scanCalls[0]!.mountToken);
+    expect(harness.sheetDismissDisabled.at(-1)).toBe(true);
+
+    await act(async () => {
+      resolve(paired);
+      await harness.pending;
+    });
+    expect(sheet.onSaved).toHaveBeenCalledExactlyOnceWith();
+    expect(closed).toBe(1);
+    expect(harness.sheetDismissDisabled.at(-1)).toBe(false);
+  },
+);
 
 networkTest("guards two presses in one frame synchronously, before state re-renders", async () => {
   harness.available = true;
