@@ -1,0 +1,37 @@
+# AppShare build record
+
+Short recovery record for locally produced products. No binaries, keys or
+machine configs live in Git; rebuild from the source commits below.
+
+## Android 334 (built 2026-12-13, not installed)
+
+| Field                               | Value                                                                                   |
+| ----------------------------------- | --------------------------------------------------------------------------------------- |
+| Source commit / tree                | `73b64a23470c6ae7877afd64061e5a4d73501b83` / `0c8c8e660105e2de831f35d7638de4a6e3d6fddd` |
+| Dependency lock (pnpm-lock SHA-256) | `c7a78506d81df32ee532be83ae79bab3686e5b62e83cf2795985975bcdb004f8`                      |
+| Package / version                   | `dev.appshare.android.debug` / 0.7.0 (versionCode 334), arm64-v8a                       |
+| Unsigned APK SHA-256                | `292580f313774b1b93c2042692dd5a53694c04e1c6b6431c4b1a4f36c203436e`                      |
+| Signed APK SHA-256                  | `502590a0f6efd4307b9d91786706237f9e5c651071be6cfb0c2fb0163859d0e2`                      |
+| Signer certificate SHA-256          | `179ea8d4f15f09f0d591fa2702026f8f85282e6ad19bffaece759de38fa17a88`                      |
+| Rollback source (installed 332)     | `1008c6cfd5beb3ce20aabea6560eb2f36aebab4d`                                              |
+
+Rollback notes: no uninstall and no `adb -d` downgrade. The non-destructive path
+is a higher-numbered build of the 332 source (`1008c6cf`) with the same bundle
+id and signing key; schema version 2 and all storage keys are shared between
+`1008c6cf` and `73b64a23` (source-level check). Installing 334 on the Galaxy is
+still pending a confirmed safe update path.
+
+## iPhone/iPad
+
+| Field              | Value                                                                        |
+| ------------------ | ---------------------------------------------------------------------------- |
+| Fast-lane source   | `73b64a23` (keyboard-only: `7e134cde` + `f7e56ea8`-equivalent)               |
+| Saved lock SHA-256 | `d3571b566277de92d57d08745396121478293d2ff2b219d6ec6a23bd07ca81c2`           |
+| Lock status        | Provisional (resolved on Xcode 27.2; release pin is 27.1) - not yet approved |
+
+## Mac
+
+| Field              | Value                                                                                           |
+| ------------------ | ----------------------------------------------------------------------------------------------- |
+| Installed build    | 0.7.0 (336), `dev.appshare.mac`                                                                 |
+| Retained artifacts | `mac-334.BQhb7wuh`, `mac-336.HmRp8U3W` under `~/Library/Application Support/AppShare/artifacts` |
