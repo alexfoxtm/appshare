@@ -286,8 +286,29 @@ func traces() {
     print("adaptive-frame-gate: text, scrolling, video, mixed, input-boost and flapping traces passed")
 }
 
+func holdCounters() {
+    // A hand-over at once is delivered, never held: no nonzero hold is reported for it.
+    var prompt = AdaptiveFrameGate<Int>(bundleID: nil, ceiling: 60, now: 0)
+    for frame in 0...59 { _ = prompt.offer(frame, damage: nil, now: Double(frame) * 0.02) }
+    check(prompt.counters.delivered == 60, "every immediate hand-over is delivered")
+    check(prompt.counters.holds == 0 && prompt.counters.heldSeconds == 0,
+          "an immediate hand-over is not reported as a hold")
+
+    // One that waits is both: delivered once, and held once for its wait.
+    var waited = AdaptiveFrameGate<Int>(bundleID: nil, ceiling: 60, now: 0)
+    if case .submit = waited.offer(0, damage: nil, now: 0) {} else { check(false, "the first picture is immediate") }
+    _ = waited.offer(1, damage: nil, now: 0.001)
+    _ = waited.wake(now: 1.0 / 60.0)
+    check(waited.counters.delivered == 2, "the held picture is delivered too")
+    check(waited.counters.holds == 1 && waited.counters.heldSeconds > 0,
+          "only the picture that waited is counted as held")
+    check(waited.counters.holds <= waited.counters.delivered, "holds are a part of what was delivered")
+    print("adaptive-frame-gate: delivered and held are counted apart")
+}
+
 mainPath()
 failurePath()
 traces()
+holdCounters()
 print("adaptive-frame-gate: \(checks - failures) of \(checks) checks passed")
 exit(failures == 0 ? 0 : 1)

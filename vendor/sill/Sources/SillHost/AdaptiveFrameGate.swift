@@ -16,7 +16,10 @@ struct AdaptiveFrameGate<Frame> {
     struct Counters: Equatable {
         /// Every change of the admission rate, up or down.
         var rateChanges = 0
-        /// Pictures handed over, and how long they waited between the offer and the hand-over.
+        /// Pictures handed over.
+        var delivered = 0
+        /// Of those, the ones that waited before the hand-over, and how long they waited. A
+        /// picture handed over at once is delivered, never held: a zero wait is not a hold.
         var holds = 0
         var heldSeconds: TimeInterval = 0
         var longestHold: TimeInterval = 0
@@ -227,11 +230,14 @@ struct AdaptiveFrameGate<Frame> {
             // A force flush is still a fresh hand-over, never a second one at the same instant.
             if now <= last { return .wait(until: due) }
         }
+        counters.delivered += 1
         if let since = pendingSince {
             let held = max(0, now - since)
-            counters.holds += 1
-            counters.heldSeconds += held
-            counters.longestHold = max(counters.longestHold, held)
+            if held > 0 {
+                counters.holds += 1
+                counters.heldSeconds += held
+                counters.longestHold = max(counters.longestHold, held)
+            }
         }
         pending = nil
         pendingSince = nil
