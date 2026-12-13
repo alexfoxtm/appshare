@@ -625,3 +625,105 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
     rect: { x: tuckX, y: tuckY, width: RAIL_TUCK_SIZE, height: RAIL_TUCK_SIZE },
   };
 }
+
+/** The smallest card worth opening instead of a zero-height modal. */
+export const MIRROR_POPOVER_MIN = { width: 240, height: 160 } as const;
+
+/**
+ * Where the Display/zoom card can actually open around the rail: the free
+ * safe region on each side, largest-first by fixed preference, or a safe-area
+ * sheet when no side holds a readable card. Null means nothing is usable and
+ * the stage must not open an unusable modal with a scrim.
+ */
+export type MirrorPopoverSlot =
+  | {
+      readonly kind: "card";
+      readonly placement: "above" | "below" | "left" | "right";
+      readonly rect: MirrorRect;
+    }
+  | { readonly kind: "sheet"; readonly rect: MirrorRect };
+
+export function derivePopoverSlot(input: {
+  readonly window: { readonly width: number; readonly height: number };
+  readonly safeArea: {
+    readonly top: number;
+    readonly bottom: number;
+    readonly left: number;
+    readonly right: number;
+  };
+  readonly rail: MirrorRect;
+  /** The trackpad deck once it exists: never covered by the card either. */
+  readonly inputDeck?: MirrorRect | null;
+}): MirrorPopoverSlot | null {
+  const { window: size, safeArea, rail } = input;
+  const gap = RAIL_GAP;
+  const safeLeft = safeArea.left;
+  const safeRight = size.width - safeArea.right;
+  const safeTop = safeArea.top;
+  const safeBottom = size.height - safeArea.bottom;
+  const deck = input.inputDeck ?? null;
+  const free = (rect: MirrorRect): MirrorRect | null => {
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    if (deck !== null && intersects(rect, deck)) return null;
+    return rect;
+  };
+  const candidates: Array<{
+    placement: "above" | "below" | "left" | "right";
+    rect: MirrorRect | null;
+  }> = [
+    {
+      placement: "above",
+      rect: free({
+        x: safeLeft,
+        y: safeTop,
+        width: safeRight - safeLeft,
+        height: rail.y - gap - safeTop,
+      }),
+    },
+    {
+      placement: "below",
+      rect: free({
+        x: safeLeft,
+        y: rail.y + rail.height + gap,
+        width: safeRight - safeLeft,
+        height: safeBottom - (rail.y + rail.height + gap),
+      }),
+    },
+    {
+      placement: "left",
+      rect: free({
+        x: safeLeft,
+        y: safeTop,
+        width: rail.x - gap - safeLeft,
+        height: safeBottom - safeTop,
+      }),
+    },
+    {
+      placement: "right",
+      rect: free({
+        x: rail.x + rail.width + gap,
+        y: safeTop,
+        width: safeRight - (rail.x + rail.width + gap),
+        height: safeBottom - safeTop,
+      }),
+    },
+  ];
+  const usable = candidates.filter(
+    (
+      candidate,
+    ): candidate is { placement: "above" | "below" | "left" | "right"; rect: MirrorRect } =>
+      candidate.rect !== null &&
+      candidate.rect.width >= MIRROR_POPOVER_MIN.width &&
+      candidate.rect.height >= MIRROR_POPOVER_MIN.height,
+  );
+  if (usable.length > 0) return { kind: "card", ...usable[0] };
+  const sheet: MirrorRect = {
+    x: safeLeft + RAIL_EDGE,
+    y: safeTop + RAIL_EDGE,
+    width: Math.max(0, safeRight - safeLeft - 2 * RAIL_EDGE),
+    height: Math.max(0, safeBottom - safeTop - 2 * RAIL_EDGE),
+  };
+  return sheet.width >= MIRROR_POPOVER_MIN.width && sheet.height >= MIRROR_POPOVER_MIN.height
+    ? { kind: "sheet", rect: sheet }
+    : null;
+}

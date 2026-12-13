@@ -66,7 +66,11 @@ export function useMirrorKeyboardLift(safeBottom = 0) {
         lift.setValue(keyboardLiftFor(false, 0));
       }),
     ];
-    return () => subscriptions.forEach((subscription) => subscription.remove());
+    return () => {
+      // A resize that unmounts the stage must not keep animating a dead value.
+      lift.stopAnimation();
+      subscriptions.forEach((subscription) => subscription.remove());
+    };
   }, [lift]);
 
   return lift;

@@ -75,6 +75,7 @@ import {
 import {
   deriveControlRail,
   deriveMirrorLayout,
+  derivePopoverSlot,
   isDeckPanelReachable,
   type MirrorRect,
 } from "./mirrorLayout.ts";
@@ -771,6 +772,16 @@ export function MirrorStage(props: {
     set((current) => (Math.abs(current - next) < 0.5 ? current : next));
   };
 
+  // Where the card can actually go around the rail. A top or right rail near
+  // the safe top has no room above it; the slot then moves to another side or
+  // becomes a safe-area sheet, never a zero-height modal with a scrim.
+  const popoverSlot = derivePopoverSlot({
+    window: { width, height },
+    safeArea: insets,
+    rail: controlsRect,
+    inputDeck: trackpadDeck,
+  });
+
   const popoverCardStyle: ViewStyle = useMemo(() => {
     const bounds = layout.popoverBounds;
     const cardWidth = Math.min(360, Math.max(0, bounds.width - 32));
@@ -795,17 +806,46 @@ export function MirrorStage(props: {
     // extends past the safe top, in landscape or with the keyboard up. The
     // anchor uses the measured height, so a wrapped capsule at large type
     // never sits under the open card.
+    if (popoverSlot === null) {
+      // The mount gate refuses this opening, so this style is never drawn.
+      return { position: "absolute", left: 0, width: 0, maxHeight: 0 };
+    }
+    if (popoverSlot.kind === "sheet") {
+      const sheet = popoverSlot.rect;
+      return {
+        position: "absolute",
+        left: sheet.x,
+        top: sheet.y,
+        width: sheet.width,
+        maxHeight: sheet.height,
+      };
+    }
     // The card is anchored to the same rail rect the controls draw in, so it
     // cannot drift from its trigger, and it never grows past the safe top.
-    const anchorTop = controlsRect.y - 12;
+    const slot = popoverSlot.rect;
+    const slotWidth = Math.min(360, Math.max(0, slot.width - 32));
+    const left = Math.max(slot.x + 16, slot.x + (slot.width - slotWidth) / 2);
+    if (popoverSlot.placement === "above") {
+      return {
+        position: "absolute",
+        left,
+        width: slotWidth,
+        bottom: height - (slot.y + slot.height),
+        maxHeight: slot.height,
+      };
+    }
+    if (popoverSlot.placement === "below") {
+      return { position: "absolute", left, width: slotWidth, top: slot.y, maxHeight: slot.height };
+    }
+    const columnHeight = Math.min(slot.height, 520);
     return {
       position: "absolute",
-      left: Math.max(bounds.x + 16, bounds.x + (bounds.width - cardWidth) / 2),
-      bottom: height - controlsRect.y + 12,
-      width: cardWidth,
-      maxHeight: Math.max(0, anchorTop - Math.max(bounds.y, insets.top)),
+      left: slot.x + 16,
+      width: slotWidth,
+      top: slot.y + Math.max(0, (slot.height - columnHeight) / 2),
+      maxHeight: columnHeight,
     };
-  }, [layout, height, insets.top, controlsRect]);
+  }, [layout, height, insets, controlsRect, popoverSlot, trackpadDeck]);
 
   // The capsule shortcut keeps the conservative R1 policy (labels shown,
   // normal type scale) AND must prove from this pane's own width that the
@@ -838,7 +878,8 @@ export function MirrorStage(props: {
           },
         };
 
-  const panelReachable = isDeckPanelReachable(layout.deck);
+  const panelReachable =
+    layout.capsule.mode === "docked" ? isDeckPanelReachable(layout.deck) : popoverSlot !== null;
   const opening = openingRef.current;
   /**
    * The opening this render belongs to. Every closure below is bound to it:

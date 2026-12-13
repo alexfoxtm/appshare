@@ -12,6 +12,7 @@ import { describe, expect, test } from "vite-plus/test";
 import {
   deriveControlRail,
   deriveMirrorLayout,
+  derivePopoverSlot,
   floatingCapsuleBottom,
   isDeckPanelReachable,
   type MirrorControlRailInput,
@@ -915,5 +916,60 @@ describe("compact control rail", () => {
       capsule: { height: 168, width: 288 },
     });
     expect(deriveControlRail(input).kind).toBe("tuck");
+  });
+});
+
+describe("popover slot around the rail", () => {
+  const slot = (
+    rail: MirrorRect,
+    overrides: Partial<Parameters<typeof derivePopoverSlot>[0]> = {},
+  ) =>
+    derivePopoverSlot({
+      window: { width: 393, height: 852 },
+      safeArea: { top: 59, bottom: 34, left: 0, right: 0 },
+      rail,
+      ...overrides,
+    });
+
+  test("a top rail near the safe top moves the card below", () => {
+    const result = slot({ x: 16, y: 67, width: 361, height: 56 });
+    expect(result).toMatchObject({ kind: "card", placement: "below" });
+  });
+
+  test("a right column puts the card on its left", () => {
+    const result = slot(
+      { x: 1186, y: 8, width: 148, height: 884 },
+      {
+        window: { width: 1350, height: 900 },
+        safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      },
+    );
+    expect(result).toMatchObject({ kind: "card", placement: "left" });
+  });
+
+  test("a bottom rail keeps the card above it", () => {
+    const result = slot({ x: 16, y: 750, width: 361, height: 56 });
+    expect(result).toMatchObject({ kind: "card", placement: "above" });
+  });
+
+  test("a trackpad deck forces the safe-area sheet", () => {
+    const result = slot(
+      { x: 16, y: 750, width: 361, height: 56 },
+      {
+        inputDeck: { x: 0, y: 0, width: 393, height: 820 },
+      },
+    );
+    expect(result).toMatchObject({ kind: "sheet" });
+  });
+
+  test("a safe area too small for a card is unreachable", () => {
+    const result = slot(
+      { x: 16, y: 10, width: 100, height: 20 },
+      {
+        window: { width: 120, height: 90 },
+        safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      },
+    );
+    expect(result).toBeNull();
   });
 });
