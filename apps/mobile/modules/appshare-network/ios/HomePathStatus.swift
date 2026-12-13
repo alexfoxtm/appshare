@@ -5,7 +5,7 @@ import Foundation
 /// connection over. Only facts the decision really observed are carried:
 /// addresses are LAN literals for the local path, never a name, port, token or
 /// overlay address (the overlay is managed by AppShare Network).
-struct HomePathObservation: Equatable {
+struct HomePathObservation: Equatable, CustomStringConvertible {
     enum Kind: String {
         case local
         case overlay
@@ -27,7 +27,7 @@ struct HomePathObservation: Equatable {
     static func interfaceKind(_ lanKind: String) -> String {
         switch lanKind {
         case "wifi": return "wifi"
-        case "wiredEthernet": return "ethernet"
+        case "wiredEthernet", "ethernet": return "ethernet"
         default: return "unknown"
         }
     }

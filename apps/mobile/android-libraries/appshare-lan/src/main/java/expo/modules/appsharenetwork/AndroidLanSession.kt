@@ -93,7 +93,10 @@ internal object AndroidLanSession {
         val evidence = observed ?: return HomePathFacts.UNKNOWN
         return HomePathFacts.local(
           HomePathFacts.interfaceKind(if (evidence.wifi) "wifi" else "wiredEthernet"),
-          evidence.sources.firstOrNull()?.address?.hostAddress?.substringBefore('%'),
+          evidence.sources
+            .mapNotNull { it.address.hostAddress?.substringBefore('%') }
+            .sorted()
+            .firstOrNull(),
           endpoint.address.hostAddress?.substringBefore('%'),
         )
       }

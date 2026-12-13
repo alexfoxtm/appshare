@@ -276,7 +276,8 @@ function isNumericAddress(value: unknown): value is string {
 function parseAppSharePath(value: unknown): AppSharePathStatus {
   if (!isRecord(value)) return UNKNOWN_APP_SHARE_PATH;
   const kind = parsePathKind(value.kind);
-  const local = kind === "local";
+  const stale = value.stale === true;
+  const local = kind === "local" && !stale;
   const localAddress = value.localAddress;
   const peerAddress = value.peerAddress;
   return {
@@ -284,7 +285,7 @@ function parseAppSharePath(value: unknown): AppSharePathStatus {
     interface: parsePathInterface(value.interface),
     localAddress: local && isNumericAddress(localAddress) ? localAddress : null,
     peerAddress: local && isNumericAddress(peerAddress) ? peerAddress : null,
-    stale: value.stale === true,
+    stale,
   };
 }
 
