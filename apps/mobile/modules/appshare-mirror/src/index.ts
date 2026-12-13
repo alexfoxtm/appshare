@@ -51,6 +51,23 @@ export type {
 
 export type ShareTarget = "screen" | "window";
 
+/**
+ * How touches become Mac input. Direct Touch maps the finger itself and is
+ * the default; Touchpad moves a cursor with relative finger travel.
+ */
+export type MirrorInputMode = "directTouch" | "touchpad";
+
+/**
+ * The effective mode after native gating: `mode` is what the view will do,
+ * `requested` echoes the ask, and Touchpad is in `available` only with an
+ * armed full-display control grant.
+ */
+export type MirrorInputModeSnapshot = {
+  mode: MirrorInputMode;
+  requested: MirrorInputMode;
+  available: MirrorInputMode[];
+};
+
 export type RouteShareSelection =
   | { target: "macWindow" }
   | { target: "screen"; displayId?: string }
@@ -122,6 +139,17 @@ export type AppShareMirrorModule = {
     visible: boolean,
     revision: string,
   ) => Promise<void>;
+  /**
+   * Select the input mode for this exact owner, focus and revision. Never
+   * grants control: the resolved snapshot says what is effective. Absent
+   * from native builds without the capability.
+   */
+  setRouteInputMode?: (
+    owner: string,
+    focus: string,
+    mode: MirrorInputMode,
+    revision: string,
+  ) => Promise<MirrorInputModeSnapshot>;
   getConnectionState: () => Promise<ConnectionState>;
   getSources: () => Promise<Sources>;
   shareScreen: (opts?: { displayId?: string; control?: boolean }) => Promise<void>;
@@ -253,6 +281,8 @@ export function getAppShareMirror(): AppShareMirrorModule {
       invoke("stopRouteControl", [owner, focus, revision]),
     setRouteKeyboard: (owner, focus, visible, revision) =>
       invoke("setRouteKeyboard", [owner, focus, visible, revision]),
+    setRouteInputMode: (owner, focus, mode, revision) =>
+      invoke("setRouteInputMode", [owner, focus, mode, revision]),
     getConnectionState: () => invoke("getConnectionState"),
     getSources: () => invoke("getSources"),
     shareScreen: (opts) => invoke("shareScreen", [opts]),
@@ -319,6 +349,18 @@ export function isRouteControlAvailable(): boolean {
       typeof native?.stopRouteControl === "function" &&
       typeof native?.setRouteKeyboard === "function"
     );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether this native build implements input-mode selection; false keeps the
+ * UI on Direct Touch. The live grant is a separate gate in the snapshot.
+ */
+export function isMirrorInputModeAvailable(): boolean {
+  try {
+    return typeof optionalNativeModule()?.setRouteInputMode === "function";
   } catch {
     return false;
   }
@@ -447,11 +489,17 @@ export type ShareWindowOptions = { offerId: string; choiceId: string } | { windo
 
 /**
  * The documented module value: every call in §4.1–§4.3, the matching
- * getters, and `shareWindow` dispatching both window option shapes to the
- * corresponding native method (§4.3).
+ * getters, and `shareWindow` dispatching both window option shapes. The
+ * input-mode call is always present: an older native build rejects it.
  */
 export type AppShareMirrorApi = AppShareMirrorModule & {
   shareWindow: (opts: ShareWindowOptions) => Promise<void>;
+  setRouteInputMode: (
+    owner: string,
+    focus: string,
+    mode: MirrorInputMode,
+    revision: string,
+  ) => Promise<MirrorInputModeSnapshot>;
 };
 
 function bindAppShareMirror(): AppShareMirrorApi {
@@ -470,6 +518,10 @@ function bindAppShareMirror(): AppShareMirrorApi {
       "windowId" in opts
         ? api.shareWindowId({ windowId: opts.windowId })
         : api.shareWindowChoice({ offerId: opts.offerId, choiceId: opts.choiceId }),
+    // Always callable on the facade: a native build without the method
+    // rejects with the normalized error instead of a TypeError.
+    setRouteInputMode: (owner, focus, mode, revision) =>
+      invoke("setRouteInputMode", [owner, focus, mode, revision]),
   };
 }
 
