@@ -269,6 +269,8 @@ final class MirrorSession {
     admission: MirrorModuleLifecycle.Admission? = nil, routeAttempt: String? = nil
   ) -> Int {
     pendingStartOutcome = nil
+    inputFence.reset()
+    lastPointerPoint = nil
     return connectionOwner.withLock { owner in
       owner.startOutcome = nil
       owner.homeFailure = nil
@@ -1537,6 +1539,16 @@ final class MirrorSession {
   /// Bounded control write chain: an unbounded queue of held keys is a leak.
   private var controlWritesPending = 0
   private static let maxPendingControlWrites = 32
+  /// The mode-change fence over the ordered input queue; reset per connection.
+  private var inputFence = MirrorInputFence<PointerPress>()
+  /// The last pointer fraction that reached the wire, for the fence's balancing up.
+  private var lastPointerPoint: MirrorGeometry.Point?
+
+  /// One held pointer button: the lease that pressed it and the up that balances it.
+  private struct PointerPress: Equatable {
+    let lease: MirrorControlLease
+    let upAction: String
+  }
 
   /// What a revision identifies: the offer or decision, the presentation that
   /// shows it and the route that owns it. A change retires the old revision.
@@ -1831,9 +1843,60 @@ final class MirrorSession {
     let previous = inputMode
     inputMode = MirrorInputModeAvailability.effective(
       requested: requested, armed: controlInputArmed, singleWindow: singleWindow)
-    if inputMode != previous { liveViewHost?.inputModeChanged() }
+    if inputMode != previous {
+      fenceInput()
+      liveViewHost?.inputModeChanged()
+    }
     return MirrorInputModeAvailability.snapshot(
       requested: requested, armed: controlInputArmed, singleWindow: singleWindow)
+  }
+
+  /// A mode change is a fence for the input queue: edges still queued from
+  /// the old mode are dropped at their commit check, and a button that already
+  /// reached the wire is released exactly once under the lease that pressed it.
+  private func fenceInput() {
+    let owed = inputFence.modeChanged()
+    guard !owed.isEmpty else { return }
+    let at = lastPointerPoint ?? MirrorGeometry.Point(x: 0.5, y: 0.5)
+    for release in owed {
+      let lease = release.press.lease
+      guard controlWritesPending < Self.maxPendingControlWrites,
+        let payload = MirrorInput.pointer(
+          action: release.press.upAction, x: at.x, y: at.y
+        ).payload(scopedWindowSwitch: lease.controlScope)
+      else {
+        closeControlLink()
+        return
+      }
+      let ticket = inputFence.releaseTicket(key: release.key, press: release.press)
+      controlWritesPending += 1
+      let writeTicket = ControlWriteTicket()
+      let focus = controlFocus
+      let isAppActive: @MainActor () -> Bool = controlIsAppActive ?? { false }
+      var fenceRefused = false
+      enqueueWrite(
+        .input, payload: payload, focus: focus, isAppActive: isAppActive,
+        authorize: { session, committing in
+          guard session.inputFence.admits(ticket) else {
+            fenceRefused = true
+            return false
+          }
+          guard session.controlLease == lease, session.controlLeaseCurrent else { return false }
+          if committing {
+            session.inputFence.delivered(ticket)
+            writeTicket.once { session.controlWritesPending -= 1 }
+          }
+          return true
+        },
+        onRejected: { session in
+          writeTicket.once { session.controlWritesPending -= 1 }
+          if !fenceRefused, session.controlLease == lease { session.closeControlLink() }
+        },
+        onFailure: { session in
+          writeTicket.once { session.controlWritesPending -= 1 }
+          if session.controlEpoch == lease.epoch { session.closeControlLink() }
+        })
+    }
   }
 
   /// Show or hide the native keyboard for the exact mounted control view.
@@ -1961,6 +2024,29 @@ final class MirrorSession {
       guard case let .pointer(action, _, _) = event else { return false }
       return action == "leftUp" || action == "rightUp"
     }()
+    let pointer: (action: String, x: Double, y: Double)? = {
+      if case let .pointer(action, x, y) = event { return (action, x, y) }
+      return nil
+    }()
+    let press: PointerPress?
+    let fenceKind: MirrorInputFence<PointerPress>.Kind
+    switch pointer?.action {
+    case "leftDown":
+      press = PointerPress(lease: lease, upAction: "leftUp")
+      fenceKind = .down
+    case "rightDown":
+      press = PointerPress(lease: lease, upAction: "rightUp")
+      fenceKind = .down
+    case "leftUp", "rightUp":
+      press = PointerPress(lease: lease, upAction: pointer?.action ?? "")
+      fenceKind = .up
+    default:
+      press = nil
+      fenceKind = .other
+    }
+    let fenceTicket = inputFence.submit(
+      kind: fenceKind, key: press?.upAction ?? "", press: press)
+    var fenceRefused = false
     guard controlLease == lease, controlInputArmed, controlFocus != nil,
           balancing || (keyboardEpoch.map { $0 == self.keyboardEpoch } ?? true),
           let payload = event.payload(scopedWindowSwitch: lease.controlScope)
@@ -1990,6 +2076,10 @@ final class MirrorSession {
     enqueueWrite(
       .input, payload: payload, focus: focus, isAppActive: isAppActive,
       authorize: { session, committing in
+        guard session.inputFence.admits(fenceTicket) else {
+          fenceRefused = true
+          return false
+        }
         guard session.controlLease == lease, session.controlLeaseCurrent else { return false }
         if lease.singleWindow {
           guard session.windowList?.viewerModes?.singleWindow?.pictureScope == lease.controlScope
@@ -2008,6 +2098,8 @@ final class MirrorSession {
         if committing {
           if let key { session.owedKeyUps[key.usage] = key.down ? debt : nil }
           if isMove { session.controlMoveQueued = false }
+          session.inputFence.delivered(fenceTicket)
+          if let pointer { session.lastPointerPoint = MirrorGeometry.Point(x: pointer.x, y: pointer.y) }
           ticket.once { session.controlWritesPending -= 1 }
         }
         return true
@@ -2015,6 +2107,7 @@ final class MirrorSession {
       onRejected: { session in
         if isMove { session.controlMoveQueued = false }
         ticket.once { session.controlWritesPending -= 1 }
+        if fenceRefused { return }
         let owed = key.map { !$0.down && session.owedKeyUps[$0.usage] == debt } ?? false
         if session.controlLease == lease && (owed || releasingPointer) { session.closeControlLink() }
       },

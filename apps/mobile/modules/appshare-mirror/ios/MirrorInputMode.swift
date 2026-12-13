@@ -83,6 +83,8 @@ struct MirrorTrackpadInterpreter {
   private(set) var cursor: MirrorGeometry.Point?
 
   private var lastPoint: MirrorGeometry.Point?
+  /// Where this stroke first touched: slop is measured from here, never per sample.
+  private var startPoint: MirrorGeometry.Point?
   private var lastTime: Double = 0
   private var moved = false
   private var pressed = false
@@ -93,6 +95,9 @@ struct MirrorTrackpadInterpreter {
   private var twoMoved = false
   private var twoStart: Double = 0
   private var twoLifted = false
+  /// Each finger's own first contact, so opposite drifts still count as movement.
+  private var twoFirstStart: MirrorGeometry.Point?
+  private var twoSecondStart: MirrorGeometry.Point?
 
   /// Forget the cursor: a new picture, mode or authority owns new coordinates.
   mutating func reset() -> [MirrorTrackpadEvent] {
@@ -108,6 +113,7 @@ struct MirrorTrackpadInterpreter {
     let events = balance()
     seed(raw, picture: picture)
     lastPoint = raw
+    startPoint = raw
     lastTime = time
     moved = false
     pressed = false
@@ -115,6 +121,8 @@ struct MirrorTrackpadInterpreter {
     twoMoved = false
     twoLifted = false
     twoLast = nil
+    twoFirstStart = nil
+    twoSecondStart = nil
     return events
   }
 
@@ -128,7 +136,9 @@ struct MirrorTrackpadInterpreter {
     let delta = MirrorGeometry.Point(x: raw.x - previous.x, y: raw.y - previous.y)
     let dt = Swift.max(time - lastTime, Self.minInterval)
     lastTime = time
-    if hypot(delta.x, delta.y) > Self.tapSlop { moved = true }
+    // A run of small samples must not stay a tap: compare the whole travel.
+    if crossed(startPoint, raw) { moved = true }
+    if startPoint == nil { startPoint = raw }
     let from = cursor ?? clamp(raw, picture: picture)
     cursor = from
     let speed = hypot(delta.x, delta.y) / dt
@@ -168,15 +178,20 @@ struct MirrorTrackpadInterpreter {
       events.append(.pointer(action: "leftUp", fraction: at))
     }
     lastPoint = nil
+    startPoint = nil
     moved = false
     return events
   }
 
   /// A second finger landed: balance a drag, drop a pending tap, start scroll.
+  /// Both fingers are passed so each one's own travel from its own start can
+  /// disqualify the tap; the midpoint still drives the scroll.
   mutating func secondDown(
-    mid: MirrorGeometry.Point?, picture: MirrorGeometry.Size?, time: Double
+    first: MirrorGeometry.Point?, second: MirrorGeometry.Point?,
+    picture: MirrorGeometry.Size?, time: Double
   ) -> [MirrorTrackpadEvent] {
     let events = balance()
+    let mid = midpoint(first, second)
     lastPoint = nil
     moved = false
     twoActive = true
@@ -184,19 +199,25 @@ struct MirrorTrackpadInterpreter {
     twoMoved = false
     twoStart = time
     twoLifted = false
+    twoFirstStart = first
+    twoSecondStart = second
     if let mid { seed(mid, picture: picture) }
     return events
   }
 
   /// Two fingers moved: the midpoint travels, the cursor stays.
-  mutating func secondMove(mid: MirrorGeometry.Point?) -> [MirrorTrackpadEvent] {
-    guard twoActive, !twoLifted, let mid else { return [] }
+  mutating func secondMove(
+    first: MirrorGeometry.Point?, second: MirrorGeometry.Point?
+  ) -> [MirrorTrackpadEvent] {
+    guard twoActive, !twoLifted, let mid = midpoint(first, second) else { return [] }
     let previous = twoLast ?? mid
     twoLast = mid
     let dx = mid.x - previous.x
     let dy = mid.y - previous.y
-    if hypot(dx, dy) > Self.tapSlop { twoMoved = true }
-    guard twoMoved, let at = cursor else { return [] }
+    if crossed(twoFirstStart, first) || crossed(twoSecondStart, second) { twoMoved = true }
+    if twoFirstStart == nil { twoFirstStart = first }
+    if twoSecondStart == nil { twoSecondStart = second }
+    guard twoMoved, dx != 0 || dy != 0, let at = cursor else { return [] }
     return [.scroll(x: at.x, y: at.y, dx: dx, dy: dy)]
   }
 
@@ -209,11 +230,14 @@ struct MirrorTrackpadInterpreter {
   mutating func cancel() -> [MirrorTrackpadEvent] {
     let events = balance()
     lastPoint = nil
+    startPoint = nil
     moved = false
     twoActive = false
     twoLast = nil
     twoMoved = false
     twoLifted = false
+    twoFirstStart = nil
+    twoSecondStart = nil
     return events
   }
 
@@ -227,8 +251,23 @@ struct MirrorTrackpadInterpreter {
     twoLast = nil
     twoMoved = false
     twoLifted = false
+    twoFirstStart = nil
+    twoSecondStart = nil
     lastPoint = nil
     return events
+  }
+
+  /// Cumulative travel from the gesture start, never one sample's delta.
+  private func crossed(_ start: MirrorGeometry.Point?, _ current: MirrorGeometry.Point?) -> Bool {
+    guard let start, let current else { return false }
+    return hypot(current.x - start.x, current.y - start.y) > Self.tapSlop
+  }
+
+  private func midpoint(
+    _ first: MirrorGeometry.Point?, _ second: MirrorGeometry.Point?
+  ) -> MirrorGeometry.Point? {
+    guard let first, let second else { return nil }
+    return MirrorGeometry.Point(x: (first.x + second.x) / 2, y: (first.y + second.y) / 2)
   }
 
   private mutating func balance() -> [MirrorTrackpadEvent] {
@@ -261,5 +300,87 @@ struct MirrorTrackpadInterpreter {
   private func limit(_ pixels: Double?) -> Double {
     guard let pixels, pixels.isFinite, pixels > 0 else { return 1 - Self.edge }
     return Swift.min(1 - Self.edge, (pixels - 0.5) / pixels)
+  }
+}
+
+/// The mode-change fence in front of one connection's ordered input queue.
+///
+/// Every input event takes a `Ticket` when it is submitted and is checked
+/// again when it is about to reach the wire. A mode change bumps the
+/// generation, so events still queued from the old mode are dropped instead
+/// of arriving late. A button that already reached the wire is never
+/// stranded: `modeChanged` yields it exactly once, and its release is the
+/// only old-mode event still admitted.
+struct MirrorInputFence<Press: Equatable> {
+  enum Kind { case down, up, other }
+
+  struct Ticket {
+    fileprivate let generation: UInt64
+    fileprivate let kind: Kind
+    fileprivate let key: String
+    fileprivate let press: Press?
+    fileprivate let release: Bool
+  }
+
+  private var generation: UInt64 = 0
+  private var held: [String: Press] = [:]
+  private var heldOrder: [String] = []
+  private var releasing: Set<String> = []
+
+  func submit(kind: Kind, key: String = "", press: Press? = nil) -> Ticket {
+    Ticket(generation: generation, kind: kind, key: key, press: press, release: false)
+  }
+
+  /// The fence's own up for a press `modeChanged` returned.
+  func releaseTicket(key: String, press: Press) -> Ticket {
+    Ticket(generation: generation, kind: .up, key: key, press: press, release: true)
+  }
+
+  /// The commit check. False drops the event: a stale queued edge, or an up
+  /// whose down never reached the wire or is already released here.
+  func admits(_ ticket: Ticket) -> Bool {
+    if ticket.release { return held[ticket.key] == ticket.press }
+    guard ticket.generation == generation else { return false }
+    if ticket.kind == .up {
+      return held[ticket.key] == ticket.press && !releasing.contains(ticket.key)
+    }
+    return true
+  }
+
+  /// The event reached the wire.
+  mutating func delivered(_ ticket: Ticket) {
+    switch ticket.kind {
+    case .down:
+      guard let press = ticket.press, !ticket.key.isEmpty else { return }
+      if held[ticket.key] == nil { heldOrder.append(ticket.key) }
+      held[ticket.key] = press
+      releasing.remove(ticket.key)
+    case .up:
+      guard held[ticket.key] == ticket.press else { return }
+      held.removeValue(forKey: ticket.key)
+      heldOrder.removeAll { $0 == ticket.key }
+      releasing.remove(ticket.key)
+    case .other:
+      break
+    }
+  }
+
+  /// A mode change: drop what is queued, return every press still owed an up.
+  mutating func modeChanged() -> [(key: String, press: Press)] {
+    generation += 1
+    var owed: [(key: String, press: Press)] = []
+    for key in heldOrder {
+      guard let press = held[key], releasing.insert(key).inserted else { continue }
+      owed.append((key, press))
+    }
+    return owed
+  }
+
+  /// A new connection: nothing from the old one may be released into it.
+  mutating func reset() {
+    generation = 0
+    held.removeAll()
+    heldOrder.removeAll()
+    releasing.removeAll()
   }
 }

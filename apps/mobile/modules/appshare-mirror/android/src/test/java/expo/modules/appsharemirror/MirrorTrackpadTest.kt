@@ -89,8 +89,12 @@ class MirrorTrackpadTest {
     val trackpad = MirrorTrackpadInterpreter()
     trackpad.begin(point(0.5, 0.5), picture, 0.0)
     trackpad.hold(picture)
-    assertEquals(listOf("leftUp"), actions(trackpad.secondDown(point(0.5, 0.5), picture, 0.6)))
-    val scroll = trackpad.secondMove(point(0.55, 0.5)).first() as MirrorTrackpadEvent.Scroll
+    assertEquals(
+      listOf("leftUp"),
+      actions(trackpad.secondDown(point(0.5, 0.5), point(0.5, 0.5), picture, 0.6)),
+    )
+    val scroll =
+      trackpad.secondMove(point(0.55, 0.5), point(0.55, 0.5)).first() as MirrorTrackpadEvent.Scroll
     assertEquals(0.05, scroll.dx, 1e-9)
     assertEquals(0.0, scroll.dy, 1e-9)
     // The scroll is anchored on the cursor, not on the fingers.
@@ -102,7 +106,7 @@ class MirrorTrackpadTest {
   fun twoFingerTapIsTheSecondaryClick() {
     val trackpad = MirrorTrackpadInterpreter()
     trackpad.begin(point(0.4, 0.4), picture, 0.0)
-    trackpad.secondDown(point(0.6, 0.5), picture, 0.1)
+    trackpad.secondDown(point(0.55, 0.5), point(0.65, 0.5), picture, 0.1)
     trackpad.partialLift()
     val events = trackpad.end(point(0.5, 0.5), picture, 0.2)
     assertEquals(listOf("rightDown", "rightUp"), actions(events))
@@ -113,8 +117,8 @@ class MirrorTrackpadTest {
   fun aMovingTwoFingerStrokeIsNeverAClick() {
     val trackpad = MirrorTrackpadInterpreter()
     trackpad.begin(point(0.4, 0.4), picture, 0.0)
-    trackpad.secondDown(point(0.6, 0.5), picture, 0.1)
-    trackpad.secondMove(point(0.65, 0.5))
+    trackpad.secondDown(point(0.55, 0.5), point(0.65, 0.5), picture, 0.1)
+    trackpad.secondMove(point(0.6, 0.5), point(0.7, 0.5))
     assertTrue(actions(trackpad.end(point(0.5, 0.5), picture, 0.2)).isEmpty())
   }
 
@@ -125,10 +129,37 @@ class MirrorTrackpadTest {
     sent += actions(trackpad.begin(point(0.5, 0.5), picture, 0.0))
     sent += actions(trackpad.hold(picture))
     sent += actions(trackpad.move(point(0.55, 0.5), picture, 1.0))
-    sent += actions(trackpad.secondDown(point(0.5, 0.5), picture, 1.1))
-    sent += actions(trackpad.secondMove(point(0.5, 0.6)))
+    sent += actions(trackpad.secondDown(point(0.5, 0.5), point(0.5, 0.5), picture, 1.1))
+    sent += actions(trackpad.secondMove(point(0.45, 0.6), point(0.55, 0.6)))
     sent += actions(trackpad.end(point(0.5, 0.6), picture, 1.2))
     assertEquals(sent.count { it == "leftDown" }, sent.count { it == "leftUp" })
+  }
+
+  @Test
+  fun oneFingerSmallSamplesThatSumPastTheSlopAreNotATap() {
+    val trackpad = MirrorTrackpadInterpreter()
+    trackpad.begin(point(0.5, 0.5), picture, 0.0)
+    val step = MirrorTrackpadInterpreter.TAP_SLOP * 0.6
+    repeat(3) { index ->
+      trackpad.move(point(0.5 + step * (index + 1), 0.5), picture, index + 1.0)
+    }
+    // Every sample is under the slop; the whole travel from the start is not.
+    assertTrue(actions(trackpad.end(point(0.5 + step * 3, 0.5), picture, 5.0)).isEmpty())
+  }
+
+  @Test
+  fun twoFingersDriftingApartSumPastTheSlop() {
+    val trackpad = MirrorTrackpadInterpreter()
+    trackpad.begin(point(0.5, 0.5), picture, 0.0)
+    trackpad.secondDown(point(0.4, 0.5), point(0.6, 0.5), picture, 0.1)
+    val step = MirrorTrackpadInterpreter.TAP_SLOP * 0.6
+    // Opposite drifts keep the midpoint still while each finger travels.
+    repeat(3) { index ->
+      val drift = step * (index + 1)
+      trackpad.secondMove(point(0.4 - drift, 0.5), point(0.6 + drift, 0.5))
+    }
+    trackpad.partialLift()
+    assertTrue(actions(trackpad.end(point(0.5, 0.5), picture, 0.2)).isEmpty())
   }
 
   @Test

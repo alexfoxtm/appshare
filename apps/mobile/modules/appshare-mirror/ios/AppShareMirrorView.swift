@@ -1146,8 +1146,9 @@ final class AppShareMirrorView: ExpoView {
     case 2 where trackpadActive:
       guard let picture else { return true }
       cancelTrackpadHold()
+      let points = trackpadPoints()
       sendTrackpad(trackpad.secondDown(
-        mid: trackpadMidpoint(), picture: picture, time: time))
+        first: points.first, second: points.second, picture: picture, time: time))
       return true
     case 3... where trackpadActive:
       discardTrackpad()
@@ -1166,7 +1167,8 @@ final class AppShareMirrorView: ExpoView {
       sendTrackpad(trackpad.move(
         raw: frameFraction(at: point(touch), picture: picture), picture: picture, time: time))
     case 2:
-      sendTrackpad(trackpad.secondMove(mid: trackpadMidpoint()))
+      let points = trackpadPoints()
+      sendTrackpad(trackpad.secondMove(first: points.first, second: points.second))
     default:
       break
     }
@@ -1186,14 +1188,14 @@ final class AppShareMirrorView: ExpoView {
     trackpadActive = false
   }
 
-  private func trackpadMidpoint() -> MirrorGeometry.Point? {
-    guard let picture else { return nil }
-    let points = activeTouches.keys.prefix(2).compactMap {
+  /// Both fingers in frame fractions: the midpoint drives scroll, and each
+  /// finger's own travel from its own start disqualifies a two-finger tap.
+  private func trackpadPoints() -> (first: MirrorGeometry.Point?, second: MirrorGeometry.Point?) {
+    guard let picture else { return (nil, nil) }
+    let points = activeTouches.keys.prefix(2).map {
       frameFraction(at: point($0), picture: picture)
     }
-    guard points.count == 2 else { return nil }
-    return MirrorGeometry.Point(
-      x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2)
+    return (points.first ?? nil, points.count > 1 ? points[1] : nil)
   }
 
   private func scheduleTrackpadHold() {

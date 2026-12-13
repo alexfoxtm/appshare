@@ -12,7 +12,9 @@ struct MirrorTrackpadProbe {
     clamps()
     dragBalance()
     secondaryClick()
-    print("MIRROR INPUT MODE PROBE: gating, travel, clamp, balance passed")
+    cumulativeSlop()
+    modeFence()
+    print("MIRROR INPUT MODE PROBE: gating, travel, clamp, balance, slop, fence passed")
   }
 
   private static func fraction(_ x: Double, _ y: Double) -> MirrorGeometry.Point {
@@ -116,17 +118,72 @@ struct MirrorTrackpadProbe {
     let picture = MirrorGeometry.Size(width: 100, height: 100)
     var trackpad = MirrorTrackpadInterpreter()
     _ = trackpad.begin(raw: fraction(0.4, 0.4), picture: picture, time: 0)
-    _ = trackpad.secondDown(mid: fraction(0.6, 0.5), picture: picture, time: 0.1)
+    _ = trackpad.secondDown(
+      first: fraction(0.55, 0.5), second: fraction(0.65, 0.5), picture: picture, time: 0.1)
     trackpad.partialLift()
     let tap = trackpad.end(raw: fraction(0.5, 0.5), picture: picture, time: 0.2)
     precondition(pointerActions(tap) == ["rightDown", "rightUp"])
 
     _ = trackpad.begin(raw: fraction(0.4, 0.4), picture: picture, time: 1)
-    _ = trackpad.secondDown(mid: fraction(0.6, 0.5), picture: picture, time: 1.1)
-    let scroll = trackpad.secondMove(mid: fraction(0.65, 0.5))
+    _ = trackpad.secondDown(
+      first: fraction(0.55, 0.5), second: fraction(0.65, 0.5), picture: picture, time: 1.1)
+    let scroll = trackpad.secondMove(first: fraction(0.6, 0.5), second: fraction(0.7, 0.5))
     guard case let .scroll(x, y, dx, dy) = scroll.first else { fatalError("no scroll") }
     precondition(abs(dx - 0.05) < 1e-9 && abs(dy) < 1e-9)
     precondition(abs(x - 0.4) < 1e-9 && abs(y - 0.4) < 1e-9)
     precondition(pointerActions(trackpad.end(raw: fraction(0.5, 0.5), picture: picture, time: 1.2)).isEmpty)
+  }
+
+  /// Every sample under the slop, the sum over it: still a drag, not a tap.
+  private static func cumulativeSlop() {
+    let picture = MirrorGeometry.Size(width: 100, height: 100)
+    let step = MirrorTrackpadInterpreter.tapSlop * 0.6
+    var one = MirrorTrackpadInterpreter()
+    _ = one.begin(raw: fraction(0.5, 0.5), picture: picture, time: 0)
+    for index in 1...3 {
+      _ = one.move(
+        raw: fraction(0.5 + step * Double(index), 0.5), picture: picture, time: Double(index))
+    }
+    precondition(
+      pointerActions(one.end(raw: fraction(0.5 + step * 3, 0.5), picture: picture, time: 5))
+        .isEmpty)
+
+    var two = MirrorTrackpadInterpreter()
+    _ = two.begin(raw: fraction(0.5, 0.5), picture: picture, time: 0)
+    _ = two.secondDown(
+      first: fraction(0.4, 0.5), second: fraction(0.6, 0.5), picture: picture, time: 0.1)
+    for index in 1...3 {
+      let drift = step * Double(index)
+      _ = two.secondMove(
+        first: fraction(0.4 - drift, 0.5), second: fraction(0.6 + drift, 0.5))
+    }
+    two.partialLift()
+    precondition(
+      pointerActions(two.end(raw: fraction(0.5, 0.5), picture: picture, time: 0.2)).isEmpty)
+  }
+
+  /// A mode change drops queued edges and releases a delivered press once.
+  private static func modeFence() {
+    var fence = MirrorInputFence<String>()
+    let down = fence.submit(kind: .down, key: "leftUp", press: "press-A")
+    let move = fence.submit(kind: .other)
+    precondition(fence.admits(down))
+    fence.delivered(down)
+    precondition(fence.admits(move))
+    let owed = fence.modeChanged()
+    precondition(owed.count == 1 && owed[0].key == "leftUp" && owed[0].press == "press-A")
+    precondition(!fence.admits(move))
+    precondition(fence.modeChanged().isEmpty)
+
+    let release = fence.releaseTicket(key: "leftUp", press: "press-A")
+    precondition(fence.admits(release))
+    precondition(!fence.admits(fence.submit(kind: .up, key: "leftUp", press: "press-A")))
+    fence.delivered(release)
+    precondition(!fence.admits(fence.submit(kind: .up, key: "leftUp", press: "press-A")))
+
+    var fresh = MirrorInputFence<String>()
+    let queued = fresh.submit(kind: .down, key: "leftUp", press: "press-B")
+    precondition(fresh.modeChanged().isEmpty)
+    precondition(!fresh.admits(queued))
   }
 }

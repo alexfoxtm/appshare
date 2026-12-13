@@ -958,6 +958,25 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (mode == MirrorInputMode.DIRECT_TOUCH) trackpad.reset()
   }
 
+  /**
+   * The one pointer-to-frame conversion every Touchpad path uses: down, move,
+   * up and both midpoints. The raw event is view-space dp; the interpreter
+   * only ever sees frame fractions, exactly like the Swift side.
+   */
+  private fun trackpadFraction(
+    event: MotionEvent, index: Int, picture: MirrorGeometry.Size?,
+  ): MirrorGeometry.Point? = picture?.let {
+    MirrorGeometry.frameFraction(pointerIndex(event, index), pane, it, zoom, pan)
+  }
+
+  /** Both fingers in frame fractions: the midpoint drives scroll, each start the slop. */
+  private fun trackpadPoints(
+    event: MotionEvent, picture: MirrorGeometry.Size?,
+  ): Pair<MirrorGeometry.Point?, MirrorGeometry.Point?> {
+    if (picture == null || event.pointerCount < 2) return null to null
+    return trackpadFraction(event, 0, picture) to trackpadFraction(event, 1, picture)
+  }
+
   /** Consumes the event when the Touchpad owns it. */
   private fun handleTrackpad(event: MotionEvent, time: Double): Boolean {
     val picture = picture
@@ -968,17 +987,15 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         if (!canStartTrackpad) return false
         trackpadActive = true
         trackpadLease = lease
-        val raw = picture?.let {
-          MirrorGeometry.frameFraction(pointerIndex(event, 0), pane, it, zoom, pan)
-        }
-        sendTrackpad(trackpad.begin(raw, picture, time))
+        sendTrackpad(trackpad.begin(trackpadFraction(event, 0, picture), picture, time))
         scheduleTrackpadHold()
         return true
       }
       MotionEvent.ACTION_POINTER_DOWN -> {
         if (event.pointerCount == 2) {
           cancelTrackpadHold()
-          sendTrackpad(trackpad.secondDown(twoFingerMid(event, picture), picture, time))
+          val (first, second) = trackpadPoints(event, picture)
+          sendTrackpad(trackpad.secondDown(first, second, picture, time))
         } else {
           discardTrackpad()
         }
@@ -986,8 +1003,11 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       }
       MotionEvent.ACTION_MOVE -> {
         when (event.pointerCount) {
-          1 -> sendTrackpad(trackpad.move(pointerIndex(event, 0), picture, time))
-          2 -> sendTrackpad(trackpad.secondMove(twoFingerMid(event, picture)))
+          1 -> sendTrackpad(trackpad.move(trackpadFraction(event, 0, picture), picture, time))
+          2 -> {
+            val (first, second) = trackpadPoints(event, picture)
+            sendTrackpad(trackpad.secondMove(first, second))
+          }
           else -> Unit
         }
         return true
@@ -997,10 +1017,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         return true
       }
       MotionEvent.ACTION_UP -> {
-        val raw = picture?.let {
-          MirrorGeometry.frameFraction(pointerIndex(event, 0), pane, it, zoom, pan)
-        }
-        sendTrackpad(trackpad.end(raw, picture, time))
+        sendTrackpad(trackpad.end(trackpadFraction(event, 0, picture), picture, time))
         cancelTrackpadHold()
         trackpadLease = null
         trackpadActive = false
@@ -1013,15 +1030,6 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       }
     }
     return false
-  }
-
-  private fun twoFingerMid(
-    event: MotionEvent, picture: MirrorGeometry.Size?,
-  ): MirrorGeometry.Point? {
-    if (picture == null || event.pointerCount < 2) return null
-    val first = MirrorGeometry.frameFraction(pointerIndex(event, 0), pane, picture, zoom, pan) ?: return null
-    val second = MirrorGeometry.frameFraction(pointerIndex(event, 1), pane, picture, zoom, pan) ?: return null
-    return MirrorGeometry.Point((first.x + second.x) / 2, (first.y + second.y) / 2)
   }
 
   private fun scheduleTrackpadHold() {

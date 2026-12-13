@@ -81,6 +81,8 @@ class MirrorTrackpadInterpreter {
     private set
 
   private var lastPoint: MirrorGeometry.Point? = null
+  /** Where this stroke first touched: slop is measured from here, never per sample. */
+  private var startPoint: MirrorGeometry.Point? = null
   private var lastTime = 0.0
   private var moved = false
   private var pressed = false
@@ -91,6 +93,9 @@ class MirrorTrackpadInterpreter {
   private var twoMoved = false
   private var twoStart = 0.0
   private var twoLifted = false
+  /** Each finger's own first contact, so opposite drifts still count as movement. */
+  private var twoFirstStart: MirrorGeometry.Point? = null
+  private var twoSecondStart: MirrorGeometry.Point? = null
 
   /** Forget the cursor: a new picture, mode or authority owns new coordinates. */
   fun reset(): List<MirrorTrackpadEvent> {
@@ -106,6 +111,7 @@ class MirrorTrackpadInterpreter {
     val events = balance()
     seed(raw, picture)
     lastPoint = raw
+    startPoint = raw
     lastTime = time
     moved = false
     pressed = false
@@ -113,6 +119,8 @@ class MirrorTrackpadInterpreter {
     twoMoved = false
     twoLifted = false
     twoLast = null
+    twoFirstStart = null
+    twoSecondStart = null
     return events
   }
 
@@ -126,7 +134,9 @@ class MirrorTrackpadInterpreter {
     val delta = MirrorGeometry.Point(raw.x - previous.x, raw.y - previous.y)
     val dt = (time - lastTime).coerceAtLeast(MIN_INTERVAL)
     lastTime = time
-    if (hypot(delta.x, delta.y) > TAP_SLOP) moved = true
+    // A run of small samples must not stay a tap: compare the whole travel.
+    if (crossed(startPoint, raw)) moved = true
+    if (startPoint == null) startPoint = raw
     val from = cursor ?: clamp(raw, picture).also { cursor = it }
     val speed = hypot(delta.x, delta.y) / dt
     val scale = TRAVEL * boost(speed)
@@ -170,15 +180,22 @@ class MirrorTrackpadInterpreter {
       events += MirrorTrackpadEvent.Pointer("leftUp", at)
     }
     lastPoint = null
+    startPoint = null
     moved = false
     return events
   }
 
-  /** A second finger landed: balance a drag, drop a pending tap, start scroll. */
+  /**
+   * A second finger landed: balance a drag, drop a pending tap, start scroll.
+   * Both fingers are passed so each one's own travel from its own start can
+   * disqualify the tap; the midpoint still drives the scroll.
+   */
   fun secondDown(
-    mid: MirrorGeometry.Point?, picture: MirrorGeometry.Size?, time: Double,
+    first: MirrorGeometry.Point?, second: MirrorGeometry.Point?,
+    picture: MirrorGeometry.Size?, time: Double,
   ): List<MirrorTrackpadEvent> {
     val events = balance()
+    val mid = midpoint(first, second)
     lastPoint = null
     moved = false
     twoActive = true
@@ -186,19 +203,24 @@ class MirrorTrackpadInterpreter {
     twoMoved = false
     twoStart = time
     twoLifted = false
+    twoFirstStart = first
+    twoSecondStart = second
     if (mid != null) seed(mid, picture)
     return events
   }
 
   /** Two fingers moved: the midpoint travels, the cursor stays. */
-  fun secondMove(mid: MirrorGeometry.Point?): List<MirrorTrackpadEvent> {
-    if (!twoActive || twoLifted || mid == null) return emptyList()
+  fun secondMove(first: MirrorGeometry.Point?, second: MirrorGeometry.Point?): List<MirrorTrackpadEvent> {
+    if (!twoActive || twoLifted) return emptyList()
+    val mid = midpoint(first, second) ?: return emptyList()
     val previous = twoLast ?: mid
     twoLast = mid
     val dx = mid.x - previous.x
     val dy = mid.y - previous.y
-    if (hypot(dx, dy) > TAP_SLOP) twoMoved = true
-    if (!twoMoved) return emptyList()
+    if (crossed(twoFirstStart, first) || crossed(twoSecondStart, second)) twoMoved = true
+    if (twoFirstStart == null) twoFirstStart = first
+    if (twoSecondStart == null) twoSecondStart = second
+    if (!twoMoved || (dx == 0.0 && dy == 0.0)) return emptyList()
     val at = cursor ?: return emptyList()
     return listOf(MirrorTrackpadEvent.Scroll(at.x, at.y, dx, dy))
   }
@@ -212,11 +234,14 @@ class MirrorTrackpadInterpreter {
   fun cancel(): List<MirrorTrackpadEvent> {
     val events = balance()
     lastPoint = null
+    startPoint = null
     moved = false
     twoActive = false
     twoLast = null
     twoMoved = false
     twoLifted = false
+    twoFirstStart = null
+    twoSecondStart = null
     return events
   }
 
@@ -231,8 +256,21 @@ class MirrorTrackpadInterpreter {
     twoLast = null
     twoMoved = false
     twoLifted = false
+    twoFirstStart = null
+    twoSecondStart = null
     lastPoint = null
     return events
+  }
+
+  /** Cumulative travel from the gesture start, never one sample's delta. */
+  private fun crossed(start: MirrorGeometry.Point?, current: MirrorGeometry.Point?): Boolean {
+    if (start == null || current == null) return false
+    return hypot(current.x - start.x, current.y - start.y) > TAP_SLOP
+  }
+
+  private fun midpoint(first: MirrorGeometry.Point?, second: MirrorGeometry.Point?): MirrorGeometry.Point? {
+    if (first == null || second == null) return null
+    return MirrorGeometry.Point((first.x + second.x) / 2, (first.y + second.y) / 2)
   }
 
   private fun balance(): List<MirrorTrackpadEvent> {
@@ -264,5 +302,79 @@ class MirrorTrackpadInterpreter {
   private fun limit(pixels: Double?): Double {
     if (pixels == null || !pixels.isFinite() || pixels <= 0.0) return 1.0 - EDGE
     return min(1.0 - EDGE, (pixels - 0.5) / pixels).coerceAtLeast(0.0)
+  }
+}
+
+/**
+ * The mode-change fence in front of one connection's ordered input queue.
+ *
+ * Every input event takes a [Ticket] when it is submitted and is checked
+ * again when it is about to reach the wire. A mode change bumps the
+ * generation, so events still queued from the old mode are dropped instead
+ * of arriving late. A button that already reached the wire is never
+ * stranded: [modeChanged] yields it exactly once, and its release is the
+ * only old-mode event still admitted.
+ */
+class MirrorInputFence<P> {
+  enum class Kind { DOWN, UP, OTHER }
+
+  class Ticket<P> internal constructor(
+    internal val generation: Long,
+    internal val kind: Kind,
+    internal val key: String,
+    internal val press: P?,
+    internal val release: Boolean,
+  )
+
+  private var generation = 0L
+  private val held = LinkedHashMap<String, P>()
+  private val releasing = HashSet<String>()
+
+  fun submit(kind: Kind, key: String = "", press: P? = null): Ticket<P> =
+    Ticket(generation, kind, key, press, release = false)
+
+  /** The fence's own up for a press [modeChanged] returned. */
+  fun releaseTicket(key: String, press: P): Ticket<P> =
+    Ticket(generation, Kind.UP, key, press, release = true)
+
+  /**
+   * The commit check. False drops the event: a stale queued edge, or an up
+   * whose down never reached the wire or is already released here.
+   */
+  fun admits(ticket: Ticket<P>): Boolean = when {
+    ticket.release -> held[ticket.key] == ticket.press
+    ticket.generation != generation -> false
+    ticket.kind == Kind.UP -> held[ticket.key] == ticket.press && ticket.key !in releasing
+    else -> true
+  }
+
+  /** The event reached the wire. */
+  fun delivered(ticket: Ticket<P>) {
+    when (ticket.kind) {
+      Kind.DOWN -> if (ticket.press != null && ticket.key.isNotEmpty()) {
+        held[ticket.key] = ticket.press
+        releasing.remove(ticket.key)
+      }
+      Kind.UP -> if (held[ticket.key] == ticket.press) {
+        held.remove(ticket.key)
+        releasing.remove(ticket.key)
+      }
+      Kind.OTHER -> Unit
+    }
+  }
+
+  /** A mode change: drop what is queued, return every press still owed an up. */
+  fun modeChanged(): List<Pair<String, P>> {
+    generation += 1
+    val owed = ArrayList<Pair<String, P>>(held.size)
+    for ((key, press) in held) if (releasing.add(key)) owed += key to press
+    return owed
+  }
+
+  /** A new connection: nothing from the old one may be released into it. */
+  fun reset() {
+    generation = 0
+    held.clear()
+    releasing.clear()
   }
 }

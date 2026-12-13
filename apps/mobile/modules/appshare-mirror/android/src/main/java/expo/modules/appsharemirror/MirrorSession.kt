@@ -337,6 +337,13 @@ class MirrorSession internal constructor(
   private var controlWrites = 0
   /** Latched on Main while one lease retirement is being published. */
   private var controlRetiring = false
+  /** The mode-change fence over the async input queue; reset per connection. */
+  private val inputFence = MirrorInputFence<PointerPress>()
+  /** The last pointer fraction that reached the wire, for the fence's balancing up. */
+  private var lastPointerPoint: MirrorGeometry.Point? = null
+
+  /** One held pointer button: the lease that pressed it and the up that balances it. */
+  private data class PointerPress(val lease: MirrorControlLease, val upAction: String)
 
   /** The revision the decoder stamps on a unit when it is admitted to the codec. */
   internal val controlRenderRevision: Long get() = controlRevision
@@ -1662,11 +1669,66 @@ class MirrorSession internal constructor(
           inputMode = next
           applied = next
           notify = onControlInputMode
+          fenceInputLocked()
         }
         MirrorInputMode.snapshot(requested, armed, singleWindow)
       }
     } finally {
       applied?.let { next -> notify?.invoke(next) }
+    }
+  }
+
+  /**
+   * A mode change is a fence for the input queue: edges still queued from the
+   * old mode are dropped at their commit check, and a button that already
+   * reached the wire is released exactly once under the lease that pressed it.
+   */
+  private fun fenceInputLocked() {
+    val owed = inputFence.modeChanged()
+    if (owed.isEmpty()) return
+    val at = lastPointerPoint
+    for ((key, press) in owed) {
+      val lease = press.lease
+      if (at == null || controlWrites >= MAX_CONTROL_WRITES) {
+        closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
+        return
+      }
+      val payload = try {
+        MirrorControlEvent.Pointer(press.upAction, at.x, at.y).payload(lease.scope)
+      } catch (_: IllegalArgumentException) {
+        closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
+        return
+      }
+      val ticket = inputFence.releaseTicket(key, press)
+      var fenceRefused = false
+      controlWrites += 1
+      val queued = enqueueWriteLocked(
+        MirrorWireKind.INPUT, payload,
+        authorize = { committing ->
+          if (!inputFence.admits(ticket)) {
+            fenceRefused = true
+            false
+          } else if (!leaseCurrentLocked(lease)) {
+            false
+          } else {
+            if (committing) inputFence.delivered(ticket)
+            true
+          }
+        },
+        onFailure = { closeConnectionLocked(lease.owner, "refused", failure = error("notOffered")) },
+        onSkipped = {
+          if (!fenceRefused && publishedLease === lease) {
+            closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
+          }
+        },
+        onFinished = { controlWrites -= 1 },
+      )
+      if (!queued) {
+        controlWrites -= 1
+        if (publishedLease === lease) {
+          closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
+        }
+      }
     }
   }
 
@@ -1998,6 +2060,20 @@ class MirrorSession internal constructor(
       revokeControl(lease)
       return
     }
+    val pointer = event as? MirrorControlEvent.Pointer
+    val press = when (pointer?.action) {
+      "leftDown" -> PointerPress(lease, "leftUp")
+      "rightDown" -> PointerPress(lease, "rightUp")
+      "leftUp", "rightUp" -> PointerPress(lease, pointer.action)
+      else -> null
+    }
+    val fenceKind = when (pointer?.action) {
+      "leftDown", "rightDown" -> MirrorInputFence.Kind.DOWN
+      "leftUp", "rightUp" -> MirrorInputFence.Kind.UP
+      else -> MirrorInputFence.Kind.OTHER
+    }
+    val fenceTicket = inputFence.submit(fenceKind, press?.upAction ?: "", press)
+    var fenceRefused = false
     if (move) controlMoveInFlight = true
     controlWrites += 1
     scope.launch(Dispatchers.Main) {
@@ -2018,10 +2094,23 @@ class MirrorSession internal constructor(
         }
         val queued = enqueueWriteLocked(
           MirrorWireKind.INPUT, payload,
-          authorize = { leaseCurrentLocked(lease) && (!gated || current()) },
+          authorize = { committing ->
+            if (!inputFence.admits(fenceTicket)) {
+              fenceRefused = true
+              false
+            } else if (!leaseCurrentLocked(lease) || (gated && !current())) {
+              false
+            } else {
+              if (committing) {
+                inputFence.delivered(fenceTicket)
+                pointer?.let { lastPointerPoint = MirrorGeometry.Point(it.x, it.y) }
+              }
+              true
+            }
+          },
           onFailure = { closeConnectionLocked(lease.owner, "refused", failure = error("notOffered")) },
           onSkipped = {
-            if (release && publishedLease === lease) {
+            if (!fenceRefused && release && publishedLease === lease) {
               closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
             }
           },
@@ -2511,6 +2600,8 @@ class MirrorSession internal constructor(
   }
 
   private fun advanceConnectEpoch() {
+    inputFence.reset()
+    lastPointerPoint = null
     routeOwner = null
     // A new owner is a new presentation: no revision, focus or consumed identity survives it.
     controlPresentationRevision = null
