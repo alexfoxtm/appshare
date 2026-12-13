@@ -59,6 +59,8 @@ export function useMirrorZoomAccess({
   const live = useRef<Mount | null>(null);
   const [viewport, setViewport] = useState<Viewport | null>(null);
   const latest = useRef<Viewport | null>(null);
+  /** The last reported picture size; a transient null during a gesture must not erase the letterbox geometry. */
+  const lastPicture = useRef<{ width: number; height: number } | null>(null);
   const request = useRef(0);
   const controls = useMemo(() => ({ busy }), [busy]);
   const enabled = useRef(controls);
@@ -100,6 +102,7 @@ export function useMirrorZoomAccess({
 
   function record(next: Viewport) {
     if (!current()) return;
+    if (next.picture.width > 0 && next.picture.height > 0) lastPicture.current = next.picture;
     if (!next.pictureReady || next.gesture !== "idle") {
       request.current++;
       if (latest.current !== null) {
@@ -177,7 +180,9 @@ export function useMirrorZoomAccess({
     mounted: owned,
     ref,
     // The native picture size, for the controls rail's letterbox bands.
-    picture: viewport?.picture ?? null,
+    picture: lastPicture.current,
+    /** Current magnification; above 1 the picture covers the pane. */
+    scale: viewport?.zoom ?? 1,
     available,
     fitAvailable,
     fitLabel,

@@ -855,6 +855,57 @@ describe("compact control rail", () => {
     if (rail.kind === "rail") expect(overlap(rail.rect, input.inputDeck!)).toBe(false);
   });
 
+  test("a portrait book row stays on one side of the vertical crease", () => {
+    const input = base({
+      window: { width: 393, height: 852 },
+      hinge: { orientation: "vertical", bent: null, rect: { x: 150, y: 0, width: 8, height: 852 } },
+      pane: { x: 0, y: 59, width: 393, height: 759 },
+    });
+    const rail = deriveControlRail(input);
+    expect(rail.kind).toBe("rail");
+    if (rail.kind !== "rail") return;
+    expect(rail.rect.x).toBeGreaterThanOrEqual(0);
+    expect(rail.rect.x + rail.rect.width).toBeLessThanOrEqual(150);
+  });
+
+  test("at Fill the picture covers the pane, so no bottom rail is claimed", () => {
+    expect(deriveControlRail(base({ zoom: 2 })).kind).toBe("tuck");
+  });
+
+  test("a partially overlapping trackpad deck clips the right column", () => {
+    const input = base({
+      window: { width: 1350, height: 900 },
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      hinge: { orientation: "vertical", bent: null, rect: { x: 674, y: 0, width: 8, height: 900 } },
+      pane: { x: 0, y: 0, width: 1350, height: 900 },
+      capsule: { height: 44, width: 400 },
+      inputDeck: { x: 700, y: 300, width: 60, height: 200 },
+    });
+    const rail = deriveControlRail(input);
+    expect(rail.kind).toBe("rail");
+    // Whatever free part survives, the column never overlaps the deck.
+    if (rail.kind === "rail") expect(overlap(rail.rect, input.inputDeck!)).toBe(false);
+  });
+
+  test("the column uses its own measured height, not the row's", () => {
+    const wide = base({
+      window: { width: 1350, height: 900 },
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      hinge: { orientation: "vertical", bent: null, rect: { x: 674, y: 0, width: 8, height: 900 } },
+      pane: { x: 0, y: 0, width: 1350, height: 900 },
+      capsule: { height: 44, width: 400, columnHeight: 880 },
+    });
+    expect(deriveControlRail(wide).kind).toBe("tuck");
+    const fits = base({
+      window: { width: 1350, height: 900 },
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      hinge: { orientation: "vertical", bent: null, rect: { x: 674, y: 0, width: 8, height: 900 } },
+      pane: { x: 0, y: 0, width: 1350, height: 900 },
+      capsule: { height: 44, width: 400, columnHeight: 200 },
+    });
+    expect(deriveControlRail(fits).kind).toBe("rail");
+  });
+
   test("an accessibility-sized capsule tucks rather than crowding the picture", () => {
     // A narrow pane whose bands are shorter than three wrapped rows.
     const input = base({

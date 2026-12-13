@@ -425,8 +425,8 @@ const RAIL_EDGE = 8;
 const RAIL_GAP = 8;
 /** One column of labelled chips (the Disconnect chip plus side padding). */
 const RAIL_COLUMN_WIDTH = 148;
-/** The tucked handle's target. */
-const RAIL_TUCK_SIZE = 44;
+/** The tucked handle's target: Android's 48 dp minimum, a comfortable iOS target. */
+const RAIL_TUCK_SIZE = 48;
 
 /**
  * Where the compact controls sit: one group, never a second pill over the
@@ -459,8 +459,18 @@ export type MirrorControlRailInput = {
   readonly pane: MirrorRect;
   /** The remote picture's native size; null until a viewport reports it. */
   readonly picture: { readonly width: number; readonly height: number } | null;
-  /** Measured capsule height and width cap. */
-  readonly capsule: { readonly height: number; readonly width: number };
+  /**
+   * Measured capsule sizes. A column stacks the chips, so its height is
+   * measured separately; sharing one value made the right slot oscillate
+   * right -> tuck -> right as the layout changed shape.
+   */
+  readonly capsule: {
+    readonly height: number;
+    readonly width: number;
+    readonly columnHeight?: number;
+  };
+  /** Current viewer zoom; above 1 the picture covers the pane (no letterbox). */
+  readonly zoom?: number;
   /** The gesture lane's trackpad deck: never covered. */
   readonly inputDeck?: MirrorRect | null;
 };
@@ -504,10 +514,26 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
   const height = Math.max(0, capsule.height);
   const keyboardTop = window.height - Math.max(0, input.keyboardHeight);
   const safeBottom = window.height - safeArea.bottom;
-  const fitted = fittedPicture(pane, input.picture);
+  // At Fill or any zoom above 1 the picture covers the pane, so the letterbox
+  // bands are gone even while a gesture keeps the viewport transiently null.
+  const fitted = (input.zoom ?? 1) > 1 ? pane : fittedPicture(pane, input.picture);
   const dock = dockZone(fitted);
-  const rowWidth = Math.max(0, Math.min(capsule.width, pane.width - 2 * RAIL_EDGE));
-  const centeredX = pane.x + (pane.width - rowWidth) / 2;
+  // A book posture's rows stay on the chosen side of the crease: centering in
+  // the whole pane would draw the row across it.
+  const book = hinge !== null && hinge.orientation === "vertical";
+  const hingeCentre = book ? hinge.rect.x + hinge.rect.width / 2 : 0;
+  const sideX = book
+    ? hingeCentre < window.width / 2
+      ? pane.x
+      : hinge.rect.x + hinge.rect.width
+    : pane.x;
+  const sideWidth = book
+    ? hingeCentre < window.width / 2
+      ? hinge.rect.x - pane.x
+      : pane.x + pane.width - (hinge.rect.x + hinge.rect.width)
+    : pane.width;
+  const rowWidth = Math.max(0, Math.min(capsule.width, sideWidth - 2 * RAIL_EDGE));
+  const centeredX = sideX + (sideWidth - rowWidth) / 2;
 
   // The rail hugs the safe edge it belongs to (the capsule's existing 12 pt
   // contract at the bottom, the safe top above), and is admitted only while
@@ -550,16 +576,23 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
       rightEdge >= RAIL_COLUMN_WIDTH + RAIL_EDGE
     ) {
       const x = hinge.rect.x + hinge.rect.width + RAIL_EDGE;
-      const top = safeArea.top + RAIL_EDGE;
+      let top = safeArea.top + RAIL_EDGE;
       let columnBottom = Math.min(safeBottom, keyboardTop) - RAIL_EDGE;
-      if (input.inputDeck != null && input.inputDeck.y > top) {
-        columnBottom = Math.min(columnBottom, input.inputDeck.y - RAIL_GAP);
+      // Any overlap with the trackpad deck, partial included, is excluded.
+      const deck = input.inputDeck ?? null;
+      const deckOverlapsX =
+        deck !== null && deck.x < x + RAIL_COLUMN_WIDTH && x < deck.x + deck.width;
+      if (deck !== null && deckOverlapsX && deck.y + deck.height > top && deck.y < columnBottom) {
+        if (deck.y + deck.height - top < columnBottom - deck.y)
+          top = deck.y + deck.height + RAIL_GAP;
+        else columnBottom = deck.y - RAIL_GAP;
       }
       if (intersects({ x, y: top, width: RAIL_COLUMN_WIDTH, height: columnBottom - top }, dock)) {
         columnBottom = Math.min(columnBottom, dock.y - RAIL_GAP);
       }
       const columnHeight = Math.max(0, columnBottom - top);
-      if (columnHeight >= height + RAIL_EDGE) {
+      const columnNeeds = Math.max(height, input.capsule.columnHeight ?? height);
+      if (columnHeight >= columnNeeds + RAIL_EDGE) {
         return {
           kind: "rail",
           slot: "right",

@@ -158,7 +158,7 @@ export function MirrorStage(props: {
   const { width, height, fontScale } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
-  const keyboardLift = useMirrorKeyboardLift();
+  const keyboardLift = useMirrorKeyboardLift(insets.bottom);
   const readerEnabled = useScreenReaderEnabled();
   const screenReader = readerEnabled === true;
   const navigation = useNavigation();
@@ -175,6 +175,9 @@ export function MirrorStage(props: {
    * which wraps past `MIRROR_CAPSULE_HEIGHT` at accessibility type sizes.
    */
   const [capsuleHeight, setCapsuleHeight] = useState(MIRROR_CAPSULE_HEIGHT);
+  // Measured separately from the row: a column stacks the chips, and sharing
+  // one measurement made the right slot oscillate right -> tuck -> right.
+  const [columnHeight, setColumnHeight] = useState(MIRROR_CAPSULE_HEIGHT);
   const resolve = useMessages();
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -360,6 +363,8 @@ export function MirrorStage(props: {
   // One compact controls group, placed by measured space (never by device name):
   // a right column when a vertical crease leaves one in landscape, the bottom
   // letterbox band, the top band only when the bottom is occupied, else a tuck.
+  // The gesture lane's trackpad deck once it exists: the rail never covers it.
+  const trackpadDeck: MirrorRect | null = null;
   const railInput = {
     window: { width, height },
     safeArea: insets,
@@ -367,7 +372,9 @@ export function MirrorStage(props: {
     keyboardHeight,
     pane: layout.pictureRect,
     picture: zoom.picture,
-    capsule: { height: capsuleHeight, width: Math.min(360, toolbarMaxWidth) },
+    zoom: zoom.scale,
+    capsule: { height: capsuleHeight, width: Math.min(360, toolbarMaxWidth), columnHeight },
+    inputDeck: trackpadDeck,
   };
   const settledRail = deriveControlRail(railInput);
   const baseRail = deriveControlRail({ ...railInput, keyboardHeight: 0 });
@@ -381,19 +388,27 @@ export function MirrorStage(props: {
   // In a tuck only the handle draws at rest; the full row is an explicit press.
   const tucked = settledRail.kind === "tuck";
   const showCapsule = chrome.visible;
+  // A tuck never draws a bottom row over the Dock: the full controls open as a
+  // safe column above the handle, or the person gets only the reachable handle.
+  const tuckColumn: MirrorRect = {
+    x: Math.max(
+      insets.left + 8,
+      width - insets.right - 8 - Math.min(148, Math.max(48, toolbarMaxWidth)),
+    ),
+    y: insets.top + 8,
+    width: Math.min(148, Math.max(48, width - insets.left - insets.right - 16)),
+    height: Math.max(0, settledRail.rect.y - (insets.top + 8) - 8),
+  };
   const controlsRect: MirrorRect = tucked
     ? chrome.visible
-      ? {
-          x: Math.max(insets.left + 8, (width - Math.min(360, toolbarMaxWidth)) / 2),
-          y: Math.min(height - insets.bottom, height - keyboardHeight) - 12 - capsuleHeight,
-          width: Math.min(360, toolbarMaxWidth),
-          height: capsuleHeight,
-        }
+      ? tuckColumn
       : settledRail.rect
     : ridesKeyboard
       ? baseRail.rect
       : settledRail.rect;
-  const controlsColumn = !tucked && settledRail.kind === "rail" && settledRail.column;
+  const controlsColumn = tucked
+    ? chrome.visible
+    : settledRail.kind === "rail" && settledRail.column;
   const controlsLift = ridesKeyboard;
   /**
    * One gate for the pill, the card, the hold and every press: a picture that
@@ -752,7 +767,8 @@ export function MirrorStage(props: {
   /** Keep the popover anchor on the capsule's real height, not its minimum. */
   const onCapsuleHeight = (next: number) => {
     if (!Number.isFinite(next) || next <= 0) return;
-    setCapsuleHeight((current) => (Math.abs(current - next) < 0.5 ? current : next));
+    const set = controlsColumn ? setColumnHeight : setCapsuleHeight;
+    set((current) => (Math.abs(current - next) < 0.5 ? current : next));
   };
 
   const popoverCardStyle: ViewStyle = useMemo(() => {
@@ -779,22 +795,17 @@ export function MirrorStage(props: {
     // extends past the safe top, in landscape or with the keyboard up. The
     // anchor uses the measured height, so a wrapped capsule at large type
     // never sits under the open card.
-    const anchorTop = height - layout.capsule.bottom - capsuleHeight - 12;
+    // The card is anchored to the same rail rect the controls draw in, so it
+    // cannot drift from its trigger, and it never grows past the safe top.
+    const anchorTop = controlsRect.y - 12;
     return {
       position: "absolute",
       left: Math.max(bounds.x + 16, bounds.x + (bounds.width - cardWidth) / 2),
-      bottom: layout.capsule.bottom + capsuleHeight + 12,
+      bottom: height - controlsRect.y + 12,
       width: cardWidth,
       maxHeight: Math.max(0, anchorTop - Math.max(bounds.y, insets.top)),
     };
-  }, [layout, height, insets.top, capsuleHeight]);
-
-  // Book posture: the wrapper lives inside the actual side rectangle using
-  // the layout's hinge-derived side — never full-width alignment.
-  const floatingBounds =
-    layout.posture === "book"
-      ? { left: layout.popoverBounds.x, width: layout.popoverBounds.width }
-      : { left: 0, width };
+  }, [layout, height, insets.top, controlsRect]);
 
   // The capsule shortcut keeps the conservative R1 policy (labels shown,
   // normal type scale) AND must prove from this pane's own width that the

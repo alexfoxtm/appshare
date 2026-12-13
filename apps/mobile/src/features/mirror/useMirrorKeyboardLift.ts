@@ -13,15 +13,29 @@ import { useEffect, useRef } from "react";
 import { Animated, Easing } from "react-native";
 import { KeyboardController, KeyboardEvents } from "react-native-keyboard-controller";
 
-/** The container offset for a keyboard state: up by its height, else zero. */
-export function keyboardLiftFor(visible: boolean, height: number): number {
-  return visible ? -Math.max(0, height) : 0;
+/**
+ * The container offset for a keyboard state: up by the part of the keyboard
+ * that is not already the safe-area inset, else zero. The capsule already
+ * sits above the home indicator, so lifting by the full keyboard height would
+ * overshoot it by that inset.
+ */
+export function keyboardLiftFor(visible: boolean, height: number, safeBottom = 0): number {
+  return visible ? -Math.max(0, height - Math.max(0, safeBottom)) : 0;
 }
 
-export function useMirrorKeyboardLift() {
+export function useMirrorKeyboardLift(safeBottom = 0) {
+  const safeBottomRef = useRef(safeBottom);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- event handlers outlive this render
+  useEffect(() => {
+    safeBottomRef.current = safeBottom;
+  }, [safeBottom]);
   const lift = useRef(
     new Animated.Value(
-      keyboardLiftFor(KeyboardController.isVisible(), KeyboardController.state().height),
+      keyboardLiftFor(
+        KeyboardController.isVisible(),
+        KeyboardController.state().height,
+        safeBottom,
+      ),
     ),
   ).current;
 
@@ -31,14 +45,14 @@ export function useMirrorKeyboardLift() {
       lift.stopAnimation();
       Animated.timing(lift, {
         toValue,
-        duration: duration !== undefined && duration > 0 ? duration : 250,
+        duration: duration ?? 250,
         easing: Easing.bezier(0.25, 0.1, 0.25, 1),
         useNativeDriver: true,
       }).start();
     };
     const subscriptions = [
       KeyboardEvents.addListener("keyboardWillShow", ({ height, duration }) =>
-        animate(keyboardLiftFor(true, height), duration),
+        animate(keyboardLiftFor(true, height, safeBottomRef.current), duration),
       ),
       KeyboardEvents.addListener("keyboardWillHide", ({ duration }) =>
         animate(keyboardLiftFor(false, 0), duration),
@@ -46,7 +60,7 @@ export function useMirrorKeyboardLift() {
       // The did events are the fallback when no will event is available (older
       // Android paths): settle exactly instead of leaving a half animation.
       KeyboardEvents.addListener("keyboardDidShow", ({ height }) => {
-        lift.setValue(keyboardLiftFor(true, height));
+        lift.setValue(keyboardLiftFor(true, height, safeBottomRef.current));
       }),
       KeyboardEvents.addListener("keyboardDidHide", () => {
         lift.setValue(keyboardLiftFor(false, 0));
