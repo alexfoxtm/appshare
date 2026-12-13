@@ -42,12 +42,18 @@ enum MirrorRetargetFailure: Error, Equatable, Sendable {
 /// Runs one ScreenCaptureKit stream (a window or a display) and hands out 420f pixel buffers.
 /// The coordinator stops and restarts it whenever the client picks a different source.
 final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
+    /// What a stream is showing, for the stats line: a Full Screen Mirror, the whole Desktop, or one window.
+    enum Mode: String {
+        case mirror, desktop, window
+    }
+
     private let stateLock = NSLock()
     private var stream: SCStream?
     /// Which start owns the slot. Guarded by stateLock.
     private var reservation = VirtualDesktopMode.CaptureReservation()
     private var completeFrameSeen = false
     private var waitsForFirstFrame = false
+    private var captureMode: Mode = .desktop   // guarded by stateLock, belongs to stream
     private let queue = DispatchQueue(label: "sill.capture", qos: .userInteractive)
     var onFrame: ((SCStream, CVPixelBuffer, CMTime) -> Void)?
     /// Virtual Desktop only. While set, every complete frame goes here with what ScreenCaptureKit
@@ -78,6 +84,8 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         var timer: DispatchSourceTimer?
         var deadline: TimeInterval?
         var wakeGeneration: UInt64 = 0
+        /// The gate counters already counted, so each tick adds only what is new.
+        var recorded = AdaptiveFrameGate<Frame>.Counters()
 
         init(stream: SCStream, options: AdaptiveOptions, fps: Int) {
             self.stream = stream
@@ -94,6 +102,19 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             let now = ProcessInfo.processInfo.systemUptime
             gate = enabled ? AdaptiveFrameGate(bundleID: options.bundleID, ceiling: ceiling, now: now) : nil
             if fullCadence { _ = gate?.setFullCadence(true, now: now) }
+            recorded = gate?.counters ?? .init()
+        }
+
+        /// Rate transitions and how long delivered pictures waited, as counters the stats line shows.
+        func recordGateCounters() {
+            guard let counters = gate?.counters else { return }
+            let rates = counters.rateChanges - recorded.rateChanges
+            if rates > 0 { Stats.shared.bump("cap.adaptiveRate", by: rates) }
+            let holds = counters.holds - recorded.holds
+            if holds > 0 { Stats.shared.bump("cap.adaptiveHold", by: holds) }
+            let milliseconds = Int(((counters.heldSeconds - recorded.heldSeconds) * 1000).rounded())
+            if milliseconds > 0 { Stats.shared.bump("cap.adaptiveHeldMs", by: milliseconds) }
+            recorded = counters
         }
 
         func cancelWake() {
@@ -216,7 +237,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     @discardableResult
     func start(filter: SCContentFilter, width: Int, height: Int, fps: Int, showsCursor: Bool, sourceRect: CGRect? = nil,
-               exactWindowList: Bool = false,
+               exactWindowList: Bool = false, mode: Mode = .desktop,
                scaleWords: String? = nil, waitForFirstFrame: Bool = false, scopedDeadline: ContinuousClock.Instant? = nil,
                scopedUnavailable: ((ScopedLoss) -> Void)? = nil, adaptiveOptions: AdaptiveOptions? = nil,
                frameHandler: ((SCStream, CVPixelBuffer, CMTime) -> Void)? = nil,
@@ -286,6 +307,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             self.stream = stream
             mirror = mirrorState
             self.exactWindowList = exactWindowList
+            captureMode = mode
             if let frameHandler { self.onFrame = frameHandler }
             self.onAttachedFrame = attachedHandler
             self.scopedUnavailable = scopedUnavailable
@@ -504,6 +526,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 }
                 if let frame {
                     Stats.shared.bump("cap.complete")
+                    Stats.shared.bump("cap.mode.mirror")
                     self.deliverFrame(frame.pixels, pts: frame.pts, from: expected)
                 }
                 c.resume(returning: frame != nil)
@@ -602,6 +625,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             let now = ProcessInfo.processInfo.systemUptime
             if enabled != capture.enabled {
                 if !enabled, let delivery = capture.gate?.boost(now: now, forcePending: true) {
+                    capture.recordGateCounters()
                     self.deliver(delivery, for: capture)
                 }
                 capture.enabled = enabled
@@ -617,11 +641,17 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             // Apply both changes to the same gate. A probe does not reset the viewer’s clock.
             if ceiling != capture.ceiling {
                 capture.ceiling = ceiling
-                if let delivery = capture.gate?.setCeiling(ceiling, now: now) { self.deliver(delivery, for: capture) }
+                if let delivery = capture.gate?.setCeiling(ceiling, now: now) {
+                    capture.recordGateCounters()
+                    self.deliver(delivery, for: capture)
+                }
             }
             if fullCadence != capture.fullCadence {
                 capture.fullCadence = fullCadence
-                if let delivery = capture.gate?.setFullCadence(fullCadence, now: now) { self.deliver(delivery, for: capture) }
+                if let delivery = capture.gate?.setFullCadence(fullCadence, now: now) {
+                    capture.recordGateCounters()
+                    self.deliver(delivery, for: capture)
+                }
             }
         }
     }
@@ -634,6 +664,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             guard let self, let capture = self.adaptive, capture.options.scope == scope,
                   self.adaptiveIsCurrent(capture),
                   let delivery = capture.gate?.boost(now: ProcessInfo.processInfo.systemUptime) else { return }
+            capture.recordGateCounters()
             self.deliver(delivery, for: capture)
         }
     }
@@ -651,8 +682,12 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 encoder.requestKeyframe()
                 return
             }
-            guard self.adaptiveIsCurrent(capture) else { return }
+            guard self.adaptiveIsCurrent(capture) else {
+                encoder.requestKeyframe()
+                return
+            }
             let delivery = capture.gate?.boost(now: ProcessInfo.processInfo.systemUptime, forcePending: true)
+            capture.recordGateCounters()
             if case .submit(let frame) = delivery {
                 capture.cancelWake()
                 Stats.shared.bump("cap.adaptiveRecovery")
@@ -708,6 +743,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 guard self.adaptiveIsCurrent(capture) else { self.cancelAdaptiveGate(capture); return }
                 capture.cancelWake()
                 if let delivery = capture.gate?.wake(now: ProcessInfo.processInfo.systemUptime) {
+                    capture.recordGateCounters()
                     self.deliver(delivery, for: capture)
                 }
             }
@@ -783,13 +819,14 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         case .held: Stats.shared.bump("cap.mirrorHeld"); return
         case .dropped: Stats.shared.bump("cap.mirrorDropped"); return
         }
-        guard let (first, attached) = stateLock.withLock({ () -> (Bool, ((SCStream, CVPixelBuffer, CMTime, VirtualDesktopMode.FrameAttachment?) -> Void)?)? in
+        guard let (first, attached, mode) = stateLock.withLock({ () -> (Bool, ((SCStream, CVPixelBuffer, CMTime, VirtualDesktopMode.FrameAttachment?) -> Void)?, Mode)? in
             guard stream === self.stream else { return nil }
             let first = !completeFrameSeen
             completeFrameSeen = true
-            return (first, onAttachedFrame)
+            return (first, onAttachedFrame, captureMode)
         }) else { return }
         Stats.shared.bump("cap.complete")
+        Stats.shared.bump("cap.mode.\(mode.rawValue)")
         if first { print("Capture: first frame \(CVPixelBufferGetWidth(pixelBuffer))×\(CVPixelBufferGetHeight(pixelBuffer))") }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         if let attached {
@@ -810,6 +847,7 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             let damage = capture.gate?.needsDamage == true
                 ? Self.damage(attachments.first?[.dirtyRects], buffer: pixelBuffer) : nil
             if let delivery = capture.gate?.offer((pixelBuffer, pts), damage: damage, now: ProcessInfo.processInfo.systemUptime) {
+                capture.recordGateCounters()
                 if case .wait = delivery { Stats.shared.bump("cap.adaptiveHeld") }
                 deliver(delivery, for: capture)
             }

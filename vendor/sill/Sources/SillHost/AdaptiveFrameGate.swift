@@ -12,6 +12,21 @@ struct AdaptiveFrameGate<Frame> {
         case none
     }
 
+    /// What the policy did, for the stats line and the fixtures. Counters only: the gate stays pure.
+    struct Counters: Equatable {
+        /// Every change of the admission rate, up or down.
+        var rateChanges = 0
+        /// Pictures handed over, and how long they waited between the offer and the hand-over.
+        var holds = 0
+        var heldSeconds: TimeInterval = 0
+        var longestHold: TimeInterval = 0
+    }
+
+    private(set) var counters = Counters()
+    /// When the picture now waiting was offered. Nil when nothing is pending.
+    private(set) var pendingSince: TimeInterval?
+    var hasPending: Bool { pending != nil }
+
     private enum Profile {
         case text
         case browser
@@ -76,6 +91,7 @@ struct AdaptiveFrameGate<Frame> {
         lastFrameAt = now
         updateRate(damage: damage, gap: gap, now: now)
         pending = frame
+        pendingSince = now
         return delivery(now: now)
     }
 
@@ -119,6 +135,7 @@ struct AdaptiveFrameGate<Frame> {
     mutating func cancel() {
         active = false
         pending = nil
+        pendingSince = nil
         lowerRate = nil
         lowerRateSince = nil
         motionSince = nil
@@ -155,7 +172,7 @@ struct AdaptiveFrameGate<Frame> {
         guard now >= burstUntil else { return }
         let wanted = min(ceiling, damage <= 0.03 ? profile.quietRate : 30)
         if wanted >= rate {
-            rate = wanted
+            setRate(wanted)
             lowerRate = nil
             lowerRateSince = nil
             return
@@ -168,13 +185,19 @@ struct AdaptiveFrameGate<Frame> {
             return
         }
         guard now - since >= 0.75 else { return }
-        rate = wanted
+        setRate(wanted)
         lowerRate = nil
         lowerRateSince = nil
     }
 
+    private mutating func setRate(_ next: Int) {
+        guard next != rate else { return }
+        rate = next
+        counters.rateChanges += 1
+    }
+
     private mutating func promote(now: TimeInterval) {
-        rate = ceiling
+        setRate(ceiling)
         burstUntil = max(burstUntil, now + 0.5)
         lowerRate = nil
         lowerRateSince = nil
@@ -188,7 +211,14 @@ struct AdaptiveFrameGate<Frame> {
             // A force flush is still a fresh hand-over, never a second one at the same instant.
             if now <= last { return .wait(until: due) }
         }
+        if let since = pendingSince {
+            let held = max(0, now - since)
+            counters.holds += 1
+            counters.heldSeconds += held
+            counters.longestHold = max(counters.longestHold, held)
+        }
         pending = nil
+        pendingSince = nil
         lastSubmittedAt = now
         return .submit(frame)
     }

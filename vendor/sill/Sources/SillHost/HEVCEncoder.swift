@@ -139,6 +139,10 @@ final class HEVCEncoder {
         return n != 0
     }()
 
+    /// What VideoToolbox said about this encoder's session: true only when the hardware encoder
+    /// really took it, nil when it did not say. The requested specification is never evidence.
+    private(set) var measuredHardware: Bool?
+
     init(width: Int, height: Int, fps: Int, bitrate: Int, prioritizeSpeed: Bool, software: Bool = false,
          quiet: Bool = false) throws {
         self.width = width
@@ -151,6 +155,8 @@ final class HEVCEncoder {
         Self.serialLock.lock(); Self.lastSerial += 1; serial = Self.lastSerial; Self.serialLock.unlock()
         session = try Self.makeSession(width: width, height: height, fps: fps, bitrate: bitrate, prioritizeSpeed: prioritizeSpeed,
                                        software: software)
+        measuredHardware = session.flatMap(Self.acceleration)
+        recordAcceleration(measuredHardware, of: "\(software ? "software" : "hardware") HEVC \(width)×\(height)")
         if !software, !quiet, Self.replacingSlowSessions { slowState = EncoderSlowState(now: CACurrentMediaTime()) }
 
         let t = DispatchSource.makeTimerSource(queue: watchdogQueue)
@@ -159,6 +165,34 @@ final class HEVCEncoder {
         t.resume()
         watchdog = t
     }
+
+    /// What VideoToolbox itself says about a session, read from the session and nothing else: a
+    /// hardware request is not a promise, and VideoToolbox can quietly hand back a software one
+    /// (Saffsanity/sill#278). Nil when the property cannot be read.
+    static func acceleration(of session: VTCompressionSession) -> Bool? {
+        var value: CFTypeRef?
+        guard VTSessionCopyProperty(session, key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+                                    allocator: nil, valueOut: &value) == noErr,
+              let number = value as? NSNumber else { return nil }
+        return number.boolValue
+    }
+
+    /// Records the measured identity, never the requested one. A quiet probe keeps no counter and
+    /// says nothing unless the answer contradicts what it was made for.
+    private func recordAcceleration(_ accelerated: Bool?, of described: String) {
+        if quiet {
+            if accelerated == false { print("Encoder (\(described) probe): VideoToolbox made a software session") }
+            return
+        }
+        switch accelerated {
+        case true?: bump("enc.hw")
+        case false?: bump("enc.sw")
+        case nil: bump("enc.hwUnknown")
+        }
+        let uses = accelerated.map { $0 ? "the hardware encoder" : "the software encoder" } ?? "an encoder it did not name"
+        print("Encoder (\(described)): VideoToolbox uses \(uses)")
+    }
+
 
     /// Whether this Mac's hardware makes an HEVC session of this size: VideoToolbox asked for one that
     /// must be hardware (without that it quietly makes a software one, Saffsanity/sill#278), a few milliseconds, then
@@ -173,8 +207,18 @@ final class HEVCEncoder {
                                                 codecType: kCMVideoCodecType_HEVC, encoderSpecification: spec,
                                                 imageBufferAttributes: nil, compressedDataAllocator: nil,
                                                 outputCallback: nil, refcon: nil, compressionSessionOut: &s)
+        let accelerated = s.flatMap(acceleration)
         if let s { VTCompressionSessionInvalidate(s) }
         let takes = status == noErr && s != nil
+        // Measured, not inferred from the requirement above: a session that exists may still be software.
+        switch accelerated {
+        case true?: Stats.shared.bump("enc.hwTake")
+        case false?: Stats.shared.bump("enc.swTake")
+        case nil: if takes { Stats.shared.bump("enc.hwTakeUnknown") }
+        }
+        if takes, accelerated == false {
+            print("Encoder: VideoToolbox made a software HEVC session for \(key) although hardware was required")
+        }
         serialLock.lock(); hardwareSizes[key] = takes; serialLock.unlock()
         return takes
     }
@@ -415,6 +459,12 @@ final class HEVCEncoder {
         let recoveryGeneration = mailbox.keyframeRecoveryGeneration(for: id)
         lock.unlock()
         guard let handOver else { return }   // a frame queued just before the watchdog gave up
+        if retired != nil {
+            // A replacement session is a created session too: measure it, never assume it is hardware.
+            let accelerated = Self.acceleration(of: session)
+            measuredHardware = accelerated
+            recordAcceleration(accelerated, of: "hardware HEVC \(width)×\(height), replacement")
+        }
         if let retired {
             // The old session's last output may not have reached `onEncoded` yet: its handler let
             // this frame in (`frameReturned`) before handing its own frame on (`onEncoded`), and the new

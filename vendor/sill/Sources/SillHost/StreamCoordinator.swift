@@ -4421,6 +4421,7 @@ package final class StreamCoordinator {
                 let slot = capture.reserveStart()
                 started = try await capture.start(filter: filter, width: width, height: height, fps: rate, showsCursor: mirror,
                                                   sourceRect: sourceRect, exactWindowList: exactStageToken != nil,
+                                                  mode: mirror ? .mirror : (source == .desktop ? .desktop : .window),
                                                   scaleWords: CaptureScale.words(knob: scopedScale, displayScale: displayScale),
                                                   waitForFirstFrame: waitsForFirstFrame, scopedDeadline: scopedDeadline,
                                                   scopedUnavailable: onUnavailable, adaptiveOptions: adaptive,
