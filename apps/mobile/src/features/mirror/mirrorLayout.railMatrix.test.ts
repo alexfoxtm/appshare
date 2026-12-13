@@ -377,3 +377,168 @@ describe("popover slot matrix", () => {
     expect(slot).toBeNull();
   });
 });
+
+describe("A3 keyboard and size-switch matrix", () => {
+  const keyboardTop = (input: MirrorControlRailInput) => input.window.height - input.keyboardHeight;
+
+  /** Every case restates the invariants the matrix asks for. */
+  const expectClear = (input: MirrorControlRailInput) => {
+    const rail = deriveControlRail(input);
+    expect(rail.rect.x).toBeGreaterThanOrEqual(input.safeArea.left);
+    expect(rail.rect.y).toBeGreaterThanOrEqual(input.safeArea.top);
+    expect(rail.rect.x + rail.rect.width).toBeLessThanOrEqual(
+      input.window.width - input.safeArea.right + 0.001,
+    );
+    expect(rail.rect.y + rail.rect.height).toBeLessThanOrEqual(keyboardTop(input) + 0.001);
+    expect(overlap(rail.rect, dock(fitted(input.pane)))).toBe(false);
+    if (input.hinge !== null) expect(overlap(rail.rect, input.hinge.rect)).toBe(false);
+    return rail;
+  };
+
+  test("A3-1 book landscape with the keyboard up: the column stops above it", () => {
+    const input = { ...duoBookLandscape, keyboardHeight: 300 };
+    expect(deriveControlRail(input)).toEqual({
+      kind: "rail",
+      slot: "right",
+      column: true,
+      rect: { x: 690, y: 8, width: 148, height: 584 },
+    });
+    expectClear(input);
+  });
+
+  test("A3-2 book portrait, keyboard and an accessibility capsule: the row stays on its side", () => {
+    const input = base({
+      hinge: { orientation: "vertical", bent: true, rect: { x: 150, y: 0, width: 8, height: 852 } },
+      keyboardHeight: 400,
+      capsule: { height: 168, width: 288, columnHeight: 500 },
+    });
+    expect(deriveControlRail(input)).toEqual({
+      kind: "rail",
+      slot: "top",
+      column: false,
+      rect: { x: 8, y: 67, width: 134, height: 168 },
+    });
+    const rail = expectClear(input);
+    expect(rail.rect.x + rail.rect.width).toBeLessThanOrEqual(150);
+  });
+
+  test("A3-3 tabletop with a keyboard short of the hinge: the 48dp handle stays above it", () => {
+    const input = { ...duoTabletop, keyboardHeight: 200 };
+    expect(deriveControlRail(input)).toEqual({
+      kind: "tuck",
+      rect: { x: 1294, y: 640, width: 48, height: 48 },
+    });
+    expectClear(input);
+  });
+
+  test("A3-4 phone portrait, keyboard and an accessibility capsule", () => {
+    const input = base({
+      keyboardHeight: 336,
+      capsule: { height: 168, width: 288, columnHeight: 500 },
+    });
+    expect(deriveControlRail(input)).toEqual({
+      kind: "rail",
+      slot: "top",
+      column: false,
+      rect: { x: 52.5, y: 67, width: 288, height: 168 },
+    });
+    expectClear(input);
+  });
+
+  test("A3-5 small 320x568 area, keyboard and an accessibility capsule: the handle is the fallback", () => {
+    const input = base({
+      window: { width: 320, height: 568 },
+      safeArea: { top: 20, bottom: 0, left: 0, right: 0 },
+      pane: { x: 0, y: 20, width: 320, height: 548 },
+      keyboardHeight: 300,
+      capsule: { height: 168, width: 288, columnHeight: 500 },
+    });
+    expect(deriveControlRail(input)).toEqual({
+      kind: "tuck",
+      rect: { x: 264, y: 208, width: 48, height: 48 },
+    });
+    expectClear(input);
+  });
+
+  test("A3-6 iPad landscape, keyboard and an accessibility capsule", () => {
+    const input = base({
+      window: { width: 1180, height: 820 },
+      safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
+      pane: { x: 0, y: 24, width: 1180, height: 776 },
+      keyboardHeight: 300,
+      capsule: { height: 168, width: 560, columnHeight: 500 },
+    });
+    expect(deriveControlRail(input)).toEqual({
+      kind: "tuck",
+      rect: { x: 1124, y: 460, width: 48, height: 48 },
+    });
+    expectClear(input);
+  });
+
+  test("A3-7 keyboard trims the right column to the Dock but the column keeps its stack", () => {
+    const input = {
+      ...duoBookLandscape,
+      keyboardHeight: 200,
+      capsule: { height: 44, width: 400, columnHeight: 200 },
+    };
+    expect(deriveControlRail(input)).toEqual({
+      kind: "rail",
+      slot: "right",
+      column: true,
+      rect: { x: 690, y: 8, width: 148, height: 684 },
+    });
+    const rail = expectClear(input);
+    if (rail.kind === "rail") expect(rail.rect.height).toBeGreaterThanOrEqual(200 + 8);
+  });
+
+  test("A3-8 a column too short for its measured stack hands over to the handle", () => {
+    const input = {
+      ...duoBookLandscape,
+      keyboardHeight: 200,
+      capsule: { height: 44, width: 400, columnHeight: 880 },
+    };
+    expect(deriveControlRail(input)).toEqual({
+      kind: "tuck",
+      rect: { x: 1294, y: 640, width: 48, height: 48 },
+    });
+    expectClear(input);
+  });
+
+  test("A3-9 successive portrait/landscape switches return the same placement", () => {
+    const portrait = base();
+    const landscape = base({
+      window: { width: 852, height: 393 },
+      safeArea: { top: 0, bottom: 21, left: 59, right: 59 },
+      pane: { x: 59, y: 0, width: 734, height: 372 },
+    });
+    const sequence = [portrait, landscape, portrait, landscape, portrait];
+    const results = sequence.map((input) => JSON.stringify(deriveControlRail(input)));
+    expect(results[0]).toBe(results[2]);
+    expect(results[2]).toBe(results[4]);
+    expect(results[1]).toBe(results[3]);
+  });
+
+  test("A3-10 successive book/tabletop switches return the same placement", () => {
+    const results = [
+      duoBookLandscape,
+      duoTabletop,
+      duoBookLandscape,
+      duoTabletop,
+      duoBookLandscape,
+    ].map((input) => JSON.stringify(deriveControlRail(input)));
+    expect(results[0]).toBe(results[2]);
+    expect(results[2]).toBe(results[4]);
+    expect(results[1]).toBe(results[3]);
+  });
+
+  test("A3-11 keyboard up/down switches return the same placement", () => {
+    const down = base();
+    const up = base({ keyboardHeight: 300 });
+    const results = [down, up, down, up, down].map((input) =>
+      JSON.stringify(deriveControlRail(input)),
+    );
+    expect(results[0]).toBe(results[2]);
+    expect(results[2]).toBe(results[4]);
+    expect(results[1]).toBe(results[3]);
+  });
+});

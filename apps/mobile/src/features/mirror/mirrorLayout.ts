@@ -546,6 +546,7 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
   };
   const bottomFits =
     height > 0 &&
+    rowWidth > 0 &&
     bottomRect.y >= pane.y + RAIL_GAP &&
     !intersects(bottomRect, fitted) &&
     (input.inputDeck == null || !intersects(bottomRect, input.inputDeck));
@@ -558,6 +559,7 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
   };
   const topFits =
     height > 0 &&
+    rowWidth > 0 &&
     topRect.y + height <= keyboardTop - RAIL_GAP &&
     !intersects(topRect, fitted) &&
     (input.inputDeck == null || !intersects(topRect, input.inputDeck));
@@ -601,19 +603,47 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
         };
       }
     }
-    if (bottomFits) return { kind: "rail", slot: "bottom", column: false, rect: bottomRect };
-    if (topFits) return { kind: "rail", slot: "top", column: false, rect: topRect };
+    if (input.keyboardHeight > 0) {
+      // One decision per keyboard state: top or tuck, never bottom, so a
+      // changing IME height cannot flip the row back and forth.
+      if (topFits) return { kind: "rail", slot: "top", column: false, rect: topRect };
+    } else if (bottomFits) {
+      return { kind: "rail", slot: "bottom", column: false, rect: bottomRect };
+    } else if (topFits) {
+      return { kind: "rail", slot: "top", column: false, rect: topRect };
+    }
   }
-  const tuckX = Math.max(
+  let tuckX = Math.max(
     safeArea.left + RAIL_EDGE,
     window.width - safeArea.right - RAIL_EDGE - RAIL_TUCK_SIZE,
   );
+  if (hinge !== null && hinge.orientation === "vertical") {
+    const creaseLeft = hinge.rect.x - RAIL_GAP;
+    const creaseRight = hinge.rect.x + hinge.rect.width + RAIL_GAP;
+    if (tuckX < creaseRight && creaseLeft < tuckX + RAIL_TUCK_SIZE) {
+      const leftRoom = creaseLeft - (safeArea.left + RAIL_EDGE);
+      const rightRoom = window.width - safeArea.right - RAIL_EDGE - creaseRight;
+      tuckX =
+        rightRoom >= leftRoom
+          ? creaseRight
+          : Math.max(safeArea.left + RAIL_EDGE, creaseLeft - RAIL_TUCK_SIZE);
+    }
+  }
   let tuckY = Math.max(
     safeArea.top + RAIL_EDGE,
     Math.min(keyboardTop, safeBottom) - 12 - RAIL_TUCK_SIZE,
   );
-  // The handle keeps out of the Dock zone and the trackpad deck too.
-  for (const blocked of [dock, input.inputDeck ?? null]) {
+  const blockedRects: Array<MirrorRect | null> = [dock, input.inputDeck ?? null];
+  if (hinge !== null && hinge.orientation === "horizontal") {
+    blockedRects.push({
+      x: 0,
+      y: hinge.rect.y - RAIL_GAP,
+      width: window.width,
+      height: hinge.rect.height + 2 * RAIL_GAP,
+    });
+  }
+  // The handle keeps out of the Dock zone, the trackpad deck and the crease.
+  for (const blocked of blockedRects) {
     if (blocked === null) continue;
     const handle = { x: tuckX, y: tuckY, width: RAIL_TUCK_SIZE, height: RAIL_TUCK_SIZE };
     if (intersects(handle, blocked)) {
