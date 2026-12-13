@@ -36,10 +36,11 @@ final class ProbeEncoder {
         VTSessionCopyProperty(s, key: kVTCompressionPropertyKey_EncoderID, allocator: nil, valueOut: &encoderID)
         print("encoder ID: \(encoderID.map { "\($0)" } ?? "?")")
         var accelerated: CFTypeRef?
-        if VTSessionCopyProperty(s, key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
-                                 allocator: nil, valueOut: &accelerated) == noErr {
-            print("encoder acceleration: \(((accelerated as? NSNumber)?.boolValue ?? false) ? "hardware" : "software") (measured)")
-        }
+        let measured = VTSessionCopyProperty(s, key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+                                             allocator: nil, valueOut: &accelerated) == noErr
+            ? (accelerated as? NSNumber)?.boolValue : nil
+        let identity = EncoderIdentity(measured)
+        print("encoder acceleration: \(identity.label)\(identity == .unknown ? "" : " (measured)")")
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: 240 as CFNumber)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: 60 as CFNumber)

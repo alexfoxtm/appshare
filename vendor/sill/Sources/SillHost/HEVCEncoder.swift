@@ -209,14 +209,17 @@ final class HEVCEncoder {
                                                 outputCallback: nil, refcon: nil, compressionSessionOut: &s)
         let accelerated = s.flatMap(acceleration)
         if let s { VTCompressionSessionInvalidate(s) }
-        let takes = status == noErr && s != nil
-        // Measured, not inferred from the requirement above: a session that exists may still be software.
-        switch accelerated {
-        case true?: Stats.shared.bump("enc.hwTake")
-        case false?: Stats.shared.bump("enc.swTake")
-        case nil: if takes { Stats.shared.bump("enc.hwTakeUnknown") }
+        let created = status == noErr && s != nil
+        // Measured, not inferred from the requirement above: a session that exists may still be
+        // software, and a measured software session is never counted as hardware.
+        let identity = EncoderIdentity(accelerated)
+        let takes = identity.takesHardware(created: created)
+        switch identity {
+        case .hardware: Stats.shared.bump("enc.hwTake")
+        case .software: Stats.shared.bump("enc.swTake")
+        case .unknown: if takes { Stats.shared.bump("enc.hwTakeUnknown") }
         }
-        if takes, accelerated == false {
+        if created, identity == .software {
             print("Encoder: VideoToolbox made a software HEVC session for \(key) although hardware was required")
         }
         serialLock.lock(); hardwareSizes[key] = takes; serialLock.unlock()
