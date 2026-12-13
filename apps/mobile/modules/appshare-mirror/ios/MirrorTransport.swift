@@ -637,6 +637,9 @@ struct MirrorGoodbye {
   /// Whether the module may reconnect by itself (sleep, restart, a route
   /// change) or the close is final until the caller connects again.
   var mayReconnect: Bool
+  /// True when this link died before the host said anything (read failure,
+  /// EOF, protocol error). A host goodbye is always false.
+  var transportLost: Bool = false
 }
 
 /// The HEVC decoder seam. The native HEVC decoder is not in this repo: the

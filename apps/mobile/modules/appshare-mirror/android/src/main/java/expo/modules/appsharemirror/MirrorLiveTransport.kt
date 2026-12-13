@@ -228,7 +228,7 @@ private class MirrorLiveSocket(
         readPackets()
       } catch (_: Exception) {
         currentCoroutineContext().ensureActive()
-        MirrorGoodbye(null, false)
+        MirrorGoodbye(null, false, transportLost = true)
       } finally {
         terminate()
         endpoint.awaitAbort()
@@ -455,7 +455,7 @@ private class MirrorLiveSocket(
       if (ingress != null) pictureSink?.accept?.invoke(MirrorLivePicture(ingress, inbound))
       else onMessage(inbound)
     }
-    return MirrorGoodbye(null, false)
+    return MirrorGoodbye(null, false, transportLost = true)
   }
 
   private fun decodeGoodbye(payload: ByteArray): MirrorGoodbye {

@@ -384,6 +384,10 @@ class HomeMirrorRouteTest {
   private fun route(supported: Boolean = true, fallback: HomePairedFallback? = null, start: () -> FakeBrowse) =
     HomeMirrorRoute(store, { supported }, start, timer, { now }, fallback) { DeviceIdentity.generate() }
 
+  /** Delivers one script per browse snapshot; the last script repeats. */
+  private fun scriptedBrowse(vararg scripts: List<HomeMirrorRoute.Lease>): FakeBrowse =
+    FakeBrowse { number, deliver -> deliver(scripts.getOrElse(number - 1) { scripts.last() }) }
+
   private fun lease(
     candidateMacId: String = mac.macID,
     saved: LanOwner = store.currentOwners().single(),
@@ -438,6 +442,35 @@ class HomeMirrorRouteTest {
     override fun close() {
       closes.incrementAndGet()
       abort()
+    }
+  }
+
+  /** A fallback whose availability the row can change between retries. */
+  private class FakeFallback(
+    override var running: Boolean = true,
+    override var generation: Long = 0,
+    private val dial: () -> HomePairedFallback.PairedSession? = { null },
+  ) : HomePairedFallback {
+    var begins = 0
+    var opens = 0
+    var closes = 0
+    val attempts = mutableListOf<HomePairedFallback.Attempt>()
+
+    override fun begin(
+      owner: LanOwner,
+      pin: ByteArray,
+      nodeID: String?,
+      identity: DeviceIdentity,
+      deadlineNanos: Long,
+      isCurrent: () -> Boolean,
+    ): HomePairedFallback.Attempt {
+      begins += 1
+      return object : HomePairedFallback.Attempt {
+        override fun open() = dial().also { opens += 1 }
+        override fun close() {
+          closes += 1
+        }
+      }.also { attempts += it }
     }
   }
 

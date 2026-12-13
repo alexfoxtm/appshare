@@ -370,7 +370,7 @@ private final class MirrorLiveSocket: MirrorLink {
 
   private func fail(_ error: Error = MirrorLiveTransportError.closed, goodbye: MirrorGoodbye? = nil) {
     if terminate(error), reading {
-      onClose(goodbye ?? MirrorGoodbye(message: nil, mayReconnect: false))
+      onClose(goodbye ?? MirrorGoodbye(message: nil, mayReconnect: false, transportLost: true))
     }
   }
 

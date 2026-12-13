@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import java.io.IOException
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -51,6 +52,7 @@ class MirrorOwnedLinkTest {
   private class FakeLink(
     val owner: Int,
     val receive: suspend (MirrorInbound) -> Unit,
+    val onClose: suspend (MirrorGoodbye) -> Unit,
   ) : MirrorLink {
     var writeHold: CompletableDeferred<Unit>? = null
     var closeHold: CompletableDeferred<Unit>? = null
@@ -79,19 +81,40 @@ class MirrorOwnedLinkTest {
 
     suspend fun list(json: String, owner: Int = this.owner) =
       receive(MirrorInbound(owner, MirrorWireKind.WINDOW_LIST, json.toByteArray()))
+
+    suspend fun goodbye(
+      mayReconnect: Boolean = false,
+      transportLost: Boolean = false,
+      removed: Boolean = false,
+      message: String? = null,
+    ) = onClose(MirrorGoodbye(message, mayReconnect, removed, transportLost))
   }
 
   private class FakeTransport : MirrorTransport {
     val links = mutableListOf<FakeLink>()
     var openHold: CompletableDeferred<Unit>? = null
+    /** Open calls made, including the failed ones (a retry row counts attempts). */
+    var openCount = 0
+    /** How many of the next opens throw instead of returning a link. */
+    var failNext = 0
+    /** Each open's snapshot of the earlier links' completed closes, in order. */
+    val closesAtOpen = mutableListOf<List<Int>>()
 
     override suspend fun open(
       macId: String, owner: Int,
       onMessage: suspend (MirrorInbound) -> Unit,
       onClose: suspend (MirrorGoodbye) -> Unit,
-    ): MirrorLink = FakeLink(owner, onMessage).also {
-      links += it
-      openHold?.await()
+    ): MirrorLink {
+      openCount += 1
+      closesAtOpen += links.map { it.closes }
+      if (failNext > 0) {
+        failNext -= 1
+        throw IOException("fixture open failure")
+      }
+      return FakeLink(owner, onMessage, onClose).also {
+        links += it
+        openHold?.await()
+      }
     }
   }
 

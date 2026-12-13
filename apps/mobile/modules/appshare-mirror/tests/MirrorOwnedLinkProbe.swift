@@ -20,6 +20,7 @@ private final class Signal {
 private final class FakeLink: MirrorLink {
   let owner: Int
   let receive: (MirrorInbound) -> Void
+  let onClose: @MainActor (MirrorGoodbye) -> Void
   let attempted = Signal()
   let closing = Signal()
   let closeFinished = Signal()
@@ -33,9 +34,10 @@ private final class FakeLink: MirrorLink {
   var closeStarts = 0
   var closes = 0
 
-  init(owner: Int, receive: @escaping (MirrorInbound) -> Void) {
+  init(owner: Int, receive: @escaping (MirrorInbound) -> Void, onClose: @escaping @MainActor (MirrorGoodbye) -> Void) {
     self.owner = owner
     self.receive = receive
+    self.onClose = onClose
   }
 
   func send(
@@ -67,6 +69,10 @@ private final class FakeLink: MirrorLink {
   func list(_ json: String, owner: Int? = nil) {
     receive(MirrorInbound(owner: owner ?? self.owner, kind: .windowList, payload: Data(json.utf8)))
   }
+
+  func goodbye(mayReconnect: Bool = false, transportLost: Bool = false, message: String? = nil) {
+    onClose(MirrorGoodbye(message: message, mayReconnect: mayReconnect, transportLost: transportLost))
+  }
 }
 
 @MainActor
@@ -74,13 +80,25 @@ private final class FakeTransport: MirrorTransport {
   var links: [FakeLink] = []
   var opening: Signal?
   var holdOpen: Signal?
+  /// Open calls made, including failed ones.
+  var openCount = 0
+  /// How many of the next opens throw instead of returning a link.
+  var failNext = 0
+  /// Each open's snapshot of the earlier links' completed closes, in order.
+  var closesAtOpen: [[Int]] = []
 
   func open(
     macId: String, selection: MirrorHomeSelection?, owner: Int,
     onMessage: @escaping @MainActor (MirrorInbound) -> Void,
     onClose: @escaping @MainActor (MirrorGoodbye) -> Void
   ) async throws -> any MirrorLink {
-    let link = FakeLink(owner: owner, receive: onMessage)
+    openCount += 1
+    closesAtOpen.append(links.map(\.closes))
+    if failNext > 0 {
+      failNext -= 1
+      throw MirrorModuleError.connectionFailed
+    }
+    let link = FakeLink(owner: owner, receive: onMessage, onClose: onClose)
     links.append(link)
     opening?.fire()
     await holdOpen?.wait()

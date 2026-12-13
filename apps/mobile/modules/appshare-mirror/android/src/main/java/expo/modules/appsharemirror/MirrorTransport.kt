@@ -725,6 +725,11 @@ data class MirrorGoodbye(
    */
   val mayReconnect: Boolean,
   val removed: Boolean = false,
+  /**
+   * True when this link died before the host said anything (read failure,
+   * EOF, protocol error). A host goodbye is always false.
+   */
+  val transportLost: Boolean = false,
 )
 
 /**
