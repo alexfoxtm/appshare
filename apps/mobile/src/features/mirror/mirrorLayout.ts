@@ -506,36 +506,34 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
   const safeBottom = window.height - safeArea.bottom;
   const fitted = fittedPicture(pane, input.picture);
   const dock = dockZone(fitted);
-  const topBand = Math.max(0, fitted.y - pane.y);
-  const bottomBand = Math.max(0, pane.y + pane.height - (fitted.y + fitted.height));
   const rowWidth = Math.max(0, Math.min(capsule.width, pane.width - 2 * RAIL_EDGE));
   const centeredX = pane.x + (pane.width - rowWidth) / 2;
 
+  // The rail hugs the safe edge it belongs to (the capsule's existing 12 pt
+  // contract at the bottom, the safe top above), and is admitted only while
+  // that exact rect clears the fitted picture.
   const bottomRect: MirrorRect = {
     x: centeredX,
-    y: fitted.y + fitted.height + (bottomBand - height) / 2,
+    y: Math.min(safeBottom, keyboardTop) - 12 - height,
     width: rowWidth,
     height,
   };
   const bottomFits =
     height > 0 &&
-    bottomBand >= height + RAIL_GAP &&
-    bottomRect.y >= pane.y &&
-    bottomRect.y + height <= keyboardTop - RAIL_GAP &&
-    bottomRect.y + height <= safeBottom - RAIL_EDGE &&
-    (input.inputDeck == null || !intersects(bottomRect, input.inputDeck)) &&
-    !intersects(bottomRect, dock);
+    bottomRect.y >= pane.y + RAIL_GAP &&
+    !intersects(bottomRect, fitted) &&
+    (input.inputDeck == null || !intersects(bottomRect, input.inputDeck));
 
   const topRect: MirrorRect = {
     x: centeredX,
-    y: pane.y + (topBand - height) / 2,
+    y: safeArea.top + RAIL_EDGE,
     width: rowWidth,
     height,
   };
   const topFits =
     height > 0 &&
-    topBand >= height + RAIL_GAP &&
-    topRect.y >= safeArea.top + RAIL_EDGE &&
+    topRect.y + height <= keyboardTop - RAIL_GAP &&
+    !intersects(topRect, fitted) &&
     (input.inputDeck == null || !intersects(topRect, input.inputDeck));
 
   // A laptop deck owns the controls; this rail is for flat and book panes.
@@ -573,17 +571,24 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
     if (bottomFits) return { kind: "rail", slot: "bottom", column: false, rect: bottomRect };
     if (topFits) return { kind: "rail", slot: "top", column: false, rect: topRect };
   }
-  const tuck: MirrorRect = {
-    x: Math.max(
-      safeArea.left + RAIL_EDGE,
-      window.width - safeArea.right - RAIL_EDGE - RAIL_TUCK_SIZE,
-    ),
-    y: Math.max(
-      safeArea.top + RAIL_EDGE,
-      Math.min(keyboardTop, safeBottom) - RAIL_EDGE - RAIL_TUCK_SIZE,
-    ),
-    width: RAIL_TUCK_SIZE,
-    height: RAIL_TUCK_SIZE,
+  const tuckX = Math.max(
+    safeArea.left + RAIL_EDGE,
+    window.width - safeArea.right - RAIL_EDGE - RAIL_TUCK_SIZE,
+  );
+  let tuckY = Math.max(
+    safeArea.top + RAIL_EDGE,
+    Math.min(keyboardTop, safeBottom) - 12 - RAIL_TUCK_SIZE,
+  );
+  // The handle keeps out of the Dock zone and the trackpad deck too.
+  for (const blocked of [dock, input.inputDeck ?? null]) {
+    if (blocked === null) continue;
+    const handle = { x: tuckX, y: tuckY, width: RAIL_TUCK_SIZE, height: RAIL_TUCK_SIZE };
+    if (intersects(handle, blocked)) {
+      tuckY = Math.max(safeArea.top + RAIL_EDGE, blocked.y - RAIL_GAP - RAIL_TUCK_SIZE);
+    }
+  }
+  return {
+    kind: "tuck",
+    rect: { x: tuckX, y: tuckY, width: RAIL_TUCK_SIZE, height: RAIL_TUCK_SIZE },
   };
-  return { kind: "tuck", rect: tuck };
 }

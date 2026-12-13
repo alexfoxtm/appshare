@@ -176,6 +176,8 @@ export function useMirrorZoomAccess({
     key: JSON.stringify([macId, owner, generation, focus]),
     mounted: owned,
     ref,
+    // The native picture size, for the controls rail's letterbox bands.
+    picture: viewport?.picture ?? null,
     available,
     fitAvailable,
     fitLabel,

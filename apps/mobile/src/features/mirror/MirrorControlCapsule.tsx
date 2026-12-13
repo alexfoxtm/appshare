@@ -175,6 +175,8 @@ export function MirrorControlCapsule(props: {
    * inside the expanded options.
    */
   readonly zoomSlot?: ReactNode;
+  /** One vertical column (the Duo right rail) instead of one horizontal row. */
+  readonly column?: boolean;
   /** Ownership captured when the confirmation opens, checked at confirm. */
   readonly captureToken: () => MirrorActionToken;
   readonly onOpenDisplay: () => void;
@@ -244,7 +246,11 @@ export function MirrorControlCapsule(props: {
         minHeight: MIRROR_CAPSULE_HEIGHT,
         overflow: "hidden",
       }}
-      className="flex-row flex-wrap items-center justify-center gap-2 border border-transparent px-3 py-1"
+      className={
+        props.column
+          ? "flex-col items-stretch gap-2 border border-transparent px-3 py-1"
+          : "flex-row flex-wrap items-center justify-center gap-2 border border-transparent px-3 py-1"
+      }
     >
       {/* The backing can swap native views without remounting controls. Its inset covers the reserved border. */}
       <GlassSurface

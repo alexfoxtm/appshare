@@ -72,7 +72,12 @@ import {
   INITIAL_CHROME_STATE,
   type ChromeEnv,
 } from "./mirrorChromePolicy.ts";
-import { deriveMirrorLayout, floatingCapsuleBottom, isDeckPanelReachable } from "./mirrorLayout.ts";
+import {
+  deriveControlRail,
+  deriveMirrorLayout,
+  isDeckPanelReachable,
+  type MirrorRect,
+} from "./mirrorLayout.ts";
 import {
   capsuleSpacesModel,
   isSpaceOwnership,
@@ -351,6 +356,45 @@ export function MirrorStage(props: {
     layout.capsule.mode === "docked" && layout.deck !== null
       ? Math.max(0, Math.min(layout.capsule.maxWidth, layout.deck.controlsRect.width))
       : layout.capsule.maxWidth;
+
+  // One compact controls group, placed by measured space (never by device name):
+  // a right column when a vertical crease leaves one in landscape, the bottom
+  // letterbox band, the top band only when the bottom is occupied, else a tuck.
+  const railInput = {
+    window: { width, height },
+    safeArea: insets,
+    hinge,
+    keyboardHeight,
+    pane: layout.pictureRect,
+    picture: zoom.picture,
+    capsule: { height: capsuleHeight, width: Math.min(360, toolbarMaxWidth) },
+  };
+  const settledRail = deriveControlRail(railInput);
+  const baseRail = deriveControlRail({ ...railInput, keyboardHeight: 0 });
+  // A bottom rail rides the keyboard's own animation: its keyboard-free rect
+  // plus the animated lift equals the settled rect exactly.
+  const ridesKeyboard =
+    settledRail.kind === "rail" &&
+    settledRail.slot === "bottom" &&
+    baseRail.kind === "rail" &&
+    baseRail.slot === "bottom";
+  // In a tuck only the handle draws at rest; the full row is an explicit press.
+  const tucked = settledRail.kind === "tuck";
+  const showCapsule = chrome.visible;
+  const controlsRect: MirrorRect = tucked
+    ? chrome.visible
+      ? {
+          x: Math.max(insets.left + 8, (width - Math.min(360, toolbarMaxWidth)) / 2),
+          y: Math.min(height - insets.bottom, height - keyboardHeight) - 12 - capsuleHeight,
+          width: Math.min(360, toolbarMaxWidth),
+          height: capsuleHeight,
+        }
+      : settledRail.rect
+    : ridesKeyboard
+      ? baseRail.rect
+      : settledRail.rect;
+  const controlsColumn = !tucked && settledRail.kind === "rail" && settledRail.column;
+  const controlsLift = ridesKeyboard;
   /**
    * One gate for the pill, the card, the hold and every press: a picture that
    * can act, no Display card in the same slot, no open window chooser whose
@@ -945,7 +989,7 @@ export function MirrorStage(props: {
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="always"
             >
-              {chrome.visible ? (
+              {showCapsule ? (
                 <MirrorControlCapsule
                   displayName={displayName}
                   macName={macName}
@@ -968,6 +1012,7 @@ export function MirrorStage(props: {
                   displayButtonRef={displayRef}
                   spaces={capsuleSpacesControl}
                   keyboard={keyboardControl}
+                  column={controlsColumn}
                   zoomSlot={zoomControls ?? undefined}
                   captureToken={session.captureToken}
                   onOpenDisplay={onOpenDisplay}
@@ -989,14 +1034,12 @@ export function MirrorStage(props: {
             pointerEvents="box-none"
             style={{
               position: "absolute",
-              alignItems: "center",
-              left: floatingBounds.left,
-              width: floatingBounds.width,
-              // The layout keeps the settled height; the drawn container follows
-              // the keyboard's own animation instead of teleporting with it.
-              bottom: floatingCapsuleBottom(insets.bottom),
-              transform: [{ translateY: keyboardLift }],
-              maxHeight: floatingControlsMaxHeight,
+              alignItems: controlsColumn ? "stretch" : "center",
+              left: controlsRect.x,
+              top: controlsRect.y,
+              width: controlsRect.width,
+              maxHeight: controlsRect.height,
+              transform: [{ translateY: controlsLift ? keyboardLift : 0 }],
             }}
           >
             <ScrollView
@@ -1004,19 +1047,19 @@ export function MirrorStage(props: {
               style={{
                 flexGrow: 0,
                 alignSelf: "center",
-                maxHeight: floatingControlsMaxHeight,
-                maxWidth: Math.max(0, floatingBounds.width - 32),
+                maxHeight: controlsRect.height,
+                maxWidth: controlsRect.width,
               }}
               contentContainerStyle={{
-                alignItems: "center",
-                justifyContent: "flex-end",
+                alignItems: controlsColumn ? "stretch" : "center",
+                justifyContent: controlsColumn ? "flex-start" : "flex-end",
                 gap: 8,
               }}
               bounces={false}
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="always"
             >
-              {chrome.visible ? (
+              {showCapsule ? (
                 <MirrorControlCapsule
                   displayName={displayName}
                   macName={macName}
@@ -1039,6 +1082,7 @@ export function MirrorStage(props: {
                   displayButtonRef={displayRef}
                   spaces={capsuleSpacesControl}
                   keyboard={keyboardControl}
+                  column={controlsColumn}
                   zoomSlot={zoomControls ?? undefined}
                   captureToken={session.captureToken}
                   onOpenDisplay={onOpenDisplay}
