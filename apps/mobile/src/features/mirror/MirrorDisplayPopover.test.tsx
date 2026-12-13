@@ -87,6 +87,7 @@ vi.mock("react-native", () => {
   const Container = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
   return {
     View: Container,
+    Animated: { View: Container },
     ScrollView: ({ children, ref }: { children: ReactNode; ref?: RefObject<unknown> }) => (
       <div
         ref={(node) => {
@@ -183,6 +184,7 @@ vi.mock("../../components/ui/Sheet", () => ({
     return <section role="dialog">{children}</section>;
   },
 }));
+vi.mock("./useMirrorKeyboardLift", () => ({ useMirrorKeyboardLift: () => 0 }));
 vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
 vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => null }));
 vi.mock("./MirrorControlCapsule", () => ({

@@ -1,0 +1,59 @@
+/**
+ * The floating controls follow the keyboard's own animation.
+ *
+ * `useKeyboardState` reports settled heights only: it jumps to the target at
+ * willShow and drops after didHide, so a capsule driven by it leads the
+ * keyboard up and lags it down. This animates the same lift with each event's
+ * own duration and settles on the did events, so the chrome moves with the
+ * keyboard instead of against it. The layout keeps using the settled height;
+ * this only offsets the drawn container.
+ */
+
+import { useEffect, useRef } from "react";
+import { Animated, Easing } from "react-native";
+import { KeyboardController, KeyboardEvents } from "react-native-keyboard-controller";
+
+/** The container offset for a keyboard state: up by its height, else zero. */
+export function keyboardLiftFor(visible: boolean, height: number): number {
+  return visible ? -Math.max(0, height) : 0;
+}
+
+export function useMirrorKeyboardLift() {
+  const lift = useRef(
+    new Animated.Value(
+      keyboardLiftFor(KeyboardController.isVisible(), KeyboardController.state().height),
+    ),
+  ).current;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the system keyboard animation
+  useEffect(() => {
+    const animate = (toValue: number, duration: number | undefined) => {
+      lift.stopAnimation();
+      Animated.timing(lift, {
+        toValue,
+        duration: duration !== undefined && duration > 0 ? duration : 250,
+        easing: Easing.bezier(0.25, 0.1, 0.25, 1),
+        useNativeDriver: true,
+      }).start();
+    };
+    const subscriptions = [
+      KeyboardEvents.addListener("keyboardWillShow", ({ height, duration }) =>
+        animate(keyboardLiftFor(true, height), duration),
+      ),
+      KeyboardEvents.addListener("keyboardWillHide", ({ duration }) =>
+        animate(keyboardLiftFor(false, 0), duration),
+      ),
+      // The did events are the fallback when no will event is available (older
+      // Android paths): settle exactly instead of leaving a half animation.
+      KeyboardEvents.addListener("keyboardDidShow", ({ height }) => {
+        lift.setValue(keyboardLiftFor(true, height));
+      }),
+      KeyboardEvents.addListener("keyboardDidHide", () => {
+        lift.setValue(keyboardLiftFor(false, 0));
+      }),
+    ];
+    return () => subscriptions.forEach((subscription) => subscription.remove());
+  }, [lift]);
+
+  return lift;
+}

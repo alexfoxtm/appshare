@@ -156,6 +156,11 @@ const MIRROR_DECK_NOMINAL_CAPSULE = { height: 56, pad: 12 } as const;
  */
 const MIRROR_DECK_PANEL_HEADER = 56;
 
+/** Bottom the floating capsule keeps without the keyboard. */
+export function floatingCapsuleBottom(safeBottom: number): number {
+  return Math.max(safeBottom, 12) + 12;
+}
+
 function clampNonNegative(value: number): number {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
 }
@@ -348,7 +353,7 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
       capsule: {
         mode: "floating",
         maxWidth: clampNonNegative(Math.min(sideWidth - 32, maxWidth)),
-        bottom: Math.max(bottom, 12) + 12 + Math.max(0, input.keyboardHeight),
+        bottom: floatingCapsuleBottom(bottom) + Math.max(0, input.keyboardHeight),
         labels,
         side,
       },
@@ -405,7 +410,7 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
     capsule: {
       mode: "floating",
       maxWidth,
-      bottom: Math.max(bottom, 12) + 12 + Math.max(0, input.keyboardHeight),
+      bottom: floatingCapsuleBottom(bottom) + Math.max(0, input.keyboardHeight),
       labels,
       side: null,
     },

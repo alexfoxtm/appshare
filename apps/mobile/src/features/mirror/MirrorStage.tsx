@@ -29,6 +29,7 @@ import {
 import {
   AccessibilityInfo,
   ActivityIndicator,
+  Animated,
   BackHandler,
   findNodeHandle,
   Platform,
@@ -64,13 +65,14 @@ import {
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { zoomPanelMinHeight, ZoomControls, type ZoomTrigger } from "./ZoomControls";
+import { useMirrorKeyboardLift } from "./useMirrorKeyboardLift";
 import {
   autoTuckAllowed,
   chromeReducer,
   INITIAL_CHROME_STATE,
   type ChromeEnv,
 } from "./mirrorChromePolicy.ts";
-import { deriveMirrorLayout, isDeckPanelReachable } from "./mirrorLayout.ts";
+import { deriveMirrorLayout, floatingCapsuleBottom, isDeckPanelReachable } from "./mirrorLayout.ts";
 import {
   capsuleSpacesModel,
   isSpaceOwnership,
@@ -151,6 +153,7 @@ export function MirrorStage(props: {
   const { width, height, fontScale } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
+  const keyboardLift = useMirrorKeyboardLift();
   const readerEnabled = useScreenReaderEnabled();
   const screenReader = readerEnabled === true;
   const navigation = useNavigation();
@@ -982,14 +985,17 @@ export function MirrorStage(props: {
         ) : null}
 
         {showChrome && layout.capsule.mode === "floating" ? (
-          <View
+          <Animated.View
             pointerEvents="box-none"
             style={{
               position: "absolute",
               alignItems: "center",
               left: floatingBounds.left,
               width: floatingBounds.width,
-              bottom: layout.capsule.bottom,
+              // The layout keeps the settled height; the drawn container follows
+              // the keyboard's own animation instead of teleporting with it.
+              bottom: floatingCapsuleBottom(insets.bottom),
+              transform: [{ translateY: keyboardLift }],
               maxHeight: floatingControlsMaxHeight,
             }}
           >
@@ -1048,7 +1054,7 @@ export function MirrorStage(props: {
                 <MirrorControlHandle onShow={() => interact()} />
               )}
             </ScrollView>
-          </View>
+          </Animated.View>
         ) : null}
 
         {notice !== null || bannerError ? (

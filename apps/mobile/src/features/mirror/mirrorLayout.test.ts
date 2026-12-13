@@ -11,6 +11,7 @@ import { describe, expect, test } from "vite-plus/test";
 
 import {
   deriveMirrorLayout,
+  floatingCapsuleBottom,
   isDeckPanelReachable,
   type MirrorLayoutInput,
 } from "./mirrorLayout.ts";
@@ -198,6 +199,10 @@ describe("Galaxy fold", () => {
 test("keyboard lifts the floating capsule and shrinks the docked deck", () => {
   const floating = deriveMirrorLayout({ ...phone, keyboardHeight: 336 });
   expect(floating.capsule.bottom).toBe(46 + 336);
+  // The animated lift starts from the keyboard-free base: the container keeps
+  // this bottom and translates by the keyboard height.
+  expect(floatingCapsuleBottom(phone.safeArea.bottom)).toBe(46);
+  expect(floating.capsule.bottom).toBe(floatingCapsuleBottom(phone.safeArea.bottom) + 336);
   // The picture itself does not move: zoom and fit are this device's drawing.
   expect(floating.pictureRect).toEqual(deriveMirrorLayout(phone).pictureRect);
 
