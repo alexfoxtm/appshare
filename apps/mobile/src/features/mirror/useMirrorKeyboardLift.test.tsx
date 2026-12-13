@@ -39,8 +39,8 @@ vi.mock("react-native-keyboard-controller", () => ({
 
 import { useMirrorKeyboardLift } from "./useMirrorKeyboardLift";
 
-function Probe() {
-  useMirrorKeyboardLift();
+function Probe({ safeBottom = 0 }: { safeBottom?: number }) {
+  useMirrorKeyboardLift(safeBottom);
   return null;
 }
 
@@ -67,9 +67,22 @@ test("uses the event duration exactly, retargets a reversal, and stops on unmoun
     useNativeDriver: true,
   });
 
+  // The keyboard overlaps the safe area: only the overlap beyond it is lifted.
+  act(() => native.listeners.get("keyboardWillShow")?.({ height: 300, duration: 200 }));
+  expect(native.timing).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({ toValue: -300 }),
+  );
+  await act(async () => root.render(<Probe safeBottom={34} />));
+  act(() => native.listeners.get("keyboardWillShow")?.({ height: 300, duration: 200 }));
+  expect(native.timing).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({ toValue: -266 }),
+  );
+
   // The did-only path (older Android) settles without animating.
   act(() => native.listeners.get("keyboardDidShow")?.({ height: 240, duration: 0 }));
-  expect(native.setValue).toHaveBeenLastCalledWith(-240);
+  expect(native.setValue).toHaveBeenLastCalledWith(-206); // 240 minus the 34 pt safe-area overlap
 
   await act(async () => root.unmount());
   expect(native.stop).toHaveBeenCalled();
