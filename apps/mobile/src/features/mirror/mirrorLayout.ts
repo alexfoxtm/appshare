@@ -418,3 +418,172 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
     deck: null,
   };
 }
+
+/** Edge inset of the compact rail inside the safe area. */
+const RAIL_EDGE = 8;
+/** Gap between the rail and the picture band, hinge or deck. */
+const RAIL_GAP = 8;
+/** One column of labelled chips (the Disconnect chip plus side padding). */
+const RAIL_COLUMN_WIDTH = 148;
+/** The tucked handle's target. */
+const RAIL_TUCK_SIZE = 44;
+
+/**
+ * Where the compact controls sit: one group, never a second pill over the
+ * picture or the remote Dock. The slot priority is measured, never name-based:
+ * a safe right column when a vertical crease leaves one in landscape, the
+ * bottom letterbox band, the top band only when the bottom is occupied, else a
+ * tuck. Laptop posture keeps the existing deck and gets no rail.
+ */
+export type MirrorControlRail =
+  | {
+      readonly kind: "rail";
+      readonly slot: "right" | "bottom" | "top";
+      readonly rect: MirrorRect;
+      /** One vertical column instead of one horizontal row. */
+      readonly column: boolean;
+    }
+  | { readonly kind: "tuck"; readonly rect: MirrorRect };
+
+export type MirrorControlRailInput = {
+  readonly window: { readonly width: number; readonly height: number };
+  readonly safeArea: {
+    readonly top: number;
+    readonly bottom: number;
+    readonly left: number;
+    readonly right: number;
+  };
+  readonly hinge: MirrorHinge | null;
+  readonly keyboardHeight: number;
+  /** The interactive picture slot (`deriveMirrorLayout().pictureRect`). */
+  readonly pane: MirrorRect;
+  /** The remote picture's native size; null until a viewport reports it. */
+  readonly picture: { readonly width: number; readonly height: number } | null;
+  /** Measured capsule height and width cap. */
+  readonly capsule: { readonly height: number; readonly width: number };
+  /** The gesture lane's trackpad deck: never covered. */
+  readonly inputDeck?: MirrorRect | null;
+};
+
+function intersects(a: MirrorRect, b: MirrorRect): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+/** The picture as the native view fits it inside the pane, centred. */
+function fittedPicture(
+  pane: MirrorRect,
+  picture: { readonly width: number; readonly height: number } | null,
+): MirrorRect {
+  if (picture === null || picture.width <= 0 || picture.height <= 0) return pane;
+  if (!(pane.width > 0) || !(pane.height > 0)) return pane;
+  const scale = Math.min(pane.width / picture.width, pane.height / picture.height);
+  const width = picture.width * scale;
+  const height = picture.height * scale;
+  return {
+    x: pane.x + (pane.width - width) / 2,
+    y: pane.y + (pane.height - height) / 2,
+    width,
+    height,
+  };
+}
+
+/** Conservative Dock zone: the bottom eighth of the picture, its centre two fifths. */
+function dockZone(fitted: MirrorRect): MirrorRect {
+  const width = fitted.width * 0.4;
+  const height = fitted.height * 0.08;
+  return {
+    x: fitted.x + (fitted.width - width) / 2,
+    y: fitted.y + fitted.height - height,
+    width,
+    height,
+  };
+}
+
+export function deriveControlRail(input: MirrorControlRailInput): MirrorControlRail {
+  const { window, safeArea, hinge, pane, capsule } = input;
+  const height = Math.max(0, capsule.height);
+  const keyboardTop = window.height - Math.max(0, input.keyboardHeight);
+  const safeBottom = window.height - safeArea.bottom;
+  const fitted = fittedPicture(pane, input.picture);
+  const dock = dockZone(fitted);
+  const topBand = Math.max(0, fitted.y - pane.y);
+  const bottomBand = Math.max(0, pane.y + pane.height - (fitted.y + fitted.height));
+  const rowWidth = Math.max(0, Math.min(capsule.width, pane.width - 2 * RAIL_EDGE));
+  const centeredX = pane.x + (pane.width - rowWidth) / 2;
+
+  const bottomRect: MirrorRect = {
+    x: centeredX,
+    y: fitted.y + fitted.height + (bottomBand - height) / 2,
+    width: rowWidth,
+    height,
+  };
+  const bottomFits =
+    height > 0 &&
+    bottomBand >= height + RAIL_GAP &&
+    bottomRect.y >= pane.y &&
+    bottomRect.y + height <= keyboardTop - RAIL_GAP &&
+    bottomRect.y + height <= safeBottom - RAIL_EDGE &&
+    (input.inputDeck == null || !intersects(bottomRect, input.inputDeck)) &&
+    !intersects(bottomRect, dock);
+
+  const topRect: MirrorRect = {
+    x: centeredX,
+    y: pane.y + (topBand - height) / 2,
+    width: rowWidth,
+    height,
+  };
+  const topFits =
+    height > 0 &&
+    topBand >= height + RAIL_GAP &&
+    topRect.y >= safeArea.top + RAIL_EDGE &&
+    (input.inputDeck == null || !intersects(topRect, input.inputDeck));
+
+  // A laptop deck owns the controls; this rail is for flat and book panes.
+  const laptop = hinge !== null && hinge.orientation === "horizontal" && (hinge.bent ?? true);
+  if (!laptop) {
+    // Right column: the measured Duo-landscape shape - a vertical crease, a
+    // landscape window and real column width right of it. No device name.
+    const rightEdge =
+      hinge === null ? 0 : window.width - (hinge.rect.x + hinge.rect.width) - safeArea.right;
+    if (
+      hinge !== null &&
+      hinge.orientation === "vertical" &&
+      window.width > window.height &&
+      rightEdge >= RAIL_COLUMN_WIDTH + RAIL_EDGE
+    ) {
+      const x = hinge.rect.x + hinge.rect.width + RAIL_EDGE;
+      const top = safeArea.top + RAIL_EDGE;
+      let columnBottom = Math.min(safeBottom, keyboardTop) - RAIL_EDGE;
+      if (input.inputDeck != null && input.inputDeck.y > top) {
+        columnBottom = Math.min(columnBottom, input.inputDeck.y - RAIL_GAP);
+      }
+      if (intersects({ x, y: top, width: RAIL_COLUMN_WIDTH, height: columnBottom - top }, dock)) {
+        columnBottom = Math.min(columnBottom, dock.y - RAIL_GAP);
+      }
+      const columnHeight = Math.max(0, columnBottom - top);
+      if (columnHeight >= height + RAIL_EDGE) {
+        return {
+          kind: "rail",
+          slot: "right",
+          column: true,
+          rect: { x, y: top, width: RAIL_COLUMN_WIDTH, height: columnHeight },
+        };
+      }
+    }
+    if (bottomFits) return { kind: "rail", slot: "bottom", column: false, rect: bottomRect };
+    if (topFits) return { kind: "rail", slot: "top", column: false, rect: topRect };
+  }
+  const tuck: MirrorRect = {
+    x: Math.max(
+      safeArea.left + RAIL_EDGE,
+      window.width - safeArea.right - RAIL_EDGE - RAIL_TUCK_SIZE,
+    ),
+    y: Math.max(
+      safeArea.top + RAIL_EDGE,
+      Math.min(keyboardTop, safeBottom) - RAIL_EDGE - RAIL_TUCK_SIZE,
+    ),
+    width: RAIL_TUCK_SIZE,
+    height: RAIL_TUCK_SIZE,
+  };
+  return { kind: "tuck", rect: tuck };
+}
