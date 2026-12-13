@@ -10,7 +10,12 @@ import type {
   WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { MirrorStage } from "./MirrorStage";
-import { deriveControlRail, derivePopoverSlot, type MirrorRect } from "./mirrorLayout.ts";
+import {
+  deriveControlRail,
+  deriveMirrorLayout,
+  derivePopoverSlot,
+  type MirrorRect,
+} from "./mirrorLayout.ts";
 
 const environment = vi.hoisted(() => ({
   screenReader: true,
@@ -940,10 +945,60 @@ it("keeps an accessible Show controls handle when no card or sheet can open", as
 const overlaps = (a: MirrorRect, b: MirrorRect) =>
   a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 
+it("keeps the Display card clear of the visible IME rail and the keyboard", () => {
+  // The rail a person actually sees with a 200-high IME on a 393x852 window
+  // (safe bottom 34): the capsule bottom sits at keyboardTop - 12 - 56. The
+  // stage derives this from its real layout, so the test does too.
+  const window = { width: 393, height: 852 };
+  const safeArea = { top: 0, bottom: 34, left: 0, right: 0 };
+  const keyboardHeight = 200;
+  const keyboardTop = window.height - keyboardHeight;
+  const layout = deriveMirrorLayout({
+    window,
+    safeArea,
+    hinge: null,
+    screenReader: false,
+    keyboardHeight,
+    splitAtFold: true,
+  });
+  const rail = deriveControlRail({
+    window,
+    safeArea,
+    hinge: null,
+    keyboardHeight,
+    pane: layout.pictureRect,
+    picture: { width: 900, height: 600 },
+    zoom: 1,
+    capsule: { height: 56, width: Math.min(360, layout.capsule.maxWidth), columnHeight: 56 },
+  });
+  expect(rail).toEqual({
+    kind: "rail",
+    slot: "bottom",
+    column: false,
+    rect: { x: 16.5, y: keyboardTop - 12 - 56, width: 360, height: 56 },
+  });
+  const visibleRail = rail.kind === "rail" ? rail.rect : { x: 0, y: 0, width: 0, height: 0 };
+  expect(visibleRail.y).toBe(584);
+  expect(visibleRail.y + visibleRail.height).toBe(640);
+  const slot = derivePopoverSlot({
+    window,
+    safeArea,
+    rail: visibleRail,
+    bounds: layout.popoverBounds,
+    keyboardHeight,
+  });
+  expect(slot).not.toBeNull();
+  const card = slot!.rect;
+  expect(overlaps(card, visibleRail)).toBe(false);
+  expect(
+    overlaps(card, { x: 0, y: keyboardTop, width: window.width, height: keyboardHeight }),
+  ).toBe(false);
+});
+
 it("clamps a stale rail to the IME-safe rect instead of drawing the card under the keyboard", () => {
-  // Window 393x852, safe bottom 34, IME 200: the keyboard starts at y652 and
-  // the visible rail is y584-640. A caller still holding the pre-IME rail at
-  // y750 must not anchor the card at y742 (750 - 8).
+  // Separate stale case, same window: a caller still holding the pre-IME
+  // bottom rail at y750-806 (and its pre-IME bounds) must not anchor the card
+  // at y742 (750 - 8) under the y652 keyboard.
   const staleRail: MirrorRect = { x: 16, y: 750, width: 361, height: 56 };
   const keyboardTop = 852 - 200;
   const slot = derivePopoverSlot({
