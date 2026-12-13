@@ -1,3 +1,4 @@
+import hashlib
 import importlib.util
 import plistlib
 import sys
@@ -61,5 +62,23 @@ class Inputs(unittest.TestCase):
             (root/'pnpm-lock.yaml').write_text('drift\n')
             with self.assertRaises(ValueError):
                 mod.require_export(root)
+class DebugKeystore(unittest.TestCase):
+    def test_stock_template_is_quarantined_and_unknown_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app=Path(tmp,'app'); app.mkdir()
+            keystore=app/'debug.keystore'; keystore.write_bytes(b'stock')
+            known=mod.STOCK_DEBUG_KEYSTORE
+            mod.STOCK_DEBUG_KEYSTORE=hashlib.sha256(b'stock').hexdigest()
+            try:
+                moved=mod.quarantine_debug_keystore(app,Path(tmp,'private','debug.keystore'))
+                self.assertEqual(moved.read_bytes(),b'stock')
+                self.assertFalse(keystore.exists())
+                keystore.write_bytes(b'unknown')
+                with self.assertRaises(ValueError):
+                    mod.quarantine_debug_keystore(app,Path(tmp,'private2','debug.keystore'))
+                self.assertTrue(keystore.exists())
+                self.assertFalse(Path(tmp,'private2').exists())
+            finally:
+                mod.STOCK_DEBUG_KEYSTORE=known
 if __name__=='__main__':
     unittest.main()

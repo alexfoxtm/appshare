@@ -117,7 +117,8 @@ case "$platform" in
         cp -R apps/mobile/modules/t3-terminal/Vendor/libghostty-vt/ghostty-vt.xcframework/ios-arm64/Headers/ghostty native/libghostty-vt/include/
         cd apps/mobile
         node ./node_modules/expo/bin/cli prebuild --clean --no-install --platform android >"$pending/prebuild.log" 2>&1
-        python3 "$root/scripts/appshare-home-package-input.py" android "$number" --generated-checkout "$exported"
+        python3 "$root/scripts/appshare-home-package-input.py" android "$number" --generated-checkout "$exported" \
+            --quarantine "$pending/quarantine-debug.keystore"
         cd android
         ./gradlew :app:assembleRelease --no-daemon --no-configuration-cache ${offline[@]+"${offline[@]}"} \
             -PreactNativeArchitectures=arm64-v8a -PappshareNetworkLibs=required \

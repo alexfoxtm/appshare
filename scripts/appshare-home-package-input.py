@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Number generated Home release inputs locally; never sign, compile or deploy."""
 import argparse
+import hashlib
 import os
 import plistlib
 import re
@@ -84,6 +85,28 @@ def update(path, transform, number):
         finally:
             pending.unlink(missing_ok=True)
 
+# Expo's Android template always ships this exact stock debug keystore
+# (expo/template.tgz package/android/app/debug.keystore). The Home release signs
+# nothing itself, so the file is quarantined before Gradle - and any OTHER
+# keystore is a failure, never something to move.
+STOCK_DEBUG_KEYSTORE = '221e0a3106aa4c3ccc154e0a418b55020b3f9ea6e84f92e8749cd9e2f39f5e58'
+
+def quarantine_debug_keystore(app, quarantine):
+    keystore=app/'debug.keystore'
+    if not keystore.exists():
+        return None
+    st=keystore.lstat()
+    if keystore.is_symlink() or not stat.S_ISREG(st.st_mode) or st.st_uid!=os.getuid():
+        raise ValueError("unexpected debug keystore")
+    actual=hashlib.sha256(keystore.read_bytes()).hexdigest()
+    if actual!=STOCK_DEBUG_KEYSTORE:
+        raise ValueError(f"unexpected debug keystore contents {actual}")
+    quarantine.parent.mkdir(parents=True,exist_ok=True)
+    if quarantine.exists() or quarantine.is_symlink():
+        raise ValueError("quarantine path already exists")
+    os.replace(keystore,quarantine)
+    return quarantine
+
 def require_export(root):
     export=root.parent
     if root.name!='source' or not re.fullmatch(r'appshare-home\.[a-zA-Z0-9]{8}',export.name):
@@ -106,6 +129,8 @@ def main():
     cli.add_argument('number')
     cli.add_argument('--generated-checkout',required=True,type=Path,
                      help='isolated, disposable AppShare Home checkout; only its generated build file is written')
+    cli.add_argument('--quarantine',type=Path,
+                     help='private diagnostics directory for the stock generated debug keystore')
     args=cli.parse_args()
     root=args.generated_checkout.resolve(strict=True)
     if root != args.generated_checkout or root == Path(__file__).resolve().parents[1]:
@@ -115,6 +140,10 @@ def main():
     try:
         require_export(root)
         update(path,transform,args.number)
+        if args.platform=='android' and args.quarantine is not None:
+            moved=quarantine_debug_keystore(root/'apps/mobile/android/app',args.quarantine)
+            if moved is not None:
+                print(f"Quarantined the stock generated debug keystore at {moved}.")
     except (OSError, ValueError) as exc:
         cli.exit(1, f"AppShare Home inputs rejected: {exc}\n")
     print(f"Prepared generated {args.platform} input with build {args.number}; no signing or build.")
