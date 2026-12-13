@@ -322,6 +322,17 @@ class MirrorSession internal constructor(
   /** The lease that editor claimed under: a replacement grant never inherits it. */
   private var controlKeyboardResponderLease: MirrorControlLease? = null
   var onControlKeyboard: ((Boolean) -> Unit)? = null
+  /**
+   * The effective input mode changed (selection, grant loss, window swap).
+   * The view applies it on the main thread and cancels any stroke it owns.
+   */
+  var onControlInputMode: ((String) -> Unit)? = null
+  /**
+   * Direct Touch unless a Touchpad was selected while an armed full-display
+   * grant allowed it. Authority loss resets it, so a stale selection never
+   * outlives its grant.
+   */
+  @Volatile private var inputMode: String = MirrorInputMode.DIRECT_TOUCH
   @Volatile private var controlMoveInFlight = false
   private var controlWrites = 0
   /** Latched on Main while one lease retirement is being published. */
@@ -334,6 +345,7 @@ class MirrorSession internal constructor(
   internal val controlInputArmed: Boolean get() = publishedLease != null
   internal val controlLease: MirrorControlLease? get() = publishedLease
   internal val controlKeyboardWanted: Boolean get() = controlKeyboardVisible
+  internal val controlInputMode: String get() = inputMode
 
   /** Exact decoder/attachment readiness; it moves synchronously on loss or reconfiguration. */
   private fun currentReadiness(): Long = pictureBinding?.readiness ?: 0
@@ -1269,6 +1281,7 @@ class MirrorSession internal constructor(
 
   /** Republish only a changed control or window-offer projection, so a first frame does not echo the whole list. */
   private fun publishControlSourcesLocked() {
+    refreshInputModeLocked()
     if (windowList == null) return
     refreshControlRevisionLocked()
     val state = controlStateLocked()
@@ -1278,6 +1291,18 @@ class MirrorSession internal constructor(
       sources.controlKeyboard == keyboard && sources.windowOffer == offer
     ) return
     publishSourcesLocked()
+  }
+
+  /**
+   * The mode never outlives the authority that allowed it. One choke point:
+   * every grant, revoke, pause, replacement or mount change publishes here.
+   */
+  private fun refreshInputModeLocked() {
+    val singleWindow = publishedLease?.picture?.window != null
+    val next = MirrorInputMode.effective(inputMode, publishedLease != null, singleWindow)
+    if (next == inputMode) return
+    inputMode = next
+    onControlInputMode?.invoke(next)
   }
 
   private fun armControlLocked(ask: ControlAsk, scope: String, generation: String) {
@@ -1608,6 +1633,40 @@ class MirrorSession internal constructor(
       }
       onControlKeyboard?.invoke(visible)
       publishControlSourcesLocked()
+    }
+  }
+
+  /**
+   * Select the input mode for this exact owner, focus and revision. The same
+   * guards as the keyboard apply, and a mode change never touches the lease or
+   * asks the Mac for anything. Touchpad resolves to Direct Touch unless an
+   * armed full-display grant allows it; the view applies the effective mode
+   * after the lock, and the returned snapshot is that truth, not the ask.
+   */
+  internal suspend fun setInputModeRoute(
+    owner: String, focus: MirrorModuleLifetime.RouteFocus, mode: String, revision: String,
+  ): Map<String, Any> {
+    var applied: String? = null
+    var notify: ((String) -> Unit)? = null
+    try {
+      return shareMutex.withLock {
+        requireRouteShareLocked(RouteShare(owner, focus))
+        requireSelectedHomeLocked()
+        requireControlRevisionLocked(revision)
+        requireControlFocusLocked(focus)
+        val armed = publishedLease != null
+        val singleWindow = publishedLease?.picture?.window != null
+        val requested = MirrorInputMode.parse(mode)
+        val next = MirrorInputMode.effective(requested, armed, singleWindow)
+        if (next != inputMode) {
+          inputMode = next
+          applied = next
+          notify = onControlInputMode
+        }
+        MirrorInputMode.snapshot(requested, armed, singleWindow)
+      }
+    } finally {
+      applied?.let { next -> notify?.invoke(next) }
     }
   }
 

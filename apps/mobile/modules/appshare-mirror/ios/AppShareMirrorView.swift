@@ -63,6 +63,13 @@ final class AppShareMirrorView: ExpoView {
   private var press = MirrorPress()
   private var scrollInFrame = false
 
+  // Touchpad mode (relative pointer): the pure interpreter owns the cursor
+  // and the button bookkeeping; this view owns the hold timer and the lease.
+  private var trackpad = MirrorTrackpadInterpreter()
+  private var trackpadActive = false
+  private var trackpadLease: MirrorControlStroke?
+  private var trackpadHold: Timer?
+
   // Mac-approved control (331). A possible tap is buffered until lift, drag
   // slop or hold; nothing is sent before it commits. Two fingers before the
   // commit cancel it with zero packets. Local pan/zoom stay available.
@@ -164,6 +171,7 @@ final class AppShareMirrorView: ExpoView {
       discardGesture(balancePress: true)
       activeTouches.removeAll()
       strokeMode = .none
+      trackpad = MirrorTrackpadInterpreter()
       if owned {
         hideKeyboard()
         // Clear the shared callbacks only while this view still owns them: a
@@ -211,6 +219,7 @@ final class AppShareMirrorView: ExpoView {
       // A new share replaces the drawing: nothing buffered for the old one
       // may survive into it.
       discardGesture(balancePress: true)
+      trackpad = MirrorTrackpadInterpreter()
       appliedFrameId = id
       self.picture = size
       self.target = target
@@ -240,7 +249,7 @@ final class AppShareMirrorView: ExpoView {
       guard MirrorGeometry.isDrawable(pane: pane, picture: size) else {
         // No drawable pane: keep the zoom and the remembered pane untouched.
         // The next positive layout resolves under §5.5. Still announce.
-        if !activeTouches.isEmpty { cancelStroke() } else { sendViewportChange() }
+        if !activeTouches.isEmpty { cancelLiveStroke() } else { sendViewportChange() }
         return
       }
       let oldCover = MirrorGeometry.isDrawable(pane: pane, picture: current)
@@ -248,7 +257,7 @@ final class AppShareMirrorView: ExpoView {
         : lastDrawable?.cover
       updateViewportGeometry(pane: pane, picture: size, oldCover: oldCover, oldPane: pane)
       if !activeTouches.isEmpty {
-        cancelStroke()
+        cancelLiveStroke()
       } else {
         sendViewportChange()
       }
@@ -262,6 +271,7 @@ final class AppShareMirrorView: ExpoView {
     hideKeyboard()
     activeTouches.removeAll()
     strokeMode = .none
+    trackpad = MirrorTrackpadInterpreter()
     picture = nil
     appliedFrameId = -1
     lastDrawable = nil
@@ -465,7 +475,7 @@ final class AppShareMirrorView: ExpoView {
       syncPane(publishForHost: false)
       // A layout or keyboard resize invalidates an in-flight stroke: its
       // cached fractions belong to the old drawing.
-      if pane != previous, !activeTouches.isEmpty { cancelStroke() }
+      if pane != previous, !activeTouches.isEmpty { cancelLiveStroke() }
       liveSurface?.reevaluateReady()
     }
   }
@@ -606,7 +616,7 @@ final class AppShareMirrorView: ExpoView {
     if activeTouches.isEmpty {
       mayControlStroke = session.controlInputArmed && callbackRegistration != nil
         && session.liveViewHost === self && callbackRegistration == session.viewCallbackOwner
-    } else if activeTouches.count == 1 && strokeMode == .none {
+    } else if activeTouches.count == 1 && strokeMode == .none && !trackpadActive {
       mayControlStroke = false
     }
     if strokeMode == .cancelled {
@@ -615,6 +625,9 @@ final class AppShareMirrorView: ExpoView {
       return
     }
     for touch in touches { activeTouches[touch] = touch.location(in: self) }
+    if trackpadActive || canStartTrackpad {
+      if trackpadBegan(time: touches.first?.timestamp ?? 0) { return }
+    }
     switch activeTouches.count {
     case 1:
       strokeMode = .pointer
@@ -653,6 +666,10 @@ final class AppShareMirrorView: ExpoView {
 
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
     for touch in touches { activeTouches[touch] = touch.location(in: self) }
+    if trackpadActive {
+      trackpadMoved(touches)
+      return
+    }
     // Any move after a two-finger landing makes the secondary-click
     // candidate no longer a stationary tap.
     if activeTouches.count == 1 { twoFingerTap = nil }
@@ -702,10 +719,20 @@ final class AppShareMirrorView: ExpoView {
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
     let lifted = touches.first.map { point($0) }
     for touch in touches { activeTouches.removeValue(forKey: touch) }
+    if trackpadActive {
+      trackpadEnded(lifted: lifted, time: touches.first?.timestamp ?? 0)
+      return
+    }
     liftTransition(lifted: lifted)
   }
 
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+    if trackpadActive {
+      for touch in touches { activeTouches.removeValue(forKey: touch) }
+      discardTrackpad()
+      if activeTouches.isEmpty { endStroke() }
+      return
+    }
     // System cancellation takes over: balance what the press still holds,
     // send no click, and latch out whatever fingers remain.
     cancelHoldTimer()
@@ -862,6 +889,7 @@ final class AppShareMirrorView: ExpoView {
   private func discardGesture(balancePress: Bool) {
     cancelHoldTimer()
     cancelTrailingDelivery()
+    discardTrackpad()
     pendingFraction = nil
     twoFingerTap = nil
     pendingStroke?.end()
@@ -1080,6 +1108,137 @@ final class AppShareMirrorView: ExpoView {
     twoFingerLease = nil
   }
 
+  // MARK: - Touchpad (relative pointer over the same absolute events)
+
+  /// The session's mode changed: no gesture crosses it, and a pressed button
+  /// is balanced once. Returning to Direct Touch drops the interpreter, so a
+  /// later Touchpad seeds from its first valid point.
+  func inputModeChanged() {
+    MainActor.assumeIsolated {
+      if strokeMode != .none && strokeMode != .cancelled { cancelStroke() }
+      discardTrackpad()
+      if session.inputMode == .directTouch { trackpad = MirrorTrackpadInterpreter() }
+    }
+  }
+
+  /// Touchpad needs the live armed grant and a picture to map into. The
+  /// session's mode is already Direct Touch whenever either is gone; this
+  /// repeats the check at the touch, where the grant can change mid-stroke.
+  private var canStartTrackpad: Bool {
+    session.inputMode == .touchpad && mayControlStroke && session.controlInputArmed
+  }
+
+  /// Consumes the touches when it owns them; false lets the direct path run.
+  private func trackpadBegan(time: TimeInterval) -> Bool {
+    switch activeTouches.count {
+    case 1:
+      guard !trackpadActive, canStartTrackpad, let picture,
+        let touch = activeTouches.keys.first,
+        let lease = session.beginControlStroke(
+          from: self, registration: callbackRegistration)
+      else { return false }
+      trackpadActive = true
+      trackpadLease = lease
+      sendTrackpad(trackpad.begin(
+        raw: frameFraction(at: point(touch), picture: picture), picture: picture, time: time))
+      scheduleTrackpadHold()
+      return true
+    case 2 where trackpadActive:
+      guard let picture else { return true }
+      cancelTrackpadHold()
+      sendTrackpad(trackpad.secondDown(
+        mid: trackpadMidpoint(), picture: picture, time: time))
+      return true
+    case 3... where trackpadActive:
+      discardTrackpad()
+      return true
+    default:
+      return false
+    }
+  }
+
+  private func trackpadMoved(_ touches: Set<UITouch>) {
+    guard let picture else { return }
+    let time = touches.first?.timestamp ?? 0
+    switch activeTouches.count {
+    case 1:
+      guard let touch = activeTouches.keys.first else { return }
+      sendTrackpad(trackpad.move(
+        raw: frameFraction(at: point(touch), picture: picture), picture: picture, time: time))
+    case 2:
+      sendTrackpad(trackpad.secondMove(mid: trackpadMidpoint()))
+    default:
+      break
+    }
+  }
+
+  private func trackpadEnded(lifted: MirrorGeometry.Point?, time: TimeInterval) {
+    cancelTrackpadHold()
+    guard activeTouches.isEmpty else {
+      if activeTouches.count == 1 { trackpad.partialLift() }
+      return
+    }
+    let raw = lifted.flatMap { at in
+      picture.flatMap { frameFraction(at: at, picture: $0) }
+    }
+    sendTrackpad(trackpad.end(raw: raw, picture: picture, time: time))
+    trackpadLease = nil
+    trackpadActive = false
+  }
+
+  private func trackpadMidpoint() -> MirrorGeometry.Point? {
+    guard let picture else { return nil }
+    let points = activeTouches.keys.prefix(2).compactMap {
+      frameFraction(at: point($0), picture: picture)
+    }
+    guard points.count == 2 else { return nil }
+    return MirrorGeometry.Point(
+      x: (points[0].x + points[1].x) / 2, y: (points[0].y + points[1].y) / 2)
+  }
+
+  private func scheduleTrackpadHold() {
+    cancelTrackpadHold()
+    trackpadHold = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
+      guard let self, self.trackpadActive, self.activeTouches.count == 1,
+        let picture = self.picture
+      else { return }
+      self.sendTrackpad(self.trackpad.hold(picture: picture))
+    }
+  }
+
+  private func cancelTrackpadHold() {
+    trackpadHold?.invalidate()
+    trackpadHold = nil
+  }
+
+  /// Drop the stroke; a pressed button is balanced once. Fingers still down
+  /// stay latched through the existing `.cancelled` stroke.
+  private func discardTrackpad() {
+    cancelTrackpadHold()
+    sendTrackpad(trackpad.cancel())
+    trackpadLease = nil
+    trackpadActive = false
+    if !activeTouches.isEmpty && strokeMode != .cancelled { strokeMode = .cancelled }
+  }
+
+  private func sendTrackpad(_ events: [MirrorTrackpadEvent]) {
+    guard let lease = trackpadLease else { return }
+    for event in events {
+      switch event {
+      case let .pointer(action, fraction):
+        lease.send(MirrorInput.pointer(action: action, x: fraction.x, y: fraction.y))
+      case let .scroll(x, y, dx, dy):
+        lease.send(MirrorInput.scroll(x: x, y: y, dx: dx, dy: dy))
+      }
+    }
+  }
+
+  /// Cancel whichever input path owns the stroke: the Touchpad balances its
+  /// own press; Direct Touch restores its rollback.
+  private func cancelLiveStroke() {
+    if trackpadActive { discardTrackpad() } else { cancelStroke() }
+  }
+
   /// Local pan, clamped to this device's drawing. Never a Mac message.
   private func panBy(_ delta: MirrorGeometry.Point) {
     guard let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture) else { return }
@@ -1114,6 +1273,7 @@ final class AppShareMirrorView: ExpoView {
   private func controlChanged() {
     guard !session.controlInputArmed else { return }
     mayControlStroke = false
+    discardTrackpad()
     pendingFraction = nil
     twoFingerTap = nil
     cancelHoldTimer()
@@ -1131,6 +1291,7 @@ final class AppShareMirrorView: ExpoView {
   /// Called by the session when input is revoked or the view is retired.
   func clearControlInput() {
     mayControlStroke = false
+    discardTrackpad()
     pendingFraction = nil
     twoFingerTap = nil
     cancelHoldTimer()

@@ -1504,6 +1504,10 @@ final class MirrorSession {
   private var controlFocus: MirrorRouteFocus?
   private var controlIsAppActive: (@MainActor () -> Bool)?
   private var controlKeyboard = false
+  /// The input mode this presentation may use now: Direct Touch unless a
+  /// Touchpad was selected while an armed full-display grant allowed it.
+  /// Authority loss resets it, so a stale selection never outlives its grant.
+  private(set) var inputMode: MirrorInputMode = .directTouch
   /// The presentation whose responder owns the keyboard. A late callback
   /// from an older presentation can never change newer status.
   private var keyboardPresentation: UUID?
@@ -1801,6 +1805,35 @@ final class MirrorSession {
     }
     controlRevisionSuspended = false
     publishControlChange()
+  }
+
+  /// Select the input mode for this exact owner, focus and revision. The
+  /// revision guard is the same one the keyboard uses; a mode change never
+  /// touches the lease or asks the Mac for anything. Touchpad resolves to
+  /// Direct Touch unless an armed full-display grant allows it, and the
+  /// returned snapshot is the effective truth, not the ask.
+  func setInputMode(
+    owner: String, focus: MirrorRouteFocus?, mode: String, revision: String
+  ) throws -> [String: Any] {
+    guard ownerToken == owner else { throw MirrorModuleError.superseded }
+    guard let issuingFocus = focus, issuingFocus === eligibleControlFocus,
+      issuingFocus.id == controlRevisionBasis?.focusID, revision == controlRevision
+    else { throw MirrorModuleError.superseded }
+    if let focus {
+      guard focus.isActive else { throw MirrorModuleError.cancelled }
+      guard case let .connected(macId, _, _) = connection, macId == focus.macId else {
+        throw MirrorModuleError.superseded
+      }
+    }
+    guard case .connected = connection, link != nil else { throw MirrorModuleError.notConnected }
+    let requested = MirrorInputMode(wire: mode)
+    let singleWindow = controlLease?.singleWindow == true
+    let previous = inputMode
+    inputMode = MirrorInputModeAvailability.effective(
+      requested: requested, armed: controlInputArmed, singleWindow: singleWindow)
+    if inputMode != previous { liveViewHost?.inputModeChanged() }
+    return MirrorInputModeAvailability.snapshot(
+      requested: requested, armed: controlInputArmed, singleWindow: singleWindow)
   }
 
   /// Show or hide the native keyboard for the exact mounted control view.
@@ -2370,6 +2403,7 @@ final class MirrorSession {
   }
 
   private func publishControlChange() {
+    refreshInputMode()
     refreshControlRevision()
     let state = controlPhase.sourceState
     let keyboard = state == "active" && controlKeyboard
@@ -2383,6 +2417,17 @@ final class MirrorSession {
     next.controlRevision = controlRevision
     sources = next
     onControlChanged?()
+  }
+
+  /// The mode never outlives the authority that allowed it. One choke point:
+  /// every grant, revoke, pause, replacement or detach publishes here.
+  private func refreshInputMode() {
+    let singleWindow = controlLease?.singleWindow == true
+    let next = MirrorInputModeAvailability.effective(
+      requested: inputMode, armed: controlInputArmed, singleWindow: singleWindow)
+    guard next != inputMode else { return }
+    inputMode = next
+    liveViewHost?.inputModeChanged()
   }
 
   // Input remains disabled until the authenticated control and surface scopes are wired.
