@@ -668,6 +668,10 @@ class MirrorSession internal constructor(
 
   /** Invalidate writes and claim their exact link before any suspension. */
   private fun retireConnectionLocked(failure: MirrorModuleError, keepOwner: Boolean = false): Job? {
+    // The stable window belongs to the link that was up: once it retires, a
+    // late reset must never rewind the attempt sequence of the next one.
+    stableJob?.cancel()
+    stableJob = null
     clearFirstOfferLocked()
     unwatchOwner?.invoke()
     unwatchOwner = null

@@ -622,6 +622,10 @@ final class MirrorSession {
   /// Claim the old link and invalidate its writes in the same actor turn.
   /// The unstructured close outlives a cancelled caller or deadline task.
   private func retireConnection(error: MirrorModuleError) -> Task<Void, Never>? {
+    // The stable window belongs to the link that was up: once it retires, a
+    // late reset must never rewind the attempt sequence of the next one.
+    stableCancel?()
+    stableCancel = nil
     unwatchLive?()
     unwatchLive = nil
     transportTurn?.cancel()

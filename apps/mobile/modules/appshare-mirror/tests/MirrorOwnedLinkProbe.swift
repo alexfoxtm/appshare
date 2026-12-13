@@ -17,10 +17,18 @@ private final class Signal {
   }
 }
 
-/// Deterministic stand-in for MirrorSession's retry and stable timers.
+/// Deterministic stand-in for MirrorSession's retry and stable timers. Each
+/// timer keeps its own slot so a test can prove that a drop cancels the stable
+/// window instead of letting it fire inside the next attempt.
 @MainActor
 private final class ManualRetryScheduler {
-  private var pending: (@MainActor () -> Void)?
+  private struct Timer {
+    let generation: Int
+    let delay: Duration
+    let fire: @MainActor () -> Void
+  }
+
+  private var timers: [Timer] = []
   private var generation = 0
   private(set) var delays: [Duration] = []
 
@@ -28,19 +36,19 @@ private final class ManualRetryScheduler {
     delays.append(delay)
     generation += 1
     let mine = generation
-    pending = fire
+    timers.append(Timer(generation: mine, delay: delay, fire: fire))
     return { [weak self] in
-      guard let self, self.generation == mine else { return }
-      self.pending = nil
+      self?.timers.removeAll { $0.generation == mine }
     }
   }
 
-  var isPending: Bool { pending != nil }
+  var isPending: Bool { !timers.isEmpty }
+  var pendingDelays: [Duration] { timers.map(\.delay) }
 
+  /// Fires the oldest pending timer, the one real time would reach first.
   func fire() {
-    let action = pending
-    pending = nil
-    action?()
+    guard !timers.isEmpty else { return }
+    timers.removeFirst().fire()
   }
 }
 
@@ -293,6 +301,38 @@ struct MirrorOwnedLinkProbe {
       transport.links[0].goodbye(mayReconnect: false)
       await waitFor(session, isClosed)
       check(!scheduler.isPending && transport.openCount == 1, "S8 no retry")
+    }
+
+    // S10: a drop inside the stable window keeps the budget; a stable window resets it.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      transport.links[0].goodbye(mayReconnect: true)
+      scheduler.fire()
+      await waitFor(session, isConnected)
+      check(scheduler.pendingDelays.contains(.seconds(30)), "S10 inside the stable window")
+      transport.links[1].goodbye(mayReconnect: true)
+      check(session.connection == .reconnecting(macId: "A", attempt: 2),
+        "S10 an early drop continues the sequence")
+      check(!scheduler.pendingDelays.contains(.seconds(30)), "S10 a drop cancels the stable timer")
+      scheduler.fire()
+      await waitFor(session, isConnected)
+      scheduler.fire()
+      check(!scheduler.isPending, "S10 the stable window is consumed")
+      transport.links[2].goodbye(mayReconnect: true)
+      check(session.connection == .reconnecting(macId: "A", attempt: 1),
+        "S10 a stable link restarts at 1")
+    }
+
+    // A terminal close inside the stable window leaves no timer behind.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      transport.links[0].goodbye(mayReconnect: true)
+      scheduler.fire()
+      await waitFor(session, isConnected)
+      check(scheduler.isPending, "Stable timer armed after the retry")
+      await session.disconnect()
+      check(!scheduler.isPending, "Terminal close cancels the stable timer")
+      check(isClosed(session.connection), "Terminal close published")
     }
 
     // S1': a lost transport (no host goodbye) retries only when the route admits it.

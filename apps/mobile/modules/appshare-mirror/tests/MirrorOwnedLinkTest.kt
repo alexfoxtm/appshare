@@ -588,6 +588,11 @@ class MirrorOwnedLinkTest {
       assertEquals(6, transport.openCount)
       assertEquals(5, events.filterIsInstance<MirrorSession.Connection.Reconnecting>().size)
       assertEquals(terminal, events.last())
+      // No backoff and no stable timer may survive the terminal event: virtual
+      // time cannot move once every retry timer is cancelled.
+      val terminalTime = testScheduler.currentTime
+      advanceUntilIdle()
+      assertEquals(terminalTime, testScheduler.currentTime)
       advanceTimeBy(120_000)
       runCurrent()
       assertEquals(6, transport.openCount)
@@ -761,6 +766,92 @@ class MirrorOwnedLinkTest {
       assertEquals(1, transport.openCount)
       assertEquals(MirrorSession.Connection.Closed("A", "refused", null, false), session.connection)
       assertEquals(session.connection, events.last())
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun aDropInsideTheStableWindowContinuesTheAttemptSequence() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val (session, transport, _) = reconnecting()
+      transport.links.single().goodbye(mayReconnect = true)
+      runCurrent()
+      advanceTimeBy(1_000)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Connected("A", "A", "nearby"), session.connection)
+      // Five seconds up is not a stable link: the next drop keeps the budget.
+      advanceTimeBy(5_000)
+      runCurrent()
+      transport.links[1].goodbye(mayReconnect = true)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Reconnecting("A", 2), session.connection)
+      advanceTimeBy(2_000)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Connected("A", "A", "nearby"), session.connection)
+      // A full stable window resets the budget, so the next drop starts at 1.
+      advanceTimeBy(30_000)
+      runCurrent()
+      transport.links[2].goodbye(mayReconnect = true)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Reconnecting("A", 1), session.connection)
+      session.disconnect()
+      advanceUntilIdle()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun aStableTimerFromAnEarlierLinkCannotResetTheBudgetMidRetry() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val (session, transport, events) = reconnecting()
+      session.reconnect.maxAttempts = 8
+      transport.links.single().goodbye(mayReconnect = true)
+      runCurrent()
+      advanceTimeBy(1_000)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Connected("A", "A", "nearby"), session.connection)
+      transport.failNext = 100
+      advanceTimeBy(4_000)
+      runCurrent()
+      transport.links[1].goodbye(mayReconnect = true)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Reconnecting("A", 2), session.connection)
+      // Attempts 2..7 fail across the first link's stable deadline (t = 31 s).
+      advanceTimeBy(2_000 + 3_000 + 4_000 + 5_000 + 6_000 + 7_000)
+      runCurrent()
+      val attempts = events.filterIsInstance<MirrorSession.Connection.Reconnecting>().map { it.attempt }
+      session.disconnect()
+      advanceUntilIdle()
+      assertTrue(
+        "attempts must stay strictly increasing within one window: $attempts",
+        attempts.zipWithNext().all { (before, after) -> after > before },
+      )
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun aTerminalCloseDuringTheStableWindowLeavesNoTimer() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val (session, transport, events) = reconnecting()
+      transport.links.single().goodbye(mayReconnect = true)
+      runCurrent()
+      advanceTimeBy(1_000)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Connected("A", "A", "nearby"), session.connection)
+      session.disconnect()
+      val terminal = session.connection as MirrorSession.Connection.Closed
+      assertEquals("userDisconnected", terminal.reason)
+      val terminalTime = testScheduler.currentTime
+      advanceUntilIdle()
+      assertEquals(terminalTime, testScheduler.currentTime)
+      assertEquals(terminal, events.last())
     } finally {
       Dispatchers.resetMain()
     }
