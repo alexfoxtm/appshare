@@ -401,3 +401,58 @@ it("local dev scripts pick the development variant while release scripts keep pr
     expect(scripts[name]).toContain("APP_VARIANT=production");
   }
 });
+
+it("delivers the variant to both phases of every native entrypoint", async () => {
+  const scripts = JSON.parse(await NodeFSP.readFile(require.resolve("./package.json"), "utf8"))
+    .scripts as Record<string, string>;
+  const entrypoints = [
+    "android",
+    "android:dev",
+    "android:preview",
+    "android:prod",
+    "ios",
+    "ios:dev",
+    "ios:preview",
+    "ios:prod",
+    "ios:release",
+  ];
+  const scratch = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "appshare-scripts-"));
+  try {
+    // A stub expo records what each phase actually receives, so the test proves
+    // delivery instead of matching the script text.
+    const stub = NodePath.join(scratch, "expo");
+    await NodeFSP.writeFile(
+      stub,
+      '#!/bin/sh\nprintf "%s|%s|%s\\n" "$APP_VARIANT" "${REACT_NATIVE_PACKAGER_HOSTNAME:-}" "$*" >> "$APPSHARE_SCRIPT_LOG"\n',
+    );
+    await NodeFSP.chmod(stub, 0o755);
+    for (const name of entrypoints) {
+      const script = scripts[name];
+      const variant = script.includes("APP_VARIANT=production")
+        ? "production"
+        : script.includes("APP_VARIANT=preview")
+          ? "preview"
+          : "development";
+      const log = NodePath.join(scratch, `${name.replaceAll(":", "-")}.log`);
+      NodeChildProcess.execFileSync("/bin/sh", ["-c", script], {
+        cwd: scratch,
+        env: {
+          ...process.env,
+          PATH: `${scratch}:${process.env.PATH}`,
+          APPSHARE_SCRIPT_LOG: log,
+          APP_VARIANT: "",
+        },
+        stdio: "pipe",
+      });
+      const phases = (await NodeFSP.readFile(log, "utf8")).trim().split("\n");
+      expect(phases).toHaveLength(2);
+      for (const phase of phases) expect(phase.split("|")[0]).toBe(variant);
+      if (name === "android:dev") {
+        expect(phases[0].split("|")[1]).toBe("");
+        expect(phases[1].split("|")[1]).toBe("localhost");
+      }
+    }
+  } finally {
+    await NodeFSP.rm(scratch, { recursive: true, force: true });
+  }
+});
