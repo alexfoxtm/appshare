@@ -1,24 +1,30 @@
 #!/bin/bash
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/mac-signing.sh
 source "$here/mac-signing.sh"
+# shellcheck source=scripts/build-output.sh
+source "$here/build-output.sh"
 dest=/Applications
 app=
 quit=1
 launch=1
+host_only=0
+force_quit=0
 fail() { printf 'AppShare Mac deploy: %s\n' "$*" >&2; exit 1; }
-usage() { fail "usage: $0 [--dest DIR] [--no-quit] [--no-launch] [APP]"; }
+usage() { fail "usage: $0 [--dest DIR] [--no-quit] [--force-quit] [--no-launch] [--host-only] [APP]"; }
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dest) [[ $# -ge 2 && -n "$2" ]] || usage; dest="$2"; shift ;;
         --no-quit) quit=0 ;;
         --no-launch) launch=0 ;;
+        --host-only) host_only=1 ;;
+        --force-quit) force_quit=1 ;;
         -*) usage ;;
         *) [[ -z "$app" ]] || usage; app="$1" ;;
     esac
     shift
 done
-build_dir=
 lock=
 discard=1
 cleanup() {
@@ -30,22 +36,19 @@ cleanup() {
             printf 'AppShare Mac deploy: preserved the deployment copy in %s\n' "$lock" >&2
         fi
     fi
-    if [[ -n "$build_dir" ]]; then rm -rf "$build_dir"; fi
+    build_output_cleanup
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 if [[ -z "$app" ]]; then
     app="$("$here/build-mac-app.sh")"
-    if [[ "$app" == "$HOME/orca/tmp"/appshare-mac-build.??????/AppShare.app ]]; then
-        build_dir="${app%/AppShare.app}"
-    fi
 fi
 "$here/check-mac-signature.sh" "$app"
 
 # The unsigned iPad app Settings › iPhone & iPad installs, stored outside AppShare.app before the
 # installed app is replaced (a no-op when the iOS inputs did not change). A failure stops the deploy.
-"$here/stage-ipad-app.sh" ||
+[[ "$host_only" == 1 ]] || "$here/stage-ipad-app.sh" ||
     fail "Staging the iPad app failed (scripts/stage-ipad-app.sh); the installed AppShare.app was not replaced."
 
 mkdir -p "$dest"
@@ -63,7 +66,7 @@ staged="$lock/AppShare.app"
 
 if [[ "$quit" == 1 ]]; then
     # Select only the running app at the destination; it may still have the old ad hoc signature.
-    /usr/bin/osascript -l JavaScript - "$mac_bundle_id" "$installed" <<'JXA'
+    /usr/bin/osascript -l JavaScript - "$mac_bundle_id" "$installed" "$force_quit" <<'JXA'
 ObjC.import('AppKit')
 ObjC.bindFunction('getpgid', ['int', ['int']])
 // Read process liveness from the kernel. AppKit's terminated flag needs a run loop to update.
@@ -96,6 +99,7 @@ function run(argv) {
         return true
     }
     if (waitForExit(matches, 10)) return
+    if (argv[2] !== "1") throw Error("AppShare did not quit gracefully; no force quit attempted.")
     const forced = []
     for (const match of matches) {
         const {app, pid} = match
@@ -125,6 +129,26 @@ if rename(os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2]), 0x00000002):  # RE
     raise OSError(status, os.strerror(status))
 PY
 }
+retain_previous() {
+    local prior_build
+    prior_build="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$installed/Contents/Info.plist")" || return 1
+    compare_backup() {
+        local candidate="$1" number="$2" before after
+        before="$(/usr/bin/python3 "$here/build-output-receipt.py" "$installed" "$here/.." rollback-candidate "$number")" &&
+            after="$(/usr/bin/python3 "$here/build-output-receipt.py" "$candidate" "$here/.." rollback-candidate "$number")" &&
+            [[ "$before" = "$after" ]]
+    }
+    build_output_begin rollback-candidate || return 1
+    /usr/bin/ditto "$installed" "$build_scratch/AppShare.app" || return 1
+    build_output_publish "$build_scratch/AppShare.app" "$prior_build" compare_backup "$here/.." || return 1
+    printf 'AppShare Mac deploy: previous bundle retained at %s\n' "$build_published" >&2
+}
+if [[ -d "$installed" ]]; then
+    # A valid replacement is not enough: keep the old bundle installed if its
+    # rollback copy cannot be retained and verified before the atomic swap.
+    retain_previous || fail "Unable to retain a verified copy of the previous app; it was not replaced."
+fi
+
 had_previous=0
 discard=0
 if [[ -d "$installed" ]]; then
