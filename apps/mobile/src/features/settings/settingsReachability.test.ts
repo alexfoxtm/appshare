@@ -18,6 +18,7 @@ const { CommonActions, StackRouter } = requireNavigation("@react-navigation/rout
 const routeNames = [
   "Connections",
   "Mirror",
+  "HomeTerminal",
   "SettingsAppearance",
   "SettingsAppShareNetwork",
   "SettingsOpenSourceLicenses",

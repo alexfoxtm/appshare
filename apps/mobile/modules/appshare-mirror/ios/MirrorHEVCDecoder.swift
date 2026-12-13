@@ -233,6 +233,8 @@ final class MirrorHEVCDecoder: MirrorFrameDecoder {
   /// Test/read-only state. Backed by `work`; safe to read off-queue.
   var isWaitingForKeyframe: Bool { work.sync { waitingForKeyframe } }
   var hasFormat: Bool { work.sync { format != nil } }
+  /// Monotonic admission counter (control-writer fence, 331 control).
+  var admissionSequence: UInt64 { work.sync { nextSequence } }
   var currentGeneration: UInt64 { work.sync { generation } }
   var inflightCount: Int { work.sync { inflight.count } }
   var outstandingDecodeCount: Int { work.sync { outstandingDecodes } }

@@ -61,7 +61,10 @@ import {
   MirrorControlCapsule,
   MirrorControlHandle,
 } from "./MirrorControlCapsule";
+import { MirrorControlBar } from "./MirrorControlBar";
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
+import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
+import { zoomPanelMinHeight, ZoomControls, type ZoomTrigger } from "./ZoomControls";
 import {
   autoTuckAllowed,
   chromeReducer,
@@ -123,6 +126,9 @@ function useScreenReaderEnabled() {
   return enabled;
 }
 
+/** One mount of the local zoom options, from open to close. */
+type ZoomOpening = { readonly id: number; readonly mountKey: string };
+
 export function MirrorStage(props: {
   readonly macId: string;
   readonly revision: string;
@@ -162,6 +168,7 @@ export function MirrorStage(props: {
    * which wraps past `MIRROR_CAPSULE_HEIGHT` at accessibility type sizes.
    */
   const [capsuleHeight, setCapsuleHeight] = useState(MIRROR_CAPSULE_HEIGHT);
+  const [controlHeight, setControlHeight] = useState(48);
   const resolve = useMessages();
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -188,6 +195,31 @@ export function MirrorStage(props: {
   /** Set synchronously on a successful owned disconnect: the one navigation
       that follows must not re-confirm, even before React updates. */
   const leavingRef = useRef(false);
+  /**
+   * The local zoom options are one opening. Every press is bound to the record
+   * it drew, so a callback from a removed or replaced panel cannot act on its
+   * successor, and the chrome hold is derived from whether that opening is
+   * actually drawable rather than from a flag that can outlive it.
+   */
+  const [zoomOptions, setZoomOptions] = useState<ZoomOpening | null>(null);
+  const zoomOptionsRef = useRef<ZoomOpening | null>(null);
+  const zoomOptionsSeq = useRef(0);
+  /**
+   * The trigger mounted now: its identity fences a press that outlived the
+   * control that drew it, and its enabled flag is read at delivery.
+   */
+  const zoomTriggerRef = useRef<ZoomTrigger | null>(null);
+  const onZoomTrigger = useCallback((trigger: ZoomTrigger | null) => {
+    zoomTriggerRef.current = trigger;
+  }, []);
+  /** Delivery-time mount identity, drawability and space for queued presses. */
+  const zoomGateRef = useRef({ key: "", drawable: false, fits: true });
+  const closeZoomOptions = useCallback((opening?: ZoomOpening) => {
+    const current = zoomOptionsRef.current;
+    if (current === null || (opening !== undefined && current !== opening)) return;
+    zoomOptionsRef.current = null;
+    setZoomOptions(null);
+  }, []);
 
   /**
    * The opening loses authority without a person dismissal: a blur, AppState
@@ -206,8 +238,12 @@ export function MirrorStage(props: {
   // generation on the same events, so the opening must retire with it rather
   // than stay live under a token that can no longer be true.
   useLayoutEffect(
-    () => props.subscribeToRouteInactive(retireOpening),
-    [props.subscribeToRouteInactive, retireOpening],
+    () =>
+      props.subscribeToRouteInactive(() => {
+        retireOpening();
+        closeZoomOptions();
+      }),
+    [props.subscribeToRouteInactive, retireOpening, closeZoomOptions],
   );
 
   const layout = useMemo(
@@ -260,6 +296,7 @@ export function MirrorStage(props: {
   const zoom = useMirrorZoomAccess({
     macId: props.macId,
     owner: connectionOwner,
+    generation: session.generation,
     busy: session.acting || session.disconnecting,
     windowShare: session.share?.phase === "sharing" && session.share.target === "window",
     captureToken: session.captureToken,
@@ -268,6 +305,54 @@ export function MirrorStage(props: {
     setNotice,
   });
   const showFit = showPicture && zoom.fitAvailable;
+  const waitingForWindow = !!session.pendingWindow;
+  const MirrorView = useMemo(getOptionalAppShareMirrorView, []);
+  const controlActive =
+    session.control.phase !== "available" && session.control.phase !== "unavailable";
+  const controlBarVisible =
+    showChrome &&
+    showPicture &&
+    !popoverOpen &&
+    !waitingForWindow &&
+    MirrorView !== null &&
+    zoom.mounted &&
+    session.control.phase !== "unavailable" &&
+    (chrome.visible || session.control.phase !== "available");
+  /**
+   * The floating controls share one bounded column above the bottom anchor.
+   * It never reaches past the safe top, so a 320-high pane with a 230 keyboard
+   * still scrolls to every action instead of drawing Stop offscreen.
+   */
+  const floatingControlsMaxHeight = Math.max(
+    0,
+    height - Math.max(insets.top, 0) - layout.capsule.bottom,
+  );
+  // Both rows share the same bounded pane. The live Cancel or Stop action
+  // keeps its space, including after text-size or keyboard changes.
+  const reservedControl = controlBarVisible ? controlHeight + 8 : 0;
+  const zoomSpace =
+    layout.capsule.mode === "floating"
+      ? Math.max(0, floatingControlsMaxHeight - capsuleHeight - 8 - reservedControl)
+      : undefined;
+  const footnote = useScaledTextRole("footnote");
+  const zoomFits =
+    zoomSpace === undefined || zoomSpace >= zoomPanelMinHeight(footnote.lineHeight, fontScale);
+  const zoomMaxWidth =
+    layout.capsule.mode === "docked" && layout.deck !== null
+      ? Math.max(0, Math.min(layout.capsule.maxWidth, layout.deck.controlsRect.width))
+      : layout.capsule.maxWidth;
+  /**
+   * One gate for the pill, the card, the hold and every press: a picture that
+   * can act, no Display card in the same slot, no pending approval whose
+   * waiting screen already owns the pane, a linked native view, and enough
+   * room for a usable card. No trigger is drawn when the card it advertises
+   * cannot open.
+   */
+  const zoomDrawable =
+    showPicture && !popoverOpen && !waitingForWindow && MirrorView !== null && zoomFits;
+  const drawnZoomOptions =
+    zoomOptions !== null && zoomOptions.mountKey === zoom.key && zoomFits ? zoomOptions : null;
+  const zoomOptionsVisible = drawnZoomOptions !== null && zoomDrawable && chrome.visible;
 
   /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
   const chromeEnv = useMemo<ChromeEnv>(
@@ -289,17 +374,20 @@ export function MirrorStage(props: {
     session.share?.phase === "sharing" && session.share.target === "window" ? session.share : null;
   const displayName = windowShare
     ? windowShare.app.trim() || resolve(msg("Mac window"))
-    : session.shownScreen?.label ?? "Display";
+    : (session.shownScreen?.label ?? "Display");
   const currentWindowLabel = windowShare
     ? [windowShare.app.trim(), windowShare.title.trim()].filter(Boolean).join(" — ") ||
       resolve(msg("Mac window"))
     : null;
   const shareTitle = session.shownScreen?.label;
-  const waitingForWindow = !!session.pendingWindow;
   const waitingLabel = resolve(msg("Waiting for approval on the Mac…"));
   const cancelLabel = resolve(msg("Cancel"));
   const macName = useMirrorDisconnectName(
-    props.macId, props.revision, props.active, props.isRouteActive, session,
+    props.macId,
+    props.revision,
+    props.active,
+    props.isRouteActive,
+    session,
   );
   const closedReasonText = describeCloseReason(closedReason);
   const shareEndedReason = describeShareEndReason(
@@ -391,12 +479,17 @@ export function MirrorStage(props: {
       openingRef.current = null;
       pendingFocusRef.current = null;
       setPopoverOpen(false);
+      closeZoomOptions();
       return;
     }
-    if (openingRef.current !== null && connectionOwner !== openingRef.current.token.owner) {
+    if (
+      openingRef.current !== null &&
+      (connectionOwner !== openingRef.current.token.owner ||
+        session.generation !== openingRef.current.token.gen)
+    ) {
       retireOpening();
     }
-  }, [actionable, connectionOwner, retireOpening]);
+  }, [actionable, connectionOwner, session.generation, retireOpening, closeZoomOptions]);
 
   // The tuck policy is pure; these effects only mirror the hold sources React
   // and native already own. A hold keeps the chrome up, and the last release
@@ -426,6 +519,40 @@ export function MirrorStage(props: {
     dispatchChrome({ event: { type: "interact" }, env: chromeEnvRef.current, now: Date.now() });
   }, [session.share, showFit]);
 
+  // The open zoom options are chrome too: the panel is drawn in the capsule's
+  // slot, so it holds the capsule up only while that opening is actually
+  // drawable. A stale opening releases instead of reappearing on dismissal.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the drawable opening is the hold source
+  useEffect(() => {
+    dispatchChrome({
+      event: { type: "hold", key: "zoom", on: zoomOptionsVisible },
+      env: chromeEnvRef.current,
+      now: Date.now(),
+    });
+  }, [zoomOptionsVisible]);
+
+  // Before paint: an opening that can no longer be drawn is retired, so no
+  // invisible card keeps a hold and no late callback can act for it.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retires the exact opening the render can no longer draw
+  useLayoutEffect(() => {
+    if (zoomOptionsRef.current !== null && !zoomOptionsVisible) closeZoomOptions();
+  }, [zoomOptionsVisible, closeZoomOptions]);
+
+  // Delivery-time gate for queued presses: the mount that drew them, the
+  // drawable slot and the space they need, read after commit.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- queued presses must see the committed gates
+  useLayoutEffect(() => {
+    zoomGateRef.current = { key: zoom.key, drawable: zoomDrawable, fits: zoomFits };
+  }, [zoom.key, zoomDrawable, zoomFits]);
+
+  // A newly drawn or advanced consent surface refreshes the tuck wait; focused
+  // actions hold it through the bar's own chrome hold.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the consent surface is a chrome activity source
+  useEffect(() => {
+    if (!controlBarVisible) return;
+    dispatchChrome({ event: { type: "interact" }, env: chromeEnvRef.current, now: Date.now() });
+  }, [controlBarVisible, session.control.phase]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mode, posture and route activity gate tucking
   useEffect(() => {
     dispatchChrome({ event: { type: "env" }, env: chromeEnv, now: Date.now() });
@@ -446,8 +573,6 @@ export function MirrorStage(props: {
     return () => clearTimeout(timer);
   }, [chrome, chromeEnv]);
 
-  const MirrorView = useMemo(getOptionalAppShareMirrorView, []);
-
   // The chip belongs over the native view only: without it the fallback panel
   // states the same line, and the status must never be drawn twice.
   const pendingStatus =
@@ -457,13 +582,14 @@ export function MirrorStage(props: {
         ? status.title
         : null;
 
-  const openPopover = () => {
+  const openPopover = (): boolean => {
+    if (controlActive) return false;
     // A held Spaces shortcut or closed-state toggle must not orphan a newer
     // opening: only begin while nothing is live.
-    if (!mayBeginOpening(openingRef.current)) return;
+    if (!mayBeginOpening(openingRef.current)) return false;
     // A pane with no room for the card head would open an unreachable card;
     // the deck plan refuses it instead.
-    if (!isDeckPanelReachable(layout.deck)) return;
+    if (!isDeckPanelReachable(layout.deck)) return false;
     let originTag: number | null = null;
     try {
       originTag = findNodeHandle(displayRef.current) ?? null;
@@ -473,6 +599,7 @@ export function MirrorStage(props: {
     openingRef.current = beginOpening(session.captureToken(), originTag);
     pendingFocusRef.current = null;
     setPopoverOpen(true);
+    return true;
   };
 
   /**
@@ -491,6 +618,15 @@ export function MirrorStage(props: {
     if (result.dismissal !== null) pendingFocusRef.current = result.dismissal;
     setPopoverOpen(false);
   }, []);
+
+  // Consent keeps Cancel/Stop reachable: the display card yields its slot as
+  // soon as a control presentation becomes active.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the live opening must close when consent takes the slot
+  useEffect(() => {
+    if (!controlActive || !popoverOpen) return;
+    const opening = openingRef.current;
+    if (opening !== null) closePopover(opening);
+  }, [controlActive, popoverOpen, closePopover]);
 
   // The restore waits one frame: by then the overlay host has rendered the
   // removed entry, so focus never targets a card that is still present. Every
@@ -635,7 +771,7 @@ export function MirrorStage(props: {
           ...capsuleSpaces,
           onOpen: () => {
             interact();
-            openPopover();
+            if (openPopover()) closeZoomOptions();
           },
         };
 
@@ -672,13 +808,101 @@ export function MirrorStage(props: {
   /** One Display handler for both capsule instances, so they cannot drift. */
   const onOpenDisplay = () => {
     interact();
+    if (controlActive) {
+      // The card yields to consent, so the button says why instead of being
+      // silently inert while Cancel/Stop own the slot.
+      setNotice(resolve(msg("Stop control to change the display.")));
+      return;
+    }
     const decision = toggleDisplay();
     if (decision.close !== null) {
       closePopover(decision.close);
       return;
     }
-    if (decision.open) openPopover();
+    // Only an opening that was actually admitted owns the shared slot. A
+    // stale or unreachable toggle leaves the zoom options exactly as they are.
+    if (decision.open && openPopover()) closeZoomOptions();
   };
+
+  /**
+   * The Zoom pill toggles its own opening. The stage's chrome hold keeps it
+   * drawn while open; Display, a remount, a lost picture or a pane that cannot
+   * fit usable targets retires it instead of stacking two surfaces.
+   *
+   * The press acts only as the trigger instance that drew it, in the open
+   * state it was drawn in, still mounted and (to open) enabled; a callback
+   * that outlived its control is a no-op.
+   */
+  const toggleZoomOptions = (trigger: object, wasOpen: boolean) => {
+    const liveTrigger = zoomTriggerRef.current;
+    if (liveTrigger === null || liveTrigger.token !== trigger) return;
+    if (wasOpen) {
+      // A Close press may only close the opening it was drawn with; a newer
+      // opening has a different record and is left alone.
+      if (drawnZoomOptions !== null) closeZoomOptions(drawnZoomOptions);
+      return;
+    }
+    // A collapsed press cannot act once the card opened, nor while disabled.
+    if (liveTrigger.open || !liveTrigger.enabled) return;
+    if (zoomOptionsRef.current !== null) return;
+    const gate = zoomGateRef.current;
+    // The press belongs to the mount and slot that drew it.
+    if (!gate.drawable || !gate.fits || gate.key !== zoom.key) return;
+    interact();
+    const next = { id: ++zoomOptionsSeq.current, mountKey: zoom.key };
+    zoomOptionsRef.current = next;
+    setZoomOptions(next);
+  };
+
+  /**
+   * A command is bound to the opening and mount that drew it. At delivery it
+   * runs only while that exact record is still current and drawable; a late
+   * press from a removed card is a no-op.
+   */
+  const runZoomCommand = (action: "zoomIn" | "zoomOut" | "fit" | "fill") => {
+    const opening = drawnZoomOptions;
+    if (opening === null || zoomOptionsRef.current !== opening) return;
+    const gate = zoomGateRef.current;
+    if (!gate.drawable || gate.key !== opening.mountKey) return;
+    interact();
+    void zoom.run(action);
+  };
+
+  /**
+   * One definition for both capsule placements. Floating draws it above the
+   * capsule; docked draws it after the capsule so Disconnect stays first.
+   * The Display card owns the same slot, so it hides this pill while open.
+   */
+  const zoomControls = zoomDrawable ? (
+    <ZoomControls
+      open={drawnZoomOptions !== null}
+      maxWidth={zoomMaxWidth}
+      maxHeight={zoomSpace}
+      percent={zoom.percent}
+      value={zoom.text}
+      canZoomIn={zoom.canZoomIn}
+      canZoomOut={zoom.canZoomOut}
+      fitAvailable={zoom.fitAvailable}
+      fitLabel={zoom.fitLabel}
+      fitHint={zoom.fitHint}
+      fillAvailable={zoom.fillAvailable}
+      disabled={session.acting || session.disconnecting || !zoom.available}
+      chrome={{
+        hold: (key, on, owner) =>
+          dispatchChrome({
+            event: { type: "hold", key, on, owner },
+            env: chromeEnvRef.current,
+            now: Date.now(),
+          }),
+      }}
+      onTrigger={onZoomTrigger}
+      onToggle={toggleZoomOptions}
+      onZoomIn={() => runZoomCommand("zoomIn")}
+      onZoomOut={() => runZoomCommand("zoomOut")}
+      onFit={() => runZoomCommand("fit")}
+      onFill={() => runZoomCommand("fill")}
+    />
+  ) : null;
 
   return (
     <View collapsable={false} pointerEvents="box-none" className="flex-1 bg-black">
@@ -690,107 +914,184 @@ export function MirrorStage(props: {
         className="absolute inset-0"
       >
         {showChrome && layout.capsule.mode === "docked" && layout.deck !== null ? (
-          <ScrollView
-            collapsable={false}
+          <View
             pointerEvents="box-none"
             style={{
               position: "absolute",
+              alignItems: "center",
               left: layout.deck.controlsRect.x,
               top: layout.deck.controlsRect.y,
               width: layout.deck.controlsRect.width,
-              height: layout.deck.controlsRect.height,
+              maxHeight: layout.deck.controlsRect.height,
             }}
-            contentContainerStyle={{
-              alignItems: "center",
-              paddingTop: MIRROR_DOCKED_TOP_PAD,
-            }}
-            bounces={false}
-            showsVerticalScrollIndicator={false}
-            keyboardShouldPersistTaps="always"
           >
-            {chrome.visible ? (
-              <MirrorControlCapsule
-                displayName={displayName}
-                macName={macName}
-                fitAvailable={showFit}
-                fitLabel={zoom.fitLabel}
-                fitHint={zoom.fitHint}
-                fontScale={fontScale}
-                maxWidth={layout.capsule.maxWidth}
-                onHeight={onCapsuleHeight}
-                acting={session.acting}
-                disconnecting={session.disconnecting}
-                chrome={{
-                  hold: (key, on, owner) =>
-                    dispatchChrome({
-                      event: { type: "hold", key, on, owner },
-                      env: chromeEnvRef.current,
-                      now: Date.now(),
-                    }),
-                }}
-                displayButtonRef={displayRef}
-                spaces={capsuleSpacesControl}
-                captureToken={session.captureToken}
-                onOpenDisplay={onOpenDisplay}
-                onFit={() => {
-                  interact();
-                  void zoom.run("fit");
-                }}
-                onDisconnected={exitAfterDisconnect}
-                onDisconnectError={setNotice}
-                disconnect={session.stopAndDisconnect}
-              />
-            ) : null}
-          </ScrollView>
+            <ScrollView
+              collapsable={false}
+              style={{
+                flexGrow: 0,
+                alignSelf: "center",
+                maxHeight: layout.deck.controlsRect.height,
+                maxWidth: layout.deck.controlsRect.width,
+              }}
+              contentContainerStyle={{
+                alignItems: "center",
+                gap: 8,
+                paddingTop: MIRROR_DOCKED_TOP_PAD,
+              }}
+              bounces={false}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="always"
+            >
+              {controlBarVisible ? (
+                <View style={{ marginBottom: 8 }}>
+                  <MirrorControlBar
+                    key={session.control.presentationKey}
+                    visible={() => openingRef.current === null && props.isRouteActive()}
+                    control={session.control}
+                    onNotice={setNotice}
+                    chrome={{
+                      hold: (key, on, owner) =>
+                        dispatchChrome({
+                          event: { type: "hold", key, on, owner },
+                          env: chromeEnvRef.current,
+                          now: Date.now(),
+                        }),
+                    }}
+                  />
+                </View>
+              ) : null}
+              {chrome.visible ? (
+                <>
+                  <MirrorControlCapsule
+                    displayName={displayName}
+                    macName={macName}
+                    fitAvailable={showFit}
+                    fitLabel={zoom.fitLabel}
+                    fitHint={zoom.fitHint}
+                    fontScale={fontScale}
+                    maxWidth={layout.capsule.maxWidth}
+                    onHeight={onCapsuleHeight}
+                    acting={session.acting}
+                    disconnecting={session.disconnecting}
+                    chrome={{
+                      hold: (key, on, owner) =>
+                        dispatchChrome({
+                          event: { type: "hold", key, on, owner },
+                          env: chromeEnvRef.current,
+                          now: Date.now(),
+                        }),
+                    }}
+                    displayButtonRef={displayRef}
+                    spaces={capsuleSpacesControl}
+                    captureToken={session.captureToken}
+                    onOpenDisplay={onOpenDisplay}
+                    onFit={() => {
+                      interact();
+                      void zoom.run("fit");
+                    }}
+                    onDisconnected={exitAfterDisconnect}
+                    onDisconnectError={setNotice}
+                    disconnect={session.stopAndDisconnect}
+                  />
+                  {zoomControls}
+                </>
+              ) : null}
+            </ScrollView>
+          </View>
         ) : null}
 
         {showChrome && layout.capsule.mode === "floating" ? (
           <View
-            collapsable={false}
             pointerEvents="box-none"
             style={{
               position: "absolute",
+              alignItems: "center",
               left: floatingBounds.left,
               width: floatingBounds.width,
               bottom: layout.capsule.bottom,
+              maxHeight: floatingControlsMaxHeight,
             }}
-            className="items-center px-4"
           >
-            {chrome.visible ? (
-              <MirrorControlCapsule
-                displayName={displayName}
-                macName={macName}
-                fitAvailable={showFit}
-                fitLabel={zoom.fitLabel}
-                fitHint={zoom.fitHint}
-                fontScale={fontScale}
-                maxWidth={layout.capsule.maxWidth}
-                onHeight={onCapsuleHeight}
-                acting={session.acting}
-                disconnecting={session.disconnecting}
-                chrome={{
-                  hold: (key, on, owner) =>
-                    dispatchChrome({
-                      event: { type: "hold", key, on, owner },
-                      env: chromeEnvRef.current,
-                      now: Date.now(),
-                    }),
-                }}
-                displayButtonRef={displayRef}
-                spaces={capsuleSpacesControl}
-                captureToken={session.captureToken}
-                onOpenDisplay={onOpenDisplay}
-                onFit={() => {
-                  interact();
-                  void zoom.run("fit");
-                }}
-                onDisconnected={exitAfterDisconnect}
-                onDisconnectError={setNotice}
-                disconnect={session.stopAndDisconnect}
-              />
-            ) : (
-              <MirrorControlHandle onShow={() => interact()} />
-            )}
+            <ScrollView
+              collapsable={false}
+              style={{
+                flexGrow: 0,
+                alignSelf: "center",
+                maxHeight: floatingControlsMaxHeight,
+                maxWidth: Math.max(0, floatingBounds.width - 32),
+              }}
+              contentContainerStyle={{
+                alignItems: "center",
+                justifyContent: "flex-end",
+                gap: 8,
+              }}
+              bounces={false}
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="always"
+            >
+              {controlBarVisible ? (
+                <View
+                  style={{ maxWidth: "100%" }}
+                  onLayout={({ nativeEvent }) => {
+                    const next = nativeEvent.layout.height;
+                    if (Number.isFinite(next) && next > 0) setControlHeight(Math.ceil(next));
+                  }}
+                >
+                  <MirrorControlBar
+                    key={session.control.presentationKey}
+                    visible={() => openingRef.current === null && props.isRouteActive()}
+                    control={session.control}
+                    onNotice={setNotice}
+                    chrome={{
+                      hold: (key, on, owner) =>
+                        dispatchChrome({
+                          event: { type: "hold", key, on, owner },
+                          env: chromeEnvRef.current,
+                          now: Date.now(),
+                        }),
+                    }}
+                  />
+                </View>
+              ) : null}
+              {chrome.visible ? (
+                <>
+                  {zoomControls}
+                  <MirrorControlCapsule
+                    displayName={displayName}
+                    macName={macName}
+                    fitAvailable={showFit}
+                    fitLabel={zoom.fitLabel}
+                    fitHint={zoom.fitHint}
+                    fontScale={fontScale}
+                    maxWidth={layout.capsule.maxWidth}
+                    onHeight={onCapsuleHeight}
+                    acting={session.acting}
+                    disconnecting={session.disconnecting}
+                    chrome={{
+                      hold: (key, on, owner) =>
+                        dispatchChrome({
+                          event: { type: "hold", key, on, owner },
+                          env: chromeEnvRef.current,
+                          now: Date.now(),
+                        }),
+                    }}
+                    displayButtonRef={displayRef}
+                    spaces={capsuleSpacesControl}
+                    captureToken={session.captureToken}
+                    onOpenDisplay={onOpenDisplay}
+                    onFit={() => {
+                      interact();
+                      void zoom.run("fit");
+                    }}
+                    onDisconnected={exitAfterDisconnect}
+                    onDisconnectError={setNotice}
+                    disconnect={session.stopAndDisconnect}
+                  />
+                </>
+              ) : (
+                <MirrorControlHandle onShow={() => interact()} />
+              )}
+            </ScrollView>
           </View>
         ) : null}
 
@@ -878,12 +1179,14 @@ export function MirrorStage(props: {
                         session.disconnecting ||
                         !isOpeningLive() ||
                         session.windowEpoch !== session.getWindowEpoch()
-                      ) return;
+                      )
+                        return;
                       retireOpening();
                       setNotice(null);
                       void session.shareRoute({ target: "macWindow" }).then((result) => {
                         if (
-                          result && !result.ok &&
+                          result &&
+                          !result.ok &&
                           session.isCurrentShareResult(result) &&
                           isSameOpening(openingRef.current, held)
                         ) {
@@ -991,15 +1294,13 @@ export function MirrorStage(props: {
               alignItems: "center",
               paddingHorizontal: 24,
               paddingTop: insets.top + 12,
-              paddingBottom: layout.capsule.mode === "floating"
-                ? layout.capsule.bottom + capsuleHeight + 12
-                : 12,
+              paddingBottom:
+                layout.capsule.mode === "floating"
+                  ? layout.capsule.bottom + capsuleHeight + 12
+                  : 12,
             }}
           >
-            <AppText
-              accessibilityLiveRegion="polite"
-              className="text-center text-lg text-white"
-            >
+            <AppText accessibilityLiveRegion="polite" className="text-center text-lg text-white">
               {waitingLabel}
             </AppText>
             <Pressable

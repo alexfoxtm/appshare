@@ -80,7 +80,7 @@ Expo surface (all safe; no raw secrets, tokens or URLs cross):
 - `isPairingAvailable() -> Bool`: checks synchronously for an enabled
   `AppSharePairingEnabled` flag and a nonblank `NSCameraUsageDescription`.
   It does not request camera access or present UI.
-- `scanAndPair({anchorTag, mountToken?, selectedPeer?, copy?}) -> Promise<string>`:
+- `scanAndPair({requestId, anchorTag, mountToken?, selectedPeer?, copy?}) -> Promise<string>`:
   re-checks the gate before constructing UI or touching the camera, presents one
   fresh native screen + model per call, and resolves once with the safe
   envelope JSON (`{ok, peer, appId, macKey, environmentId}` after the
@@ -103,9 +103,14 @@ Expo surface (all safe; no raw secrets, tokens or URLs cross):
   live attempt's peer cancels it and settles its observer `cancelled`:
   a forget beats an in-flight pair.
 
-There is deliberately no JS answer or cancel path (both platforms use
-native-owned confirmation): the person's answer and dismissal are
-native-only, through the single-use prompt ID. The T2 scanner screen reads
+Each Apple Network scan requires a fresh, non-secret `requestId`. The
+caller can retire that request by calling `cancelPairing(requestId)` when
+its screen closes. Cancellation that wins before the save prevents it.
+A completed save remains valid. A stale cancellation cannot dismiss a
+replacement scan or a Wi-Fi pairing.
+
+Both devices must approve the comparison. Only the native scanner can
+submit the phone or tablet's answer. The scanner reads
 the live card and its answer ID atomically (`currentCard()`), answers once
 (`answerCard(prompt:accepted:)`), dismisses bound to the originating
 attempt (`dismissCard(attempt:)`), and observes card and terminal pushes
@@ -151,7 +156,9 @@ Swift-only cross-pod API (verified from a distinct importing module — see
 
 The Add Mac sheet offers scanning only when the native module exposes
 `scanAndPair`, `isPairingAvailable()` returns true and the sheet has a
-mounted presentation anchor. Availability says nothing about host reachability.
+mounted presentation anchor. A successful save adds the Mac to Devices
+without opening a coding workspace or granting control or Terminal access.
+Availability says nothing about host reachability.
 
 ## Secrets
 

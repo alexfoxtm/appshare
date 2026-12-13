@@ -19,9 +19,10 @@ const harness = vi.hoisted(() => ({
   },
   present: vi.fn(),
   cancel: vi.fn(),
+  cancelNetwork: vi.fn(),
   anchorTag: null as unknown,
   anchorTestIDs: [] as Array<string | undefined>,
-  scanCalls: [] as Array<{ anchorTag: number; mountToken: string; copy?: Record<string, string> }>,
+  scanCalls: [] as Array<{ anchorTag: number; mountToken: string; requestId: string; copy?: Record<string, string> }>,
   result: undefined as unknown,
   pending: undefined as Promise<unknown> | undefined,
   respond: undefined as ((input: unknown) => Promise<unknown>) | undefined,
@@ -156,18 +157,32 @@ vi.mock("react-native-screens", () => ({
   ScreenStack: ({ children }: { children: ReactNode }) => <div data-stack>{children}</div>,
 }));
 
-vi.mock("../../connection/onboarding", () => ({
+vi.mock("../../connection/pairing-command", () => ({
   scanPairing: { kind: "scan-pairing" },
+  isAppSharePairingAvailable: () => harness.available,
+  cancelNetworkPairing: harness.cancelNetwork,
 }));
 
-vi.mock("../../connection/runtime", () => ({
-  isAppSharePairingAvailable: () => harness.available,
-}));
+vi.mock("./PairingScanCard", async () => {
+  const React = await import("react");
+  return {
+    PairingScanCard: (props: { readonly disabled: boolean; readonly onScanPress: () => void }) =>
+      React.createElement(
+        "button",
+        {
+          "aria-label": "Scan AppShare Network QR",
+          disabled: props.disabled,
+          onClick: props.onScanPress,
+        },
+        "Tap to scan",
+      ),
+  };
+});
 
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand:
     () =>
-    async (input: { anchorTag: number; mountToken: string; copy?: Record<string, string> }) => {
+    async (input: { anchorTag: number; mountToken: string; requestId: string; copy?: Record<string, string> }) => {
       harness.scanCalls.push(input);
       return harness.respond === undefined
         ? (harness.pending ?? harness.result)
@@ -183,7 +198,8 @@ function setup(onClose: () => void = () => {}) {
   act(() => root.render(<PairEnvironmentSheet onClose={onClose} onSaved={onSaved} />));
   const button = (label: string) =>
     [...container.querySelectorAll("button")].find(
-      (candidate) => candidate.textContent === label,
+      (candidate) =>
+        candidate.textContent === label || candidate.getAttribute("aria-label") === label,
     ) ?? null;
   return {
     container,
@@ -201,13 +217,17 @@ function setup(onClose: () => void = () => {}) {
   };
 }
 
-const registered = { _tag: "Success", value: { _tag: "registered", environmentId: "mac" } };
+const paired = {
+  _tag: "Success",
+  value: { status: "saved", macId: "0123456789ABCDEF" },
+};
 
 afterEach(() => {
   harness.available = false;
   harness.local = false;
   harness.present.mockReset();
   harness.cancel.mockReset();
+  harness.cancelNetwork.mockReset();
   harness.anchorTag = null;
   harness.anchorTestIDs.length = 0;
   harness.scanCalls.length = 0;
@@ -307,6 +327,7 @@ networkTest("sends the mounted tag once, disables dismissal while pending and cl
     {
       anchorTag: 42,
       mountToken: expect.any(String),
+      requestId: expect.any(String),
       copy: expect.objectContaining({ screenTitle: "Pair a Mac" }),
     },
   ]);
@@ -315,7 +336,7 @@ networkTest("sends the mounted tag once, disables dismissal while pending and cl
   expect(harness.sheetDismissDisabled.at(-1)).toBe(true);
 
   await act(async () => {
-    resolve(registered);
+    resolve(paired);
     await harness.pending;
   });
   expect(sheet.onSaved).toHaveBeenCalledExactlyOnceWith();
@@ -362,41 +383,6 @@ networkTest("shows fixed anchor copy and never the native code", async () => {
   expect(sheet.onSaved).not.toHaveBeenCalled();
 });
 
-networkTest("keeps a genuinely saved Mac truthful when the JS record is missing", async () => {
-  harness.available = true;
-  harness.anchorTag = 42;
-  harness.result = { _tag: "Success", value: { _tag: "not-added", environmentId: "mac" } };
-  using sheet = setup();
-  await sheet.press("Scan AppShare Network QR");
-  expect(sheet.text()).toContain(
-    "Your Mac is saved on this device but wasn't added. Ask your Mac for a new code and scan again.",
-  );
-  expect(sheet.onSaved).toHaveBeenCalledExactlyOnceWith();
-  expect(sheet.text()).not.toContain("Connected");
-});
-
-networkTest("says setup did not finish when the record exists but enabling failed", async () => {
-  harness.available = true;
-  harness.anchorTag = 42;
-  harness.result = { _tag: "Success", value: { _tag: "partial", environmentId: "mac" } };
-  using sheet = setup();
-  await sheet.press("Scan AppShare Network QR");
-  expect(sheet.text()).toContain("Your Mac is saved and listed here, but setup didn't finish.");
-  expect(sheet.onSaved).toHaveBeenCalledExactlyOnceWith();
-  expect(sheet.text()).not.toContain("Connected");
-});
-
-networkTest("does not claim a platform-owned record was added", async () => {
-  harness.available = true;
-  harness.anchorTag = 42;
-  harness.result = { _tag: "Success", value: { _tag: "skipped", environmentId: "mac" } };
-  using sheet = setup();
-  await sheet.press("Scan AppShare Network QR");
-  expect(sheet.text()).toContain("managed by the platform and wasn't added here.");
-  expect(sheet.onSaved).toHaveBeenCalledExactlyOnceWith();
-  expect(sheet.text()).not.toContain("Connected");
-});
-
 networkTest("does not let a stale completion dismiss a newer sheet", async () => {
   harness.available = true;
   harness.anchorTag = 42;
@@ -422,13 +408,13 @@ networkTest("does not let a stale completion dismiss a newer sheet", async () =>
     b.button("Scan AppShare Network QR")?.click();
   });
   await act(async () => {
-    held[0]!(registered);
+    held[0]!(paired);
   });
   expect(a.onSaved).not.toHaveBeenCalled();
   expect(closedA).toBe(0);
   expect(closedB).toBe(0);
   await act(async () => {
-    held[1]!(registered);
+    held[1]!(paired);
   });
   expect(closedB).toBe(1);
   b[Symbol.dispose]();

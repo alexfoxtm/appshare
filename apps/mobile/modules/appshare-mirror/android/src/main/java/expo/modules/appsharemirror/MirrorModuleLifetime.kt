@@ -32,6 +32,8 @@ internal class MirrorModuleLifetime(
       return previous
     }
 
+    fun currentFocus(): RouteFocus? = routeFocus?.takeIf { isCurrent }
+
     @Synchronized
     fun focus(id: String): RouteFocus? = routeFocus?.takeIf { it.id == id }
 

@@ -8,7 +8,6 @@ import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
-import { CodeAppearanceSection } from "./appearance/sections/CodeAppearanceSection";
 import { TerminalAppearanceSection } from "./appearance/sections/TerminalAppearanceSection";
 import { TextAppearanceSection } from "./appearance/sections/TextAppearanceSection";
 import { ThemeAppearanceSection } from "./appearance/sections/ThemeAppearanceSection";
@@ -34,7 +33,6 @@ export function SettingsAppearanceRouteScreen() {
         <ThemeAppearanceSection />
         <TextAppearanceSection />
         <TerminalAppearanceSection />
-        <CodeAppearanceSection />
         <SettingsSection>
           <SettingsRow
             icon="point.3.connected.trianglepath.dotted"

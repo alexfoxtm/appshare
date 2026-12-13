@@ -1,6 +1,7 @@
 import { useNavigation } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import {
+  useMemo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -12,9 +13,11 @@ import {
   AccessibilityInfo,
   Animated,
   AppState,
-  Platform,
   Pressable,
   View,
+  type LayoutChangeEvent,
+  type PressableProps,
+  type ViewStyle,
 } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 
@@ -22,14 +25,48 @@ import { isHomeMirrorAvailable } from "../../../modules/appshare-mirror/src/inde
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { confirm } from "../../components/ui/Dialog";
-import { ListSection } from "../../components/ui/ListSection";
 import { home, type Row, type Snapshot } from "../../connection/homePairing";
-import { cn } from "../../lib/cn";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
+import { DeviceArtwork } from "./DeviceArtwork";
 import { beginView } from "./savedMacs";
 import { readSavedMacs } from "./savedMacsNative";
+import { launchTerminal } from "./terminalSelection";
+import { deviceFavoriteKey } from "./useDevicePreferences";
 
 const SWIPE_ACTION_WIDTH = 80;
 const SWIPE_OPEN_THRESHOLD = SWIPE_ACTION_WIDTH / 2;
+const GRID_GAP = 20;
+const NO_FAVORITES: ReadonlySet<string> = new Set();
+
+type SavedMacsTab = "favorites" | "devices" | "windows";
+type SavedMacsLayout = "grid" | "list";
+
+type SavedMacsPalette = {
+  readonly background: string;
+  readonly foreground: string;
+  readonly muted: string;
+  readonly hairline: string;
+};
+
+function paletteFor(dark: boolean): SavedMacsPalette {
+  return dark
+    ? {
+        background: "#000000",
+        foreground: "#ffffff",
+        muted: "rgba(255, 255, 255, 0.62)",
+        hairline: "rgba(255, 255, 255, 0.16)",
+      }
+    : {
+        background: "#ffffff",
+        foreground: "#000000",
+        muted: "rgba(0, 0, 0, 0.55)",
+        hairline: "rgba(0, 0, 0, 0.12)",
+      };
+}
+
+function rowKey(row: Row) {
+  return row.macId + ":" + row.revision;
+}
 
 function useReduceMotion() {
   const [reduceMotion, setReduceMotion] = useState(false);
@@ -53,25 +90,43 @@ function useReduceMotion() {
 function SavedMacRow(props: {
   readonly row: Row;
   readonly label: string;
+  readonly tab: SavedMacsTab;
+  readonly variant: SavedMacsLayout;
+  readonly cardWidth?: number;
   readonly separated: boolean;
   readonly canView: boolean;
   readonly canRemove: boolean;
   readonly viewable: boolean | null;
   readonly reduceMotion: boolean;
+  readonly presentation: object;
+  readonly maySwipe: () => boolean;
   readonly open: boolean;
   readonly anyOpen: boolean;
+  readonly palette: SavedMacsPalette;
+  readonly favorite: boolean;
+  readonly onToggleFavorite?: (row: Row) => void;
+  readonly onOpenTerminal: (row: Row) => void;
   readonly onOpen: () => void;
   readonly onClose: () => void;
   readonly onDismiss: () => void;
   readonly onViewScreen: () => void;
   readonly onViewWindow: () => void;
-  readonly onForget: () => void;
+  readonly onForget: (accessible: boolean) => void;
 }) {
   const gt = useGT();
   const translateX = useRef(new Animated.Value(0)).current;
   const offset = useRef(0);
   const startOffset = useRef(0);
   const swiping = useRef(false);
+  const started = useRef<object | null>(null);
+  useLayoutEffect(() => {
+    started.current = null;
+    swiping.current = false;
+    startOffset.current = 0;
+    offset.current = 0;
+    translateX.stopAnimation?.();
+    translateX.setValue(0);
+  }, [props.presentation, translateX]);
 
   const settle = useCallback(
     (value: number) => {
@@ -97,6 +152,12 @@ function SavedMacRow(props: {
   }, [props.open, settle]);
 
   const finishSwipe = () => {
+    if (started.current !== props.presentation) return;
+    started.current = null;
+    if (!props.maySwipe()) {
+      settle(0);
+      return;
+    }
     const shouldOpen = offset.current <= -SWIPE_OPEN_THRESHOLD;
     settle(shouldOpen ? -SWIPE_ACTION_WIDTH : 0);
     // Releasing only reveals the action. It never forgets.
@@ -111,17 +172,21 @@ function SavedMacRow(props: {
     .failOffsetY([-10, 10])
     .runOnJS(true)
     .onBegin(() => {
+      if (!props.maySwipe()) return;
+      started.current = props.presentation;
       startOffset.current = offset.current;
       // A new touch clears the last swipe's press guard before the Pressable
       // can see it; the guard then stays set until this touch ends.
       swiping.current = false;
     })
     .onStart(() => {
+      if (started.current !== props.presentation || !props.maySwipe()) return;
       // Only a real horizontal drag blocks the row's press. A tap must still
       // reach the Pressable, so this cannot live in onBegin.
       swiping.current = true;
     })
     .onUpdate((event) => {
+      if (started.current !== props.presentation || !props.maySwipe()) return;
       const next = Math.min(
         0,
         Math.max(-SWIPE_ACTION_WIDTH, startOffset.current + event.translationX),
@@ -139,15 +204,25 @@ function SavedMacRow(props: {
       props.onDismiss();
       return;
     }
-    if (props.canView) props.onViewScreen();
+    if (!props.canView) return;
+    if (props.tab === "windows") props.onViewWindow();
+    else props.onViewScreen();
   };
-  const pressWindow = () => {
+  const pressFavorite = () => {
     if (swiping.current) return;
     if (props.anyOpen) {
       props.onDismiss();
       return;
     }
-    if (props.canView) props.onViewWindow();
+    props.onToggleFavorite?.(props.row);
+  };
+  const pressTerminal = () => {
+    if (swiping.current) return;
+    if (props.anyOpen) {
+      props.onDismiss();
+      return;
+    }
+    props.onOpenTerminal(props.row);
   };
 
   const saved = props.row.state === "saved";
@@ -161,96 +236,421 @@ function SavedMacRow(props: {
   const unavailableNotice =
     saved && props.viewable === false ? gt`Viewing is unavailable in this build.` : null;
   const rowEnabled = props.canView || props.anyOpen;
+  const primaryAction =
+    props.tab === "windows" ? gt`Request a window from the Mac` : gt`Start screen mirror`;
   const accessibleName = [
-    props.canView ? gt`Start screen mirror` + " · " + props.label : props.label,
+    props.canView ? primaryAction + " · " + props.label : props.label,
     networkNotice,
     unavailableNotice,
-  ].filter(Boolean).join(" ");
+  ]
+    .filter(Boolean)
+    .join(" ");
 
+  const pressableProps: PressableProps = {
+    accessibilityActions: props.canRemove ? [{ name: "delete", label: gt`Forget` }] : undefined,
+    accessible: true,
+    accessibilityLabel: accessibleName,
+    accessibilityValue: { text: status },
+    accessibilityRole: props.canView ? "button" : "text",
+    accessibilityState: { disabled: !rowEnabled && !props.canRemove },
+    onAccessibilityAction: (event) => {
+      if (props.canRemove && event.nativeEvent.actionName === "delete") props.onForget(true);
+    },
+    onPress: rowEnabled ? pressRow : undefined,
+  };
+
+  const showTerminal = props.tab !== "windows" && saved && props.row.source === "wifi";
+  const terminalTint =
+    props.variant === "grid" ? "rgba(255, 255, 255, 0.85)" : props.palette.muted;
+  const favoriteTint =
+    props.variant === "grid"
+      ? props.favorite
+        ? "#FFE3D8"
+        : "rgba(255, 255, 255, 0.85)"
+      : props.favorite
+        ? props.palette.foreground
+        : props.palette.muted;
+
+  const terminalButton = showTerminal ? (
+    <Pressable
+      accessibilityLabel={gt`Open Terminal` + " · " + props.label}
+      accessibilityRole="button"
+      onPress={pressTerminal}
+      className="active:opacity-60"
+      style={{
+        minHeight: 48,
+        minWidth: 48,
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      <SymbolView
+        name="terminal"
+        size={props.variant === "grid" ? 18 : 20}
+        tintColor={terminalTint}
+      />
+    </Pressable>
+  ) : null;
+
+  const favoriteButton = saved && props.onToggleFavorite ? (
+    <Pressable
+      accessibilityLabel={
+        (props.favorite ? gt`Remove from Favorites` : gt`Add to Favorites`) + " · " + props.label
+      }
+      accessibilityRole="button"
+      accessibilityState={{ selected: props.favorite }}
+      onPress={pressFavorite}
+      className="active:opacity-60"
+      style={
+        props.variant === "grid"
+          ? {
+              position: "absolute",
+              top: 0,
+              right: 0,
+              width: 48,
+              height: 48,
+              alignItems: "center",
+              justifyContent: "center",
+            }
+          : {
+              minHeight: 48,
+              minWidth: 48,
+              alignItems: "center",
+              justifyContent: "center",
+            }
+      }
+    >
+      <SymbolView
+        name={props.favorite ? "star.fill" : "star"}
+        size={props.variant === "grid" ? 16 : 18}
+        tintColor={favoriteTint}
+      />
+    </Pressable>
+  ) : null;
+
+  const trash = props.canRemove ? (
+    <View style={{ position: "absolute", top: 0, bottom: 0, right: 0, width: SWIPE_ACTION_WIDTH }}>
+      <Pressable
+        accessibilityElementsHidden={!props.open}
+        accessibilityLabel={gt`Forget` + " · " + props.label}
+        accessibilityRole="button"
+        importantForAccessibility={props.open ? "auto" : "no-hide-descendants"}
+        onPress={() => props.onForget(false)}
+        pointerEvents={props.open ? "auto" : "none"}
+        className="flex-1 items-center justify-center bg-danger-foreground active:opacity-70"
+      >
+        <SymbolView name="trash" size={22} tintColorClassName="accent-danger" />
+      </Pressable>
+    </View>
+  ) : null;
+
+  const animatedStyle: ViewStyle =
+    props.variant === "grid"
+      ? { flexGrow: 1, paddingTop: 52, transform: [{ translateX }] }
+      : { transform: [{ translateX }] };
+
+  if (props.variant === "list") {
+    return (
+      <View
+        style={[
+          { position: "relative", backgroundColor: props.palette.background },
+          props.separated
+            ? { borderTopWidth: 1, borderTopColor: props.palette.hairline }
+            : null,
+        ]}
+      >
+        {trash}
+        <GestureDetector gesture={pan}>
+          <Animated.View style={animatedStyle}>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                backgroundColor: props.palette.background,
+              }}
+            >
+              <Pressable
+                {...pressableProps}
+                className="min-h-[72px] min-w-0 flex-1 flex-row items-center gap-3 py-3 pl-4 pr-2 active:bg-subtle"
+              >
+                <DeviceArtwork
+                    style={{
+                      width: 86,
+                      height: 55,
+                      borderRadius: 8,
+                      overflow: "hidden",
+                      flexShrink: 0,
+                    }}
+                  />
+                <View style={{ minWidth: 0, flex: 1, gap: 2 }}>
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      fontSize: 16,
+                      fontWeight: "600",
+                      color: props.palette.foreground,
+                    }}
+                  >
+                    {props.label}
+                  </Text>
+                  <Text
+                    numberOfLines={2}
+                    style={{ fontSize: 14, color: props.palette.muted }}
+                  >
+                    {status}
+                  </Text>
+                  {networkNotice ? (
+                    <Text
+                      numberOfLines={2}
+                      style={{ fontSize: 14, color: props.palette.muted }}
+                    >
+                      {networkNotice}
+                    </Text>
+                  ) : null}
+                  {unavailableNotice ? (
+                    <Text
+                      numberOfLines={2}
+                      style={{ fontSize: 14, color: props.palette.muted }}
+                    >
+                      {unavailableNotice}
+                    </Text>
+                  ) : null}
+                </View>
+              </Pressable>
+              {terminalButton}
+              {favoriteButton}
+            </View>
+          </Animated.View>
+        </GestureDetector>
+      </View>
+    );
+  }
+
+  const detail = [networkNotice, unavailableNotice].filter(Boolean).join(" ");
+  const captionMinHeight = props.cardWidth
+    ? Math.round(((props.cardWidth * 2) / 3) * 0.27)
+    : undefined;
   return (
     <View
-      className={cn(
-        "relative bg-grouped-card",
-        props.separated && "border-t border-border-subtle",
-      )}
+      style={{
+        width: props.cardWidth ?? "100%",
+        minHeight: props.cardWidth ? Math.round((props.cardWidth * 2) / 3) : 180,
+        borderRadius: 12,
+        overflow: "hidden",
+        borderWidth: 1,
+        borderColor: props.palette.hairline,
+        backgroundColor: "#0A0206",
+      }}
     >
-      {props.canRemove ? (
-        <View style={{ width: SWIPE_ACTION_WIDTH }} className="absolute inset-y-0 right-0">
-          <Pressable
-            accessibilityElementsHidden={!props.open}
-            accessibilityLabel={gt`Forget` + " · " + props.label}
-            accessibilityRole="button"
-            importantForAccessibility={props.open ? "auto" : "no-hide-descendants"}
-            onPress={props.onForget}
-            pointerEvents={props.open ? "auto" : "none"}
-            className="flex-1 items-center justify-center bg-danger-foreground active:opacity-70"
-          >
-            <SymbolView name="trash" size={22} tintColorClassName="accent-danger" />
-          </Pressable>
-        </View>
-      ) : null}
+      {trash}
       <GestureDetector gesture={pan}>
-        <Animated.View style={{ transform: [{ translateX }] }}>
-          <View className="flex-row items-center bg-grouped-card">
-            <Pressable
-              accessibilityActions={
-                props.canRemove ? [{ name: "delete", label: gt`Forget` }] : undefined
-              }
-              accessible
-              accessibilityLabel={accessibleName}
-              accessibilityValue={{ text: status }}
-              accessibilityRole={props.canView ? "button" : "text"}
-              accessibilityState={{ disabled: !rowEnabled && !props.canRemove }}
-              onAccessibilityAction={(event) => {
-                if (props.canRemove && event.nativeEvent.actionName === "delete") props.onForget();
-              }}
-              onPress={rowEnabled ? pressRow : undefined}
-              className="min-h-[72px] min-w-0 flex-1 flex-row items-center gap-3 py-3 pl-4 pr-2 active:bg-subtle"
-            >
-              <SymbolView
-                name="desktopcomputer"
-                size={28}
-                style={{ flexShrink: 0 }}
-                tintColorClassName="accent-foreground"
-                type="monochrome"
+        <Animated.View style={animatedStyle}>
+          <Pressable {...pressableProps} style={{ position: "absolute", inset: 0 }}>
+                <DeviceArtwork
+                style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
               />
-              <View className="min-w-0 flex-1 gap-0.5">
-                <Text numberOfLines={1} className="text-lg font-t3-semibold text-foreground">
-                  {props.label}
-                </Text>
-                <Text numberOfLines={2} className="text-sm text-foreground-muted">
-                  {status}
-                </Text>
-                {networkNotice ? (
-                  <Text numberOfLines={2} className="text-sm text-foreground-muted">
-                    {networkNotice}
-                  </Text>
-                ) : null}
-                {unavailableNotice ? (
-                  <Text numberOfLines={2} className="text-sm text-foreground-muted">
-                    {unavailableNotice}
-                  </Text>
-                ) : null}
-              </View>
-            </Pressable>
-            <Pressable
-              accessibilityLabel={gt`Request a window from the Mac` + " · " + props.label}
-              accessibilityRole="button"
-              accessibilityState={{ disabled: !rowEnabled }}
-              disabled={!rowEnabled}
-              onPress={pressWindow}
-              className="min-h-[48px] min-w-[48px] shrink-0 items-center justify-center active:opacity-60"
+          </Pressable>
+          <View
+            pointerEvents="box-none"
+            style={{
+              marginTop: "auto",
+              minHeight: captionMinHeight,
+              flexDirection: "row",
+              alignItems: "center",
+              paddingLeft: 10,
+              paddingTop: 6,
+              paddingBottom: 6,
+              paddingRight: showTerminal ? 2 : 10,
+              backgroundColor: "rgba(0, 0, 0, 0.62)",
+            }}
+          >
+            <View
+              pointerEvents="none"
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              style={{ minWidth: 0, flex: 1, gap: 3 }}
             >
-              <SymbolView
-                name="macwindow"
-                size={Platform.OS === "android" ? 24 : 22}
-                tintColorClassName="accent-icon-muted"
-                type="monochrome"
-              />
-            </Pressable>
+              <Text
+                numberOfLines={2}
+                style={{ fontSize: 15, fontWeight: "600", color: "#ffffff" }}
+              >
+                {props.label}
+              </Text>
+              <Text
+                numberOfLines={2}
+                style={{ fontSize: 13, color: "rgba(255, 255, 255, 0.88)" }}
+              >
+                {status}
+              </Text>
+              {detail ? <Text style={{ color: "#ffffff", fontSize: 13 }}>{detail}</Text> : null}
+            </View>
+            {terminalButton}
           </View>
+          {favoriteButton}
         </Animated.View>
       </GestureDetector>
+    </View>
+  );
+}
+
+function SavedMacsHeader(props: {
+  readonly collapsed: boolean;
+  readonly onToggle: () => void;
+}) {
+  const gt = useGT();
+  return (
+    <Pressable
+      accessibilityLabel={props.collapsed ? gt`Expand Saved Macs` : gt`Collapse Saved Macs`}
+      accessibilityRole="button"
+      accessibilityState={{ expanded: !props.collapsed }}
+      onPress={props.onToggle}
+      className="active:opacity-60"
+      style={{
+        minHeight: 48,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 12,
+        paddingLeft: 4,
+        paddingRight: 4,
+      }}
+    >
+      <Text
+        accessibilityRole="header"
+        numberOfLines={1}
+        style={{ fontSize: 20, fontWeight: "700" }}
+        className="shrink text-foreground"
+      >
+        {gt`Saved Macs`}
+      </Text>
+      <SymbolView
+        name={props.collapsed ? "chevron.right" : "chevron.down"}
+        size={14}
+        tintColorClassName="accent-foreground-muted"
+      />
+    </Pressable>
+  );
+}
+
+function SavedMacsContent(props: {
+  readonly rows: readonly Row[];
+  readonly filtered: readonly Row[];
+  readonly presentation: object;
+  readonly eligible: (row: Row) => boolean;
+  readonly tab: SavedMacsTab;
+  readonly layout: SavedMacsLayout;
+  readonly query: string;
+  readonly favorites: ReadonlySet<string>;
+  readonly openKey: string | null;
+  readonly reduceMotion: boolean;
+  readonly viewable: boolean | null;
+  readonly onOpen: (row: Row) => void;
+  readonly onClose: (row: Row) => void;
+  readonly onDismiss: (row: Row) => void;
+  readonly onViewScreen: (row: Row) => void;
+  readonly onViewWindow: (row: Row) => void;
+  readonly onOpenTerminal: (row: Row) => void;
+  readonly onToggleFavorite?: (row: Row) => void;
+  readonly onForget: (row: Row, label: string, accessible: boolean) => void;
+}) {
+  const gt = useGT();
+  const { themeAppearance } = useAppearancePreferences();
+  const palette = paletteFor(themeAppearance === "dark");
+  const [measuredWidth, setMeasuredWidth] = useState(0);
+  const columns =
+    props.layout === "list" ? 1 : measuredWidth >= 1090 ? 3 : measuredWidth >= 520 ? 2 : 1;
+  const cardWidth =
+    measuredWidth > 0
+      ? columns === 1
+        ? measuredWidth
+        : Math.floor((measuredWidth - GRID_GAP * (columns - 1)) / columns)
+      : undefined;
+
+  const labels = new Map<string, string>();
+  const byName = new Map<string, Row[]>();
+  for (const row of props.rows) {
+    const group = byName.get(row.name);
+    if (group) group.push(row);
+    else byName.set(row.name, [row]);
+  }
+  for (const [name, group] of byName) {
+    if (group.length < 2) continue;
+    [...group]
+      .sort((left, right) => left.macId.localeCompare(right.macId))
+      .forEach((row, index) => labels.set(row.macId, `${name} · ${index + 1}`));
+  }
+
+  const renderRow = (row: Row, index: number) => {
+    const key = rowKey(row);
+    const label = labels.get(row.macId) ?? row.name;
+    return (
+      <SavedMacRow
+        key={key}
+        row={row}
+        label={label}
+        tab={props.tab}
+        variant={props.layout}
+        cardWidth={cardWidth}
+        separated={props.layout === "list" && index > 0}
+        canView={props.viewable === true && row.state === "saved"}
+        canRemove={row.source !== "network"}
+        viewable={props.viewable}
+        reduceMotion={props.reduceMotion}
+        open={props.openKey === key}
+        anyOpen={props.openKey !== null}
+        palette={palette}
+        favorite={props.favorites.has(deviceFavoriteKey(row))}
+        presentation={props.presentation}
+        maySwipe={() => props.eligible(row) && row.source !== "network"}
+        onToggleFavorite={props.onToggleFavorite}
+        onOpenTerminal={props.onOpenTerminal}
+        onOpen={() => props.onOpen(row)}
+        onClose={() => props.onClose(row)}
+        onDismiss={() => props.onDismiss(row)}
+        onViewScreen={() => props.onViewScreen(row)}
+        onViewWindow={() => props.onViewWindow(row)}
+        onForget={(accessible) => props.onForget(row, label, accessible)}
+      />
+    );
+  };
+
+  return (
+    <View style={{ gap: 12 }}>
+      {props.tab === "windows" ? (
+        <Text className="px-1 text-sm text-foreground-muted">
+          {gt`A window opens only after you approve it on your Mac.`}
+        </Text>
+      ) : null}
+      {props.filtered.length === 0 ? (
+        <View
+          style={{
+            borderRadius: 14,
+            borderWidth: 1,
+            borderColor: palette.hairline,
+            backgroundColor: palette.background,
+            padding: 16,
+          }}
+        >
+          <Text style={{ color: palette.muted, fontSize: 14 }}>
+            {props.query.trim()
+              ? gt`No saved Macs match “${{ query: props.query.trim() }}”.`
+              : gt`No favorite Macs yet.`}
+          </Text>
+        </View>
+      ) : props.layout === "list" ? (
+        <View
+          style={{ overflow: "hidden", backgroundColor: palette.background }}
+        >
+          {props.filtered.map(renderRow)}
+        </View>
+      ) : (
+        <View
+          onLayout={(event: LayoutChangeEvent) => setMeasuredWidth(event.nativeEvent.layout.width)}
+          style={{ flexDirection: "row", flexWrap: "wrap", gap: GRID_GAP, marginHorizontal: 6 }}
+        >
+          {props.filtered.map(renderRow)}
+        </View>
+      )}
     </View>
   );
 }
@@ -258,9 +658,21 @@ function SavedMacRow(props: {
 export function SavedMacMirrorSection({
   refreshVersion,
   emptyAction,
+  tab = "devices",
+  layout = "grid",
+  query = "",
+  favorites = NO_FAVORITES,
+  onToggleFavorite,
+  onReconcileFavorites,
 }: {
   readonly refreshVersion?: number;
   readonly emptyAction?: ReactNode;
+  readonly tab?: SavedMacsTab;
+  readonly layout?: SavedMacsLayout;
+  readonly query?: string;
+  readonly favorites?: ReadonlySet<string>;
+  readonly onToggleFavorite?: (row: Row) => void;
+  readonly onReconcileFavorites?: (rows: readonly Row[]) => void;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
@@ -269,16 +681,27 @@ export function SavedMacMirrorSection({
   const [viewable, setViewable] = useState<boolean | null>(null);
   const [notice, report] = useState("");
   const [openKey, setOpenKey] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState(false);
   const generation = useRef(0);
   const current = useRef<Row[]>([]);
   const confirming = useRef<symbol | null>(null);
   const removing = useRef(false);
+  const reconcile = useRef(onReconcileFavorites);
+  const committed = useRef<object | null>(null);
+  const revealed = useRef<Row | null>(null);
+  const reveal = useCallback((row: Row | null) => {
+    revealed.current = row;
+    setOpenKey(row ? rowKey(row) : null);
+  }, []);
   const active = useCallback(
-    () => navigation.isFocused() && AppState.currentState === "active", [navigation],
+    () => navigation.isFocused() && AppState.currentState === "active",
+    [navigation],
   );
 
   const invalidate = useCallback(() => {
     generation.current++;
+    committed.current = null;
+    revealed.current = null;
     current.current = [];
     confirming.current = null;
     removing.current = false;
@@ -290,6 +713,7 @@ export function SavedMacMirrorSection({
     if (!active()) return;
     void readSavedMacs().then((next) => {
       if (request !== generation.current || !active()) return;
+      if (next.status === "ready") reconcile.current?.(next.rows);
       const old = current.current;
       // Discovery also wakes the list. An unchanged read must not cancel a confirmation.
       if (next.status === "ready" && old.length > 0 && next.rows.length === old.length &&
@@ -297,6 +721,8 @@ export function SavedMacMirrorSection({
             row.revision === old[i]?.revision && row.source === old[i]?.source &&
             row.name === old[i]?.name && row.state === old[i]?.state)) return;
       confirming.current = null;
+      committed.current = null;
+      revealed.current = null;
       current.current = next.status === "ready" ? next.rows : [];
       setOpenKey(null);
       publish(next);
@@ -305,6 +731,38 @@ export function SavedMacMirrorSection({
       if (request === generation.current && active()) setViewable(enabled);
     });
   }, [active]);
+
+  const rows = snapshot?.status === "ready" ? snapshot.rows : [];
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const filteredRows = rows.filter((row) => {
+    if (normalizedQuery && !row.name.toLocaleLowerCase().includes(normalizedQuery)) return false;
+    if (tab === "favorites" && !favorites.has(deviceFavoriteKey(row))) return false;
+    return true;
+  });
+  const visibleSignature = collapsed ? "" : filteredRows.map(rowKey).join("|");
+
+  // An open confirmation and even a queued callback belong to the visible
+  // presentation, including its intent. Equal keys can outlive a tab change.
+  const presentation = useMemo(
+    () => ({ tab, query, layout, collapsed, visibleSignature, snapshot, viewable }),
+    [tab, query, layout, collapsed, visibleSignature, snapshot, viewable],
+  );
+  useLayoutEffect(() => {
+    reconcile.current = onReconcileFavorites;
+  }, [onReconcileFavorites]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retire stale gestures before input reaches a different view
+  useLayoutEffect(() => {
+    committed.current = presentation;
+    confirming.current = null;
+    reveal(null);
+    return () => {
+      if (committed.current === presentation) {
+        committed.current = null;
+        confirming.current = null;
+        revealed.current = null;
+      }
+    };
+  }, [presentation, reveal]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- invalidate held presses immediately, even across batched focus changes
   useLayoutEffect(() => {
@@ -331,10 +789,36 @@ export function SavedMacMirrorSection({
 
   useLayoutEffect(refresh, [refresh, refreshVersion]);
 
-  const eligible = (row: Row) => active() && current.current.includes(row) && !confirming.current;
+  const eligible = (row: Row) =>
+    committed.current === presentation && active() && !presentation.collapsed && !removing.current &&
+    !confirming.current && current.current.includes(row) && filteredRows.includes(row);
 
-  function forget(row: Row, label: string) {
+  const available = (row: Row) =>
+    eligible(row) && revealed.current === null && row.state === "saved" && presentation.viewable === true;
+
+  function viewScreen(row: Row) {
+    if (presentation.tab === "windows" || !available(row)) return;
+    invalidate();
+    navigation.navigate("Mirror", { selection: beginView(row, "screen") });
+  }
+
+  function viewWindow(row: Row) {
+    if (presentation.tab !== "windows" || !available(row)) return;
+    invalidate();
+    navigation.navigate("Mirror", { selection: beginView(row, "window") });
+  }
+
+  function openTerminal(row: Row) {
+    if (presentation.tab === "windows" || row.source !== "wifi" || row.state !== "saved" ||
+      !eligible(row) || revealed.current !== null) return;
+    invalidate();
+    launchTerminal(navigation, row);
+  }
+
+  function forget(row: Row, label: string, accessible: boolean) {
     if (!eligible(row) || row.source === "network") return;
+    if (!accessible && revealed.current !== row) return;
+    reveal(null);
     const prompt = Symbol();
     confirming.current = prompt;
     confirm({
@@ -346,7 +830,9 @@ export function SavedMacMirrorSection({
         if (confirming.current === prompt) confirming.current = null;
       },
       onConfirm: async () => {
-        if (confirming.current !== prompt || !active() || !current.current.includes(row)) return;
+        if (confirming.current !== prompt) return;
+        confirming.current = null;
+        if (!eligible(row) || row.source === "network") return;
         invalidate();
         removing.current = true;
         publish(null);
@@ -366,56 +852,76 @@ export function SavedMacMirrorSection({
   }
 
   if (!snapshot || snapshot.status === "unavailable") return null;
-  const rows = snapshot.status === "ready" ? snapshot.rows : [];
-  const ids = rows.map((row) => row.macId).sort();
   return (
-    <View className="mt-5 gap-3">
-      <ListSection title={gt`Saved Macs`} titleAccessibilityRole="header">
-        {notice ? <Text accessibilityLiveRegion="polite" className="px-4 py-2">{notice}</Text> : null}
-        {!rows.length ? (
-          <Text accessibilityLiveRegion="polite" className="p-4 text-foreground-muted">
+    <View className="gap-3">
+      {rows.length > 0 ? (
+        <SavedMacsHeader collapsed={collapsed} onToggle={() => {
+          if (committed.current === presentation && active()) setCollapsed((value) => !value);
+        }} />
+      ) : (
+        <View style={{ minHeight: 48, justifyContent: "center", paddingLeft: 4 }}>
+          <Text
+            accessibilityRole="header"
+            style={{ fontSize: 20, fontWeight: "700" }}
+            className="text-foreground"
+          >
+            {gt`Saved Macs`}
+          </Text>
+        </View>
+      )}
+      {notice ? (
+        <Text accessibilityLiveRegion="polite" className="px-4 py-2 text-foreground-muted">
+          {notice}
+        </Text>
+      ) : null}
+      {rows.length > 0 ? (
+        collapsed ? null : (
+          <SavedMacsContent
+            rows={rows}
+            filtered={filteredRows}
+            presentation={presentation}
+            eligible={eligible}
+            tab={tab}
+            layout={layout}
+            query={query}
+            favorites={favorites}
+            openKey={openKey}
+            reduceMotion={reduceMotion}
+            viewable={viewable}
+            onOpen={(row) => {
+              if (eligible(row) && row.source !== "network") reveal(row);
+            }}
+            onClose={(row) => {
+              if (eligible(row) && revealed.current === row) reveal(null);
+            }}
+            onDismiss={(row) => {
+              if (eligible(row)) reveal(null);
+            }}
+            onViewScreen={viewScreen}
+            onViewWindow={viewWindow}
+            onOpenTerminal={openTerminal}
+            onToggleFavorite={onToggleFavorite && ((row) => {
+              if (row.state === "saved" && eligible(row) && revealed.current === null) onToggleFavorite(row);
+            })}
+            onForget={forget}
+          />
+        )
+      ) : (
+        <View
+          style={{ borderRadius: 14, borderWidth: 1, paddingHorizontal: 16, paddingVertical: 14 }}
+          className="border-border-subtle bg-grouped-card"
+        >
+          <Text accessibilityLiveRegion="polite" className="text-foreground-muted">
             {snapshot.status === "locked" ? gt`Unlock this device to see saved Macs.` :
               snapshot.status === "unreadable" ? gt`Saved Macs couldn’t be read. Try again later.` :
               gt`No Macs saved on this device.`}
           </Text>
-        ) : null}
-        {rows.map((row, index) => {
-          const label = rows.length > 1 ? `${row.name} · ${ids.indexOf(row.macId) + 1}` : row.name;
-          const rowKey = row.macId + ":" + row.revision;
-          return (
-            <SavedMacRow
-              key={rowKey}
-              row={row}
-              label={label}
-              separated={index > 0}
-              canView={viewable === true && row.state === "saved"}
-              canRemove={row.source !== "network"}
-              viewable={viewable}
-              reduceMotion={reduceMotion}
-              open={openKey === rowKey}
-              anyOpen={openKey !== null}
-              onOpen={() => setOpenKey(rowKey)}
-              onClose={() => setOpenKey((key) => (key === rowKey ? null : key))}
-              onDismiss={() => setOpenKey(null)}
-              onViewScreen={() => {
-                if (!eligible(row)) return;
-                invalidate();
-                navigation.navigate("Mirror", { selection: beginView(row, "screen") });
-              }}
-              onViewWindow={() => {
-                if (!eligible(row)) return;
-                invalidate();
-                navigation.navigate("Mirror", { selection: beginView(row, "window") });
-              }}
-              onForget={() => {
-                setOpenKey(null);
-                forget(row, label);
-              }}
-            />
-          );
-        })}
-      </ListSection>
-      {emptyAction && snapshot.status === "ready" && rows.length === 0 ? emptyAction : null}
+        </View>
+      )}
+      {tab === "devices" && emptyAction && !collapsed && snapshot.status === "ready" && rows.length === 0 &&
+      !query.trim()
+        ? emptyAction
+        : null}
     </View>
   );
 }

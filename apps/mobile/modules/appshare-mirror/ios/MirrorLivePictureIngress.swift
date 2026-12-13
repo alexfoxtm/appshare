@@ -32,6 +32,11 @@ final class MirrorLivePictureIngress {
       return true
     }
     guard installed else { return nil }
+    // The control fence must be this decoder's admission counter, not the
+    // store's stub decoder: only a frame admitted by the ingress that can
+    // actually present it may arm input. Weak and fail-closed: a retired
+    // handoff yields nil, which never arms.
+    _ = session.installAdmissionSource { [weak decoder] in decoder?.admissionSequence }
   }
 
   @MainActor

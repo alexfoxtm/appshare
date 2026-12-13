@@ -26,6 +26,9 @@ object MirrorSessionStore {
 
   suspend fun awaitHomeSettled() = registry.awaitHomeSettled()
 
+  /** The installed Home source, if native composition installed one. */
+  internal fun homeSource(): MirrorHomeRouteSource? = registry.homeSource()
+
   internal fun get(context: Context): MirrorSession =
     registry.get { source -> MirrorHomeBinding.createSession(context, source) }
 
@@ -64,6 +67,9 @@ internal class MirrorSessionRegistry {
   suspend fun awaitHomeSettled() {
     if (synchronized(this) { claim != null }) homeSettled.await()
   }
+
+  @Synchronized
+  fun homeSource(): MirrorHomeRouteSource? = source
 
   @Synchronized
   fun get(createSession: (MirrorHomeRouteSource?) -> MirrorSession): MirrorSession {
@@ -135,7 +141,12 @@ internal object MirrorHomeBinding {
     val session = MirrorSession(decoder)
     val binding = MirrorPictureBinding(session, decoder)
     session.homeTransport = MirrorHomeTransport(
-      source, MirrorNegotiatedHello(version, build.toString(), 1, device), binding.pictureSink, openTimeoutMillis,
+      source, MirrorNegotiatedHello(
+        version, build.toString(), 1, device,
+        // Only a revision-bound Home route can prove the selected Mac; a
+        // revisionless source never advertises control.
+        mirrorControlConsent = MirrorControlConsent.VERSION.takeIf { source.requiresRevision },
+      ), binding.pictureSink, openTimeoutMillis,
     )
     return session
   }
@@ -163,11 +174,14 @@ internal class MirrorHomeOpen(
   private val deadline: Long,
   private val isCurrent: () -> Boolean,
   hello: MirrorNegotiatedHello,
-  pictureSink: MirrorLivePictureSink,
+  pictureSink: MirrorLivePictureSink? = null,
+  channel: MirrorLiveChannel = MirrorLiveChannel.MIRROR,
 ) {
   // Exactly one path takes the pending ticket: retirement or transfer into the borrowed socket.
   private val pending = AtomicReference<MirrorHomeRouteSource.Ticket?>(ticket)
-  private val transport = MirrorLiveTransport({ _, originalDeadline -> borrow(originalDeadline) }, hello, pictureSink)
+  private val transport = MirrorLiveTransport(
+    { _, originalDeadline -> borrow(originalDeadline) }, hello, pictureSink, channel = channel,
+  )
 
   suspend fun open(
     onMessage: suspend (MirrorInbound) -> Unit, onClose: suspend (MirrorGoodbye) -> Unit,

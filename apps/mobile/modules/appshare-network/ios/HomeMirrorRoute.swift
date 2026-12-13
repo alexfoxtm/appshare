@@ -41,6 +41,7 @@ public final class HomeMirrorConnection: Sendable {
 
 public final class HomeMirrorRoute: @unchecked Sendable {
     public static let shared = HomeMirrorRoute()
+    public static var eligibleForHome: Bool { HomePolicy.eligible }
 
     private let lock = NSLock()
     private var browser: LANBrowseSource?
@@ -154,6 +155,10 @@ public final class HomeSelection: Sendable {
     private let saved: HomeAuthorization
     fileprivate init(_ saved: HomeAuthorization) { self.saved = saved }
     public var isCurrent: Bool { saved.isCurrent }
+    /// A durable row of the Home file, not a network or legacy projection.
+    public var isSavedWiFi: Bool {
+        saved.isCurrent && saved.record.source == "wifi" && saved.record.overlay == nil
+    }
     public func observe(_ close: @escaping @Sendable () -> Void) -> (@Sendable () -> Void)? {
         saved.observeRevocation(close)
     }

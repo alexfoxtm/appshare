@@ -32,7 +32,10 @@ final class MirrorHomeBinding {
       let handoff = MirrorLiveHandoff.make(session: session)
     else { return nil }
     session.transport = MirrorLiveTransport(
-      dial: dial, hello: MirrorNegotiatedHello(appVersion: version, build: build, protocolVersion: 1, device: device),
+      dial: dial,
+      hello: MirrorNegotiatedHello(
+        appVersion: version, build: build, protocolVersion: 1, device: device,
+        mirrorControlConsent: 1),
       pictureSink: handoff.sink, isCurrentOwner: { [weak session] in session?.isCurrent(owner: $0) == true })
     return MirrorHomeBinding(handoff: handoff, session: session)
   }
@@ -40,8 +43,10 @@ final class MirrorHomeBinding {
   static func select(macId: String, revision: String) async throws -> MirrorHomeSelection {
     do {
       let ticket = try await HomeMirrorRoute.shared.select(macId: macId, revision: revision)
-      return MirrorHomeSelection(revision: revision, current: { ticket.isCurrent },
-        observe: { ticket.observe($0) }, removed: { ticket.removed() })
+      return MirrorHomeSelection(
+        revision: revision, current: { ticket.isCurrent },
+        observe: { ticket.observe($0) }, removed: { ticket.removed() },
+        savedWiFi: { ticket.isSavedWiFi })
     } catch let error as HomeMirrorRouteError { throw failure(error) }
   }
 

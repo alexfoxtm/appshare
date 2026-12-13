@@ -21,22 +21,27 @@ import UIKit
 //   forgets the device key and cancels any attempt). A forget naming the
 //   live attempt's peer cancels it first: a forget beats an in-flight pair.
 //
-// There is deliberately no JS answer or cancel path: the person's answer
-// and dismissal are native-only, through the single-use prompt ID
-// (`currentCard()` / `answerCard(prompt:accepted:)` /
-// `dismissCard(attempt:)`) and the per-attempt card push
-// (`observeCard(for:onUpdate:)` / `unobserveCard(for:)`). The prompt ID
-// never crosses this boundary, and a stale ID or a stale attempt answers
-// and dismisses nothing.
+// There is deliberately no JS answer path: the person's answer is
+// native-only, through the single-use prompt ID (`currentCard()` /
+// `answerCard(prompt:accepted:)` / `dismissCard(attempt:)`) and the
+// per-attempt card push (`observeCard(for:onUpdate:)` /
+// `unobserveCard(for:)`). The one JS cancel is request-scoped
+// (`cancelPairing(requestId)`): it can end only the presentation admitted
+// for that exact non-secret ID, never a replacement or a Home pairing. The
+// prompt ID never crosses this boundary, and a stale ID or a stale attempt
+// answers and dismisses nothing.
 //
 // QR intake is native-only: there is deliberately no function taking a
 // pairing URL. The native scanner passes a parsed `EmbeddedPairLink`
-// straight into `startNativePairing(link:selectedPeer:)` (in-process; the
-// secret is wiped in `defer` at every scope it crosses). The Route A entry is
+// straight into `startNativePairing` (in-process; the secret is wiped in
+// `defer` at every scope it crosses). The Route A entry is
 // `scanAndPair`: one fresh screen and model bound to the caller's anchor,
 // gated by `AppSharePairingEnabled` + `NSCameraUsageDescription` before any
 // UI or camera exists, resolving once with the safe envelope after the sheet
-// has detached. A second overlapping call resolves `busy` before reading,
+// has detached. Its required non-secret `requestId` names the one admitted
+// presentation: `cancelPairing(requestId)` is remembered even before the
+// screen is presented and can never reach a later request, a replacement or
+// a Home pairing. A second overlapping call resolves `busy` before reading,
 // answering or cancelling another attempt. The flag
 // stays absent in every committed config, so until an owner enables a local
 // test build the entry resolves `pairing-unavailable` and pairing cannot
@@ -49,11 +54,14 @@ import UIKit
 // coordinator generation. Retirement or cancel/reset/forget before the
 // fence drops the stale outcome:
 // no save, no success card, and the attempt-scoped observer settles
-// `cancelled`. `startNativePairing` also runs its cancel-old, generation
-// bump, store snapshot and label read here, and the pairing open checks the
-// attempt and mints the key atomically in the same section, so a reset that
-// lands first cannot be followed by a late mint. Lock order is always
-// boundary → coordinator → DeviceIdentity, never the reverse.
+// `cancelled`. The admitted request is bound to its exact attempt here, so a
+// request cancel or a removal revision that wins the race revokes the
+// attempt before any durable save, while an already committed result stays.
+// `startNativePairing` also runs its cancel-old, generation bump, store
+// snapshot and label read here, and the pairing open checks the attempt and
+// mints the key atomically in the same section, so a reset that lands first
+// cannot be followed by a late mint. Lock order is always boundary →
+// coordinator → DeviceIdentity, never the reverse.
 //
 // Secrets stay native: identity, dial/close tokens and the raw QR secret
 // never cross this boundary. This file is a thin adapter; all logic lives in
@@ -65,14 +73,44 @@ public final class AppShareNetworkModule: Module {
     private static weak var pairingOwner: AppShareNetworkModule?
     private let coordinator = PairingCoordinator()
     let homeRequests = HomeRequests()
+    let pairingRequests = NetworkPairingRequests()
+    /// The one live attempt and the exact request that started it.
+    /// Boundary-owned: set with the start, read by the request cancel, checked
+    /// before the durable save, cleared at every terminal path. At most one
+    /// attempt is live, so a stale request can never name a successor.
+    private var liveAttempt: (attempt: Int, request: String)?
 
     private func endPresentations() {
         homeRequests.cancel(end: true)
+        pairingRequests.end()
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             PairingPresentationSlot.shared.activePairing?.cancelIfOwned(by: self)
         }
     }
+
+    /// Request-scoped cancel from JS. The ID is remembered even when the scan
+    /// has not reached the main queue yet, so a cancel that wins the race
+    /// refuses the later admission instead of being dropped. It only ever
+    /// ends this module's own Network presentation for that exact ID: a
+    /// replacement, a retired request and any Home pairing are untouched.
+    /// Revocation runs on the same serial boundary as the start and the
+    /// verified save, before this returns to JS: a cancel that wins leaves
+    /// nothing written and settles once as cancelled, while a save that
+    /// already committed is preserved. The main-queue hop below is only the
+    /// UIKit half.
+    func cancelNetworkPairing(_ requestId: String) {
+        guard pairingRequests.cancel(requestId) else { return }
+        boundary.sync {
+            guard ownsPairingLocked, let live = liveAttempt, live.request == requestId else { return }
+            _ = dismissCardLocked(for: live.attempt)
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            PairingPresentationSlot.shared.activePairing?.cancelIfOwned(by: self, requestId: requestId)
+        }
+    }
+
     private let discoveryLock = NSLock()
     private var discoveries: [String: HomeDiscoveryObservation] = [:]
     private var discoveryClosed = false
@@ -143,6 +181,7 @@ public final class AppShareNetworkModule: Module {
                     self.homeRequests.cancel()
                     if self.coordinator.livePeer != nil { self.cancelPairingLocked() }
                 }
+                if status == "forgotten" { self.pairingRequests.noteRemoval() }
                 promise.resolve(["status": status])
             }
         }
@@ -186,6 +225,12 @@ public final class AppShareNetworkModule: Module {
             self.startPairingPresentation(options: options, promise: promise)
         }
 
+        Function("cancelPairing") { (requestId: String) in
+            // Synchronous and request-scoped: it never answers a card, never
+            // cancels a different request and never touches Home pairing.
+            self.cancelNetworkPairing(requestId)
+        }
+
         Function("forgetPairing") { (peer: String) -> String in
             self.boundary.sync {
                 guard self.ownsPairingLocked else { return NetworkPairing.safeError("cancelled") }
@@ -196,6 +241,10 @@ public final class AppShareNetworkModule: Module {
                 guard HomePairingStore.shared.networkWrite(list, peer: peer) else {
                     return NetworkPairing.safeError("identity-mismatch")
                 }
+                // A removal moves the store: an admission from before it can
+                // no longer start or save against the post-removal list. A
+                // fresh press after the removal admits under the new revision.
+                self.pairingRequests.noteRemoval()
                 // A forget beats an in-flight pair to the same Mac: if the
                 // live attempt targets this peer, cancel it so it can neither
                 // save nor flip the card after the forget.
@@ -212,6 +261,9 @@ public final class AppShareNetworkModule: Module {
                 self.homeRequests.cancel()
                 self.cancelPairingLocked()
                 guard HomePairingStore.shared.reset() else { return NetworkPairing.safeError("identity-mismatch") }
+                // Same removal fence as forget: an older admission cannot
+                // start or save against the reset store.
+                self.pairingRequests.noteRemoval()
                 return "{\"ok\":true}"
             }
         }
@@ -269,13 +321,28 @@ public final class AppShareNetworkModule: Module {
     private func handleVerified(_ result: Result<VerifiedPairing, NetworkPairing.Failure>, attempt: Int) {
         boundary.sync {
             guard ownsPairingLocked, coordinator.isCurrent(attempt) else { return }
+            // The attempt commits only while the exact request that started
+            // it is still admitted, uncancelled and at the admission's
+            // removal revision. A cancel or forget/reset that won the race
+            // settles once as cancelled and writes nothing; a committed
+            // result was already retired with its request unbound, so this
+            // fence never reaches it.
+            guard let live = liveAttempt, live.attempt == attempt,
+                  pairingRequests.admitsWork(live.request) else {
+                if coordinator.cancelIfCurrent(attempt) {
+                    if liveAttempt?.attempt == attempt { liveAttempt = nil }
+                    settleResultLocked(for: attempt, reply: NetworkPairing.safeError("cancelled"))
+                    settleCardLocked(for: attempt, succeeded: false, code: "cancelled")
+                }
+                return
+            }
             switch result {
             case .success(let verified):
                 guard let fp = Base64URL.decode(verified.mac.fingerprint), fp.count == 32 else {
                     coordinator.publishOutcome(success: false, error: "invalid-request")
                     settleResultLocked(for: attempt, reply: NetworkPairing.safeError("invalid-request"))
                     settleCardLocked(for: attempt, succeeded: false, code: "invalid-request")
-                    coordinator.retirePeer(attempt)
+                    retireLocked(attempt)
                     return
                 }
                 let list = loadLocked()
@@ -285,22 +352,31 @@ public final class AppShareNetworkModule: Module {
                     coordinator.publishOutcome(success: false, error: "identity-mismatch")
                     settleResultLocked(for: attempt, reply: NetworkPairing.safeError("identity-mismatch"))
                     settleCardLocked(for: attempt, succeeded: false, code: "identity-mismatch")
-                    coordinator.retirePeer(attempt)
+                    retireLocked(attempt)
                     return
                 }
                 coordinator.publishOutcome(success: true, error: nil)
                 // Resolve-once, after the durable save: the safe envelope.
                 settleResultLocked(for: attempt, reply: NetworkPairing.safeReply(verified))
                 settleCardLocked(for: attempt, succeeded: true, code: nil)
-                coordinator.retirePeer(attempt)
+                retireLocked(attempt)
             case .failure(let failure):
                 let code = NetworkPairing.safeCode(failure)
                 coordinator.publishOutcome(success: false, error: code)
                 settleResultLocked(for: attempt, reply: NetworkPairing.safeError(code))
                 settleCardLocked(for: attempt, succeeded: false, code: code)
-                coordinator.retirePeer(attempt)
+                retireLocked(attempt)
             }
         }
+    }
+
+    /// Terminal bookkeeping for one attempt, on the boundary: retire it so a
+    /// later dismissal cannot clear the outcome, and drop its request
+    /// binding. Only the binding for this attempt is removed; a newer one is
+    /// left alone.
+    private func retireLocked(_ attempt: Int) {
+        coordinator.retirePeer(attempt)
+        if liveAttempt?.attempt == attempt { liveAttempt = nil }
     }
 
     // MARK: - Attempt-scoped result observation (resolve-once)
@@ -390,6 +466,7 @@ public final class AppShareNetworkModule: Module {
     private func cancelPairingLocked() {
         let killed = coordinator.latestAttempt
         coordinator.cancel()
+        if liveAttempt?.attempt == killed { liveAttempt = nil }
         settleResultLocked(for: killed, reply: NetworkPairing.safeError("cancelled"))
         settleCardLocked(for: killed, succeeded: false, code: "cancelled")
     }
@@ -417,12 +494,16 @@ public final class AppShareNetworkModule: Module {
     ///   attempt settles `cancelled`. No raw QR, secret, token or key
     ///   material crosses here — the reply is the safe envelope or a code.
     @discardableResult
-    func startNativePairing(link: EmbeddedPairLink, selectedPeer: String?,
+    func startNativePairing(link: EmbeddedPairLink, selectedPeer: String?, requestId: String,
                             onResult: @escaping (String) -> Void = { _ in }) -> Int? {
         var mutableLink = link
         defer { EmbeddedPairLink.wipe(&mutableLink.secret) }
         return boundary.sync {
             guard ownsPairingLocked else { return nil }
+            // A cancel or a forget/reset that landed since admission refuses
+            // the start: no fresh generation against the post-removal store,
+            // and no attempt a stale request could still reach.
+            guard pairingRequests.admitsWork(requestId) else { return nil }
             let superseded = self.coordinator.latestAttempt
             self.ensureCardSink()
             let existing = self.loadLocked()
@@ -478,6 +559,10 @@ public final class AppShareNetworkModule: Module {
             self.settleResultLocked(for: superseded, reply: NetworkPairing.safeError("cancelled"))
             self.settleCardLocked(for: superseded, succeeded: false, code: "cancelled")
             self.resultObservers[attempt] = onResult
+            // Bind the request to this exact attempt in the same boundary
+            // section that started it: the cancel and the save fence read it
+            // here, never a recycled tag or a successor.
+            self.liveAttempt = (attempt, requestId)
             return attempt
         }
     }
@@ -503,12 +588,18 @@ public final class AppShareNetworkModule: Module {
     /// never clears a completed result.
     @discardableResult
     func dismissCard(attempt: Int) -> Bool {
-        boundary.sync {
-            guard ownsPairingLocked, coordinator.cancelIfCurrent(attempt) else { return false }
-            settleResultLocked(for: attempt, reply: NetworkPairing.safeError("cancelled"))
-            settleCardLocked(for: attempt, succeeded: false, code: "cancelled")
-            return true
-        }
+        boundary.sync { dismissCardLocked(for: attempt) }
+    }
+
+    /// The body of `dismissCard` for callers already on `boundary` (the
+    /// request cancel), where a nested `sync` would deadlock.
+    @discardableResult
+    private func dismissCardLocked(for attempt: Int) -> Bool {
+        guard ownsPairingLocked, coordinator.cancelIfCurrent(attempt) else { return false }
+        if liveAttempt?.attempt == attempt { liveAttempt = nil }
+        settleResultLocked(for: attempt, reply: NetworkPairing.safeError("cancelled"))
+        settleCardLocked(for: attempt, succeeded: false, code: "cancelled")
+        return true
     }
 
     private static func deviceModel() -> String? {

@@ -42,10 +42,13 @@ struct MirrorNegotiatedHello: Encodable {
   var protocolVersion: Int?
   var device: String?
   let viewerModes = 1
-  let singleWindow = 1
+  // Terminal omits both window and display-control negotiation.
+  var singleWindow: Int? = 1
+  var terminalConsent: Int? = nil
+  var mirrorControlConsent: Int? = nil
 
   enum CodingKeys: String, CodingKey {
-    case appVersion, build, device, viewerModes, singleWindow
+    case appVersion, build, device, viewerModes, singleWindow, terminalConsent, mirrorControlConsent
     case protocolVersion = "protocol"
   }
 }
@@ -73,22 +76,40 @@ final class MirrorLiveTransport: MirrorTransport {
   private let pictureSink: MirrorLivePictureSink?
   private let openTimeout: Duration
   private let writeTimeout: Duration
+  /// One dedicated Terminal link: only its catalog, goodbye and kind 210
+  /// frames are delivered. Ordinary Mirror links keep picture filtering.
+  private let terminalMode: Bool
 
   init(
     dial: @escaping MirrorLocalDialer, hello: MirrorNegotiatedHello,
     pictureSink: MirrorLivePictureSink? = nil, isCurrentOwner: @escaping @Sendable (Int) -> Bool = { _ in true },
+    terminalMode: Bool = false,
     openTimeout: Duration = .seconds(8), writeTimeout: Duration = .seconds(3)
   ) {
     self.dial = dial
     self.hello = hello
     self.isCurrentOwner = isCurrentOwner
     self.pictureSink = pictureSink
+    self.terminalMode = terminalMode
     self.openTimeout = openTimeout
     self.writeTimeout = writeTimeout
   }
 
   func open(
     macId: String, selection: MirrorHomeSelection? = nil, owner: Int,
+    onMessage: @escaping @MainActor (MirrorInbound) -> Void,
+    onClose: @escaping @MainActor (MirrorGoodbye) -> Void
+  ) async throws -> any MirrorLink {
+    try await open(
+      macId: macId, selection: selection, owner: owner, helloCommit: nil,
+      onMessage: onMessage, onClose: onClose)
+  }
+
+  /// `helloCommit` replaces the default owner check with the caller's exact
+  /// commit gate, so the final validity check and the Hello handoff are one
+  /// step against retirement.
+  func open(
+    macId: String, selection: MirrorHomeSelection?, owner: Int, helloCommit: MirrorWriteCommit?,
     onMessage: @escaping @MainActor (MirrorInbound) -> Void,
     onClose: @escaping @MainActor (MirrorGoodbye) -> Void
   ) async throws -> any MirrorLink {
@@ -104,9 +125,14 @@ final class MirrorLiveTransport: MirrorTransport {
     }
     let link = MirrorLiveSocket(
       connection: connection, owner: owner, writeTimeout: writeTimeout,
-      pictureSink: pictureSink, onMessage: onMessage, onClose: onClose)
+      pictureSink: pictureSink, terminalMode: terminalMode, onMessage: onMessage, onClose: onClose)
     do {
-      try await link.sendHello(payload, deadline: deadline) { isCurrent() && connection.isCurrent() }
+      let commit: MirrorWriteCommit = helloCommit ?? { write in
+        guard isCurrent(), connection.isCurrent() else { return false }
+        write()
+        return true
+      }
+      try await link.sendHello(payload, deadline: deadline, commit: commit)
       try Task.checkCancellation()
       guard isCurrent(), connection.isCurrent() else { throw MirrorLiveTransportError.unauthorized }
       link.startReading()
@@ -192,6 +218,7 @@ private final class MirrorLiveSocket: MirrorLink {
   private let owner: Int
   private let writeTimeout: Duration
   private let pictureSink: MirrorLivePictureSink?
+  private let terminalMode: Bool
   private let onMessage: @MainActor (MirrorInbound) -> Void
   private let onClose: @MainActor (MirrorGoodbye) -> Void
   private var active: Write?
@@ -202,25 +229,23 @@ private final class MirrorLiveSocket: MirrorLink {
 
   init(
     connection: MirrorAuthenticatedConnection, owner: Int, writeTimeout: Duration,
-    pictureSink: MirrorLivePictureSink?, onMessage: @escaping @MainActor (MirrorInbound) -> Void,
+    pictureSink: MirrorLivePictureSink?, terminalMode: Bool,
+    onMessage: @escaping @MainActor (MirrorInbound) -> Void,
     onClose: @escaping @MainActor (MirrorGoodbye) -> Void
   ) {
     self.authenticated = connection
     self.owner = owner
     self.writeTimeout = writeTimeout
     self.pictureSink = pictureSink
+    self.terminalMode = terminalMode
     self.onMessage = onMessage
     self.onClose = onClose
   }
 
   func sendHello(
-    _ payload: Data, deadline: ContinuousClock.Instant, authorize: @escaping @MainActor () -> Bool
+    _ payload: Data, deadline: ContinuousClock.Instant, commit: @escaping MirrorWriteCommit
   ) async throws {
-    try await write(kind: .hello, payload: payload, deadline: deadline, commit: { write in
-      guard authorize() else { return false }
-      write()
-      return true
-    })
+    try await write(kind: .hello, payload: payload, deadline: deadline, commit: commit)
   }
 
   func startReading() {
@@ -373,6 +398,7 @@ private final class MirrorLiveSocket: MirrorLink {
       case 1: cap = 32 << 20
       case 32: cap = 12 << 20
       case 209: cap = 45 + (64 << 10)
+      case 210: cap = 37 + 4096 // MacTerminal.Frame header plus its maximum chunk
       default: cap = 4 << 20
       }
       guard length <= cap, !end || length == 0 else {
@@ -380,17 +406,29 @@ private final class MirrorLiveSocket: MirrorLink {
         return
       }
 
-      let media = kind == .parameterSets || kind == .frame
+      let media = !terminalMode && (kind == .parameterSets || kind == .frame)
       let grant = media ? pictureSink?.grant(owner) : nil
-      if kind == .windowList || kind == .goodbye || grant?.owner == owner {
-        let deliver: @MainActor (Data, Bool) -> Void = { [weak self] payload, ended in
-          self?.deliver(kind, payload: payload, isKeyframe: bytes[9] == 1, grant: grant, end: ended)
+      guard HomeTerminalDelivery.admits(
+        wireKind: Int(bytes[0]), terminalMode: terminalMode, pictureGranted: grant?.owner == owner)
+      else {
+        if terminalMode {
+          // A dedicated Terminal link takes exactly its own traffic: a stray
+          // picture, setting or grant is a protocol change, not something to skip.
+          fail(MirrorLiveTransportError.invalidPacket)
+        } else {
+          discard(length, end: end)
         }
-        if length == 0 { deliver(Data(), end) }
-        else { read(length, completion: deliver) }
-      } else {
-        discard(length, end: end)
+        return
       }
+      if terminalMode, kind == .terminalSession, length < HomeTerminalLimits.frameHeaderBytes {
+        fail(MirrorLiveTransportError.invalidPacket)
+        return
+      }
+      let deliver: @MainActor (Data, Bool) -> Void = { [weak self] payload, ended in
+        self?.deliver(kind, payload: payload, isKeyframe: bytes[9] == 1, grant: grant, end: ended)
+      }
+      if length == 0 { deliver(Data(), end) }
+      else { read(length, completion: deliver) }
     }
   }
 

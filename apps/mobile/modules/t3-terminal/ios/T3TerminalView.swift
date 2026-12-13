@@ -170,6 +170,37 @@ private extension UIColor {
 }
 
 public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInteractionDelegate {
+  /// Native-only host mode for an approved local terminal: the renderer,
+  /// scrolling, selection and measured grid stay T3's, while input, resize and
+  /// focus go to native sinks instead of JS events. No text, buffer, capture or
+  /// clipboard payload crosses to JS in this mode.
+  public struct NativeMode {
+    public var onInput: (Data) -> Void
+    /// VT replies (device reports, cursor position) are protocol traffic, not
+    /// user input: they never consume a one-shot modifier.
+    public var onReply: (Data) -> Void
+    public var onResize: (_ cols: Int, _ rows: Int) -> Void
+    public var onFocusRequest: () -> Void
+    /// The local selection sheet is about to appear; the owner drops focus and
+    /// any composition first.
+    public var withSelectionOwner: (@MainActor () -> Void) -> Void
+    public var onSurfaceFailure: () -> Void
+
+    public init(
+      onInput: @escaping (Data) -> Void, onReply: @escaping (Data) -> Void = { _ in },
+      onResize: @escaping (_ cols: Int, _ rows: Int) -> Void,
+      onFocusRequest: @escaping () -> Void, withSelectionOwner: @escaping (@MainActor () -> Void) -> Void,
+      onSurfaceFailure: @escaping () -> Void
+    ) {
+      self.onInput = onInput
+      self.onReply = onReply
+      self.onResize = onResize
+      self.onFocusRequest = onFocusRequest
+      self.withSelectionOwner = withSelectionOwner
+      self.onSurfaceFailure = onSurfaceFailure
+    }
+  }
+
   private static let minimumVerticalScrollStepPoints: CGFloat = 18
   private static let verticalScrollStepMultiplier: CGFloat = 1.15
 
@@ -187,6 +218,11 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
   private var streamedOutput: TerminalOutputBuffer?
   private var pendingVerticalScrollPoints: CGFloat = 0
   private var menuText: String?
+  /// The local selection sheet, dismissed and wiped with its exact owner.
+  private weak var presentedSelection: UINavigationController?
+  private var nativeMode: NativeMode?
+  private var nativeSuspended = false
+  public var isNativeMode: Bool { nativeMode != nil }
   // The keyboard stops repeating a held delete once nothing precedes the caret, so the field
   // always starts with this invisible character; deleting it sends DEL and puts it back.
   fileprivate static let inputSentinel = "\u{200B}"
@@ -201,6 +237,8 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
   let onPaste = EventDispatcher()
   var captureRequest: Double = 0 {
     didSet {
+      // Capture is a JS payload path; native mode has no capture event.
+      guard nativeMode == nil else { return }
       guard captureRequest > 0, captureRequest != oldValue else { return }
       let text = readViewportText() ?? ""
       // Android joins snapshot rows with "\n" and trims each row's trailing whitespace, so do
@@ -220,7 +258,7 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
   var terminalKey: String = "" {
     didSet {
       accessibilityIdentifier = "t3-terminal-\(terminalKey)"
-      if oldValue != terminalKey {
+      if oldValue != terminalKey, nativeMode == nil {
         resetSurface()
       }
     }
@@ -265,7 +303,7 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
 
   var focusRequest: Double = 0 {
     didSet {
-      guard oldValue != focusRequest else { return }
+      guard nativeMode == nil, oldValue != focusRequest else { return }
       DispatchQueue.main.async { [weak self] in
         self?.requestKeyboardFocus()
       }
@@ -282,7 +320,7 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
 
   var autoFocus = true {
     didSet {
-      guard oldValue != autoFocus else { return }
+      guard nativeMode == nil, oldValue != autoFocus else { return }
       if autoFocus {
         requestKeyboardFocus()
       } else {
@@ -415,7 +453,7 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
   public override func didMoveToWindow() {
     super.didMoveToWindow()
 
-    guard window != nil, autoFocus else { return }
+    guard nativeMode == nil, window != nil, autoFocus else { return }
     DispatchQueue.main.async { [weak self] in
       self?.requestKeyboardFocus()
     }
@@ -513,6 +551,8 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
   @objc
   private func handleViewportLongPress(_ gesture: UILongPressGestureRecognizer) {
     guard gesture.state == .began else { return }
+    // Native mode keeps T3's local selection, but without export, paste, link
+    // detection or a focused text field to observe.
     // Freeze the text the user pressed on; output keeps streaming while the menu is open.
     menuText = readViewportText().flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
     guard menuText != nil || canPaste else { return }
@@ -526,20 +566,37 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
     menuFor configuration: UIEditMenuConfiguration,
     suggestedActions: [UIMenuElement]
   ) -> UIMenu? {
+    // Native AppShare mode offers local selection only: no paste and no export.
     // The hidden input field would otherwise add actions such as Scan Text or Writing Tools.
     // Keep the system Paste command: unlike a custom action, it reads without a paste prompt.
-    var children: [UIMenuElement] = Self.pasteCommand(in: suggestedActions).map { [$0] } ?? []
-    if let text = menuText {
+    var children: [UIMenuElement] = []
+    if nativeMode == nil {
+      children = Self.pasteCommand(in: suggestedActions).map { [$0] } ?? []
+    }
+    if menuText != nil {
       children.append(
         UIAction(title: "Select Text", image: UIImage(systemName: "text.cursor")) { [weak self] _ in
-          self?.presentTextSelection(text)
+          self?.presentCurrentTextSelection()
         })
     }
     return children.isEmpty ? nil : UIMenu(children: children)
   }
 
+  /// Resolve the menu action against the owner state at tap time: retirement
+  /// clears the snapshot, and a suspended owner has no current one to present.
+  private func presentCurrentTextSelection() {
+    if let nativeMode {
+      nativeMode.withSelectionOwner { [weak self] in
+        guard let self, !self.nativeSuspended, let text = self.menuText else { return }
+        self.presentTextSelection(text)
+      }
+    } else if let text = menuText {
+      presentTextSelection(text)
+    }
+  }
+
   private func presentTextSelection(_ text: String) {
-    guard let window else { return }
+    guard !nativeSuspended, let window else { return }
     var responder: UIResponder? = self
     while let current = responder, !(current is UIViewController) {
       responder = current.next
@@ -554,10 +611,27 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
 
     inputField.resignFirstResponder()
     let controller = TerminalTextSelectionViewController(
-      text: text, font: terminalMonoFont(family: fontFamily, size: max(fontSize, 14)))
+      text: text, font: terminalMonoFont(family: fontFamily, size: max(fontSize, 14)),
+      allowsCopy: nativeMode == nil)
     let navigation = UINavigationController(rootViewController: controller)
     navigation.modalPresentationStyle = .pageSheet
+    presentedSelection = navigation
+    // Drop the private responder's focus and composition before the sheet
+    // shows terminal text.
     presenter.present(navigation, animated: !UIAccessibility.isReduceMotionEnabled)
+  }
+
+  /// Dismiss and wipe the local selection sheet on exact-owner exit.
+  public func dismissNativeSelection() {
+    guard nativeMode != nil else { return }
+    menuText = nil
+    editMenuInteraction.dismissMenu()
+    guard let presentedSelection else { return }
+    self.presentedSelection = nil
+    // Drop the snapshot before dismissing: the sheet outlives this call and
+    // must not retain terminal text after its owner retires.
+    (presentedSelection.viewControllers.first as? TerminalTextSelectionViewController)?.discardContent()
+    presentedSelection.dismiss(animated: false)
   }
 
   private static func pasteCommand(in elements: [UIMenuElement]) -> UIMenuElement? {
@@ -581,11 +655,12 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
   }
 
   public override func paste(_ sender: Any?) {
+    guard nativeMode == nil else { return }
     emitPaste()
   }
 
   private var canPaste: Bool {
-    !readOnly && UIPasteboard.general.hasStrings
+    nativeMode == nil && !readOnly && UIPasteboard.general.hasStrings
   }
 
   @objc
@@ -604,15 +679,19 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
   }
 
   private func createSurfaceIfPossible() {
-    guard !hasSurface, !surfaceCreationFailed,
+    guard !nativeSuspended, !hasSurface, !surfaceCreationFailed,
       terminalViewport.bounds.width > 0, terminalViewport.bounds.height > 0
     else { return }
     guard terminalViewport.start() else {
       surfaceCreationFailed = true
+      nativeMode?.onSurfaceFailure()
       return
     }
     updateVTTheme()
     resizeSurface()
+    if nativeMode != nil {
+      return
+    }
     if let streamedOutput {
       feedData(streamedOutput.data)
     } else if !hasPendingBuffer {
@@ -645,6 +724,7 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
   }
 
   func applyPendingBuffer() {
+    guard nativeMode == nil else { return }
     guard hasPendingBuffer else { return }
     hasPendingBuffer = false
     applyRemoteBuffer(initialBuffer)
@@ -701,7 +781,8 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
   private func resizeSurface() {
     guard hasSurface else { return }
     let font = terminalMonoFont(family: fontFamily, size: max(fontSize, 1))
-    let fitted = terminalViewport.resize(font: font, scale: max(contentScaleFactor, 1), sharedGrid: sharedGrid)
+    let fitted = terminalViewport.resize(
+      font: font, scale: max(contentScaleFactor, 1), sharedGrid: sharedGrid)
     emitResize(cols: fitted.cols, rows: fitted.rows)
   }
 
@@ -722,6 +803,10 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
     }
 
     lastReportedGrid = (cols, rows)
+    if let nativeMode {
+      nativeMode.onResize(cols, rows)
+      return
+    }
     onResize([
       "cols": cols,
       "rows": rows,
@@ -738,6 +823,11 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
   }
 
   private func requestKeyboardFocus() {
+    if let nativeMode {
+      guard window != nil, !readOnly else { return }
+      nativeMode.onFocusRequest()
+      return
+    }
     guard window != nil, !readOnly else { return }
     inputField.becomeFirstResponder()
   }
@@ -747,10 +837,21 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
     // Ghostty's scroll-to-bottom = keystroke. A viewport left in scrollback stays pinned, so a
     // later clear (ED 3) would leave it below the top of the screen.
     if fromUser { terminalViewport.scrollToBottom() }
+    if let nativeMode {
+      // User input and VT replies stay separate: only the former may consume
+      // a one-shot modifier in the host.
+      if fromUser {
+        nativeMode.onInput(Data(data.utf8))
+      } else {
+        nativeMode.onReply(Data(data.utf8))
+      }
+      return
+    }
     onInput(["data": data])
   }
 
   private func emitPaste() {
+    guard nativeMode == nil else { return }
     guard let text = UIPasteboard.general.string, !text.isEmpty else { return }
     terminalViewport.scrollToBottom()
     onPaste(["text": text])
@@ -760,6 +861,86 @@ public final class T3TerminalView: ExpoView, UITextFieldDelegate, UIEditMenuInte
     backgroundColor = backgroundColorValue
     terminalViewport.backgroundColor = backgroundColorValue
     updateVTTheme()
+  }
+
+  // MARK: - Native-only host
+
+  /// Enters the private native mode used by an approved local terminal host.
+  /// The T3 renderer, scrolling, selection and measured grid stay in place;
+  /// JS input, buffer, capture, paste and field observers are bypassed.
+  public func enterNativeMode(_ mode: NativeMode, fontSize: CGFloat, fontFamily: String) {
+    nativeMode = mode
+    self.fontSize = fontSize
+    self.fontFamily = fontFamily
+    autoFocus = false
+    inputField.delegate = nil
+    inputField.removeTarget(self, action: nil, for: .allEvents)
+    inputField.onDeleteBackward = nil
+    inputField.onInsert = nil
+    inputField.onPaste = nil
+    inputField.removeFromSuperview()
+    resetInputField()
+    setNeedsLayout()
+  }
+
+  public func leaveNativeMode() {
+    dismissNativeSelection()
+    nativeMode = nil
+  }
+
+  /// Feed PTY output straight to the renderer; no JS event and no buffer.
+  public func writeNativeOutput(_ data: Data) {
+    guard nativeMode != nil, !nativeSuspended, !data.isEmpty else { return }
+    if !hasSurface { createSurfaceIfPossible() }
+    guard hasSurface else { return }
+    feedData(data)
+  }
+
+  public func revealNativePrompt() {
+    guard nativeMode != nil, !nativeSuspended, hasSurface else { return }
+    terminalViewport.scrollToBottom()
+  }
+
+  /// Clear scrollback and the visible buffer in the renderer only.
+  public func clearNativeOutput() {
+    guard nativeMode != nil, !nativeSuspended, hasSurface else { return }
+    feedData(Data("\u{1B}[3J\u{1B}[H\u{1B}[2J".utf8))
+  }
+
+  /// Wipe the surface on exit; no reattachment follows until an explicit
+  /// re-arm of this same view.
+  public func wipeNativeOutput() {
+    guard nativeMode != nil else { return }
+    dismissNativeSelection()
+    nativeSuspended = true
+    resetSurface()
+  }
+
+  /// Re-arms the renderer after a simulated remount of the same view.
+  public func resumeNativeOutput() {
+    guard nativeMode != nil, nativeSuspended else { return }
+    nativeSuspended = false
+    setNeedsLayout()
+  }
+
+  public func setNativeSharedGrid(cols: Int, rows: Int) {
+    guard nativeMode != nil, cols > 0, rows > 0 else { return }
+    sharedGrid = [cols, rows]
+  }
+
+  public func applyNativeStyle(
+    fontSize: CGFloat, fontFamily: String, themeConfig: String, foreground: String,
+    background: String, muted: String, appearanceScheme: String
+  ) {
+    guard nativeMode != nil else { return }
+    self.appearanceScheme = appearanceScheme
+    self.mutedForegroundColorHex = muted
+    self.themeConfig = themeConfig
+    self.foregroundColorHex = foreground
+    self.backgroundColorHex = background
+    self.fontFamily = fontFamily
+    self.fontSize = fontSize
+    applyConfigInPlace()
   }
 
 }

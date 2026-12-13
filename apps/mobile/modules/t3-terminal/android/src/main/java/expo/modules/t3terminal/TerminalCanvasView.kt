@@ -102,6 +102,12 @@ internal class TerminalCanvasView(context: Context) : View(context) {
   var onCellMetricsChanged: (() -> Unit)? = null
   var selectionDelegate: TerminalSelectionDelegate? = null
 
+  /**
+   * Selection and scrolling stay local either way; when false (the paired Home
+   * Terminal) Copy is not offered and the clipboard is never written.
+   */
+  var copyEnabled: Boolean = true
+
   private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
   private var selectionActive = false
   private var dragSelecting = false
@@ -173,6 +179,18 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     draggingHandle = false
     selectionEndpointsValid = false
     actionMode?.finish()
+  }
+
+  /** Drops the decoded frame so no terminal cell survives termination or detach. */
+  fun clearFrame() {
+    frame = null
+    cursorOn = true
+    scrollRemainder = 0f
+    scroller.forceFinished(true)
+    removeCallbacks(cursorBlink)
+    removeCallbacks(flingRunnable)
+    resetSelectionState()
+    invalidate()
   }
 
   fun hasActiveSelection(): Boolean = selectionActive
@@ -408,6 +426,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
   }
 
   private fun copySelection() {
+    if (!copyEnabled) return
     val text = selectionDelegate?.selectionText() ?: return
     if (text.isEmpty()) return
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -497,7 +516,7 @@ internal class TerminalCanvasView(context: Context) : View(context) {
     actionMode = startActionMode(
       object : ActionMode.Callback2() {
         override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-          menu.add(Menu.NONE, MENU_COPY, 0, android.R.string.copy)
+          if (copyEnabled) menu.add(Menu.NONE, MENU_COPY, 0, android.R.string.copy)
           menu.add(Menu.NONE, MENU_SELECT_ALL, 1, android.R.string.selectAll)
           return true
         }

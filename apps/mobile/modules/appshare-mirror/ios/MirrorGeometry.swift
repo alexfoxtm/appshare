@@ -136,20 +136,40 @@ enum MirrorGeometry {
     return Point(x: x, y: y)
   }
 
-  /// Both edges count as inside.
+  /// Both edges count as inside for deciding whether a touch landed on the
+  /// frame; what is sent is clamped by `clampToFrame`.
   static func isInsideFrame(_ fraction: Point) -> Bool {
     fraction.x >= 0 && fraction.x <= 1 && fraction.y >= 0 && fraction.y <= 1
   }
 
-  /// Each axis held to `0...1`.
-  static func clampToFrame(_ fraction: Point) -> Point {
-    Point(x: min(1, max(0, fraction.x)), y: min(1, max(0, fraction.y)))
+  /// The largest fraction that still names a source pixel: the host indexes
+  /// pixels by the fraction, so exactly 1 is one past the last column or row.
+  static let lastInterior = 1.0.nextDown
+
+  /// The same limit for a known source dimension. `1.nextDown` can round back
+  /// to the far edge once it is scaled by the pixel count and offset by a
+  /// display origin, so clamp to the last pixel's own coordinate instead.
+  static func interiorLimit(pixels: Double) -> Double {
+    guard pixels.isFinite, pixels > 1 else { return lastInterior }
+    return min(lastInterior, (pixels - 1) / pixels)
+  }
+
+  /// Each axis held to the frame, the far edge kept inside the last source
+  /// pixel when the picture's pixel dimensions are known.
+  static func clampToFrame(_ fraction: Point, picture: Size? = nil) -> Point {
+    let limitX = picture.map { interiorLimit(pixels: $0.width) } ?? lastInterior
+    let limitY = picture.map { interiorLimit(pixels: $0.height) } ?? lastInterior
+    return Point(
+      x: min(limitX, max(0, fraction.x)),
+      y: min(limitY, max(0, fraction.y)))
   }
 
   /// A scroll event from two frame fractions: `x, y` is the clamped
   /// midpoint, `dx, dy` is `to - from`, signed and not clamped.
-  static func frameScroll(from: Point, to: Point) -> (x: Double, y: Double, dx: Double, dy: Double) {
-    let mid = clampToFrame(Point(x: (from.x + to.x) / 2, y: (from.y + to.y) / 2))
+  static func frameScroll(
+    from: Point, to: Point, picture: Size? = nil
+  ) -> (x: Double, y: Double, dx: Double, dy: Double) {
+    let mid = clampToFrame(Point(x: (from.x + to.x) / 2, y: (from.y + to.y) / 2), picture: picture)
     return (mid.x, mid.y, to.x - from.x, to.y - from.y)
   }
 }
@@ -164,25 +184,26 @@ struct MirrorPress {
   var isDown: Bool { fraction != nil }
 
   /// Already down, nil, or outside the frame: return nil, change nothing.
-  mutating func begin(_ raw: MirrorGeometry.Point?) -> MirrorGeometry.Point? {
+  mutating func begin(_ raw: MirrorGeometry.Point?, picture: MirrorGeometry.Size? = nil) -> MirrorGeometry.Point? {
     guard fraction == nil, let raw, MirrorGeometry.isInsideFrame(raw) else { return nil }
-    fraction = raw
-    return raw
+    let clamped = MirrorGeometry.clampToFrame(raw, picture: picture)
+    fraction = clamped
+    return clamped
   }
 
   /// Not down or nil: return nil, keep the cache. Else store and return the clamp.
-  mutating func move(_ raw: MirrorGeometry.Point?) -> MirrorGeometry.Point? {
+  mutating func move(_ raw: MirrorGeometry.Point?, picture: MirrorGeometry.Size? = nil) -> MirrorGeometry.Point? {
     guard fraction != nil, let raw else { return nil }
-    let clamped = MirrorGeometry.clampToFrame(raw)
+    let clamped = MirrorGeometry.clampToFrame(raw, picture: picture)
     fraction = clamped
     return clamped
   }
 
   /// Not down: return nil. Else the clamped raw point, or the cached
   /// fraction when raw is nil. Clears.
-  mutating func release(_ raw: MirrorGeometry.Point?) -> MirrorGeometry.Point? {
+  mutating func release(_ raw: MirrorGeometry.Point?, picture: MirrorGeometry.Size? = nil) -> MirrorGeometry.Point? {
     guard fraction != nil else { return nil }
-    let result = raw.map(MirrorGeometry.clampToFrame) ?? fraction
+    let result = raw.map { MirrorGeometry.clampToFrame($0, picture: picture) } ?? fraction
     fraction = nil
     return result
   }

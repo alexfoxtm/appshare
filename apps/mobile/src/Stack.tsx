@@ -3,8 +3,11 @@ import { Platform } from "react-native";
 
 import { ConnectionsRouteScreen } from "./features/connection/ConnectionsRouteScreen";
 import type { HomeSelection } from "./features/connection/savedMacs";
+import type { TerminalSelection } from "./features/connection/terminalSelection";
 import { MirrorRouteScreen } from "./features/mirror/MirrorRouteScreen";
+import { HomeTerminalRouteScreen } from "./features/terminal/HomeTerminalRouteScreen";
 import { SettingsAppShareNetworkRouteScreen } from "./features/settings/appshare-network/SettingsAppShareNetworkRouteScreen";
+import { useAppearancePreferences } from "./features/settings/appearance/AppearancePreferencesProvider";
 import { SettingsAppearanceRouteScreen } from "./features/settings/SettingsAppearanceRouteScreen";
 import {
   SettingsOpenSourceLicenseRouteScreen,
@@ -14,6 +17,7 @@ import {
 export type RootStackParamList = {
   Connections: undefined;
   Mirror: { selection: HomeSelection };
+  HomeTerminal: { selection: TerminalSelection };
   SettingsAppearance: undefined;
   SettingsAppShareNetwork: undefined;
   SettingsOpenSourceLicenses: undefined;
@@ -33,6 +37,7 @@ export function RootStack({
 }: {
   reconcileOrientation: (settled: boolean) => void;
 }) {
+  const { themeAppearance } = useAppearancePreferences();
   return (
     <Stack.Navigator
       initialRouteName="Connections"
@@ -53,6 +58,18 @@ export function RootStack({
         options={{
           ...(Platform.OS === "ios"
             ? { orientation: "all" as const, statusBarStyle: "light" as const }
+            : {}),
+          gestureEnabled: false,
+        }}
+      />
+      <Stack.Screen
+        name="HomeTerminal"
+        component={HomeTerminalRouteScreen}
+        // The native terminal owns the whole surface and every gesture; a
+        // system swipe-back would unmount it mid-session.
+        options={{
+          ...(Platform.OS === "ios"
+            ? { orientation: "all" as const, statusBarStyle: themeAppearance === "dark" ? "light" as const : "dark" as const }
             : {}),
           gestureEnabled: false,
         }}

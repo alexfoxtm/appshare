@@ -91,11 +91,9 @@ class PairResult(val raw: Map<String, Any?>) {
 object PairingCompareCode {
     fun code(macProof: ByteArray): String = LanCompareCode.code(macProof)
 
-    /**
-     * Whether a phone may save the Mac after a checked kind 20 ok: always for the QR, and for the typed code
-     * (six digits, which an intercepted proof can be ground against) only when the Mac said both people compared.
-     */
-    fun deviceMaySave(method: String, compared: Boolean): Boolean = method != "code" || compared
+    /** Both QR and typed pairing require the Mac's confirmation in addition to our local vote. */
+    fun deviceMaySave(method: String, compared: Boolean): Boolean =
+        compared && (method == "qr" || method == "code")
 
     /** The tile rows the sheet draws: [size] digits per group, any remainder in a shorter last group. */
     fun tileGroups(code: String, size: Int = 3): List<String> =
@@ -172,7 +170,7 @@ object Pairing {
     class Declined : IOException("The codes didn't match.")
 
     /** A typed code the Mac granted without the six-digit comparison (an older Mac): nothing saved. */
-    const val UNCOMPARED = "Not paired: the Mac didn't compare the six digits. Update AppShare on your Mac, or scan its QR code instead."
+    const val UNCOMPARED = "Not paired: the Mac didn't compare the six digits. Update AppShare on your Mac and try again."
 
     private const val REPLY_MS = 20_000
     /** The Mac holds its answer up to 60 s for both people to compare. */
@@ -382,12 +380,7 @@ object Pairing {
         return result
     }
 
-    /**
-     * What a kind 20 saves once a comparison may be in play: nothing after this person's Don't
-     * Match, nothing for a `compared` this person never accepted, nothing for a typed code the Mac
-     * granted without comparing ([PairingCompareCode.deviceMaySave]), else what [save] proves. A QR
-     * pairing with a Mac that did not compare (an older one) is saved as before.
-     */
+    /** Keep local refusal final, even when a successful reply crossed it in flight. */
     internal fun settle(r: PairResult, line: PairComparison?, method: String, save: () -> PairedMac?): PairedMac? {
         if (line?.declined == true) throw Declined()
         if (r.ok && r.compared && line?.accepted != true) throw Declined()

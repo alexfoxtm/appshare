@@ -3,7 +3,8 @@ import Foundation
 
 @MainActor
 protocol PairingBoundaryPort: AnyObject {
-    func startNativePairing(link: EmbeddedPairLink, selectedPeer: String?, onResult: @escaping (String) -> Void) -> Int?
+    func startNativePairing(link: EmbeddedPairLink, selectedPeer: String?, requestId: String,
+                            onResult: @escaping (String) -> Void) -> Int?
     func currentCard() -> PairingCoordinator.DisplayedCard?
     func answerCard(prompt: UInt64, accepted: Bool) -> Bool
     func dismissCard(attempt: Int) -> Bool
@@ -32,6 +33,75 @@ typealias PairingAttachmentWait = @MainActor () async throws -> Void
 enum PairingHostRoute {
     case unavailable, notPresentable
     case ready(PairingHostFactory)
+}
+
+/// The request-scoped ownership of the one Network presentation. It mirrors
+/// `HomeRequests` for the Network route, with its own state: a Home pairing is
+/// never named or cancelled from here. `scanAndPair` admits one valid ID;
+/// `cancelPairing` remembers its ID even when the cancel wins the race before
+/// the scan reaches the main queue, so the later admission is refused instead
+/// of presented. A cancel is retained for the lifetime of this owner (as in
+/// `HomeRequests`): a delayed admission or a request waiting for main is never
+/// forgotten because other IDs were cancelled in between. The same state
+/// carries the removal revision: an ID is admitted under the revision current
+/// at admission, and a start or save is refused once a forget or reset has
+/// moved it.
+final class NetworkPairingRequests: @unchecked Sendable {
+    enum Admission: Equatable { case admitted, busy, cancelled }
+
+    private let lock = NSLock()
+    private var request: String?
+    private var requestRevision = 0
+    private var revision = 0
+    private var ended = false
+    private var cancelled = Set<String>()
+
+    func admit(_ id: String) -> Admission {
+        lock.withLock {
+            guard !ended, !cancelled.contains(id) else { return .cancelled }
+            guard request == nil else { return .busy }
+            request = id
+            requestRevision = revision
+            return .admitted
+        }
+    }
+
+    /// Remembers the cancel and reports whether it names the admitted
+    /// request. A malformed ID is ignored without being remembered, and no
+    /// cancel is evicted while this owner lives.
+    func cancel(_ id: String) -> Bool {
+        guard AppSharePairingOptions.isToken(id) else { return false }
+        return lock.withLock {
+            guard !ended else { return false }
+            cancelled.insert(id)
+            return request == id
+        }
+    }
+
+    /// Whether the admitted request `id` may still start or commit: it is the
+    /// one admitted ID, was admitted at the current removal revision, and no
+    /// cancel named it. Called on the store boundary.
+    func admitsWork(_ id: String) -> Bool {
+        lock.withLock { !ended && request == id && requestRevision == revision && !cancelled.contains(id) }
+    }
+
+    func release(_ id: String) {
+        lock.withLock { if request == id { request = nil } }
+    }
+
+    /// A forget or reset moved the store: an admission from before it can no
+    /// longer start or save against the post-removal list.
+    func noteRemoval() {
+        lock.withLock { revision += 1 }
+    }
+
+    func end() {
+        lock.withLock {
+            ended = true
+            request = nil
+            cancelled.removeAll()
+        }
+    }
 }
 
 @MainActor
@@ -63,11 +133,18 @@ final class PairingPresentationSlot {
             resolve(NetworkPairing.safeError("anchor-required"))
             return nil
         }
+        // The production JS interface always sends its non-secret request
+        // handle; without one a later cancel could not name this attempt.
+        guard parsed.requestId != nil else {
+            resolve(NetworkPairing.safeError("invalid-request"))
+            return nil
+        }
         return parsed
     }
 
-    func present(_ options: AppSharePairingOptions, boundary: any PairingBoundaryPort, in bundle: Bundle = .main,
-                 route: (Int) -> PairingHostRoute, resolve: @escaping (String) -> Void) {
+    func present(_ options: AppSharePairingOptions, requestId: String, boundary: any PairingBoundaryPort,
+                 in bundle: Bundle = .main, route: (Int) -> PairingHostRoute,
+                 resolve: @escaping (String) -> Void) {
         #if os(iOS)
         guard home == nil else { resolve(NetworkPairing.safeError("busy")); return }
         #endif
@@ -91,6 +168,7 @@ final class PairingPresentationSlot {
             makeHost = factory
         }
         let driver = PairingPresentationDriver(boundary: boundary, selectedPeer: options.selectedPeer,
+                                               requestId: requestId,
                                                waitForAttachmentCheck: waitForAttachmentCheck) { [weak self] reply in
             self?.activePairing = nil
             resolve(reply)
@@ -105,6 +183,9 @@ final class PairingPresentationDriver {
     private var lease = PairingPresentationLease()
     private weak var boundary: (any PairingBoundaryPort)?
     private let selectedPeer: String?
+    /// The one JS request this presentation was admitted for. A cancel names
+    /// it; a replacement has a different one, so an old cancel cannot reach it.
+    private let requestId: String
     private let waitForAttachmentCheck: PairingAttachmentWait
     private let finish: (String) -> Void
     private var host: (any PairingHostPort)?
@@ -112,10 +193,11 @@ final class PairingPresentationDriver {
     private var observation: AnyCancellable?
     private var watchdog: Task<Void, Never>?
 
-    init(boundary: any PairingBoundaryPort, selectedPeer: String?,
+    init(boundary: any PairingBoundaryPort, selectedPeer: String?, requestId: String,
          waitForAttachmentCheck: @escaping PairingAttachmentWait, finish: @escaping (String) -> Void) {
         self.boundary = boundary
         self.selectedPeer = selectedPeer
+        self.requestId = requestId
         self.waitForAttachmentCheck = waitForAttachmentCheck
         self.finish = finish
     }
@@ -190,7 +272,8 @@ final class PairingPresentationDriver {
         }
         guard var link = model.consumeLink() else { return }
         defer { EmbeddedPairLink.wipe(&link.secret) }
-        let attempt = boundary.startNativePairing(link: link, selectedPeer: selectedPeer) { [weak self] reply in
+        let attempt = boundary.startNativePairing(link: link, selectedPeer: selectedPeer,
+                                                  requestId: requestId) { [weak self] reply in
             // One attempt per driver. A weak reference to this exact driver
             // fences both early callbacks and callbacks from an old lease.
             DispatchQueue.main.async { [weak self] in self?.didReceive(reply) }
@@ -246,6 +329,13 @@ final class PairingPresentationDriver {
 
     func cancelIfOwned(by caller: any PairingBoundaryPort) {
         if boundary === caller { requestClose() }
+    }
+
+    /// Request-scoped cancel from JS: only the admitted request ID of this
+    /// exact presentation, owned by this exact module, may end it. A stale ID,
+    /// a replacement's ID or a cancel meant for a Home pairing matches nothing.
+    func cancelIfOwned(by caller: any PairingBoundaryPort, requestId: String) {
+        if boundary === caller, self.requestId == requestId { requestClose() }
     }
 
     private func requestClose() {
@@ -372,17 +462,37 @@ extension AppShareNetworkModule: PairingBoundaryPort {
 
     func startPairingPresentation(options: [String: Any]?, promise: Promise) {
         guard let parsed = PairingPresentationSlot.admit(options, resolve: { promise.resolve($0) }) else { return }
+        // Admission already checked the shape; this is the one ID the request
+        // table and the driver correlate on.
+        guard let requestId = parsed.requestId else {
+            promise.resolve(NetworkPairing.safeError("invalid-request"))
+            return
+        }
+        switch pairingRequests.admit(requestId) {
+        case .admitted:
+            break
+        case .busy:
+            promise.resolve(NetworkPairing.safeError("busy"))
+            return
+        case .cancelled:
+            promise.resolve(NetworkPairing.safeError("cancelled"))
+            return
+        }
         // The non-secret mount token names the anchor instance; the numeric tag
         // alone can name a replacement view. It is not part of the screen
         // options and never carries QR content, digits or a route. Omitted
         // tokens keep the older admission shape; this app always sends one.
         let expectedMount = (options?["mountToken"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.ownsPairingPresentation() else {
+            // The main hop re-checks the whole admission: a cancel or a
+            // forget/reset that landed after admission refuses presentation.
+            guard let self, self.ownsPairingPresentation(),
+                  self.pairingRequests.admitsWork(requestId) else {
+                self?.pairingRequests.release(requestId)
                 promise.resolve(NetworkPairing.safeError("cancelled"))
                 return
             }
-            PairingPresentationSlot.shared.present(parsed, boundary: self, route: { tag in
+            PairingPresentationSlot.shared.present(parsed, requestId: requestId, boundary: self, route: { tag in
                 guard let context = self.appContext,
                       let anchor = context.findView(withTag: tag, ofType: AppSharePairingAnchorView.self) else {
                     return .unavailable
@@ -397,7 +507,10 @@ extension AppShareNetworkModule: PairingBoundaryPort {
                     guard let anchor else { return false }
                     return context?.findView(withTag: tag, ofType: AppSharePairingAnchorView.self) === anchor
                 }
-            }, resolve: { promise.resolve($0) })
+            }, resolve: { [weak self] reply in
+                self?.pairingRequests.release(requestId)
+                promise.resolve(reply)
+            })
         }
     }
 }

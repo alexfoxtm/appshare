@@ -32,6 +32,7 @@ import type {
 export type {
   CloseReason,
   ConnectionState,
+  ControlState,
   Display,
   Mac,
   MacId,
@@ -91,13 +92,36 @@ export type AppShareMirrorModule = {
   prepareHomeRoute: (macId: string, revision: string) => Promise<string>;
   connectRoute: (macId: string, attempt: string) => Promise<{ macId: string; macName: string }>;
   currentHomeRouteFailure?: HomeFailureReader | undefined;
-  currentMirrorStartOutcome?: ((macId: string, attempt: string) => MirrorStartOutcome | null) | undefined;
+  currentMirrorStartOutcome?:
+    | ((macId: string, attempt: string) => MirrorStartOutcome | null)
+    | undefined;
   releaseRoute: (attempt: string) => Promise<void>;
   beginRouteFocus: (macId: string) => string | undefined;
   endRouteFocus: (focus: string) => void;
   shareRoute: (owner: string, focus: string, selection: RouteShareSelection) => Promise<void>;
   stopSharingRoute: (owner: string) => Promise<void>;
   disconnectRoute: (owner: string) => Promise<void>;
+  /**
+   * Ask the Mac for mouse and keyboard control of the connected route. The
+   * Mac decides with its own prompt; a resolved promise only means the ask
+   * was delivered. `Sources.screen.controlState` is authoritative. The
+   * trailing revision is the local presentation identity native validates
+   * against its serial context before admitting the ask.
+   */
+  requestRouteControl: (owner: string, focus: string, revision: string) => Promise<void>;
+  /**
+   * Withdraw a pending ask or stop an active grant for this exact owner,
+   * focus and ask revision. Blocks further input on the native side before it
+   * returns; a stale revision is rejected instead of stopping a successor.
+   */
+  stopRouteControl: (owner: string, focus: string, revision: string) => Promise<void>;
+  /** Show or hide the native keyboard while the exact grant is active. */
+  setRouteKeyboard: (
+    owner: string,
+    focus: string,
+    visible: boolean,
+    revision: string,
+  ) => Promise<void>;
   getConnectionState: () => Promise<ConnectionState>;
   getSources: () => Promise<Sources>;
   shareScreen: (opts?: { displayId?: string; control?: boolean }) => Promise<void>;
@@ -223,6 +247,12 @@ export function getAppShareMirror(): AppShareMirrorModule {
     shareRoute: (owner, focus, selection) => invoke("shareRoute", [owner, focus, selection]),
     stopSharingRoute: (owner) => invoke("stopSharingRoute", [owner]),
     disconnectRoute: (owner) => invoke("disconnectRoute", [owner]),
+    requestRouteControl: (owner, focus, revision) =>
+      invoke("requestRouteControl", [owner, focus, revision]),
+    stopRouteControl: (owner, focus, revision) =>
+      invoke("stopRouteControl", [owner, focus, revision]),
+    setRouteKeyboard: (owner, focus, visible, revision) =>
+      invoke("setRouteKeyboard", [owner, focus, visible, revision]),
     getConnectionState: () => invoke("getConnectionState"),
     getSources: () => invoke("getSources"),
     shareScreen: (opts) => invoke("shareScreen", [opts]),
@@ -242,7 +272,9 @@ export function getAppShareMirror(): AppShareMirrorModule {
       return native.addListener(eventName, listener);
     },
   };
-  Object.defineProperty(cachedModuleFacade, "currentHomeRouteFailure", { get: getHomeFailureReader });
+  Object.defineProperty(cachedModuleFacade, "currentHomeRouteFailure", {
+    get: getHomeFailureReader,
+  });
   Object.defineProperty(cachedModuleFacade, "currentMirrorStartOutcome", { get: getStartReader });
   return cachedModuleFacade;
 }
@@ -273,6 +305,25 @@ export async function isHomeMirrorAvailable(): Promise<boolean> {
   }
 }
 
+/**
+ * Whether this native build implements the control consent calls. False on an
+ * older build: the UI then stays view-only rather than falling back to the
+ * legacy automatic-control share. The Mac's own `controlState` offer is a
+ * separate, independent gate.
+ */
+export function isRouteControlAvailable(): boolean {
+  try {
+    const native = optionalNativeModule();
+    return (
+      typeof native?.requestRouteControl === "function" &&
+      typeof native?.stopRouteControl === "function" &&
+      typeof native?.setRouteKeyboard === "function"
+    );
+  } catch {
+    return false;
+  }
+}
+
 export type AppShareMirrorViewProps = ViewProps & {
   ref?: Ref<AppShareMirrorViewHandle>;
   /**
@@ -289,9 +340,9 @@ export type AppShareMirrorViewProps = ViewProps & {
 
 /**
  * Commands on the view's ref, each returning a Promise (§4.4). `fit()`
- * changes this device's drawing only and sends nothing to the Mac. `setZoom`
- * and `zoomBy` reject with `noPicture` when no picture is drawn; `fit` and
- * `getViewport` never reject while the view is mounted.
+ * changes this device's drawing only and sends nothing to the Mac. `setZoom`,
+ * `zoomBy` and `fill` reject with `noPicture` when no picture is drawn; `fit`
+ * and `getViewport` never reject while the view is mounted.
  */
 export type AppShareMirrorViewHandle = {
   getViewport: () => Promise<Viewport>;
@@ -304,6 +355,12 @@ export type AppShareMirrorViewHandle = {
     factor: number,
     opts?: { anchor?: { x: number; y: number }; animated?: boolean },
   ) => Promise<Viewport>;
+  /**
+   * Fill the pane with the picture at its current cover ratio. The native
+   * view resolves that ratio from the committed pane and picture when the
+   * command runs, so it can never apply a value a resize has outdated.
+   */
+  fill: (opts?: { animated?: boolean }) => Promise<Viewport>;
 };
 
 let nativeMirrorView: ComponentType<AppShareMirrorViewProps> | null | undefined;
@@ -327,6 +384,13 @@ function optionalNativeView(): ComponentType<AppShareMirrorViewProps> | null {
 
 function fitView(view: AppShareMirrorViewHandle, opts?: { animated?: boolean }) {
   return Platform.OS === "android" ? view.fit() : view.fit(opts);
+}
+
+// The Android view functions declare no options parameter, so an options
+// object sent after the view is an extra argument the bridge rejects. iOS
+// keeps its options.
+function fillView(view: AppShareMirrorViewHandle, opts?: { animated?: boolean }) {
+  return Platform.OS === "android" ? view.fill() : view.fill(opts);
 }
 
 /** Run a mounted view's promise, normalizing its rejection (see above). */
@@ -359,6 +423,7 @@ function AppShareMirrorViewWithCommands(props: AppShareMirrorViewProps) {
       fit: (opts) => invokeView(innerRef, (view) => fitView(view, opts)),
       setZoom: (zoom, opts) => invokeView(innerRef, (view) => view.setZoom(zoom, opts)),
       zoomBy: (factor, opts) => invokeView(innerRef, (view) => view.zoomBy(factor, opts)),
+      fill: (opts) => invokeView(innerRef, (view) => fillView(view, opts)),
     }),
     [ref],
   );
@@ -428,6 +493,7 @@ export function getAppShareMirrorViewCommands(
     fit: (opts) => call(() => fitView(view, opts)),
     setZoom: (zoom, opts) => call(() => view.setZoom(zoom, opts)),
     zoomBy: (factor, opts) => call(() => view.zoomBy(factor, opts)),
+    fill: (opts) => call(() => fillView(view, opts)),
   };
 }
 

@@ -1,14 +1,13 @@
 package expo.modules.appsharemirror
 
+import android.os.Handler
+import android.os.Looper
 import com.facebook.react.bridge.ReactContext
 import com.facebook.react.common.LifecycleState
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 /**
  * `AppShareMirror`: functions and events for Macs, the connection and what
@@ -27,13 +26,44 @@ class AppShareMirrorModule : Module() {
 
     OnCreate {
       val react = appContext.reactContext as? ReactContext
-      lifetime.create(owner, react?.lifecycleState == LifecycleState.RESUMED)
+      val resumed = react?.lifecycleState == LifecycleState.RESUMED
+      lifetime.create(owner, resumed)
+      // Start from the real state: a module created in the background admits
+      // nothing, and a replacement retires the previous module's reservation.
+      HomeTerminalAdmission.bindModule(owner, resumed)
+      val stale = HomeTerminalRegistry.bindModule(owner, resumed)
+      if (stale.isNotEmpty()) Handler(Looper.getMainLooper()).post { stale.forEach { it.onHostDestroy() } }
     }
-    OnActivityEntersForeground { lifetime.resume(owner) }
-    OnActivityEntersBackground { lifetime.pause(owner) }
+    OnActivityEntersForeground {
+      if (lifetime.isModule(owner)) {
+        lifetime.resume(owner)
+        HomeTerminalAdmission.setForeground(owner, true)
+        HomeTerminalRegistry.onForeground()
+      }
+    }
+    OnActivityEntersBackground {
+      if (lifetime.isModule(owner)) {
+        // A real background is an exit, not a pause: the reservation retires
+        // synchronously even when no view was ever attached, before the views.
+        HomeTerminalAdmission.setForeground(owner, false)
+        lifetime.pause(owner)
+        HomeTerminalRegistry.onBackground()
+      }
+    }
     OnDestroy {
-      lifetime.destroy(owner)
-      CoroutineScope(Dispatchers.Main).launch { removeObservers() }
+      if (lifetime.isModule(owner)) {
+        HomeTerminalAdmission.releaseModule(owner)
+        lifetime.destroy(owner)
+        // Captured now, on this exact module, and cleaned on main: a late
+        // destroy from a replaced module never touches the current one.
+        val captured = HomeTerminalRegistry.destroy(owner)
+        Handler(Looper.getMainLooper()).post {
+          captured.forEach { it.onHostDestroy() }
+          removeObservers()
+        }
+      } else {
+        Handler(Looper.getMainLooper()).post { removeObservers() }
+      }
     }
 
     Events(
@@ -103,6 +133,29 @@ class AppShareMirrorModule : Module() {
       Unit
     }.runOnQueue(Queues.MAIN)
 
+    // MARK: - Control (mirrorControlConsent)
+
+    // The token stays native: these calls carry only the route owner, focus
+    // and the local presentation revision. State follows the authoritative
+    // source event, never a resolved promise.
+    AsyncFunction("requestRouteControl").Coroutine { token: String, focusId: String, revision: String ->
+      val focus = lifetime.routeFocus(owner, focusId)
+      ensureObservers()
+      session.requestControlRoute(token, focus, revision)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("stopRouteControl").Coroutine { token: String, focusId: String, revision: String ->
+      val focus = lifetime.routeFocus(owner, focusId)
+      ensureObservers()
+      session.stopControlRoute(token, focus, revision)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("setRouteKeyboard").Coroutine { token: String, focusId: String, visible: Boolean, revision: String ->
+      val focus = lifetime.routeFocus(owner, focusId)
+      ensureObservers()
+      session.setControlKeyboardRoute(token, focus, visible, revision)
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("connect").Coroutine { macId: String ->
       val foreground = lifetime.foreground(owner)
       ensureObservers()
@@ -129,7 +182,11 @@ class AppShareMirrorModule : Module() {
     }.runOnQueue(Queues.MAIN)
 
     // Navigation blur must revoke the lease before returning to JavaScript.
-    Function("beginRouteFocus") { macId: String -> lifetime.beginRouteFocus(owner, macId) }
+    Function("beginRouteFocus") { macId: String ->
+      lifetime.beginRouteFocus(owner, macId)?.also {
+        MirrorSessionStore.existing()?.routeFocusChanged()
+      }
+    }
     Function("endRouteFocus") { focusId: String -> lifetime.endRouteFocus(owner, focusId) }
 
     AsyncFunction("shareRoute").Coroutine { token: String, focusId: String, selection: Map<String, Any?> ->
@@ -226,8 +283,71 @@ class AppShareMirrorModule : Module() {
       AsyncFunction("setZoom") { view: AppShareMirrorView, zoom: Double, options: Map<String, Any?>? ->
         view.setZoom(zoom, anchorOf(options))
       }
+      AsyncFunction("fill") { view: AppShareMirrorView -> view.fill() }
       AsyncFunction("zoomBy") { view: AppShareMirrorView, factor: Double, options: Map<String, Any?>? ->
         view.zoomBy(factor, anchorOf(options))
+      }
+    }
+
+    // MARK: - Dedicated Terminal admission (§ terminal)
+    //
+    // Native admission for the named Terminal view: one exact reserved owner,
+    // a synchronous exit fence, and ordered fixed keys. No text crosses.
+
+    // Mandatory before the view renders; busy, invalid or retired owners refuse.
+    Function("reserveHomeTerminal") { owner: String, macId: String, revision: String ->
+      val reserved = HomeTerminalAdmission.reserve(
+        owner,
+        macId,
+        revision,
+        installed = lifetime.isModule(this@AppShareMirrorModule.owner) &&
+          MirrorSessionStore.homeSource() != null,
+        module = this@AppShareMirrorModule.owner,
+      )
+      // The synchronous admission fence re-runs the pending view's start checks.
+      if (reserved) {
+        Handler(Looper.getMainLooper()).post {
+          HomeTerminalRegistry.admissionChanged(this@AppShareMirrorModule.owner)
+        }
+      }
+      reserved
+    }
+
+    // Synchronous fence, then cleanup in the native UI context. The fence is
+    // final even for a reservation that was never attached; the posted cleanup
+    // finds only an exact pending or active owner of this module.
+    Function("cancelHomeTerminal") { owner: String ->
+      HomeTerminalAdmission.cancelClaim(owner, this@AppShareMirrorModule.owner)?.let { claim ->
+        Handler(Looper.getMainLooper()).post { HomeTerminalRegistry.cancel(claim) }
+      }
+      Unit
+    }
+
+    // The existing eight-key contract, extended to the Mac toolbar's keys.
+    AsyncFunction("sendHomeTerminalKey").Coroutine { owner: String, sequence: Double, key: String ->
+      val exact = exactSequence(sequence)
+      exact != null && HomeTerminalRegistry.sendKey(this@AppShareMirrorModule.owner, owner, exact, key)
+    }.runOnQueue(Queues.MAIN)
+
+    // MARK: - Dedicated Terminal (§ terminal)
+    //
+    // A second named view on the same module. The default `Mirror` view keeps
+    // resolving exactly as before. Only lifecycle, status and style cross to
+    // JS: the terminal's input, output, IME and capture stay native.
+    View(HomeTerminalView::class) {
+      Name("HomeTerminal")
+
+      Events("onStatus")
+
+      Prop("selection") { view: HomeTerminalView, selection: Map<String, Any?>? ->
+        view.setSelection(this@AppShareMirrorModule.owner, selection)
+      }
+      Prop("terminalStyle") { view: HomeTerminalView, style: Map<String, Any?>? ->
+        view.terminalStyle = style
+      }
+
+      OnViewDestroys { view: HomeTerminalView ->
+        view.cleanup()
       }
     }
 
@@ -269,6 +389,14 @@ class AppShareMirrorModule : Module() {
     if (current.onShare === shareObserver) current.onShare = null
     if (current.onSources === sourcesObserver) current.onSources = null
     observed = null
+  }
+
+  /** A finite positive whole number that still fits a Long, or null. */
+  private fun exactSequence(value: Double): Long? {
+    if (!value.isFinite() || value <= 0 || value % 1.0 != 0.0 || value > Long.MAX_VALUE.toDouble()) {
+      return null
+    }
+    return value.toLong()
   }
 
   private fun anchorOf(options: Map<String, Any?>?): MirrorGeometry.Point? {
@@ -330,6 +458,12 @@ class AppShareMirrorModule : Module() {
       put("offered", sources.screenOffered)
       put("displays", sources.displays.map { mapOf("id" to it.id, "name" to it.name) })
       put("canControl", sources.canControl)
+      sources.controlState?.let { state ->
+        put("controlState", state)
+        // A published state always has its sibling revision, never one alone.
+        sources.controlRevision?.let { revision -> put("controlRevision", revision) }
+      }
+      put("controlKeyboard", sources.controlKeyboard)
       sources.displayId?.let { put("currentDisplayId", it) }
     }
     return mapOf(

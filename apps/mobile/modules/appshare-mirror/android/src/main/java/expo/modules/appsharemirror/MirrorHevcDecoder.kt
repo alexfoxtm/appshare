@@ -64,7 +64,7 @@ sealed class MirrorDecoderError {
 internal class MirrorHevcDecoder(
   override val attachmentLedger: MirrorAttachmentLedger = MirrorAttachmentLedger(),
   private val main: Handler = Handler(Looper.getMainLooper()),
-) : MirrorFrameDecoder, MirrorSurfaceSink<Surface>, MirrorSink {
+) : MirrorFrameDecoder, MirrorSurfaceSink<Surface>, MirrorSink, MirrorSyncLossSink, MirrorReadinessSink {
   private val lock = Any()
   private val tokens = OwnerTokens()
   private val driver = DriverLane()
@@ -79,6 +79,20 @@ internal class MirrorHevcDecoder(
   private var lastPresentationUs = 0L
   private var lastAskAt: Long? = null
   private var ended = false
+
+  /**
+   * Exact readiness of this decoder and Surface attachment. Guarded by
+   * [lock]; it moves before any cleanup is posted, so a consumer sees a
+   * frozen or replaced picture synchronously. A render carries the value it
+   * was produced under and is accepted only under the same one.
+   */
+  @Volatile
+  private var readiness = 0L
+  override val readinessGeneration: Long get() = readiness
+
+  override fun requestRenderReport() {
+    synchronized(lock) { owner?.renderReports?.invalidate() }
+  }
 
   /** Release failures per Surface attachment until its final detach fence. */
   private val releaseFailures = ReleaseLedger()
@@ -106,6 +120,16 @@ internal class MirrorHevcDecoder(
   /** Terminal failure for this owner. Delivered once, on [main]. */
   @Volatile
   override var onTerminalError: ((MirrorDecoderError) -> Unit)? = null
+
+  /**
+   * The reference chain was lost or the configuration was replaced and the
+   * visible picture is frozen until a keyframe renders. Delivered on [main]
+   * with the displaced readiness generation; the session retires control for
+   * the exact decision made under it rather than leaving a lease over a frozen
+   * frame.
+   */
+  @Volatile
+  override var onSyncLoss: ((Long) -> Unit)? = null
 
   @Volatile
   var decoderName: String? = null
@@ -220,6 +244,7 @@ internal class MirrorHevcDecoder(
     onPictureSizeChanged = null
     onKeyframeRequest = null
     onTerminalError = null
+    onSyncLoss = null
     driver.shutdown()
     scheduled && fenced
   }
@@ -236,9 +261,14 @@ internal class MirrorHevcDecoder(
    * payload was applied or admitted, never that a frame was drawn.
    */
   override fun submit(share: Any, kind: MirrorWireKind, payload: ByteArray, keyframe: Boolean?): Boolean =
+    submit(share, kind, payload, keyframe, MirrorAdmission())
+
+  override fun submit(
+    share: Any, kind: MirrorWireKind, payload: ByteArray, keyframe: Boolean?, admission: MirrorAdmission,
+  ): Boolean =
     when (kind) {
       MirrorWireKind.PARAMETER_SETS -> applyParameterSets(share, payload)
-      MirrorWireKind.FRAME -> submitAccessUnit(share, payload, keyframe)
+      MirrorWireKind.FRAME -> submitAccessUnit(share, payload, keyframe, admission)
       else -> false
     }
 
@@ -278,7 +308,9 @@ internal class MirrorHevcDecoder(
     }
   }
 
-  private fun submitAccessUnit(share: Any, payload: ByteArray, keyframe: Boolean?): Boolean {
+  private fun submitAccessUnit(
+    share: Any, payload: ByteArray, keyframe: Boolean?, admission: MirrorAdmission,
+  ): Boolean {
     val params = synchronized(lock) {
       if (!tokens.isShare(share)) return false
       sets ?: return false
@@ -310,7 +342,7 @@ internal class MirrorHevcDecoder(
       if (active.revoked) return false
       val presentationUs = maxOf(System.nanoTime() / 1_000, lastPresentationUs + 1)
       lastPresentationUs = presentationUs
-      when (active.feed.offer(AccessUnit(annexB, isKeyframe, presentationUs))) {
+      when (active.feed.offer(AccessUnit(annexB, isKeyframe, presentationUs, admission))) {
         FeedQueue.Offer.QUEUED -> return true
         FeedQueue.Offer.OVERFLOW -> {
           loseSyncLocked(active)
@@ -472,6 +504,10 @@ internal class MirrorHevcDecoder(
     driverTicket++
     generation++
     tokens.bumpEpoch()
+    // Reconfiguration (share, attachment, parameter sets, failure) is a new
+    // readiness generation: a render of the old codec never settles it.
+    val displaced = readiness
+    readiness += 1
     val old = owner
     owner = null
     old?.let { retired ->
@@ -487,7 +523,24 @@ internal class MirrorHevcDecoder(
       sets = null
       spsSize = null
     }
+    // The decision made under the displaced readiness is stale even when the
+    // codec that produced it is already gone; the consumer keys retirement to
+    // the exact generation, so this cannot cancel a newer one.
+    notifyDisplacedLocked(displaced)
     return requestReleaseLocked(old, completion, fence)
+  }
+
+  /**
+   * Delivers a readiness displacement on [main]. It is not tied to the codec
+   * being current: a queued loss from an already retired codec still has to
+   * retire the decision it displaced. Only a replaced callback drops it.
+   */
+  private fun notifyDisplacedLocked(displaced: Long) {
+    val notify = onSyncLoss ?: return
+    main.post {
+      val current = synchronized(lock) { onSyncLoss === notify }
+      if (current) notify(displaced)
+    }
   }
 
   /** HEVC decoders, hardware first, those that accept the size before the rest. */
@@ -553,7 +606,12 @@ internal class MirrorHevcDecoder(
             // Record admission before the codec can render the frame: a fast
             // rendered callback must find its correlation entry instead of
             // being discarded. The entry is rolled back if submission fails.
-            owner.ledger.onInputAdmitted(unit.presentationUs, unit.keyframe, take.chain)
+            // The generation and input revision are the packet's own frozen
+            // values, never what the session holds now.
+            owner.ledger.onInputAdmitted(
+              unit.presentationUs, unit.keyframe, take.chain,
+              unit.admission.controlRevision, unit.admission.ingressGeneration,
+            )
             try {
               owner.codec.queueInputBuffer(
                 index,
@@ -695,30 +753,46 @@ internal class MirrorHevcDecoder(
       owner.lastRenderedUs = presentationUs
       // Only a real render from the post-loss input chain can clear recovery.
       if (!owner.ledger.onRendered(presentationUs)) return
+      val controlRevision = owner.ledger.renderedControl()
       owner.recovery.onKeyframe()
       cancelRecoveryCheckLocked(owner)
       val size = outputSize
         ?: spsSize?.let { MirrorGeometry.Size(it.width.toDouble(), it.height.toDouble()) }
         ?: return
       val recipient = onRendered
-      val ingressGeneration = recipient?.ingressGeneration?.invoke() ?: 0
+      // Both values belong to the unit that rendered, recorded at its own
+      // admission: a later grant or picture publication never relabels it.
+      val ingressGeneration = owner.ledger.renderedIngress()
+      val readinessAtRender = readiness
       val first = owner.renderReports.isFirst
-      if (!owner.renderReports.record(size, ingressGeneration)) return
+      // The readiness is part of the report identity: the first render after a
+      // loss is reported even at the same size, so recovery is always visible.
+      if (!owner.renderReports.record(size, ingressGeneration, controlRevision, readinessAtRender)) return
       picture = size
       if (recipient == null) {
         val legacy = if (first) onFirstFrame else onPictureSizeChanged
         main.post {
           val valid = synchronized(lock) {
-            isCurrentLocked(owner) && onRendered == null &&
+            isCurrentLocked(owner) && onRendered == null && readiness == readinessAtRender &&
               (if (first) onFirstFrame else onPictureSizeChanged) === legacy
           }
           if (valid) legacy?.invoke(size)
         }
         return
       }
-      val render = MirrorRendered(owner.share, owner.surfaceToken, size, ingressGeneration) {
-        synchronized(lock) { isCurrentLocked(owner) && onRendered === recipient }
-      }
+      val render = MirrorRendered(
+        share = owner.share,
+        attachment = owner.surfaceToken,
+        size = size,
+        ingressGeneration = ingressGeneration,
+        controlRevision = controlRevision,
+        readinessGeneration = readinessAtRender,
+        isCurrent = {
+          synchronized(lock) {
+            isCurrentLocked(owner) && onRendered === recipient && readiness == readinessAtRender
+          }
+        },
+      )
       recipient to render
     }
     if (render.isCurrent()) recipient.deliver(render)
@@ -747,7 +821,16 @@ internal class MirrorHevcDecoder(
     val chain = owner.feed.onParameterSets()
     owner.ledger.onLoss(chain)
     owner.recovery.onLoss(SystemClock.uptimeMillis(), 0)
+    // Readiness is invalidated here, synchronously under the decoder lock,
+    // before any posted notification: a queued input, rendered callback or
+    // control offer sees the loss immediately. Only cleanup is deferred.
+    val displaced = readiness
+    readiness += 1
     scheduleRecoveryLocked(owner)
+    // The visible picture is frozen from here until a fresh keyframe renders:
+    // a control lease over it must retire, revalidated at dispatch. The
+    // displaced generation names exactly the decision this loss retires.
+    notifyDisplacedLocked(displaced)
   }
 
   private fun loseSync(owner: CodecOwner) {
@@ -944,7 +1027,13 @@ internal class MirrorHevcDecoder(
  * (or conservative IRAP recognition when the seam has no flag), and a
  * monotonic presentation time in microseconds.
  */
-internal class AccessUnit(val data: ByteArray, val keyframe: Boolean, val presentationUs: Long)
+internal class AccessUnit(
+  val data: ByteArray,
+  val keyframe: Boolean,
+  val presentationUs: Long,
+  /** Frozen at packet ingress: generation and input revision, never relabelled later. */
+  val admission: MirrorAdmission = MirrorAdmission(),
+)
 
 /**
  * One codec's own bounded feed: capacity, byte budget, keyframe gating and a
@@ -1144,12 +1233,14 @@ internal class OwnerTokens {
  * unbounded ledger.
  */
 internal class RenderLedger(private val capacity: Int = 64) {
-  private class Entry(val epoch: Int)
+  private class Entry(val epoch: Int, val control: Long, val ingress: Long)
 
   private val entries = LinkedHashMap<Long, Entry>()
   private var floorPts: Long? = null
   private var epoch = 0
   private var lossChain: Int? = null
+  private var lastControl = 0L
+  private var lastIngress = 0L
 
   var droppedUnacked = 0
     private set
@@ -1165,27 +1256,46 @@ internal class RenderLedger(private val capacity: Int = 64) {
   /**
    * A unit was actually queued to the codec: correlate its pts now. Only a
    * keyframe from the chain the last loss recorded may establish the floor.
+   * [control] and [ingress] are the packet's frozen input revision and
+   * picture generation at ingress, kept with the unit.
    */
   @Synchronized
-  fun onInputAdmitted(presentationUs: Long, keyframe: Boolean, chain: Int) {
+  fun onInputAdmitted(
+    presentationUs: Long, keyframe: Boolean, chain: Int, control: Long = 0, ingress: Long = 0,
+  ) {
     if (keyframe && floorPts == null && (lossChain == null || chain == lossChain)) {
       floorPts = presentationUs
     }
-    entries[presentationUs] = Entry(epoch)
+    entries[presentationUs] = Entry(epoch, control, ingress)
     while (entries.size > capacity) {
       entries.remove(entries.keys.first())
       droppedUnacked++
     }
   }
 
-  /** True when this rendered pts proves progress on the post-loss chain. */
+  /**
+   * The rendered pts proves progress on the post-loss chain. True when it
+   * does; [renderedControl] and [renderedIngress] then carry the values
+   * recorded when that unit was admitted.
+   */
   @Synchronized
   fun onRendered(presentationUs: Long): Boolean {
     val entry = entries.remove(presentationUs) ?: return false
     if (entry.epoch != epoch) return false
     val floor = floorPts ?: return false
-    return presentationUs >= floor
+    if (presentationUs < floor) return false
+    lastControl = entry.control
+    lastIngress = entry.ingress
+    return true
   }
+
+  /** The input revision of the last unit [onRendered] accepted. */
+  @Synchronized
+  fun renderedControl(): Long = lastControl
+
+  /** The picture generation of the last unit [onRendered] accepted. */
+  @Synchronized
+  fun renderedIngress(): Long = lastIngress
 
   /**
    * The unit was never queued to the codec after all: forget its correlation
@@ -1202,6 +1312,8 @@ internal class RenderLedger(private val capacity: Int = 64) {
     entries.clear()
     floorPts = null
     lossChain = null
+    lastControl = 0
+    lastIngress = 0
   }
 
   @Synchronized

@@ -51,7 +51,7 @@ function AppContent() {
   const reconcileOrientation = (settled = false) => {
     if (!navigation.isReady()) return;
     const route = navigation.getCurrentRoute();
-    const key = route?.name === "Mirror" ? route.key : "";
+    const key = route?.name === "Mirror" || route?.name === "HomeTerminal" ? route.key : "";
     if (!key && !mirrorTransition.current) return;
     mirrorTransition.current = !!key || !settled;
     const next = { revision: ++revision.current, key };

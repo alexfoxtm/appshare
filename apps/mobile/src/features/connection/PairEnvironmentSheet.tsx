@@ -27,12 +27,17 @@ import {
   type Copy,
   type Failure,
 } from "../../connection/homePairing";
-import { scanPairing } from "../../connection/onboarding";
-import { isAppSharePairingAvailable } from "../../connection/runtime";
+import {
+  cancelNetworkPairing,
+  isAppSharePairingAvailable,
+  scanPairing,
+} from "../../connection/pairing-command";
 import { m } from "../../i18n/messages";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { createApprovalPromptQueue } from "./approvalPromptQueue";
 import { ConnectionScrollView } from "./ConnectionScrollView";
 import { PairingAnchor, isPairingAnchorTag, newMountToken } from "./PairingAnchor";
+import { PairingScanCard } from "./PairingScanCard";
 import { appSharePairingErrorText } from "./pairing";
 
 const isAppShareError = Schema.is(AppShareConnection.AppShareError);
@@ -53,6 +58,20 @@ type SheetError = {
   readonly text: string;
   readonly attempt: symbol | null;
   readonly settings?: boolean;
+};
+
+type PairingRoute = "local" | "network";
+
+/** One native presentation, identified by a fresh local UI handle. */
+type PairingPrompt = {
+  readonly pairingLinkId: string;
+  readonly route: PairingRoute;
+};
+
+/** The native attempt this sheet currently owns; none once it settles or the sheet retires. */
+type RequestOwner = {
+  readonly id: string;
+  readonly route: PairingRoute;
 };
 
 function PermissionSettings(props: { readonly disabled: boolean; readonly onPress: () => void }) {
@@ -138,20 +157,13 @@ export function PairEnvironmentSheet(props: {
   const anchorRef = useRef<unknown>(null);
   // Scan and Close must exclude each other even before the next render.
   const busyRef = useRef(false);
-  const request = useRef<string | null>(null);
+  const request = useRef<RequestOwner | null>(null);
   const findButton = useRef<ElementRef<typeof Pressable>>(null);
   const currentTag = useRef<number | null>(null);
-  const cancelLocal = useCallback(() => {
-    const id = request.current;
-    if (id === null) return;
-    request.current = null;
-    busyRef.current = false;
-    home.cancelHomePairing(id);
-  }, []);
   const mountedRef = useRef(true);
   const [anchorTag, setAnchorTag] = useState<number | null>(null);
   const [closing, setClosing] = useState(false);
-  const [pending, setPending] = useState<"local" | "network" | null>(null);
+  const [pending, setPending] = useState<PairingRoute | null>(null);
   const scanning = pending !== null;
   const [error, setError] = useState<SheetError | null>(null);
   const [networkError, setNetworkError] = useState<SheetError | null>(null);
@@ -168,20 +180,47 @@ export function PairEnvironmentSheet(props: {
   const activitySubscription = useRef<EventSubscription | null>(null);
   const pendingAnnouncement = useRef<symbol | null>(null);
 
+  const presentRef = useRef<
+    (prompt: PairingPrompt, answer: (outcome: "done" | "retry" | "later") => void) => void
+  >(() => {});
+  const [queue] = useState(() =>
+    createApprovalPromptQueue<PairingPrompt>((prompt, answer) => {
+      presentRef.current(prompt, answer);
+    }),
+  );
+
+  /**
+   * Retires the exact offer the sheet owns. It does not free the busy guard or
+   * the queue slot: the native attempt still owns them until it settles.
+   */
+  const retireRequest = useCallback(() => {
+    const current = request.current;
+    if (current === null) return;
+    // The mount stops owning the outcome now; only native settlement frees the guard.
+    request.current = null;
+    queue.drop((prompt) => prompt.pairingLinkId === current.id);
+    if (current.route === "local") {
+      home.cancelHomePairing(current.id);
+    } else {
+      cancelNetworkPairing(current.id);
+    }
+  }, [queue]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps a ref in step with this mount's lifetime so a held native reply cannot dismiss a newer sheet
   useLayoutEffect(() => {
     mountedRef.current = true;
     const close = () => {
       pendingAnnouncement.current = null;
       mountedRef.current = false;
-      cancelLocal();
+      retireRequest();
+      queue.drop(() => true);
     };
     const blur = navigation.addListener("blur", close);
     return () => {
       blur();
       close();
     };
-  }, [cancelLocal, navigation]);
+  }, [navigation, queue, retireRequest]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- returning from system settings only refreshes guidance, never resumes a pairing attempt
   useLayoutEffect(() => {
@@ -235,17 +274,16 @@ export function PairEnvironmentSheet(props: {
     const value = node === null ? null : findNodeHandle(node as never);
     const next = isPairingAnchorTag(value) ? value : null;
     if (request.current && (node !== anchorRef.current || next !== currentTag.current)) {
-      cancelLocal();
-      if (mountedRef.current) setPending(null);
+      retireRequest();
     }
     anchorRef.current = node;
     currentTag.current = next;
     setAnchorTag(next);
-  }, [cancelLocal]);
+  }, [retireRequest]);
   const readLayout = useCallback(() => bindAnchor(anchorRef.current), [bindAnchor]);
 
-  const find = async () => {
-    if (!mountedRef.current || !navigation.isFocused() || busyRef.current || openingSettings.current || AppState.currentState !== "active" ||
+  const find = async (requestId: string) => {
+    if (!mountedRef.current || !navigation.isFocused() || AppState.currentState !== "active" ||
         anchorTag === null || anchorTag !== currentTag.current || !local) return;
     // A new attempt supersedes any pending return from Settings.
     settingsTrip.current = false;
@@ -261,22 +299,16 @@ export function PairEnvironmentSheet(props: {
       waiting: gt`Waiting for Mac`,
       unconfirmed: gt`Pairing wasn’t confirmed here. Check Devices on your Mac and remove this device before trying a new code.`,
     };
-    const id = newMountToken();
-    request.current = id;
-    busyRef.current = true;
-    setPending("local");
-    setError(null);
-    setSettingsFailed(false);
-    const result = await home.presentHomePairing({ anchorTag, mountToken, requestId: id, copy });
-    if (!mountedRef.current || request.current !== id) return;
-    request.current = null;
+    const result = await home.presentHomePairing({ anchorTag, mountToken, requestId, copy });
+    if (!mountedRef.current || request.current?.id !== requestId) return;
     if (result.status === "saved") {
-      props.onSaved();
-      props.onClose();
+      request.current = null;
+      if (navigation.isFocused()) {
+        props.onSaved();
+        props.onClose();
+      }
       return;
     }
-    busyRef.current = false;
-    setPending(null);
     if (AppState.currentState === "active" && findButton.current) {
       const target = findNodeHandle(findButton.current);
       if (isPairingAnchorTag(target)) AccessibilityInfo.setAccessibilityFocus(target);
@@ -317,12 +349,11 @@ export function PairEnvironmentSheet(props: {
     });
   };
 
-  const scan = async () => {
-    if (!mountedRef.current || !navigation.isFocused() || busyRef.current || openingSettings.current || anchorTag === null ||
+  const scan = async (requestId: string) => {
+    if (!mountedRef.current || !navigation.isFocused() || anchorTag === null ||
         anchorTag !== currentTag.current || !scanAvailable || AppState.currentState !== "active") return;
     // A new attempt supersedes any pending return from Settings.
     settingsTrip.current = false;
-    busyRef.current = true;
     const attempt =
       activitySubscription.current !== null && AppState.currentState === "active" ? Symbol() : null;
     pendingAnnouncement.current = attempt;
@@ -330,81 +361,100 @@ export function PairEnvironmentSheet(props: {
       setNetworkError({ text, attempt: announce ? attempt : null });
     // Captured once: a tag that is lost mid-flight must not be reused.
     const anchorTagForCall = anchorTag;
-    setPending("network");
     setNetworkError(null);
-    setSettingsFailed(false);
-    try {
-      const cameraPermission = gt`Allow camera access in Settings, then reopen the scanner.`;
-      const result = await scanPairingMutation({
-        anchorTag: anchorTagForCall,
-        mountToken,
-        copy: {
-          screenTitle: gt`Pair a Mac`,
-          cancel: gt`Cancel`,
-          cameraPermission,
-          deniedTitle: cameraPermission,
-          deniedBody: gt`You can cancel and try again later.`,
-          openSettings: gt`Open Settings`,
-          done: gt`Done`,
-          compareCaption: gt`Pair only if both screens show the same six digits. Accept here and on your Mac.`,
-          codesMatch: gt`Codes Match`,
-          dontMatch: gt`Don't Match`,
-          succeededBody: gt`This Mac is saved. You can close this screen.`,
-          failedBody: gt`Pairing didn't finish. Try again, or cancel.`,
-        },
-      });
-      // A completion that arrives after this sheet unmounted must not close
-      // a newer sheet that the parent may have opened.
-      if (!mountedRef.current) return;
-      if (AsyncResult.isSuccess(result)) {
-        // Native has saved the Mac even when adding the environment failed.
+    const cameraPermission = gt`Allow camera access in Settings, then reopen the scanner.`;
+    const result = await scanPairingMutation({
+      requestId,
+      anchorTag: anchorTagForCall,
+      mountToken,
+      copy: {
+        screenTitle: gt`Pair a Mac`,
+        cancel: gt`Cancel`,
+        cameraPermission,
+        deniedTitle: cameraPermission,
+        deniedBody: gt`You can cancel and try again later.`,
+        openSettings: gt`Open Settings`,
+        done: gt`Done`,
+        compareCaption: gt`Pair only if both screens show the same six digits. Accept here and on your Mac.`,
+        codesMatch: gt`Codes Match`,
+        dontMatch: gt`Don't Match`,
+        succeededBody: gt`This Mac is saved. You can close this screen.`,
+        failedBody: gt`Pairing didn't finish. Try again, or cancel.`,
+      },
+    });
+    // A completion that arrives after this sheet unmounted must not close
+    // a newer sheet that the parent may have opened.
+    if (!mountedRef.current || request.current?.id !== requestId) return;
+    if (AsyncResult.isSuccess(result)) {
+      // Native saved the Mac; the row list refresh is the whole projection.
+      request.current = null;
+      if (navigation.isFocused()) {
         props.onSaved();
-        if (result.value._tag === "registered") {
-          props.onClose();
-        } else if (result.value._tag === "not-added") {
-          showError(
-            m(
-              msg`Your Mac is saved on this device but wasn't added. Ask your Mac for a new code and scan again.`,
-            ),
-          );
-        } else if (result.value._tag === "skipped") {
-          showError(
-            m(
-              msg`Your Mac is saved, but this connection is managed by the platform and wasn't added here.`,
-            ),
-          );
-        } else {
-          showError(
-            m(
-              msg`Your Mac is saved and listed here, but setup didn't finish. Check Connections, then ask your Mac for a new code and scan again.`,
-            ),
-          );
-        }
-        return;
+        props.onClose();
       }
-      // An interrupt settles nothing: the native screen may still be up.
-      if (Cause.hasInterruptsOnly(result.cause)) return;
-      const cause = Cause.squash(result.cause);
-      if (isAppShareError(cause)) {
-        const text = appSharePairingErrorText(cause.code);
-        // Only presentation failures are distinct from a failure already reported by the scanner.
-        if (text !== null) {
-          showError(
-            text,
-            cause.code === "anchor-required" ||
-              cause.code === "anchor-unavailable" ||
-              cause.code === "not-presentable" ||
-              cause.code === "pairing-unavailable" ||
-              cause.code === "camera-unconfigured",
-          );
-        }
-        return;
-      }
-      showError(m(msg("Pairing didn't finish. Try again.")), false);
-    } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setPending(null);
+      return;
     }
+    // An interrupt settles nothing: the native screen may still be up.
+    if (Cause.hasInterruptsOnly(result.cause)) return;
+    const cause = Cause.squash(result.cause);
+    if (isAppShareError(cause)) {
+      const text = appSharePairingErrorText(cause.code);
+      // Only presentation failures are distinct from a failure already reported by the scanner.
+      if (text !== null) {
+        showError(
+          text,
+          cause.code === "anchor-required" ||
+            cause.code === "anchor-unavailable" ||
+            cause.code === "not-presentable" ||
+            cause.code === "pairing-unavailable" ||
+            cause.code === "camera-unconfigured",
+        );
+      }
+      return;
+    }
+    showError(m(msg("Pairing didn't finish. Try again.")), false);
+  };
+
+  // The once-created queue reads the current render's native handlers through this ref.
+  useLayoutEffect(() => {
+    presentRef.current = (prompt, answer) => {
+      if (!mountedRef.current || busyRef.current) {
+        answer("done");
+        return;
+      }
+      // Synchronous ownership, taken before the native call can await: a
+      // different scan is refused here instead of waiting and starting later.
+      busyRef.current = true;
+      request.current = { id: prompt.pairingLinkId, route: prompt.route };
+      setPending(prompt.route);
+      if (prompt.route === "local") {
+        setError(null);
+      } else {
+        setNetworkError(null);
+      }
+      setSettingsFailed(false);
+      settingsTrip.current = false;
+      const settle = () => {
+        queue.drop((item) => item.pairingLinkId === prompt.pairingLinkId);
+        if (request.current?.id === prompt.pairingLinkId) request.current = null;
+        busyRef.current = false;
+        if (mountedRef.current) setPending(null);
+        // One settlement, one answer: a vote or a scan is never retried.
+        answer("done");
+      };
+      const run = prompt.route === "local" ? find(prompt.pairingLinkId) : scan(prompt.pairingLinkId);
+      // A rejection settles like a failure; the queue is answered exactly once.
+      void run.then(settle, settle);
+    };
+  });
+
+  const offer = (route: PairingRoute) => {
+    if (!mountedRef.current || !navigation.isFocused() || busyRef.current || closing ||
+        openingSettings.current || AppState.currentState !== "active") return;
+    if (route === "local" ? (!local || anchorTag === null) : (!scanAvailable || anchorTag === null)) {
+      return;
+    }
+    queue.offer([{ pairingLinkId: newMountToken(), route }]);
   };
 
   const showNetworkHelp = local && pending !== "local" && !error?.settings && (access === "denied" || props.policyDenied);
@@ -416,7 +466,8 @@ export function PairEnvironmentSheet(props: {
         pendingAnnouncement.current = null;
         if (!mountedRef.current) return;
         mountedRef.current = false;
-        cancelLocal();
+        retireRequest();
+        queue.drop(() => true);
         props.onClose();
       }}
       onAndroidCloseRequest={() => {
@@ -463,7 +514,7 @@ export function PairEnvironmentSheet(props: {
                 accessibilityRole="button"
                 disabled={scanning || closing}
                 accessibilityState={{ disabled: scanning || closing }}
-                onPress={() => void find()}
+                onPress={() => offer("local")}
                 className="min-h-[48px] justify-center rounded-full bg-primary px-6 active:opacity-70"
               >
                 <Text className="text-center font-t3-medium text-primary-foreground">{gt`Find nearby Macs`}</Text>
@@ -498,17 +549,9 @@ export function PairEnvironmentSheet(props: {
               </T>
             </Text>
             {networkError ? <PairingError error={networkError} pending={pendingAnnouncement} /> : null}
-            <Button
+            <PairingScanCard
               disabled={scanning || closing || anchorTag === null}
-              fullWidth
-              icon="qrcode.viewfinder"
-              label={pending === "network" ? gt`Opening scanner` : gt`Scan AppShare Network QR`}
-              loading={pending === "network"}
-              onPress={() => {
-                void scan();
-              }}
-              scaleOnPress
-              tone={local ? "secondary" : "primary"}
+              onScanPress={() => offer("network")}
             />
             <Text className="text-sm text-foreground-muted">
               <T>

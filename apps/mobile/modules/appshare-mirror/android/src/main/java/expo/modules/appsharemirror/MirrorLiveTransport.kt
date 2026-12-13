@@ -29,6 +29,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
+/** What one link may carry. A Terminal link never admits picture or input kinds. */
+internal enum class MirrorLiveChannel { MIRROR, TERMINAL }
+
 /** The dialer owns all partially opened connections until it returns a ready paired LAN socket. */
 internal fun interface MirrorLocalDialer {
   suspend fun dial(macId: String, deadlineNanos: Long): MirrorAuthenticatedSocket
@@ -69,20 +72,32 @@ internal data class MirrorNegotiatedHello(
   val build: String? = null,
   val protocolVersion: Int? = null,
   val device: String? = null,
+  val terminal: Boolean = false,
+  val mirrorControlConsent: Int? = null,
 ) {
+  init {
+    require(!terminal || mirrorControlConsent == null)
+    require(mirrorControlConsent == null || mirrorControlConsent == MirrorControlConsent.VERSION)
+  }
+
   fun payload(): ByteArray = JSONObject().apply {
     put("appVersion", appVersion)
     put("build", build)
     put("protocol", protocolVersion)
     put("device", device)
     put("viewerModes", 1)
-    put("singleWindow", 1)
+    if (terminal) put("terminalConsent", 1) else put("singleWindow", 1)
+    mirrorControlConsent?.let { put("mirrorControlConsent", it) }
   }.toString().toByteArray(Charsets.UTF_8)
 }
 
 /** Authorization captured before reading the body and redeemed at submission. */
 internal class MirrorPictureIngress(
   val grant: MirrorSession.PictureGrant,
+  /** The picture-access generation at packet ingress, frozen with the packet. */
+  val ingressGeneration: Long = 0,
+  /** The input revision at packet ingress, frozen with the packet. */
+  val controlRevision: Long = 0,
   val submitIfCurrent: (() -> Boolean) -> Boolean,
 )
 
@@ -100,6 +115,7 @@ internal class MirrorLiveTransport(
   private val pictureSink: MirrorLivePictureSink? = null,
   private val openTimeoutMillis: Long = 8_000,
   private val writeTimeoutMillis: Long = 3_000,
+  private val channel: MirrorLiveChannel = MirrorLiveChannel.MIRROR,
 ) : MirrorTransport {
   override suspend fun open(
     macId: String,
@@ -123,7 +139,9 @@ internal class MirrorLiveTransport(
     try {
       val opened = withTimeout((remaining - 1) / 1_000_000 + 1) {
         val connection = dial(macId, deadline, cancelDial)
-        val socket = MirrorLiveSocket(connection, owner, writeTimeoutMillis, pictureSink, onMessage, onClose)
+        val socket = MirrorLiveSocket(
+          connection, owner, writeTimeoutMillis, pictureSink, onMessage, onClose, channel,
+        )
         link = socket
         socket.sendHello(payload, deadline)
         socket
@@ -173,6 +191,7 @@ private class MirrorLiveSocket(
   private val pictureSink: MirrorLivePictureSink?,
   private val onMessage: suspend (MirrorInbound) -> Unit,
   private val onClose: suspend (MirrorGoodbye) -> Unit,
+  private val channel: MirrorLiveChannel,
 ) : MirrorLink {
   private class Write(
     val packet: ByteArray,
@@ -226,8 +245,22 @@ private class MirrorLiveSocket(
   }
 
   override suspend fun send(kind: MirrorWireKind, payload: ByteArray?, authorize: suspend () -> Boolean) {
+    sendBefore(kind, payload, deadlineAfter(writeTimeoutMillis), authorize)
+  }
+
+  override suspend fun sendBefore(
+    kind: MirrorWireKind,
+    payload: ByteArray?,
+    deadline: Long,
+    authorize: suspend () -> Boolean,
+  ) {
     require(kind != MirrorWireKind.HELLO)
-    write(kind, payload, deadlineAfter(writeTimeoutMillis), authorize)
+    // A dedicated Terminal link carries only its one request and its attachment frames.
+    if (channel == MirrorLiveChannel.TERMINAL) {
+      require(kind == MirrorWireKind.VIEWER_MODE_REQUEST || kind == MirrorWireKind.TERMINAL)
+    }
+    // The absolute handshake deadline can only tighten the ordinary write bound.
+    write(kind, payload, minOf(deadline, deadlineAfter(writeTimeoutMillis)), authorize)
   }
 
   private suspend fun write(
@@ -295,12 +328,14 @@ private class MirrorLiveSocket(
         ensureActive()
         if (stopped) throw IOException("Mirror connection closed")
         if (System.nanoTime() - write.deadline >= 0) throw SocketTimeoutException("Mirror write expired")
-        if (!write.authorize()) throw IOException("Mirror write authorization ended")
         endpoint.checkOwner?.invoke()
-        write.committed.set(true)
         ensureActive()
         if (stopped) throw IOException("Mirror connection closed")
         if (System.nanoTime() - write.deadline >= 0) throw SocketTimeoutException("Mirror write expired")
+        // Authorize at the closest point to the write: an owner that published
+        // state for this packet only does so once every fence has passed.
+        if (!write.authorize()) throw MirrorWriteRevoked()
+        write.committed.set(true)
         // The stream write is the commit boundary. There is no dispatch, flush queue, or resend.
         output.write(write.packet)
       }
@@ -367,6 +402,11 @@ private class MirrorLiveSocket(
         MirrorWireKind.FRAME.value -> 32 shl 20
         32 -> 12 shl 20 // clipboard
         209 -> 45 + (64 shl 10) // file transfer
+        MirrorWireKind.TERMINAL.value -> if (channel == MirrorLiveChannel.TERMINAL) {
+          HomeTerminalProtocol.MAX_PAYLOAD_BYTES
+        } else {
+          4 shl 20
+        }
         else -> 4 shl 20
       }
       if (length > cap) throw IOException("Oversized Mirror packet")
@@ -375,9 +415,19 @@ private class MirrorLiveSocket(
       val kind = when (first) {
         MirrorWireKind.WINDOW_LIST.value -> MirrorWireKind.WINDOW_LIST
         MirrorWireKind.GOODBYE.value -> MirrorWireKind.GOODBYE
-        MirrorWireKind.PARAMETER_SETS.value -> MirrorWireKind.PARAMETER_SETS
-        MirrorWireKind.FRAME.value -> MirrorWireKind.FRAME
+        // Identity and settings are general metadata, never this Terminal
+        // link's traffic: the dedicated host returns before sending them.
+        MirrorWireKind.PARAMETER_SETS.value ->
+          MirrorWireKind.PARAMETER_SETS.takeIf { channel == MirrorLiveChannel.MIRROR }
+        MirrorWireKind.FRAME.value -> MirrorWireKind.FRAME.takeIf { channel == MirrorLiveChannel.MIRROR }
+        MirrorWireKind.TERMINAL.value ->
+          MirrorWireKind.TERMINAL.takeIf { channel == MirrorLiveChannel.TERMINAL }
         else -> null
+      }
+      // Only the ordinary Mirror link drains what it does not use. A dedicated
+      // Terminal must never receive picture, input, control or unknown traffic.
+      if (channel == MirrorLiveChannel.TERMINAL && kind == null) {
+        throw IOException("Unexpected Terminal packet")
       }
       val media = kind == MirrorWireKind.PARAMETER_SETS || kind == MirrorWireKind.FRAME
       val ingress = if (media) pictureSink?.capture?.invoke(owner)?.takeIf { it.grant.owner == owner } else null
@@ -421,3 +471,6 @@ private class MirrorLiveSocket(
     const val MAX_CLIENT_PAYLOAD = 1 shl 20
   }
 }
+
+/** A write rejected by its authorization fence before anything reached the socket. */
+internal class MirrorWriteRevoked : IOException("Mirror write authorization ended")

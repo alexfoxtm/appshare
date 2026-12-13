@@ -35,6 +35,7 @@ function zoomResult(before: Viewport, after: Viewport, action: string) {
 export function useMirrorZoomAccess({
   macId,
   owner,
+  generation,
   busy,
   windowShare,
   captureToken,
@@ -44,6 +45,7 @@ export function useMirrorZoomAccess({
 }: {
   macId: string;
   owner: string | undefined;
+  generation: number;
   busy: boolean;
   windowShare: boolean;
   captureToken: () => MirrorActionToken;
@@ -91,6 +93,7 @@ export function useMirrorZoomAccess({
     mount !== null &&
     owner !== undefined &&
     mount.token.owner === owner &&
+    mount.token.gen === generation &&
     mount.token.macId === macId;
   const current = () =>
     owned && live.current === mount && isRouteActive() && sameToken(mount.token, captureToken());
@@ -130,14 +133,20 @@ export function useMirrorZoomAccess({
     )
       return;
     if (action === "fit" && !before.fitAvailable) return;
-    if (action !== "fit" && action !== "zoomIn" && action !== "zoomOut") return;
+    if (action !== "fill" && action !== "fit" && action !== "zoomIn" && action !== "zoomOut")
+      return;
     const id = ++request.current;
     const pending = () => id === request.current && current() && enabled.current === controls;
     try {
+      // Fill carries no geometry: the native view resolves the cover from its
+      // committed pane and picture when the command runs, so a resize between
+      // this event and this press can never apply an obsolete ratio.
       const after =
         action === "fit"
           ? await mount.view.fit({ animated: true })
-          : await mount.view.zoomBy(action === "zoomIn" ? 2 : 0.5, { animated: true });
+          : action === "fill"
+            ? await mount.view.fill({ animated: true })
+            : await mount.view.zoomBy(action === "zoomIn" ? 2 : 0.5, { animated: true });
       if (!pending()) return;
       if (!after.pictureReady || after.gesture !== "idle") {
         record(after);
@@ -162,18 +171,27 @@ export function useMirrorZoomAccess({
   const fitLabel = windowShare ? resolve(msg("Fit window")) : resolve(msg("Fit screen"));
   const available = owned && !busy && viewport !== null;
   const fitAvailable = available && viewport.fitAvailable;
+  const fillAvailable = available && viewport.coverZoom > 1 && !viewport.isCover;
   return {
-    key: JSON.stringify([macId, owner, focus]),
+    key: JSON.stringify([macId, owner, generation, focus]),
+    mounted: owned,
     ref,
+    available,
     fitAvailable,
     fitLabel,
     fitHint: resolve(msg("Shows the whole picture")),
     value: available ? { text: zoomValue(viewport, resolve) } : undefined,
+    text: available ? zoomValue(viewport, resolve) : undefined,
+    percent: available ? `${Math.round(viewport.zoom * 100)}%` : undefined,
+    canZoomIn: available && viewport.zoom < viewport.maxZoom,
+    canZoomOut: available && !viewport.isFit,
+    fillAvailable,
     actions: available
       ? [
           { name: "zoomIn", label: resolve(msg("Zoom in")) },
           { name: "zoomOut", label: resolve(msg("Zoom out")) },
           ...(fitAvailable ? [{ name: "fit", label: fitLabel }] : []),
+          ...(fillAvailable ? [{ name: "fill", label: resolve(msg("Fill")) }] : []),
         ]
       : undefined,
     record,

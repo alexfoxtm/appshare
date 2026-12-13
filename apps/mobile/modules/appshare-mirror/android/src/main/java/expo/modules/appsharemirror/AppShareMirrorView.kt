@@ -1,10 +1,21 @@
 package expo.modules.appsharemirror
 
 import android.content.Context
+import android.graphics.Rect
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.InputType
+import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowInsets
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
@@ -81,10 +92,49 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var downY = 0.0
   private var press = MirrorPress()
   private var scrollInFrame = false
+  private var controlStroke: ControlStroke? = null
+  private var scrollLease: MirrorControlLease? = null
+  /** The lease at two-finger contact: a stroke never upgrades to a newer grant. */
+  private var strokeLease: MirrorControlLease? = null
+  private var rightDown: Pair<MirrorGeometry.Point, MirrorControlLease>? = null
+  private var installedKeyboard: ((Boolean) -> Unit)? = null
+  /** The live IME editor and the keys it holds down, each bound to its lease. */
+  private var editor: MirrorControlInputConnection? = null
+  /** Bumped whenever the live editor retires: queued work of an older one is dropped. */
+  @Volatile private var editorGeneration = 0L
+  private val heldKeys = HashMap<Int, Pair<MirrorControlLease, Long>>()
+  /** The last IME inset state: a dismissal is reported only after a real show. */
+  private var imeInsetVisible = false
+  /** True only while this view's surface actually shows the session's picture. */
+  private var pictureShown = false
 
   private enum class StrokeMode { NONE, POINTER, UNDECIDED, PINCH, SCROLL, CANCELLED }
 
+  /** A one-finger touch on the Mac: nothing is sent before lift, slop or hold. */
+  private class ControlStroke(
+    val lease: MirrorControlLease,
+    val down: MirrorGeometry.Point,
+    var committed: Boolean = false,
+  )
+
   private val density: Float get() = resources.displayMetrics.density
+
+  /**
+   * This exact view still shows the session's current presentation: attached,
+   * visible, with a drawable pane and the owned picture displayed from the
+   * mount this view installed. Input never resolves a lease against another
+   * mount's grant.
+   */
+  private fun presentationCurrent(): Boolean {
+    if (!isAttachedToWindow || !isShown || !hasWindowFocus() || !pictureShown) return false
+    if (picture == null || pane.width <= 0 || pane.height <= 0) return false
+    val presentation = controlPresentation() ?: return false
+    return presentation.focused && presentation.visible &&
+      presentation.displayedFrameId != null && presentation.displayedFrameId == presentedFrameId
+  }
+
+  private fun currentLease(): MirrorControlLease? =
+    session.controlLease?.takeIf { it.presentation === controlPresentation() && presentationCurrent() }
 
   private val coverZoom: Double get() {
     val picture = picture ?: return 1.0
@@ -121,6 +171,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val pointerRelease: () -> ByteArray? = { capturePointerRelease() }
     installedPointerRelease = pointerRelease
     session.onCapturePointerRelease = pointerRelease
+    val keyboard: (Boolean) -> Unit = { visible -> if (visible) showKeyboard() else hideKeyboard() }
+    installedKeyboard = keyboard
+    session.onControlKeyboard = keyboard
     // A re-attach with unchanged bounds runs no layout: consume here what
     // the layout pass would, emitting at most once.
     deliverForLayout(paneChanged = false)
@@ -129,15 +182,27 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   fun detach() {
     pendingFrame = null
     readiness.clear()
+    pictureShown = false
     // A stale view teardown must not clear a newer view's callbacks.
     if (session.onFirstFrame === installedFirstFrame) session.onFirstFrame = null
     if (session.onPictureSizeChanged === installedSizeChanged) session.onPictureSizeChanged = null
     if (session.onShareEnded === installedShareEnded) session.onShareEnded = null
     if (session.onCapturePointerRelease === installedPointerRelease) session.onCapturePointerRelease = null
+    // Balance a held press on the still-live lease; an uncommitted tap sends nothing.
+    releasePointer(null, null, tap = false)
+    scrollLease = null
+    strokeLease = null
+    rightDown?.let { (point, lease) -> session.sendControlPointer("rightUp", point, lease) }
+    rightDown = null
+    // The keyboard still owns held key edges and the live editor: retire it
+    // before this view drops its callback, and only when it is still ours.
+    hideKeyboard()
+    if (session.onControlKeyboard === installedKeyboard) session.onControlKeyboard = null
     installedFirstFrame = null
     installedSizeChanged = null
     installedShareEnded = null
     installedPointerRelease = null
+    installedKeyboard = null
   }
 
   override fun onAttachedToWindow() {
@@ -163,6 +228,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   override fun onDetachedFromWindow() {
     pictureMount?.let { session.pictureBinding?.unmount(it) }
     pictureMount = null
+    // A retained picture is not presented until a new mount delivers it.
+    pictureShown = false
     announcedPresentation = null
     detach()
     surfaceController?.stop()
@@ -170,23 +237,96 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     super.onDetachedFromWindow()
   }
 
+  /**
+   * Window focus is part of the visible presentation: a lease is usable only
+   * while the exact mount is focused. Losing it never keeps authority.
+   */
+  override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+    super.onWindowFocusChanged(hasWindowFocus)
+    val presentation = controlPresentation() ?: return
+    presentation.focused = hasWindowFocus
+    if (!hasWindowFocus) markPictureHidden() else session.presentationStateChanged(presentation)
+  }
+
+  override fun onVisibilityChanged(changedView: View, visibility: Int) {
+    super.onVisibilityChanged(changedView, visibility)
+    if (pictureMount == null) return
+    if (visibility != View.VISIBLE || !isShown) {
+      markPictureHidden()
+    } else {
+      session.presentationStateChanged(controlPresentation())
+    }
+  }
+
   private fun receiveBoundPicture(notice: MirrorPictureNotice) {
-    if (pictureMount !== notice.presentation.mount || !isAttachedToWindow) return
+    if (pictureMount !== notice.presentation.mount || !isAttachedToWindow || !isShown) return
     readiness.offer(notice)
     deliverBoundPicture()
   }
 
+  /**
+   * The owned surface is gone: nothing it showed may authorize input. The
+   * touch is cancelled, held key edges are balanced and queued editor text is
+   * dropped; a teardown of an older mount only clears this view's own state.
+   */
   private fun hideBoundPicture() {
     readiness.clear()
+    val wasPresented = pictureShown && picture != null
+    pictureShown = false
+    if (wasPresented && isAttachedToWindow) sendViewportChange()
     surfaceController?.showPicture(false)
+    markPictureHidden()
+  }
+
+  /**
+   * The exact presentation this view owns: the binding's current one, mounted
+   * by this view. A cached picture from another mount never authorizes input.
+   */
+  internal fun controlPresentation(): MirrorPresentation? {
+    val mount = pictureMount ?: return null
+    val presentation = session.pictureBinding?.presentation ?: return null
+    return presentation.takeIf { it.mount === mount }
+  }
+
+  /** Clears the shown state the session reads; republishing is deferred. */
+  private fun markPictureHidden() {
+    val presentation = controlPresentation() ?: return
+    presentation.visible = false
+    presentation.displayedFrameId = null
+    presentation.displayedReadiness = 0
+    session.withdrawControlForSurface(presentation)
+    if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) cancelStroke()
+    rightDown = null
+    balanceHeldKeys()
+    invalidateEditor()
+  }
+
+  /**
+   * Whether the picture is actually presented right now. A live surface that
+   * is hidden, detached or no longer owned has lost its pixels even while
+   * the cached geometry stays ready. Without a surface path there is nothing
+   * to lose, so only attachment matters.
+   */
+  private fun picturePresented(): Boolean {
+    if (!isAttachedToWindow) return false
+    if (surfaceController == null) return true
+    val mount = pictureMount ?: return false
+    return pictureShown && session.pictureBinding?.ownsMount(mount) == true
   }
 
   private fun deliverBoundPicture(): Boolean {
     val binding = session.pictureBinding ?: return false
     val notice = readiness.take(pane) {
-      pictureMount === it.presentation.mount && isAttachedToWindow && binding.isCurrent(it)
+      pictureMount === it.presentation.mount && isAttachedToWindow && isShown && binding.isCurrent(it)
     } ?: return false
     val newFrame = presentedFrameId != notice.frameId
+    // A current delivery is the picture presented again. Restore readiness
+    // before any viewport goes out, so a rehost is reported ready with its
+    // prior zoom instead of as a loss.
+    val surface = surfaceController ?: return false
+    if (!binding.isCurrent(notice)) return false
+    surface.showPicture(true)
+    pictureShown = true
     if (notice.kind == MirrorPictureNotice.Kind.FIRST || newFrame) {
       setFirstPicture(notice.size, notice.target)
       sendViewportChange()
@@ -195,16 +335,25 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     } else if (notice.kind == MirrorPictureNotice.Kind.REHOST) {
       sendViewportChange()
     }
-    presentedFrameId = notice.frameId
-    if (binding.isCurrent(notice)) {
-      surfaceController?.showPicture(true)
-      if (notice.kind != MirrorPictureNotice.Kind.RESIZE &&
-        (newFrame || announcedPresentation !== notice.presentation)
-      ) {
-        announcedPresentation = notice.presentation
-        announcePicture(notice.size)
-      }
+    if (!binding.isCurrent(notice)) {
+      if (controlPresentation() === notice.presentation) hideBoundPicture()
+      return false
     }
+    presentedFrameId = notice.frameId
+    if (notice.kind != MirrorPictureNotice.Kind.RESIZE &&
+      (newFrame || announcedPresentation !== notice.presentation)
+    ) {
+      announcedPresentation = notice.presentation
+      announcePicture(notice.size)
+    }
+    // Confirm only after the owned texture is actually shown: readiness and
+    // input wait for this exact mount, frame and decoder generation.
+    val presentation = notice.presentation
+    presentation.visible = MirrorGeometry.isDrawable(pane, notice.size) && isShown
+    presentation.focused = hasWindowFocus()
+    presentation.displayedFrameId = notice.frameId
+    presentation.displayedReadiness = notice.readiness
+    session.pictureDisplayed(presentation, notice.frameId)
     return true
   }
 
@@ -248,6 +397,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   fun applyPictureSizeChanged(id: Int, size: MirrorGeometry.Size) {
     val current = picture
     if (session.lastFrame?.first != id || current == null) return
+    if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) cancelStroke()
     picture = size
     if (!MirrorGeometry.isDrawable(pane, size)) {
       // No drawable pane: keep the zoom and the remembered pane untouched.
@@ -267,12 +417,14 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private fun clearPicture() {
     // The release goes first: a stop or disconnect with a finger down sends
     // one leftUp at the cached point before the view clears.
-    releasePointer(null, null)
+    releasePointer(null, null, tap = false)
+    scrollLease = null
     pendingFrame = null
     readiness.clear()
     presentedFrameId = null
     announcedPresentation = null
     surfaceController?.showPicture(false)
+    pictureShown = false
     picture = null
     zoom = MirrorGeometry.MIN_ZOOM
     pan = MirrorGeometry.Point.ZERO
@@ -290,7 +442,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   fun currentViewport(): Map<String, Any> {
     val picture = picture
-    if (picture == null || !MirrorGeometry.isDrawable(pane, picture)) {
+    if (picture == null || !MirrorGeometry.isDrawable(pane, picture) || !picturePresented()) {
       return mapOf(
         "pictureReady" to false, "zoom" to 1.0, "minZoom" to 1,
         "coverZoom" to 1.0, "maxZoom" to MirrorGeometry.MAGNIFY,
@@ -379,7 +531,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   fun fit(): Map<String, Any> {
     val picture = picture ?: return currentViewport()
-    if (strokeMode != StrokeMode.NONE || !MirrorGeometry.isDrawable(pane, picture)) return currentViewport()
+    if (strokeMode != StrokeMode.NONE || !MirrorGeometry.isDrawable(pane, picture) ||
+      !picturePresented()
+    ) return currentViewport()
     zoom = MirrorGeometry.MIN_ZOOM
     pan = MirrorGeometry.Point.ZERO
     gesture = "idle"
@@ -387,11 +541,17 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     return currentViewport()
   }
 
-  fun setZoom(zoom: Double, anchor: MirrorGeometry.Point?): Map<String, Any> {
+  /** The presented picture, or the same `noPicture` rejection as a failed draw. */
+  private fun requirePresentedPicture(): MirrorGeometry.Size {
     val picture = picture
-    if (picture == null || !MirrorGeometry.isDrawable(pane, picture)) {
+    if (picture == null || !MirrorGeometry.isDrawable(pane, picture) || !picturePresented()) {
       throw MirrorModuleError("noPicture", "There is no picture to zoom.")
     }
+    return picture
+  }
+
+  fun setZoom(zoom: Double, anchor: MirrorGeometry.Point?): Map<String, Any> {
+    val picture = requirePresentedPicture()
     // The rollback snapshot is live even before classification and during scroll.
     if (strokeMode != StrokeMode.NONE) return currentViewport()
     val ceiling = MirrorGeometry.maxZoom(coverZoom)
@@ -413,6 +573,21 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     return currentViewport()
   }
 
+  /**
+   * Fill resolves its own target: the cover of this view's committed pane and
+   * picture, computed here on the main thread when the command runs. It never
+   * trusts a ratio JavaScript read earlier, so a resize between the last event
+   * and the press cannot apply an obsolete zoom. It refuses a mount whose
+   * texture is no longer presenting the picture.
+   */
+  fun fill(): Map<String, Any> {
+    val picture = requirePresentedPicture()
+    // The rollback snapshot is live even before classification and during scroll.
+    if (strokeMode != StrokeMode.NONE) return currentViewport()
+    val cover = MirrorGeometry.coverZoom(pane, picture)
+    return setZoom(cover, null)
+  }
+
   fun zoomBy(factor: Double, anchor: MirrorGeometry.Point?): Map<String, Any> {
     if (picture == null) throw MirrorModuleError("noPicture", "There is no picture to zoom.")
     return setZoom(zoom * factor, anchor)
@@ -424,8 +599,22 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     super.onSizeChanged(width, height, oldWidth, oldHeight)
     val next = MirrorGeometry.Size(width / density.toDouble(), height / density.toDouble())
     val paneChanged = next != pane
+    if (paneChanged && strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) {
+      // A hold or drag caches geometry of the old pane: cancel it first.
+      cancelStroke()
+    }
     if (paneChanged) {
       updatePane(next)
+      if (picture?.let { !MirrorGeometry.isDrawable(next, it) } == true) {
+        // A collapsed pane can no longer show the frame: authority follows.
+        pictureShown = false
+        surfaceController?.showPicture(false)
+        markPictureHidden()
+      } else if (picture != null) {
+        // A regrown pane holds no confirmed frame: ask for one fresh report
+        // before this presentation may be offered again.
+        session.presentationStateChanged(controlPresentation())
+      }
     }
     deliverForLayout(paneChanged = paneChanged)
     if (paneChanged) {
@@ -547,18 +736,29 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         strokeMode = StrokeMode.POINTER
         strokeZoom = zoom
         strokePan = pan
+        // Captured at first contact, even when null: a grant acquired
+        // mid-stroke is never used by it.
+        strokeLease = currentLease()
         beginPointer(event.getX(0) / density.toDouble(), event.getY(0) / density.toDouble())
       }
       MotionEvent.ACTION_POINTER_DOWN -> {
         if (strokeMode == StrokeMode.CANCELLED) return true
         if (event.pointerCount == 2) {
           if (strokeMode != StrokeMode.PINCH && strokeMode != StrokeMode.SCROLL) {
-            // A second finger takes over: balance the pointer already sent,
-            // then the stroke is undecided until the first move.
-            releasePointer(null, null)
+            val stroke = controlStroke
+            if (stroke != null && !stroke.committed) {
+              // A second finger before the click was committed: zero packets.
+              cancelControlStroke()
+            } else {
+              // A second finger takes over: balance the pointer already sent,
+              // then the stroke is undecided until the first move.
+              releasePointer(null, null)
+            }
             strokeMode = StrokeMode.UNDECIDED
             strokeZoom = zoom
             strokePan = pan
+            // The lease from first contact stays: a second finger never
+            // upgrades a view-only stroke into a remote one.
           }
           // A finger back down mid-stroke re-baselines the spacing and
           // midpoint. A classified stroke stays classified; no new began.
@@ -595,7 +795,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       )
       MotionEvent.ACTION_CANCEL -> {
         // System cancellation takes over: release what the press still holds.
-        releasePointer(null, null)
+        releasePointer(null, null, tap = false)
         liftTransition(remaining = 0, liftedX = null, liftedY = null)
       }
       MotionEvent.ACTION_POINTER_UP -> liftTransition(
@@ -624,6 +824,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val (spacingNow, midX, midY) = twoFinger(event)
     val moved = hypot(midX - strokeMidX, midY - strokeMidY)
     val spread = abs(spacingNow - strokeSpacing)
+    // Wait for deliberate movement: a zero-motion first move must not lock
+    // the stroke into scroll and let a later pinch send input.
+    val slop = ViewConfiguration.get(context).scaledTouchSlop / density
+    if (moved <= slop && spread <= slop) return StrokeMode.UNDECIDED
     // Two fingers are a pinch when their spacing changes more than their
     // midpoint moves, and the Mac's scroll otherwise — decided once per
     // stroke (§4.4).
@@ -633,6 +837,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     lastMidY = midY
     if (strokeMode == StrokeMode.PINCH) {
       gesture = "pinching"
+      scrollLease = null
       sendViewportChange()
     } else {
       // A scroll sends only when its landing midpoint started on the
@@ -643,6 +848,20 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         )
       }
       scrollInFrame = fraction?.let(MirrorGeometry::isInsideFrame) ?: false
+      // The lease captured at contact, never one acquired mid-stroke. While
+      // the picture is zoomed these two fingers pan it locally, so a local
+      // pan stays deliberate and never turns into Mac scroll by accident.
+      val lease = strokeLease?.takeIf {
+        scrollInFrame && zoom <= MirrorGeometry.MIN_ZOOM && currentLease() === it
+      }
+      scrollLease = lease
+      // The classifying move is real movement: send it instead of discarding
+      // it, and pan locally when there is no remote lease.
+      if (lease != null) {
+        sendControlScroll(strokeMidX, strokeMidY, midX, midY, lease)
+      } else {
+        panBy(midX - strokeMidX, midY - strokeMidY)
+      }
     }
     return strokeMode
   }
@@ -672,10 +891,57 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   private fun sendTwoFingerScroll(event: MotionEvent) {
     val (spacingNow, midX, midY) = twoFinger(event)
-    sendScroll(lastMidX, lastMidY, midX, midY)
+    val lease = scrollLease
+    if (lease != null && currentLease() === lease) {
+      sendControlScroll(lastMidX, lastMidY, midX, midY, lease)
+    } else {
+      panBy(midX - lastMidX, midY - lastMidY)
+    }
     lastSpacing = spacingNow
     lastMidX = midX
     lastMidY = midY
+  }
+
+  /** View-only pan while zoomed: the picture moves, nothing goes to the Mac. */
+  private fun panBy(dx: Double, dy: Double) {
+    if (zoom <= MirrorGeometry.MIN_ZOOM) return
+    val picture = picture ?: return
+    val fitted = MirrorGeometry.fittedSize(pane, picture)
+    pan = MirrorGeometry.clampPan(
+      MirrorGeometry.Point(pan.x + dx, pan.y + dy),
+      MirrorGeometry.panLimits(pane, fitted, zoom),
+    )
+    sendViewportChangeThrottled()
+  }
+
+  private fun sendControlScroll(
+    fromX: Double, fromY: Double, toX: Double, toY: Double, lease: MirrorControlLease,
+  ) {
+    if (!scrollInFrame) return
+    if (currentLease() !== lease) return
+    val picture = picture ?: return
+    val from = MirrorGeometry.frameFraction(
+      MirrorGeometry.Point(fromX, fromY), pane, picture, zoom, pan,
+    ) ?: return
+    val to = MirrorGeometry.frameFraction(
+      MirrorGeometry.Point(toX, toY), pane, picture, zoom, pan,
+    ) ?: return
+    val scroll = MirrorGeometry.frameScroll(from, to)
+    session.sendControlScroll(
+      interior(scroll.x, picture.width), interior(scroll.y, picture.height),
+      scroll.dx, scroll.dy, lease,
+    )
+  }
+
+  /** The last interior pixel on one axis: the host's `CGRect.contains` excludes 1.0. */
+  private fun interior(fraction: Double, size: Double): Double {
+    if (!(size > 0)) return 0.0
+    return fraction.coerceIn(0.0, ((size - 0.5) / size).coerceIn(0.0, 1.0 - 1e-9))
+  }
+
+  private fun interior(point: MirrorGeometry.Point): MirrorGeometry.Point {
+    val picture = picture ?: return point
+    return MirrorGeometry.Point(interior(point.x, picture.width), interior(point.y, picture.height))
   }
 
   private fun twoFinger(event: MotionEvent): Triple<Double, Double, Double> {
@@ -705,7 +971,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    * never ends a stroke that is not over.
    */
   private fun cancelStroke() {
-    releasePointer(null, null)
+    val stroke = controlStroke
+    if (stroke != null && !stroke.committed) cancelControlStroke() else releasePointer(null, null)
+    scrollLease = null
+    strokeLease = null
     zoom = strokeZoom
     pan = strokePan
     gesture = "idle"
@@ -722,11 +991,16 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val mode = strokeMode
     strokeMode = StrokeMode.NONE
     scrollInFrame = false
+    scrollLease = null
+    strokeLease = null
     strokeMidX = 0.0
     strokeMidY = 0.0
+    // A throttled pan may still be pending: apply it before returning, or the
+    // next click maps from a rectangle the layer never received.
+    val hadTrailing = trailingEmit != null
     cancelTrailingDelivery()
     if (mode != StrokeMode.PINCH) {
-      if (gesture != "idle") {
+      if (gesture != "idle" || hadTrailing) {
         gesture = "idle"
         sendViewportChange()
       }
@@ -760,6 +1034,14 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       MirrorGeometry.Point(x, y), pane, picture, zoom, pan,
     )
     val frac = press.begin(raw) ?: return
+    val lease = strokeLease?.takeIf { currentLease() === it }
+    if (lease != null) {
+      // Controlled: hold the possible click until lift, slop or hold.
+      controlStroke = ControlStroke(lease, interior(frac))
+      holdRunnable = Runnable { commitControlStroke() }
+      mainHandler.postDelayed(holdRunnable!!, 500)
+      return
+    }
     session.sendInput(MirrorInput.Pointer("leftDown", frac.x, frac.y).payload())
     holdRunnable = Runnable {
       if (strokeMode == StrokeMode.POINTER && press.isDown && !holdFired) {
@@ -768,6 +1050,15 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       }
     }
     mainHandler.postDelayed(holdRunnable!!, 500)
+  }
+
+  /** The buffered press becomes a real down: on slop, on hold, or as half a tap. */
+  private fun commitControlStroke() {
+    val stroke = controlStroke ?: return
+    if (stroke.committed) return
+    stroke.committed = true
+    holdFired = true
+    session.sendControlPointer("leftDown", stroke.down, stroke.lease)
   }
 
   private fun movePointer(x: Double, y: Double) {
@@ -779,6 +1070,16 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     // Every move updates the cache, before the slop test: a nil conversion
     // sends nothing and keeps the cache.
     val frac = press.move(raw) ?: return
+    val stroke = controlStroke
+    if (stroke != null) {
+      if (!stroke.committed) {
+        if (hypot(x - downX, y - downY) <= 8 && !holdFired) return
+        cancelHold()
+        commitControlStroke()
+      }
+      session.sendControlPointer("move", interior(frac), stroke.lease)
+      return
+    }
     if (hypot(x - downX, y - downY) <= 8 && !holdFired) return
     cancelHold()
     session.sendInput(MirrorInput.Pointer("move", frac.x, frac.y).payload())
@@ -786,11 +1087,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   /**
    * The release: cancel the hold, then send `leftUp` with what the press
-   * returns — the clamped point, or the cached fraction when the point is
-   * nil. The only place the press is cleared, besides the connect flush
-   * below (which uses the same cached fraction and also clears).
+   * returns. In control an uncommitted press is a tap sent only now; a
+   * teardown passes [tap] false so a cancelled touch sends nothing.
    */
-  private fun releasePointer(x: Double?, y: Double?) {
+  private fun releasePointer(x: Double?, y: Double?, tap: Boolean = true) {
     cancelHold()
     val picture = picture
     val raw = if (x != null && y != null && picture != null) {
@@ -799,7 +1099,26 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       null
     }
     val frac = press.release(raw) ?: return
+    val stroke = controlStroke
+    controlStroke = null
+    if (stroke != null) {
+      val at = interior(frac)
+      if (stroke.committed) {
+        session.sendControlPointer("leftUp", at, stroke.lease)
+      } else if (tap) {
+        session.sendControlPointer("leftDown", stroke.down, stroke.lease)
+        session.sendControlPointer("leftUp", at, stroke.lease)
+      }
+      return
+    }
     session.sendInput(MirrorInput.Pointer("leftUp", frac.x, frac.y).payload())
+  }
+
+  /** Drops the buffered press without a packet; a later finger may become a pinch. */
+  private fun cancelControlStroke() {
+    cancelHold()
+    controlStroke = null
+    press.release(null)
   }
 
   /**
@@ -810,6 +1129,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    */
   fun capturePointerRelease(): ByteArray? {
     cancelHold()
+    if (controlStroke != null) {
+      // The link is retiring: the host's revocation releases the Mac's input.
+      controlStroke = null
+      press.release(null)
+      return null
+    }
     val frac = press.release(null) ?: return null
     return MirrorInput.Pointer("leftUp", frac.x, frac.y).payload()
   }
@@ -819,23 +1144,377 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     releasePointer(x as Double?, y as Double?)
   }
 
-  private fun sendScroll(fromX: Double, fromY: Double, toX: Double, toY: Double) {
-    if (!scrollInFrame) return
-    val picture = picture ?: return
-    val fromFrac = MirrorGeometry.frameFraction(
-      MirrorGeometry.Point(fromX, fromY), pane, picture, zoom, pan,
-    ) ?: return
-    val toFrac = MirrorGeometry.frameFraction(
-      MirrorGeometry.Point(toX, toY), pane, picture, zoom, pan,
-    ) ?: return
-    val scroll = MirrorGeometry.frameScroll(fromFrac, toFrac)
-    session.sendInput(
-      MirrorInput.Scroll(scroll.x, scroll.y, scroll.dx, scroll.dy).payload(),
-    )
-  }
-
   private fun cancelHold() {
     holdRunnable?.let { mainHandler.removeCallbacks(it) }
     holdRunnable = null
+  }
+
+  // MARK: - Keyboard and secondary click (only under a live control lease)
+
+  private val ime: InputMethodManager?
+    get() = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+
+  /**
+   * This view owns the keyboard presentation: it is showing the frame and has
+   * the live editor or the session's installed callback. A stale view owns
+   * neither, so its detach or inset callback cannot clear a newer one.
+   */
+  private fun ownsKeyboardPresentation(): Boolean =
+    presentationCurrent() &&
+      (editor != null || (installedKeyboard != null && session.onControlKeyboard === installedKeyboard))
+
+  /**
+   * Ask the IME for this view. A refused show clears the wanted state instead
+   * of leaving wanted=true with no responder, so the next toggle retries.
+   */
+  private fun showKeyboard() {
+    if (!presentationCurrent() || !session.controlInputArmed) {
+      if (ownsKeyboardPresentation()) session.controlKeyboardHidden()
+      return
+    }
+    isFocusable = true
+    isFocusableInTouchMode = true
+    if (!requestFocus() || ime?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT) != true) {
+      session.controlKeyboardHidden()
+    }
+  }
+
+  /**
+   * Hide the IME and retire this view's editor. A newer view's keyboard is
+   * left alone: only held edges of this view are balanced.
+   */
+  private fun hideKeyboard() {
+    if (!ownsKeyboardPresentation()) {
+      balanceHeldKeys()
+      invalidateEditor()
+      return
+    }
+    keyboardDismissed()
+    ime?.hideSoftInputFromWindow(windowToken, 0)
+  }
+
+  /**
+   * The IME is gone (Back, focus loss or a replaced editor): balance what it
+   * held, retire it and report it through the sources event.
+   */
+  private fun keyboardDismissed() {
+    balanceHeldKeys()
+    invalidateEditor()
+    session.controlKeyboardHidden()
+  }
+
+  /**
+   * Releases keys this view pressed, each under its own lease: the session
+   * balances a live one or fails closed for a stale one.
+   */
+  private fun balanceHeldKeys() {
+    if (heldKeys.isEmpty()) return
+    val held = heldKeys.entries.map { it.key to it.value }
+    heldKeys.clear()
+    for ((usage, value) in held) {
+      val (lease, modifiers) = value
+      session.sendControlKey(usage, false, modifiers, lease)
+    }
+  }
+
+  override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+    if (Build.VERSION.SDK_INT >= 30) {
+      val visible = insets.isVisible(WindowInsets.Type.ime())
+      // Report a dismissal only after the IME was actually shown, and only
+      // from the view that owns it: a hardware responder has no IME inset.
+      if (imeInsetVisible && !visible && session.controlKeyboardWanted && ownsKeyboardPresentation()) {
+        keyboardDismissed()
+      }
+      imeInsetVisible = visible
+    }
+    return super.onApplyWindowInsets(insets)
+  }
+
+  private fun invalidateEditor() {
+    editorGeneration += 1
+    val current = editor
+    editor = null
+    if (current != null) {
+      // Retire the keys it held under their original leases first.
+      balanceHeldKeys()
+      current.invalidate()
+      session.controlKeyboardResponder(false, current, current.lease)
+    }
+  }
+
+  /** The editor's captured lease is the live authority on the showing mount. */
+  internal fun isEditorGeneration(generation: Long): Boolean = editorGeneration == generation
+
+  internal fun controlEditorCurrent(lease: MirrorControlLease, generation: Long): Boolean =
+    generation == editorGeneration && currentLease() === lease
+
+  internal fun ownsEditor(connection: MirrorControlInputConnection): Boolean = editor === connection
+
+  internal fun forgetEditor(connection: MirrorControlInputConnection) {
+    if (editor === connection) editor = null
+  }
+
+  /**
+   * An editor found itself stale: clear its responder claim, but never a
+   * newer editor's, then retire it.
+   */
+  internal fun retireEditor(connection: MirrorControlInputConnection) {
+    // Retiring the live editor advances its token: queued text and key downs
+    // of this exact editor can no longer commit. A replaced one is already
+    // inert and must not invalidate its successor.
+    if (editor === connection) invalidateEditor() else connection.invalidate()
+  }
+
+  /**
+   * The IME closed its own connection: only the still-current editor may
+   * balance the edges it held and clear its presentation once. It is retired
+   * through the same token bump as a dismissal, so its queued work is dropped.
+   */
+  internal fun keyboardClosed(connection: MirrorControlInputConnection) {
+    if (editor !== connection) return
+    val cleared = session.controlKeyboardResponder(false, connection, connection.lease)
+    invalidateEditor()
+    if (cleared) session.controlKeyboardHidden()
+  }
+
+  override fun onCheckIsTextEditor(): Boolean = session.controlKeyboardWanted && presentationCurrent()
+
+  override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+    if (!session.controlKeyboardWanted) return super.onCreateInputConnection(outAttrs)
+    val lease = currentLease()
+    if (lease == null) {
+      // Only the view showing the frame may report; a stale one changes nothing.
+      if (presentationCurrent()) session.controlKeyboardHidden()
+      return super.onCreateInputConnection(outAttrs)
+    }
+    // No suggestions, no extracted fullscreen editor, no action key: the IME
+    // composes locally and only committed text reaches the Mac.
+    outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+      InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+    outAttrs.imeOptions = EditorInfo.IME_ACTION_NONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+      EditorInfo.IME_FLAG_NO_FULLSCREEN
+    outAttrs.initialSelStart = 0
+    outAttrs.initialSelEnd = 0
+    // The editor is bound to the lease and generation it started under; a
+    // replacement grant or a dismissal never receives its delayed commits.
+    invalidateEditor()
+    val generation = editorGeneration
+    val connection = MirrorControlInputConnection(this, lease, generation)
+    editor = connection
+    session.controlKeyboardResponder(true, connection, lease)
+    return connection
+  }
+
+  private fun controlModifiers(meta: Int): Long {
+    var bits = 0L
+    if ((meta and KeyEvent.META_SHIFT_ON) != 0) bits = bits or MirrorHid.SHIFT
+    if ((meta and KeyEvent.META_CTRL_ON) != 0) bits = bits or MirrorHid.CONTROL
+    if ((meta and KeyEvent.META_ALT_ON) != 0) bits = bits or MirrorHid.OPTION
+    if ((meta and KeyEvent.META_META_ON) != 0) bits = bits or MirrorHid.COMMAND
+    return bits
+  }
+
+  private fun hidUsage(keyCode: Int): Int? = when (keyCode) {
+    KeyEvent.KEYCODE_DEL -> MirrorHid.BACKSPACE
+    KeyEvent.KEYCODE_FORWARD_DEL -> MirrorHid.DELETE_FORWARD
+    KeyEvent.KEYCODE_TAB -> MirrorHid.TAB
+    KeyEvent.KEYCODE_ESCAPE -> MirrorHid.ESCAPE
+    KeyEvent.KEYCODE_DPAD_RIGHT -> MirrorHid.RIGHT
+    KeyEvent.KEYCODE_DPAD_LEFT -> MirrorHid.LEFT
+    KeyEvent.KEYCODE_DPAD_DOWN -> MirrorHid.DOWN
+    KeyEvent.KEYCODE_DPAD_UP -> MirrorHid.UP
+    KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> MirrorHid.RETURN
+    else -> null
+  }
+
+  /**
+   * One HID key edge from the IME or a hardware keyboard; false when
+   * unmapped. A press is recorded with its lease so its release is balanced
+   * only under that authority, never against a later grant.
+   */
+  internal fun handleControlKey(
+    event: KeyEvent, lease: MirrorControlLease, current: () -> Boolean = { true },
+  ): Boolean {
+    val usage = hidUsage(event.keyCode) ?: return false
+    val modifiers = controlModifiers(event.metaState)
+    when (event.action) {
+      KeyEvent.ACTION_DOWN -> {
+        if (currentLease() !== lease) return false
+        // An IME down whose editor retired is consumed, never sent. Hardware
+        // passes the default predicate and is independent of the IME.
+        if (!current()) return true
+        if (event.repeatCount > 0) return true
+        val existing = heldKeys[usage]
+        if (existing != null) {
+          if (existing.first === lease) return true
+          // A newer authority repeats the key: balance the old edge first so
+          // exactly one up follows every down.
+          session.sendControlKey(usage, false, existing.second, existing.first)
+        }
+        heldKeys[usage] = lease to modifiers
+        session.sendControlKey(usage, true, modifiers, lease, current)
+      }
+      KeyEvent.ACTION_UP -> {
+        // The release is balanced under the authority that pressed, even when
+        // the presentation changed: the session drops a stale one safely.
+        val held = heldKeys.remove(usage) ?: return true
+        if (held.first === lease) session.sendControlKey(usage, false, held.second, held.first)
+      }
+      else -> return false
+    }
+    return true
+  }
+
+  /**
+   * Committed IME text: printable runs as text, the rest as HID key pairs.
+   * Queued work of this editor is dropped once [generation] is retired.
+   */
+  internal fun commitControlText(text: CharSequence, lease: MirrorControlLease, generation: Long) {
+    if (generation != editorGeneration || currentLease() !== lease) return
+    val current = { generation == editorGeneration }
+    val run = StringBuilder()
+    fun flush() {
+      if (run.isEmpty()) return
+      sendTextRun(run.toString(), lease, current)
+      run.clear()
+    }
+    var index = 0
+    while (index < text.length) {
+      val codePoint = Character.codePointAt(text, index)
+      val count = Character.charCount(codePoint)
+      when {
+        codePoint == '\r'.code -> {
+          flush()
+          if (index + count < text.length && text[index + count] == '\n') index += count
+          tapControlKey(MirrorHid.RETURN, lease, current)
+        }
+        codePoint == '\n'.code -> { flush(); tapControlKey(MirrorHid.RETURN, lease, current) }
+        codePoint == '\t'.code -> { flush(); tapControlKey(MirrorHid.TAB, lease, current) }
+        codePoint == 0x08 -> { flush(); tapControlKey(MirrorHid.BACKSPACE, lease, current) }
+        codePoint == 0x7f -> { flush(); tapControlKey(MirrorHid.DELETE_FORWARD, lease, current) }
+        Character.isISOControl(codePoint) -> flush() // never forwarded
+        else -> run.appendCodePoint(codePoint)
+      }
+      index += count
+    }
+    flush()
+  }
+
+  /**
+   * Splits one committed run at the wire's code-point and byte limits: a long
+   * paste becomes several exact events instead of a rejected one.
+   */
+  private fun sendTextRun(run: String, lease: MirrorControlLease, current: () -> Boolean) {
+    var start = 0
+    var points = 0
+    var bytes = 0
+    var index = 0
+    while (index < run.length) {
+      val codePoint = run.codePointAt(index)
+      val size = String(Character.toChars(codePoint)).toByteArray(Charsets.UTF_8).size
+      if (points > 0 && (points + 1 > MirrorControlEvent.MAX_TEXT_CODE_POINTS ||
+          bytes + size > MirrorControlEvent.MAX_TEXT_BYTES)
+      ) {
+        session.sendControlText(run.substring(start, index), lease, current)
+        start = index
+        points = 0
+        bytes = 0
+      }
+      points += 1
+      bytes += size
+      index += Character.charCount(codePoint)
+    }
+    if (start < run.length) session.sendControlText(run.substring(start), lease, current)
+  }
+
+  internal fun tapControlKey(
+    usage: Int, lease: MirrorControlLease? = null, current: () -> Boolean = { true },
+  ) {
+    val active = lease ?: currentLease() ?: return
+    if (!current() || !presentationCurrent()) return
+    session.sendControlKeyTap(usage, active, current)
+  }
+
+  internal fun tapControlKeys(
+    usage: Int, count: Int, lease: MirrorControlLease, current: () -> Boolean = { true },
+  ) {
+    if (count <= 0 || currentLease() !== lease) return
+    session.sendControlKeyTaps(usage, count, lease, current)
+  }
+
+  /**
+   * A mixed deletion reserves both directions as one action before either is
+   * scheduled: a full queue retires once, not on the second half.
+   */
+  internal fun tapControlDeleteKeys(
+    backspace: Int, forward: Int, lease: MirrorControlLease, current: () -> Boolean,
+  ) {
+    if ((backspace <= 0 && forward <= 0) || currentLease() !== lease) return
+    session.sendControlDeleteTaps(backspace, forward, lease, current)
+  }
+
+  override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+    val lease = currentLease()
+    return if (lease != null && handleControlKey(event, lease)) true else super.onKeyDown(keyCode, event)
+  }
+
+  override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+    val held = hidUsage(keyCode)?.let { heldKeys[it] }
+    val lease = held?.first ?: currentLease()
+    return if (lease != null && handleControlKey(event, lease)) true else super.onKeyUp(keyCode, event)
+  }
+
+  override fun onFocusChanged(gainFocus: Boolean, direction: Int, previouslyFocusedRect: Rect?) {
+    super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+    // Only the view owning this keyboard may report its loss; a stale view
+    // never hides a newer editor.
+    if (!gainFocus && session.controlKeyboardWanted && ownsKeyboardPresentation()) hideKeyboard()
+  }
+
+  /** A mouse's secondary button is the explicit right click; touches stay the pointer. */
+  override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+    if ((event.source and InputDevice.SOURCE_MOUSE) == 0) return super.onGenericMotionEvent(event)
+    val picture = picture
+    if (event.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE &&
+      event.actionButton == MotionEvent.BUTTON_SECONDARY
+    ) {
+      // The release is owed to the authority that pressed, even after the
+      // presentation changed; rightDown is always consumed.
+      val (down, heldLease) = rightDown ?: return super.onGenericMotionEvent(event)
+      rightDown = null
+      val atRelease = if (picture != null) {
+        MirrorGeometry.frameFraction(
+          MirrorGeometry.Point(event.x / density.toDouble(), event.y / density.toDouble()),
+          pane, picture, zoom, pan,
+        )?.let { interior(it) }
+      } else {
+        null
+      }
+      // Only the authority that pressed may release; a revoked one is
+      // already balanced by the host, so the stale release is discarded.
+      if (session.controlLease === heldLease) {
+        session.sendControlPointer("rightUp", atRelease ?: down, heldLease)
+      }
+      return true
+    }
+    if (session.controlInputArmed && picture != null) {
+      val lease = currentLease()
+      if (lease != null) {
+        val at = MirrorGeometry.frameFraction(
+          MirrorGeometry.Point(event.x / density.toDouble(), event.y / density.toDouble()),
+          pane, picture, zoom, pan,
+        )
+        if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS &&
+          event.actionButton == MotionEvent.BUTTON_SECONDARY &&
+          at != null && MirrorGeometry.isInsideFrame(at)
+        ) {
+          val down = interior(at)
+          rightDown = down to lease
+          session.sendControlPointer("rightDown", down, lease)
+          return true
+        }
+      }
+    }
+    return super.onGenericMotionEvent(event)
   }
 }

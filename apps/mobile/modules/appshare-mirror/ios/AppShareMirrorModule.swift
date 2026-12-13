@@ -299,6 +299,68 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
+    // MARK: - Mac-approved control (331 control; merge block)
+
+    AsyncFunction("requestRouteControl") {
+      (owner: String, focusId: String, revision: String, promise: Promise) in
+      let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          _ = try self.routeAdmission(requested)
+          guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
+          try await self.session.requestControl(
+            owner: owner, focus: focus, revision: revision,
+            isAppActive: { UIApplication.shared.applicationState == .active })
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
+    AsyncFunction("stopRouteControl") {
+      (owner: String, focusId: String, revision: String, promise: Promise) in
+      let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          _ = try self.routeAdmission(requested)
+          guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
+          try await self.session.stopControl(
+            owner: owner, focus: focus, revision: revision,
+            isAppActive: { UIApplication.shared.applicationState == .active })
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
+    AsyncFunction("setRouteKeyboard") {
+      (owner: String, focusId: String, visible: Bool, revision: String, promise: Promise) in
+      let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          _ = try self.routeAdmission(requested)
+          guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
+          try self.session.setKeyboard(
+            owner: owner, focus: focus, visible: visible, revision: revision,
+            isAppActive: { UIApplication.shared.applicationState == .active })
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
     // MARK: - View (§4.4)
 
     View(AppShareMirrorView.self) {
@@ -331,6 +393,13 @@ public final class AppShareMirrorModule: Module {
           throw self.mirrorError(error)
         }
       }
+      AsyncFunction("fill") { (view: AppShareMirrorView, options: [String: Any]?) throws -> [String: Any] in
+        do {
+          return try view.fill(animated: options?["animated"] as? Bool ?? true)
+        } catch let error as MirrorModuleError {
+          throw self.mirrorError(error)
+        }
+      }
       AsyncFunction("zoomBy") {
         (view: AppShareMirrorView, factor: Double, options: [String: Any]?) throws -> [String: Any] in
         let anchor: MirrorGeometry.Point? = {
@@ -351,6 +420,50 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
+    // MARK: - Terminal (§4.5)
+
+    // The exact one-use owner of an approved local Terminal. Registered by
+    // AppShareMirror beside its other functions; no new transport or capability.
+    Function("reserveHomeTerminal") { (owner: String, macId: String, revision: String) -> Bool in
+      guard Self.lifecycle.isOwner(self.ownerID),
+        case .success(let admission) = Self.lifecycle.admission(for: self.ownerID),
+        admission.failure == nil
+      else { return false }
+      return HomeTerminalAdmission.shared.reserve(
+        owner: owner, macId: macId, revision: revision, admission: admission)
+    }
+
+    Function("cancelHomeTerminal") { (owner: String) in
+      // Irreversible on the caller's thread: the exact slot is gone before this
+      // returns, so a later reserve cannot be blocked by an abandoned one. The
+      // captured view is ended and wiped on the native context.
+      HomeTerminalAdmission.shared.retire(owner: owner)
+      Task { @MainActor in HomeTerminalView.cancel(owner: owner) }
+    }
+
+    AsyncFunction("sendHomeTerminalKey") {
+      (owner: String, sequence: Double, key: String, promise: Promise) in
+      Task { @MainActor in
+        promise.resolve(HomeTerminalView.sendKey(owner: owner, sequence: sequence, key: key))
+      }
+    }
+
+    // A second named view on this module: the Terminal is its own connection
+    // and never shares the Mirror picture, window or input paths.
+    View(HomeTerminalView.self) {
+      ViewName("HomeTerminal")
+      Events("onStatus")
+      Prop("selection") { (view: HomeTerminalView, value: [String: Any]?) in
+        view.selection = value
+      }
+      Prop("terminalStyle") { (view: HomeTerminalView, value: [String: Any]?) in
+        view.terminalStyle = value
+      }
+      OnViewDidUpdateProps { (view: HomeTerminalView) in
+        view.mountIfPossible()
+      }
+    }
+
     OnCreate { [weak self] in
       guard let self else { return }
       let owner = self.ownerID
@@ -358,16 +471,25 @@ public final class AppShareMirrorModule: Module {
         if reader?.owner != owner { reader = nil }
         Self.lifecycle.activate(owner)
       }
+      let retired = Self.retireTerminal()
       Task { @MainActor [weak self] in
-        guard let self, Self.lifecycle.isOwner(owner) else { return }
+        guard let self else { return }
+        HomeTerminalView.cancel(owners: retired)
         let store = MirrorSessionStore.shared
+        // Synchronous admission (reserveHomeTerminal) reads this snapshot.
+        HomeRouteGate.shared.setInstalled(store.home != nil)
         if store.home != nil {
           let state = UIApplication.shared.applicationState
-          if state == .background { Self.enterBackground(owner) }
+          if state == .background {
+            Self.lifecycle.enterBackground(owner)
+            HomeTerminalView.cancel(owners: Self.retireTerminal())
+          }
           if state == .active { Self.lifecycle.enterForeground(owner) }
           store.session.retireEndedAdmission()
         }
+        guard Self.lifecycle.isOwner(owner) else { return }
         store.moduleOwner = owner
+        store.session.registerControlFocus(self.routeFocus.withLock { $0 })
         store.session.onConnection = { [weak self] state in self?.sendConnection(state) }
         store.session.onShare = { [weak self] state in self?.sendShare(state) }
         store.session.onSources = { [weak self] state in self?.sendSources(state) }
@@ -381,22 +503,31 @@ public final class AppShareMirrorModule: Module {
         if reader?.owner == owner { reader = nil }
         Self.lifecycle.destroy(owner)
       }
+      // Retire only a reservation whose admission already ended. A replacement
+      // admitted meanwhile keeps its reservation and its view; delayed cleanup
+      // only touches captured owners.
+      let retired = Self.retireTerminal()
       Task { @MainActor in
+        HomeTerminalView.cancel(owners: retired)
         let store = MirrorSessionStore.shared
+        if store.home != nil { store.session.retireEndedAdmission() }
         guard store.moduleOwner == owner else { return }
         store.moduleOwner = nil
-        if store.home != nil { store.session.retireEndedAdmission() }
       }
     }
 
     OnAppEntersBackground {
       self.setRouteFocus(nil)
       let owner = self.ownerID
-      Self.enterBackground(owner)
+      Self.homeReader.withLock { reader in
+        if reader?.owner == owner { reader = nil }
+        Self.lifecycle.enterBackground(owner)
+      }
+      let retired = Self.retireTerminal()
       Task { @MainActor in
+        HomeTerminalView.cancel(owners: retired)
         let store = MirrorSessionStore.shared
-        guard store.home != nil, store.moduleOwner == owner else { return }
-        store.session.retireEndedAdmission()
+        if store.home != nil { store.session.retireEndedAdmission() }
       }
     }
 
@@ -405,11 +536,9 @@ public final class AppShareMirrorModule: Module {
     }
   }
 
-  private static func enterBackground(_ owner: UUID) {
-    homeReader.withLock { reader in
-      if reader?.owner == owner { reader = nil }
-      lifecycle.enterBackground(owner)
-    }
+  /// Retires the Terminal owner bound to an already ended module admission.
+  private static func retireTerminal() -> [String] {
+    HomeTerminalAdmission.shared.retireEnded()
   }
 
   private func setRouteFocus(_ focus: MirrorRouteFocus?, ending id: String? = nil) {
@@ -420,8 +549,11 @@ public final class AppShareMirrorModule: Module {
       current = focus
       return retired
     }
-    guard let retired else { return }
-    Task { @MainActor in self.session.retireRouteFocus(retired) }
+    Task { @MainActor [weak self] in
+      guard let self, self.ownsSession else { return }
+      if let retired { self.session.retireRouteFocus(retired) }
+      self.session.registerControlFocus(self.routeFocus.withLock { $0 })
+    }
   }
 
   @MainActor
@@ -488,6 +620,11 @@ public final class AppShareMirrorModule: Module {
       "canControl": sources.canControl,
     ]
     if let displayId = sources.displayId { screen["currentDisplayId"] = displayId }
+    if let control = sources.controlState {
+      screen["controlState"] = control
+      if let revision = sources.controlRevision { screen["controlRevision"] = revision }
+      screen["controlKeyboard"] = sources.controlKeyboard
+    }
     var window: [String: Any] = ["offered": sources.windowOffered]
     if sources.macApproval { window["macApproval"] = true }
     return [

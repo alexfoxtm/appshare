@@ -48,6 +48,11 @@ vi.mock("../../components/ui/Dialog", () => ({ confirm: vi.fn() }));
 vi.mock("../../connection/homePairing", () => ({ home: {} }));
 vi.mock("../../components/ui/ListSection", () => ({ ListSection: () => null }));
 vi.mock("./MirrorStage", () => ({ MirrorStage: expo.stage }));
+vi.mock("expo-secure-store", () => ({}));
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ themeAppearance: "dark" }),
+}));
+vi.mock("../connection/DeviceArtwork", () => ({ DeviceArtwork: () => null }));
 vi.mock("../connection/savedMacsNative", () => ({ readSavedMacs: expo.readSavedMacs }));
 
 async function loadMirror() {

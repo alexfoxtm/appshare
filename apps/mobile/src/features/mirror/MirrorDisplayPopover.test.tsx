@@ -43,6 +43,9 @@ function emitNative(event: string, value: unknown) {
   }
 }
 
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ appearance: { baseFontSize: 16 } }),
+}));
 vi.mock("expo", () => ({
   requireNativeView: () =>
     ({ accessibilityLabel }: { accessibilityLabel: string }) => (

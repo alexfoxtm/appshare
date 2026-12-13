@@ -8,7 +8,21 @@ internal class MirrorMount(
   val hide: () -> Unit,
 )
 
-internal class MirrorPresentation(val attachment: Any, val mount: MirrorMount)
+/**
+ * The view-owned facts of one visible presentation. They are written only by
+ * the exact view that owns [mount] and read under the session lock, so a stale
+ * mount can never vouch for a newer one. [visible] and [displayedFrameId] are
+ * cleared synchronously when the picture is hidden; only republishing is
+ * deferred.
+ */
+internal class MirrorPresentation(val attachment: Any, val mount: MirrorMount) {
+  /** The frame this view confirmed showing; null before the first show. */
+  @Volatile var displayedFrameId: Int? = null
+  /** The decoder readiness that frame was produced under. */
+  @Volatile var displayedReadiness: Long = 0
+  @Volatile var visible: Boolean = false
+  @Volatile var focused: Boolean = false
+}
 
 internal data class MirrorPictureNotice(
   val grant: MirrorSession.PictureGrant,
@@ -18,6 +32,8 @@ internal data class MirrorPictureNotice(
   val size: MirrorGeometry.Size,
   val target: MirrorSession.ShareTarget,
   val displayGeneration: Long,
+  /** Decoder readiness this notice was delivered under; a later loss retires it. */
+  val readiness: Long = 0,
 ) {
   enum class Kind { FIRST, REHOST, RESIZE }
 }
@@ -57,6 +73,9 @@ internal class MirrorPictureBinding(
 ) {
   val attachments get() = sink.attachmentLedger
 
+  /** Exact decoder/attachment readiness; a loss moves it synchronously. */
+  val readiness: Long get() = (sink as? MirrorReadinessSink)?.readinessGeneration ?: 0
+
   private var mount: MirrorMount? = null
   @Volatile
   var presentation: MirrorPresentation? = null
@@ -68,6 +87,8 @@ internal class MirrorPictureBinding(
     sink,
     currentGrant = { session.pictureAccess.ingress },
     renderGeneration = { session.pictureAccess.ingressGeneration },
+    controlRevision = { session.controlRenderRevision },
+    readiness = { readiness },
     accept = { grant, render, sequence ->
       presentation?.takeIf { it.attachment === render.attachment }?.let {
         session.acceptRendered(grant, it, sequence, render)
@@ -81,7 +102,21 @@ internal class MirrorPictureBinding(
     },
   )
 
+  private val syncLoss: (Long) -> Unit = { displaced ->
+    presentation?.let {
+      // Only the state shown under the displaced readiness is stale; a newer
+      // confirmed frame is not this late notification's to clear.
+      if (it.displayedReadiness == displaced) {
+        it.visible = false
+        it.displayedFrameId = null
+        it.displayedReadiness = 0
+      }
+      session.readinessDisplaced(it, displaced)
+    }
+  }
+
   init {
+    (sink as? MirrorSyncLossSink)?.onSyncLoss = syncLoss
     session.installPictureBinding(this)
   }
 
@@ -92,7 +127,10 @@ internal class MirrorPictureBinding(
       val ingress = picture.ingress
       if (packet.owner != ingress.grant.owner) return@MirrorLivePictureSink
       if (!bridge.isBound(ingress.grant)) withContext(Dispatchers.Main.immediate) { reconcile() }
-      bridge.inbound(ingress.grant, packet.kind, packet.payload, packet.isKeyframe, ingress.submitIfCurrent)
+      bridge.inbound(
+        ingress.grant, packet.kind, packet.payload, packet.isKeyframe, ingress.submitIfCurrent,
+        MirrorAdmission(ingress.ingressGeneration, ingress.controlRevision),
+      )
     },
   )
 
@@ -109,8 +147,12 @@ internal class MirrorPictureBinding(
   fun mount(next: MirrorMount) {
     if (closed) return
     hidePicture()
+    // A new mount has no presented pixels yet: keep it unavailable until its
+    // first current delivery, even when the view retains a picture.
+    next.hide()
     presentation = null
     mount = next
+    session.surfacePresentationChanged(null)
   }
 
   fun unmount(old: MirrorMount) {
@@ -118,6 +160,7 @@ internal class MirrorPictureBinding(
     hidePicture()
     presentation = null
     mount = null
+    session.surfacePresentationChanged(null)
   }
 
   fun ownsMount(owner: MirrorMount): Boolean = !closed && mount === owner
@@ -130,7 +173,10 @@ internal class MirrorPictureBinding(
     } else if (presentation?.attachment === attachment) {
       hidePicture()
       presentation = null
+    } else {
+      return
     }
+    session.surfacePresentationChanged(presentation)
   }
 
   fun surfaceHost(view: AppShareMirrorView, owner: MirrorMount): MirrorSurfaceController? {
@@ -147,10 +193,21 @@ internal class MirrorPictureBinding(
   fun isCurrent(notice: MirrorPictureNotice): Boolean {
     val access = session.pictureAccess
     return presentation === notice.presentation && access.display == notice.grant &&
-      access.displayGeneration == notice.displayGeneration && session.lastFrame?.first == notice.frameId
+      access.displayGeneration == notice.displayGeneration && session.lastFrame?.first == notice.frameId &&
+      notice.readiness == readiness
+  }
+
+  /** Forces one fresh report for the current picture, even at an unchanged size. */
+  fun requestRenderReport() {
+    (sink as? MirrorReadinessSink)?.requestRenderReport()
   }
 
   private fun hidePicture() {
+    presentation?.let {
+      it.visible = false
+      it.displayedFrameId = null
+      it.displayedReadiness = 0
+    }
     mount?.hide?.invoke()
   }
 
@@ -160,6 +217,7 @@ internal class MirrorPictureBinding(
     hidePicture()
     mount = null
     presentation = null
+    (sink as? MirrorSyncLossSink)?.takeIf { it.onSyncLoss === syncLoss }?.onSyncLoss = null
     bridge.close()
     var completed = false
     val complete: (Boolean) -> Unit = {

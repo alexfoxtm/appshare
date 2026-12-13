@@ -40,12 +40,21 @@ final class MirrorPictureSurface: UIView {
     let previous = intendedHost
     intendedHost = view
     session.liveViewHost = view
-    if previous !== view { previous?.detach() }
+    if previous !== view {
+      previous?.detach()
+      // The cached assignment was confirmed in the old host. Moving the
+      // surface is not a new presentation: require a fresh commit before
+      // any acknowledgement, so a stale rehost can never arm input.
+      driver.discardReadyCandidate()
+    }
     guard let view else {
       removeFromSuperview()
       return
     }
     view.prepareLiveHost(self, session: session)
+    // The drawing surface never receives touches: the mirror view above it
+    // owns the gesture, including multiple contacts.
+    isUserInteractionEnabled = false
     if superview !== view {
       frame = view.bounds
       autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -112,10 +121,54 @@ final class MirrorPictureSurface: UIView {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    let center = NotificationCenter.default
+    for name in [UIWindow.didResignKeyNotification, UIWindow.didBecomeKeyNotification,
+                 UIScene.willDeactivateNotification, UIScene.didActivateNotification] {
+      center.removeObserver(self, name: name, object: nil)
+      guard let window else { continue }
+      let isScene = name == UIScene.willDeactivateNotification || name == UIScene.didActivateNotification
+      let observed: AnyObject? = isScene ? window.windowScene : window
+      if let observed {
+        center.addObserver(self, selector: #selector(presentationChanged(_:)), name: name, object: observed)
+      }
+    }
     reevaluateReady()
   }
 
+  @objc private func presentationChanged(_ note: Notification) {
+    guard let window, let host = intendedHost, let session, session.liveViewHost === host,
+          superview === host, host.window === window,
+          (note.object as? UIWindow) === window ||
+            (window.windowScene != nil && (note.object as? UIScene) === window.windowScene)
+    else { return }
+    if note.name == UIWindow.didResignKeyNotification || note.name == UIScene.willDeactivateNotification {
+      session.controlViewDetached(session.viewCallbackOwner)
+    } else {
+      reevaluateReady()
+    }
+  }
+
+  func canAcceptControl(for host: AppShareMirrorView) -> Bool {
+    guard intendedHost === host, superview === host, let window,
+          host.window === window, window.isKeyWindow,
+          window.windowScene?.activationState == .foregroundActive,
+          bounds.width > 0, bounds.height > 0, host.bounds.width > 0, host.bounds.height > 0,
+          pictureLayer.contents != nil, window.bounds.intersects(convert(bounds, to: window))
+    else { return false }
+    var next: UIView? = self
+    while let view = next {
+      guard !view.isHidden, view.alpha > 0.01 else { return false }
+      if view === window { return true }
+      next = view.superview
+    }
+    return false
+  }
+
   func reevaluateReady() {
+    if let host = intendedHost, let session, session.liveViewHost === host,
+       !canAcceptControl(for: host), session.canPresentControl != nil {
+      session.controlViewDetached(session.viewCallbackOwner)
+    }
     guard let intendedHost, superview === intendedHost, let window,
       intendedHost.window === window, let liveAck,
       bounds.width > 0, bounds.height > 0,

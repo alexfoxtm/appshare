@@ -24,6 +24,7 @@ enum MirrorWireKind: Int {
   case keyframeRequest = 44 // out: this picture was interrupted, send a keyframe
   case windowPicker = 202 // out: ask for / choose from the window list
   case viewerModeRequest = 216 // out: a display request or a Mac-approved window request
+  case terminalSession = 210 // in/out: the Mac Terminal attachment's frames
 }
 
 /// Ordinary screen catalogs tolerate new keys. The negotiated window
@@ -52,6 +53,9 @@ struct MirrorWindowList: Decodable {
   var scopedWindow: Bool?
   let isPreOfferWaitingList: Bool
   let isEmptyModeOffer: Bool
+  // The Desktop, not a window and not the idle placeholder: the control
+  // consent path is a whole-display path only.
+  let isDesktopActive: Bool
 
   let launchID: String?
 
@@ -76,6 +80,8 @@ struct MirrorWindowList: Decodable {
     locked = try fields.decodeIfPresent(Bool.self, forKey: .locked)
     offConsole = try fields.decodeIfPresent(Bool.self, forKey: .offConsole)
     scopedWindow = try fields.decodeIfPresent(Bool.self, forKey: .scopedWindow)
+    isDesktopActive =
+      (try? fields.decode([String: [String: String]].self, forKey: .active)) == ["desktop": [:]]
 
     // Before Hello the host omits viewerModes and encodes StreamSource.none.
     // Explicit nulls and a missing or malformed source are not that catalog.
@@ -163,6 +169,14 @@ struct MirrorViewerModeState: Decodable, Equatable {
   var note: String?
   var mirror: MirrorMirrorGrant?
   var singleWindow: SingleWindow?
+  /// Presence-only marker for a sibling Terminal approval. The Mirror
+  /// control path is one feature: a catalog carrying this is mixed and is
+  /// refused whole rather than read for its Mirror half.
+  var terminalConsent: PresentMarker?
+
+  struct PresentMarker: Decodable, Equatable {
+    init(from decoder: Decoder) throws {}
+  }
 
   struct SingleWindow: Decodable, Equatable {
     enum Phase: String, Decodable { case offered, pending, granted }
@@ -195,6 +209,9 @@ struct MirrorMirrorGrant: Decodable, Equatable {
   /// The capture's identity, stable across offer and input changes.
   var pictureScope: String?
   var automaticControl: Bool?
+  /// Mac 331: the approval state for input on this display. Absent from an
+  /// older Mac, which therefore never offers control.
+  var controlConsent: MirrorControlConsent?
 
   static let maxDisplays = 32
   static let zeroUUID = "00000000-0000-0000-0000-000000000000"
@@ -223,10 +240,15 @@ struct MirrorMirrorGrant: Decodable, Equatable {
       && Set(ids).count == ids.count
       && ids.contains(display)
       && ids.allSatisfy(Self.isNonzeroUUID)
-      && (controlScope.map { canControl && Self.isLowercaseUUID($0) } ?? true)
+      // The input scope is a fresh nonzero identity, never the display it
+      // types into and never the picture it rides on.
+      && (controlScope.map {
+        canControl && Self.isNonzeroUUID($0) && $0 != display
+      } ?? true)
       && (pictureScope.map {
         Self.isNonzeroUUID($0) && $0 != controlScope && !ids.contains($0)
       } ?? true)
+      && (controlConsent?.agrees(controlScope: controlScope, pictureScope: pictureScope) ?? true)
   }
 }
 
@@ -238,6 +260,9 @@ struct MirrorViewerModeRequest: Encodable, Equatable {
   var display: String?
   var control: Bool?
   var singleWindow: Int?
+  /// Mac 331: present only on one deliberate control ask, always `1`. An
+  /// older parser ignores it and stays view-only because `control` is false.
+  var mirrorControlConsent: Int?
 }
 
 /// Composes the kind 216 a screen share sends, or nil when this list does not
@@ -361,19 +386,22 @@ func mirrorViewportMessage(
   )
 }
 
-/// A touch aimed at the Mac, encoded as the host's `InputEvent` (kind 8).
-/// Positions and deltas are fractions of the streamed frame (0…1), so the
-/// host maps them onto the source wherever the Mac window sits (`Input.swift`).
-/// The JSON matches the host decoder exactly: `{"pointer":{"_0":action,…}}`
-/// and `{"scroll":{"x":…,"y":…,"dx":…,"dy":…}}`. A tap is leftDown + leftUp;
-/// a hold sends nothing new — the down stays held. A later round binds the
-/// offer-driven cases (text, key, gestures); pointer and scroll are fixed.
+/// A touch, key or text aimed at the Mac, encoded as the host's `InputEvent`
+/// (kind 8). Positions and deltas are fractions of the streamed frame (0…1),
+/// so the host maps them onto the source wherever the Mac window sits
+/// (`Input.swift`). Every event is stamped with the input scope the Mac
+/// granted (`scopedWindowSwitch`); without one nothing is encoded. The JSON
+/// matches the host decoder exactly: `{"pointer":{"_0":action,…}}`,
+/// `{"scroll":{"x":…,"y":…,"dx":…,"dy":…}}`, `{"text":{"_0":"…"}}` and
+/// `{"key":{"hidUsage":…,"down":…,"modifiers":…}}`.
 enum MirrorInput: Encodable {
   case pointer(action: String, x: Double, y: Double)
   case scroll(x: Double, y: Double, dx: Double, dy: Double)
+  case text(String)
+  case key(hidUsage: UInt32, down: Bool, modifiers: UInt32)
 
   private enum CaseKey: String, CodingKey {
-    case pointer, scroll
+    case pointer, scroll, text, key
   }
 
   private enum PointerKey: String, CodingKey {
@@ -383,6 +411,14 @@ enum MirrorInput: Encodable {
 
   private enum ScrollKey: String, CodingKey {
     case x, y, dx, dy
+  }
+
+  private enum TextKey: String, CodingKey {
+    case value = "_0"
+  }
+
+  private enum KeyKey: String, CodingKey {
+    case hidUsage, down, modifiers
   }
 
   func encode(to encoder: Encoder) throws {
@@ -399,11 +435,52 @@ enum MirrorInput: Encodable {
       try inner.encode(y, forKey: .y)
       try inner.encode(dx, forKey: .dx)
       try inner.encode(dy, forKey: .dy)
+    case let .text(text):
+      var inner = outer.nestedContainer(keyedBy: TextKey.self, forKey: .text)
+      try inner.encode(text, forKey: .value)
+    case let .key(hidUsage, down, modifiers):
+      var inner = outer.nestedContainer(keyedBy: KeyKey.self, forKey: .key)
+      try inner.encode(hidUsage, forKey: .hidUsage)
+      try inner.encode(down, forKey: .down)
+      try inner.encode(modifiers, forKey: .modifiers)
     }
   }
 
-  func payload() -> Data? {
-    try? JSONEncoder().encode(self)
+  /// One scoped InputEvent. The stamp is the input scope C, never a picture,
+  /// request or window grant; a missing or malformed scope encodes nothing.
+  func payload(scopedWindowSwitch: String) -> Data? {
+    guard isBounded, MirrorMirrorGrant.isNonzeroUUID(scopedWindowSwitch) else { return nil }
+    return try? JSONEncoder().encode(
+      ScopedInput(event: self, scopedWindowSwitch: scopedWindowSwitch))
+  }
+
+  /// Defense in depth behind the view: a coordinate is a frame fraction and
+  /// every number is finite. Text stays one bounded commit.
+  private var isBounded: Bool {
+    switch self {
+    case let .pointer(_, x, y):
+      return x.isFinite && y.isFinite && (0...1).contains(x) && (0...1).contains(y)
+    case let .scroll(x, y, dx, dy):
+      return x.isFinite && y.isFinite && (0...1).contains(x) && (0...1).contains(y)
+        && dx.isFinite && dy.isFinite
+    case let .text(text):
+      return text.utf8.count <= 64 << 10
+    case .key:
+      return true
+    }
+  }
+}
+
+private struct ScopedInput: Encodable {
+  let event: MirrorInput
+  let scopedWindowSwitch: String
+
+  private enum CodingKeys: String, CodingKey { case scopedWindowSwitch }
+
+  func encode(to encoder: Encoder) throws {
+    try event.encode(to: encoder)
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(scopedWindowSwitch, forKey: .scopedWindowSwitch)
   }
 }
 
@@ -455,6 +532,22 @@ struct MirrorHomeSelection: Sendable {
   let current: @Sendable () -> Bool
   let observe: @Sendable (@escaping @Sendable () -> Void) -> (@Sendable () -> Void)?
   let removed: @Sendable () -> Void
+  /// The ticket is an authoritative saved Wi-Fi row of the installed Home
+  /// binding, not a network or legacy projection that can carry a revision.
+  let savedWiFi: @Sendable () -> Bool
+
+  init(
+    revision: String, current: @escaping @Sendable () -> Bool,
+    observe: @escaping @Sendable (@escaping @Sendable () -> Void) -> (@Sendable () -> Void)?,
+    removed: @escaping @Sendable () -> Void,
+    savedWiFi: @escaping @Sendable () -> Bool = { true }
+  ) {
+    self.revision = revision
+    self.current = current
+    self.observe = observe
+    self.removed = removed
+    self.savedWiFi = savedWiFi
+  }
 }
 
 @MainActor
@@ -485,6 +578,10 @@ struct MirrorGoodbye {
 protocol MirrorFrameDecoder: AnyObject {
   /// The latest decoded picture's stream size in pixels. Nil: draw nothing.
   var pictureSize: MirrorGeometry.Size? { get }
+  /// Monotonic admission counter: a frame admitted after a captured value
+  /// carries a sequence at or above it. The control writer uses it as the
+  /// local fence so a delayed pre-approval pixel can never arm input.
+  var admissionSequence: UInt64 { get }
   /// Feed one kind 0/1 payload. True when a frame came out of it.
   func decode(_ data: Data, kind: MirrorWireKind) -> Bool
   /// A later frame of the same share changed size. Not readiness: the view
@@ -499,6 +596,7 @@ protocol MirrorFrameDecoder: AnyObject {
 /// model is testable end to end before the decoder lands.
 final class UnavailableFrameDecoder: MirrorFrameDecoder {
   var pictureSize: MirrorGeometry.Size? { nil }
+  var admissionSequence: UInt64 { 0 }
   var onPictureSizeChanged: ((MirrorGeometry.Size) -> Void)? {
     get { nil } set {}
   }

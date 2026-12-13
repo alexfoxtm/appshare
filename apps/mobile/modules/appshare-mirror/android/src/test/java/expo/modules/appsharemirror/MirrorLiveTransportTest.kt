@@ -312,11 +312,28 @@ class MirrorLiveTransportTest {
     }
   }
 
+  @Test
+  fun terminalLinkRejectsGeneralMetadataKinds() = runBlocking {
+    for (kind in listOf(MirrorWireKind.HOST_SETTINGS.value, MirrorWireKind.MAC_INFO.value)) {
+      Peer().use { peer ->
+        val closed = CompletableDeferred<MirrorGoodbye>()
+        val link = transport(peer, channel = MirrorLiveChannel.TERMINAL)
+          .open("paired", 9, { error("unexpected packet") }, { closed.complete(it) })
+        checkHello(peer)
+        peer.send(header(kind, 0, 2) + byteArrayOf(1, 2))
+        withTimeout(2_000) { closed.await() }
+        peer.expectClosed()
+        link.close()
+      }
+    }
+  }
+
   private fun transport(
     peer: Peer,
     writeMillis: Long = 1_000,
     pictureSink: MirrorLivePictureSink? = null,
     beforeAbort: () -> Unit = {},
+    channel: MirrorLiveChannel = MirrorLiveChannel.MIRROR,
   ) =
     MirrorLiveTransport(
       MirrorLocalDialer { id, deadline ->
@@ -326,6 +343,7 @@ class MirrorLiveTransportTest {
       },
       MirrorNegotiatedHello(appVersion = "0.7", protocolVersion = 1), pictureSink,
       writeTimeoutMillis = writeMillis,
+      channel = channel,
     )
 
   private fun checkHello(peer: Peer) {

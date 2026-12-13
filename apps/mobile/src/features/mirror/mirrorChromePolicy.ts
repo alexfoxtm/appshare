@@ -10,7 +10,8 @@ export type ChromeHoldKey =
   | "routeConfirm"
   | "disconnecting"
   | "focus"
-  | "screenReader";
+  | "screenReader"
+  | "zoom";
 
 /** The opening or component that owns one hold; a stale owner cannot release another. */
 export type ChromeHoldOwner = string | number;

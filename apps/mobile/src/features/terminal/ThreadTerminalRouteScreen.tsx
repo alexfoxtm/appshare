@@ -1,5 +1,4 @@
 import * as Dialog from "../../components/ui/Dialog";
-import { useFormattingLocale } from "../../i18n/formattingLocale";
 import { m } from "../../i18n/messages";
 import {
   AuthTerminalReadScope,
@@ -27,17 +26,14 @@ import { hasNativeTerminalSurface, supportsNativeTerminalOutput } from "./native
 import * as Clipboard from "expo-clipboard";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
-import {
-  KeyboardController,
-  KeyboardStickyView,
-  useKeyboardState,
-} from "react-native-keyboard-controller";
+import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
 
 import {
-  ComposerToolbarButton,
-  ComposerToolbarRow,
-  ComposerToolbarScroller,
-} from "../../components/ComposerToolbar";
+  TerminalAccessory,
+  TERMINAL_ACCESSORY_HEIGHT,
+  type TerminalToolbarAction,
+  useTerminalFontMenu,
+} from "./TerminalAccessory";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { LoadingScreen } from "../../components/LoadingScreen";
@@ -53,12 +49,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { uuidv4 } from "../../lib/uuid";
 import { useServerConfigs } from "../../state/entities";
 import { useConnectionsReady } from "../../state/workspace";
-import {
-  MAX_TERMINAL_FONT_SIZE,
-  MIN_TERMINAL_FONT_SIZE,
-  TERMINAL_FONT_SIZE_STEP,
-  stepTerminalFontSize,
-} from "../../lib/appearancePreferences";
+import { stepTerminalFontSize } from "../../lib/appearancePreferences";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import {
   useAttachedTerminalSession,
@@ -113,11 +104,7 @@ function TerminalHeader(props: {
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
-  const locale = useFormattingLocale();
-  const fontSizeFormat = new Intl.NumberFormat(locale, {
-    minimumFractionDigits: 1,
-    maximumFractionDigits: 1,
-  });
+  const fontMenu = useTerminalFontMenu(props);
   return (
     <AppBar
       title={gt({ context: "screen title" })`Terminal`}
@@ -150,40 +137,7 @@ function TerminalHeader(props: {
                 icon: "terminal",
                 status: getTerminalStatusLabel(props.status, resolveMessage),
                 items: [
-                  {
-                    id: "text-size",
-                    title: gt`Text size`,
-                    icon: "textformat.size",
-                    inline: true,
-                    items: [
-                      {
-                        id: "font-decrease",
-                        title: gt`A- ${{
-                          size: fontSizeFormat.format(
-                            Math.max(
-                              MIN_TERMINAL_FONT_SIZE,
-                              props.fontSize - TERMINAL_FONT_SIZE_STEP,
-                            ),
-                          ),
-                        }} pt`,
-                        disabled: props.fontSize <= MIN_TERMINAL_FONT_SIZE,
-                        onPress: props.onDecreaseFontSize,
-                      },
-                      {
-                        id: "font-increase",
-                        title: gt`A+ ${{
-                          size: fontSizeFormat.format(
-                            Math.min(
-                              MAX_TERMINAL_FONT_SIZE,
-                              props.fontSize + TERMINAL_FONT_SIZE_STEP,
-                            ),
-                          ),
-                        }} pt`,
-                        disabled: props.fontSize >= MAX_TERMINAL_FONT_SIZE,
-                        onPress: props.onIncreaseFontSize,
-                      },
-                    ],
-                  },
+                  fontMenu,
                   ...props.sessions.map((session) => ({
                     id: `terminal-session:${session.terminalId}`,
                     title: session.displayLabel,
@@ -224,12 +178,6 @@ function TerminalHeader(props: {
 
 const DEFAULT_TERMINAL_COLS = 80;
 const DEFAULT_TERMINAL_ROWS = 24;
-const TERMINAL_ACCESSORY_VERTICAL_PADDING = 4;
-const TERMINAL_ACCESSORY_BORDER_WIDTH = 1;
-const TERMINAL_ACCESSORY_HEIGHT =
-  (Platform.OS === "android" ? 48 : 44) +
-  TERMINAL_ACCESSORY_VERTICAL_PADDING * 2 +
-  TERMINAL_ACCESSORY_BORDER_WIDTH;
 const SHOWCASE_ENABLED = process.env.EXPO_PUBLIC_SHOWCASE === "1";
 
 class TerminalClipboardReadError extends Schema.TaggedError<TerminalClipboardReadError>()(
@@ -240,16 +188,6 @@ class TerminalClipboardReadError extends Schema.TaggedError<TerminalClipboardRea
     return `Failed to read the clipboard for a paste into terminal ${this.terminalId}.`;
   }
 }
-
-type TerminalToolbarAction =
-  | { readonly kind: "send"; readonly key: string; readonly label: string; readonly data: string }
-  | { readonly kind: "clear"; readonly key: string; readonly label: string }
-  | {
-      readonly kind: "modifier";
-      readonly key: string;
-      readonly label: string;
-      readonly modifier: PendingModifier;
-    };
 
 function firstRouteParam(value: string | string[] | undefined): string | null {
   const first = Array.isArray(value) ? value[0] : value;
@@ -594,33 +532,6 @@ function ThreadTerminal(props: {
 
   const terminalTheme = getMobileTerminalTheme(themeId, appearanceScheme);
   const headerSubtitle = selectedThreadProject?.title ?? "";
-  const terminalToolbarActions = useMemo<ReadonlyArray<TerminalToolbarAction>>(() => {
-    const modifierActions: ReadonlyArray<TerminalToolbarAction> =
-      hostPlatform === "mac"
-        ? [
-            { kind: "modifier", key: "cmd", label: "cmd", modifier: "meta" },
-            { kind: "modifier", key: "ctrl", label: "ctrl", modifier: "ctrl" },
-          ]
-        : [
-            { kind: "modifier", key: "ctrl", label: "ctrl", modifier: "ctrl" },
-            { kind: "modifier", key: "alt", label: "alt", modifier: "meta" },
-          ];
-
-    return [
-      { kind: "send", key: "up", label: "↑", data: "\u001b[A" },
-      { kind: "send", key: "down", label: "↓", data: "\u001b[B" },
-      { kind: "send", key: "left", label: "←", data: "\u001b[D" },
-      { kind: "send", key: "right", label: "→", data: "\u001b[C" },
-      { kind: "send", key: "esc", label: "esc", data: "\u001b" },
-      ...modifierActions,
-      { kind: "send", key: "tab", label: "tab", data: "\t" },
-      { kind: "clear", key: "clear", label: "clear" },
-      { kind: "send", key: "tilde", label: "~", data: "~" },
-      { kind: "send", key: "pipe", label: "|", data: "|" },
-      { kind: "send", key: "slash", label: "/", data: "/" },
-      { kind: "send", key: "dash", label: "-", data: "-" },
-    ];
-  }, [hostPlatform]);
   const isKeyboardVisible = useKeyboardState((state) => state.isVisible);
   const keyboardHeight = useKeyboardState((state) => state.height);
   const keyboardShowEpoch = useSyncExternalStore(subscribeKeyboardShowing, getKeyboardShowEpoch);
@@ -1060,65 +971,14 @@ function ThreadTerminal(props: {
                 </Pressable>
               ) : null}
               {isAccessoryVisible ? (
-                <KeyboardStickyView
-                  style={{ position: "absolute", bottom: 0, left: 0, right: 0 }}
-                  offset={{ closed: 0, opened: 0 }}
-                >
-                  <View
-                    className="border-t"
-                    style={{
-                      backgroundColor: terminalTheme.background,
-                      borderTopColor: terminalTheme.border,
-                      minHeight: TERMINAL_ACCESSORY_HEIGHT,
-                    }}
-                  >
-                    <ComposerToolbarRow
-                      paddingBottom={TERMINAL_ACCESSORY_VERTICAL_PADDING}
-                      paddingHorizontal={8}
-                      paddingTop={TERMINAL_ACCESSORY_VERTICAL_PADDING}
-                    >
-                      <ComposerToolbarScroller
-                        contentPaddingRight={2}
-                        fadeOpaque={terminalTheme.background}
-                        fadeTransparent={`${terminalTheme.background}00`}
-                      >
-                        {terminalToolbarActions.map((action) => {
-                          const active =
-                            action.kind === "modifier" && pendingModifier === action.modifier;
-
-                          return (
-                            <ComposerToolbarButton
-                              key={action.key}
-                              active={active}
-                              label={action.label}
-                              maxWidth={120}
-                              minWidth={action.label.length > 1 ? 56 : 44}
-                              onPress={() => handleToolbarActionPress(action)}
-                              showChevron={false}
-                              textTransform={
-                                action.kind === "modifier" || action.kind === "clear"
-                                  ? "uppercase"
-                                  : "none"
-                              }
-                            />
-                          );
-                        })}
-                      </ComposerToolbarScroller>
-                      <ComposerToolbarButton
-                        accessibilityLabel={gt({ context: "verb" })`Paste`}
-                        icon={{ ios: "doc.on.clipboard", android: "content_paste" }}
-                        onPress={() => handlePaste(Clipboard.getStringAsync)}
-                        showChevron={false}
-                      />
-                      <ComposerToolbarButton
-                        accessibilityLabel={gt`Dismiss keyboard`}
-                        icon={{ ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }}
-                        onPress={handleDismissKeyboard}
-                        showChevron={false}
-                      />
-                    </ComposerToolbarRow>
-                  </View>
-                </KeyboardStickyView>
+                <TerminalAccessory
+                  hostPlatform={hostPlatform}
+                  terminalTheme={terminalTheme}
+                  pendingModifier={pendingModifier}
+                  onPress={handleToolbarActionPress}
+                  onPaste={() => handlePaste(Clipboard.getStringAsync)}
+                  onDismiss={handleDismissKeyboard}
+                />
               ) : canOperateTerminal && !isKeyboardVisible && Platform.OS !== "android" ? (
                 <Pressable
                   accessibilityLabel={gt`Show keyboard`}

@@ -30,10 +30,6 @@ const nativeGetMacs = nativeAppShareNetwork?.getMacs?.bind(nativeAppShareNetwork
 
 export const appShareBridge = AppShareConnection.bridgeFromNative(nativeAppShareNetwork);
 
-/** The native pairing screen is offered only when the module exposes it and its switch is on. */
-export const isAppSharePairingAvailable = (): boolean =>
-  AppShareConnection.pairingAvailable(nativeAppShareNetwork);
-
 const layerAppShare = AppShareConnection.layerFromNative({
   engine: nativeAppShareNetwork,
   link: appShareLink(),

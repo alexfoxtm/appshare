@@ -61,6 +61,14 @@ export type CloseReason =
 export type Display = { id: string; name: string };
 
 /**
+ * The Mac's remote-control consent for the shown display. `available` means
+ * the Mac offers to be asked; `pending` means a request awaits the Mac prompt
+ * (or the post-grant frame); `active` means the Mac granted control and the
+ * native surface acknowledged it. JS never sees the grant itself.
+ */
+export type ControlState = "available" | "pending" | "active";
+
+/**
  * The shown display's desktops as the host publishes them (Mirror Spaces).
  *
  * `revision` is the host's opaque lowercase-UUID generation for one published
@@ -103,6 +111,29 @@ export type Sources = {
     displays: Display[];
     currentDisplayId?: string;
     canControl: boolean;
+    /**
+     * The Mac's control consent for the shown display. Absent when the host
+     * does not offer control; never synthesized by the client. The Sources
+     * event is authoritative: a successful request call is not a grant.
+     */
+    controlState?: ControlState;
+    /**
+     * Local presentation revision, the sibling of `controlState`. A canonical
+     * lowercase UUID minted by the client for one visible offer and exactly
+     * one ask/decision cycle; it is stable across duplicates and the offer's
+     * own available → pending → active transitions (including Cancel/Stop)
+     * and is replaced after denial, withdrawal, timeout or a new offer. It is
+     * not a credential, permission or wire identity. Native validates it
+     * against the serial context before admitting an action.
+     */
+    controlRevision?: string;
+    /**
+     * Whether the live keyboard responder belongs to this control grant.
+     * Published by the native side with the same Sources event; absent when
+     * the host does not report it. JS never infers it from the IME height, so
+     * a hardware keyboard still reports true.
+     */
+    controlKeyboard?: boolean;
     /**
      * The host's Spaces offer for the shown display. Absent from a host that
      * does not publish them; never synthesized by the client.
