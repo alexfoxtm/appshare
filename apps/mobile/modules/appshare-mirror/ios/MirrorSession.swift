@@ -156,6 +156,18 @@ final class MirrorSession {
   private var link: (any MirrorLink)?
   private var transportTurn: Task<Result<[String: String], MirrorModuleError>, Never>?
   private var wireTurn: Task<Void, Never>?
+  // Reconnect owner: one retry window per drop until a stable link resets it.
+  private var retryAttempt = 0
+  private var retryBudget = 0
+  private var retryClose: Task<Void, Never>?
+  private var retryCancel: (() -> Void)?
+  private var stableCancel: (() -> Void)?
+  private var stopRequested = false
+  var reconnect = MirrorReconnectPolicy()
+  /// Fences late callbacks from an attempt retired inside the same retry window.
+  private var openGeneration = 0
+  /// Deterministic test seam for the backoff and stable timers.
+  private let retrySchedule: (Duration, @escaping @MainActor () -> Void) -> (() -> Void)
   private var shareGeneration = 0
   private var frameId = 0
   private var pendingShare: PendingShare?
@@ -178,12 +190,20 @@ final class MirrorSession {
   init(
     decoder: MirrorFrameDecoder = UnavailableFrameDecoder(), viewOnly: Bool = false,
     singleWindowVersion: Int = 2,
-    offerNow: @escaping () -> ContinuousClock.Instant = { .now }
+    offerNow: @escaping () -> ContinuousClock.Instant = { .now },
+    retrySchedule: @escaping (Duration, @escaping @MainActor () -> Void) -> (() -> Void) = { delay, fire in
+      let task = Task { @MainActor in
+        try? await Task.sleep(for: delay)
+        if !Task.isCancelled { fire() }
+      }
+      return { task.cancel() }
+    }
   ) {
     self.decoder = decoder
     self.viewOnly = viewOnly
     self.singleWindowVersion = singleWindowVersion
     self.offerNow = offerNow
+    self.retrySchedule = retrySchedule
   }
 
   nonisolated func isCurrent(owner: Int) -> Bool {
@@ -403,13 +423,24 @@ final class MirrorSession {
 
   private func beginConnect(
     macId: String, macName: String, admission: MirrorModuleLifecycle.Admission?, routeAttempt: String?,
-    selection: MirrorHomeSelection? = nil
+    selection: MirrorHomeSelection? = nil, retrying: Bool = false
   ) throws -> Task<Result<[String: String], MirrorModuleError>, Never> {
     guard let transport else { throw MirrorModuleError.notConnected }
     if let failure = admission?.failure { throw failure }
-    let owner = advanceEpoch(admission: admission, routeAttempt: routeAttempt)
-    closing = false
-    _ = retireConnection(error: .cancelled)
+    let owner: Int
+    if retrying {
+      // The retry window already advanced the epoch and retired the old link.
+      owner = connectEpoch
+      closing = false
+    } else {
+      owner = advanceEpoch(admission: admission, routeAttempt: routeAttempt)
+      closing = false
+      stopRequested = false
+      cancelRetry()
+      retryAttempt = 0
+      retryBudget = 0
+      _ = retireConnection(error: .cancelled)
+    }
     if let selection {
       connectionOwner.withLock { $0.selection = selection }
       guard let remove = selection.observe({ [weak self] in
@@ -417,34 +448,45 @@ final class MirrorSession {
       }) else { throw MirrorModuleError.homeRouteUnavailable }
       unwatchLive = remove
     }
-    let opening = Connection.connecting(macId: macId)
-    if connection == opening { onConnection?(opening) }
-    else { connection = opening }
+    if !retrying {
+      let opening = Connection.connecting(macId: macId)
+      if connection == opening { onConnection?(opening) }
+      else { connection = opening }
+    }
     let previous = transportTurn
     let turn = Task { @MainActor in
       _ = await previous?.value
-      return await self.open(transport, owner: owner, admission: admission, macId: macId, macName: macName)
+      return await self.open(
+        transport, owner: owner, admission: admission, macId: macId, macName: macName, retrying: retrying)
     }
     transportTurn = turn
     return turn
   }
 
   private func open(
-    _ transport: any MirrorTransport, owner: Int, admission: MirrorModuleLifecycle.Admission?, macId: String, macName: String
+    _ transport: any MirrorTransport, owner: Int, admission: MirrorModuleLifecycle.Admission?, macId: String, macName: String,
+    retrying: Bool = false
   ) async -> Result<[String: String], MirrorModuleError> {
     guard connectEpoch == owner else { return .failure(admission?.failure ?? .superseded) }
+    openGeneration += 1
+    let generation = openGeneration
     do {
       if let failure = admission?.failure { throw failure }
       let onMessage: @MainActor (MirrorInbound) -> Void = { [weak self] inbound in
-        guard inbound.owner == owner, admission?.failure == nil else { return }
-        self?.receive(inbound)
+        guard let self, inbound.owner == owner, admission?.failure == nil,
+          self.openGeneration == generation
+        else { return }
+        self.receive(inbound)
       }
       let onClose: @MainActor (MirrorGoodbye) -> Void = { [weak self] goodbye in
+        guard let self, self.openGeneration == generation else { return }
         if let failure = admission?.failure {
-          self?.closeConnection(
+          self.closeConnection(
             expectedEpoch: owner, reason: failure.connectionReason, message: failure.message, error: failure)
+        } else if goodbye.mayReconnect, !self.stopRequested {
+          self.closeForRetry(expectedEpoch: owner, macId: macId, macName: macName)
         } else {
-          self?.closeConnection(expectedEpoch: owner, reason: "networkLost", message: goodbye.message)
+          self.closeConnection(expectedEpoch: owner, reason: "networkLost", message: goodbye.message)
         }
       }
       let selection = connectionOwner.withLock { $0.selection }
@@ -475,6 +517,7 @@ final class MirrorSession {
         offerWait = (deadline, timeout)
       }
       connection = .connected(macId: macId, macName: macName, route: "nearby")
+      if retrying { armStable() }
       // A selected Home route withholds its pre-open catalog, so admission is
       // the one publication: screen and window eligibility decided together.
       if isSelectedHomeRoute {
@@ -486,6 +529,11 @@ final class MirrorSession {
     } catch {
       guard connectEpoch == owner else { return .failure(admission?.failure ?? .superseded) }
       let failure = admission?.failure ?? MirrorModuleError.connectFailure(error)
+      if retrying {
+        // The retry owner decides: no epoch advance, no terminal publication here.
+        _ = retireConnection(error: failure)
+        return .failure(failure)
+      }
       let attempt = connectionOwner.withLock { $0.routeAttempt }
       releaseRouteGate(attempt)
       let retirement = advanceEpoch()
@@ -533,6 +581,8 @@ final class MirrorSession {
     error: MirrorModuleError = .cancelled, startOutcome: StartOutcome? = nil
   ) -> Task<Void, Never>? {
     guard !closing, expectedEpoch == nil || connectEpoch == expectedEpoch else { return nil }
+    if reason == "userDisconnected" { stopRequested = true }
+    cancelRetry()
     let macId: String
     switch connection {
     case let .connecting(id), let .connected(id, _, _), let .reconnecting(id, _): macId = id
@@ -596,6 +646,128 @@ final class MirrorSession {
     _ = onCapturePointerRelease?()
     if hadPicture { onShareEnded?() }
     return owned.map { owned in Task { @MainActor in await owned.close() } }
+  }
+
+  // MARK: - Reconnect owner
+
+  /// A host-authorized drop: keep the route token, admission and selection,
+  /// show Reconnecting(n), and dial once the old link closed.
+  private func closeForRetry(expectedEpoch: Int, macId: String, macName: String) {
+    guard !closing, connectEpoch == expectedEpoch else { return }
+    guard retryBudget < reconnect.maxAttempts else {
+      _ = closeConnection(expectedEpoch: expectedEpoch, reason: "networkLost")
+      return
+    }
+    let state = connectionOwner.withLock { $0 }
+    let epoch = advanceEpoch(admission: state.admission, routeAttempt: state.routeAttempt)
+    connectionOwner.withLock { $0.selection = state.selection }
+    retryBudget += 1
+    retryAttempt = retryBudget
+    let close = retireConnection(error: .cancelled)
+    connection = .reconnecting(macId: macId, attempt: retryAttempt)
+    retryClose = close
+    armRetry(epoch: epoch, macId: macId, macName: macName)
+  }
+
+  private func armRetry(epoch: Int, macId: String, macName: String) {
+    retryCancel?()
+    retryCancel = retrySchedule(reconnect.delay(retryAttempt)) { [weak self] in
+      guard let self else { return }
+      Task { @MainActor in await self.retryFired(epoch: epoch, macId: macId, macName: macName) }
+    }
+  }
+
+  private func retryFired(epoch: Int, macId: String, macName: String) async {
+    guard connectEpoch == epoch, retryGuardsHold() else {
+      finishRetry(epoch: epoch, failure: nil)
+      return
+    }
+    await retryClose?.value
+    guard connectEpoch == epoch, retryGuardsHold() else {
+      finishRetry(epoch: epoch, failure: nil)
+      return
+    }
+    let admission = connectionOwner.withLock { $0.admission }
+    let selection = connectionOwner.withLock { $0.selection }
+    let routeAttempt = connectionOwner.withLock { $0.routeAttempt }
+    do {
+      let turn = try beginConnect(
+        macId: macId, macName: macName, admission: admission, routeAttempt: routeAttempt,
+        selection: selection, retrying: true)
+      _ = try await turn.value.get()
+    } catch {
+      let failure = error as? MirrorModuleError ?? MirrorModuleError.connectFailure(error)
+      guard connectEpoch == epoch else { return }
+      if isRetryable(failure), retryAttempt < reconnect.maxAttempts, retryGuardsHold() {
+        retryBudget += 1
+        retryAttempt = retryBudget
+        connection = .reconnecting(macId: macId, attempt: retryAttempt)
+        armRetry(epoch: epoch, macId: macId, macName: macName)
+      } else {
+        finishRetry(epoch: epoch, failure: failure)
+      }
+    }
+  }
+
+  private func retryGuardsHold() -> Bool {
+    guard !stopRequested, !closing else { return false }
+    let state = connectionOwner.withLock { $0 }
+    if state.admission?.failure != nil { return false }
+    if state.selection?.current() == false { return false }
+    return true
+  }
+
+  private func isRetryable(_ failure: MirrorModuleError) -> Bool {
+    switch failure {
+    case .cancelled, .superseded, .notOffered, .offerExpired, .noPicture,
+      .homeIdentityUnavailable, .homePinMismatch, .homeProtocolMismatch,
+      .appBackgrounded, .moduleInactive, .moduleReplaced, .moduleDestroyed:
+      return false
+    default:
+      return true
+    }
+  }
+
+  private func armStable() {
+    stableCancel?()
+    stableCancel = retrySchedule(reconnect.stableAfter) { [weak self] in
+      self?.retryAttempt = 0
+      self?.retryBudget = 0
+    }
+  }
+
+  /// End the retry window: no timer survives, and Closed is the last event.
+  private func finishRetry(epoch: Int, failure: MirrorModuleError?) {
+    guard connectEpoch == epoch else { return }
+    let reason: String
+    let message: String?
+    if stopRequested {
+      reason = "userDisconnected"
+      message = nil
+    } else if let failure {
+      switch failure {
+      case .cancelled, .superseded:
+        reason = "userDisconnected"
+      case .homeRouteUnavailable, .homeRouteAmbiguous, .homeIdentityUnavailable,
+        .homePinMismatch, .homeProtocolMismatch:
+        reason = "refused"
+      default:
+        reason = "networkLost"
+      }
+      message = failure.message
+    } else {
+      reason = "networkLost"
+      message = nil
+    }
+    _ = closeConnection(expectedEpoch: epoch, reason: reason, message: message, error: failure ?? .cancelled)
+  }
+
+  private func cancelRetry() {
+    retryCancel?()
+    retryCancel = nil
+    stableCancel?()
+    stableCancel = nil
+    retryClose = nil
   }
 
   @discardableResult

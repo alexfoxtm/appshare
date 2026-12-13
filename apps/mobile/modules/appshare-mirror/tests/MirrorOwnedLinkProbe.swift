@@ -16,6 +16,33 @@ private final class Signal {
   }
 }
 
+/// Deterministic stand-in for MirrorSession's retry and stable timers.
+@MainActor
+private final class ManualRetryScheduler {
+  private var pending: (@MainActor () -> Void)?
+  private var generation = 0
+  private(set) var delays: [Duration] = []
+
+  func schedule(_ delay: Duration, _ fire: @escaping @MainActor () -> Void) -> () -> Void {
+    delays.append(delay)
+    generation += 1
+    let mine = generation
+    pending = fire
+    return { [weak self] in
+      guard let self, self.generation == mine else { return }
+      self.pending = nil
+    }
+  }
+
+  var isPending: Bool { pending != nil }
+
+  func fire() {
+    let action = pending
+    pending = nil
+    action?()
+  }
+}
+
 @MainActor
 private final class FakeLink: MirrorLink {
   let owner: Int
@@ -146,6 +173,107 @@ struct MirrorOwnedLinkProbe {
     session.transport = transport
     _ = try await session.connect(macId: "A", macName: "A")
     return (session, transport, transport.links[0])
+  }
+
+  private static func reconnecting() async throws -> (MirrorSession, FakeTransport, ManualRetryScheduler) {
+    let transport = FakeTransport()
+    let scheduler = ManualRetryScheduler()
+    let session = MirrorSession(retrySchedule: { delay, fire in scheduler.schedule(delay, fire) })
+    session.transport = transport
+    var policy = MirrorReconnectPolicy()
+    policy.delay = { _ in .seconds(1) }
+    session.reconnect = policy
+    _ = try await session.connect(macId: "A", macName: "A")
+    return (session, transport, scheduler)
+  }
+
+  private static func waitFor(
+    _ session: MirrorSession, _ match: @escaping @MainActor (MirrorSession.Connection) -> Bool
+  ) async {
+    if match(session.connection) { return }
+    let signal = Signal()
+    let previous = session.onConnection
+    session.onConnection = { connection in
+      previous?(connection)
+      if match(connection) { signal.fire() }
+    }
+    await signal.wait()
+    session.onConnection = previous
+  }
+
+  private static func isConnected(_ connection: MirrorSession.Connection) -> Bool {
+    if case .connected = connection { return true }
+    return false
+  }
+
+  private static func isClosed(_ connection: MirrorSession.Connection) -> Bool {
+    if case .closed = connection { return true }
+    return false
+  }
+
+  private static func retryRows() async throws {
+    // S9: a host-authorized goodbye starts exactly one retry.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      transport.links[0].goodbye(mayReconnect: true)
+      check(session.connection == .reconnecting(macId: "A", attempt: 1), "S9 publishes attempt 1")
+      check(transport.openCount == 1 && scheduler.isPending, "S9 waits for the backoff")
+      scheduler.fire()
+      await waitFor(session, isConnected)
+      check(transport.openCount == 2, "S9 one open per attempt")
+      check(session.connection == .connected(macId: "A", macName: "A", route: "nearby"), "S9 retry succeeds")
+    }
+
+    // S1: the old link closed before the replacement opened, and inherited no writes.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      transport.links[0].goodbye(mayReconnect: true)
+      scheduler.fire()
+      await waitFor(session, isConnected)
+      check(transport.closesAtOpen.count == 2 && transport.closesAtOpen[1] == [1],
+        "S1 old link closed before the next open")
+      check(transport.links[1].writes.isEmpty && transport.links[1].attempts.isEmpty,
+        "S1 replacement inherits nothing")
+    }
+
+    // S2: a failed attempt moves to attempt 2, and the second succeeds.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      transport.failNext = 1
+      transport.links[0].goodbye(mayReconnect: true)
+      scheduler.fire()
+      await waitFor(session) { $0 == .reconnecting(macId: "A", attempt: 2) }
+      check(scheduler.isPending, "S2 second backoff armed")
+      scheduler.fire()
+      await waitFor(session, isConnected)
+      check(transport.openCount == 3, "S2 three opens")
+    }
+
+    // S3: the cap ends in one terminal Closed, with no timer left.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      transport.failNext = 100
+      transport.links[0].goodbye(mayReconnect: true)
+      for attempt in 1...5 {
+        check(session.connection == .reconnecting(macId: "A", attempt: attempt), "S3 attempt \(attempt)")
+        scheduler.fire()
+        if attempt < 5 {
+          await waitFor(session) { $0 == .reconnecting(macId: "A", attempt: attempt + 1) }
+        }
+      }
+      await waitFor(session, isClosed)
+      check(!scheduler.isPending, "S3 no timer survives")
+      check(transport.openCount == 6, "S3 initial plus five retries")
+      if case let .closed(_, _, _, willRetry) = session.connection { check(!willRetry, "S3 terminal") }
+    }
+
+    // S8: the host said final, so nothing retries.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      transport.links[0].goodbye(mayReconnect: false)
+      await waitFor(session, isClosed)
+      check(!scheduler.isPending && transport.openCount == 1, "S8 no retry")
+    }
   }
 
   private static func viewportWidths(_ link: FakeLink) -> [Double] {
@@ -428,6 +556,7 @@ struct MirrorOwnedLinkProbe {
   }
 
   static func main() async throws {
+    try await retryRows()
     try await viewOnlyAdmission()
     try await viewOnlyRefusal()
     try await mainPath()
