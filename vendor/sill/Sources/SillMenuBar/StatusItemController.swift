@@ -232,7 +232,10 @@ enum MenuBuilder {
                     primary = compactShareActions(access: session.access,
                                                   readiness: LiveAppShareStatusPanel.readiness(for: model))
                     if primary.contains(where: { $0.action == .showSettingsTab(.permissions) }) {
-                        MenuBuilder.remove(from: &menu) { $0.action == .allowScreenRecording }
+                        // Top level only: the Permissions submenu row is the
+                        // only recovery for a denied grant and must survive
+                        // while its duplicate shortcut is removed.
+                        menu.removeAll { $0.action == .allowScreenRecording }
                     }
                 } else {
                     let choosing = !sharing && coordinator.windowChoiceInProgress
