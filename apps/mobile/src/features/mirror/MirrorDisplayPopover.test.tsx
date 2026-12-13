@@ -1,4 +1,4 @@
-import { act, type ReactNode, type RefObject } from "react";
+import { act, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -10,8 +10,52 @@ import type {
   WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { MirrorStage } from "./MirrorStage";
+import { deriveControlRail, derivePopoverSlot, type MirrorRect } from "./mirrorLayout.ts";
 
-const environment = vi.hoisted(() => ({ screenReader: true }));
+const environment = vi.hoisted(() => ({
+  screenReader: true,
+  window: { width: 390, height: 844 },
+  insets: { top: 0, left: 0, right: 0, bottom: 0 },
+  posture: null as {
+    orientation: "horizontal" | "vertical";
+    bent: boolean | null;
+    rect: { x: number; y: number; width: number; height: number };
+  } | null,
+}));
+
+/** RN style props as a DOM style object; only what the stage actually draws. */
+const domStyles = vi.hoisted(() => {
+  const flatten = (style: unknown): Record<string, unknown> | undefined => {
+    if (Array.isArray(style)) {
+      return style.reduce<Record<string, unknown>>(
+        (flat, entry) => Object.assign(flat, flatten(entry)),
+        {},
+      );
+    }
+    return style && typeof style === "object"
+      ? { ...(style as Record<string, unknown>) }
+      : undefined;
+  };
+  return {
+    toDom(style: unknown): Record<string, unknown> | undefined {
+      const flat = flatten(style);
+      if (flat === undefined) return undefined;
+      const { transform, ...rest } = flat;
+      if (Array.isArray(transform)) {
+        rest.transform = transform
+          .flatMap((entry) =>
+            Object.entries(entry as Record<string, number | string>).map(([key, value]) =>
+              key.startsWith("translate") && typeof value === "number"
+                ? `${key}(${value}px)`
+                : `${key}(${String(value)})`,
+            ),
+          )
+          .join(" ");
+      }
+      return rest;
+    },
+  };
+});
 
 const native = vi.hoisted(() => ({
   getConnectionState: vi.fn(),
@@ -37,6 +81,7 @@ const captured = vi.hoisted(() => ({
   announce: vi.fn(),
   measure: vi.fn<(callback: (x: number, y: number, w: number, h: number) => void) => void>(),
   viewport: null as ((viewport: Viewport) => void) | null,
+  capsule: { onHeight: null as ((height: number) => void) | null },
 }));
 
 let live = false;
@@ -84,12 +129,29 @@ vi.mock("expo", () => ({
 }));
 
 vi.mock("react-native", () => {
-  const Container = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
+  const View = ({ children, style }: { children?: ReactNode; style?: unknown }) => (
+    <div style={domStyles.toDom(style) as CSSProperties | undefined}>{children}</div>
+  );
+  // The stage's floating controls wrapper: the one rect the mounted checks read.
+  const AnimatedView = ({ children, style }: { children?: ReactNode; style?: unknown }) => (
+    <div data-animated-view style={domStyles.toDom(style) as CSSProperties | undefined}>
+      {children}
+    </div>
+  );
   return {
-    View: Container,
-    Animated: { View: Container },
-    ScrollView: ({ children, ref }: { children: ReactNode; ref?: RefObject<unknown> }) => (
+    View,
+    Animated: { View: AnimatedView },
+    ScrollView: ({
+      children,
+      ref,
+      style,
+    }: {
+      children: ReactNode;
+      ref?: RefObject<unknown>;
+      style?: unknown;
+    }) => (
       <div
+        style={domStyles.toDom(style) as CSSProperties | undefined}
         ref={(node) => {
           if (ref)
             ref.current = node && {
@@ -111,7 +173,7 @@ vi.mock("react-native", () => {
     },
     AppState: { addEventListener: () => ({ remove() {} }) },
     BackHandler: { addEventListener: () => ({ remove() {} }) },
-    useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
+    useWindowDimensions: () => ({ ...environment.window, fontScale: 1 }),
     Pressable: ({
       accessibilityLabel,
       accessibilityState,
@@ -119,6 +181,7 @@ vi.mock("react-native", () => {
       children,
       disabled,
       onPress,
+      style,
     }: {
       accessibilityLabel?: string;
       accessibilityState?: { selected?: boolean };
@@ -126,8 +189,10 @@ vi.mock("react-native", () => {
       children?: ReactNode | (() => ReactNode);
       disabled?: boolean;
       onPress?: () => void;
+      style?: unknown;
     }) => (
       <button
+        style={domStyles.toDom(style) as CSSProperties | undefined}
         ref={(node) => {
           if (ref) ref.current = node && { measureInWindow: captured.measure };
           if (node && onPress) captured.presses.set(node, onPress);
@@ -148,7 +213,7 @@ vi.mock("@react-navigation/native", () => {
   return { useNavigation: () => navigation };
 });
 vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 0, left: 0, right: 0, bottom: 0 }),
+  useSafeAreaInsets: () => environment.insets,
 }));
 const keyboard = vi.hoisted(() => ({ visible: false, height: 0 }));
 vi.mock("react-native-keyboard-controller", () => ({
@@ -176,7 +241,25 @@ vi.mock("../../components/ui/Button", () => ({
 }));
 vi.mock("../../components/ui/Dialog", () => ({ confirm: vi.fn() }));
 vi.mock("../../components/ui/GlassSurface", () => ({
-  GlassSurface: ({ children }: { children: ReactNode }) => children,
+  GlassSurface: ({
+    children,
+    style,
+    role,
+    accessibilityLabel,
+  }: {
+    children: ReactNode;
+    style?: unknown;
+    role?: string;
+    accessibilityLabel?: string;
+  }) => (
+    <div
+      role={role}
+      aria-label={accessibilityLabel}
+      style={domStyles.toDom(style) as CSSProperties | undefined}
+    >
+      {children}
+    </div>
+  ),
 }));
 vi.mock("../../components/ui/ListToggleRow", () => ({ ListToggleRow: () => null }));
 vi.mock("../../components/ui/OverlayPortal", () => ({
@@ -190,7 +273,7 @@ vi.mock("../../components/ui/Sheet", () => ({
 }));
 vi.mock("./useMirrorKeyboardLift", () => ({ useMirrorKeyboardLift: () => 0 }));
 vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
-vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => null }));
+vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => environment.posture }));
 vi.mock("./MirrorControlCapsule", () => ({
   MIRROR_CAPSULE_HEIGHT: 56,
   MIRROR_CAPSULE_IDLE_MS: 5_000,
@@ -202,27 +285,31 @@ vi.mock("./MirrorControlCapsule", () => ({
     disconnecting: boolean;
     keyboard?: { checked: boolean; disabled: boolean; onToggle: () => void };
     zoomSlot?: ReactNode;
-  }) => (
-    <div role="toolbar" aria-label="Mirror controls">
-      <button aria-label="Open display options" onClick={props.onOpenDisplay}>
-        {props.displayName}
-      </button>
-      {props.keyboard ? (
+    onHeight?: (height: number) => void;
+  }) => {
+    captured.capsule.onHeight = props.onHeight ?? null;
+    return (
+      <div role="toolbar" aria-label="Mirror controls">
+        <button aria-label="Open display options" onClick={props.onOpenDisplay}>
+          {props.displayName}
+        </button>
+        {props.keyboard ? (
+          <button
+            role="switch"
+            aria-label="Keyboard"
+            disabled={props.keyboard.disabled}
+            onClick={props.keyboard.onToggle}
+          />
+        ) : null}
+        {props.zoomSlot}
         <button
-          role="switch"
-          aria-label="Keyboard"
-          disabled={props.keyboard.disabled}
-          onClick={props.keyboard.onToggle}
+          aria-label="Disconnect"
+          disabled={props.disconnecting}
+          onClick={() => void props.disconnect()}
         />
-      ) : null}
-      {props.zoomSlot}
-      <button
-        aria-label="Disconnect"
-        disabled={props.disconnecting}
-        onClick={() => void props.disconnect()}
-      />
-    </div>
-  ),
+      </div>
+    );
+  },
   MirrorControlHandle: ({ onShow }: { onShow: () => void }) => (
     <button aria-label="Show controls" onClick={onShow} />
   ),
@@ -242,11 +329,21 @@ const offeredWindow: WindowOffer = {
   pageCount: 2,
 };
 
-async function openPopover() {
+type PopoverEnvironment = {
+  window?: { width: number; height: number };
+  insets?: { top: number; bottom: number; left: number; right: number };
+  posture?: (typeof environment)["posture"];
+};
+
+async function openPopover(options: PopoverEnvironment = {}) {
   vi.resetAllMocks();
   live = false;
   owner = "fixture-owner";
   captured.viewport = null;
+  captured.capsule.onHeight = null;
+  environment.window = options.window ?? { width: 390, height: 844 };
+  environment.insets = options.insets ?? { top: 0, left: 0, right: 0, bottom: 0 };
+  environment.posture = options.posture ?? null;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("expo", { getViewConfig: () => ({}) });
   native.getConnectionState.mockImplementation(async () =>
@@ -267,18 +364,28 @@ async function openPopover() {
   native.requestWindowChoices.mockResolvedValue(offeredWindow);
   const container = document.createElement("div");
   const root = createRoot(container);
-  await act(async () =>
-    root.render(
-      <MirrorStage
-        macId="fixture-mac"
-        revision="fixture-revision"
-        active
-        isRouteActive={() => true}
-        subscribeToRouteInactive={() => () => {}}
-        onClose={() => {}}
-      />,
-    ),
+  // Stable prop identities: a rerender must not resubscribe the native session.
+  const isRouteActive = () => true;
+  const routeInactive: { retire: (() => void) | null } = { retire: null };
+  const subscribeToRouteInactive = (retire: () => void) => {
+    routeInactive.retire = retire;
+    return () => {
+      routeInactive.retire = null;
+    };
+  };
+  const onClose = () => {};
+  // A fresh element every time: the mocks read the mutable environment at render.
+  const stage = () => (
+    <MirrorStage
+      macId="fixture-mac"
+      revision="fixture-revision"
+      active
+      isRouteActive={isRouteActive}
+      subscribeToRouteInactive={subscribeToRouteInactive}
+      onClose={onClose}
+    />
   );
+  await act(async () => root.render(stage()));
   const button = (label: string) =>
     container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
   const press = (label: string) => act(async () => button(label)!.click());
@@ -286,6 +393,15 @@ async function openPopover() {
   return {
     button,
     press,
+    async rerender() {
+      await act(async () => root.render(stage()));
+    },
+    /** The route loses focus: the same blur a navigation or backgrounding fires. */
+    async blur() {
+      await act(async () => routeInactive.retire?.());
+    },
+    controls: () => container.querySelector<HTMLElement>("[data-animated-view]"),
+    card: () => container.querySelector<HTMLElement>('[aria-label="Display options"]'),
     emit: (sources: Sources) => emit(sources),
     share: (state: ShareState) => share(state),
     emitViewport(viewport: Viewport) {
@@ -309,7 +425,8 @@ async function openPopover() {
     },
     container,
     callback: (label: string) => captured.presses.get(button(label)!)!,
-    sheet: () => container.querySelector('[role="dialog"]'),
+    // The Display card is also a dialog; the chooser sheet is the <section>.
+    sheet: () => container.querySelector('section[role="dialog"]'),
     reoffer() {
       emit({ ...available, window: { offered: false } });
       emit(available);
@@ -739,19 +856,155 @@ it("yields Keyboard and zoom to the Display card and tucks them together", async
   }
 });
 
-it("keeps the capsule reachable while the software keyboard is up", async () => {
+it("keeps the Display control reachable while typing after the idle timeout and a blur", async () => {
+  // Timers before mount: the tuck deadline is scheduled under the fake clock.
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
   keyboard.visible = true;
   keyboard.height = 300;
   try {
     await using ui = await openPopover();
-    vi.useFakeTimers();
-    try {
-      await act(async () => vi.advanceTimersByTime(5_000));
-      // The keyboard hold outranks the idle tuck: Hide stays one reach away.
-      expect(ui.button("Open display options")).not.toBeNull();
-    } finally {
-      vi.useRealTimers();
-    }
+    // The real capsule, without the Display card in its slot.
+    await ui.press("Close display options");
+    expect(ui.card()).toBeNull();
+    await act(async () => vi.advanceTimersByTime(5_000));
+    // The keyboard hold outranks the idle tuck: the Hide control stays.
+    expect(ui.button("Open display options")).not.toBeNull();
+    await ui.blur();
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("Open display options")).not.toBeNull();
+    const controls = ui.controls()!;
+    expect(
+      Number.parseFloat(controls.style.top) + Number.parseFloat(controls.style.maxHeight),
+    ).toBeLessThanOrEqual(844 - 300);
+  } finally {
+    environment.screenReader = true;
+    keyboard.visible = false;
+    keyboard.height = 0;
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the revealed tuck column and the Display card on one side of a book crease", async () => {
+  await using ui = await openPopover();
+  environment.window = { width: 393, height: 852 };
+  environment.posture = {
+    orientation: "vertical",
+    bent: true,
+    rect: { x: 315, y: 0, width: 8, height: 852 },
+  };
+  await ui.rerender();
+  const controls = ui.controls();
+  const card = ui.card();
+  expect(controls).not.toBeNull();
+  expect(card).not.toBeNull();
+  // The crease is x 315-323: either rect may sit left or right, never across.
+  for (const element of [controls!, card!]) {
+    const x = Number.parseFloat(element.style.left || "0");
+    const width = Number.parseFloat(element.style.width || "0");
+    expect(width).toBeGreaterThan(0);
+    expect(x + width <= 315 || x >= 323).toBe(true);
+  }
+});
+
+it("keeps an accessible Show controls handle when no card or sheet can open", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  try {
+    // 200x200 is narrower than the card and sheet minimums: the slot is null.
+    await using ui = await openPopover({ window: { width: 200, height: 200 } });
+    await ui.press("Open display options");
+    expect(ui.card()).toBeNull();
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("Show controls")).not.toBeNull();
+    const controls = ui.controls()!;
+    const rect = {
+      x: Number.parseFloat(controls.style.left || "0"),
+      y: Number.parseFloat(controls.style.top || "0"),
+      width: Number.parseFloat(controls.style.width || "0"),
+      height: Number.parseFloat(controls.style.maxHeight || controls.style.height || "0"),
+    };
+    // Reachable: the handle column stays inside the window.
+    expect(rect.x).toBeGreaterThanOrEqual(0);
+    expect(rect.y).toBeGreaterThanOrEqual(0);
+    expect(rect.x + rect.width).toBeLessThanOrEqual(200);
+    expect(rect.y + rect.height).toBeLessThanOrEqual(200);
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
+const overlaps = (a: MirrorRect, b: MirrorRect) =>
+  a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+it("clamps a stale rail to the IME-safe rect instead of drawing the card under the keyboard", () => {
+  // Window 393x852, safe bottom 34, IME 200: the keyboard starts at y652 and
+  // the visible rail is y584-640. A caller still holding the pre-IME rail at
+  // y750 must not anchor the card at y742 (750 - 8).
+  const staleRail: MirrorRect = { x: 16, y: 750, width: 361, height: 56 };
+  const keyboardTop = 852 - 200;
+  const slot = derivePopoverSlot({
+    window: { width: 393, height: 852 },
+    safeArea: { top: 0, bottom: 34, left: 0, right: 0 },
+    rail: staleRail,
+    // Stale bounds too: the pre-IME card area, which runs under the keyboard.
+    bounds: { x: 0, y: 0, width: 393, height: 750 },
+    keyboardHeight: 200,
+  });
+  expect(slot).not.toBeNull();
+  const rect = slot!.rect;
+  expect(rect.y + rect.height).toBe(keyboardTop);
+  expect(overlaps(rect, staleRail)).toBe(false);
+  expect(overlaps(rect, { x: 0, y: keyboardTop, width: 393, height: 200 })).toBe(false);
+});
+
+it("keeps a trackpad deck rect clear of the rail and the card (pure: the stage cannot pass one yet)", () => {
+  // MirrorStage hardcodes `inputDeck = null`, so there is no mounted seam; the
+  // pure planners are the only place a deck rect can be exercised.
+  const inputDeck: MirrorRect = { x: 700, y: 300, width: 60, height: 200 };
+  const rail = deriveControlRail({
+    window: { width: 1350, height: 900 },
+    safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+    hinge: { orientation: "vertical", bent: null, rect: { x: 674, y: 0, width: 8, height: 900 } },
+    keyboardHeight: 0,
+    pane: { x: 0, y: 0, width: 1350, height: 900 },
+    picture: null,
+    capsule: { height: 44, width: 400 },
+    inputDeck,
+  });
+  expect(rail.kind).toBe("rail");
+  if (rail.kind === "rail") expect(overlaps(rail.rect, inputDeck)).toBe(false);
+  expect(
+    derivePopoverSlot({
+      window: { width: 393, height: 852 },
+      safeArea: { top: 59, bottom: 34, left: 0, right: 0 },
+      rail: { x: 16, y: 750, width: 361, height: 56 },
+      inputDeck: { x: 0, y: 0, width: 393, height: 820 },
+    }),
+  ).toBeNull();
+});
+
+it("keeps the rail slot and the Display card above the software keyboard", async () => {
+  keyboard.visible = true;
+  keyboard.height = 240;
+  try {
+    await using ui = await openPopover({ window: { width: 920, height: 420 } });
+    // A wrapped capsule reports 240: the tuck column and the card follow it.
+    await act(async () => captured.capsule.onHeight?.(240));
+    const keyboardTop = 420 - 240;
+    const controls = ui.controls()!;
+    const card = ui.card()!;
+    expect(ui.toolbars()).toHaveLength(1);
+    expect(controls.style.top).toBe("8px");
+    expect(
+      Number.parseFloat(controls.style.top) + Number.parseFloat(controls.style.maxHeight),
+    ).toBeLessThanOrEqual(keyboardTop);
+    expect(
+      Number.parseFloat(card.style.top) + Number.parseFloat(card.style.maxHeight),
+    ).toBeLessThanOrEqual(keyboardTop);
   } finally {
     keyboard.visible = false;
     keyboard.height = 0;
