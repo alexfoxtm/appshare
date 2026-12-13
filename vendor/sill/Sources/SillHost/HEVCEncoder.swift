@@ -172,9 +172,8 @@ final class HEVCEncoder {
     static func acceleration(of session: VTCompressionSession) -> Bool? {
         var value: CFTypeRef?
         guard VTSessionCopyProperty(session, key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
-                                    allocator: nil, valueOut: &value) == noErr,
-              let number = value as? NSNumber else { return nil }
-        return number.boolValue
+                                    allocator: nil, valueOut: &value) == noErr else { return nil }
+        return EncoderIdentity.measured(value).measured
     }
 
     /// Records the measured identity, never the requested one. A quiet probe keeps no counter and

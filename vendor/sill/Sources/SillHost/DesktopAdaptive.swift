@@ -30,6 +30,29 @@ enum DesktopAdaptive {
         case fullCadence(Bool)
     }
 
+    /// What the capture should run: the opt-in toggle and the viewer ceiling.
+    struct Plan: Equatable {
+        var enabled: Bool
+        var viewerFPS: Int?
+    }
+
+    /// A committed start's re-application: the current plan, and the epoch it is addressed to.
+    struct Reapply: Equatable {
+        var scope: UUID
+        var plan: Plan
+    }
+
+    /// The CURRENT setting re-applied after a start commits, or nil when there is nothing: only a
+    /// real picture (the black placeholder has no gate), and only an epoch that is still the live
+    /// one (a superseded start's capture is gone). Addressed to that exact epoch, never the
+    /// nil-scope wildcard, which would reach another capture. A toggle re-ceilings the gate it
+    /// made; it never restarts capture.
+    static func reapply(scope: UUID?, live: UUID, placeholder: Bool,
+                        enabled: Bool, viewerFPS: Int?) -> Reapply? {
+        guard !placeholder, let scope, scope == live else { return nil }
+        return Reapply(scope: scope, plan: Plan(enabled: enabled, viewerFPS: viewerFPS))
+    }
+
     /// What `WindowCapture.configureAdaptive` does to a running capture. A toggle replaces the gate,
     /// flushing the pending picture first when it goes off; a viewport, a departure or a reset only
     /// moves the ceiling, so the pending picture keeps its trailing wake (and its hard hold cap).

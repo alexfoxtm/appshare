@@ -52,5 +52,39 @@ for step in off {
 }
 check(submitted == [0, 1], "turning the gate off hands over the pending picture, not just a deadline")
 
+// MARK: A change during the start's await
+
+// The start was configured while the toggle was off and no viewport had said a rate. During its
+// await for ScreenCaptureKit the toggle turned on and a 120 Hz viewport arrived.
+let epoch = UUID()
+let live: (enabled: Bool, viewerFPS: Int?) = (true, 120)
+check(DesktopAdaptive.reapply(scope: nil, live: epoch, placeholder: false,
+                              enabled: live.enabled, viewerFPS: live.viewerFPS) == nil,
+      "the nil-scope wildcard is never used for the re-application")
+check(DesktopAdaptive.reapply(scope: epoch, live: UUID(), placeholder: false,
+                              enabled: live.enabled, viewerFPS: live.viewerFPS) == nil,
+      "a stale epoch is not acted on")
+check(DesktopAdaptive.reapply(scope: epoch, live: epoch, placeholder: true,
+                              enabled: live.enabled, viewerFPS: live.viewerFPS) == nil,
+      "the placeholder has no gate to re-apply to")
+let reapply = DesktopAdaptive.reapply(scope: epoch, live: epoch, placeholder: false,
+                                      enabled: live.enabled, viewerFPS: live.viewerFPS)
+check(reapply == DesktopAdaptive.Reapply(scope: epoch, plan: .init(enabled: true, viewerFPS: 120)),
+      "a change during the await reaches the committed capture")
+
+// The committed capture was made from the stale snapshot (the toggle was off), so it has no
+// gate. Only the re-application gives it the live one.
+var committed: AdaptiveFrameGate<Int>?
+if let reapply {
+    for step in DesktopAdaptive.steps(enabled: reapply.plan.enabled, wasEnabled: false,
+                                      ceiling: reapply.plan.viewerFPS ?? 60, wasCeiling: 60,
+                                      fullCadence: false, wasFullCadence: false) {
+        if case .reset(let enabled, let ceiling, _) = step, enabled {
+            committed = .display(ceiling: ceiling, now: 0)
+        }
+    }
+}
+check(committed?.ceiling == 120, "the committed capture is gated at the viewport's rate")
+
 print("desktop-adaptive: \(checks - failures) of \(checks) checks passed")
 exit(failures == 0 ? 0 : 1)

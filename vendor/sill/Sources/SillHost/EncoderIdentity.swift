@@ -17,6 +17,22 @@ enum EncoderIdentity: Equatable {
         }
     }
 
+    /// The identity a raw VideoToolbox property value carries: only a CFBoolean is an answer.
+    /// Any other number (or no value at all) is unknown, never read as false.
+    static func measured(_ value: CFTypeRef?) -> EncoderIdentity {
+        guard let value, CFGetTypeID(value) == CFBooleanGetTypeID() else { return .unknown }
+        return EncoderIdentity((value as? NSNumber)?.boolValue)
+    }
+
+    /// The Bool VideoToolbox answered, or nil when it did not say.
+    var measured: Bool? {
+        switch self {
+        case .hardware: return true
+        case .software: return false
+        case .unknown: return nil
+        }
+    }
+
     /// The word a line or the menu uses for it.
     var label: String {
         switch self {

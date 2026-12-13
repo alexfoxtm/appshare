@@ -25,5 +25,16 @@ check(EncoderIdentity(true) == .hardware && EncoderIdentity(true).label == "hard
 check(EncoderIdentity(true).takesHardware(created: true), "a created hardware session takes the size")
 check(!EncoderIdentity(true).takesHardware(created: false), "hardware identity without a session takes nothing")
 
+// The raw VideoToolbox property: only a CFBoolean is an answer, never an arbitrary NSNumber.
+let yes: CFTypeRef? = kCFBooleanTrue
+let no: CFTypeRef? = kCFBooleanFalse
+check(EncoderIdentity.measured(yes) == .hardware, "a CFBoolean true is hardware")
+check(EncoderIdentity.measured(no) == .software, "a CFBoolean false is software")
+check(EncoderIdentity.measured(NSNumber(value: 1)) == .unknown, "an arbitrary number is never read as hardware")
+check(EncoderIdentity.measured(NSNumber(value: 0)) == .unknown, "an arbitrary number is never read as software")
+check(EncoderIdentity.measured(nil) == .unknown, "no value is unknown")
+check(EncoderIdentity.measured(yes).measured == true && EncoderIdentity.measured(NSNumber(value: 1)).measured == nil,
+      "only a measured answer carries a Bool")
+
 print("encoder-identity: \(checks - failures) of \(checks) checks passed")
 exit(failures == 0 ? 0 : 1)

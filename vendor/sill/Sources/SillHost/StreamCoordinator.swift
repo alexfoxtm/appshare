@@ -4500,6 +4500,16 @@ package final class StreamCoordinator {
                 if let share = scopedShare, share.publication.generation == scopedGeneration {
                     updateAdaptiveFrames(for: share)
                 }
+            } else if source == .desktop, capture.currentStream === started,
+                      let reapply = DesktopAdaptive.reapply(
+                          scope: callbackEpoch, live: streamCallbackEpoch,
+                          placeholder: picture == .placeholder, enabled: adaptiveDesktopFrames,
+                          viewerFPS: DesktopAdaptive.viewerFPS(clientFPS.values)
+                              ?? DesktopAdaptive.viewerFPS(scopedFrameRates.values)) {
+                // A toggle or a viewport can arrive while ScreenCaptureKit starts, before this
+                // capture exists. Re-apply what the setting says now to this exact epoch.
+                capture.configureAdaptive(scope: reapply.scope, enabled: reapply.plan.enabled,
+                                          viewerFPS: reapply.plan.viewerFPS, fullCadence: false)
             }
         } else {
             let syntheticSample: VirtualDesktopMode.Sample? = {
