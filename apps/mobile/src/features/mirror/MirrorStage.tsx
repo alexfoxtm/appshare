@@ -389,7 +389,6 @@ export function MirrorStage(props: {
     baseRail.slot === "bottom";
   // In a tuck only the handle draws at rest; the full row is an explicit press.
   const tucked = settledRail.kind === "tuck";
-  const showCapsule = chrome.visible;
   // A tuck never draws a bottom row over the Dock: the full controls open as a
   // safe column above the handle, or the person gets only the reachable handle.
   // The revealed column stays on one side of a vertical crease, like the rail.
@@ -419,21 +418,26 @@ export function MirrorStage(props: {
       Math.min(Math.max(columnHeight, capsuleHeight), settledRail.rect.y - (insets.top + 8) - 8),
     ),
   };
+  // A column too short for one chip would replace the handle with nothing:
+  // keep the accessible handle instead of an unusable control surface.
+  const tuckUsable = tuckColumn.height >= 48;
   const controlsRect: MirrorRect = tucked
-    ? chrome.visible
+    ? chrome.visible && tuckUsable
       ? tuckColumn
       : settledRail.rect
     : ridesKeyboard
       ? baseRail.rect
       : settledRail.rect;
   const controlsColumn = tucked
-    ? chrome.visible
+    ? chrome.visible && tuckUsable
     : settledRail.kind === "rail" && settledRail.column;
   // What the person actually sees at rest: the settled rail, or the revealed
   // column. The keyboard ride only changes the animation origin, never this -
   // the Display card must anchor to the visual position, not the origin.
   const visualRail: MirrorRect = tucked && chrome.visible ? tuckColumn : settledRail.rect;
   const controlsLift = ridesKeyboard;
+  // A column too short for one chip would replace the handle with nothing.
+  const showCapsule = chrome.visible && (!tucked || tuckUsable);
   /**
    * One gate for the pill, the card, the hold and every press: a picture that
    * can act, no Display card in the same slot, no open window chooser whose
