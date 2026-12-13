@@ -184,6 +184,9 @@ it("preserves the account on failed removal and never confirms from another gene
       localAddress: null,
       peerAddress: null,
       stale: false,
+      rttMs: null,
+      sampleAgeMs: null,
+      transport: "unknown" as const,
     },
   };
   expect(recoverPendingSignOut(10, { kind: "status", status: waitingStatus }).kind).toBe("waiting");
@@ -494,6 +497,9 @@ it("projects only observed path facts and keeps addresses for the local path alo
     localAddress: "192.168.1.5",
     peerAddress: "192.168.1.20",
     stale: false,
+    rttMs: 24,
+    sampleAgeMs: 800,
+    transport: "tcp",
   }).readStatus();
   if (local.kind !== "status") throw new Error("expected status");
   expect(local.status.path).toEqual({
@@ -502,15 +508,22 @@ it("projects only observed path facts and keeps addresses for the local path alo
     localAddress: "192.168.1.5",
     peerAddress: "192.168.1.20",
     stale: false,
+    rttMs: 24,
+    sampleAgeMs: 800,
+    transport: "tcp",
   });
 
   // The overlay path is managed by AppShare Network: no address is carried,
-  // even if a future native reply tried to attach one.
+  // even if a future native reply tried to attach one. Its measured sample is
+  // kept: that is the honest latency for the path in use.
   const overlay = await managementFor({
     kind: "overlay",
     interface: "cellular",
     localAddress: "192.168.1.5",
     peerAddress: "100.64.0.9",
+    rttMs: 31,
+    sampleAgeMs: 5000,
+    transport: "udp",
   }).readStatus();
   if (overlay.kind !== "status") throw new Error("expected status");
   expect(overlay.status.path).toEqual({
@@ -519,14 +532,25 @@ it("projects only observed path facts and keeps addresses for the local path alo
     localAddress: null,
     peerAddress: null,
     stale: false,
+    rttMs: 31,
+    sampleAgeMs: 5000,
+    transport: "udp",
   });
 
-  // Unknown kinds, non-numeric "addresses" (a token or host name) and
-  // malformed shapes never reach the UI as facts.
+  // Unknown kinds, non-numeric "addresses" (a token or host name), malformed
+  // metrics and an unnamed transport never reach the UI as facts.
   for (const path of [
-    { kind: "local", interface: "wifi", localAddress: "token-abc", peerAddress: "mac.local" },
-    { kind: "local", interface: "wifi", localAddress: "10.0.0.1:7455" },
-    { kind: "relay", interface: "wifi", localAddress: "10.0.0.1" },
+    {
+      kind: "local",
+      interface: "wifi",
+      localAddress: "token-abc",
+      peerAddress: "mac.local",
+      rttMs: -1,
+      sampleAgeMs: "800",
+      transport: "TCP",
+    },
+    { kind: "local", interface: "wifi", localAddress: "10.0.0.1:7455", rttMs: 1e9 },
+    { kind: "relay", interface: "wifi", localAddress: "10.0.0.1", transport: "quic" },
     { kind: "local", interface: "wifi", localAddress: "999.0.0.1" },
     "not-a-record",
     null,
@@ -536,14 +560,22 @@ it("projects only observed path facts and keeps addresses for the local path alo
     expect(["local", "unknown"]).toContain(read.status.path.kind);
     expect(read.status.path.localAddress).toBeNull();
     expect(read.status.path.peerAddress).toBeNull();
+    expect(read.status.path.rttMs).toBeNull();
+    expect(read.status.path.sampleAgeMs).toBeNull();
+    expect(read.status.path.transport).toBe("unknown");
   }
 
+  // A record from a retired engine generation carries no sample, even when
+  // native still attaches the numbers measured before the generation change.
   const stale = await managementFor({
     kind: "local",
     interface: "ethernet",
     localAddress: "fd00::5",
     peerAddress: "fd00::20",
     stale: true,
+    rttMs: 24,
+    sampleAgeMs: 800,
+    transport: "tcp",
   }).readStatus();
   if (stale.kind !== "status") throw new Error("expected status");
   expect(stale.status.path).toEqual({
@@ -552,6 +584,9 @@ it("projects only observed path facts and keeps addresses for the local path alo
     localAddress: null,
     peerAddress: null,
     stale: true,
+    rttMs: null,
+    sampleAgeMs: null,
+    transport: "unknown",
   });
 
   // An unrecognized interface name degrades to unknown, never a made-up fact.
@@ -569,6 +604,9 @@ it("projects only observed path facts and keeps addresses for the local path alo
     localAddress: "10.0.0.5",
     peerAddress: "10.0.0.20",
     stale: false,
+    rttMs: null,
+    sampleAgeMs: null,
+    transport: "unknown",
   });
 
   // Only the literal boolean true marks a record stale; a string is not evidence.
@@ -593,5 +631,8 @@ it("projects only observed path facts and keeps addresses for the local path alo
     localAddress: null,
     peerAddress: null,
     stale: false,
+    rttMs: null,
+    sampleAgeMs: null,
+    transport: "unknown",
   });
 });

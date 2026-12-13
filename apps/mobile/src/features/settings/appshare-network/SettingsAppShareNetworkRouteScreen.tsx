@@ -16,11 +16,13 @@ import { SettingsScreen } from "../components/SettingsScreen";
 import { SettingsSection } from "../components/SettingsSection";
 import {
   accountStateOf,
+  APP_SHARE_SAMPLE_FRESH_MS,
   recoverPendingSignOut,
   signOutAvailable,
   type AppShareAccountStatus,
   type AppSharePathInterface,
   type AppSharePathStatus,
+  type AppSharePathTransport,
   type AppShareSignInAttempt,
   type AppShareSignOutResult,
   type AppShareStatusRead,
@@ -100,6 +102,62 @@ function ConnectionPathSection({ path }: { path: AppSharePathStatus }) {
       {local && !path.stale && path.peerAddress ? (
         <ListRowLayout label={gt`Mac`} detail={path.peerAddress} />
       ) : null}
+    </SettingsSection>
+  );
+}
+
+/** Compact duration for a native-reported age; never a predicted value. */
+function durationText(ageMs: number): string {
+  if (ageMs < 10_000) return `${Math.round(ageMs)} ms`;
+  if (ageMs < 60_000) return `${Math.round(ageMs / 1_000)} s`;
+  if (ageMs < 3_600_000) return `${Math.round(ageMs / 60_000)} min`;
+  return `${Math.round(ageMs / 3_600_000)} h`;
+}
+
+function transportLabel(gt: ReturnType<typeof useGT>, transport: AppSharePathTransport): string {
+  switch (transport) {
+    case "tcp":
+      return gt`TCP`;
+    case "udp":
+      return gt`UDP`;
+    case "unknown":
+      return gt`Unknown`;
+  }
+}
+
+/**
+ * The latency native measured for the path in use. Values are shown exactly as
+ * reported: a missing metric is Unavailable, a missing transport is Unknown,
+ * and an old sample is marked stale instead of being passed off as current.
+ * Nothing here is estimated.
+ */
+function ConnectionQualitySection({ path }: { path: AppSharePathStatus }) {
+  const gt = useGT();
+  const hasSample = path.rttMs !== null || path.sampleAgeMs !== null;
+  const hasTransport = path.transport !== "unknown";
+  if (!hasSample && !hasTransport) return null;
+  const sampleStale = path.sampleAgeMs !== null && path.sampleAgeMs > APP_SHARE_SAMPLE_FRESH_MS;
+  const footer = sampleStale
+    ? gt`This sample is old and may not describe the current connection.`
+    : gt`Measured by the network engine for the path in use.`;
+  return (
+    <SettingsSection title={gt`Connection quality`} footer={footer}>
+      <ListRowLayout
+        icon="timer"
+        label={gt`Round trip`}
+        detail={path.rttMs === null ? gt`Unavailable` : gt`${{ ms: Math.round(path.rttMs) }} ms`}
+      />
+      <ListRowLayout
+        label={gt`Sample age`}
+        detail={
+          path.sampleAgeMs === null
+            ? gt`Unavailable`
+            : sampleStale
+              ? gt`${{ age: durationText(path.sampleAgeMs) }} ago · Stale`
+              : gt`${{ age: durationText(path.sampleAgeMs) }} ago`
+        }
+      />
+      <ListRowLayout label={gt`Transport`} detail={transportLabel(gt, path.transport)} />
     </SettingsSection>
   );
 }
@@ -568,6 +626,7 @@ export function SettingsAppShareNetworkRouteScreen({
               </SettingsSection>
             )}
             {status ? <ConnectionPathSection path={status.path} /> : null}
+            {status ? <ConnectionQualitySection path={status.path} /> : null}
             {canSignIn ? (
               <Button
                 label={accountKind === "signed-in" ? gt`Start` : gt`Sign In`}

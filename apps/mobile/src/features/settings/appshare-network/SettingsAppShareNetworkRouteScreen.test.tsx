@@ -14,11 +14,12 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-import type {
-  AppShareNetworkManagement,
-  AppShareSignInResult,
-  AppShareSignOutResult,
-  AppShareStatusRead,
+import {
+  createAppShareNetworkManagement,
+  type AppShareNetworkManagement,
+  type AppShareSignInResult,
+  type AppShareSignOutResult,
+  type AppShareStatusRead,
 } from "./appshareNetworkManagement";
 
 const mocks = vi.hoisted(() => ({
@@ -127,6 +128,9 @@ const SIGNED_IN = {
       localAddress: null,
       peerAddress: null,
       stale: false,
+      rttMs: null,
+      sampleAgeMs: null,
+      transport: "unknown",
     },
   },
 } as const satisfies AppShareStatusRead;
@@ -343,6 +347,9 @@ it("shows the observed path and withholds addresses for overlay or stale observa
           localAddress: "192.168.1.5",
           peerAddress: "192.168.1.20",
           stale: false,
+          rttMs: null,
+          sampleAgeMs: null,
+          transport: "unknown",
         },
       },
     });
@@ -364,6 +371,9 @@ it("shows the observed path and withholds addresses for overlay or stale observa
           localAddress: null,
           peerAddress: null,
           stale: false,
+          rttMs: null,
+          sampleAgeMs: null,
+          transport: "unknown",
         },
       },
     });
@@ -383,6 +393,9 @@ it("shows the observed path and withholds addresses for overlay or stale observa
           localAddress: "10.0.0.5",
           peerAddress: "10.0.0.20",
           stale: true,
+          rttMs: null,
+          sampleAgeMs: null,
+          transport: "unknown",
         },
       },
     });
@@ -403,6 +416,103 @@ it("states the path as unknown when native reports no observation", async () => 
     expect(page.hasText("Path: Not reported")).toBe(true);
     expect(page.hasText("Interface: Unknown")).toBe(true);
     expect(page.hasText("AppShare Network hasn't reported a connection path.")).toBe(true);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("shows only native-measured latency and clears it when the engine generation changes", async () => {
+  const page = setup();
+  // A real management model over a scripted native reply: the UI is asserted
+  // on what native actually reported, projection included.
+  let reply: Record<string, unknown> = {};
+  mocks.management = createAppShareNetworkManagement(() => ({
+    call: async () => JSON.stringify({ ok: true, state: "running", peers: [], ...reply }),
+  }));
+  try {
+    await page.mount();
+
+    // Fresh sample: every value is exactly what native reported.
+    reply = {
+      generation: 4,
+      path: {
+        kind: "local",
+        interface: "wifi",
+        localAddress: "192.168.1.5",
+        peerAddress: "192.168.1.20",
+        stale: false,
+        rttMs: 24,
+        sampleAgeMs: 800,
+        transport: "tcp",
+      },
+    };
+    await page.focus();
+    expect(page.hasText("Round trip: 24 ms")).toBe(true);
+    expect(page.hasText("Sample age: 800 ms ago")).toBe(true);
+    expect(page.hasText("Transport: TCP")).toBe(true);
+    expect(page.hasText("Stale")).toBe(false);
+
+    // The engine generation changed. Native marks the old record stale; even
+    // if it still attaches the old sample, nothing from it may survive.
+    reply = {
+      generation: 5,
+      path: {
+        kind: "local",
+        interface: "wifi",
+        localAddress: "192.168.1.5",
+        peerAddress: "192.168.1.20",
+        stale: true,
+        rttMs: 24,
+        sampleAgeMs: 800,
+        transport: "tcp",
+      },
+    };
+    await page.focus();
+    expect(page.hasText("24 ms")).toBe(false);
+    expect(page.hasText("800 ms")).toBe(false);
+    expect(page.hasText("Transport:")).toBe(false);
+    expect(page.hasText("Connection quality")).toBe(false);
+
+    // An old sample is still an honest native value: shown, marked stale.
+    // The overlay path never renders an address, even one injected here.
+    reply = {
+      generation: 5,
+      path: {
+        kind: "overlay",
+        interface: "cellular",
+        localAddress: "100.64.0.9",
+        peerAddress: "100.64.0.10",
+        stale: false,
+        rttMs: 31,
+        sampleAgeMs: 120_000,
+        transport: "udp",
+      },
+    };
+    await page.focus();
+    expect(page.hasText("Round trip: 31 ms")).toBe(true);
+    expect(page.hasText("Sample age: 2 min ago · Stale")).toBe(true);
+    expect(page.hasText("Transport: UDP")).toBe(true);
+    expect(page.hasText("100.64.0.9")).toBe(false);
+    expect(page.hasText("100.64.0.10")).toBe(false);
+
+    // No transport reported: Unknown, never a guessed TCP or UDP.
+    reply = {
+      generation: 6,
+      path: {
+        kind: "local",
+        interface: "wifi",
+        localAddress: "192.168.1.5",
+        peerAddress: "192.168.1.20",
+        stale: false,
+        rttMs: 18,
+        sampleAgeMs: 400,
+      },
+    };
+    await page.focus();
+    expect(page.hasText("Round trip: 18 ms")).toBe(true);
+    expect(page.hasText("Transport: Unknown")).toBe(true);
+    expect(page.hasText("Transport: TCP")).toBe(false);
+    expect(page.hasText("Transport: UDP")).toBe(false);
   } finally {
     await page.dispose();
   }
