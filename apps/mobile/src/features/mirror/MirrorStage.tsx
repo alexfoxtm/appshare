@@ -180,6 +180,8 @@ export function MirrorStage(props: {
   // Measured separately from the row: a column stacks the chips, and sharing
   // one measurement made the right slot oscillate right -> tuck -> right.
   const [columnHeight, setColumnHeight] = useState(MIRROR_CAPSULE_HEIGHT);
+  /** The rail slot pinned for the current keyboard session (see the effect below). */
+  const [preferredRail, setPreferredRail] = useState<"bottom" | "top" | null>(null);
   const resolve = useMessages();
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -377,8 +379,23 @@ export function MirrorStage(props: {
     zoom: zoom.scale,
     capsule: { height: capsuleHeight, width: Math.min(360, toolbarMaxWidth), columnHeight },
     inputDeck: trackpadDeck,
+    preferred: preferredRail,
   };
   const settledRail = deriveControlRail(railInput);
+  // One stable fallback per keyboard session: the first settled slot sticks
+  // while it still fits, so intermediate IME heights cannot flip the row.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pins the rail slot for one IME session
+  useEffect(() => {
+    if (!keyboardVisible) {
+      setPreferredRail(null);
+      return;
+    }
+    // Only a real rail is pinned: an early tuck must not freeze a "top" choice
+    // before the viewport has settled the geometry.
+    setPreferredRail(
+      (current) => current ?? (settledRail.kind === "rail" ? settledRail.slot : null),
+    );
+  }, [keyboardVisible, settledRail]);
   const baseRail = deriveControlRail({ ...railInput, keyboardHeight: 0 });
   // A bottom rail rides the keyboard's own animation: its keyboard-free rect
   // plus the animated lift equals the settled rect exactly.

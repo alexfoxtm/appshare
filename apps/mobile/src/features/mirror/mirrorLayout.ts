@@ -473,6 +473,12 @@ export type MirrorControlRailInput = {
   readonly zoom?: number;
   /** The gesture lane's trackpad deck: never covered. */
   readonly inputDeck?: MirrorRect | null;
+  /**
+   * The slot chosen when the keyboard appeared. It is kept while it still
+   * fits, so intermediate IME heights cannot flip the row between bottom and
+   * top; the normal priority decides when it no longer fits.
+   */
+  readonly preferred?: "bottom" | "top" | null;
 };
 
 function intersects(a: MirrorRect, b: MirrorRect): boolean {
@@ -603,15 +609,14 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
         };
       }
     }
-    if (input.keyboardHeight > 0) {
-      // One decision per keyboard state: top or tuck, never bottom, so a
-      // changing IME height cannot flip the row back and forth.
-      if (topFits) return { kind: "rail", slot: "top", column: false, rect: topRect };
-    } else if (bottomFits) {
-      return { kind: "rail", slot: "bottom", column: false, rect: bottomRect };
-    } else if (topFits) {
+    // The bottom stays the home slot with the keyboard up: it is the animated
+    // one (base + lift = settled). The session's pinned choice only damps the
+    // intermediate heights, it never forbids the bottom.
+    if (input.preferred === "top" && topFits) {
       return { kind: "rail", slot: "top", column: false, rect: topRect };
     }
+    if (bottomFits) return { kind: "rail", slot: "bottom", column: false, rect: bottomRect };
+    if (topFits) return { kind: "rail", slot: "top", column: false, rect: topRect };
   }
   let tuckX = Math.max(
     safeArea.left + RAIL_EDGE,
