@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterAll, afterEach, expect, it, vi } from "vite-plus/test";
 
 import { PairEnvironmentSheet } from "./PairEnvironmentSheet";
+import { ConnectionsRouteScreen } from "./ConnectionsRouteScreen";
 
 const harness = vi.hoisted(() => ({
   platform: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios",
@@ -20,6 +21,11 @@ const harness = vi.hoisted(() => ({
   present: vi.fn(),
   cancel: vi.fn(),
   cancelNetwork: vi.fn(),
+  navigation: {
+    focused: true,
+    focus: [] as Array<() => void>,
+    blur: [] as Array<() => void>,
+  },
   discovery: {
     listeners: [] as Array<(event: Record<string, unknown>) => void>,
     token: "",
@@ -97,8 +103,21 @@ vi.mock("expo", async () => {
 });
 
 vi.mock("@react-navigation/native", () => {
-  const navigation = { isFocused: () => true, addListener: () => () => {} };
-  return { useNavigation: () => navigation };
+  const navigation = {
+    isFocused: () => harness.navigation.focused,
+    addListener: (event: string, listener: () => void) => {
+      const listeners = event === "focus" ? harness.navigation.focus : harness.navigation.blur;
+      listeners.push(listener);
+      return () => {
+        const index = listeners.indexOf(listener);
+        if (index >= 0) listeners.splice(index, 1);
+      };
+    },
+    navigate: vi.fn(),
+    canGoBack: () => false,
+    goBack: vi.fn(),
+  };
+  return { useNavigation: () => navigation, useIsFocused: () => harness.navigation.focused };
 });
 
 vi.mock("react-native", async () => {
@@ -131,15 +150,23 @@ vi.mock("react-native", async () => {
     Pressable: ({
       onPress,
       disabled,
+      accessibilityLabel,
       children,
     }: {
       onPress: () => void;
       disabled?: boolean;
+      accessibilityLabel?: string;
       children: ReactNode;
     }) => (
-      <button disabled={disabled} onClick={onPress}>
+      <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
         {children}
       </button>
+    ),
+    TextInput: (props: {
+      readonly value?: string;
+      readonly onChangeText?: (text: string) => void;
+    }) => (
+      <input value={props.value} onChange={(event) => props.onChangeText?.(event.target.value)} />
     ),
     View: (props: { readonly children?: ReactNode }) =>
       React.createElement("div", null, props.children),
@@ -181,6 +208,7 @@ vi.mock("uniwind", () => ({ useResolveClassNames: () => ({}) }));
 vi.mock("react-native-safe-area-context", () => ({
   SafeAreaProvider: "div",
   SafeAreaView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 vi.mock("../../native/StackHeader", () => ({ nativeHeaderScrollEdgeEffects: () => undefined }));
 vi.mock("../../native/ThemedScreenStack", () => ({
@@ -234,6 +262,51 @@ vi.mock("../../state/use-atom-command", () => ({
     },
 }));
 
+// The Devices screen owns the sheet. These stand in for the sections around it
+// so the test can watch the Add Mac transition and the Saved Macs section.
+vi.mock("./SavedMacMirrorSection", async () => {
+  const React = await import("react");
+  return {
+    SavedMacMirrorSection: () =>
+      React.createElement("div", { "data-saved-macs": true }, "Saved Macs"),
+  };
+});
+vi.mock("./DeviceNavigation", async () => {
+  const React = await import("react");
+  return { ConnectionsTabBar: () => React.createElement("div", { "data-tab-bar": true }) };
+});
+vi.mock("./LocalEnvironmentList", () => ({ LocalEnvironmentList: () => null }));
+vi.mock("./LinkedEnvironmentsSection", () => ({ LinkedEnvironmentsSection: () => null }));
+vi.mock("./LinkSeveralEnvironments", () => ({ LinkSeveralEnvironmentsAction: () => null }));
+vi.mock("../../state/use-remote-environment-registry", () => ({
+  useRemoteConnections: () => ({
+    connectedEnvironments: [],
+    onReconnectEnvironment: vi.fn(),
+    onRemoveEnvironmentPress: vi.fn(),
+    onSetEnvironmentEnabled: vi.fn(),
+    onSetEnvironmentPinned: vi.fn(),
+    onUpdateEnvironment: vi.fn(),
+  }),
+}));
+vi.mock("./useDevicePreferences", () => ({
+  useDevicePreferences: () => ({
+    layout: "list",
+    toggleLayout: vi.fn(),
+    favorites: new Set<string>(),
+    toggleFavorite: vi.fn(),
+    reconcileFavorites: vi.fn(),
+  }),
+}));
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ themeAppearance: "light" }),
+}));
+vi.mock("react-native-svg", async () => {
+  const React = await import("react");
+  const Svg = (props: { readonly children?: ReactNode }) =>
+    React.createElement("svg", null, props.children);
+  return { default: Svg, Svg, Circle: () => null, Path: () => null };
+});
+
 function setup(onClose: () => void = () => {}) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement("div");
@@ -272,6 +345,10 @@ afterEach(() => {
   harness.present.mockReset();
   harness.cancel.mockReset();
   harness.cancelNetwork.mockReset();
+  harness.access = "unknown";
+  harness.navigation.focused = true;
+  harness.navigation.focus.length = 0;
+  harness.navigation.blur.length = 0;
   harness.discovery.listeners.length = 0;
   harness.discovery.token = "";
   harness.discovery.starts = 0;
@@ -379,6 +456,94 @@ networkTest("keeps nearby discovery inside the Add Mac flow as unverified inform
   expect(
     Array.from(sheet.container.querySelectorAll("button"), (button) => button.textContent),
   ).toEqual(["Find nearby Macs"]);
+});
+
+networkTest(
+  "starts discovery once when Add Mac opens and releases it on close and re-entry",
+  () => {
+    harness.local = true;
+    const first = setup();
+    expect(harness.discovery.starts).toBe(1);
+    expect(harness.discovery.listeners).toHaveLength(1);
+    const firstToken = harness.discovery.token;
+
+    // Closing the sheet unmounts it; the native observation must go with it.
+    first[Symbol.dispose]();
+    expect(harness.discovery.stop).toHaveBeenCalledExactlyOnceWith(firstToken);
+    expect(harness.discovery.listeners).toHaveLength(0);
+
+    const second = setup();
+    expect(harness.discovery.starts).toBe(2);
+    // Re-entry owns exactly one listener: the closed sheet left none behind.
+    expect(harness.discovery.listeners).toHaveLength(1);
+    const secondToken = harness.discovery.token;
+    second[Symbol.dispose]();
+    expect(harness.discovery.stop).toHaveBeenCalledTimes(2);
+    expect(harness.discovery.stop).toHaveBeenLastCalledWith(secondToken);
+  },
+);
+
+networkTest("shows the denied help and releases discovery when a denied sheet closes", () => {
+  harness.local = true;
+  harness.access = "unknown";
+  const sheet = setup();
+  act(() => {
+    for (const listener of [...harness.discovery.listeners]) {
+      listener({
+        token: harness.discovery.token,
+        phase: "policyDenied",
+        names: [],
+        unnamedCount: 0,
+      });
+    }
+  });
+  expect(sheet.text()).toContain("In Settings, turn on Local Network for AppShare");
+  expect(sheet.button("Open Settings")).not.toBeNull();
+  const token = harness.discovery.token;
+
+  sheet[Symbol.dispose]();
+  expect(harness.discovery.stop).toHaveBeenCalledExactlyOnceWith(token);
+  expect(harness.discovery.listeners).toHaveLength(0);
+});
+
+networkTest("the Devices screen opens Add Mac and owns discovery across close and re-entry", () => {
+  harness.local = true;
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  act(() => root.render(<ConnectionsRouteScreen />));
+  const button = (label: string) =>
+    [...container.querySelectorAll("button")].find(
+      (candidate) =>
+        candidate.textContent === label || candidate.getAttribute("aria-label") === label,
+    ) ?? null;
+
+  // The Devices screen shows saved Macs and starts no discovery by itself.
+  expect(container.querySelector("[data-saved-macs]")).not.toBeNull();
+  expect(harness.discovery.starts).toBe(0);
+
+  act(() => button("Add Mac")?.click());
+  expect(harness.discovery.starts).toBe(1);
+  expect(harness.discovery.listeners).toHaveLength(1);
+  expect(container.querySelector("[data-saved-macs]")).toBeNull();
+  const firstToken = harness.discovery.token;
+
+  // The screen's blur handler closes the sheet; the native observation goes
+  // with it, and Saved Macs are back on the Devices screen.
+  act(() => {
+    for (const listener of [...harness.navigation.blur]) listener();
+  });
+  expect(harness.discovery.stop).toHaveBeenCalledExactlyOnceWith(firstToken);
+  expect(container.querySelector("[data-saved-macs]")).not.toBeNull();
+
+  act(() => button("Add Mac")?.click());
+  expect(harness.discovery.starts).toBe(2);
+  // Re-entry still owns exactly one listener.
+  expect(harness.discovery.listeners).toHaveLength(1);
+  const secondToken = harness.discovery.token;
+  act(() => root.unmount());
+  expect(harness.discovery.stop).toHaveBeenCalledTimes(2);
+  expect(harness.discovery.stop).toHaveBeenLastCalledWith(secondToken);
 });
 
 networkTest(

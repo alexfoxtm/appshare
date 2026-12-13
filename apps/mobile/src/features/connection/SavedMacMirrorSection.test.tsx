@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { SavedMacMirrorSection } from "./SavedMacMirrorSection";
+import { HomeDiscoverySection } from "./HomeDiscoverySection";
 import { deviceFavoriteKey } from "./savedMacs";
 
 const harness = vi.hoisted(() => ({
@@ -14,10 +15,35 @@ const harness = vi.hoisted(() => ({
     revision: string;
   }>,
   navigation: { isFocused: () => true, addListener: () => () => {}, navigate: vi.fn() },
+  discovery: {
+    listeners: [] as Array<(event: Record<string, unknown>) => void>,
+    token: "",
+    starts: 0,
+    stop: vi.fn(),
+  },
 }));
 
 vi.mock("expo", () => ({
-  requireOptionalNativeModule: () => null,
+  requireOptionalNativeModule: (name: string) =>
+    name === "AppShareNetwork"
+      ? {
+          addListener: (_name: string, listener: (event: Record<string, unknown>) => void) => {
+            harness.discovery.listeners.push(listener);
+            return {
+              remove: () => {
+                const index = harness.discovery.listeners.indexOf(listener);
+                if (index >= 0) harness.discovery.listeners.splice(index, 1);
+              },
+            };
+          },
+          startHomeDiscovery: () => {
+            harness.discovery.starts += 1;
+            harness.discovery.token = `discovery-${harness.discovery.starts}`;
+            return harness.discovery.token;
+          },
+          stopHomeDiscovery: harness.discovery.stop,
+        }
+      : null,
   requireNativeView: () => null,
 }));
 
@@ -36,6 +62,8 @@ vi.mock("react-native", async () => {
     AccessibilityInfo: {
       addEventListener: () => ({ remove: () => {} }),
       isReduceMotionEnabled: async () => false,
+      isScreenReaderEnabled: async () => false,
+      announceForAccessibility: vi.fn(),
     },
     Animated: {
       Value,
@@ -145,6 +173,10 @@ async function setup(
 
 afterEach(() => {
   harness.rows = [];
+  harness.discovery.listeners.length = 0;
+  harness.discovery.token = "";
+  harness.discovery.starts = 0;
+  harness.discovery.stop.mockReset();
 });
 
 it("shows the empty state and the Add Mac action when nothing is saved", async () => {
@@ -180,4 +212,53 @@ it("keeps a saved Mac visible by its own name and keeps search and favorites unc
   });
   expect(favorites.text()).toContain("Mac Studio");
   expect(favorites.text()).not.toContain("Mac mini");
+});
+
+// The Android transform inlines Platform.OS, so the mocked discovery bridge is
+// unreachable there; the separation scenario needs live discovery on iOS.
+const discoveryTest = it.runIf(process.env.T3_MOBILE_TEST_PLATFORM !== "android");
+
+discoveryTest("keeps a same-name discovered Mac separate from the saved row", async () => {
+  harness.rows = [studio];
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(
+      <>
+        <div data-section="saved">
+          <SavedMacMirrorSection emptyAction={null} />
+        </div>
+        <div data-section="nearby">
+          <HomeDiscoverySection />
+        </div>
+      </>,
+    );
+  });
+  act(() => {
+    for (const listener of [...harness.discovery.listeners]) {
+      listener({
+        token: harness.discovery.token,
+        phase: "ready",
+        names: ["AppShare on Mac Studio"],
+        unnamedCount: 0,
+      });
+    }
+  });
+
+  const saved = container.querySelector('[data-section="saved"]')!;
+  const nearby = container.querySelector('[data-section="nearby"]')!;
+  // Both are called Mac Studio, but neither section absorbs the other's identity.
+  expect(saved.textContent).toContain("Mac Studio");
+  expect(saved.textContent).toContain("Saved on this device");
+  expect(nearby.textContent).toContain("Mac Studio");
+  expect(nearby.textContent).toContain("Nearby names are unverified");
+  expect(saved.textContent).not.toContain("unverified");
+  expect(nearby.textContent).not.toContain("Saved on this device");
+  // The discovered name adds no pressable identity of its own.
+  expect(nearby.querySelector("button")).toBeNull();
+  // The saved list still has exactly one row.
+  expect(saved.textContent?.match(/Saved on this device/g)).toHaveLength(1);
+
+  act(() => root.unmount());
 });

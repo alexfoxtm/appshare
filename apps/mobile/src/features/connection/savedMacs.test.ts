@@ -48,6 +48,24 @@ it("never merges a same-name nearby Mac into the saved list", () => {
   ).toEqual([studio, unknownNearby]);
 });
 
+it("identifies same-name Macs by pairing identity, never by name", () => {
+  const studioA = { ...studio, macId: "0123456789ABCDEF", revision: "r1" } as const;
+  const studioB = { ...studio, macId: "ABCDEFGHJKMNPQRS", revision: "r2" } as const;
+  // Favorites and view selections belong to one pairing, not to the shared name.
+  expect(deviceFavoriteKey(studioA)).not.toBe(deviceFavoriteKey(studioB));
+  const first = beginView(studioA, "screen");
+  const second = beginView(studioB, "window");
+  expect(consumeView(first)).toBe(false);
+  expect(consumeView(second)).toBe(true);
+  expect(
+    filterSavedMacRows([studioA, studioB], {
+      query: "mac studio",
+      tab: "devices",
+      favorites: new Set([deviceFavoriteKey(studioA)]),
+    }),
+  ).toEqual([studioA, studioB]);
+});
+
 it("keeps the empty list and applies search and favorites unchanged", () => {
   expect(filterSavedMacRows([], { query: "", tab: "devices", favorites: new Set() })).toEqual([]);
 

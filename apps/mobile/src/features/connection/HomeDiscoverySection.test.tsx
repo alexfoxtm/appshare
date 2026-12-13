@@ -223,6 +223,91 @@ it("stops native browsing on blur and background, and starts it again on focus",
   expect(harness.discovery.starts).toBe(3);
 });
 
+// The Android transform inlines Platform.OS in homeDiscovery, so the mocked
+// native bridge is unreachable there; the existing tests already fail on Android.
+const iosOnly = it.runIf(process.env.T3_MOBILE_TEST_PLATFORM !== "android");
+
+iosOnly("releases native browsing on unmount and re-enters with exactly one observation", () => {
+  const first = setup();
+  expect(harness.discovery.starts).toBe(1);
+  expect(harness.discovery.listeners).toHaveLength(1);
+  const firstToken = harness.discovery.token;
+
+  first[Symbol.dispose]();
+  expect(harness.discovery.stop).toHaveBeenCalledExactlyOnceWith(firstToken);
+  expect(harness.discovery.listeners).toHaveLength(0);
+
+  const second = setup();
+  expect(harness.discovery.starts).toBe(2);
+  // Re-entry owns exactly one listener: the closed section left none behind.
+  expect(harness.discovery.listeners).toHaveLength(1);
+  const secondToken = harness.discovery.token;
+  second[Symbol.dispose]();
+  expect(harness.discovery.stop).toHaveBeenCalledTimes(2);
+  expect(harness.discovery.stop).toHaveBeenLastCalledWith(secondToken);
+});
+
+iosOnly("keeps one observation across batched blur and focus and repeated events", () => {
+  using section = setup();
+  expect(harness.discovery.starts).toBe(1);
+  const firstToken = harness.discovery.token;
+
+  // The event boundary can deliver blur and focus in one batch.
+  act(() => {
+    for (const listener of [...harness.navigation.blur]) listener();
+    for (const listener of [...harness.navigation.focus]) listener();
+  });
+  expect(harness.discovery.stop).toHaveBeenCalledExactlyOnceWith(firstToken);
+  expect(harness.discovery.starts).toBe(2);
+  expect(harness.discovery.listeners).toHaveLength(1);
+  const secondToken = harness.discovery.token;
+
+  // Focus while already observing must not open a second observation.
+  act(() => {
+    for (const listener of [...harness.navigation.focus]) listener();
+  });
+  expect(harness.discovery.starts).toBe(2);
+  expect(harness.discovery.listeners).toHaveLength(1);
+
+  // A repeated blur releases the same observation once.
+  act(() => {
+    for (const listener of [...harness.navigation.blur]) listener();
+    for (const listener of [...harness.navigation.blur]) listener();
+  });
+  expect(harness.discovery.stop).toHaveBeenCalledTimes(2);
+  expect(harness.discovery.stop).toHaveBeenLastCalledWith(secondToken);
+  expect(section.text()).toBe("");
+});
+
+iosOnly("releases a denied or unavailable observation when the section goes away", () => {
+  const denied = setup();
+  denied.emit({ phase: "policyDenied" });
+  expect(denied.text()).toContain("Local Network access is blocked");
+  expect(denied.onPolicyDenied).toHaveBeenLastCalledWith(true);
+  const deniedToken = harness.discovery.token;
+  // A focus while the denial is displayed must not open a second observation.
+  act(() => {
+    for (const listener of [...harness.navigation.focus]) listener();
+  });
+  expect(harness.discovery.starts).toBe(1);
+
+  act(() => {
+    for (const listener of [...harness.navigation.blur]) listener();
+  });
+  expect(harness.discovery.stop).toHaveBeenCalledExactlyOnceWith(deniedToken);
+  expect(denied.onPolicyDenied).toHaveBeenLastCalledWith(false);
+  expect(denied.text()).toBe("");
+  denied[Symbol.dispose]();
+
+  const unavailable = setup();
+  unavailable.emit({ phase: "unavailable" });
+  expect(unavailable.text()).toContain("Nearby discovery is unavailable on this device");
+  const unavailableToken = harness.discovery.token;
+  unavailable[Symbol.dispose]();
+  expect(harness.discovery.stop).toHaveBeenCalledTimes(2);
+  expect(harness.discovery.stop).toHaveBeenLastCalledWith(unavailableToken);
+});
+
 it("announces committed status changes only when a screen reader is on", async () => {
   harness.reader = true;
   using section = setup();
