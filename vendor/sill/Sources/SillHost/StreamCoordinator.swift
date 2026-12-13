@@ -4321,14 +4321,17 @@ package final class StreamCoordinator {
                              })
             }
             // A plain Desktop display stream only: a Mirror or virtual display has its own
-            // retarget/proof path, and the Mirror retarget requires a stream with no gate.
+            // retarget/proof path, and the Mirror retarget requires a stream with no gate. The
+            // test pattern has no real capture or filter, so it never gets one either.
             guard scopedGeneration == nil, !mirror, picture == .display, source == .desktop else { return nil }
             // One map is populated per mode: clientFPS on a whole-Desktop host, scopedFrameRates on
             // a one-window one. Nil: the capture's own rate is the ceiling.
             let viewerFPS = DesktopAdaptive.viewerFPS(clientFPS.values)
                 ?? DesktopAdaptive.viewerFPS(scopedFrameRates.values)
-            return .init(scope: callbackEpoch, bundleID: nil, display: true, viewerFPS: viewerFPS,
-                         enabled: adaptiveDesktopFrames, fullCadence: false,
+            guard let plan = DesktopAdaptive.started(enabled: adaptiveDesktopFrames, viewerFPS: viewerFPS,
+                                                     synthetic: synthetic, hasFilter: filter != nil) else { return nil }
+            return .init(scope: callbackEpoch, bundleID: nil, display: true, viewerFPS: plan.viewerFPS,
+                         enabled: plan.enabled, fullCadence: false,
                          encoderID: ObjectIdentifier(enc), isCurrent: { true })
         }()
         // What the gate is actually set to: the start's setting, or the live plan re-applied after

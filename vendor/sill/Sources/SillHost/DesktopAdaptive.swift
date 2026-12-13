@@ -58,6 +58,14 @@ enum DesktopAdaptive {
     /// never wins over a live re-application, so the menu cannot show a rate the gate no longer has.
     static func published(started: Plan?, applied: Plan?) -> Plan? { applied ?? started }
 
+    /// The plan a start attaches, or nil when this stream cannot have a gate: only a real capture
+    /// (not the `--synthetic` test pattern) with a real filter. The menu then reports no adaptive
+    /// stream, whatever the toggle says.
+    static func started(enabled: Bool, viewerFPS: Int?, synthetic: Bool, hasFilter: Bool) -> Plan? {
+        guard !synthetic, hasFilter else { return nil }
+        return Plan(enabled: enabled, viewerFPS: viewerFPS)
+    }
+
     /// What `WindowCapture.configureAdaptive` does to a running capture. A toggle replaces the gate,
     /// flushing the pending picture first when it goes off; a viewport, a departure or a reset only
     /// moves the ceiling, so the pending picture keeps its trailing wake (and its hard hold cap).

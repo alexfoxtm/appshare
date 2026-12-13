@@ -110,5 +110,19 @@ check(DesktopAdaptive.published(started: startedOn, applied: appliedOff)?.enable
 check(DesktopAdaptive.published(started: startedOn, applied: nil) == startedOn,
       "without a re-application the start's setting stands")
 
+// MARK: The test pattern reports off
+
+// A --synthetic Desktop has no real capture or filter, so no gate attaches and the menu must
+// report off even with the toggle on and a viewport rate.
+let syntheticLive = DesktopAdaptive.started(enabled: true, viewerFPS: 120, synthetic: true, hasFilter: true)
+check(syntheticLive == nil, "a synthetic capture attaches no gate")
+check(DesktopAdaptive.published(started: syntheticLive, applied: nil) == nil,
+      "the menu reports off for the test pattern")
+check(DesktopAdaptive.started(enabled: true, viewerFPS: 120, synthetic: false, hasFilter: false) == nil,
+      "a start with no real filter attaches no gate")
+check(DesktopAdaptive.started(enabled: true, viewerFPS: 120, synthetic: false, hasFilter: true)
+        == DesktopAdaptive.Plan(enabled: true, viewerFPS: 120),
+      "a real capture with a real filter attaches the plan")
+
 print("desktop-adaptive: \(checks - failures) of \(checks) checks passed")
 exit(failures == 0 ? 0 : 1)
