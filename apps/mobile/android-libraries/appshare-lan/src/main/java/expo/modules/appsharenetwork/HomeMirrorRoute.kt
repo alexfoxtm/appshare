@@ -15,6 +15,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import javax.net.ssl.SSLSocket
 
 /** Native-only source for Mirror's paired Home route. */
 internal class HomeMirrorRoute internal constructor(
@@ -23,6 +24,8 @@ internal class HomeMirrorRoute internal constructor(
   private val startBrowse: () -> Browse,
   private val schedule: DeadlineScheduler = homeDeadline,
   private val nowNanos: () -> Long = System::nanoTime,
+  private val fallback: HomePairedFallback? = null,
+  private val identityIfPresent: () -> DeviceIdentity? = { null },
 ) {
   /** The caller supplies the runtime's own store and an identity reader that never creates keys. */
   internal constructor(
@@ -31,6 +34,7 @@ internal class HomeMirrorRoute internal constructor(
     handler: Handler,
     store: LanOwnerSource,
     identityIfPresent: () -> DeviceIdentity?,
+    fallback: HomePairedFallback? = null,
   ) : this(store, { AndroidLanBrowse.supportsAttribution(Build.VERSION.SDK_INT) }, {
     val browser = AndroidLanBrowse.Browser(connectivity, nsd, handler, store, wifiOnly = store is WifiHomeOwners)
     browser.start()
@@ -47,9 +51,18 @@ internal class HomeMirrorRoute internal constructor(
         })
       }
 
+      // Read on the handler-ordered snapshot path: a terminal platform state
+      // can never yield a lease until the browser is restarted.
+      override fun exhausted(): Boolean = when (browser.state) {
+        AndroidLanBrowse.State.NETWORK_UNAVAILABLE,
+        AndroidLanBrowse.State.LOCAL_DENIED,
+        AndroidLanBrowse.State.PLATFORM_UNAVAILABLE -> true
+        else -> false
+      }
+
       override fun close() = browser.close()
     }
-  })
+  }, identityIfPresent = identityIfPresent, fallback = fallback)
 
   class OpenError internal constructor(val reason: Reason) : IOException(reason.name) {
     enum class Reason { UNAVAILABLE, AMBIGUOUS, AUTHENTICATION_UNAVAILABLE, CANCELLED, TIMEOUT }
@@ -57,6 +70,9 @@ internal class HomeMirrorRoute internal constructor(
 
   internal interface Browse : AutoCloseable {
     fun snapshot(deliver: (List<Lease>) -> Unit)
+
+    /** True when the platform browse is terminally unavailable and no lease can arrive. */
+    fun exhausted(): Boolean = false
   }
 
   internal class Lease(
@@ -109,7 +125,7 @@ internal class HomeMirrorRoute internal constructor(
     if (store is WifiHomeOwners) {
       if (revision == null || store.lookup(macId, revision) !== owner) throw OpenError(Reason.UNAVAILABLE)
     } else if (revision != null) throw OpenError(Reason.UNAVAILABLE)
-    return Ticket(owner, deadlineNanos, isCurrent)
+    return Ticket(owner, deadlineNanos, isCurrent, revision)
   }
 
   class Link internal constructor(
@@ -126,6 +142,7 @@ internal class HomeMirrorRoute internal constructor(
     private val owner: LanOwner,
     private val deadlineNanos: Long,
     private val callerIsCurrent: () -> Boolean,
+    private val revision: String?,
   ) : AutoCloseable {
     fun observeRevocation(retire: () -> Unit): () -> Unit =
       owner.observeRevocation(retire) ?: run { retire(); {} }
@@ -135,6 +152,7 @@ internal class HomeMirrorRoute internal constructor(
     }
 
     private val lock = Any()
+    private val fallbackGeneration = fallback?.generation
     private val stopped = CompletableFuture<Reason>()
     private val disposed = CompletableFuture<Boolean>()
     @Volatile private var phase = Phase.NEW
@@ -170,13 +188,51 @@ internal class HomeMirrorRoute internal constructor(
 
     private fun dial(): Link {
       val leasedBrowser = attachBrowse()
-      val lease = selectLease(leasedBrowser)
+      val lease = try {
+        selectLease(leasedBrowser)
+      } catch (noLocalRoute: OpenError) {
+        // The away fallback may start only when the browser saw nothing
+        // usable. Ambiguity, revocation, cancellation and the deadline keep
+        // their own reasons.
+        if (noLocalRoute.reason != Reason.UNAVAILABLE) throw noLocalRoute
+        null
+      }
+      if (lease == null) {
+        // The fallback never browses: give the LAN browser back before dialing.
+        releaseAttachedBrowse()
+        return dialFallback()
+      }
       checkOpening()
       val selected = lease.attempt {
         val current = phase
         (current == Phase.READY || (current == Phase.OPENING && deadlineNanos - nowNanos() > 0)) &&
           owner.isCurrent && checkOwner(callerIsCurrent)
       }
+      return finish(claim(selected)) { authenticated ->
+        val current = soleLease(leasedBrowser, deadlineNanos)
+        if (current?.identity !== lease.identity || !lease.isCurrent() || authenticated.socketIfCurrent() == null) {
+          throw OpenError(Reason.UNAVAILABLE)
+        }
+      }
+    }
+
+    private fun dialFallback(): Link {
+      checkOpening()
+      val paired = fallback ?: throw OpenError(Reason.UNAVAILABLE)
+      val identity = identityIfPresent() ?: throw OpenError(Reason.AUTHENTICATION_UNAVAILABLE)
+      val provider = try {
+        paired.begin(owner, owner.fingerprint, owner.nodeID, identity, deadlineNanos, ::fallbackIsCurrent)
+      } catch (_: Exception) {
+        throw OpenError(Reason.UNAVAILABLE)
+      }
+      return finish(claim(FallbackAttempt(provider))) { authenticated ->
+        if (!fallbackIsCurrent() || authenticated.socketIfCurrent() == null) {
+          throw OpenError(Reason.UNAVAILABLE)
+        }
+      }
+    }
+
+    private fun claim(selected: Attempt): Attempt {
       val attached = synchronized(lock) {
         if (phase != Phase.OPENING) false else {
           attempt = selected
@@ -187,6 +243,10 @@ internal class HomeMirrorRoute internal constructor(
         selected.close()
         throw OpenError(stopped.join())
       }
+      return selected
+    }
+
+    private fun finish(selected: Attempt, verify: (LanAuthenticatedSession) -> Unit): Link {
       checkOpening()
       val authenticated = selected.open()
       val sessionAttached = synchronized(lock) {
@@ -200,11 +260,7 @@ internal class HomeMirrorRoute internal constructor(
         authenticated.close()
         throw OpenError(stopped.join())
       }
-
-      val current = soleLease(leasedBrowser, deadlineNanos)
-      if (current?.identity !== lease.identity || !lease.isCurrent() || authenticated.socketIfCurrent() == null) {
-        throw OpenError(Reason.UNAVAILABLE)
-      }
+      verify(authenticated)
       checkOpening()
       synchronized(lock) {
         if (phase != Phase.OPENING) throw OpenError(stopped.join())
@@ -213,6 +269,41 @@ internal class HomeMirrorRoute internal constructor(
         phase = Phase.READY
       }
       return Link(authenticated, this)
+    }
+
+    private fun fallbackIsCurrent(): Boolean = try {
+      val state = phase
+      (state == Phase.READY || (state == Phase.OPENING && deadlineNanos - nowNanos() > 0)) &&
+        fallbackGeneration == fallback?.generation && owner.isCurrent && savedRevisionIsCurrent() &&
+        checkOwner(callerIsCurrent)
+    } catch (_: OpenError) {
+      false
+    }
+
+    private fun savedRevisionIsCurrent(): Boolean {
+      val owners = store
+      if (owners !is WifiHomeOwners) return revision == null
+      val captured = revision ?: return false
+      return owners.lookup(owner.macID, captured) === owner
+    }
+
+    private inner class FallbackAttempt(
+      private val provider: HomePairedFallback.Attempt,
+    ) : Attempt {
+      override fun open(): LanAuthenticatedSession {
+        val paired = provider.open() ?: throw OpenError(Reason.UNAVAILABLE)
+        return try {
+          val socket = paired.socketIfCurrent() as? SSLSocket ?: throw OpenError(Reason.UNAVAILABLE)
+          LanAuthenticatedSession(socket, {
+            paired.socketIfCurrent() === socket && fallbackIsCurrent()
+          }, paired::close)
+        } catch (failure: Exception) {
+          paired.close()
+          throw failure
+        }
+      }
+
+      override fun close() = provider.close()
     }
 
     private fun attachBrowse(): Browse {
@@ -231,11 +322,25 @@ internal class HomeMirrorRoute internal constructor(
       return leasedBrowser
     }
 
+    private fun releaseAttachedBrowse() {
+      val attached = synchronized(lock) {
+        if (browse == null) false else {
+          browse = null
+          true
+        }
+      }
+      if (attached) releaseBrowse()
+    }
+
     private fun selectLease(leasedBrowser: Browse): Lease {
       val start = nowNanos()
-      val browseDeadline = start + minOf(deadlineNanos - start, BROWSE_WINDOW_NANOS)
+      val window = if (fallback?.running == true) NETWORK_BROWSE_NANOS else BROWSE_WINDOW_NANOS
+      val browseDeadline = start + minOf(deadlineNanos - start, window)
       while (true) {
         soleLease(leasedBrowser, browseDeadline)?.let { return it }
+        // A terminal platform state can never produce a lease: leave at once
+        // so the away fallback keeps the rest of Mirror's deadline.
+        if (leasedBrowser.exhausted()) throw OpenError(Reason.UNAVAILABLE)
         // The browser only exposes snapshots. A cold browse may resolve after its first snapshot.
         try {
           stopped.get(minOf(browseDeadline - nowNanos(), SNAPSHOT_INTERVAL_NANOS), TimeUnit.NANOSECONDS)
@@ -342,6 +447,7 @@ internal class HomeMirrorRoute internal constructor(
     }
 
     private val BROWSE_WINDOW_NANOS = TimeUnit.SECONDS.toNanos(5)
+    private val NETWORK_BROWSE_NANOS = TimeUnit.SECONDS.toNanos(3)
     private val SNAPSHOT_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(250)
     // The pinned opener has its own timer. Its abort must not delay the Mirror deadline.
     private val timer = ScheduledThreadPoolExecutor(1) { task ->

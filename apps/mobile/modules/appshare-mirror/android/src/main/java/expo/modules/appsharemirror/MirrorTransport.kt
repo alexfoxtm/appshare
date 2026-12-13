@@ -114,12 +114,30 @@ data class MirrorWindowList(
 )
 
 sealed interface MirrorSingleWindow {
-  data object Offered : MirrorSingleWindow
-  data class Pending(val request: String) : MirrorSingleWindow
+  /** The Mac offers its one-window path; [version] is the negotiated shape (1 or 2). */
+  data class Offered(val version: Int = 1) : MirrorSingleWindow
+  data class Pending(
+    val request: String,
+    val version: Int = 1,
+    /**
+     * Version 2 only: the Mac's frozen exact choices. Null while loading,
+     * empty when no window is available, never replaced once published.
+     */
+    val choices: List<MirrorWindowChoice>? = null,
+  ) : MirrorSingleWindow
   data class Granted(
     val request: String, val windowId: Long, val pictureScope: String, val bundleID: String,
+    val version: Int = 1,
+    /** Version 2 only: scoped input is actually available for this window. */
+    val control: Boolean = false,
   ) : MirrorSingleWindow
 }
+
+/** One exact version 2 window choice, valid only inside its offer. */
+data class MirrorWindowChoice(val id: String, val app: String, val title: String)
+
+/** The Mac's frozen version 2 window choices, published while they are available. */
+data class MirrorWindowOffer(val offerId: String, val choices: List<MirrorWindowChoice>)
 
 /** The host's `ViewerModes.State`: one offer generation and what it offers. */
 data class MirrorViewerModeState(
@@ -256,6 +274,11 @@ private val windowNumber = Regex("""-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?"
 /** Root plus five nested values: viewerModes → mirror → displays → one display entry. */
 private const val MAX_WINDOW_JSON_DEPTH = 6
 
+/** The host's own bounds for one version 2 pending choice. */
+private const val MAX_WINDOW_CHOICES = 64
+private const val MAX_WINDOW_APP_BYTES = 128
+private const val MAX_WINDOW_TITLE_BYTES = 256
+
 private fun requireWindowJson(text: String, root: JSONObject, maxDepth: Int) {
   var offset = 0
   fun whitespace() {
@@ -333,7 +356,8 @@ private fun parseSingleWindow(root: JSONObject, modes: JSONObject, state: Mirror
   require("windows" in state.offered && state.offered.distinct() == state.offered)
   require(state.offered.all { it == "mirror" || it == "windows" })
   val single = modes.getJSONObject("singleWindow")
-  require(single.get("version") == 1)
+  val version = single.opt("version") as? Int ?: throw IllegalArgumentException("version")
+  require(version == 1 || version == 2)
   val active = root.getJSONObject("active")
   val windows = root.getJSONArray("windows")
   require(active.length() == 1)
@@ -342,14 +366,22 @@ private fun parseSingleWindow(root: JSONObject, modes: JSONObject, state: Mirror
     require(modes.length() == 3 && windows.length() == 0 && active.getJSONObject("none").length() == 0)
     if (phase == "offered") {
       require(single.length() == 2)
-      return MirrorSingleWindow.Offered
+      return MirrorSingleWindow.Offered(version)
     }
-    require(phase == "pending" && single.length() == 3)
+    val hasChoices = version == 2 && single.has("choices")
+    require(phase == "pending" && single.length() == (if (hasChoices) 4 else 3))
     val request = single.uuid("request")
     require(request != state.generation)
-    return MirrorSingleWindow.Pending(request)
+    val choices = if (hasChoices) {
+      parseWindowChoices(single.getJSONArray("choices"), request, state.generation)
+    } else null
+    return MirrorSingleWindow.Pending(request, version, choices)
   }
-  require(modes.length() == 4 && state.active == "windows" && single.length() == 5)
+  // Choices belong to a pending offer only.
+  require(!single.has("choices"))
+  require(modes.length() == 4 && state.active == "windows")
+  val hasControl = version == 2 && single.has("control")
+  require(single.length() == (if (hasControl) 6 else 5))
   val request = single.uuid("request")
   val scope = single.uuid("pictureScope")
   require(request != state.generation && scope != request && scope != state.generation)
@@ -361,7 +393,32 @@ private fun parseSingleWindow(root: JSONObject, modes: JSONObject, state: Mirror
   require(info.length() == 6 && info.positiveInteger("id", 0xffff_ffffL) == id)
   info.positiveInteger("width", Int.MAX_VALUE.toLong())
   info.positiveInteger("height", Int.MAX_VALUE.toLong())
-  return MirrorSingleWindow.Granted(request, id, scope, info.strictString("bundleID"))
+  // Present only when scoped input is actually available; a false is malformed.
+  if (hasControl) require(single.get("control") == true)
+  return MirrorSingleWindow.Granted(request, id, scope, info.strictString("bundleID"), version, hasControl)
+}
+
+/**
+ * The Mac's version 2 choices: at most [MAX_WINDOW_CHOICES] exact objects,
+ * fresh unique lowercase nonzero UUIDs distinct from the request and the
+ * pending generation, a nonempty app, and a title within the wire bounds.
+ */
+private fun parseWindowChoices(
+  array: JSONArray, request: String, generation: String,
+): List<MirrorWindowChoice> {
+  require(array.length() <= MAX_WINDOW_CHOICES)
+  val ids = mutableSetOf<String>()
+  return List(array.length()) { index ->
+    val choice = array.get(index) as? JSONObject ?: throw IllegalArgumentException("choice")
+    require(choice.length() == 3)
+    val id = choice.uuid("id")
+    require(id != request && id != generation && ids.add(id))
+    val app = choice.strictString("app")
+    require(app.toByteArray(Charsets.UTF_8).size in 1..MAX_WINDOW_APP_BYTES)
+    val title = choice.strictString("title")
+    require(title.toByteArray(Charsets.UTF_8).size <= MAX_WINDOW_TITLE_BYTES)
+    MirrorWindowChoice(id, app, title)
+  }
 }
 
 private fun parseMirrorWindows(array: JSONArray): List<MirrorWindow> =
@@ -438,12 +495,14 @@ data class MirrorViewerModeRequest(
   val mode: String,
   val display: String?,
   val control: Boolean?,
+  /** The singleWindow marker: the negotiated version for a windows request. */
+  val singleWindow: Int? = null,
 ) {
   fun payload(): ByteArray {
     val json = JSONObject().put("generation", generation).put("mode", mode)
     if (mode == "windows") {
       require(display == null && control == null)
-      json.put("singleWindow", 1)
+      json.put("singleWindow", singleWindow ?: 1)
     }
     if (display != null) json.put("display", display)
     if (control != null) json.put("control", control)

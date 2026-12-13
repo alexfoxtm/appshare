@@ -426,10 +426,6 @@ function HomeTerminalSession({
       case "connecting":
         return { title: gt`Connecting to your Mac…`, busy: true };
       case "waiting":
-        return {
-          title: gt`Waiting for approval on the Mac…`,
-          detail: gt`Allow Terminal access in the prompt on your Mac.`,
-        };
       case "opening":
         return { title: gt`Opening the terminal…`, busy: true };
       case "ready":

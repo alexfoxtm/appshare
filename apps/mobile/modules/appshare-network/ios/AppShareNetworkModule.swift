@@ -5,14 +5,15 @@ import UIKit
 
 // The Expo boundary for the Apple network bridge. All surfaces are safe:
 //
-// - `call(request)`: the engine ABI. The raw string is strictly scanned
-//   (duplicates, case-variants and unexpected keys fail closed) and only the
-//   allowlisted `op` (+ an optional length-capped `displayName`) is honored.
-//   The engine receives a canonically built native request with the fixed
-//   app-private dir and `role: "ipad"`; the caller's JSON never reaches it.
-//   Replies are projected per operation. `dial`/`close`/`serve`/
-//   `claimIngress`/`unserve` return `not-allowed` without touching the engine.
+// - `call(request)` accepts status, stop and logout only. Native code builds
+//   the canonical engine request. Sign-in owns start and login. No pairing
+//   message, bridge or remote route is accessible through this function.
 // - `getMacs()`: the chooser list. Stable IDs and labels only.
+// - `signIn(requestId)` / `cancelSignIn(requestId)`: native-owned interactive
+//   sign-in. JS names one opaque request ID, never a URL; the login URL stays
+//   native and only a safe phase (`connected`/`opened`/`waiting`/`cancelled`/
+//   `backgrounded`) or safe error returns. The browser opens only for that
+//   exact live request while the app is active.
 // - `pairingState()`: the UI-safe pairing phase for the native compare card
 //   (`idle`/`waiting`/`comparing`/`failed`/`succeeded`, plus a safe error).
 //   Diagnostics only: digits, label and prompt ID stay native. No secrets,
@@ -74,6 +75,9 @@ public final class AppShareNetworkModule: Module {
     private let coordinator = PairingCoordinator()
     let homeRequests = HomeRequests()
     let pairingRequests = NetworkPairingRequests()
+    /// Native-owned interactive sign-in. The engine's login URL lives only
+    /// inside this driver; JS sees an opaque request ID and a safe phase.
+    let signIn = NetworkSignIn()
     /// The one live attempt and the exact request that started it.
     /// Boundary-owned: set with the start, read by the request cancel, checked
     /// before the durable save, cleared at every terminal path. At most one
@@ -130,6 +134,7 @@ public final class AppShareNetworkModule: Module {
         OnAppContextDestroys { [weak self] in
             self?.endPresentations()
             self?.closeDiscovery()
+            self?.signIn.cancelAll()
         }
 
         OnCreate { [weak self] in
@@ -140,15 +145,18 @@ public final class AppShareNetworkModule: Module {
                 if let previous, previous !== self {
                     previous.endPresentations()
                     previous.closeDiscovery()
+                    previous.signIn.cancelAll()
                     if previous.coordinator.livePeer != nil { previous.cancelPairingLocked() }
                 }
             }
+            self.signIn.restoreOnActivation()
         }
 
         OnDestroy { [weak self] in
             guard let self else { return }
             self.endPresentations()
             self.closeDiscovery()
+            self.signIn.cancelAll()
             self.boundary.sync {
                 guard self.ownsPairingLocked else { return }
                 Self.pairingOwner = nil
@@ -187,8 +195,29 @@ public final class AppShareNetworkModule: Module {
         }
 
         AsyncFunction("call") { (request: String, promise: Promise) in
-            let reply = EngineBoundary.handleCall(request, deviceName: UIDevice.current.name)
-            promise.resolve(reply)
+            let op = try? AppShareNetworkPolicy.strictOp(request).get()
+            if op == "stop" || op == "logout" {
+                self.signIn.performEngineReset({
+                    EngineBoundary.handleCall(request, deviceName: "")
+                }, reply: { promise.resolve($0) })
+            } else if op == "status" {
+                NetworkEngine.queue.async {
+                    promise.resolve(EngineBoundary.handleCall(request, deviceName: ""))
+                }
+            } else {
+                // Interactive start and login belong to one foreground sign-in request.
+                promise.resolve(AppShareNetworkPolicy.deny())
+            }
+        }
+
+        AsyncFunction("signIn") { (requestId: String, promise: Promise) in
+            self.signIn.begin(requestId: requestId) { reply in
+                promise.resolve(Self.json(reply))
+            }
+        }
+
+        Function("cancelSignIn") { (requestId: String) in
+            self.signIn.cancel(requestId: requestId)
         }
 
         Function("getMacs") { () -> String in
@@ -600,6 +629,14 @@ public final class AppShareNetworkModule: Module {
         settleResultLocked(for: attempt, reply: NetworkPairing.safeError("cancelled"))
         settleCardLocked(for: attempt, succeeded: false, code: "cancelled")
         return true
+    }
+
+    /// Byte-stable JSON for the safe sign-in envelope. The URL is never part
+    /// of the dictionary passed here.
+    private static func json(_ object: [String: Any]) -> String {
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]))
+            ?? Data("{\"ok\":false}".utf8)
+        return String(data: data, encoding: .utf8) ?? "{\"ok\":false}"
     }
 
     private static func deviceModel() -> String? {

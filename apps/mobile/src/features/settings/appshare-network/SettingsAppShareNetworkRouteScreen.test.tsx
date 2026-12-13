@@ -16,6 +16,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 import type {
   AppShareNetworkManagement,
+  AppShareSignInResult,
   AppShareSignOutResult,
   AppShareStatusRead,
 } from "./appshareNetworkManagement";
@@ -33,6 +34,10 @@ vi.mock("@react-navigation/native", () => ({
 
 vi.mock("react-native", () => ({
   AccessibilityInfo: { announceForAccessibility: () => {} },
+  AppState: {
+    currentState: "active",
+    addEventListener: () => ({ remove: () => {} }),
+  },
   Platform: { OS: "ios" },
 }));
 
@@ -259,6 +264,42 @@ it("offers sign-out for an unknown account and displays a later account apart fr
     );
     expect(page.readCalls()).toBe(2);
     expect(page.logoutCalls()).toBe(1);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("reads the engine after Cancel and ignores the old sign-in completion", async () => {
+  const page = setup();
+  const signIn = deferred<AppShareSignInResult>();
+  const cancel = vi.fn();
+  const engine = mocks.management as AppShareNetworkManagement;
+  mocks.management = {
+    ...engine,
+    beginSignIn: () => ({ requestId: "first", cancel, result: signIn.promise }),
+    stop: async () => ({ kind: "stopped", status: null }),
+  } satisfies AppShareNetworkManagement;
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: { ...SIGNED_IN.status, state: "stopped" },
+    });
+    await page.click("Sign In");
+    await page.click("Cancel");
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(page.readCalls()).toBe(2);
+    await page.deliver(page.reads[1]!, {
+      kind: "status",
+      status: { ...SIGNED_IN.status, state: "starting" },
+    });
+    expect(page.button("Stop AppShare Network")).not.toBeNull();
+    await page.deliver(signIn, { kind: "connected" });
+    expect(page.readCalls()).toBe(2);
+    expect(page.button("Stop AppShare Network")).not.toBeNull();
+    expect(page.hasText("AppShare Network is connected.")).toBe(false);
+    expect(page.logoutCalls()).toBe(0);
   } finally {
     await page.dispose();
   }

@@ -2,7 +2,7 @@ import { useFocusEffect } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useGT } from "gt-react-native";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AccessibilityInfo, AppState, Platform } from "react-native";
+import { AccessibilityInfo, AppState } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import type { RootStackParamList } from "../../../Stack";
@@ -19,6 +19,7 @@ import {
   recoverPendingSignOut,
   signOutAvailable,
   type AppShareAccountStatus,
+  type AppShareSignInAttempt,
   type AppShareSignOutResult,
   type AppShareStatusRead,
   type PendingSignOutRecovery,
@@ -89,6 +90,13 @@ export function SettingsAppShareNetworkRouteScreen({
   const readGeneration = useRef(0);
   /** Synchronous ownership: two taps in one frame cannot both send logout. */
   const signingOutRef = useRef(false);
+  const [signingIn, setSigningIn] = useState<AppShareSignInAttempt | null>(null);
+  const [stopping, setStopping] = useState(false);
+  /** The one live sign-in wait; a newer attempt or blur retires it by owner. */
+  const signInAttempt = useRef<AppShareSignInAttempt | null>(null);
+  const signInOwner = useRef(0);
+  const signingInRef = useRef(false);
+  const stoppingRef = useRef(false);
 
   useEffect(() => {
     mounted.current = true;
@@ -128,6 +136,17 @@ export function SettingsAppShareNetworkRouteScreen({
   const applyStatus = useCallback((status: AppShareAccountStatus) => {
     readGeneration.current += 1;
     setRead({ kind: "status", status });
+  }, []);
+
+  /** Retires the pending wait. A late native reply is discarded by owner. */
+  const cancelSignIn = useCallback((expected?: AppShareSignInAttempt) => {
+    if (expected && expected !== signInAttempt.current) return false;
+    signInOwner.current += 1;
+    signInAttempt.current?.cancel();
+    signInAttempt.current = null;
+    signingInRef.current = false;
+    setSigningIn(null);
+    return true;
   }, []);
 
   const settleSignOut = useCallback(
@@ -175,24 +194,45 @@ export function SettingsAppShareNetworkRouteScreen({
     const generation = ++readGeneration.current;
     setNotice(null);
     const next = await management.readStatus();
-    // A read that overlaps a logout attempt must not speak for it: it may
-    // predate the attempt or the ticket it would settle.
-    if (!mounted.current || generation !== readGeneration.current || signingOutRef.current) return;
+    // A read that overlaps a sign-in, stop or logout attempt must not speak
+    // for it: it may predate the attempt or the ticket it would settle.
+    if (
+      !mounted.current ||
+      generation !== readGeneration.current ||
+      signingOutRef.current ||
+      signingInRef.current ||
+      stoppingRef.current
+    ) {
+      return;
+    }
     setRead(next);
     // A retained ticket must reconcile on focus too, not only on Check status.
     const pending = pendingSignOutRef.current;
     if (pending) settleSignOut(recoverPendingSignOut(pending.generation, next));
   }, [management, settleSignOut]);
 
-  // Refresh on navigation focus.
+  // Opening the browser may leave the navigation screen focused throughout.
   useFocusEffect(
     useCallback(() => {
       void refresh();
-    }, [refresh]),
+      const subscription = AppState.addEventListener("change", (next) => {
+        if (next === "active") void refresh();
+        else {
+          readGeneration.current += 1;
+          cancelSignIn();
+        }
+      });
+      return () => {
+        subscription.remove();
+        readGeneration.current += 1;
+        cancelSignIn();
+      };
+    }, [refresh, cancelSignIn]),
   );
 
   const signOut = useCallback(async () => {
-    if (signingOutRef.current) return;
+    if (signingOutRef.current || signingInRef.current || stoppingRef.current || pendingSignOutRef.current)
+      return;
     signingOutRef.current = true;
     setSigningOut(true);
     setNotice(null);
@@ -244,8 +284,125 @@ export function SettingsAppShareNetworkRouteScreen({
     settleSignOut(recoverPendingSignOut(pending.generation, next));
   }, [management, settleSignOut]);
 
+  /**
+   * One explicit sign-in attempt. Native owns the login URL and the browser
+   * handoff; this screen owns only the wait and its exact cancellation.
+   */
+  const startSignIn = useCallback(async () => {
+    const begin = management.beginSignIn;
+    if (
+      !begin ||
+      !mounted.current ||
+      (navigation && !navigation.isFocused()) ||
+      AppState.currentState !== "active" ||
+      signingInRef.current ||
+      stoppingRef.current ||
+      signingOutRef.current ||
+      pendingSignOutRef.current
+    ) return;
+    signingInRef.current = true;
+    setNotice(null);
+    readGeneration.current += 1;
+    const owner = ++signInOwner.current;
+    const attempt = begin();
+    signInAttempt.current = attempt;
+    setSigningIn(attempt);
+    const result = await attempt.result;
+    if (!mounted.current || owner !== signInOwner.current) return;
+    signInAttempt.current = null;
+    signingInRef.current = false;
+    setSigningIn(null);
+
+    if (result.kind !== "cancelled" && result.kind !== "unavailable") {
+      const generation = ++readGeneration.current;
+      const next = await management.readStatus();
+      if (
+        !mounted.current ||
+        owner !== signInOwner.current ||
+        generation !== readGeneration.current
+      ) return;
+      setRead(next);
+    }
+
+    switch (result.kind) {
+      case "connected":
+        setNotice(gt`AppShare Network is connected.`);
+        break;
+      case "opened":
+        setNotice(gt`Continue in your browser to finish signing in.`);
+        break;
+      case "waiting":
+        setNotice(gt`Sign-in hasn't finished. Check the account state in a moment.`);
+        break;
+      case "backgrounded":
+        setNotice(gt`Keep the app open to finish signing in.`);
+        break;
+      case "cancelled":
+        break;
+      case "failed":
+        setNotice(gt`Couldn't start AppShare Network. Try again.`);
+        break;
+      case "unavailable":
+        readGeneration.current += 1;
+        setRead({ kind: "unavailable" });
+        break;
+    }
+  }, [gt, management, navigation, setNotice]);
+
+  const stopNetwork = useCallback(async () => {
+    const stop = management.stop;
+    if (!stop || !mounted.current || (navigation && !navigation.isFocused()) ||
+      AppState.currentState !== "active" || stoppingRef.current || signingInRef.current ||
+      signingOutRef.current || pendingSignOutRef.current) return;
+    stoppingRef.current = true;
+    setStopping(true);
+    setNotice(null);
+    readGeneration.current += 1;
+    const result = await stop();
+    stoppingRef.current = false;
+    if (!mounted.current) return;
+    setStopping(false);
+    readGeneration.current += 1;
+
+    switch (result.kind) {
+      case "stopped":
+        if (result.status) applyStatus(result.status);
+        else {
+          readGeneration.current += 1;
+          setRead({ kind: "unavailable" });
+        }
+        setNotice(gt`AppShare Network is stopped.`);
+        break;
+      case "failed":
+        if (result.status) applyStatus(result.status);
+        setNotice(gt`Couldn't stop AppShare Network. Try again.`);
+        break;
+      case "unavailable":
+        readGeneration.current += 1;
+        setRead({ kind: "unavailable" });
+        break;
+    }
+  }, [applyStatus, gt, management, navigation, setNotice]);
+
   const status = read?.kind === "status" ? read.status : null;
   const accountKind = status ? accountStateOf(status) : "unknown";
+  const busy = signingIn !== null || stopping || signingOut;
+  const canSignIn =
+    management.beginSignIn !== undefined &&
+    status !== null &&
+    !busy &&
+    !pendingSignOut &&
+    (accountKind === "signed-out" || status.state === "stopped" || status.state === "error");
+  const canStop =
+    management.stop !== undefined &&
+    status !== null &&
+    !signingIn &&
+    !signingOut &&
+    !pendingSignOut &&
+    (status.state === "starting" ||
+      status.state === "needsLogin" ||
+      status.state === "needsApproval" ||
+      status.state === "running");
 
   return (
     <SettingsScreen title={gt`AppShare Network`}>
@@ -269,11 +426,7 @@ export function SettingsAppShareNetworkRouteScreen({
             <ListRowLayout
               icon="wifi.slash"
               label={gt`Unavailable`}
-              description={
-                Platform.OS === "android"
-                  ? gt`AppShare Network isn't enabled on Android yet.`
-                  : gt`AppShare Network isn't available in this build.`
-              }
+              description={gt`AppShare Network isn't available in this build.`}
             />
           </SettingsSection>
         ) : read.kind === "failed" ? (
@@ -294,28 +447,99 @@ export function SettingsAppShareNetworkRouteScreen({
           </>
         ) : (
           <>
-            <SettingsSection title={gt`Account`}>
-              <ListRowLayout
-                icon="person.crop.circle"
-                label={
+            {signingIn ? (
+              <>
+                <SettingsSection
+                  title={gt`Account`}
+                  footer={gt`Cancel stops waiting. You can disconnect separately.`}
+                >
+                  <ListRowLayout
+                    icon="timer"
+                    label={gt`Connecting to AppShare Network…`}
+                    accessory={<AppActivityIndicator />}
+                  />
+                </SettingsSection>
+                <Button
+                  label={gt`Cancel`}
+                  accessibilityLabel={gt`Cancel sign-in`}
+                  icon="xmark"
+                  tone="secondary"
+                  fullWidth
+                  onPress={() => {
+                    if (cancelSignIn(signingIn)) void refresh();
+                  }}
+                />
+              </>
+            ) : (
+              <SettingsSection
+                title={gt`Account`}
+                footer={gt`Sign in with the same Tailscale account in AppShare on both devices. Your paired Macs will work away from Wi-Fi without pairing again.`}
+              >
+                <ListRowLayout
+                  icon="person.crop.circle"
+                  label={
+                    accountKind === "signed-in"
+                      ? gt`Signed in`
+                      : accountKind === "signed-out"
+                        ? gt`Not signed in`
+                        : gt`Account state unknown`
+                  }
+                  description={
+                    status?.state === "needsApproval"
+                      ? gt`Waiting for approval on AppShare Network.`
+                      : status?.state === "needsLogin"
+                        ? gt`Sign in to connect AppShare Network.`
+                        : status?.state === "starting"
+                          ? gt`Connecting to AppShare Network…`
+                          : status?.account ??
+                            (accountKind === "signed-in"
+                              ? gt`AppShare Network has this device's sign-in.`
+                              : accountKind === "signed-out"
+                                ? gt`This device has no AppShare Network sign-in.`
+                                : gt`AppShare Network didn't report a sign-in state.`)
+                  }
+                  detail={status?.name ?? undefined}
+                />
+              </SettingsSection>
+            )}
+            {canSignIn ? (
+              <Button
+                label={accountKind === "signed-in" ? gt`Start` : gt`Sign In`}
+                accessibilityHint={
                   accountKind === "signed-in"
-                    ? gt`Signed in`
-                    : accountKind === "signed-out"
-                      ? gt`Not signed in`
-                      : gt`Account state unknown`
+                    ? gt`Starts AppShare Network with your saved account.`
+                    : gt`Opens your browser to sign in.`
                 }
-                description={
-                  status?.account ??
-                  (accountKind === "signed-in"
-                    ? gt`AppShare Network has this device's sign-in.`
-                    : accountKind === "signed-out"
-                      ? gt`This device has no AppShare Network sign-in.`
-                      : gt`AppShare Network didn't report a sign-in state.`)
-                }
-                detail={status?.name ?? undefined}
+                icon="point.3.connected.trianglepath.dotted"
+                tone="primary"
+                fullWidth
+                onPress={() => void startSignIn()}
               />
-            </SettingsSection>
-            {!pendingSignOut && signOutAvailable(status) ? (
+            ) : null}
+            {!pendingSignOut && canStop ? (
+              <SettingsSection
+                footer={
+                  accountKind === "signed-in"
+                    ? gt`Stops the connection on this device. You stay signed in.`
+                    : gt`Stops AppShare Network on this device. Saved Macs stay on this device.`
+                }
+              >
+                <RowPressable
+                  accessibilityRole="button"
+                  accessibilityLabel={gt`Stop AppShare Network`}
+                  accessibilityState={{ disabled: stopping, busy: stopping }}
+                  disabled={stopping}
+                  onPress={() => void stopNetwork()}
+                >
+                  <ListRowLayout
+                    icon="stop.fill"
+                    label={gt`Stop AppShare Network`}
+                    accessory={stopping ? <AppActivityIndicator /> : undefined}
+                  />
+                </RowPressable>
+              </SettingsSection>
+            ) : null}
+            {!pendingSignOut && !signingIn && !stopping && signOutAvailable(status) ? (
               <SettingsSection
                 footer={gt`Signing out removes this device's AppShare sign-in. Saved Macs stay on this device.`}
               >

@@ -58,9 +58,8 @@ export type MirrorActionToken = {
 };
 
 /**
- * What the stage can draw for remote control. `pending` covers both the Mac
- * prompt and the post-grant frame wait; only `active` means the native surface
- * acknowledged the grant, and a resolved request is never shown as active.
+ * A paired display is interactive only after the native view acknowledges
+ * the new frame. The stage exposes the keyboard when that happens.
  */
 export type MirrorControlPhase =
   | "unavailable"
@@ -336,7 +335,22 @@ function isControlRevision(value: unknown): value is string {
   );
 }
 
-/** A display share's stable value identity, from the fields JS can compare. */
+function isWindowPicture(
+  share: ShareState | null,
+): share is Extract<ShareState, { phase: "sharing"; target: "window" }> {
+  return (
+    share?.phase === "sharing" &&
+    share.target === "window" &&
+    typeof share.app === "string" &&
+    typeof share.title === "string" &&
+    Number.isFinite(share.picture?.width) &&
+    Number.isFinite(share.picture?.height) &&
+    share.picture.width > 0 &&
+    share.picture.height > 0
+  );
+}
+
+/** A share's stable value identity, from the fields JS can compare. */
 function shareKeyOf(share: ShareState | null): string {
   if (share === null) return "none";
   if (share.phase === "starting") return `starting:${share.target}`;
@@ -370,16 +384,25 @@ function isDefinitiveOffer(sources: Sources): boolean {
     sources.screen.displays.length > 0 ||
     sources.window.offered ||
     sources.window.offer !== undefined ||
-    sources.window.macApproval === true
+    sources.window.devicePicker === true
   );
 }
 
 /** Whether this offer can serve the pressed target without substituting another. */
+function hasWindowPicker(sources: Sources): boolean {
+  return (
+    sources.window.offered === false &&
+    sources.window.offer === undefined &&
+    sources.window.devicePicker === true &&
+    sources.siblings.length === 0
+  );
+}
+
 function directOfferSupported(intent: ViewIntent, sources: Sources): boolean {
   if (sources.unavailable !== undefined) return false;
   if (intent === "screen") return sources.screen.offered;
   return (
-    sources.window.macApproval === true &&
+    hasWindowPicker(sources) &&
     sources.screen.canControl === false &&
     sources.screen.canSelectSpaces !== true &&
     sources.screen.spacesOwnership === undefined &&
@@ -449,6 +472,13 @@ export function useMirrorSession(
   const [controlRequest, setControlRequest] = useState<ControlAttempt | null>(null);
   const [keyboardBusy, setKeyboardBusy] = useState(false);
   const controlAttemptRef = useRef<ControlAttempt | null>(null);
+  const displayStart = useRef<{
+    token: MirrorActionToken;
+    focus: string;
+    displayId?: string;
+  } | null>(null);
+  const windowChoice = useRef<MirrorActionToken | null>(null);
+  const [choosing, setChoosing] = useState(false);
   const controlOpSeq = useRef(0);
   /** Fences keyboard settlements: only the newest operation may change state. */
   const keyboardOpRef = useRef(0);
@@ -458,6 +488,7 @@ export function useMirrorSession(
   const shareStateRef = useRef<ShareState | null>(null);
   /** Last raw publication, kept to reconcile an offer that beat the share event. */
   const rawSourcesRef = useRef<Sources | null>(null);
+  const reconcilePictureRef = useRef<(() => void) | null>(null);
 
   const mayAct = useCallback(
     () => activeRef.current && (isRouteActive?.() ?? true),
@@ -517,6 +548,9 @@ export function useMirrorSession(
   const retireWindow = useCallback(() => {
     if (!macWindowRef.current) return;
     macWindowRef.current = null;
+    windowChoice.current = null;
+    rawSourcesRef.current = null;
+    setChoosing(false);
     sourcesRef.current = null;
     shareStateRef.current = { phase: "ended", reason: "stopped" };
     setSnapshot((prev) => ({
@@ -528,6 +562,7 @@ export function useMirrorSession(
   }, []);
 
   const retireShare = useCallback(() => {
+    displayStart.current = null;
     retireWindow();
     shareRef.current = null;
     shareStateRef.current = null;
@@ -684,7 +719,7 @@ export function useMirrorSession(
         clearControlConsent();
         rawSourcesRef.current = null;
       }
-      if (connection.phase !== "connected" && sourcesRef.current?.window.macApproval) {
+      if (connection.phase !== "connected" && sourcesRef.current?.window.devicePicker) {
         sourcesRef.current = null;
         setSnapshot((prev) => ({ ...prev, sources: null }));
       }
@@ -706,10 +741,9 @@ export function useMirrorSession(
       )
         return false;
       if (candidate.window.offered || candidate.siblings.length !== 0) return false;
-      if (candidate.unavailable !== undefined || !candidate.screen.offered) return false;
-      if (candidate.screen.displays.length === 0) return false;
+      if (candidate.unavailable !== undefined) return false;
       // A window projection and a display offer never describe one consent.
-      if (candidate.window.macApproval !== undefined || candidate.window.offer !== undefined) {
+      if (candidate.window.devicePicker !== undefined || candidate.window.offer !== undefined) {
         return false;
       }
       const display = candidate.screen.currentDisplayId;
@@ -728,8 +762,25 @@ export function useMirrorSession(
       )
         return false;
       const shared = shareStateRef.current;
-      if (shared?.phase !== "sharing" || shared.target !== "screen") return false;
+      if (shared?.phase !== "sharing") return false;
       if (!(shared.picture.width > 0) || !(shared.picture.height > 0)) return false;
+      if (shared.target === "window") {
+        const token = macWindowRef.current;
+        return (
+          token !== null &&
+          token === windowChoice.current &&
+          token.owner === attemptRef.current &&
+          token.gen === genRef.current &&
+          consent === "active" &&
+          !candidate.screen.offered &&
+          candidate.screen.displays.length === 0 &&
+          display === undefined &&
+          candidate.screen.spacesOwnership === undefined &&
+          candidate.screen.canSelectSpaces !== true &&
+          getOptionalAppShareMirrorView() !== null
+        );
+      }
+      if (!candidate.screen.offered || candidate.screen.displays.length === 0) return false;
       if (display !== undefined && shared.displayId !== undefined && display !== shared.displayId) {
         return false;
       }
@@ -755,8 +806,8 @@ export function useMirrorSession(
       // Check the original projection before discarding any malformed window data.
       let sources = consentLive(incoming) ? incoming : withoutControlConsent(incoming);
       if (
-        sources.window.macApproval !== undefined &&
-        (sources.window.macApproval !== true ||
+        sources.window.devicePicker !== undefined &&
+        (sources.window.devicePicker !== true ||
           sources.window.offered !== false ||
           sources.window.offer !== undefined ||
           sources.siblings.length !== 0)
@@ -808,6 +859,19 @@ export function useMirrorSession(
         unavailableNotice: unavailableLine(admitted),
       }));
     };
+    // Native can publish the keyboard state before the picture event or the window getter.
+    const reconcilePicture = () => {
+      const raw = rawSourcesRef.current;
+      if (
+        raw !== null &&
+        raw.screen.controlState !== undefined &&
+        sourcesRef.current?.screen.controlState === undefined &&
+        consentLive(raw)
+      ) {
+        acceptSources(raw);
+      }
+    };
+    reconcilePictureRef.current = reconcilePicture;
     const listeners = [
       api.addListener("onConnectionStateChanged", (connection) => {
         if (!alive || !mayAct()) return;
@@ -877,10 +941,7 @@ export function useMirrorSession(
       }),
       api.addListener("onSourcesChanged", (sources) => {
         if (!alive || !mayAct() || !attemptRef.current) return;
-        if (macWindowRef.current) {
-          if (!sources.unavailable) return;
-          retireShare();
-        }
+        if (macWindowRef.current && sources.unavailable) retireShare();
         // A reconnect keeps the route owner but loses the displayed frame.
         // Preserve early screen offers only inside a connected lifetime.
         rawSourcesRef.current = connectionRef.current?.phase === "connected" ? sources : null;
@@ -888,6 +949,19 @@ export function useMirrorSession(
       }),
       api.addListener("onShareStateChanged", (share) => {
         if (!alive || !mayAct() || !attemptRef.current) return;
+        const windowOwner = macWindowRef.current;
+        if (windowOwner && share.phase !== "none" && share.phase !== "ended") {
+          // Only the owned start can establish the picture. Later title and size events
+          // must update both the rendered presentation and its keyboard dispatch check.
+          if (
+            shareRef.current !== null ||
+            windowChoice.current !== windowOwner ||
+            windowOwner.owner !== attemptRef.current ||
+            windowOwner.gen !== genRef.current ||
+            !isWindowPicture(share)
+          )
+            return;
+        }
         const previousShare = shareStateRef.current;
         shareStateRef.current = share;
         const sharingScreen = share.phase === "sharing" && share.target === "screen";
@@ -895,7 +969,9 @@ export function useMirrorSession(
           previousShare?.phase === "sharing" &&
           sharingScreen &&
           shareKeyOf(previousShare) !== shareKeyOf(share);
-        if (sharingScreen) {
+        const sharingWindow =
+          share.phase === "sharing" && share.target === "window" && macWindowRef.current !== null;
+        if (sharingScreen || sharingWindow) {
           if (replacedPresentation) {
             // A new picture or display is a new presentation: never rebind the
             // consent drawn over the old one, nor re-admit it from the raw offer.
@@ -905,18 +981,7 @@ export function useMirrorSession(
               rawSourcesRef.current = withoutControlConsent(rawSourcesRef.current);
             }
           }
-          const raw = rawSourcesRef.current;
-          if (
-            !replacedPresentation &&
-            raw !== null &&
-            raw.screen.controlState !== undefined &&
-            sourcesRef.current?.screen.controlState === undefined &&
-            consentLive(raw)
-          ) {
-            // The offer arrived before the share event: publish it now that a
-            // picture exists instead of leaving it stripped with no later event.
-            acceptSources(raw);
-          }
+          if (!replacedPresentation) reconcilePicture();
         } else {
           // No live whole-display picture: an ask, stop or keyboard intent has
           // nothing left to address, and a stale consent must not be redrawn.
@@ -946,12 +1011,10 @@ export function useMirrorSession(
           } else {
             retireShare();
           }
-        } else {
-          // Window events have no owner. Only the dispatched promise can confirm this picture.
-          if (macWindowRef.current) return;
+        } else if (!windowOwner) {
           if ("target" in share && share.target === "window" && !sourcesRef.current?.window.offered)
             return;
-          if (sourcesRef.current?.window.macApproval) windowEpochRef.current += 1;
+          if (sourcesRef.current?.window.devicePicker) windowEpochRef.current += 1;
         }
         if (share.phase === "sharing" && share.target === "window") setConfirmed(null);
         setSnapshot((prev) => ({ ...prev, share }));
@@ -1073,6 +1136,7 @@ export function useMirrorSession(
     })();
     return () => {
       alive = false;
+      reconcilePictureRef.current = null;
       diagnosis.retire();
       retireShare();
       feedbackRef.current = null;
@@ -1244,7 +1308,8 @@ export function useMirrorSession(
     !!renderedOwner &&
     (snapshot.share === null || snapshot.share.phase === "none") &&
     snapshot.sources?.unavailable === undefined &&
-    snapshot.sources?.window.macApproval === true &&
+    snapshot.sources !== null &&
+    hasWindowPicker(snapshot.sources) &&
     snapshot.sources.screen.canControl === false &&
     snapshot.sources.screen.canSelectSpaces !== true &&
     snapshot.sources.screen.spacesOwnership === undefined &&
@@ -1309,9 +1374,13 @@ export function useMirrorSession(
             ? { owner, id: selection.displayId, label }
             : null;
         request.dispatched = true;
+        displayStart.current = null;
         if (picture && shownScreen && picture.id !== shownScreen.id) setSwitchingTo(picture.label);
         if (macWindow) {
           macWindowRef.current = token;
+          windowChoice.current = null;
+          rawSourcesRef.current = null;
+          setChoosing(false);
           sourcesRef.current = null;
           shareStateRef.current = { phase: "starting", target: "window" };
           setSnapshot((prev) => ({
@@ -1328,22 +1397,19 @@ export function useMirrorSession(
           const share = await api.getShareState();
           const lostOwner = await checkOwnership(token, true);
           if (shareRef.current !== request || macWindowRef.current !== token) return null;
-          if (
-            lostOwner !== null ||
-            routeFocusRef.current !== focus ||
-            share?.phase !== "sharing" ||
-            share.target !== "window" ||
-            typeof share.app !== "string" ||
-            typeof share.title !== "string" ||
-            !Number.isFinite(share.picture?.width) ||
-            !Number.isFinite(share.picture?.height) ||
-            share.picture.width <= 0 ||
-            share.picture.height <= 0
-          ) {
+          if (lostOwner !== null || routeFocusRef.current !== focus || !isWindowPicture(share)) {
             throw { code: "noPicture" };
           }
+          if (windowChoice.current !== token) throw { code: "notOffered" };
           setSnapshot((prev) => ({ ...prev, pendingWindow: null, share }));
           shareStateRef.current = share;
+          reconcilePictureRef.current?.();
+        } else if (selection.target === "screen" && isActionCurrent(token) && !request.silent) {
+          displayStart.current = {
+            token,
+            focus,
+            ...(selection.displayId !== undefined ? { displayId: selection.displayId } : {}),
+          };
         }
         setConfirmed(picture);
         return finish({ ok: true });
@@ -1504,6 +1570,39 @@ export function useMirrorSession(
     void api.stopSharingRoute(owner).catch(() => releaseAttempt(owner));
   }, [snapshot.pendingWindow, isActionCurrent, retireDirect, retireShare]);
 
+  const pendingOffer = snapshot.pendingWindow ? snapshot.sources?.window.offer : undefined;
+  const chooseWindow = async (choiceId: string) => {
+    const token = snapshot.pendingWindow;
+    const focus = routeFocusRef.current;
+    if (
+      !token?.owner ||
+      !focus ||
+      !pendingOffer ||
+      pendingOffer.phase !== "ready" ||
+      !pendingOffer.choices.some((choice) => choice.kind === "window" && choice.id === choiceId) ||
+      sourcesRef.current?.window.offer !== pendingOffer ||
+      windowChoice.current ||
+      macWindowRef.current !== token ||
+      !shareRef.current?.dispatched ||
+      teardownRef.current ||
+      !isActionCurrent(token)
+    )
+      return;
+    windowChoice.current = token;
+    setChoosing(true);
+    try {
+      await getAppShareMirror().shareRoute(token.owner, focus, {
+        target: "windowChoice",
+        offerId: pendingOffer.offerId,
+        choiceId,
+      });
+    } catch (error) {
+      if (macWindowRef.current !== token || !isActionCurrent(token)) return;
+      cancelWindow();
+      setDirectError(toMessage(error));
+    }
+  };
+
   const stopAndDisconnect = useCallback(
     async (token = captureToken()): Promise<string | null> => {
       if (token.macId !== macId) return "The connection changed. Nothing was sent.";
@@ -1569,14 +1668,17 @@ export function useMirrorSession(
       if (!isConnectionActionable(connection, macId)) return false;
       if (routeFocusRef.current !== presentation.focus) return false;
       const share = shareStateRef.current;
-      if (share?.phase !== "sharing" || share.target !== "screen") return false;
+      if (share?.phase !== "sharing") return false;
       if (shareKeyOf(share) !== presentation.shareKey) return false;
       const sources = sourcesRef.current;
       if (
         sources === null ||
         sources.unavailable !== undefined ||
-        !sources.screen.offered ||
-        sources.screen.displays.length === 0 ||
+        (share.target === "screen"
+          ? !sources.screen.offered || sources.screen.displays.length === 0
+          : macWindowRef.current === null ||
+            windowChoice.current !== macWindowRef.current ||
+            sources.screen.controlState !== "active") ||
         sources.screen.controlRevision !== presentation.revision ||
         sources.screen.currentDisplayId !== presentation.displayId ||
         sources.screen.spacesOwnership !== presentation.ownership
@@ -1769,13 +1871,16 @@ export function useMirrorSession(
     // snapshot that a retirement already replaced.
     sourcesRef.current === shownSources &&
     snapshot.sources?.unavailable === undefined &&
-    snapshot.sources?.screen.offered === true &&
-    (snapshot.sources?.screen.displays.length ?? 0) > 0 &&
     snapshot.share?.phase === "sharing" &&
-    snapshot.share.target === "screen" &&
+    (snapshot.share.target === "screen"
+      ? snapshot.sources?.screen.offered === true && snapshot.sources.screen.displays.length > 0
+      : macWindowRef.current !== null &&
+        windowChoice.current === macWindowRef.current &&
+        controlConsent === "active") &&
     snapshot.share.picture.width > 0 &&
     snapshot.share.picture.height > 0 &&
-    (snapshot.sources?.screen.currentDisplayId === undefined ||
+    (snapshot.share.target === "window" ||
+      snapshot.sources?.screen.currentDisplayId === undefined ||
       snapshot.share.displayId === undefined ||
       snapshot.sources?.screen.currentDisplayId === snapshot.share.displayId) &&
     snapshot.connection?.phase === "connected" &&
@@ -1796,6 +1901,82 @@ export function useMirrorSession(
               ? "available"
               : "unavailable";
 
+  const selectDisplay = async (
+    displayId: string | undefined,
+    label: string | undefined,
+    isOpeningLive: () => boolean,
+  ) => {
+    const token = captureToken();
+    if (!isOpeningLive() || !isActionCurrent(token) || shareRef.current || teardownRef.current) {
+      return null;
+    }
+    if (controlPhase === "active" && controlPresentation) {
+      if (
+        snapshot.share?.phase !== "sharing" ||
+        snapshot.share.target !== "screen" ||
+        !isControlTargetCurrent(controlPresentation, false) ||
+        controlAttemptRef.current?.id !== controlRequest?.id
+      )
+        return null;
+      const error = await stopControl(controlPresentation, controlRequest?.id);
+      if (error && isActionCurrent(token)) setDirectError(error);
+      if (
+        error ||
+        !isActionCurrent(token) ||
+        !isOpeningLive() ||
+        routeFocusRef.current !== controlPresentation.focus ||
+        shareKeyOf(shareStateRef.current) !== controlPresentation.shareKey
+      )
+        return null;
+    } else if (controlPhase !== "available" && controlPhase !== "unavailable") {
+      return null;
+    }
+    if (
+      displayId !== undefined &&
+      !sourcesRef.current?.screen.displays.some((display) => display.id === displayId)
+    )
+      return null;
+    return shareRoute({ target: "screen", displayId }, label);
+  };
+
+  // Spend one explicit open or switch on its first delivered display. A later
+  // offer after a host Stop must never ask again on its own.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronize the one-shot display start with native frame readiness
+  useEffect(() => {
+    const start = displayStart.current;
+    if (
+      !start ||
+      !controlEligible ||
+      !controlPresentation ||
+      snapshot.share?.phase !== "sharing" ||
+      snapshot.share.target !== "screen" ||
+      !isActionCurrent(start.token) ||
+      start.focus !== controlPresentation.focus ||
+      (start.displayId !== undefined &&
+        start.displayId !== (controlPresentation.displayId ?? snapshot.share.displayId))
+    )
+      return;
+    displayStart.current = null;
+    if (controlPhase !== "available") return;
+    void requestControl(controlPresentation).then((message) => {
+      if (
+        message &&
+        isActionCurrent(start.token) &&
+        routeFocusRef.current === start.focus &&
+        sourcesRef.current?.screen.controlRevision === controlPresentation.revision
+      ) {
+        setDirectError(message);
+      }
+    });
+  }, [
+    controlEligible,
+    controlPresentation,
+    controlPhase,
+    snapshot.share,
+    isActionCurrent,
+    requestControl,
+  ]);
+
   // The Mac's Sources consent is the single authority. Leaving `active` for
   // any reason (owner, focus, display, revoke or background) drops the local
   // keyboard intent and fences any settlement still in flight; the native
@@ -1813,6 +1994,9 @@ export function useMirrorSession(
     shownScreen,
     canRequestWindow,
     cancelWindow,
+    pendingOffer,
+    chooseWindow,
+    choosing,
     switchingTo: shownScreen ? switchingTo : null,
     isCurrentShareResult,
     disconnecting,
@@ -1820,6 +2004,7 @@ export function useMirrorSession(
     captureToken,
     getWindowEpoch,
     shareRoute,
+    selectDisplay,
     requestWindowChoices,
     stopAndDisconnect,
     generation: genRef.current,

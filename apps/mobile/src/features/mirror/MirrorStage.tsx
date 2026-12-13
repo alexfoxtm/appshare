@@ -307,8 +307,6 @@ export function MirrorStage(props: {
   const showFit = showPicture && zoom.fitAvailable;
   const waitingForWindow = !!session.pendingWindow;
   const MirrorView = useMemo(getOptionalAppShareMirrorView, []);
-  const controlActive =
-    session.control.phase !== "available" && session.control.phase !== "unavailable";
   const controlBarVisible =
     showChrome &&
     showPicture &&
@@ -316,19 +314,18 @@ export function MirrorStage(props: {
     !waitingForWindow &&
     MirrorView !== null &&
     zoom.mounted &&
-    session.control.phase !== "unavailable" &&
-    (chrome.visible || session.control.phase !== "available");
+    session.control.phase === "active" &&
+    chrome.visible;
   /**
    * The floating controls share one bounded column above the bottom anchor.
    * It never reaches past the safe top, so a 320-high pane with a 230 keyboard
-   * still scrolls to every action instead of drawing Stop offscreen.
+   * still scrolls to every action.
    */
   const floatingControlsMaxHeight = Math.max(
     0,
     height - Math.max(insets.top, 0) - layout.capsule.bottom,
   );
-  // Both rows share the same bounded pane. The live Cancel or Stop action
-  // keeps its space, including after text-size or keyboard changes.
+  // Both rows share the same bounded pane, including after keyboard changes.
   const reservedControl = controlBarVisible ? controlHeight + 8 : 0;
   const zoomSpace =
     layout.capsule.mode === "floating"
@@ -346,7 +343,7 @@ export function MirrorStage(props: {
   const controlBarWidth = Math.min(360, toolbarMaxWidth);
   /**
    * One gate for the pill, the card, the hold and every press: a picture that
-   * can act, no Display card in the same slot, no pending approval whose
+   * can act, no Display card in the same slot, no open window chooser whose
    * waiting screen already owns the pane, a linked native view, and enough
    * room for a usable card. No trigger is drawn when the card it advertises
    * cannot open.
@@ -383,7 +380,14 @@ export function MirrorStage(props: {
       resolve(msg("Mac window"))
     : null;
   const shareTitle = session.shownScreen?.label;
-  const waitingLabel = resolve(msg("Waiting for approval on the Mac…"));
+  const choices = session.pendingOffer?.phase === "ready" ? session.pendingOffer.choices : null;
+  const waitingLabel = session.choosing
+    ? resolve(msg("Opening window…"))
+    : choices === null
+      ? resolve(msg("Loading windows…"))
+      : choices.length === 0
+        ? resolve(msg("No windows are available."))
+        : resolve(msg("Choose a window"));
   const cancelLabel = resolve(msg("Cancel"));
   const macName = useMirrorDisconnectName(
     props.macId,
@@ -586,7 +590,7 @@ export function MirrorStage(props: {
         : null;
 
   const openPopover = (): boolean => {
-    if (controlActive) return false;
+    if (waitingForWindow) return false;
     // A held Spaces shortcut or closed-state toggle must not orphan a newer
     // opening: only begin while nothing is live.
     if (!mayBeginOpening(openingRef.current)) return false;
@@ -621,15 +625,6 @@ export function MirrorStage(props: {
     if (result.dismissal !== null) pendingFocusRef.current = result.dismissal;
     setPopoverOpen(false);
   }, []);
-
-  // Consent keeps Cancel/Stop reachable: the display card yields its slot as
-  // soon as a control presentation becomes active.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the live opening must close when consent takes the slot
-  useEffect(() => {
-    if (!controlActive || !popoverOpen) return;
-    const opening = openingRef.current;
-    if (opening !== null) closePopover(opening);
-  }, [controlActive, popoverOpen, closePopover]);
 
   // The restore waits one frame: by then the overlay host has rendered the
   // removed entry, so focus never targets a card that is still present. Every
@@ -811,12 +806,6 @@ export function MirrorStage(props: {
   /** One Display handler for both capsule instances, so they cannot drift. */
   const onOpenDisplay = () => {
     interact();
-    if (controlActive) {
-      // The card yields to consent, so the button says why instead of being
-      // silently inert while Cancel/Stop own the slot.
-      setNotice(resolve(msg("Stop control to change the display.")));
-      return;
-    }
     const decision = toggleDisplay();
     if (decision.close !== null) {
       closePopover(decision.close);
@@ -949,7 +938,7 @@ export function MirrorStage(props: {
                 <View style={{ width: controlBarWidth, marginBottom: 8 }}>
                   <MirrorControlBar
                     key={session.control.presentationKey}
-                    visible={() => openingRef.current === null && props.isRouteActive()}
+                    visible={() => mayBeginOpening(openingRef.current) && props.isRouteActive()}
                     control={session.control}
                     onNotice={setNotice}
                     chrome={{
@@ -1042,7 +1031,7 @@ export function MirrorStage(props: {
                 >
                   <MirrorControlBar
                     key={session.control.presentationKey}
-                    visible={() => openingRef.current === null && props.isRouteActive()}
+                    visible={() => mayBeginOpening(openingRef.current) && props.isRouteActive()}
                     control={session.control}
                     onNotice={setNotice}
                     chrome={{
@@ -1155,7 +1144,13 @@ export function MirrorStage(props: {
               showSplitToggle={showSplitToggle}
               splitAtFold={splitAtFold}
               onSplitChange={setSplitAtFold}
-              disabled={session.acting || session.disconnecting}
+              disabled={
+                session.acting ||
+                session.disconnecting ||
+                session.control.phase === "requesting" ||
+                session.control.phase === "pending" ||
+                session.control.phase === "stopping"
+              }
               liveOffer={session.sources.window.offer}
               spaces={session.sources.screen.spaces}
               canSelectSpaces={canSelectSpaces && !session.acting && !session.disconnecting}
@@ -1164,7 +1159,11 @@ export function MirrorStage(props: {
               onShareScreen={(displayId, label) => {
                 if (session.acting || session.disconnecting) return;
                 if (!canDispatch()) return;
-                void session.shareRoute({ target: "screen", displayId }, label).then((result) => {
+                if (displayId && displayId === session.sources.screen.currentDisplayId) {
+                  if (held !== null) closePopover(held);
+                  return;
+                }
+                void session.selectDisplay(displayId, label, isOpeningLive).then((result) => {
                   if (!result || !session.isCurrentShareResult(result)) return;
                   // A completion from an older opening must not surface in a
                   // newer one; the same opening keeps its failure notice even
@@ -1303,9 +1302,52 @@ export function MirrorStage(props: {
                   : 12,
             }}
           >
-            <AppText accessibilityLiveRegion="polite" className="text-center text-lg text-white">
+            <AppText
+              accessibilityRole="header"
+              accessibilityLiveRegion="polite"
+              className="text-center text-lg font-t3-medium text-white"
+            >
               {waitingLabel}
             </AppText>
+            {!session.choosing && choices && choices.length > 0 ? (
+              <View className="mt-4 w-full max-w-[560px] gap-2">
+                {choices.map((choice) => (
+                  <Pressable
+                    key={choice.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      choice.title && choice.title !== choice.app
+                        ? `${choice.app}, ${choice.title}`
+                        : choice.app
+                    }
+                    disabled={session.disconnecting}
+                    onPress={() => void session.chooseWindow(choice.id)}
+                    className="min-h-[48px] flex-row items-center gap-3 rounded-2xl bg-secondary px-4 py-3 active:opacity-70"
+                  >
+                    <View className="flex-1 gap-0.5">
+                      <AppText
+                        numberOfLines={2}
+                        className="text-base font-t3-medium text-secondary-foreground"
+                      >
+                        {choice.title || choice.app}
+                      </AppText>
+                      {choice.title && choice.title !== choice.app ? (
+                        <AppText numberOfLines={1} className="text-sm text-foreground-muted">
+                          {choice.app}
+                        </AppText>
+                      ) : null}
+                    </View>
+                    <SymbolView
+                      name="chevron.right"
+                      size={16}
+                      tintColorClassName="accent-foreground-muted"
+                    />
+                  </Pressable>
+                ))}
+              </View>
+            ) : choices?.length === 0 ? null : (
+              <ActivityIndicator color="white" style={{ marginTop: 16 }} />
+            )}
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={cancelLabel}

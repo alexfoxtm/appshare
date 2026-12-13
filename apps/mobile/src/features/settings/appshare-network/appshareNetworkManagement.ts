@@ -3,8 +3,13 @@
  *
  * Only the engine management operations the native module allows are sent,
  * and each request is exactly `{ op }`: no directory, role, port, peer,
- * handle or pairing secret is ever chosen in JavaScript. The native side
- * builds the canonical request with its own state directory and role.
+ * handle, pairing secret or login URL is ever chosen in JavaScript. The native
+ * side builds the canonical request with its own state directory and role.
+ *
+ * Interactive sign-in is native-owned: JS names one opaque request ID and gets
+ * only a safe phase back. The engine's login URL is opened inside the iOS
+ * module and never enters JS state, props, an error, diagnostics or the
+ * clipboard.
  *
  * Account state is reread from `status`. The result of a logout is attributed
  * by its own native generation.
@@ -41,12 +46,19 @@ export interface AppShareAccountStatus {
 
 export type AppShareAccountKind = "signed-in" | "signed-out" | "unknown";
 
-/** The native module surface this page uses: one JSON call, nothing else. */
+/** Management accepts operations. Browser handoff and cancellation use one request ID. */
 export interface AppShareNetworkNative {
   readonly call?: (request: string) => Promise<string>;
+  /** Explicit native sign-in: one opaque request ID, never a URL. */
+  readonly signIn?: (requestId: string) => Promise<string>;
+  /** Ends exactly that request; a late native handoff is discarded. */
+  readonly cancelSignIn?: (requestId: string) => void;
 }
 
-export type AppShareManagementRequest = { readonly op: "status" } | { readonly op: "logout" };
+export type AppShareManagementRequest =
+  | { readonly op: "status" }
+  | { readonly op: "stop" }
+  | { readonly op: "logout" };
 
 export type AppShareStatusRead =
   | { readonly kind: "unavailable" }
@@ -75,9 +87,49 @@ export type AppShareSignOutResult =
   /** The request finished but no terminal removal is attributable to it. */
   | { readonly kind: "not-signed-out"; readonly status: AppShareAccountStatus };
 
+export const APP_SHARE_SIGN_IN_PHASES = [
+  "connected",
+  "opened",
+  "waiting",
+  "cancelled",
+  "backgrounded",
+] as const;
+
+export type AppShareSignInPhase = (typeof APP_SHARE_SIGN_IN_PHASES)[number];
+
+/**
+ * The safe native outcome. It never carries the login URL: native code opens
+ * that URL and keeps it out of JS state, props, errors and diagnostics.
+ */
+export type AppShareSignInResult =
+  | { readonly kind: "unavailable" }
+  | { readonly kind: AppShareSignInPhase }
+  | { readonly kind: "failed"; readonly code: string };
+
+export interface AppShareSignInAttempt {
+  /** Opaque owner token; not a URL, secret or account identifier. */
+  readonly requestId: string;
+  readonly result: Promise<AppShareSignInResult>;
+  /** Stops only this attempt's wait. It never stops the engine or signs out. */
+  cancel(): void;
+}
+
+export type AppShareStopResult =
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "stopped"; readonly status: AppShareAccountStatus | null }
+  | {
+      readonly kind: "failed";
+      readonly code: string;
+      readonly status: AppShareAccountStatus | null;
+    };
+
 export interface AppShareNetworkManagement {
   readonly isAvailable: () => boolean;
   readonly readStatus: () => Promise<AppShareStatusRead>;
+  /** Explicit user-driven sign-in when the native module provides it. */
+  readonly beginSignIn?: () => AppShareSignInAttempt;
+  /** Explicit disconnect that keeps the saved account, separate from Sign Out. */
+  readonly stop?: () => Promise<AppShareStopResult>;
   readonly signOut: () => Promise<AppShareSignOutResult>;
 }
 
@@ -207,6 +259,43 @@ function parseReply(raw: string): ParsedReply | null {
   };
 }
 
+let signInSequence = 0;
+
+/** Opaque, bounded owner token. It carries no URL, account or secret. */
+function nextSignInRequestId(): string {
+  signInSequence = (signInSequence + 1) % 1_000_000;
+  return `signin-${Date.now().toString(36)}-${signInSequence.toString(36)}`;
+}
+
+/**
+ * The native sign-in envelope is exactly `{ok:true,phase}` or
+ * `{ok:false,error}`. Anything else, including a reply that adds a URL or any
+ * other field, is refused whole so no login URL can reach JS state.
+ */
+function parseSignInReply(raw: string): AppShareSignInResult {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return { kind: "failed", code: "invalid-reply" };
+  }
+  if (!isRecord(value) || typeof value.ok !== "boolean") {
+    return { kind: "failed", code: "invalid-reply" };
+  }
+  const keys = Object.keys(value).sort();
+  if (value.ok) {
+    if (keys.length !== 2 || keys[0] !== "ok" || keys[1] !== "phase") {
+      return { kind: "failed", code: "invalid-reply" };
+    }
+    const phase = APP_SHARE_SIGN_IN_PHASES.find((candidate) => candidate === value.phase);
+    return phase ? { kind: phase } : { kind: "failed", code: "invalid-reply" };
+  }
+  if (keys.length !== 2 || keys[0] !== "error" || keys[1] !== "ok") {
+    return { kind: "failed", code: "invalid-reply" };
+  }
+  return { kind: "failed", code: safeCode(value.error) };
+}
+
 /** A saved account can survive Stop. The historical logout result does not describe the current account. */
 export function accountStateOf(status: AppShareAccountStatus): AppShareAccountKind {
   if (status.state === "running" || status.state === "needsApproval") return "signed-in";
@@ -313,7 +402,70 @@ export function createAppShareNetworkManagement(
     }
   };
 
-  return { isAvailable, readStatus, signOut };
+  /**
+   * One explicit sign-in. JS generates only the opaque owner ID and never a
+   * URL; native starts the node, reads the one-shot login URL itself and opens
+   * the system browser only while this exact request is live and foreground.
+   * Cancel ends this request; a late native reply settles `cancelled`.
+   */
+  const beginSignIn = (): AppShareSignInAttempt => {
+    const native = resolveNative();
+    const requestId = nextSignInRequestId();
+    let cancelled = false;
+    const cancel = () => {
+      if (cancelled) return;
+      cancelled = true;
+      try {
+        native?.cancelSignIn?.(requestId);
+      } catch {
+        // The native attempt is already retired by its own owner check.
+      }
+    };
+    const result = (async (): Promise<AppShareSignInResult> => {
+      if (typeof native?.signIn !== "function" || typeof native.cancelSignIn !== "function")
+        return { kind: "unavailable" };
+      let raw: string;
+      try {
+        raw = await native.signIn(requestId);
+      } catch {
+        return cancelled ? { kind: "cancelled" } : { kind: "failed", code: "native-error" };
+      }
+      // A native handoff that lands after Cancel never speaks for it.
+      if (cancelled) return { kind: "cancelled" };
+      return parseSignInReply(raw);
+    })();
+    return { requestId, result, cancel };
+  };
+
+  const stop = async (): Promise<AppShareStopResult> => {
+    const native = resolveNative();
+    if (typeof native?.call !== "function") return { kind: "unavailable" };
+    const reply = await callNative(native, { op: "stop" });
+    const observed = await callNative(native, { op: "status" });
+    const status = observed?.ok ? statusFromReply(observed) : null;
+    if (!reply) return { kind: "failed", code: "invalid-reply", status };
+    if (!reply.ok) {
+      return reply.error === "unsupported-os"
+        ? { kind: "unavailable" }
+        : { kind: "failed", code: reply.error, status };
+    }
+    return status?.state === "stopped"
+      ? { kind: "stopped", status }
+      : { kind: "failed", code: "stop-unconfirmed", status };
+  };
+
+  return {
+    isAvailable,
+    readStatus,
+    get beginSignIn() {
+      const native = resolveNative();
+      return typeof native?.signIn === "function" && typeof native.cancelSignIn === "function"
+        ? beginSignIn
+        : undefined;
+    },
+    stop,
+    signOut,
+  };
 }
 
 export type PendingSignOutRecovery =

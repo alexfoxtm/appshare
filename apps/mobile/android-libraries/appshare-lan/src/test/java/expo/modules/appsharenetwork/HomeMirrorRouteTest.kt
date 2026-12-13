@@ -7,9 +7,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import sill.protocol.DeviceIdentity
 import sill.protocol.MacId
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
@@ -311,8 +313,76 @@ class HomeMirrorRouteTest {
     }
   }
 
-  private fun route(supported: Boolean = true, start: () -> FakeBrowse) =
-    HomeMirrorRoute(store, { supported }, start, timer, { now })
+  @Test
+  fun awayFallbackOpensOnlyAfterTheBrowserSawNothing() {
+    for (exhausted in listOf(false, true)) {
+      now = 0
+      val tls = SSLContext.getInstance("TLS").apply { init(emptyArray(), emptyArray(), null) }
+      val socket = tls.socketFactory.createSocket() as SSLSocket
+      var pairedCloses = 0
+      val paired = object : HomePairedFallback.PairedSession {
+        override fun socketIfCurrent() = socket
+        override fun close() {
+          pairedCloses += 1
+          socket.close()
+        }
+      }
+      val fallback = object : HomePairedFallback {
+        override fun begin(
+          owner: LanOwner,
+          pin: ByteArray,
+          nodeID: String?,
+          identity: DeviceIdentity,
+          deadlineNanos: Long,
+          isCurrent: () -> Boolean,
+        ): HomePairedFallback.Attempt = object : HomePairedFallback.Attempt {
+          override fun open() = paired
+          override fun close() {}
+        }
+      }
+      val browser = FakeBrowse(terminal = exhausted) { _, deliver ->
+        if (!exhausted) now = SECONDS.toNanos(3)
+        deliver(emptyList())
+      }
+      val link = route(fallback = fallback) { browser }.captureTicket(mac.macID, deadline) { true }.open()
+      try {
+        assertEquals(1, browser.snapshots.get())
+        assertEquals(1, browser.closes.get())
+        assertSame(socket, link.socketIfCurrent())
+      } finally {
+        link.close()
+      }
+      assertEquals(1, pairedCloses)
+      assertEquals(1, browser.closes.get())
+    }
+  }
+
+  @Test
+  fun fallbackIsInertAfterAFailedLocalAttempt() {
+    var begins = 0
+    val fallback = object : HomePairedFallback {
+      override fun begin(
+        owner: LanOwner,
+        pin: ByteArray,
+        nodeID: String?,
+        identity: DeviceIdentity,
+        deadlineNanos: Long,
+        isCurrent: () -> Boolean,
+      ): HomePairedFallback.Attempt {
+        begins += 1
+        error("fallback started after a failed local attempt")
+      }
+    }
+    val failing = lease { FakeAttempt({ throw LanSessionOpenError(LanSessionOpenError.Reason.PIN) }) }
+    val browser = FakeBrowse { _, deliver -> deliver(listOf(failing)) }
+    assertFailure(Reason.AUTHENTICATION_UNAVAILABLE) {
+      route(fallback = fallback) { browser }.captureTicket(mac.macID, deadline) { true }.open()
+    }
+    assertEquals(0, begins)
+  }
+
+  private fun route(supported: Boolean = true, fallback: HomePairedFallback? = null, start: () -> FakeBrowse) =
+    HomeMirrorRoute(store, { supported }, start, timer, { now }, fallback) { DeviceIdentity.generate() }
 
   private fun lease(
     candidateMacId: String = mac.macID,
@@ -348,12 +418,14 @@ class HomeMirrorRouteTest {
   private fun await(latch: CountDownLatch) = check(latch.await(5, SECONDS))
 
   private class FakeBrowse(
+    private val terminal: Boolean = false,
     private val read: (Int, (List<HomeMirrorRoute.Lease>) -> Unit) -> Unit,
   ) : HomeMirrorRoute.Browse {
     val snapshots = AtomicInteger()
     val closes = AtomicInteger()
     override fun snapshot(deliver: (List<HomeMirrorRoute.Lease>) -> Unit) =
       read(snapshots.incrementAndGet(), deliver)
+    override fun exhausted() = terminal
     override fun close() { closes.incrementAndGet() }
   }
 

@@ -7,19 +7,20 @@ package expo.modules.appsharenetwork
  * `dial`, `close`, `serve`, `claimIngress` and `unserve` move tokens,
  * handles, sockets or host ingress, so they stay native-only: the bridge
  * owns them and JavaScript never sees one. `dir`, `role`, ports and handles in
- * a caller request are never honored; `start`/`logout` keep them only because
- * the TypeScript ABI sends them, and the native side replaces them.
+ * a caller request are never honored. The existing logout ABI tolerates
+ * dir and role, but only the canonical native values are used.
  */
 object NetworkCallPolicy {
-  val ALLOWED: Set<String> = setOf("start", "status", "login", "stop", "logout")
+  val ALLOWED: Set<String> = setOf("status", "stop", "logout")
 
   const val NOT_ALLOWED = "not-allowed"
   const val INVALID_REQUEST = "invalid-request"
 
+  /** A Stop or Sign out already owns the engine reset this request would join. */
+  const val BUSY = "busy"
+
   private val fields: Map<String, Set<String>> = mapOf(
-    "start" to setOf("op", "dir", "role", "displayName"),
     "status" to setOf("op"),
-    "login" to setOf("op"),
     "stop" to setOf("op"),
     "logout" to setOf("op", "dir", "role"),
   )

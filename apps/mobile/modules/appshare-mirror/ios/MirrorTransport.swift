@@ -137,7 +137,7 @@ struct MirrorWindowList: Decodable {
       "macName", "protocol", "hostVersion", "launchID", "scopedWindow", "active", "windows",
       "viewerModes", "locked", "offConsole"
     ]), Set(state.allKeys.map(\.stringValue)) == modeKeys,
-      single.version == 1, MirrorMirrorGrant.isNonzeroUUID(modes.generation),
+      single.version == 1 || single.version == 2, MirrorMirrorGrant.isNonzeroUUID(modes.generation),
       modes.offered.contains("windows"), Set(modes.offered).count == modes.offered.count,
       modes.offered.allSatisfy({ $0 == "windows" || $0 == "mirror" })
     else { return false }
@@ -145,15 +145,39 @@ struct MirrorWindowList: Decodable {
     if single.phase == .offered { return idle && bodyKeys == ["version", "phase"] }
     guard let request = single.request, MirrorMirrorGrant.isNonzeroUUID(request),
       request != modes.generation else { return false }
-    if single.phase == .pending { return idle && bodyKeys == ["version", "phase", "request"] }
+    if single.phase == .pending {
+      // v2 may add only the frozen choices; R never moves and the pending
+      // generation may rotate when the choices are published.
+      let base: Set<String> = ["version", "phase", "request"]
+      guard idle, bodyKeys == base || (single.version == 2 && bodyKeys == base.union(["choices"]))
+      else { return false }
+      if bodyKeys.contains("choices") {
+        guard single.version == 2, let choices = single.choices, choices.count <= 64,
+          choices.allSatisfy({ MirrorMirrorGrant.isNonzeroUUID($0.id) }),
+          Set(choices.map(\.id)).count == choices.count,
+          choices.allSatisfy({ $0.id != request && $0.id != modes.generation }),
+          choices.allSatisfy({ (1...128).contains($0.app.utf8.count) }),
+          choices.allSatisfy({ $0.title.utf8.count <= 256 })
+        else { return false }
+      }
+      return true
+    }
 
-    guard bodyKeys == ["version", "phase", "request", "windowId", "pictureScope"],
+    let base: Set<String> = ["version", "phase", "request", "windowId", "pictureScope"]
+    guard bodyKeys == base || (single.version == 2 && bodyKeys == base.union(["control"])),
       modes.active == "windows", let id = single.windowId, id > 0,
       let scope = single.pictureScope, MirrorMirrorGrant.isNonzeroUUID(scope),
       scope != request, scope != modes.generation, windows.count == 1,
       windows[0].id == id, windows[0].width > 0, windows[0].height > 0,
       try fields.decode([String: [String: UInt32]].self, forKey: .active) == ["window": ["_0": id]]
     else { return false }
+    if single.version == 1 {
+      guard single.control == nil, single.choices == nil else { return false }
+    } else {
+      // A grant carries no choices, and control is either a true grant or absent.
+      guard single.choices == nil else { return false }
+      if bodyKeys.contains("control") { guard single.control == true else { return false } }
+    }
     var rows = try fields.nestedUnkeyedContainer(forKey: .windows)
     let row = try rows.nestedContainer(keyedBy: Field.self)
     return Set(row.allKeys.map(\.stringValue)) == ["id", "title", "appName", "bundleID", "width", "height"]
@@ -180,11 +204,46 @@ struct MirrorViewerModeState: Decodable, Equatable {
 
   struct SingleWindow: Decodable, Equatable {
     enum Phase: String, Decodable { case offered, pending, granted }
+
+    /// One exact sharable window in a v2 pending offer. The Mac names it by
+    /// an opaque fresh UUID; paths, process ids and window numbers never
+    /// travel. `title` may be empty, in which case the surface shows `app`.
+    struct Choice: Decodable, Equatable {
+      let id: String
+      let app: String
+      let title: String
+
+      private struct Field: CodingKey {
+        let stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { return nil }
+      }
+
+      init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: Field.self)
+        guard Set(fields.allKeys.map(\.stringValue)) == ["id", "app", "title"] else {
+          throw DecodingError.dataCorruptedError(
+            forKey: Field(stringValue: "id"), in: fields,
+            debugDescription: "Invalid window choice")
+        }
+        id = try fields.decode(String.self, forKey: Field(stringValue: "id"))
+        app = try fields.decode(String.self, forKey: Field(stringValue: "app"))
+        title = try fields.decode(String.self, forKey: Field(stringValue: "title"))
+      }
+    }
+
     let version: Int
     let phase: Phase
     let request: String?
     let windowId: UInt32?
     let pictureScope: String?
+    /// v2 granted only: the Mac also grants scoped input for this picture.
+    /// Omitted when input is unavailable; false is never valid.
+    let control: Bool?
+    /// v2 pending only: the exact windows offered for this request. Absent
+    /// means loading; an empty array means no available window.
+    let choices: [Choice]?
   }
 
   /// True while this list offers Mirror.
@@ -384,6 +443,15 @@ func mirrorViewportMessage(
     localCursor: localCursor,
     fps: min(max(fps, 24), 120)
   )
+}
+
+/// Kind 202, the one choice message a v2 window request sends: the Mac's
+/// pending request R and one opaque id from its frozen choices. No app name,
+/// window number, path or wildcard ever travels.
+struct MirrorWindowPickerChoice: Encodable, Equatable {
+  var action = "choose"
+  var offer: String
+  var id: String
 }
 
 /// A touch, key or text aimed at the Mac, encoded as the host's `InputEvent`

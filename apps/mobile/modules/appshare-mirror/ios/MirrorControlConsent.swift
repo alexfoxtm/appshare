@@ -114,7 +114,10 @@ struct MirrorControlLease: Equatable {
   let fence: UInt64
   let epoch: UInt64
   let focusId: String?
-  let presentation: UUID?
+  var presentation: UUID?
+  /// A dedicated v2 window picture. Then `controlScope` is the window's
+  /// `pictureScope` and `display` is empty: no desktop authority is involved.
+  var singleWindow = false
   var armed = false
 }
 

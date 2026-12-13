@@ -76,6 +76,9 @@ public final class SessionDialerSession {
     /// Idempotent release. Safe to call twice and from any queue.
     public func release() { state.release() }
 
+    /// Whether `release` already closed the connection and its bridge.
+    var isReleased: Bool { state.isReleased }
+
     /// Sends kind 23 first, before anything else on a session connection.
     public func sendHello(_ hello: SessionHello) async throws {
         try await state.sendHello(Wire.encode(hello))
@@ -108,6 +111,8 @@ final class SessionDialerSessionState {
     }
 
     var currentConnection: NWConnection { connection }
+
+    var isReleased: Bool { lock.withLock { released } }
 
     func release() {
         let first = lock.withLock {
@@ -202,12 +207,16 @@ public enum SessionDialer {
                                     alpn: PairingWire.sessionALPN, queue: queue, timeout: timeout)
     }
 
+    /// `isCurrent` is the caller's exact-owner fence: it is checked before the
+    /// engine dial, before TLS starts and once more before a ready connection is
+    /// handed out. A false answer settles `cancelled` and never returns a socket.
     static func dialBridge(peer: String,
                            pin: Data,
                            identity: RemoteIdentity,
                            alpn: String,
                            queue: DispatchQueue,
-                           timeout: TimeInterval) async throws -> SessionDialerSession {
+                           timeout: TimeInterval,
+                           isCurrent: @escaping @Sendable () -> Bool = { true }) async throws -> SessionDialerSession {
         // One lock-guarded owner for this attempt's terminal state. It is
         // created before the task handler, so cancellation that lands before
         // the connection exists still settles exactly once and every later
@@ -226,10 +235,17 @@ public enum SessionDialer {
                         return
                     }
                     let settler = Settler(next: next, attempt: attempt)
-                    pending.setSettler(settler)
+                    guard pending.setSettler(settler) else {
+                        settler.settle(.failure(DialError.cancelled))
+                        return
+                    }
                     NetworkEngine.queue.async {
                         guard !pending.cancelled, isSessionCurrent(attempt), !settler.isSettled else {
                             pending.cancel()
+                            return
+                        }
+                        guard isCurrent() else {
+                            settler.settle(.failure(DialError.cancelled))
                             return
                         }
                         guard let bridge = NetworkEngine.dial(peerID: peer) else {
@@ -239,7 +255,8 @@ public enum SessionDialer {
                         queue.async {
                             startTLS(bridge: bridge, peer: peer, pin: pin, identity: identity,
                                      alpn: alpn, queue: queue,
-                                     attempt: attempt, settler: settler, pending: pending)
+                                     attempt: attempt, settler: settler, pending: pending,
+                                     isCurrent: isCurrent)
                         }
                     }
                     queue.asyncAfter(deadline: .now() + timeout) {
@@ -269,8 +286,9 @@ public enum SessionDialer {
                          queue: DispatchQueue,
                          attempt: Int,
                          settler: Settler<SessionDialerSession>,
-                         pending: PendingDial) {
-        guard !pending.cancelled, isSessionCurrent(attempt), !settler.isSettled else {
+                         pending: PendingDial,
+                         isCurrent: @escaping @Sendable () -> Bool) {
+        guard !pending.cancelled, isSessionCurrent(attempt), !settler.isSettled, isCurrent() else {
             bridge.close()
             _ = pending.cancel()
             return
@@ -293,12 +311,18 @@ public enum SessionDialer {
             return
         }
         let connection = NWConnection(host: NWEndpoint.Host("127.0.0.1"), port: endpointPort, using: parameters)
-        pending.setConnection(connection)
         connection.stateUpdateHandler = { state in
             switch state {
             case .ready:
                 guard !pending.cancelled, isSessionCurrent(attempt), !settler.isSettled else {
                     connection.cancel()
+                    bridge.close()
+                    return
+                }
+                guard isCurrent() else {
+                    connection.cancel()
+                    bridge.close()
+                    settler.settle(.failure(DialError.cancelled))
                     return
                 }
                 guard verification.matched, verification.presented != nil else {
@@ -313,7 +337,8 @@ public enum SessionDialer {
                     settler.settle(.failure(DialError.alpnMismatch))
                     return
                 }
-                settler.settle(.success(SessionDialerSession(connection: connection, bridge: bridge)))
+                let session = SessionDialerSession(connection: connection, bridge: bridge)
+                if !settler.settle(.success(session)) { session.release() }
             case .waiting(let error):
                 if isTerminal(error) {
                     connection.cancel()
@@ -331,7 +356,13 @@ public enum SessionDialer {
                 break
             }
         }
-        connection.start(queue: queue)
+        guard isCurrent(), pending.start(connection, queue: queue) else {
+            connection.stateUpdateHandler = nil
+            connection.cancel()
+            bridge.close()
+            settler.settle(.failure(DialError.cancelled))
+            return
+        }
     }
 
     // MARK: - Pairing channel (production `PairingChannel`)
@@ -673,12 +704,22 @@ final class PendingDial: @unchecked Sendable {
 
     var cancelled: Bool { lock.withLock { _cancelled } }
 
-    func setSettler(_ settler: Settler<SessionDialerSession>) {
-        lock.withLock { _settler = settler }
+    func setSettler(_ settler: Settler<SessionDialerSession>) -> Bool {
+        lock.withLock {
+            guard !_cancelled else { return false }
+            _settler = settler
+            return true
+        }
     }
 
-    func setConnection(_ connection: NWConnection) {
-        lock.withLock { _connection = connection }
+    func start(_ connection: NWConnection, queue: DispatchQueue) -> Bool {
+        // State updates are asynchronous on the same serial queue as this call.
+        lock.withLock {
+            guard !_cancelled, _settler?.isSettled == false else { return false }
+            _connection = connection
+            connection.start(queue: queue)
+            return true
+        }
     }
 
     /// Real cancellation: flags, settles once with `.cancelled`, and cancels

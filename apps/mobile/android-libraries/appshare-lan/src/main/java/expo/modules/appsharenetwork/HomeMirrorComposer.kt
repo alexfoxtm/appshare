@@ -24,7 +24,10 @@ import sill.protocol.DeviceIdentity
 class LanInputs(
   internal val owners: LanOwnerSource,
   internal val identityIfPresent: () -> DeviceIdentity?,
-)
+  fallback: HomePairedFallback? = null,
+) {
+  internal val fallback = fallback
+}
 
 fun startHomeComposition(application: Application, resolveInputs: () -> LanInputs?) {
   HomeMirrorComposer.start(application, resolveInputs)
@@ -47,6 +50,7 @@ private object HomeMirrorComposer {
         val nsd = application.getSystemService(NsdManager::class.java) ?: return@prepare null
         HomeMirrorRoute(
           connectivity, nsd, Handler(Looper.getMainLooper()), inputs.owners, inputs.identityIfPresent,
+          inputs.fallback,
         )
       }
     }

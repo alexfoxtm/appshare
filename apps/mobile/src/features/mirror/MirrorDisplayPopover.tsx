@@ -110,7 +110,7 @@ export function MirrorDisplayPopover(props: {
   readonly onClose: () => void;
 }) {
   const gt = useGT();
-  const requestWindowLabel = gt`Request a window from the Mac`;
+  const requestWindowLabel = gt`Choose a window`;
   const startScreenMirrorLabel = gt`Start screen mirror`;
   const insets = useSafeAreaInsets();
   const windowOffered = props.sources.window.offered;

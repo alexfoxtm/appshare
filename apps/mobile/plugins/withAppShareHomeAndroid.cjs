@@ -1,13 +1,37 @@
-const { withSettingsGradle, withAppBuildGradle, withAndroidStyles } = require("expo/config-plugins");
+const {
+  withAndroidStyles,
+  withAppBuildGradle,
+  withGradleProperties,
+  withSettingsGradle,
+} = require("expo/config-plugins");
 
-function inject(config, anchor, code) {
+function escaped(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function inject(config, anchor, code, marker = "AppShare Home") {
   const file = config.modResults;
-  const clean = file.contents.replace(/^\/\/ AppShare Home begin\n[\s\S]*?^\/\/ AppShare Home end\n/gm, "");
+  const begin = `// ${marker} begin`;
+  const end = `// ${marker} end`;
+  const block = new RegExp(`^${escaped(begin)}\\n[\\s\\S]*?^${escaped(end)}\\n`, "gm");
+  const clean = file.contents.replace(block, "");
   if (file.language !== "groovy" || clean.split(anchor).length !== 2) {
-    throw new Error("Unexpected Android project layout for AppShare Home.");
+    throw new Error(`Unexpected Android project layout for ${marker}.`);
   }
-  file.contents = clean.replace(anchor, () => "// AppShare Home begin\n" + code + "\n// AppShare Home end\n" + anchor);
+  file.contents = clean.replace(anchor, () => `${begin}\n${code}\n${end}\n${anchor}`);
   return config;
+}
+
+function setProperty(mod, key, value) {
+  const matches = mod.modResults.filter((entry) => entry.type === "property" && entry.key === key);
+  if (matches.length > 1) {
+    throw new Error(`Duplicate Gradle property ${key}.`);
+  }
+  if (matches.length === 1) {
+    matches[0].value = value;
+  } else {
+    mod.modResults.push({ type: "property", key, value });
+  }
 }
 
 module.exports = function withAppShareHomeAndroid(config, { enabled }) {
@@ -31,6 +55,15 @@ module.exports = function withAppShareHomeAndroid(config, { enabled }) {
       });
       return mod;
     });
+
+    // The embedded engine is verified for arm64-v8a only in this release. The
+    // property is a default: an explicit -P still wins, and required staging
+    // refuses any ABI without a pinned slice (there is no armeabi-v7a slice).
+    config = withGradleProperties(config, (mod) => {
+      setProperty(mod, "reactNativeArchitectures", "arm64-v8a");
+      setProperty(mod, "appshareNetworkLibs", "required");
+      return mod;
+    });
   }
   const live = enabled && process.env.APPSHARE_HOME_MIRROR === "1";
   const settings = `
@@ -48,11 +81,11 @@ if (homeSelected) {
     project(':appshare-lan').projectDir = file('../android-libraries/appshare-lan')
 }
 expoAutolinking.exclude = (expoAutolinking.exclude ?: []) +
-    (homeSelected ? ["appshare-network"] : ["appshare-network", "appshare-home"])
+    (homeSelected ? [] : ["appshare-network", "appshare-home"])
 gradle.settingsEvaluated { settings ->
     ["appshare-home": "../modules/appshare-home/android", "appshare-lan": "../android-libraries/appshare-lan",
      "appshare-mirror": "../modules/appshare-mirror/android", "appshare-network": "../modules/appshare-network/android"].each { name, path ->
-        def expected = name == "appshare-mirror" || (homeSelected && name != "appshare-network")
+        def expected = name == "appshare-mirror" || homeSelected
         def child = settings.findProject(":" + name)
         def dir = new File(settings.settingsDir, path).canonicalFile
         if ((child != null) != expected || (child != null && child.projectDir.canonicalFile != dir) ||
@@ -78,6 +111,17 @@ if (homeSelected) {
         dsl.defaultConfig.minSdk = 34
         dsl.defaultConfig.manifestPlaceholders["appShareHomeMirror"] = "${live}"
     }
+    def requestedAbis = (providers.gradleProperty("reactNativeArchitectures").orElse("").get() ?: "")
+        .split(",").collect { it.trim() }.findAll { it }
+    if (requestedAbis.isEmpty()) {
+        throw new GradleException("AppShare Home requires explicit reactNativeArchitectures")
+    }
+    if (requestedAbis.contains("armeabi-v7a")) {
+        throw new GradleException("AppShare Home has no armeabi-v7a engine slice")
+    }
+    if (providers.gradleProperty("appshareNetworkLibs").orElse("").get().trim().toLowerCase(Locale.ROOT) != "required") {
+        throw new GradleException("AppShare Home requires appshareNetworkLibs=required")
+    }
 }
 gradle.projectsEvaluated {
     def expo = rootProject.project(":expo")
@@ -89,12 +133,29 @@ gradle.projectsEvaluated {
             def providers = generatedExpo.get().outputs.files.asFileTree.matching { include "**/ExpoModulesPackageList.kt" }.singleFile.text
             def rn = generatedRn.get().outputs.files.asFileTree.matching { include "**/PackageList.java" }.singleFile.text
             def main = fileTree("src/main").matching { include "**/MainApplication.kt" }.singleFile.text
-            if (providers.count("expo.modules.appsharemirror.AppShareMirrorModule::class.java") != 1 ||
-                providers.count("expo.modules.appsharehome.AppShareHomeModule::class.java") != (homeSelected ? 1 : 0) ||
-                providers.count("expo.modules.appsharehome.AppShareHomePackage()") != (homeSelected ? 1 : 0) ||
-                providers.contains("appsharenetwork") || (rn + main) =~ /AppShare(Home|Network|Mirror)(Module|Package)/ ||
+            def homePackage = "expo.modules.appsharehome.AppShareHomePackage()"
+            def homeModule = "expo.modules.appsharehome.AppShareHomeModule::class.java"
+            def mirrorModule = "expo.modules.appsharemirror.AppShareMirrorModule::class.java"
+            def networkPackage = "expo.modules.appsharenetwork.AppShareNetworkPackage"
+            def networkModule = "expo.modules.appsharenetwork.AppShareNetworkModule::class.java"
+            def networkLines = providers.readLines().findAll { it.contains("appsharenetwork") }
+            if (providers.count(homeModule) != (homeSelected ? 1 : 0) ||
+                providers.count(homePackage) != (homeSelected ? 1 : 0) ||
+                providers.count(mirrorModule) != 1 ||
+                providers.contains(networkPackage) ||
+                networkLines.size() != (homeSelected ? 1 : 0) ||
+                networkLines.any { !it.contains(networkModule) } ||
+                (rn + main) =~ /AppShare(Home|Network|Mirror)(Module|Package)/ ||
                 main.count("ApplicationLifecycleDispatcher.onApplicationCreate(this)") != 1) {
                 throw new GradleException("Invalid AppShare providers")
+            }
+            if (homeSelected) {
+                def home = rootProject.project(":appshare-home")
+                def implementation = home.configurations.findByName("implementation")
+                if (implementation == null ||
+                    !implementation.dependencies.any { it.name == "appshare-network" }) {
+                    throw new GradleException("AppShare Home does not depend on AppShare Network")
+                }
             }
         }
     }

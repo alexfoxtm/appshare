@@ -1,5 +1,6 @@
 package sill.protocol
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -351,6 +352,7 @@ class EmbeddedController(
     @Volatile private var published = Published(AccountSnapshot("stopped", null, null, null, emptyList(), null, false), 0)
     @Volatile private var lastLogout: MutableStateFlow<LogoutOutcome>? = null
     val snapshot get() = published.state
+    internal val routeGeneration get() = epoch.get()
 
     var onStatus: (AccountSnapshot) -> Unit = {}
     var onLoginUrl: (String, Long) -> Unit = { _, _ -> }
@@ -362,28 +364,45 @@ class EmbeddedController(
      * later authorization always lands after an earlier removal.
      */
     @Synchronized
-    fun foreground(dir: String, authorized: Boolean = false) {
+    fun foreground(dir: String, authorized: Boolean = false, onChecked: (() -> Unit)? = null) {
         configuredDir = dir
         val ticket = epoch.get()
         exec.execute {
-            if (epoch.get() != ticket) return@execute
-            if (alive) pollOnce(ticket)
-            else if ((authorized || canRestore()) && bringUp(dir, ticket)) pollOnce(ticket)
+            try {
+                if (epoch.get() != ticket) return@execute
+                if (alive) pollOnce(ticket)
+                else if ((authorized || canRestore()) && bringUp(dir, ticket)) pollOnce(ticket)
+            } finally {
+                onChecked?.invoke()
+            }
         }
     }
 
-    /** Stop the node and its bridges. The account directory is left in place. */
+    fun background() = stopNodeAsync(null)
+
+    /** A user Stop survives another launch. The saved account remains available to Start. */
+    suspend fun stopAndWait(): Boolean {
+        val settled = CompletableDeferred<Boolean>()
+        stopNodeAsync(settled)
+        return withTimeoutOrNull(LOGOUT_WAIT_MS) { settled.await() } == true
+    }
+
     @Synchronized
-    fun background() {
+    private fun stopNodeAsync(settled: CompletableDeferred<Boolean>?) {
         loginGeneration.incrementAndGet()
         alive = false
         val ticket = epoch.incrementAndGet()
         exec.execute {
             clearLogin()
+            val saved = if (settled == null) true else {
+                restoreEnabled = false
+                runCatching { saveAccountEnabled(false) }.isSuccess
+            }
             stopNode()
             if (snapshot.state != "stopped" && snapshot.failure != "logout-state") {
                 publish(AccountSnapshot("stopped", null, null, null, emptyList(), null, false), ticket)
             }
+            settled?.complete(saved && epoch.get() == ticket)
         }
     }
 
@@ -405,6 +424,8 @@ class EmbeddedController(
         exec.execute {
             clearLogin()
             restoreEnabled = false
+            // A failed removal may retain account data, never automatic startup.
+            val saved = runCatching { saveAccountEnabled(false) }.isSuccess
             releaseHeld()
             val remoteRevoked = try {
                 if (dir.isNullOrBlank()) throw NetError("invalid-installation")
@@ -412,7 +433,6 @@ class EmbeddedController(
                 net.logout(dir, role)
             } catch (_: Throwable) {
                 stopNode()
-                restoreEnabled = null
                 publish(AccountSnapshot("error", null, null, null, emptyList(), "logout-state", false), ticket)
                 outcome.value = LogoutOutcome.Failed(ticket)
                 return@execute
@@ -421,7 +441,6 @@ class EmbeddedController(
             stopNode()
             // Reconcile even after Stop, before any later Start can save its own consent.
             val evidenceSaved = runCatching { saveAccountEvidence(false) }.isSuccess
-            val saved = runCatching { saveAccountEnabled(false) }.isSuccess
             val failure = when {
                 !saved || !evidenceSaved -> "logout-preference"
                 remoteRevoked -> "signed-out"
@@ -444,14 +463,14 @@ class EmbeddedController(
         val autoStartConsent = accountEnabled()
         val accountSaved = when (marker) {
             ACCOUNT_REMOVED -> false
-            ACCOUNT_SAVED -> autoStartConsent
+            ACCOUNT_SAVED -> true
             else -> if (autoStartConsent) null else false
         }
         return ManagementStatus(
             snapshot = current.state,
             accountSaved = accountSaved,
             autoStartConsent = autoStartConsent,
-            canSignOut = current.state.canSignOut || accountSaved == null,
+            canSignOut = current.state.canSignOut || accountSaved != false,
             failure = current.state.failure,
             generation = current.epoch,
             lastLogout = logout,
@@ -461,8 +480,8 @@ class EmbeddedController(
     fun pollNow() { val ticket = epoch.get(); exec.execute { pollOnce(ticket) } }
 
     @Synchronized
-    fun requestLogin() {
-        val dir = configuredDir ?: return
+    fun requestLogin(): Long? {
+        val dir = configuredDir ?: return null
         val ticket = epoch.get()
         val attempt = loginGeneration.incrementAndGet()
         exec.execute {
@@ -477,6 +496,7 @@ class EmbeddedController(
             try { net.login() } catch (_: NetError) { abandonLogin(ticket); return@execute }
             pollOnce(ticket)
         }
+        return attempt
     }
 
     fun isCurrentLogin(attempt: Long) = loginGeneration.get() == attempt
@@ -646,13 +666,13 @@ class EmbeddedController(
             return
         }
         if (!alive || epoch.get() != ticket) return
-        if (status.state == "running" || status.state == "needsApproval") {
+        val signedIn = status.state == "running" || status.state == "needsApproval"
+        if (signedIn) {
             if (!canRestore()) {
                 if (runCatching { saveAccountEnabled(true) }.isSuccess) restoreEnabled = true
             }
             // Actual account evidence, separate from the auto-start consent.
             if (readAccountEvidence() != ACCOUNT_SAVED) runCatching { saveAccountEvidence(true) }
-            clearLogin()
         } else if (loginExpired()) {
             abandonLogin(ticket)
             return
@@ -662,7 +682,7 @@ class EmbeddedController(
         }
         val url = status.authURL
         val attempt = loginAttempt
-        if (attempt != null && isCurrentLogin(attempt) && !loginOpened && url != null && OfficialLogin.allows(url)) {
+        if (!signedIn && attempt != null && isCurrentLogin(attempt) && !loginOpened && url != null && OfficialLogin.allows(url)) {
             loginOpened = true
             onLoginUrl(url, attempt)
         }
@@ -675,6 +695,8 @@ class EmbeddedController(
             failure = snapshot.failure?.takeIf { it == "login-unfinished" && status.state == "needsLogin" },
             remoteRevoked = status.remoteRevoked,
         ), ticket)
+        // An observer must see the final state before its matching login ticket retires.
+        if (signedIn) clearLogin()
     }
 
     private fun loginExpired() = loginAttempt != null && System.nanoTime() - loginDeadline >= 0

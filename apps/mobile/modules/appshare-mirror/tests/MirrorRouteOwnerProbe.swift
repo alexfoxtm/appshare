@@ -24,6 +24,8 @@ private final class RouteLink: MirrorLink {
   var holdWrite: RouteSignal?
   var writeCount = 0
   var lastRequest: Data?
+  var choiceCount = 0
+  var lastChoice: Data?
   let owner: Int
   let receive: (MirrorInbound) -> Void
   var holdClose: RouteSignal?
@@ -46,6 +48,10 @@ private final class RouteLink: MirrorLink {
         lastRequest = payload
         writeCount += 1
         wrote.fire()
+      }
+      if kind == .windowPicker {
+        lastChoice = payload
+        choiceCount += 1
       }
     }) else { throw MirrorLiveTransportError.unauthorized }
   }
@@ -374,6 +380,19 @@ struct MirrorRouteOwnerProbe {
       sibling: #"{"id":72,"title":"Sibling sample","appName":"Fixture","bundleID":"example.fixture","width":640,"height":480}"#)
   ]
 
+  private enum V2Packets {
+    static let requestId = "a1000000-0000-4000-8000-000000000001"
+    static let pending = "a2000000-0000-4000-8000-000000000002"
+    static let choice = "a4000000-0000-4000-8000-000000000004"
+    static let otherChoice = "a5000000-0000-4000-8000-000000000005"
+    static let unknownChoice = "a6000000-0000-4000-8000-000000000006"
+
+    static let offer = #"{"macName":"Fixture Mac","protocol":1,"scopedWindow":true,"launchID":"90000000-0000-4000-8000-000000000009","active":{"none":{}},"windows":[],"viewerModes":{"generation":"a1000000-0000-4000-8000-000000000001","offered":["mirror","windows"],"singleWindow":{"version":2,"phase":"offered"}}}"#
+    static let waiting = #"{"macName":"Fixture Mac","protocol":1,"scopedWindow":true,"launchID":"90000000-0000-4000-8000-000000000009","active":{"none":{}},"windows":[],"viewerModes":{"generation":"a2000000-0000-4000-8000-000000000002","offered":["windows"],"singleWindow":{"version":2,"phase":"pending","request":"a1000000-0000-4000-8000-000000000001","choices":[{"id":"a4000000-0000-4000-8000-000000000004","app":"Fixture","title":"Sample"},{"id":"a5000000-0000-4000-8000-000000000005","app":"Other","title":""}]}}}"#
+    static let granted = #"{"macName":"Fixture Mac","protocol":1,"scopedWindow":true,"launchID":"90000000-0000-4000-8000-000000000009","active":{"window":{"_0":71}},"windows":[{"id":71,"title":"Approved sample","appName":"Fixture","bundleID":"example.fixture","width":640,"height":480}],"viewerModes":{"generation":"a3000000-0000-4000-8000-000000000003","offered":["windows"],"singleWindow":{"version":2,"phase":"granted","request":"a1000000-0000-4000-8000-000000000001","windowId":71,"pictureScope":"a4000000-0000-4000-8000-000000000004","control":true},"active":"windows"}}"#
+    static let requestPayload = #"{"mode":"windows","generation":"a1000000-0000-4000-8000-000000000001","singleWindow":2}"#
+  }
+
   @MainActor
   private final class Viewer {
     let transport = RouteTransport()
@@ -382,12 +401,15 @@ struct MirrorRouteOwnerProbe {
     let ingress = MirrorIngressAdmission()
     let surface = MirrorRenderDriver()
     var now = ContinuousClock.now + .seconds(3600)
-    lazy var session = MirrorSession(viewOnly: true, offerNow: { [unowned self] in self.now })
+    let singleWindowVersion: Int
+    lazy var session = MirrorSession(
+      viewOnly: true, singleWindowVersion: singleWindowVersion, offerNow: { [unowned self] in self.now })
     var firstFrames = 0
     var successes = 0
     var clears = 0
 
-    init() {
+    init(singleWindowVersion: Int = 1) {
+      self.singleWindowVersion = singleWindowVersion
       session.transport = transport
       session.onFirstFrame = { [weak self] _, _, target in
         precondition(target == .window)
@@ -453,7 +475,7 @@ struct MirrorRouteOwnerProbe {
       let a = Viewer(), b = Viewer()
       let link = try await a.open(packets.offer)
       let other = try await b.open(packets.offer)
-      check(a.session.sources == .init(screenOffered: true, macApproval: true)
+      check(a.session.sources == .init(screenOffered: true, devicePicker: true)
         && link.writeCount == 0 && other.writeCount == 0, "Idle offer is not a request")
       let offer = try JSONDecoder().decode(MirrorWindowList.self, from: Data(packets.offer.utf8))
       let screen = mirrorViewerModeRequest(windowList: offer, displayId: nil, control: false)!
@@ -503,6 +525,113 @@ struct MirrorRouteOwnerProbe {
     }
   }
 
+  /// One v2 success: negotiate 2, publish the frozen choices, choose once,
+  /// then accept the grant's picture and input only after it is drawn.
+  private static func v2Window() async throws {
+    let viewer = Viewer(singleWindowVersion: 2)
+    viewer.session.registerControlFocus(viewer.focus)
+    viewer.session.viewCallbackOwner = UUID()
+    viewer.session.canPresentControl = { true }
+    check(viewer.session.installAdmissionSource { 1 }, "The ingress fence is installed")
+    let link = try await viewer.open(V2Packets.offer)
+    let owner = viewer.session.ownerToken!
+    let start = await viewer.request(link)
+    let sent = try JSONSerialization.jsonObject(with: link.lastRequest!) as! NSDictionary
+    let expected = try JSONSerialization.jsonObject(with: Data(V2Packets.requestPayload.utf8)) as! NSDictionary
+    check(sent == expected && link.writeCount == 1, "A v2 offer asks for singleWindow 2")
+
+    link.list(V2Packets.waiting)
+    check(
+      viewer.session.sources.windowOffer == MirrorSession.WindowOffer(
+        offerId: V2Packets.requestId,
+        choices: [
+          MirrorSession.WindowOffer.Choice(id: V2Packets.choice, app: "Fixture", title: "Sample"),
+          MirrorSession.WindowOffer.Choice(id: V2Packets.otherChoice, app: "Other", title: "Other"),
+        ]) && !viewer.session.sources.devicePicker,
+      "The pending choices publish exactly, with a title fallback")
+
+    try await viewer.session.shareWindow(
+      offerId: V2Packets.requestId, choiceId: V2Packets.choice, expectedOwner: owner,
+      focus: viewer.focus)
+    let choice = try JSONSerialization.jsonObject(with: link.lastChoice!) as! NSDictionary
+    check(
+      choice == ["action": "choose", "offer": V2Packets.requestId, "id": V2Packets.choice]
+        && link.choiceCount == 1,
+      "One opaque choice crosses kind 202")
+
+    link.list(V2Packets.granted)
+    check(viewer.session.sources.windowOffer == nil, "The grant withdraws the pending choices")
+    viewer.session.canPresentControl = { false }
+    viewer.session.controlViewDetached(viewer.session.viewCallbackOwner, layoutCheck: true)
+    check(viewer.session.ownerToken == owner && !viewer.session.controlInputArmed,
+      "Pre-frame layout waits for pixels without arming or disconnecting")
+    viewer.session.canPresentControl = { true }
+    let frame = viewer.frame(link)
+    check(frame.grant.windowId == 71 && frame.grant.scope == V2Packets.choice,
+      "The chosen id is the picture and input scope")
+    check(viewer.surface.checkCommit(frame), "The granted image is eligible")
+    let ack = viewer.surface.confirmCommit(frame)!
+    check(viewer.session.surfaceAccepted(ack.grant, sequence: ack.sequence, size: ack.size),
+      "The drawn frame acknowledges the grant")
+    check(viewer.session.sources.controlState == "active" && viewer.session.controlInputArmed,
+      "Input is active only after the picture is displayed under the exact grant")
+    try await start.value
+    check(
+      viewer.session.share == .sharingWindow(
+        app: "Fixture", title: "Approved sample", picture: ack.size),
+      "The original macWindow operation finishes on the exact picture")
+    await viewer.session.disconnectRoute(owner)
+  }
+
+  /// One v2 rejection: an ownerless, unknown or mismatched choice is refused
+  /// before anything reaches the dedicated transport.
+  private static func v2WindowRefusal() async throws {
+    let viewer = Viewer(singleWindowVersion: 2)
+    let link = try await viewer.open(V2Packets.offer)
+    let owner = viewer.session.ownerToken!
+    let pending = await viewer.request(link)
+    link.list(V2Packets.waiting)
+
+    func refuses(_ label: String, _ work: () async throws -> Void) async {
+      do {
+        try await work()
+        preconditionFailure(label)
+      } catch let failure as MirrorModuleError {
+        check(failure.code == "notOffered", label)
+      } catch {
+        preconditionFailure(label)
+      }
+    }
+    let old = Viewer(singleWindowVersion: 2)
+    let oldLink = try await old.open(vectors[0].offer)
+    let oldOwner = old.session.ownerToken!
+    await refuses("A v2 client cannot request a Mac-side chooser") {
+      try await old.session.shareMacWindow(
+        expectedOwner: oldOwner, focus: old.focus, isAppActive: { true })
+    }
+    check(!old.session.sources.devicePicker && oldLink.writeCount == 0, "A v1 offer stays hidden")
+    await old.session.disconnectRoute(oldOwner)
+    await refuses("An ownerless choice is refused") {
+      try await viewer.session.shareWindow(
+        offerId: V2Packets.requestId, choiceId: V2Packets.choice)
+    }
+    await refuses("An id outside the frozen choices is refused") {
+      try await viewer.session.shareWindow(
+        offerId: V2Packets.requestId, choiceId: V2Packets.unknownChoice,
+        expectedOwner: owner, focus: viewer.focus)
+    }
+    await refuses("A different offer is refused") {
+      try await viewer.session.shareWindow(
+        offerId: V2Packets.unknownChoice, choiceId: V2Packets.choice,
+        expectedOwner: owner, focus: viewer.focus)
+    }
+    check(link.choiceCount == 0 && link.writeCount == 1, "Refused choices send nothing")
+    await viewer.session.disconnectRoute(owner)
+    if case .success = await pending.result {
+      preconditionFailure("A refused choice left the window share running")
+    }
+  }
+
   private static func deniedWindow() async throws {
     for packets in vectors {
       let a = Viewer()
@@ -517,7 +646,7 @@ struct MirrorRouteOwnerProbe {
       let replacement = try await a.open(packets.freshOffer)
       old.list(packets.approved)
       await a.session.stopSharingRoute(owner)
-      check(a.blank && a.session.sources.macApproval && replacement.writeCount == 0
+      check(a.blank && a.session.sources.devicePicker && replacement.writeCount == 0
         && !a.ingress.shouldAdmit(traveling: frame.grant)
         && !a.surface.offer(tag: frame.grant, nonce: frame.nonce, sequence: 2, size: frame.size, image: NSObject())
         && !a.surface.checkCommit(frame) && a.surface.confirmCommit(frame) == nil
@@ -621,6 +750,8 @@ struct MirrorRouteOwnerProbe {
 
   static func main() async throws {
     try await run("one confirmed window", approvedWindow)
+    try await run("v2 window", v2Window)
+    try await run("v2 window refusal", v2WindowRefusal)
     try await run("retired window", deniedWindow)
     try await run("replacement during held close", mainPath)
     try await run("release and refusal", failurePath)

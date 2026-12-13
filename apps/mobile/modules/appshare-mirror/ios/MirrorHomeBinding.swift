@@ -33,9 +33,11 @@ final class MirrorHomeBinding {
     else { return nil }
     session.transport = MirrorLiveTransport(
       dial: dial,
+      // A v2 Mirror client: the same exact marked Hello, with singleWindow 2
+      // in place of 1. The dedicated Terminal link nils it and is unchanged.
       hello: MirrorNegotiatedHello(
         appVersion: version, build: build, protocolVersion: 1, device: device,
-        mirrorControlConsent: 1),
+        singleWindow: session.singleWindowVersion, mirrorControlConsent: 1),
       pictureSink: handoff.sink, isCurrentOwner: { [weak session] in session?.isCurrent(owner: $0) == true })
     return MirrorHomeBinding(handoff: handoff, session: session)
   }
@@ -46,7 +48,7 @@ final class MirrorHomeBinding {
       return MirrorHomeSelection(
         revision: revision, current: { ticket.isCurrent },
         observe: { ticket.observe($0) }, removed: { ticket.removed() },
-        savedWiFi: { ticket.isSavedWiFi })
+        savedWiFi: { ticket.isSavedWiFi || ticket.isSavedNetwork })
     } catch let error as HomeMirrorRouteError { throw failure(error) }
   }
 
@@ -56,12 +58,12 @@ final class MirrorHomeBinding {
     do {
       guard let selection, selection.current() else { throw MirrorModuleError.homeRouteUnavailable }
       let opened = try await HomeMirrorRoute.shared.open(macId: macId, revision: selection.revision, deadline: deadline, isCurrent: isCurrent)
-      guard let connection = opened.session.connectionIfCurrent() else {
+      guard let connection = opened.connectionIfCurrent() else {
         opened.close()
         throw MirrorModuleError.homeRouteUnavailable
       }
       return MirrorAuthenticatedConnection(
-        connection: connection, isCurrent: { selection.current() && opened.session.connectionIfCurrent() != nil },
+        connection: connection, isCurrent: { selection.current() && opened.connectionIfCurrent() != nil },
         removed: { if isCurrent() && selection.current() { selection.removed() } }, close: { opened.close() })
     } catch let error as HomeMirrorRouteError {
       throw failure(error)

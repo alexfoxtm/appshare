@@ -270,13 +270,13 @@ struct MirrorOwnedLinkProbe {
     let unsupportedWriteHold = Signal()
     link.holdWrites = unsupportedWriteHold
     link.list(offer(1, active: false))
-    check(session.sources.screenOffered && !session.sources.windowOffered, "Window share stays hidden")
+    check(session.sources.screenOffered && !session.sources.devicePicker, "Window share stays hidden")
     let window = Task { try await session.shareWindow(offerId: "offer", choiceId: "choice") }
     let windowID = Task { try await session.shareWindowId(123) }
     check(await errorCode(window) == "notOffered", "Window choice refused before sending")
     check(await errorCode(windowID) == "notOffered", "Window ID refused before sending")
     link.list(legacyList)
-    check(!session.sources.screenOffered && !session.sources.windowOffered, "Unnegotiated list withdraws Share")
+    check(!session.sources.screenOffered && !session.sources.devicePicker, "Unnegotiated list withdraws Share")
     let legacyStart = Task { try await session.shareScreen(displayId: nil) }
     check(await errorCode(legacyStart) == "notOffered", "Legacy Desktop refused before sending")
     check(link.attempts.isEmpty && link.writes.isEmpty, "Unsupported shares never reach the held link")

@@ -237,7 +237,7 @@ function SavedMacRow(props: {
     saved && props.viewable === false ? gt`Viewing is unavailable in this build.` : null;
   const rowEnabled = props.canView || props.anyOpen;
   const primaryAction =
-    props.tab === "windows" ? gt`Request a window from the Mac` : gt`Start screen mirror`;
+    props.tab === "windows" ? gt`Choose a window` : gt`Start screen mirror`;
   const accessibleName = [
     props.canView ? primaryAction + " · " + props.label : props.label,
     networkNotice,
@@ -259,7 +259,7 @@ function SavedMacRow(props: {
     onPress: rowEnabled ? pressRow : undefined,
   };
 
-  const showTerminal = props.tab !== "windows" && saved && props.row.source === "wifi";
+  const showTerminal = props.tab !== "windows" && saved && props.row.source !== "legacy";
   const terminalTint =
     props.variant === "grid" ? "rgba(255, 255, 255, 0.85)" : props.palette.muted;
   const favoriteTint =
@@ -616,11 +616,6 @@ function SavedMacsContent(props: {
 
   return (
     <View style={{ gap: 12 }}>
-      {props.tab === "windows" ? (
-        <Text className="px-1 text-sm text-foreground-muted">
-          {gt`A window opens only after you approve it on your Mac.`}
-        </Text>
-      ) : null}
       {props.filtered.length === 0 ? (
         <View
           style={{
@@ -809,7 +804,7 @@ export function SavedMacMirrorSection({
   }
 
   function openTerminal(row: Row) {
-    if (presentation.tab === "windows" || row.source !== "wifi" || row.state !== "saved" ||
+    if (presentation.tab === "windows" || row.source === "legacy" || row.state !== "saved" ||
       !eligible(row) || revealed.current !== null) return;
     invalidate();
     launchTerminal(navigation, row);

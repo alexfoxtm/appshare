@@ -7,10 +7,8 @@ import {
 } from "./appshareNetworkManagement";
 
 /**
- * The AppShare Network module is optional: it is linked on Apple builds and
- * still unregistered on Android. Resolve it through Expo's optional registry
- * on every call so the page reports what this build actually has instead of
- * caching a stale answer.
+ * Resolve on each call so a build without the native network engine reports
+ * unavailability without caching a stale module.
  */
 export function useAppShareNetworkManagement() {
   return useMemo(

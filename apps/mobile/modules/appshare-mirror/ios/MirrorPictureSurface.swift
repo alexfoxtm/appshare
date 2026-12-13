@@ -167,7 +167,7 @@ final class MirrorPictureSurface: UIView {
   func reevaluateReady() {
     if let host = intendedHost, let session, session.liveViewHost === host,
        !canAcceptControl(for: host), session.canPresentControl != nil {
-      session.controlViewDetached(session.viewCallbackOwner)
+      session.controlViewDetached(session.viewCallbackOwner, layoutCheck: true)
     }
     guard let intendedHost, superview === intendedHost, let window,
       intendedHost.window === window, let liveAck,

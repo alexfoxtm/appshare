@@ -233,6 +233,19 @@ export function ConnectionsRouteScreen() {
             {gt`Devices`}
           </Text>
           <View style={{ flex: 1 }} />
+          <Pressable
+            accessibilityLabel={gt`AppShare Network`}
+            accessibilityRole="button"
+            hitSlop={6}
+            onPress={() => navigation.navigate("SettingsAppShareNetwork")}
+            style={iconButton}
+          >
+            <SymbolView
+              name="point.3.connected.trianglepath.dotted"
+              size={22}
+              tintColor={foregroundColor}
+            />
+          </Pressable>
           {offerPairing ? (
             <Pressable
               accessibilityLabel={gt`Add Mac`}

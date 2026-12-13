@@ -26,7 +26,7 @@ let pending: {
 export function launchTerminal(navigation: Navigation, row: Row) {
   if (
     row.state !== "saved" ||
-    row.source !== "wifi" ||
+    (row.source !== "wifi" && row.source !== "network") ||
     AppState.currentState !== "active" ||
     !navigation.isFocused()
   ) {

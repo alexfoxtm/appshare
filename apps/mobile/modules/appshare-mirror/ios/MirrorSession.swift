@@ -20,14 +20,29 @@ final class MirrorSession {
     case ended(reason: String)
   }
 
+  /// The exact choices a pending v2 window request published, as JavaScript
+  /// receives them through `sources.window.offer`.
+  struct WindowOffer: Equatable {
+    struct Choice: Equatable {
+      let id: String
+      let app: String
+      let title: String
+    }
+
+    let offerId: String
+    let choices: [Choice]
+  }
+
   struct Sources: Equatable {
     var screenOffered = false
     var displayId: String?
     var displays: [MirrorMirrorGrant.Display] = []
     var canControl = false
     var inputPaused = false
-    var windowOffered = false
-    var macApproval = false
+    var devicePicker = false
+    /// The dedicated window request's published choices, exactly while the
+    /// Mac's pending offer carries them.
+    var windowOffer: WindowOffer? = nil
     /// The JS-facing control state: available, pending or active. Absent
     /// when this connection has no approved control path.
     var controlState: String?
@@ -80,8 +95,15 @@ final class MirrorSession {
     let continuation: CheckedContinuation<Void, Error>
     let timeout: Task<Void, Never>
     let focus: MirrorRouteFocus?
+    let isAppActive: @MainActor () -> Bool
     var sent = false
     var grant: PictureGrant?
+    /// v2: the choices the Mac published once for this request, the pending
+    /// generation that carried them, and the one opaque id this device chose.
+    var windowChoices: [MirrorViewerModeState.SingleWindow.Choice]?
+    var choicesGeneration: String?
+    var chosenId: String?
+    var choiceSent = false
   }
 
   private struct PendingRegrant {
@@ -119,6 +141,7 @@ final class MirrorSession {
   private let connectionOwner = OSAllocatedUnfairLock(initialState: ConnectionOwner())
   private var connectEpoch: Int { connectionOwner.withLock { $0.epoch } }
   private let viewOnly: Bool
+  let singleWindowVersion: Int
   private var routeSequence: UInt64 = 0
   private var routeGate: (attempt: String, token: HomeRouteGate.Token)?
   private var pendingRoute:
@@ -154,10 +177,12 @@ final class MirrorSession {
 
   init(
     decoder: MirrorFrameDecoder = UnavailableFrameDecoder(), viewOnly: Bool = false,
+    singleWindowVersion: Int = 2,
     offerNow: @escaping () -> ContinuousClock.Instant = { .now }
   ) {
     self.decoder = decoder
     self.viewOnly = viewOnly
+    self.singleWindowVersion = singleWindowVersion
     self.offerNow = offerNow
   }
 
@@ -586,7 +611,9 @@ final class MirrorSession {
     // The deadline also fences a late offer queued ahead of the timeout on MainActor.
     if expireOfferWait(owner: inbound.owner) { return }
     if windowFocus != nil {
-      if !applyWindowState(list, owner: inbound.owner) {
+      if applyWindowState(list, owner: inbound.owner) {
+        if let windowList { publishWindowSources(windowList) }
+      } else {
         closeConnection(expectedEpoch: inbound.owner, reason: "refused", error: .notOffered)
       }
       return
@@ -673,6 +700,7 @@ final class MirrorSession {
     guard viewOnly, link != nil, updatePictureBinding != nil, case .connected = connection,
       pendingShare == nil, pendingRegrant == nil, runningPicture == nil,
       windowFocus == nil, windowList?.viewerModes?.singleWindow?.phase == .offered,
+      windowList?.viewerModes?.singleWindow?.version == singleWindowVersion,
       reservedGeneration != windowList?.viewerModes?.generation
     else { return false }
     let owner = connectionOwner.withLock { $0 }
@@ -681,7 +709,11 @@ final class MirrorSession {
   }
 
   private func publishSources() {
-    guard let windowList, windowFocus == nil else { return }
+    guard let windowList else { return }
+    if windowFocus != nil {
+      publishWindowSources(windowList)
+      return
+    }
     let eligibility = mirrorEligibility(windowList)
     refreshControlRevision()
     let control = controlPhase
@@ -691,21 +723,68 @@ final class MirrorSession {
       screenOffered: eligibility.share == .viewerMode, displayId: eligibility.displayId,
       displays: eligibility.displays,
       canControl: eligibility.canControl && (!viewOnly || (control != .unavailable && control != .paused)),
-      inputPaused: !viewOnly && eligibility.inputPaused, macApproval: canRequestWindow,
+      inputPaused: !viewOnly && eligibility.inputPaused, devicePicker: canRequestWindow,
       controlState: control.sourceState, controlRevision: controlRevision,
       controlKeyboard: keyboard)
   }
 
+  /// The dedicated window link publishes no display: only its own pending
+  /// choices and its own scoped control state, in the same shapes a full
+  /// display uses.
+  private func publishWindowSources(_ list: MirrorWindowList) {
+    var next = Sources()
+    if let pending = pendingShare, pending.sent, pending.grant == nil, !pending.choiceSent,
+      pending.request.singleWindow == 2,
+      let single = list.viewerModes?.singleWindow, single.phase == .pending,
+      single.request == pending.request.generation,
+      let choices = pending.windowChoices
+    {
+      next.windowOffer = WindowOffer(
+        offerId: pending.request.generation,
+        choices: choices.map {
+          WindowOffer.Choice(id: $0.id, app: $0.app, title: $0.title.isEmpty ? $0.app : $0.title)
+        })
+    }
+    refreshControlRevision()
+    let control = controlPhase
+    next.controlState = control.sourceState
+    next.controlRevision = controlRevision
+    next.controlKeyboard =
+      control == .active && controlKeyboard && keyboardPresentation == viewCallbackOwner
+    let previous = sources
+    if previous != next { sources = next }
+    if previous.controlState != next.controlState
+      || previous.controlKeyboard != next.controlKeyboard
+      || previous.controlRevision != next.controlRevision
+    {
+      onControlChanged?()
+    }
+  }
+
   private func applyWindowState(_ list: MirrorWindowList?, owner: Int) -> Bool {
-    // Control is a whole-display path only; a window request retires it.
+    // A window control lease is bound to one exact grant: only a repeat of
+    // that publication keeps it. Anything else retires input before closing.
+    if let lease = controlLease, lease.singleWindow {
+      guard let list, list.launchID == windowList?.launchID,
+        list.windows.first?.bundleID == windowList?.windows.first?.bundleID,
+        windowGrantLive(lease, list: list) else {
+        retireControlState()
+        return false
+      }
+      windowList = list
+      return true
+    }
+    // A display lease cannot carry across to a window.
     retireControlState()
     guard let list, let single = list.viewerModes?.singleWindow,
       let previous = windowList, previous.launchID == list.launchID,
+      single.version == previous.viewerModes?.singleWindow?.version,
       windowFocus?.isActive == true, let request = single.request
     else { return false }
 
     if let accepted = pendingShare?.grant ?? runningPicture {
       guard single.phase == .granted, request == accepted.request,
+        single.control == previous.viewerModes?.singleWindow?.control,
         single.windowId == accepted.windowId, single.pictureScope == accepted.scope,
         list.windows.first?.bundleID == previous.windows.first?.bundleID,
         pictureGrant(owner: owner) == accepted
@@ -714,21 +793,82 @@ final class MirrorSession {
       return true
     }
 
-    guard let pending = pendingShare, pending.sent, pending.request.singleWindow == 1,
+    guard let pending = pendingShare, pending.sent, pending.request.singleWindow != nil,
       request == pending.request.generation, offerNow() < pending.deadline
     else { return false }
     if single.phase == .pending {
+      if single.version == 2 {
+        guard pending.request.singleWindow == 2 else { return false }
+        if let choices = single.choices {
+          if let frozen = pending.windowChoices {
+            // The choices freeze once published: a replacement is not a repeat.
+            guard frozen == choices else { return false }
+          } else {
+            pendingShare?.windowChoices = choices
+            pendingShare?.choicesGeneration = list.viewerModes?.generation
+          }
+        } else if pending.windowChoices != nil {
+          // Published choices cannot silently disappear behind a loading list.
+          return false
+        }
+      } else {
+        guard pending.request.singleWindow == 1 else { return false }
+      }
       windowList = list
       return true
     }
     guard previous.viewerModes?.singleWindow?.phase == .pending,
       single.phase == .granted, let scope = single.pictureScope, let id = single.windowId
     else { return false }
+    if single.version == 2 {
+      // The one chosen opaque id is the fresh picture scope: no grant before a
+      // choice and no grant for a different window.
+      guard let chosen = pending.chosenId, pending.choiceSent, chosen == scope
+      else { return false }
+    }
     let grant = PictureGrant(owner: owner, generation: pending.generation, scope: scope,
       request: request, windowId: id)
     windowList = list
     pendingShare?.grant = grant
-    return updatePictureBinding?(grant) == true
+    guard updatePictureBinding?(grant) == true else { return false }
+    if single.version == 2, single.control == true {
+      installWindowControl(grant: grant, pending: pending)
+    }
+    return true
+  }
+
+  /// The live v2 grant a window control lease names. Called outside a write
+  /// commit, so focus activity may be read; the commit-safe half below may not.
+  private func windowGrantLive(_ lease: MirrorControlLease, list: MirrorWindowList) -> Bool {
+    guard windowGrantCurrent(lease, list: list) else { return false }
+    return windowFocus?.isActive == true
+  }
+
+  /// The commit-safe half: never reacquires the route focus or admission locks
+  /// the writer already holds. Identity only, never focus activity.
+  private func windowGrantCurrent(_ lease: MirrorControlLease, list: MirrorWindowList) -> Bool {
+    guard let modes = list.viewerModes, let single = modes.singleWindow else { return false }
+    return single.version == 2 && single.phase == .granted && single.control == true
+      && single.request == lease.request && single.pictureScope == lease.controlScope
+      && single.windowId == lease.picture.windowId
+      && modes.generation == lease.grantedGeneration
+      && windowFocus?.id == lease.focusId
+  }
+
+  /// Adopt the v2 grant's own scoped input. There is no second consent: the
+  /// Mac's `control: true` is the grant, and input still arms only after a
+  /// frame admitted past the fence is drawn by the mounted surface.
+  private func installWindowControl(grant: PictureGrant, pending: PendingShare) {
+    guard let focus = windowFocus, focus.isActive, let fence = admissionSource?(),
+      let generation = windowList?.viewerModes?.generation
+    else { return }
+    controlLease = MirrorControlLease(
+      request: pending.request.generation, display: "", picture: grant, controlScope: grant.scope,
+      pendingGeneration: pending.choicesGeneration ?? pending.request.generation,
+      grantedGeneration: generation, fence: fence, epoch: controlEpoch, focusId: focus.id,
+      presentation: viewCallbackOwner, singleWindow: true)
+    controlFocus = focus
+    controlIsAppActive = pending.isAppActive
   }
 
   private func applyHostState(_ modes: MirrorViewerModeState, owner: Int) {
@@ -839,7 +979,8 @@ final class MirrorSession {
         macId == focus.macId else { throw MirrorModuleError.superseded }
       guard canRequestWindow, let generation = windowList?.viewerModes?.generation
       else { throw MirrorModuleError.notOffered }
-      let request = MirrorViewerModeRequest(generation: generation, mode: "windows", singleWindow: 1)
+      let request = MirrorViewerModeRequest(
+        generation: generation, mode: "windows", singleWindow: singleWindowVersion)
       let payload = try JSONEncoder().encode(request)
       windowFocus = focus
       reservedGeneration = generation
@@ -848,9 +989,67 @@ final class MirrorSession {
     }
   }
 
-  func shareWindow(offerId: String, choiceId: String, expectedOwner: String? = nil) async throws {
-    if let expectedOwner, ownerToken != expectedOwner { throw MirrorModuleError.superseded }
-    throw MirrorModuleError.notOffered
+  /// The one choice for a pending v2 window request: owner- and focus-scoped,
+  /// sent once as kind 202 on the same dedicated link. The promise resolves
+  /// when the choice is handed to the socket; the picture still waits for the
+  /// grant and its first frame, so the original macWindow operation stays
+  /// pending. Ownerless calls and the legacy picker are refused.
+  func shareWindow(
+    offerId: String, choiceId: String, expectedOwner: String? = nil,
+    focus: MirrorRouteFocus? = nil, isAppActive: @escaping @MainActor () -> Bool = { true }
+  ) async throws {
+    guard let expectedOwner else { throw MirrorModuleError.notOffered }
+    guard ownerToken == expectedOwner else { throw MirrorModuleError.superseded }
+    guard let focus else { throw MirrorModuleError.notOffered }
+    guard focus.isActive, isAppActive() else { throw MirrorModuleError.cancelled }
+    guard case let .connected(macId, _, _) = connection, macId == focus.macId else {
+      throw MirrorModuleError.superseded
+    }
+    guard let pending = pendingShare, pending.sent, pending.grant == nil, !pending.choiceSent,
+      pending.request.singleWindow == 2,
+      pending.focus === focus || pending.focus?.id == focus.id,
+      offerNow() < pending.deadline,
+      offerId == pending.request.generation,
+      let single = windowList?.viewerModes?.singleWindow, single.phase == .pending,
+      single.request == pending.request.generation,
+      let choices = pending.windowChoices, choices.contains(where: { $0.id == choiceId })
+    else { throw MirrorModuleError.notOffered }
+    let payload = try JSONEncoder().encode(
+      MirrorWindowPickerChoice(offer: pending.request.generation, id: choiceId))
+    let pendingID = pending.id
+    let ticket = ControlWriteTicket()
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      enqueueWrite(
+        .windowPicker, payload: payload, focus: focus, isAppActive: isAppActive,
+        authorize: { session, committing in
+          // The exact pending request, its frozen choices and the live focus
+          // again at handoff: a rotated list or a retired route sends nothing.
+          guard let live = session.pendingShare, live.id == pendingID, live.sent,
+            live.grant == nil, !live.choiceSent, live.request.singleWindow == 2,
+            live.request.generation == offerId,
+            live.windowChoices?.contains(where: { $0.id == choiceId }) == true,
+            session.offerNow() < live.deadline,
+            session.windowFocus === focus,
+            let current = session.windowList?.viewerModes?.singleWindow,
+            current.version == 2, current.phase == .pending, current.request == offerId,
+            current.choices == live.windowChoices
+          else { return false }
+          if committing {
+            session.pendingShare?.choiceSent = true
+            session.pendingShare?.chosenId = choiceId
+            ticket.once { continuation.resume() }
+          }
+          return true
+        },
+        onRejected: { _ in
+          ticket.once { continuation.resume(throwing: MirrorModuleError.notOffered) }
+        },
+        onFailure: { _ in
+          ticket.once { continuation.resume(throwing: MirrorModuleError.timeout) }
+        })
+    }
+    // The choice is handed off: withdraw the offer so it cannot be re-picked.
+    if let list = windowList { publishWindowSources(list) }
   }
 
   func shareWindowId(_ windowId: Int, expectedOwner: String? = nil) async throws {
@@ -931,7 +1130,7 @@ final class MirrorSession {
     settleShare(.superseded)
     shareGeneration += 1
     let owner = connectEpoch
-    let window = request.singleWindow == 1
+    let window = request.singleWindow != nil
     let deadline = window ? offerNow() + .seconds(65) : ContinuousClock.now + .seconds(10)
     let timeout = Task { @MainActor [weak self] in
       do { try await ContinuousClock().sleep(until: deadline) } catch { return }
@@ -944,9 +1143,10 @@ final class MirrorSession {
     }
     pendingShare = PendingShare(
       id: id, generation: shareGeneration, request: request,
-      deadline: deadline, continuation: continuation, timeout: timeout, focus: focus)
+      deadline: deadline, continuation: continuation, timeout: timeout, focus: focus,
+      isAppActive: isAppActive)
     if window { sources = Sources() }
-    else if sources.macApproval { sources.macApproval = false }
+    else if sources.devicePicker { sources.devicePicker = false }
     if runningPicture == nil { share = .starting(target: window ? "window" : "screen") }
     enqueueWrite(.viewerModeRequest, payload: payload, focus: focus, isAppActive: isAppActive, authorize: { session, committing in
       guard let pending = session.pendingShare, pending.id == id, !pending.sent,
@@ -1389,12 +1589,19 @@ final class MirrorSession {
     guard let lease = controlLease, lease.armed, lease.epoch == controlEpoch, link != nil,
       let presentation = lease.presentation, presentation == viewCallbackOwner,
       presentation == picturePresentation, canPresentControl?() == true,
-      let offer = windowList.flatMap(MirrorControlWire.offer),
+      runningPicture == lease.picture
+    else { return false }
+    if lease.singleWindow {
+      // A window's picture scope is its input scope. Only the commit-safe
+      // identity checks run here: the writer may already hold the focus lock.
+      guard let list = windowList, windowGrantCurrent(lease, list: list) else { return false }
+      return true
+    }
+    guard let offer = windowList.flatMap(MirrorControlWire.offer),
       offer.phase == .granted, offer.controlScope == lease.controlScope,
       offer.generation == lease.grantedGeneration, offer.request == lease.request,
       MirrorControlWire.agrees(
-        offer, request: lease.request, display: lease.display, picture: lease.picture.scope),
-      runningPicture == lease.picture
+        offer, request: lease.request, display: lease.display, picture: lease.picture.scope)
     else { return false }
     return true
   }
@@ -1409,6 +1616,10 @@ final class MirrorSession {
     guard !closing, !controlRevisionSuspended, link != nil, controlStop == nil,
       eligibleControlFocus != nil else { return .unavailable }
     if let lease = controlLease {
+      if lease.singleWindow {
+        guard let list = windowList, windowGrantLive(lease, list: list) else { return .unavailable }
+        return lease.armed && controlInputArmed ? .active : .waitingForFrame
+      }
       return lease.armed && controlInputArmed ? .active : .waitingForFrame
     }
     if controlAsk != nil { return .pending }
@@ -1556,6 +1767,15 @@ final class MirrorSession {
     let askUnsent = ask?.sent == false
     let generation = windowList?.viewerModes?.generation
     guard hadControl else { return }
+    if controlLease?.singleWindow == true {
+      // A window picture has no kind 216 withdrawal: Stop ends the dedicated
+      // link exactly as a disconnect does, and never regrants.
+      retireControlForStop()
+      controlRevisionSuspended = false
+      publishControlChange()
+      closeControlLink()
+      return
+    }
     retireControlForStop()
     // A cancel before the ask was written has nothing to withdraw: the
     // queued write now fails at commit and the link stays usable.
@@ -1674,8 +1894,12 @@ final class MirrorSession {
   /// presentation alone. When a release may still be owed, withdraw or close
   /// the exact link rather than forget the lease and leave the host holding
   /// keys.
-  func controlViewDetached(_ registration: UUID?) {
+  func controlViewDetached(_ registration: UUID?, layoutCheck: Bool = false) {
     guard let registration, registration == viewCallbackOwner else { return }
+    // The first window grant precedes its pixels. A layout pass during that
+    // gap is expected. Real detach, focus loss and scene exit always retire.
+    if layoutCheck, let lease = controlLease, lease.singleWindow, !lease.armed,
+       pendingShare?.grant == lease.picture, runningPicture == nil { return }
     picturePresentation = nil
     controlRevisionBasis = nil
     controlRevision = nil
@@ -1733,9 +1957,14 @@ final class MirrorSession {
     enqueueWrite(
       .input, payload: payload, focus: focus, isAppActive: isAppActive,
       authorize: { session, committing in
-        guard session.controlLease == lease, session.controlLeaseCurrent,
-          session.windowList?.viewerModes?.mirror?.controlScope == lease.controlScope
-        else { return false }
+        guard session.controlLease == lease, session.controlLeaseCurrent else { return false }
+        if lease.singleWindow {
+          guard session.windowList?.viewerModes?.singleWindow?.pictureScope == lease.controlScope
+          else { return false }
+        } else {
+          guard session.windowList?.viewerModes?.mirror?.controlScope == lease.controlScope
+          else { return false }
+        }
         // Ordinary hide may balance a committed key once, on its original
         // live lease only. Focus, presentation and transport are still gated.
         if let key, !key.down {
@@ -1769,8 +1998,23 @@ final class MirrorSession {
   /// registration that admitted the ask.
   private func armControl(if grant: PictureGrant, sequence: UInt64) {
     guard var lease = controlLease, !lease.armed, lease.epoch == controlEpoch,
-      lease.picture == grant, admissionSource != nil, sequence >= lease.fence,
-      let presentation = lease.presentation, presentation == viewCallbackOwner,
+      lease.picture == grant, admissionSource != nil, sequence >= lease.fence
+    else { return }
+    if lease.singleWindow {
+      // The dedicated window binds at the first frame it can actually present:
+      // its grant arrived with no mounted presentation to name.
+      guard let presentation = viewCallbackOwner,
+        lease.presentation == nil || lease.presentation == presentation,
+        presentation == picturePresentation, canPresentControl?() == true,
+        focusStillActive(lease), let list = windowList, windowGrantLive(lease, list: list)
+      else { return }
+      lease.presentation = presentation
+      lease.armed = true
+      controlLease = lease
+      publishControlChange()
+      return
+    }
+    guard let presentation = lease.presentation, presentation == viewCallbackOwner,
       presentation == picturePresentation, canPresentControl?() == true,
       focusStillActive(lease),
       let offer = windowList.flatMap(MirrorControlWire.offer),

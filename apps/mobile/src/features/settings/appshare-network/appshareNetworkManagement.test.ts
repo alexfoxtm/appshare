@@ -375,3 +375,102 @@ it("treats a missing or unsupported native API as unavailable", async () => {
   expect(await unsupported.readStatus()).toEqual({ kind: "unavailable" });
   expect(await unsupported.signOut()).toEqual({ kind: "unavailable" });
 });
+
+it("binds sign-in to one opaque native request and never projects a login URL", async () => {
+  const requests: string[] = [];
+  const signInRequests: string[] = [];
+  const native = {
+    call: async (request: string) => {
+      requests.push(request);
+      // Even a status that still carries the engine's URL must not reach JS.
+      return JSON.stringify({
+        ok: true,
+        state: "needsLogin",
+        peers: [],
+        authURL: "https://login.tailscale.com/a/secret",
+      });
+    },
+    signIn: async (requestId: string) => {
+      signInRequests.push(requestId);
+      return JSON.stringify({ ok: true, phase: "opened" });
+    },
+    cancelSignIn: () => {},
+  } satisfies AppShareNetworkNative;
+  const management = createAppShareNetworkManagement(() => native);
+
+  const read = await management.readStatus();
+  if (read.kind !== "status") throw new Error("expected status");
+  expect(JSON.stringify(read.status)).not.toContain("login.tailscale.com");
+  expect(read.status).not.toHaveProperty("authURL");
+
+  const attempt = management.beginSignIn?.();
+  if (!attempt) throw new Error("expected sign-in");
+  expect(attempt.requestId).toMatch(/^signin-[a-z0-9]+-[a-z0-9]+$/);
+  expect(await attempt.result).toEqual({ kind: "opened" });
+  expect(signInRequests).toEqual([attempt.requestId]);
+  // The only engine request in this flow is the status read: start and login
+  // belong to the native sign-in driver, not to JavaScript.
+  expect(requests).toEqual([JSON.stringify({ op: "status" })]);
+  const stop = createAppShareNetworkManagement(() => ({
+    call: async (operation) =>
+      operation === JSON.stringify({ op: "stop" })
+        ? JSON.stringify({ ok: true })
+        : JSON.stringify({ ok: true, state: "stopped" }),
+  }));
+  expect(await stop.stop?.()).toMatchObject({ kind: "stopped", status: { state: "stopped" } });
+});
+
+it("discards a delayed native sign-in reply after cancellation and rejects a URL field", async () => {
+  const cancelled: string[] = [];
+  let deliver!: (raw: string) => void;
+  const native = {
+    signIn: () =>
+      new Promise<string>((resolve) => {
+        deliver = resolve;
+      }),
+    cancelSignIn: (requestId: string) => {
+      cancelled.push(requestId);
+    },
+  } satisfies AppShareNetworkNative;
+  const management = createAppShareNetworkManagement(() => native);
+
+  const attempt = management.beginSignIn?.();
+  if (!attempt) throw new Error("expected sign-in");
+  attempt.cancel();
+  expect(cancelled).toEqual([attempt.requestId]);
+  // The native handoff lands after Cancel, carrying the login URL it must not
+  // leak. The cancelled owner settles cancelled.
+  deliver(
+    JSON.stringify({
+      ok: true,
+      phase: "opened",
+      authURL: "https://login.tailscale.com/a/secret",
+    }),
+  );
+  const late = await attempt.result;
+  expect(late).toEqual({ kind: "cancelled" });
+  expect(JSON.stringify(late)).not.toContain("tailscale");
+
+  // Even without cancellation, a reply that carries any extra field (a URL)
+  // is refused whole instead of projecting it.
+  const strict = createAppShareNetworkManagement(() => ({
+    signIn: async () =>
+      JSON.stringify({
+        ok: true,
+        phase: "opened",
+        authURL: "https://login.tailscale.com/a/secret",
+      }),
+    cancelSignIn: () => {},
+  }));
+  const second = strict.beginSignIn?.();
+  if (!second) throw new Error("expected sign-in");
+  const rejected = await second.result;
+  expect(rejected).toEqual({ kind: "failed", code: "invalid-reply" });
+  expect(JSON.stringify(rejected)).not.toContain("tailscale");
+  const partial = createAppShareNetworkManagement(() => ({
+    signIn: native.signIn,
+    call: async () => JSON.stringify({ ok: true, state: "running" }),
+  }));
+  expect(partial.beginSignIn).toBeUndefined();
+  expect(await partial.stop?.()).toMatchObject({ kind: "failed", code: "stop-unconfirmed" });
+});

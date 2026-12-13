@@ -206,10 +206,12 @@ class AppShareMirrorModule : Module() {
           session.rejectWindowShareRoute(token, focus)
         }
         "windowChoice" -> {
-          if (selection["offerId"] !is String || selection["choiceId"] !is String) {
+          val offerId = selection["offerId"] as? String
+          val choiceId = selection["choiceId"] as? String
+          if (selection.size != 3 || offerId == null || choiceId == null) {
             throw MirrorModuleError("offerExpired", "That list is no longer live.")
           }
-          session.rejectWindowShareRoute(token, focus)
+          session.shareWindowChoiceRoute(token, focus, offerId, choiceId)
         }
         else -> throw MirrorModuleError("notOffered", "This Mac is not offering that.")
       }
@@ -469,8 +471,25 @@ class AppShareMirrorModule : Module() {
     return mapOf(
       "screen" to screen,
       "window" to buildMap {
-        put("offered", sources.windowOffered)
-        if (sources.macApproval && session.ownerToken != null) put("macApproval", true)
+        val offer = sources.windowOffer
+        put("offered", false)
+        if (offer != null && session.ownerToken != null) {
+          put(
+            "offer",
+            mapOf<String, Any>(
+              "offerId" to offer.offerId,
+              "phase" to "ready",
+              "catalog" to "running",
+              "page" to 0,
+              "pageCount" to 1,
+              "choices" to offer.choices.map {
+                mapOf<String, Any>("id" to it.id, "app" to it.app, "title" to it.title, "kind" to "window")
+              },
+            ),
+          )
+        } else if (sources.devicePicker && session.ownerToken != null) {
+          put("devicePicker", true)
+        }
       },
       "siblings" to emptyList<Map<String, Any>>(),
     )

@@ -31,6 +31,7 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -503,7 +504,7 @@ class MirrorHomeBindingTest {
   }
 
   @Test
-  fun macApprovalPublishesOnlyTheRecipientsAcknowledgedWindow() = onMain {
+  fun devicePickerPublishesOnlyTheRecipientsAcknowledgedWindow() = onMain {
     for (packets in windowPackets) {
       val a = WindowViewer()
       val b = WindowViewer()
@@ -528,7 +529,7 @@ class MirrorHomeBindingTest {
             assertFalse(start.isCompleted)
             assertEquals(MirrorSession.Share.Starting("window"), a.session.share)
             assertFalse(a.shown)
-            assertTrue(b.session.sources.macApproval)
+            assertTrue(b.session.sources.devicePicker)
             assertNull(b.session.pictureAccess.ingress)
             assertTrue(b.sink.submitted.tryReceive().isFailure)
             assertEquals(MirrorSession.Share.None, b.session.share)
@@ -546,7 +547,7 @@ class MirrorHomeBindingTest {
             assertFalse(a.shown)
             assertNull(a.session.pictureAccess.display)
             assertNull(a.session.lastFrame)
-            assertTrue(b.session.sources.macApproval)
+            assertTrue(b.session.sources.devicePicker)
           } finally {
             a.session.disconnect()
             b.session.disconnect()
@@ -667,13 +668,120 @@ class MirrorHomeBindingTest {
     }
   }
 
+  @Test
+  fun v2ChoiceArmsScopedWindowControlOnlyAfterTheShownFrame() = onMain {
+    val packets = windowPackets.first()
+    Peer().use { peer ->
+      // The real view's hide path clears the shown frame and withdraws that
+      // surface; settlement must not retire the lease it just armed.
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2, withdrawOnHide = true)
+      try {
+        viewer.open(peer, packets, offer = packets.v2Offer, hello = packets.v2Hello)
+        val start = async { runCatching { viewer.session.shareMacWindowRoute(viewer.owner, viewer.focus) } }
+        assertPacket(packets.v2Request, withContext(Dispatchers.IO) { peer.read(216) })
+        assertNull(viewer.session.pictureAccess.ingress)
+        val choicesReady = CompletableDeferred<Unit>()
+        viewer.session.onSources = { if (it.windowOffer != null) choicesReady.complete(Unit) }
+        peer.send(2, packets.v2Waiting.toByteArray())
+        choicesReady.await()
+        val offer = requireNotNull(viewer.session.sources.windowOffer)
+        assertEquals(packets.requestId, offer.offerId)
+        assertEquals(listOf(packets.choiceId), offer.choices.map { it.id })
+        val choose = async {
+          viewer.session.shareWindowChoiceRoute(
+            viewer.owner, viewer.focus, packets.requestId, packets.choiceId,
+          )
+        }
+        val sent = withContext(Dispatchers.IO) { peer.read(202) }
+        assertEquals(setOf("action", "offer", "id"), sent.keys().asSequence().toSet())
+        assertEquals("choose", sent.getString("action"))
+        assertEquals(packets.requestId, sent.getString("offer"))
+        assertEquals(packets.choiceId, sent.getString("id"))
+        // The choice is committed: the pending offer is no longer available.
+        assertNull(viewer.session.sources.windowOffer)
+        peer.send(2, packets.v2Approved.toByteArray())
+        choose.await()
+        val grant = requireNotNull(viewer.session.pictureAccess.ingress)
+        assertEquals(packets.choiceId, grant.scope)
+        assertEquals(true, grant.window?.control)
+        // A frame under the grant settles the share; control waits for the shown frame.
+        peer.send(1, byteArrayOf(9))
+        assertEquals(9, viewer.sink.submitted.receive())
+        val observer = requireNotNull(viewer.sink.onRendered)
+        val ack = MirrorRendered(
+          requireNotNull(viewer.sink.token), viewer.attachment, MirrorGeometry.Size(640.0, 480.0),
+          observer.ingressGeneration(),
+        ) { true }
+        viewer.sink.onRendered!!.deliver(ack)
+        start.await().getOrThrow()
+        val notice = viewer.notice.await()
+        assertNull(viewer.session.sources.controlState)
+        val active = CompletableDeferred<Unit>()
+        viewer.session.onSources = { if (it.controlState == "active") active.complete(Unit) }
+        notice.presentation.visible = true
+        notice.presentation.focused = true
+        notice.presentation.displayedFrameId = notice.frameId
+        notice.presentation.displayedReadiness = notice.readiness
+        viewer.session.pictureDisplayed(notice.presentation, notice.frameId)
+        active.await()
+        // The queued withdrawal ran before this publish and kept the lease:
+        // the settled frame, not the hide that preceded it, owns control.
+        assertTrue(viewer.withdraws.get() > 0)
+        assertEquals("active", viewer.session.sources.controlState)
+        val lease = requireNotNull(viewer.session.controlLease)
+        assertEquals(packets.choiceId, lease.scope)
+        val event = MirrorControlEvent.Pointer("move", 0.5, 0.5).payload(lease.scope)
+        assertEquals(
+          packets.choiceId,
+          JSONObject(event.toString(Charsets.UTF_8)).getString(MirrorControlEvent.SCOPED_WINDOW_SWITCH),
+        )
+      } finally {
+        viewer.session.disconnect()
+      }
+    }
+  }
+
+  @Test
+  fun v2WindowChoicesAndControlAreStrict() = onMain {
+    val packets = windowPackets.first()
+    fun decode(json: String) = parseMirrorWindowList(json.toByteArray())
+    assertNotNull(decode(packets.v2Waiting))
+    assertNotNull(decode(packets.v2Approved))
+    val choice = """{"id":"${packets.choiceId}","app":"Fixture","title":"Approved sample"}"""
+    val named = { id: String -> """{"id":"$id","app":"Fixture","title":"Approved sample"}""" }
+    // A choice is never the request or the pending generation, and ids are unique.
+    assertNull(decode(packets.v2Waiting.replace(choice, named(packets.requestId))))
+    assertNull(decode(packets.v2Waiting.replace(choice, named(packets.waitingId))))
+    assertNull(decode(packets.v2Waiting.replace(choice, "$choice,$choice")))
+    // An empty app is not a choice.
+    assertNull(decode(packets.v2Waiting.replace("\"app\":\"Fixture\"", "\"app\":\"\"")))
+    // Control is present only when available, never false, and never beside choices.
+    assertNull(decode(packets.v2Approved.replace("\"control\":true", "\"control\":false")))
+    assertNull(decode(packets.v2Approved.replace("\"control\":true", "\"control\":true,\"choices\":[]")))
+    // The fourth pending field is choices and the sixth grant field is control:
+    // no arbitrary extra key is admitted under their names.
+    assertNull(decode(packets.v2Waiting.replace("\"choices\":[$choice]", "\"pid\":1")))
+    assertNull(decode(packets.v2Approved.replace("\"control\":true", "\"pid\":1")))
+    // A version 2 client never asks a version 1 catalog for its window picker.
+    Peer().use { peer ->
+      val viewer = WindowViewer(revisionBound = true, helloVersion = 2)
+      try {
+        viewer.open(peer, packets, offer = packets.offer, hello = packets.v2Hello, expectPicker = false)
+        assertFalse(viewer.session.sources.devicePicker)
+        assertFalse(viewer.session.sources.windowOffered)
+      } finally {
+        viewer.session.disconnect()
+      }
+    }
+  }
+
   private suspend fun CoroutineScope.requestWindow(
     viewer: WindowViewer, peer: Peer, packets: WindowPackets, waiting: Boolean = true,
   ): Deferred<Result<Unit>> {
     val start = async { runCatching { viewer.session.shareMacWindowRoute(viewer.owner, viewer.focus) } }
     val request = withContext(Dispatchers.IO) { peer.read(216) }
     assertPacket(packets.request, request)
-    assertFalse(viewer.session.sources.macApproval)
+    assertFalse(viewer.session.sources.devicePicker)
     assertFalse(viewer.session.sources.windowOffered)
     assertNull(viewer.session.pictureAccess.ingress)
     if (waiting) peer.send(2, packets.waiting.toByteArray())
@@ -688,15 +796,20 @@ class MirrorHomeBindingTest {
     }
   }
 
-  private class WindowViewer {
+  private class WindowViewer(
+    private val revisionBound: Boolean = false,
+    private val helloVersion: Int = 1,
+    private val withdrawOnHide: Boolean = false,
+  ) {
     val sink = TestDecoder()
     val now = AtomicLong()
     val session = MirrorSession(sink, now::get)
     val binding = MirrorPictureBinding(session, sink)
     val lifetime = MirrorModuleLifetime {}
     val module = Any()
-    private val attachment = Any()
+    val attachment = Any()
     val notice = CompletableDeferred<MirrorPictureNotice>()
+    val withdraws = AtomicInteger()
     var shown = false
     lateinit var owner: String
     lateinit var focus: MirrorModuleLifetime.RouteFocus
@@ -710,29 +823,69 @@ class MirrorHomeBindingTest {
           shown = true
           notice.complete(it)
         },
-        hide = { shown = false },
+        hide = {
+          shown = false
+          if (withdrawOnHide) {
+            binding.presentation?.let { presentation ->
+              presentation.visible = false
+              presentation.displayedFrameId = null
+              presentation.displayedReadiness = 0
+              withdraws.incrementAndGet()
+              session.withdrawControlForSurface(presentation)
+            }
+          }
+        },
       )
       binding.mount(mount)
       binding.borrowChanged(mount, attachment, true)
       session.homeTransport = MirrorHomeTransport(
-        MirrorHomeRouteSource { _, _, _, _ -> Ticket(peer) },
-        MirrorNegotiatedHello("0.7.0", "1", 1, "Fixture"), binding.pictureSink, 8_000,
+        object : MirrorHomeRouteSource {
+          override fun captureTicket(
+            macId: String, revision: String?, deadlineNanos: Long, isCurrent: () -> Boolean,
+          ): MirrorHomeRouteSource.Ticket = Ticket(peer)
+
+          override val requiresRevision: Boolean get() = revisionBound
+        },
+        MirrorNegotiatedHello(
+          "0.7.0", "1", 1, "Fixture",
+          singleWindow = helloVersion,
+          mirrorControlConsent = MirrorControlConsent.VERSION.takeIf { revisionBound },
+        ),
+        binding.pictureSink, 8_000,
       )
     }
 
-    suspend fun open(next: Peer, packets: WindowPackets, offer: String = packets.offer) {
+    suspend fun open(
+      next: Peer, packets: WindowPackets, offer: String = packets.offer, hello: String = packets.hello,
+      expectPicker: Boolean = true,
+    ) {
       peer = next
       closed = CompletableDeferred()
       val offered = CompletableDeferred<Unit>()
       session.onConnection = { if (it is MirrorSession.Connection.Closed) closed.complete(Unit) }
-      session.onSources = { if (it.macApproval) offered.complete(Unit) }
+      session.onSources = {
+        if (expectPicker) {
+          if (it.devicePicker) offered.complete(Unit)
+        } else if (it.screenOffered) {
+          offered.complete(Unit)
+        }
+      }
       val foreground = lifetime.foreground(module)
       focus = lifetime.routeFocus(module, requireNotNull(lifetime.beginRouteFocus(module, "saved")))
-      owner = session.prepareRoute("saved", foreground)
+      owner = if (revisionBound) {
+        session.prepareRoute("saved", foreground, "revision-1")
+      } else {
+        session.prepareRoute("saved", foreground)
+      }
       session.connectRoute("saved", owner, foreground)
-      assertPacket(packets.hello, peer.read(23))
+      assertPacket(hello, peer.read(23))
       peer.send(2, offer.toByteArray())
       offered.await()
+      if (expectPicker) {
+        assertTrue(session.sources.devicePicker)
+      } else {
+        assertFalse(session.sources.devicePicker)
+      }
       assertTrue(session.sources.screenOffered)
       assertFalse(session.sources.windowOffered)
       assertFalse(session.sources.canControl)
@@ -756,6 +909,7 @@ class MirrorHomeBindingTest {
       generation = "30000000-0000-4000-8000-000000000003",
       scope = "40000000-0000-4000-8000-000000000004",
       fresh = "50000000-0000-4000-8000-000000000005",
+      choiceId = "60000000-0000-4000-8000-000000000006",
     ),
     WindowPackets(
       requestId = "a0000000-0000-4000-8000-000000000001",
@@ -764,25 +918,35 @@ class MirrorHomeBindingTest {
       generation = "c0000000-0000-4000-8000-000000000003",
       scope = "d0000000-0000-4000-8000-000000000004",
       fresh = "e0000000-0000-4000-8000-000000000005",
+      choiceId = "a6000000-0000-4000-8000-000000000006",
     ),
   )
 
   private class WindowPackets(
     val requestId: String, val launch: String, val waitingId: String,
-    val generation: String, val scope: String, val fresh: String,
+    val generation: String, val scope: String, val fresh: String, val choiceId: String,
   ) {
     val hello = """{"appVersion":"0.7.0","build":"1","protocol":1,"device":"Fixture","viewerModes":1,"singleWindow":1}"""
+    val v2Hello =
+      """{"appVersion":"0.7.0","build":"1","protocol":1,"device":"Fixture","viewerModes":1,"singleWindow":2,"mirrorControlConsent":1}"""
     val request = """{"mode":"windows","generation":"$requestId","singleWindow":1}"""
+    val v2Request = """{"mode":"windows","generation":"$requestId","singleWindow":2}"""
     private val mac = """"macName":"Fixture Mac","protocol":1,"scopedWindow":true,"launchID":"$launch""""
     private val idle = """$mac,"active":{"none":{}},"windows":[]"""
     val offer = """
       {$idle,"viewerModes":{"generation":"$requestId","offered":["mirror","windows"],
         "singleWindow":{"version":1,"phase":"offered"}}}
     """
+    val v2Offer = offer.replace("\"version\":1", "\"version\":2")
     val freshOffer = offer.replace(requestId, fresh)
     val waiting = """
       {$idle,"viewerModes":{"generation":"$waitingId","offered":["windows"],
         "singleWindow":{"version":1,"phase":"pending","request":"$requestId"}}}
+    """
+    val v2Waiting = """
+      {$idle,"viewerModes":{"generation":"$waitingId","offered":["windows"],
+        "singleWindow":{"version":2,"phase":"pending","request":"$requestId",
+          "choices":[{"id":"$choiceId","app":"Fixture","title":"Approved sample"}]}}}
     """
     private val app = """"appName":"Fixture","bundleID":"example.fixture","width":640,"height":480"""
     val sibling = """{"id":72,"title":"Sibling sample",$app}"""
@@ -791,6 +955,12 @@ class MirrorHomeBindingTest {
        "viewerModes":{"generation":"$generation","offered":["windows"],
         "singleWindow":{"version":1,"phase":"granted","request":"$requestId",
           "windowId":71,"pictureScope":"$scope"},"active":"windows"}}
+    """
+    val v2Approved = """
+      {$mac,"active":{"window":{"_0":71}},"windows":[{"id":71,"title":"Approved sample",$app}],
+       "viewerModes":{"generation":"$generation","offered":["windows"],
+        "singleWindow":{"version":2,"phase":"granted","request":"$requestId",
+          "windowId":71,"pictureScope":"$choiceId","control":true},"active":"windows"}}
     """
   }
 

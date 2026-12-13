@@ -210,10 +210,13 @@ public final class AppShareMirrorModule: Module {
             }
             try await self.session.shareWindowId(windowId, expectedOwner: owner)
           case "windowChoice":
-            guard let offerId = selection["offerId"] as? String,
+            guard selection.count == 3,
+              let offerId = selection["offerId"] as? String,
               let choiceId = selection["choiceId"] as? String
             else { throw MirrorModuleError.offerExpired }
-            try await self.session.shareWindow(offerId: offerId, choiceId: choiceId, expectedOwner: owner)
+            try await self.session.shareWindow(
+              offerId: offerId, choiceId: choiceId, expectedOwner: owner, focus: focus,
+              isAppActive: { UIApplication.shared.applicationState == .active })
           default:
             throw MirrorModuleError.notOffered
           }
@@ -625,8 +628,22 @@ public final class AppShareMirrorModule: Module {
       if let revision = sources.controlRevision { screen["controlRevision"] = revision }
       screen["controlKeyboard"] = sources.controlKeyboard
     }
-    var window: [String: Any] = ["offered": sources.windowOffered]
-    if sources.macApproval { window["macApproval"] = true }
+    var window: [String: Any] = ["offered": false]
+    if let offer = sources.windowOffer {
+      // The dedicated v2 request's exact choices, in the shape JS already
+      // types: no devicePicker beside them and no second picker.
+      window["offer"] = [
+        "offerId": offer.offerId,
+        "phase": "ready",
+        "catalog": "running",
+        "page": 0,
+        "pageCount": 1,
+        "choices": offer.choices.map {
+          ["id": $0.id, "app": $0.app, "title": $0.title, "kind": "window"] as [String: Any]
+        },
+      ] as [String: Any]
+    }
+    if sources.devicePicker { window["devicePicker"] = true }
     return [
       "screen": screen,
       "window": window,

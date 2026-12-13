@@ -147,6 +147,6 @@ class MirrorControlProtocolTest {
     assertNull(mirrorControlDesktop(desktop(picture = scope)))
     assertNull(mirrorControlDesktop(desktop(consent = MirrorControlConsent.Granted(1, display))))
     assertNull(mirrorControlDesktop(desktop(automatic = true)))
-    assertNull(mirrorControlDesktop(desktop(single = MirrorSingleWindow.Offered)))
+    assertNull(mirrorControlDesktop(desktop(single = MirrorSingleWindow.Offered())))
   }
 }

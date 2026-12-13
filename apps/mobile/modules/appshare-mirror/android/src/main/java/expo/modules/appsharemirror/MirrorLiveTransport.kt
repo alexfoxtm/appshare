@@ -74,10 +74,13 @@ internal data class MirrorNegotiatedHello(
   val device: String? = null,
   val terminal: Boolean = false,
   val mirrorControlConsent: Int? = null,
+  /** The singleWindow marker this Mirror link negotiates: 2 only on the marked paired profile. */
+  val singleWindow: Int = 1,
 ) {
   init {
     require(!terminal || mirrorControlConsent == null)
     require(mirrorControlConsent == null || mirrorControlConsent == MirrorControlConsent.VERSION)
+    require(singleWindow == 1 || singleWindow == 2)
   }
 
   fun payload(): ByteArray = JSONObject().apply {
@@ -86,7 +89,7 @@ internal data class MirrorNegotiatedHello(
     put("protocol", protocolVersion)
     put("device", device)
     put("viewerModes", 1)
-    if (terminal) put("terminalConsent", 1) else put("singleWindow", 1)
+    if (terminal) put("terminalConsent", 1) else put("singleWindow", singleWindow)
     mirrorControlConsent?.let { put("mirrorControlConsent", it) }
   }.toString().toByteArray(Charsets.UTF_8)
 }

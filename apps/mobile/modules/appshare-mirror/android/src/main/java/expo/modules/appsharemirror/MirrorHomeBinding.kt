@@ -146,6 +146,8 @@ internal object MirrorHomeBinding {
         // Only a revision-bound Home route can prove the selected Mac; a
         // revisionless source never advertises control.
         mirrorControlConsent = MirrorControlConsent.VERSION.takeIf { source.requiresRevision },
+        // The version 2 window shape rides only the exact marked Hello.
+        singleWindow = if (source.requiresRevision) 2 else 1,
       ), binding.pictureSink, openTimeoutMillis,
     )
     return session
@@ -159,6 +161,7 @@ internal class MirrorHomeTransport(
   private val openTimeoutMillis: Long,
 ) {
   val requiresRevision get() = source.requiresRevision
+  val singleWindowVersion get() = hello.singleWindow
 
   fun capture(macId: String, revision: String?, owner: Int, isCurrent: () -> Boolean): MirrorHomeOpen {
     val deadline = System.nanoTime() + openTimeoutMillis * 1_000_000

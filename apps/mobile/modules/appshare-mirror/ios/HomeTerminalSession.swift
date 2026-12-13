@@ -247,8 +247,8 @@ final class HomeTerminalSession {
       }
       let selection = try await MirrorHomeBinding.select(macId: macId, revision: revision)
       try check(epoch)
-      // Only a durable saved Wi-Fi row is authoritative; a network or legacy
-      // projection can carry a current revision under other flags.
+      // Only a durable saved row is authoritative: the binding reports saved
+      // Wi-Fi and embedded Network rows, never a legacy projection.
       guard selection.savedWiFi() else { throw Failure.unavailable }
       owner.setSelection(selection)
       guard let unwatch = selection.observe({ [weak self] in

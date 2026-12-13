@@ -62,7 +62,7 @@ export type Display = { id: string; name: string };
 
 /**
  * The Mac's remote-control consent for the shown display. `available` means
- * the Mac offers to be asked; `pending` means a request awaits the Mac prompt
+ * a current picture can start input; `pending` means a request awaits the host
  * (or the post-grant frame); `active` means the Mac granted control and the
  * native surface acknowledged it. JS never sees the grant itself.
  */
@@ -153,7 +153,7 @@ export type Sources = {
      */
     spacesOwnership?: string;
   };
-  window: { offered: boolean; offer?: WindowOffer; macApproval?: true };
+  window: { offered: boolean; offer?: WindowOffer; devicePicker?: true };
   siblings: Array<{ windowId: number; app: string; title: string }>;
   unavailable?: "macLocked" | "otherUserOnScreen";
 };

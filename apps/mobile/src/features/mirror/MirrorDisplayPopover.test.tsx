@@ -431,11 +431,11 @@ it("keeps the prior picture on rejection and admits a fresh selection", async ()
   expect(ui.button("1. Desk, selected")?.disabled).toBe(false);
 });
 
-const requestWindow = "Request a window from the Mac";
-const waiting = "Waiting for approval on the Mac…";
+const requestWindow = "Choose a window";
+const waiting = "Loading windows…";
 const macOffer: Sources = {
   screen: { offered: true, canControl: false, displays: [] },
-  window: { offered: false, macApproval: true },
+  window: { offered: false, devicePicker: true },
   siblings: [],
 };
 const pending: Sources = {
@@ -443,7 +443,17 @@ const pending: Sources = {
   window: { offered: false },
   siblings: [],
 };
-// Both wire fixtures project to the same picture. No inventory or identifiers cross the bridge.
+const choiceOffer: Sources = {
+  ...pending,
+  window: {
+    offered: false,
+    offer: {
+      offerId: "71aaadc2-9524-4315-8610-aec757b8fc6f", phase: "ready",
+      catalog: "running", page: 0, pageCount: 1,
+      choices: [{ id: "4b75a75c-b0a3-4899-bddc-f0d3289847d8", app: "Fixture", title: "Draft", kind: "window" }],
+    },
+  },
+};
 const approved: ShareState = {
   phase: "sharing",
   target: "window",
@@ -452,7 +462,7 @@ const approved: ShareState = {
   picture: { width: 640, height: 480 },
 };
 
-it("shows only the Mac-approved window after its owned surface acceptance and clears on close", async () => {
+it("chooses one exact window on the paired device and waits for its own visible picture", async () => {
   await using ui = await openPopover();
   expect(ui.button(requestWindow)).toBeNull();
   await act(async () => ui.emit(macOffer));
@@ -472,6 +482,15 @@ it("shows only the Mac-approved window after its owned surface acceptance and cl
   expect(ui.container.textContent).toContain(waiting);
   expect(ui.button("Cancel")?.disabled).toBe(false);
   expect(ui.button("Disconnect")?.disabled).toBe(false);
+  await act(async () => ui.emit(choiceOffer));
+  const retained = ui.callback("Fixture, Draft");
+  await ui.press("Fixture, Draft");
+  await act(async () => retained());
+  expect(native.shareRoute).toHaveBeenCalledTimes(2);
+  expect(native.shareRoute).toHaveBeenLastCalledWith("fixture-owner", "fixture-focus", {
+    target: "windowChoice", offerId: choiceOffer.window.offer!.offerId,
+    choiceId: choiceOffer.window.offer!.choices[0]!.id,
+  });
   const lateCancel = ui.callback("Cancel");
   await act(async () => ui.share(approved));
   expect(ui.container.innerHTML).not.toContain("Approved sample");
@@ -499,8 +518,8 @@ it("rejects invalid offers and fences a cancelled start and late ACK across a fr
   await using ui = await openPopover();
   for (const window of [
     { offered: false },
-    { offered: false, macApproval: 1 },
-    { offered: true, macApproval: true },
+    { offered: false, devicePicker: 1 },
+    { offered: true, devicePicker: true },
   ]) {
     await act(async () => ui.emit({ ...macOffer, window } as Sources));
     expect(ui.button(requestWindow)).toBeNull();
@@ -526,6 +545,8 @@ it("rejects invalid offers and fences a cancelled start and late ACK across a fr
     ui.emit(pending);
     ui.share({ phase: "starting", target: "window" });
   });
+  await act(async () => ui.emit(choiceOffer));
+  const staleChoice = ui.callback("Fixture, Draft");
   const cancel = ui.callback("Cancel");
   await ui.press("Cancel");
   expect(native.endRouteFocus).toHaveBeenCalledExactlyOnceWith("fixture-focus");
@@ -534,6 +555,7 @@ it("rejects invalid offers and fences a cancelled start and late ACK across a fr
   await ui.reconnect("fresh-owner", macOffer);
   await act(async () => {
     cancel();
+    staleChoice();
     ui.share(approved);
     frame.resolve();
   });

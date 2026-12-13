@@ -530,11 +530,16 @@ export function PairEnvironmentSheet(props: {
               {gt`3. Select your Mac, then tap Scan Mac QR. Allow camera access to scan the code.`}
             </Text>
             <Text className="text-sm text-foreground-muted">
-              {gt`4. Confirm the digits match on both devices, then tap your saved Mac to start viewing.`}
+              {gt`4. Confirm the digits match on both devices.`}
             </Text>
           </View>
         ) : scanAvailable ? (
           <Text className="text-sm text-foreground-muted">{gt`Wi-Fi pairing is unavailable in this build.`}</Text>
+        ) : null}
+        {local || scanAvailable ? (
+          <Text className="text-sm text-foreground-muted">
+            {gt`Pair only devices you trust. A paired device can control your Mac and use Terminal.`}
+          </Text>
         ) : null}
         {error === null || error.settings ? null : <PairingError error={error} pending={pendingAnnouncement} />}
         {scanAvailable && (scanning || anchorTag !== null || networkError !== null) ? (
@@ -544,8 +549,8 @@ export function PairEnvironmentSheet(props: {
             </Text>
             <Text className="text-sm text-foreground-muted">
               <T>
-                Both devices must already be signed in to AppShare Network. This app can’t sign
-                you in. On your Mac, choose Settings → AppShare Network → Pair Device…
+                Already paired? Sign in to AppShare Network on both devices. For a new Mac, choose
+                Settings → AppShare Network → Pair Device… on your Mac.
               </T>
             </Text>
             {networkError ? <PairingError error={networkError} pending={pendingAnnouncement} /> : null}
