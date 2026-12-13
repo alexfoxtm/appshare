@@ -384,18 +384,21 @@ export function MirrorStage(props: {
   const settledRail = deriveControlRail(railInput);
   // One stable fallback per keyboard session: the first settled slot sticks
   // while it still fits, so intermediate IME heights cannot flip the row.
+  // Scalar deps: the rail object is recreated every render.
+  const settledSlot = settledRail.kind === "rail" ? settledRail.slot : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pins the rail slot for one IME session
   useEffect(() => {
     if (!keyboardVisible) {
       setPreferredRail(null);
       return;
     }
-    // Only a real rail is pinned: an early tuck must not freeze a "top" choice
-    // before the viewport has settled the geometry.
+    // Only a real horizontal rail is pinned: an early tuck must not freeze a
+    // choice before the viewport settles, and a column has no ride to damp.
     setPreferredRail(
-      (current) => current ?? (settledRail.kind === "rail" ? settledRail.slot : null),
+      (current) =>
+        current ?? (settledSlot === "bottom" || settledSlot === "top" ? settledSlot : null),
     );
-  }, [keyboardVisible, settledRail]);
+  }, [keyboardVisible, settledSlot]);
   const baseRail = deriveControlRail({ ...railInput, keyboardHeight: 0 });
   // A bottom rail rides the keyboard's own animation: its keyboard-free rect
   // plus the animated lift equals the settled rect exactly.
