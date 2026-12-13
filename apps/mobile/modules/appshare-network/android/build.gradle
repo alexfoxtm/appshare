@@ -303,7 +303,10 @@ abstract class StageNetworkLibs extends DefaultTask {
 
 def networkLibsMode = providers.gradleProperty('appshareNetworkLibs')
   .orElse(providers.environmentVariable('APPSHARE_NETWORK_LIBS_MODE'))
-  .orElse('auto')
+  // Off unless asked: a development or preview build must never embed the
+  // release engine just because a scratch artifact happens to exist. Home
+  // builds set this to required themselves (withAppShareHomeAndroid.cjs).
+  .orElse('none')
   .get().trim().toLowerCase(Locale.ROOT)
 if (!(networkLibsMode in ['auto', 'required', 'none'])) {
   throw new GradleException(

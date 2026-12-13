@@ -134,7 +134,9 @@ it("generates separate Bonjour inputs for Debug and Release with the Expo dev la
     ]);
     const plugin = "./plugins/withIosBonjourBuildConfigurations.cjs";
     expect(config.plugins).toContain(plugin);
-    const camera = config.plugins?.find((entry) => Array.isArray(entry) && entry[0] === "expo-camera");
+    const camera = config.plugins?.find(
+      (entry) => Array.isArray(entry) && entry[0] === "expo-camera",
+    );
     if (!Array.isArray(camera)) throw new Error("Missing camera configuration");
     const patched = withPlugins({ ...config, plugins: [], _internal: { projectRoot } }, [
       [require.resolve("expo-camera/app.plugin"), camera[1]],
@@ -384,4 +386,18 @@ it("refuses pairing links on the exact first-party alias set", async () => {
   expect(() => pairingLinkAliases({ ...production, scheme: "appshare-other" }, "android")).toThrow(
     "expected a configured AppShare URL scheme",
   );
+});
+
+it("local dev scripts pick the development variant while release scripts keep production", async () => {
+  const scripts = JSON.parse(await NodeFSP.readFile(require.resolve("./package.json"), "utf8"))
+    .scripts as Record<string, string>;
+  // A plain local launch is development: production identity in a debug run hides
+  // variant bugs and forces the release fingerprint policy on every dev press.
+  for (const name of ["dev", "start", "android", "ios"]) {
+    expect(scripts[name]).toContain("APP_VARIANT=development");
+  }
+  // The explicit release entry points still take the production identity.
+  for (const name of ["start:prod", "android:prod", "ios:prod", "ios:release", "showcase"]) {
+    expect(scripts[name]).toContain("APP_VARIANT=production");
+  }
 });
