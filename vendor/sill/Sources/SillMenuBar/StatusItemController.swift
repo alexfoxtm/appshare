@@ -116,53 +116,12 @@ enum MenuBuilder {
         }
         menu.append(.separator)
 
-        menu.append(MenuEntry(kind: .item, title: "Virtual Display", subtitle: p.virtualDisplayNote,
-                              checked: config.virtualDisplay, action: .setVirtualDisplay(!config.virtualDisplay)))
-        menu.append(MenuEntry(kind: .item, title: "Frame Rate", children: [60, 120].map { fps in
-            MenuEntry(kind: .item, title: "Up to \(fps) fps", checked: config.maxFPS == fps, action: .setMaxFPS(fps))
-        }))
-        var quality = QualityPreset.allCases.map { preset in
-            MenuEntry(kind: .item, title: preset.title, checked: config.bitrate == preset.rawValue, action: .setBitrate(preset.rawValue))
+        // What is connected, and what to do about it, comes before tuning: the
+        // first screen answers "what is connected, what is shared, what next".
+        if p.remoteAccessNote != nil {
+            menu.append(MenuEntry(kind: .item, title: "Pair Device…", enabled: p.canPair, action: .showPairing))
         }
-        if QualityPreset(rawValue: config.bitrate) == nil {
-            quality.append(MenuEntry(kind: .item, title: QualityPreset.title(forBitrate: config.bitrate), checked: true, enabled: false))
-        }
-        // The home quality, as ever; while every connected device is away, the subtitle says which
-        // quality runs instead (the away one is set in Settings › Streaming, never here).
-        let qualityNote = p.away
-            ? "Away from home now: \(QualityPreset.shortTitle(bitrate: config.awayBitrate, captureScale: Double(config.awayCaptureScale)))"
-            : "Per 60 fps; a 120 fps stream gets twice as much"
-        menu.append(MenuEntry(kind: .item, title: "Quality", subtitle: qualityNote, children: quality))
-        // Standard is one pixel a point: a quarter of a Retina display's pixels, and on a 1x display
-        // the same capture as Retina (CaptureScale holds the knob to the display's own scale).
-        menu.append(MenuEntry(kind: .item, title: "Resolution", children: [
-            MenuEntry(kind: .item, title: "Retina", checked: config.captureScale >= 1.5, action: .setCaptureScale(2)),
-            MenuEntry(kind: .item, title: "Standard", subtitle: "On a Retina display, a quarter of the pixels to encode",
-                      checked: config.captureScale < 1.5, action: .setCaptureScale(1)),
-        ]))
-        // The last of what streams: the sound of it (docs/audio-plan.md §6), a beta, which its title
-        // says (in the title, so menu.txt and VoiceOver have it too). Absolute, like Virtual Display:
-        // it sets the value it showed.
-        menu.append(MenuEntry(kind: .item, title: "Send Audio (Beta)", subtitle: "The Mac keeps playing it too",
-                              checked: config.sendAudio, action: .setSendAudio(!config.sendAudio)))
-        menu.append(.separator)
-
-        // How Sill runs on this Mac, not the picture: devices reach it over peer-to-peer Wi-Fi too.
-        // Here as well as in Settings because it is situational (on in a café, off at home).
-        menu.append(MenuEntry(kind: .item, title: "Direct Wireless Connection",
-                              subtitle: "No shared network needed; Wi\u{2011}Fi streams can stutter",
-                              checked: config.directWireless, action: .setDirectWireless(!config.directWireless)))
-        // Opens the pane rather than toggling: turning it on is worth reading what it does, and the
-        // internet switch stays one deliberate step deeper, never in the menu.
-        if let note = p.remoteAccessNote {
-            menu.append(MenuEntry(kind: .item, title: "Remote Access…", subtitle: note, action: .showSettingsTab(.remoteAccess)))
-        }
-        var loginNote: String?
-        if !login.available { loginNote = "Available when \(appName) runs from its app bundle" }
-        else if let error = login.error { loginNote = error }
-        else if login.needsApproval { loginNote = "Approve \(appName) in System Settings › Login Items" }
-        menu.append(MenuEntry(kind: .item, title: "Launch at Login", subtitle: loginNote, checked: login.on,
-                              enabled: login.available, action: .toggleLaunchAtLogin))
+        menu.append(MenuEntry(kind: .item, title: "Devices…", action: .showSettingsTab(.devices)))
         menu.append(MenuEntry(kind: .item, title: "Permissions", children: [
             permissions.screenRecording
                 ? MenuEntry(kind: .item, title: "Screen Recording: Allowed", enabled: false)
@@ -175,10 +134,59 @@ enum MenuBuilder {
         ]))
         menu.append(.separator)
 
-        if p.remoteAccessNote != nil {
-            menu.append(MenuEntry(kind: .item, title: "Pair Device…", enabled: p.canPair, action: .showPairing))
+        var quality = QualityPreset.allCases.map { preset in
+            MenuEntry(kind: .item, title: preset.title, checked: config.bitrate == preset.rawValue, action: .setBitrate(preset.rawValue))
         }
-        menu.append(MenuEntry(kind: .item, title: "Show Log…", action: .showLog))
+        if QualityPreset(rawValue: config.bitrate) == nil {
+            quality.append(MenuEntry(kind: .item, title: QualityPreset.title(forBitrate: config.bitrate), checked: true, enabled: false))
+        }
+        // The home quality, as ever; while every connected device is away, the subtitle says which
+        // quality runs instead (the away one is set in Settings › Streaming, never here).
+        let qualityNote = p.away
+            ? "Away from home now: \(QualityPreset.shortTitle(bitrate: config.awayBitrate, captureScale: Double(config.awayCaptureScale)))"
+            : "Per 60 fps; a 120 fps stream gets twice as much"
+        // The picture's own controls, together: one submenu, opened only when tuning.
+        menu.append(MenuEntry(kind: .item, title: "Streaming Options", children: [
+            MenuEntry(kind: .item, title: "Virtual Display", subtitle: p.virtualDisplayNote,
+                      checked: config.virtualDisplay, action: .setVirtualDisplay(!config.virtualDisplay)),
+            MenuEntry(kind: .item, title: "Frame Rate", children: [60, 120].map { fps in
+                MenuEntry(kind: .item, title: "Up to \(fps) fps", checked: config.maxFPS == fps, action: .setMaxFPS(fps))
+            }),
+            MenuEntry(kind: .item, title: "Quality", subtitle: qualityNote, children: quality),
+            // Standard is one pixel a point: a quarter of a Retina display's pixels, and on a 1x display
+            // the same capture as Retina (CaptureScale holds the knob to the display's own scale).
+            MenuEntry(kind: .item, title: "Resolution", children: [
+                MenuEntry(kind: .item, title: "Retina", checked: config.captureScale >= 1.5, action: .setCaptureScale(2)),
+                MenuEntry(kind: .item, title: "Standard", subtitle: "On a Retina display, a quarter of the pixels to encode",
+                          checked: config.captureScale < 1.5, action: .setCaptureScale(1)),
+            ]),
+            // The last of what streams: the sound of it (docs/audio-plan.md §6), a beta, which its title
+            // says (in the title, so menu.txt and VoiceOver have it too). Absolute, like Virtual Display:
+            // it sets the value it showed.
+            MenuEntry(kind: .item, title: "Send Audio (Beta)", subtitle: "The Mac keeps playing it too",
+                      checked: config.sendAudio, action: .setSendAudio(!config.sendAudio)),
+        ]))
+
+        var loginNote: String?
+        if !login.available { loginNote = "Available when \(appName) runs from its app bundle" }
+        else if let error = login.error { loginNote = error }
+        else if login.needsApproval { loginNote = "Approve \(appName) in System Settings › Login Items" }
+        // How Sill runs on this Mac, not the picture: devices reach it over peer-to-peer Wi-Fi too.
+        // Here as well as in Settings because it is situational (on in a café, off at home).
+        var more: [MenuEntry] = [
+            MenuEntry(kind: .item, title: "Direct Wireless Connection",
+                      subtitle: "No shared network needed; Wi\u{2011}Fi streams can stutter",
+                      checked: config.directWireless, action: .setDirectWireless(!config.directWireless)),
+        ]
+        // Opens the pane rather than toggling: turning it on is worth reading what it does, and the
+        // internet switch stays one deliberate step deeper, never in the menu.
+        if let note = p.remoteAccessNote {
+            more.append(MenuEntry(kind: .item, title: "Remote Access…", subtitle: note, action: .showSettingsTab(.remoteAccess)))
+        }
+        more.append(MenuEntry(kind: .item, title: "Launch at Login", subtitle: loginNote, checked: login.on,
+                              enabled: login.available, action: .toggleLaunchAtLogin))
+        more.append(MenuEntry(kind: .item, title: "Show Log…", action: .showLog))
+        menu.append(MenuEntry(kind: .item, title: "More", children: more))
         menu.append(MenuEntry(kind: .item, title: "Settings…", key: ",", action: .showSettings))
         menu.append(.separator)
         menu.append(MenuEntry(kind: .item, title: "Quit \(appName)", key: "q", action: .quit))
@@ -211,7 +219,7 @@ enum MenuBuilder {
         if let coordinator = model.coordinator, !model.synthetic {
             if coordinator.scopedWindowMode {
                 let sharing = coordinator.sharingOneWindow
-                menu.removeAll { entry in
+                MenuBuilder.remove(from: &menu) { entry in
                     switch entry.action {
                     case .setVirtualDisplay, .setSendAudio: true
                     default: false
@@ -224,7 +232,7 @@ enum MenuBuilder {
                     primary = compactShareActions(access: session.access,
                                                   readiness: LiveAppShareStatusPanel.readiness(for: model))
                     if primary.contains(where: { $0.action == .showSettingsTab(.permissions) }) {
-                        menu.removeAll { $0.action == .allowScreenRecording }
+                        MenuBuilder.remove(from: &menu) { $0.action == .allowScreenRecording }
                     }
                 } else {
                     let choosing = !sharing && coordinator.windowChoiceInProgress
@@ -269,20 +277,31 @@ enum MenuBuilder {
         }
         if AppModel.isAppShare {
             if model.localDesktopMode {
-                menu.removeAll { if case .setDirectWireless = $0.action { return true }; return false }
+                MenuBuilder.remove(from: &menu) { if case .setDirectWireless = $0.action { return true }; return false }
             }
             if AppModel.bundled, model.coordinator != nil, !model.synthetic {
-                let position = menu.firstIndex(where: { $0.action == .showLog }) ?? menu.endIndex
+                // Above the "More" submenu, never inside it: an active desktop mode
+                // and its exit must stay one obvious step away.
+                let position = menu.firstIndex(where: { $0.title == "More" }) ?? menu.endIndex
                 menu.insert(MenuEntry(kind: .item, title: model.localDesktopMode ? "Return to Window Sharing" : "Start Full Desktop Mode…",
                                       action: .setDesktopMode(!model.localDesktopMode)), at: position)
             }
-            menu.removeAll { $0.action == .showSettingsTab(.remoteAccess) }
+            MenuBuilder.remove(from: &menu) { $0.action == .showSettingsTab(.remoteAccess) }
         }
-        if model.showsTailscale, let index = menu.firstIndex(where: { $0.action == .toggleLaunchAtLogin }) {
+        if model.showsTailscale, let index = menu.firstIndex(where: { $0.title == "Permissions" }) {
             menu.insert(MenuEntry(kind: .item, title: "AppShare Network…", subtitle: model.tailscale.state.title,
-                                  action: .showSettingsTab(.remoteAccess)), at: index)
+                                  action: .showSettingsTab(.remoteAccess)), at: index + 1)
         }
         return menu
+    }
+
+    /// Removes matching items anywhere in the menu, submenus included: a
+    /// setting that is no longer applicable must disappear wherever it moved.
+    static func remove(from menu: inout [MenuEntry], where matches: (MenuEntry) -> Bool) {
+        menu.removeAll(where: matches)
+        for index in menu.indices where !menu[index].children.isEmpty {
+            remove(from: &menu[index].children, where: matches)
+        }
     }
 
     static func compactShareActions(access: AppShareStatusPanel.Access, readiness: AppShareStatusPanel.Readiness) -> [MenuEntry] {
