@@ -546,5 +546,52 @@ it("projects only observed path facts and keeps addresses for the local path alo
     stale: true,
   }).readStatus();
   if (stale.kind !== "status") throw new Error("expected status");
-  expect(stale.status.path).toMatchObject({ kind: "local", interface: "ethernet", stale: true });
+  expect(stale.status.path).toEqual({
+    kind: "local",
+    interface: "ethernet",
+    localAddress: null,
+    peerAddress: null,
+    stale: true,
+  });
+
+  // An unrecognized interface name degrades to unknown, never a made-up fact.
+  const oddInterface = await managementFor({
+    kind: "local",
+    interface: "token-abc",
+    localAddress: "10.0.0.5",
+    peerAddress: "10.0.0.20",
+    stale: false,
+  }).readStatus();
+  if (oddInterface.kind !== "status") throw new Error("expected status");
+  expect(oddInterface.status.path).toEqual({
+    kind: "local",
+    interface: "unknown",
+    localAddress: "10.0.0.5",
+    peerAddress: "10.0.0.20",
+    stale: false,
+  });
+
+  // Only the literal boolean true marks a record stale; a string is not evidence.
+  const nonBooleanStale = await managementFor({
+    kind: "local",
+    interface: "wifi",
+    localAddress: "10.0.0.5",
+    peerAddress: "10.0.0.20",
+    stale: "true",
+  }).readStatus();
+  if (nonBooleanStale.kind !== "status") throw new Error("expected status");
+  expect(nonBooleanStale.status.path.stale).toBe(false);
+  expect(nonBooleanStale.status.path.localAddress).toBe("10.0.0.5");
+  expect(nonBooleanStale.status.path.peerAddress).toBe("10.0.0.20");
+
+  // A reply without any path projection is explicitly unknown.
+  const absentPath = await managementFor(undefined).readStatus();
+  if (absentPath.kind !== "status") throw new Error("expected status");
+  expect(absentPath.status.path).toEqual({
+    kind: "unknown",
+    interface: "unknown",
+    localAddress: null,
+    peerAddress: null,
+    stale: false,
+  });
 });

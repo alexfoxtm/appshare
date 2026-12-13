@@ -30,6 +30,27 @@ class HomePathStatusTest {
   }
 
   @Test
+  fun unknownFactsCarryNoAddresses() {
+    HomePathStatus.resetForProof()
+    HomePathStatus.begin(HomePathFacts.UNKNOWN, generation = 7)
+    val payload = HomePathStatus.payload(currentGeneration = 7)
+    assertEquals("unknown", payload?.get("kind"))
+    assertEquals("unknown", payload?.get("interface"))
+    assertEquals(false, payload?.get("stale"))
+    assertFalse(payload?.containsKey("localAddress") == true)
+    assertFalse(payload?.containsKey("peerAddress") == true)
+  }
+
+  @Test
+  fun localPathOmitsAnAbsentAddress() {
+    HomePathStatus.resetForProof()
+    HomePathStatus.begin(HomePathFacts.local("wifi", "192.168.1.5", null), generation = 7)
+    val payload = HomePathStatus.payload(currentGeneration = 7)
+    assertEquals("192.168.1.5", payload?.get("localAddress"))
+    assertFalse(payload?.containsKey("peerAddress") == true)
+  }
+
+  @Test
   fun retiredGenerationIsStaleAndDropsAddresses() {
     HomePathStatus.resetForProof()
     HomePathStatus.begin(

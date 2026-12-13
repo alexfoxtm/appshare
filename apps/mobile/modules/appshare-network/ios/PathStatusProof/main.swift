@@ -57,9 +57,14 @@ check("ipv4-format", HomePathAddress.format(Data([192, 168, 1, 20])) == "192.168
 check("ipv6-format", HomePathAddress.format(Data(repeating: 0, count: 15) + Data([1])) == "::1")
 check("bad-length", HomePathAddress.format(Data([1, 2, 3])) == nil)
 
+// The description stays redacted even through string interpolation.
+let redacted = "\(local)"
+check("description-redacts", !redacted.contains("192.168.1.5") && redacted.contains("present"))
+
 // Interface names are bounded to the observed LAN kinds.
 check("lan-wifi", HomePathObservation.interfaceKind("wifi") == "wifi")
 check("lan-wired", HomePathObservation.interfaceKind("wiredEthernet") == "ethernet")
+check("lan-ethernet", HomePathObservation.interfaceKind("ethernet") == "ethernet")
 check("lan-other", HomePathObservation.interfaceKind("cellular") == "unknown")
 
 if failures > 0 {
