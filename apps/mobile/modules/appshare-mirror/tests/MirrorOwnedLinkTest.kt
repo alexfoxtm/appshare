@@ -3,6 +3,7 @@ package expo.modules.appsharemirror
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -14,6 +15,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import java.io.IOException
 import kotlin.time.Duration.Companion.milliseconds
 import org.json.JSONObject
@@ -115,7 +117,9 @@ class MirrorOwnedLinkTest {
       }
       return FakeLink(owner, onMessage, onClose).also {
         links += it
-        openHold?.await()
+        // A dial that cannot be aborted: the session must still own the link
+        // it receives after the attempt was retired.
+        withContext(NonCancellable) { openHold?.await() }
       }
     }
   }
@@ -607,6 +611,184 @@ class MirrorOwnedLinkTest {
       advanceTimeBy(120_000)
       runCurrent()
       assertEquals(1, transport.openCount)
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun transportLossRetriesOnlyWhenTheRoutePreflightAdmits() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val (session, transport, events) = reconnecting()
+      session.canReconnect = { macId, revision ->
+        assertEquals("A", macId)
+        assertNull(revision)
+        true
+      }
+      val first = transport.links.single()
+      first.goodbye(transportLost = true)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Reconnecting("A", 1), session.connection)
+      // No input may be inherited by the replacement link.
+      session.sendInput(byteArrayOf(1))
+      advanceTimeBy(1_000)
+      runCurrent()
+      assertEquals(2, transport.links.size)
+      assertEquals(listOf(1), transport.closesAtOpen[1])
+      assertEquals(1, first.closes)
+      val second = transport.links[1]
+      assertTrue(second.writes.isEmpty() && second.attempts.isEmpty())
+      assertEquals(
+        listOf(
+          MirrorSession.Connection.Reconnecting("A", 1),
+          MirrorSession.Connection.Connected("A", "A", "nearby"),
+        ),
+        events,
+      )
+      advanceTimeBy(31_000)
+      advanceUntilIdle()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun transportLossWithoutThePreflightGoesStraightToOffline() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val (session, transport, events) = reconnecting()
+      transport.links.single().goodbye(transportLost = true)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Closed("A", "networkLost", null, false), session.connection)
+      assertTrue(events.none { it is MirrorSession.Connection.Reconnecting })
+      advanceTimeBy(120_000)
+      runCurrent()
+      assertEquals(1, transport.openCount)
+      assertEquals(session.connection, events.last())
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun meteredOverlayDeniesTheRetry() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val (session, transport, events) = reconnecting()
+      session.canReconnect = { _, _ -> true }
+      session.reconnect.overlayCost = { MirrorOverlayCost.METERED }
+      transport.links.single().goodbye(transportLost = true)
+      runCurrent()
+      assertEquals(
+        MirrorSession.Connection.Closed("A", "refused", METERED_RETRY_MESSAGE, false),
+        session.connection,
+      )
+      assertTrue(events.none { it is MirrorSession.Connection.Reconnecting })
+      advanceTimeBy(120_000)
+      runCurrent()
+      assertEquals(1, transport.openCount)
+      assertEquals(session.connection, events.last())
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun stopDuringBackoffCancelsTheRetry() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val (session, transport, events) = reconnecting()
+      transport.links.single().goodbye(mayReconnect = true)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Reconnecting("A", 1), session.connection)
+      session.disconnect()
+      runCurrent()
+      advanceTimeBy(120_000)
+      runCurrent()
+      assertEquals(1, transport.openCount)
+      assertEquals(MirrorSession.Connection.Closed("A", "userDisconnected", null, false), session.connection)
+      assertEquals(session.connection, events.last())
+      assertTrue(events.none { it is MirrorSession.Connection.Reconnecting && it.attempt > 1 })
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun stopDuringTheFirstRetryAttemptClosesTheLateLink() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val (session, transport, events) = reconnecting()
+      session.canReconnect = { _, _ -> true }
+      transport.links.single().goodbye(transportLost = true)
+      runCurrent()
+      val hold = CompletableDeferred<Unit>()
+      transport.openHold = hold
+      advanceTimeBy(1_000)
+      runCurrent()
+      assertEquals(2, transport.openCount)
+      val late = transport.links[1]
+      val stop = launch { session.disconnect() }
+      runCurrent()
+      hold.complete(Unit)
+      runCurrent()
+      stop.join()
+      assertEquals(1, late.closeStarts)
+      assertEquals(1, late.closes)
+      assertEquals(MirrorSession.Connection.Closed("A", "userDisconnected", null, false), session.connection)
+      assertEquals(2, transport.openCount)
+      assertTrue(events.none { it is MirrorSession.Connection.Connected })
+      assertEquals(session.connection, events.last())
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun aReplacedTargetDuringBackoffEndsTheRetry() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val (session, transport, events) = reconnecting()
+      var route = true
+      session.canReconnect = { _, _ -> route }
+      transport.links.single().goodbye(transportLost = true)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Reconnecting("A", 1), session.connection)
+      route = false
+      advanceTimeBy(1_000)
+      runCurrent()
+      assertEquals(1, transport.openCount)
+      assertEquals(MirrorSession.Connection.Closed("A", "refused", null, false), session.connection)
+      assertEquals(session.connection, events.last())
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun foregroundRevocationDuringBackoffEndsTheRetry() = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+      val transport = FakeTransport()
+      val session = MirrorSession().also { it.transport = transport }
+      session.reconnect = MirrorReconnectPolicy(delay = { attempt -> (attempt * 1_000).milliseconds })
+      val lifetime = MirrorModuleLifetime { retired -> launch { session.disconnectForeground(retired) } }
+      val module = Any()
+      lifetime.create(module, resumed = true)
+      session.connect("A", "A", lifetime.foreground(module))
+      val events = mutableListOf<MirrorSession.Connection>()
+      session.onConnection = { events += it }
+      transport.links.single().goodbye(mayReconnect = true)
+      runCurrent()
+      assertEquals(MirrorSession.Connection.Reconnecting("A", 1), session.connection)
+      lifetime.pause(module)
+      runCurrent()
+      advanceTimeBy(120_000)
+      runCurrent()
+      assertEquals(1, transport.openCount)
+      assertEquals(MirrorSession.Connection.Closed("A", "userDisconnected", null, false), session.connection)
+      assertEquals(session.connection, events.last())
     } finally {
       Dispatchers.resetMain()
     }

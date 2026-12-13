@@ -119,6 +119,24 @@ internal class HomeMirrorRoute internal constructor(
    */
   val requiresRevision get() = store is WifiHomeOwners
 
+  /**
+   * Best-effort admission fact for a retry after a transport loss: the exact
+   * saved row and revision are still current and the overlay path can run.
+   * Reads memory only; a stale true costs at most one bounded attempt.
+   */
+  fun canRetry(macId: String, revision: String?): Boolean {
+    if (!supported()) return false
+    val owner = store.currentOwners().singleOrNull { it.isCurrent && it.macID == macId } ?: return false
+    val owners = store
+    val revisionCurrent = if (owners is WifiHomeOwners) {
+      val captured = revision ?: return false
+      owners.lookup(macId, captured) === owner
+    } else {
+      revision == null
+    }
+    return revisionCurrent && fallback?.running == true
+  }
+
   fun captureTicket(macId: String, deadlineNanos: Long, revision: String? = null, isCurrent: () -> Boolean): Ticket {
     if (deadlineNanos - nowNanos() <= 0) throw OpenError(Reason.TIMEOUT)
     if (!checkOwner(isCurrent)) throw OpenError(Reason.CANCELLED)

@@ -117,6 +117,21 @@ class HomeMirrorRouteTest {
   }
 
   @Test
+  fun retryPreflightRequiresTheExactCurrentOwnerAndARunningFallback() {
+    val fallback = FakeFallback(running = true)
+    val route = route(fallback = fallback) { error("preflight must not browse") }
+    assertTrue(route.canRetry(mac.macID, null))
+    assertFalse(route.canRetry("another", null))
+    assertFalse(route.canRetry(mac.macID, "revision"))
+    assertFalse(route(supported = false) { error("unsupported preflight browsed") }.canRetry(mac.macID, null))
+    fallback.running = false
+    assertFalse(route.canRetry(mac.macID, null))
+    fallback.running = true
+    store.publish(null)
+    assertFalse(route.canRetry(mac.macID, null))
+  }
+
+  @Test
   fun cancellationBeforeAttemptAttachmentCannotStartTheDial() {
     val unused = route { error("cancelled ticket started discovery") }.captureTicket(mac.macID, deadline) { true }
     unused.cancel()

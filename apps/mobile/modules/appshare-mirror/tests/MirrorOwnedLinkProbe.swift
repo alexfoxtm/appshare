@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 @MainActor
 private final class Signal {
@@ -88,7 +89,8 @@ private final class FakeLink: MirrorLink {
     closeStarts += 1
     closing.fire()
     await holdClose?.wait()
-    precondition(!Task.isCancelled)
+    // Close is cleanup: it must finish even when the attempt task that
+    // received this late link was already cancelled.
     closes += 1
     closeFinished.fire()
   }
@@ -175,7 +177,7 @@ struct MirrorOwnedLinkProbe {
     return (session, transport, transport.links[0])
   }
 
-  private static func reconnecting() async throws -> (MirrorSession, FakeTransport, ManualRetryScheduler) {
+  private static func makeReconnecting() -> (MirrorSession, FakeTransport, ManualRetryScheduler) {
     let transport = FakeTransport()
     let scheduler = ManualRetryScheduler()
     let session = MirrorSession(retrySchedule: { delay, fire in scheduler.schedule(delay, fire) })
@@ -183,8 +185,26 @@ struct MirrorOwnedLinkProbe {
     var policy = MirrorReconnectPolicy()
     policy.delay = { _ in .seconds(1) }
     session.reconnect = policy
-    _ = try await session.connect(macId: "A", macName: "A")
     return (session, transport, scheduler)
+  }
+
+  private static func reconnecting() async throws -> (MirrorSession, FakeTransport, ManualRetryScheduler) {
+    let made = makeReconnecting()
+    _ = try await made.0.connect(macId: "A", macName: "A")
+    return made
+  }
+
+  /// A connected route session over the fake transport, with an injectable preflight.
+  private static func routed(
+    canReconnect: @escaping @Sendable () -> Bool
+  ) async throws -> (MirrorSession, FakeTransport, ManualRetryScheduler, MirrorHomeSelection) {
+    let (session, transport, scheduler) = makeReconnecting()
+    let selection = MirrorHomeSelection(
+      revision: "revision", current: { true }, observe: { _ in {} }, removed: {},
+      canReconnect: canReconnect)
+    let token = try session.prepareRoute(macId: "A", selection: selection)
+    _ = try await session.connectRoute(macId: "A", attempt: token)
+    return (session, transport, scheduler, selection)
   }
 
   private static func waitFor(
@@ -273,6 +293,111 @@ struct MirrorOwnedLinkProbe {
       transport.links[0].goodbye(mayReconnect: false)
       await waitFor(session, isClosed)
       check(!scheduler.isPending && transport.openCount == 1, "S8 no retry")
+    }
+
+    // S1': a lost transport (no host goodbye) retries only when the route admits it.
+    do {
+      let (session, transport, scheduler, _) = try await routed(canReconnect: { true })
+      transport.links[0].goodbye(transportLost: true)
+      check(session.connection == .reconnecting(macId: "A", attempt: 1), "S1' transport loss retries")
+      scheduler.fire()
+      await waitFor(session, isConnected)
+      check(transport.openCount == 2, "S1' one retry open")
+      check(transport.closesAtOpen.count == 2 && transport.closesAtOpen[1] == [1],
+        "S1' old link closed before the next open")
+      check(transport.links[1].writes.isEmpty && transport.links[1].attempts.isEmpty,
+        "S1' replacement inherits nothing")
+    }
+
+    // A lost transport with a refused preflight goes straight to Offline.
+    do {
+      let (session, transport, scheduler, _) = try await routed(canReconnect: { false })
+      transport.links[0].goodbye(transportLost: true)
+      check(!scheduler.isPending, "No backoff without the preflight")
+      await waitFor(session, isClosed)
+      if case let .closed(_, reason, _, _) = session.connection { check(reason == "networkLost", "No preflight: Offline") }
+      else { check(false, "No preflight: terminal") }
+      check(transport.openCount == 1, "No preflight: zero retry opens")
+    }
+
+    // S7: a metered overlay is refused before any Reconnecting.
+    do {
+      let (session, transport, scheduler, _) = try await routed(canReconnect: { true })
+      session.reconnect.overlayCost = { .metered }
+      transport.links[0].goodbye(transportLost: true)
+      check(!scheduler.isPending, "S7 no backoff")
+      await waitFor(session, isClosed)
+      if case let .closed(_, reason, message, willRetry) = session.connection {
+        check(reason == "refused" && !willRetry, "S7 refused")
+        check(message == "Reconnecting would use a metered network.", "S7 safe message")
+      } else { check(false, "S7 terminal") }
+      check(transport.openCount == 1, "S7 zero retry opens")
+    }
+
+    // S4: Stop in the backoff cancels the timer.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      transport.links[0].goodbye(mayReconnect: true)
+      check(session.connection == .reconnecting(macId: "A", attempt: 1), "S4 reconnecting")
+      await session.disconnect()
+      check(!scheduler.isPending, "S4 timer cancelled")
+      scheduler.fire()
+      check(transport.openCount == 1, "S4 no attempt after Stop")
+      if case let .closed(_, reason, _, _) = session.connection { check(reason == "userDisconnected", "S4 stop reason") }
+      else { check(false, "S4 terminal") }
+    }
+
+    // S5: Stop while the first attempt is held open still owns the late link.
+    do {
+      let (session, transport, scheduler) = try await reconnecting()
+      transport.links[0].goodbye(mayReconnect: true)
+      let opening = Signal()
+      let hold = Signal()
+      transport.opening = opening
+      transport.holdOpen = hold
+      scheduler.fire()
+      await opening.wait()
+      check(transport.openCount == 2, "S5 attempt in flight")
+      let late = transport.links[1]
+      await session.disconnect()
+      hold.fire()
+      await late.closeFinished.wait()
+      check(late.closes == 1, "S5 late link closed once")
+      check(transport.openCount == 2, "S5 no attempt 2")
+      if case let .closed(_, reason, _, _) = session.connection { check(reason == "userDisconnected", "S5 stop reason") }
+      else { check(false, "S5 terminal") }
+    }
+
+    // S6: a replaced target ends the retry before it dials.
+    do {
+      let canReconnect = OSAllocatedUnfairLock(initialState: true)
+      let (session, transport, scheduler, _) = try await routed(canReconnect: { canReconnect.withLock { $0 } })
+      transport.links[0].goodbye(transportLost: true)
+      check(session.connection == .reconnecting(macId: "A", attempt: 1), "S6 reconnecting")
+      canReconnect.withLock { $0 = false }
+      scheduler.fire()
+      await waitFor(session, isClosed)
+      check(transport.openCount == 1, "S6 no dial")
+      if case let .closed(_, reason, _, _) = session.connection { check(reason == "refused", "S6 replaced target") }
+      else { check(false, "S6 terminal") }
+    }
+
+    // S11: an admission that ends during the backoff is caught at the fire.
+    do {
+      let lifecycle = MirrorModuleLifecycle()
+      let module = UUID()
+      lifecycle.activate(module)
+      let admission = try lifecycle.admission(for: module).get()
+      let (session, transport, scheduler) = makeReconnecting()
+      _ = try await session.connect(macId: "A", macName: "A", admission: admission)
+      transport.links[0].goodbye(mayReconnect: true)
+      check(session.connection == .reconnecting(macId: "A", attempt: 1), "S11 reconnecting")
+      lifecycle.enterBackground(module)
+      scheduler.fire()
+      await waitFor(session, isClosed)
+      check(transport.openCount == 1, "S11 no dial after sign-out")
+      if case let .closed(_, reason, _, _) = session.connection { check(reason == "userDisconnected", "S11 signed out") }
+      else { check(false, "S11 terminal") }
     }
   }
 

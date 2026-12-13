@@ -603,18 +603,24 @@ struct MirrorHomeSelection: Sendable {
   /// The ticket is an authoritative saved Wi-Fi row of the installed Home
   /// binding, not a network or legacy projection that can carry a revision.
   let savedWiFi: @Sendable () -> Bool
+  /// Best-effort admission fact for a retry after a transport loss: the exact
+  /// saved row is current and the overlay path can run. A stale true costs at
+  /// most one bounded attempt.
+  let canReconnect: @Sendable () -> Bool
 
   init(
     revision: String, current: @escaping @Sendable () -> Bool,
     observe: @escaping @Sendable (@escaping @Sendable () -> Void) -> (@Sendable () -> Void)?,
     removed: @escaping @Sendable () -> Void,
-    savedWiFi: @escaping @Sendable () -> Bool = { true }
+    savedWiFi: @escaping @Sendable () -> Bool = { true },
+    canReconnect: @escaping @Sendable () -> Bool = { false }
   ) {
     self.revision = revision
     self.current = current
     self.observe = observe
     self.removed = removed
     self.savedWiFi = savedWiFi
+    self.canReconnect = canReconnect
   }
 }
 

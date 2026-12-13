@@ -292,6 +292,14 @@ class MirrorSession internal constructor(
   private var stableJob: Job? = null
   private var stopRequested = false
   private var routeRevision: String? = null
+  /** This retry window was started by a transport loss, so the route must still admit it. */
+  private var retryNeedsRoute = false
+  /**
+   * Best-effort admission preflight for a retry after a transport loss: the
+   * saved Home row and its overlay path are still usable. The Home binding
+   * installs the route's answer; a plain LAN session never retries.
+   */
+  internal var canReconnect: (String, String?) -> Boolean = { _, _ -> false }
   /** Fences late callbacks from an attempt retired inside the same retry window. */
   private var openGeneration = 0
   var reconnect: MirrorReconnectPolicy = MirrorReconnectPolicy()
@@ -500,8 +508,16 @@ class MirrorSession internal constructor(
           shareMutex.withLock {
             if (generation == openGeneration && isCurrent()) {
               if (goodbye.removed) home?.ticket?.removed()
-              if (goodbye.mayReconnect && !goodbye.removed && !stopRequested) {
-                closeForRetryLocked(owner, macId, macName)
+              // A host goodbye carries its own permission; a path that died
+              // before the host spoke may retry only while the Home route
+              // still admits one.
+              val mayRetry = !goodbye.removed && !stopRequested && if (goodbye.transportLost) {
+                canReconnectTo(macId)
+              } else {
+                goodbye.mayReconnect
+              }
+              if (mayRetry) {
+                closeForRetryLocked(owner, macId, macName, routeRequired = goodbye.transportLost)
               } else {
                 closeConnectionLocked(owner, if (goodbye.removed && home != null) "refused" else "networkLost",
                   if (home == null) goodbye.message else null)
@@ -627,9 +643,13 @@ class MirrorSession internal constructor(
     message: String? = null,
     failure: MirrorModuleError = error("cancelled"),
   ): Job? {
+    // A Stop that lands while a close or retry decision is in flight must
+    // still be seen by that decision, even when this call cannot act on it.
+    if (reason == "userDisconnected" && (expectedEpoch == null || expectedEpoch == connectEpoch)) {
+      stopRequested = true
+    }
     if (closing || (expectedEpoch != null && connectEpoch != expectedEpoch)) return null
     val macId = (connection as? Connection.Live)?.macId ?: return null
-    if (reason == "userDisconnected") stopRequested = true
     cancelRetryLocked()
     advanceConnectEpoch()
     closing = true
@@ -694,11 +714,15 @@ class MirrorSession internal constructor(
   }
 
   /**
-   * A host-authorized drop: keep the route owner and admission, show
+   * A retryable drop: keep the route owner and admission, show
    * Reconnecting(n), and let the retry owner dial once the old link closed.
    */
-  private fun closeForRetryLocked(owner: Int, macId: String, macName: String) {
+  private fun closeForRetryLocked(owner: Int, macId: String, macName: String, routeRequired: Boolean) {
     if (closing || connectEpoch != owner) return
+    if (!reconnect.allowsOverlayRetry(reconnect.overlayCost())) {
+      closeConnectionLocked(owner, "refused", METERED_RETRY_MESSAGE)
+      return
+    }
     if (retryBudget >= reconnect.maxAttempts) {
       closeConnectionLocked(owner, "networkLost")
       return
@@ -708,6 +732,7 @@ class MirrorSession internal constructor(
     // The route token survives the retry: the gate stays held and Stop still targets it.
     routeOwner = route
     val epoch = connectEpoch
+    retryNeedsRoute = routeRequired
     retryAttempt = ++retryBudget
     val close = retireConnectionLocked(error("cancelled"), keepOwner = true)
     connection = Connection.Reconnecting(macId, retryAttempt)
@@ -724,8 +749,9 @@ class MirrorSession internal constructor(
     scope.launch(Dispatchers.Main) {
       delay(reconnect.delay(retryAttempt).inWholeMilliseconds)
       retryClose?.join()
-      if (connectEpoch != epoch || !retryGuardsHold()) {
-        finishRetryLocked(epoch, null)
+      val blocked = if (connectEpoch == epoch) retryBlockedReason(macId) else null
+      if (connectEpoch != epoch || blocked != null) {
+        finishRetryLocked(epoch, null, blocked)
         return@launch
       }
       val result = startRetryOpenLocked(epoch, macId, macName).await()
@@ -734,12 +760,17 @@ class MirrorSession internal constructor(
       val failure = result.exceptionOrNull()?.let { it as? MirrorModuleError ?: error("timeout", it) }
       if (failure == null) {
         armStableLocked()
-      } else if (retryable(failure) && retryAttempt < reconnect.maxAttempts && retryGuardsHold()) {
-        retryAttempt = ++retryBudget
-        connection = Connection.Reconnecting(macId, retryAttempt)
-        retryJob = launchRetry(epoch, macId, macName)
       } else {
-        finishRetryLocked(epoch, failure)
+        val blockedAfter = retryBlockedReason(macId)
+        if (blockedAfter != null) {
+          finishRetryLocked(epoch, failure, blockedAfter)
+        } else if (retryable(failure) && retryAttempt < reconnect.maxAttempts) {
+          retryAttempt = ++retryBudget
+          connection = Connection.Reconnecting(macId, retryAttempt)
+          retryJob = launchRetry(epoch, macId, macName)
+        } else {
+          finishRetryLocked(epoch, failure)
+        }
       }
     }
 
@@ -767,8 +798,20 @@ class MirrorSession internal constructor(
     }.also { retryTurn = it }
   }
 
-  private fun retryGuardsHold(): Boolean =
-    !stopRequested && !closing && revokedEpoch != connectEpoch && foreground?.isCurrent != false
+  /** Why a retry may not proceed, as the terminal reason it maps to. */
+  private fun retryBlockedReason(macId: String): String? = when {
+    stopRequested || closing || revokedEpoch == connectEpoch || foreground?.isCurrent == false -> "userDisconnected"
+    retryNeedsRoute && !canReconnectTo(macId) -> "refused"
+    !reconnect.allowsOverlayRetry(reconnect.overlayCost()) -> "refused"
+    else -> null
+  }
+
+  private fun canReconnectTo(macId: String): Boolean =
+    try {
+      canReconnect(macId, routeRevision)
+    } catch (_: Exception) {
+      false
+    }
 
   /** A retry is only worth another attempt for a transient failure. */
   private fun retryable(failure: MirrorModuleError): Boolean = failure.code !in setOf(
@@ -786,10 +829,11 @@ class MirrorSession internal constructor(
   }
 
   /** End the retry window: no timer survives, and Closed is the last event. */
-  private fun finishRetryLocked(epoch: Int, failure: MirrorModuleError?) {
+  private fun finishRetryLocked(epoch: Int, failure: MirrorModuleError?, blocked: String? = null) {
     if (connectEpoch != epoch) return
     val reason = when {
       stopRequested -> "userDisconnected"
+      blocked != null -> blocked
       failure == null -> "networkLost"
       failure.code == "cancelled" || failure.code == "superseded" -> "userDisconnected"
       failure.code in setOf("homeRouteUnavailable", "homeRouteAmbiguous", "homeRouteAuthenticationUnavailable") -> "refused"
@@ -807,6 +851,7 @@ class MirrorSession internal constructor(
     retryTurn?.cancel()
     retryTurn = null
     retryClose = null
+    retryNeedsRoute = false
     stableJob?.cancel()
     stableJob = null
   }
@@ -2911,3 +2956,6 @@ internal class MirrorControlLease(
 /** Rejected promises carry a code and a line safe to show. */
 class MirrorModuleError(code: String, message: String, cause: Throwable? = null) :
   CodedException(code, message, cause)
+
+/** Shown when a retry is denied because the only path would be metered. */
+internal const val METERED_RETRY_MESSAGE = "Reconnecting would use a metered network."
