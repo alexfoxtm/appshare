@@ -63,6 +63,8 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     struct AdaptiveOptions {
         let scope: UUID
         let bundleID: String?
+        /// A whole display: no app to profile, the standard 30 fps quiet floor.
+        let display: Bool
         let viewerFPS: Int?
         let enabled: Bool
         let fullCadence: Bool
@@ -100,7 +102,12 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         func resetGate() {
             cancelWake()
             let now = ProcessInfo.processInfo.systemUptime
-            gate = enabled ? AdaptiveFrameGate(bundleID: options.bundleID, ceiling: ceiling, now: now) : nil
+            if enabled {
+                gate = options.display ? AdaptiveFrameGate<Frame>.display(ceiling: ceiling, now: now)
+                                       : AdaptiveFrameGate<Frame>(bundleID: options.bundleID, ceiling: ceiling, now: now)
+            } else {
+                gate = nil
+            }
             if fullCadence { _ = gate?.setFullCadence(true, now: now) }
             recorded = gate?.counters ?? .init()
         }
@@ -617,9 +624,9 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
-    func configureAdaptive(scope: UUID, enabled: Bool, viewerFPS: Int?, fullCadence: Bool) {
+    func configureAdaptive(scope: UUID?, enabled: Bool, viewerFPS: Int?, fullCadence: Bool) {
         queue.async { [weak self] in
-            guard let self, let capture = self.adaptive, capture.options.scope == scope,
+            guard let self, let capture = self.adaptive, scope == nil || capture.options.scope == scope,
                   self.adaptiveIsCurrent(capture) else { return }
             let ceiling = min(capture.captureFPS, viewerFPS ?? capture.captureFPS)
             let now = ProcessInfo.processInfo.systemUptime
@@ -658,10 +665,10 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     var adaptiveIsEnabled: Bool { stateLock.withLock { adaptiveEncoder != nil } }
 
-    func boostAdaptive(scope: UUID) {
+    func boostAdaptive(scope: UUID? = nil) {
         guard adaptiveIsEnabled else { return }
         queue.async { [weak self] in
-            guard let self, let capture = self.adaptive, capture.options.scope == scope,
+            guard let self, let capture = self.adaptive, scope == nil || capture.options.scope == scope,
                   self.adaptiveIsCurrent(capture),
                   let delivery = capture.gate?.boost(now: ProcessInfo.processInfo.systemUptime) else { return }
             capture.recordGateCounters()

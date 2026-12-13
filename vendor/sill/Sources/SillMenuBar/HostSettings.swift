@@ -64,6 +64,7 @@ final class HostSettings {
         static let allowMacTerminal = "allowMacTerminal"
         static let virtualDesktopApproval = "virtualDesktopApproval"
         static let adaptiveAppFrames = "adaptiveAppFrames"
+        static let adaptiveDesktopFrames = "adaptiveDesktopFrames"
     }
 
     var config: HostConfig {
@@ -198,6 +199,16 @@ final class HostSettings {
     }
     @ObservationIgnored var onAdaptiveAppFramesChange: (@MainActor () -> Void)?
 
+    /// Test setting: pace the whole Desktop before encoding (never Full Screen Mirror).
+    var adaptiveDesktopFrames: Bool {
+        didSet {
+            guard adaptiveDesktopFrames != oldValue else { return }
+            defaults.set(adaptiveDesktopFrames, forKey: Key.adaptiveDesktopFrames)
+            onAdaptiveDesktopFramesChange?()
+        }
+    }
+    @ObservationIgnored var onAdaptiveDesktopFramesChange: (@MainActor () -> Void)?
+
     @ObservationIgnored private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard, base: HostConfig = .app) {
@@ -295,6 +306,7 @@ final class HostSettings {
             virtualDesktopApproval = VirtualDesktopMode.Approval()
         }
         adaptiveAppFrames = defaults.bool(forKey: Key.adaptiveAppFrames)
+        adaptiveDesktopFrames = defaults.bool(forKey: Key.adaptiveDesktopFrames)
         settingsTab = defaults.string(forKey: Key.settingsTab).flatMap(SettingsTab.init(rawValue:)) ?? .general
         askedScreenRecording = defaults.bool(forKey: Key.askedScreenRecording)
         askedAccessibility = defaults.bool(forKey: Key.askedAccessibility)

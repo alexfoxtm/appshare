@@ -303,6 +303,7 @@ enum StatusText {
             detail += " · real window (virtual display: \(s.lastStageFailure ?? s.virtualDisplayProblem ?? "unavailable"))"
         }
         if stream.softwareEncoder { detail += " · software encoder" }
+        if stream.adaptiveFrames { detail += " · adaptive" }
         // The Mac's sound goes out too, while a device gets it (docs/audio-plan.md, Q9).
         if s.audio?.devices ?? 0 > 0 { detail += " · sound" }
         return StatusPresentation.Row(id: "source", symbol: symbol, title: title, detail: detail)

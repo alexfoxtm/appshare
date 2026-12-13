@@ -312,6 +312,10 @@ final class AppModel {
             settings.onAdaptiveAppFramesChange = { [settings, weak c] in
                 c?.adaptiveAppFrames = settings.adaptiveAppFrames
             }
+            c.adaptiveDesktopFrames = settings.adaptiveDesktopFrames
+            settings.onAdaptiveDesktopFramesChange = { [settings, weak c] in
+                c?.adaptiveDesktopFrames = settings.adaptiveDesktopFrames
+            }
             c.virtualDesktopApproval = settings.virtualDesktopApproval
             settings.onVirtualDesktopChange = { [settings, weak c] in
                 c?.virtualDesktopApproval = settings.virtualDesktopApproval

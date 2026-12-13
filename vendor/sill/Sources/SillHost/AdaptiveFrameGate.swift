@@ -88,6 +88,11 @@ struct AdaptiveFrameGate<Frame> {
         burstUntil = start + 0.75
     }
 
+    /// A whole display, not one app: no bundle to profile, so the standard 30 fps quiet floor.
+    static func display(ceiling: Int, now: TimeInterval) -> AdaptiveFrameGate<Frame> {
+        AdaptiveFrameGate(bundleID: nil, ceiling: ceiling, now: now)
+    }
+
     /// A fresh complete frame. The newest offer supersedes any pending frame. Repeated or
     /// backwards capture instants are discarded so a delayed callback cannot replace new pixels.
     mutating func offer(_ frame: Frame, damage: Double?, now: TimeInterval) -> Delivery {

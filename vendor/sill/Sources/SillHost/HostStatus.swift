@@ -96,12 +96,16 @@ package struct HostStatusSnapshot: Equatable {
         /// Captured from the virtual display (the window was staged there).
         package var onVirtualDisplay: Bool
         package var softwareEncoder: Bool
+        /// The pre-encode adaptive gate paces this stream. `fps` stays the negotiated rate; the
+        /// observed rate is the menu's encoded count.
+        package var adaptiveFrames: Bool
 
         package init(kind: Kind, title: String, width: Int, height: Int, fps: Int, mbps: Int,
-                     onVirtualDisplay: Bool, softwareEncoder: Bool) {
+                     onVirtualDisplay: Bool, softwareEncoder: Bool, adaptiveFrames: Bool = false) {
             self.kind = kind; self.title = title; self.width = width; self.height = height
             self.fps = fps; self.mbps = mbps; self.onVirtualDisplay = onVirtualDisplay
             self.softwareEncoder = softwareEncoder
+            self.adaptiveFrames = adaptiveFrames
         }
     }
 

@@ -83,7 +83,9 @@ enum EncoderProbe {
         let ok = done.wait(timeout: .now() + timeout) == .success
         if !ok { giveUp(enc) }
         Stats.shared.bump(ok ? "enc.probeOK" : "enc.probeHung")
-        print("Hardware encoder probe: \(ok ? "responding" : "no answer") after \(Int((CFAbsoluteTimeGetCurrent() - started) * 1000)) ms")
+        let identity = enc.measuredHardware.map { $0 ? "hardware" : "software" } ?? "unknown"
+        print("Hardware encoder probe: \(ok ? "responding" : "no answer") after \(Int((CFAbsoluteTimeGetCurrent() - started) * 1000)) ms"
+              + " (VideoToolbox session: \(identity))")
         withExtendedLifetime(enc) {}
         return ok
     }

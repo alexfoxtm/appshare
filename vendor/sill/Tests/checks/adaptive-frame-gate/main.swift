@@ -266,6 +266,11 @@ func traces() {
     check(capped.submitted.last?.frame == 1 && capped.submitted.last?.at == capWake,
           "a ceiling drop cannot stretch a pending picture past its capture-time interval")
 
+    // Display profile: a whole display has no app bundle, so the standard 30 fps quiet floor.
+    var displayGate = AdaptiveFrameGate<Int>.display(ceiling: 60, now: 0)
+    for frame in 0...360 { _ = displayGate.offer(frame, damage: 0.01, now: Double(frame) / 60) }
+    check(displayGate.rate == 30, "a whole display settles at the 30 fps display floor")
+
     // Ceiling flapping: alternating quiet and heavy damage must not oscillate the rate.
     var flap = Playback(bundle: "example.unknown")
     for frame in 0...600 {

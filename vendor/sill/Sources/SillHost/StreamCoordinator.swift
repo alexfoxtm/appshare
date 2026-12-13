@@ -404,6 +404,24 @@ package final class StreamCoordinator {
             }
         }
     }
+
+    /// Test setting: the same pre-encode gate on a plain Desktop display stream. Full Screen Mirror
+    /// never gets one: its in-place retarget requires a plain stream with no adaptive encoder.
+    package var adaptiveDesktopFrames = false {
+        didSet {
+            guard adaptiveDesktopFrames != oldValue, plainDesktopStreaming else { return }
+            capture.configureAdaptive(scope: nil, enabled: adaptiveDesktopFrames,
+                                      viewerFPS: desktopAdaptiveViewerFPS, fullCadence: false)
+            status.update { $0.stream?.adaptiveFrames = adaptiveDesktopFrames }
+        }
+    }
+    /// The slowest viewer rate the Desktop gate was last given; nil until a viewport says.
+    private var desktopAdaptiveViewerFPS: Int?
+    /// A whole Desktop picture, not a Mirror, a virtual display or a shared app.
+    private var plainDesktopStreaming: Bool {
+        active == .desktop && mirrorCapture == nil && virtualDesktopGrant == nil && virtualDesktopAttempt == nil
+            && scopedShare == nil
+    }
     private var stoppedITermRestore: (generation: UUID, task: Task<Void, Never>)?
     private let publication = ScopedPublication()
     /// AppShare device-side window choice (kind 202): pure state and its expiry tick. Pairing authorizes it
@@ -4269,6 +4287,28 @@ package final class StreamCoordinator {
             throw NSError(domain: "CoreGraphicsErrorDomain", code: 1003,
                           userInfo: [NSLocalizedDescriptionKey: "Start stream failed (TEST ONLY: SILL_TEST_DESKTOP_FAIL)"])
         }
+        let adaptivePublication = publication
+        let adaptive: WindowCapture.AdaptiveOptions? = {
+            if let share = scopedShare {
+                guard !synthetic, share.publication.generation == scopedGeneration else { return nil }
+                let generation = share.publication.generation
+                let gate = lockGate
+                let lock = gate.snapshot
+                return .init(scope: generation, bundleID: share.process.bundleIdentifier, display: false,
+                             viewerFPS: adaptiveCeiling(for: share), enabled: adaptiveAppFrames,
+                             fullCadence: share.awayVideoProbing || share.fullFrameRate,
+                             encoderID: ObjectIdentifier(enc), isCurrent: {
+                                 !lock.reading.locked && gate.snapshot == lock && adaptivePublication.contains(generation)
+                             })
+            }
+            // A plain Desktop display stream only: a Mirror or virtual display has its own
+            // retarget/proof path, and the Mirror retarget requires a stream with no gate.
+            guard scopedGeneration == nil, !mirror, picture == .display, source == .desktop else { return nil }
+            desktopAdaptiveViewerFPS = scopedFrameRates.values.min()
+            return .init(scope: callbackEpoch, bundleID: nil, display: true, viewerFPS: desktopAdaptiveViewerFPS,
+                         enabled: adaptiveDesktopFrames, fullCadence: false,
+                         encoderID: ObjectIdentifier(enc), isCurrent: { true })
+        }()
         if picture == .placeholder {
             // A locked Mac: a black still, no ScreenCaptureKit, nothing of the Mac (StillCapture).
             stillCapture.onFrame = { pixelBuffer, pts in enc.encode(pixelBuffer, pts: pts) }
@@ -4369,18 +4409,6 @@ package final class StreamCoordinator {
                         }
                     }
                 }
-            }
-            let adaptive = scopedShare.flatMap { share -> WindowCapture.AdaptiveOptions? in
-                guard !synthetic, share.publication.generation == scopedGeneration else { return nil }
-                let generation = share.publication.generation
-                let gate = lockGate
-                let lock = gate.snapshot
-                return .init(scope: generation, bundleID: share.process.bundleIdentifier,
-                             viewerFPS: adaptiveCeiling(for: share), enabled: adaptiveAppFrames,
-                             fullCadence: share.awayVideoProbing || share.fullFrameRate,
-                             encoderID: ObjectIdentifier(enc), isCurrent: {
-                                 !lock.reading.locked && gate.snapshot == lock && publication.contains(generation)
-                             })
             }
             let streamStart = ProcessInfo.processInfo.systemUptime
             let mirrorBounds = mirror ? mirrorCapture?.bounds : nil
@@ -4520,7 +4548,8 @@ package final class StreamCoordinator {
             $0.stream = HostStatusSnapshot.Stream(kind: kind, title: title, width: width, height: height, fps: rate,
                                                   mbps: bitrate / 1_000_000,
                                                   onVirtualDisplay: sourceRect != nil || picture == .verifiedSurface,
-                                                  softwareEncoder: useSoftwareEncoder)
+                                                  softwareEncoder: useSoftwareEncoder || enc.measuredHardware == false,
+                                                  adaptiveFrames: adaptive?.enabled == true)
         }
         let publishFirstFrame: () -> Void = {
             exactCaptureFrames?.withLockUnchecked {
@@ -4624,6 +4653,7 @@ package final class StreamCoordinator {
             return
         }
         injector.apply(event, in: rect, from: device, repeatAuthorization: stillAuthorized)
+        boostAdaptiveInput()
     }
 
     /// A verified-surface event that was refused lands nowhere. The up of a key or a button its own sender
@@ -4675,6 +4705,7 @@ package final class StreamCoordinator {
         guard lands else { Stats.shared.bump("in.penStageRefused"); return }
         if let event = PenTablet.pointerEvent(for: pen) { logClick(event, in: rect) }
         injector.pen(pen, in: rect, from: device)
+        boostAdaptiveInput()
     }
 
     private func releaseHeldInput() {
@@ -4728,6 +4759,7 @@ package final class StreamCoordinator {
                 if gone(device) { Stats.shared.bump("in.revoked"); continue }
                 if !lockAllowed.gestures { Stats.shared.bump("in.locked"); continue }   // no gesture at a locked Mac
                 injector.chord(keyCode: keyCode, flags: flags)
+                boostAdaptiveInput()
             case .departure(let departure):
                 finishDepartedInput(departure)
             case .release(let event, let device):
@@ -4948,6 +4980,14 @@ package final class StreamCoordinator {
         injector.apply(event, in: rect, from: device, stageEpoch: epoch, stageReleaseOnly: releaseOnly,
                        ordinaryAdmission: admission, stageSuccessorOf: { self.isButtonHandoffSuccessor(device, of: $0) },
                        repeatAuthorization: repeatAuthorization, scrollAuthorization: scrollAuthorization)
+        boostAdaptiveInput()
+    }
+
+    /// Accepted input promotes the live adaptive gate, in either mode (a shared app's window or the
+    /// plain Desktop). Scoped paths boost with their generation; these ordinary injector paths have
+    /// no scope of their own.
+    private func boostAdaptiveInput() {
+        capture.boostAdaptive()
     }
 
     private func stagePointerProbePosition(_ event: InputEvent) -> (Double, Double)? {
@@ -10470,7 +10510,13 @@ extension StreamCoordinator {
         let viewerRate = min(120, max(24, v.fps ?? 60))
         if scopedFrameRates[id] != viewerRate {
             scopedFrameRates[id] = viewerRate
-            if let share = scopedShare, share.connection === connection { updateAdaptiveFrames(for: share) }
+            if let share = scopedShare, share.connection === connection {
+                updateAdaptiveFrames(for: share)
+            } else if plainDesktopStreaming {
+                desktopAdaptiveViewerFPS = scopedFrameRates.values.min()
+                capture.configureAdaptive(scope: nil, enabled: adaptiveDesktopFrames,
+                                          viewerFPS: desktopAdaptiveViewerFPS, fullCadence: false)
+            }
         }
         let previous = scopedViewports[id].flatMap { $0.connection === connection ? $0.viewport : nil }
         if v.fitSharedWindow == true {

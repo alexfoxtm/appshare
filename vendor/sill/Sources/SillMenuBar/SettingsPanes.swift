@@ -563,6 +563,11 @@ private struct StreamingPane: View {
                 } footer: {
                     Footnote("Pilot. Sends fewer frames while a shared window has small updates. Input and motion restore the permitted frame rate.")
                 }
+                Section {
+                    Toggle("Adaptive frame rate for the Desktop (test)", isOn: $settings.adaptiveDesktopFrames)
+                } footer: {
+                    Footnote("Test. Paces the whole Desktop before encoding and leaves Full Screen Mirror alone. The menu keeps showing the negotiated rate beside the measured one.")
+                }
             }
             Section {
                 Toggle("Prioritize encoding speed", isOn: $settings.config.prioritizeSpeed)
