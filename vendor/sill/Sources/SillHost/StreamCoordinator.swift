@@ -11807,6 +11807,7 @@ extension StreamCoordinator {
                                           tap: fieldTap, scope: share.publication.generation.uuidString.lowercased(),
                                           allowsAction: scopedActionAllowed(share)) {
                     sendScopedSlider(open, share: share)
+                    boostAdaptive()
                     return
                 }
                 var identifiedEditor = false
@@ -11905,6 +11906,8 @@ extension StreamCoordinator {
                 return { app.terminate() }
             }, allowsAction: { self.allowsScopedAX(share) }) {
                 sendScopedMenu(menu, share: share)
+                // A menu command is accepted input too: it acts on the shared window.
+                if message.kind == .pressMenuItem { capture.boostAdaptive(scope: share.publication.generation) }
             }
         case .clipboard where share.publication.clipboard:
             _ = clipboard.received(Wire.decode(Clipboard.self, from: message.payload), from: connection, who: deviceName(connection),

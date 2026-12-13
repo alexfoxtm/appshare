@@ -25,7 +25,12 @@ struct AdaptiveFrameGate<Frame> {
     private(set) var counters = Counters()
     /// When the picture now waiting was offered. Nil when nothing is pending.
     private(set) var pendingSince: TimeInterval?
+    /// The admission interval in force when that picture was offered. A later ceiling drop must
+    /// not stretch its hold: the cap below is judged against this, not the current rate.
+    private var pendingInterval: TimeInterval?
     var hasPending: Bool { pending != nil }
+    /// Slack over one interval, for timer rounding.
+    static var holdSlack: TimeInterval { 0.005 }
 
     private enum Profile {
         case text
@@ -92,6 +97,7 @@ struct AdaptiveFrameGate<Frame> {
         updateRate(damage: damage, gap: gap, now: now)
         pending = frame
         pendingSince = now
+        pendingInterval = 1.0 / Double(rate)
         return delivery(now: now)
     }
 
@@ -136,6 +142,7 @@ struct AdaptiveFrameGate<Frame> {
         active = false
         pending = nil
         pendingSince = nil
+        pendingInterval = nil
         lowerRate = nil
         lowerRateSince = nil
         motionSince = nil
@@ -205,8 +212,12 @@ struct AdaptiveFrameGate<Frame> {
 
     private mutating func delivery(now: TimeInterval, force: Bool = false) -> Delivery {
         guard let frame = pending else { return .none }
+        // Hard hold cap, independent of the trailing wake: a picture waits no longer than the
+        // interval that applied when it was captured (plus slack), even if a later ceiling drop
+        // would otherwise schedule its hand-over further out.
+        let cap = pendingSince.flatMap { since in pendingInterval.map { since + $0 + Self.holdSlack } }
         if let last = lastSubmittedAt {
-            let due = last + 1.0 / Double(rate)
+            let due = min(last + 1.0 / Double(rate), cap ?? .infinity)
             if now < due && !force { return .wait(until: due) }
             // A force flush is still a fresh hand-over, never a second one at the same instant.
             if now <= last { return .wait(until: due) }
@@ -219,6 +230,7 @@ struct AdaptiveFrameGate<Frame> {
         }
         pending = nil
         pendingSince = nil
+        pendingInterval = nil
         lastSubmittedAt = now
         return .submit(frame)
     }

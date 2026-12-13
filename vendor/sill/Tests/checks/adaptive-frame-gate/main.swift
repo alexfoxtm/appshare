@@ -254,6 +254,18 @@ func traces() {
         check(false, "input trace: a pending picture must have a wake")
     }
 
+    // Hard hold cap: a ceiling drop while a picture waits must not stretch its hold past the
+    // interval it was captured at, whatever the trailing wake says.
+    var capped = Playback(bundle: nil)
+    capped.offer(0, damage: 0, now: 0.01)
+    capped.offer(1, damage: 0, now: 0.02)
+    check(capped.deadline != nil, "cap trace: the second picture is pending")
+    let capWake = 0.02 + 1.0 / 60.0 + AdaptiveFrameGate<Int>.holdSlack
+    capped.apply(capped.gate.setCeiling(12, now: 0.021), now: 0.021)
+    capped.apply(capped.gate.wake(now: capWake), now: capWake)
+    check(capped.submitted.last?.frame == 1 && capped.submitted.last?.at == capWake,
+          "a ceiling drop cannot stretch a pending picture past its capture-time interval")
+
     // Ceiling flapping: alternating quiet and heavy damage must not oscillate the rate.
     var flap = Playback(bundle: "example.unknown")
     for frame in 0...600 {
