@@ -337,10 +337,13 @@ export function MirrorStage(props: {
   const footnote = useScaledTextRole("footnote");
   const zoomFits =
     zoomSpace === undefined || zoomSpace >= zoomPanelMinHeight(footnote.lineHeight, fontScale);
-  const zoomMaxWidth =
+  const toolbarMaxWidth =
     layout.capsule.mode === "docked" && layout.deck !== null
       ? Math.max(0, Math.min(layout.capsule.maxWidth, layout.deck.controlsRect.width))
       : layout.capsule.maxWidth;
+  // An intrinsic width can round down after Yoga measures a single row. Give
+  // the wrapping bar its final width before the scroll view measures its height.
+  const controlBarWidth = Math.min(360, toolbarMaxWidth);
   /**
    * One gate for the pill, the card, the hold and every press: a picture that
    * can act, no Display card in the same slot, no pending approval whose
@@ -876,7 +879,7 @@ export function MirrorStage(props: {
   const zoomControls = zoomDrawable ? (
     <ZoomControls
       open={drawnZoomOptions !== null}
-      maxWidth={zoomMaxWidth}
+      maxWidth={toolbarMaxWidth}
       maxHeight={zoomSpace}
       percent={zoom.percent}
       value={zoom.text}
@@ -943,7 +946,7 @@ export function MirrorStage(props: {
               keyboardShouldPersistTaps="always"
             >
               {controlBarVisible ? (
-                <View style={{ marginBottom: 8 }}>
+                <View style={{ width: controlBarWidth, marginBottom: 8 }}>
                   <MirrorControlBar
                     key={session.control.presentationKey}
                     visible={() => openingRef.current === null && props.isRouteActive()}
@@ -1031,7 +1034,7 @@ export function MirrorStage(props: {
             >
               {controlBarVisible ? (
                 <View
-                  style={{ maxWidth: "100%" }}
+                  style={{ width: controlBarWidth }}
                   onLayout={({ nativeEvent }) => {
                     const next = nativeEvent.layout.height;
                     if (Number.isFinite(next) && next > 0) setControlHeight(Math.ceil(next));
