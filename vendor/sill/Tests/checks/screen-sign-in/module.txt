@@ -1,0 +1,10 @@
+# Compiled as one module by ../module.py, each file's `import StreamProtocol` dropped, with main.swift.
+flags: -package-name AppShare
+Sources/StreamProtocol/*.swift
+Sources/SillHost/LockPolicy.swift
+Sources/SillHost/ScreenSignInRFB.swift
+Sources/SillHost/ScreenSignInPolicy.swift
+Sources/SillHost/ScreenSignInService.swift
+Sources/SillHost/ScreenSignInScreen.swift
+Sources/SillHost/ScreenSignInDisplays.swift
+Sources/SillHost/ScreenSignInPicture.swift

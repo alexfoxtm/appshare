@@ -1,0 +1,13 @@
+Sources/SillHost/HALMicrophoneOutput.swift
+Sources/SillHost/LockPolicy.swift
+Sources/SillHost/MicrophoneOutput.swift
+Sources/SillHost/MicrophoneReaders.swift
+Sources/SillHost/MicrophoneReceiver.swift
+Sources/SillHost/MicrophoneRoute.swift
+Sources/SillHost/MicrophoneTestHook.swift
+Sources/SillHost/ScopedPublication.swift
+Sources/SillHost/Stats.swift
+Sources/SillAudio/AudioDecoder.swift
+Sources/SillAudio/AudioPlayout.swift
+Sources/StreamProtocol/*.swift
+flags: -package-name sill

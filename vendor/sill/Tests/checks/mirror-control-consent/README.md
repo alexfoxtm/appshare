@@ -1,0 +1,16 @@
+# `mirror-control-consent`
+
+**Checks:** The Mac-approved Mirror control wire and rule, with no display, socket or person.
+A marked kind 216 is one exact ask: Mirror, explicit `control:false`, one exact display, the
+current marker, no nulls or duplicates. A marker with `true`, another mode, another key or a
+stale generation is refused, and the ordinary requests parse as before. Kind 2's consent is
+valid only in its exact shapes, and a granted one needs the sibling live scope. The Mac's rule
+admits only a live, paired, encrypted, local, unlocked, foreground Home picture it committed,
+with Accessibility and capture access, no pause, no automatic control, no scope, no pending
+consent or window, a pinned Space, no other local authorization surface, and the exact picture;
+a grant rechecks the same tuple plus a committed pending generation, current owner and offer,
+the same Space and prompt exclusion, and the one monotonic deadline, which nothing extends.
+Each fact denied alone is refused, with its reason.
+
+**Compiles:** the real `Switcher.swift` (the consent wire types live beside the Mirror state they
+extend), `ScopedDivider.swift`, `StreamMessage.swift`, and `SillHost/MirrorControlPolicy.swift`.

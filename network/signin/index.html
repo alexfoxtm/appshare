@@ -1,0 +1,595 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-b9/venTTnEZ+RfOXTW6QWTecosmBAOebmDdcY4/Kum0='; style-src 'sha256-aCwCZydC7px/kCVNp06vljHxNFXbjUKqY0dvMn7T/ig='; img-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>Sign in to your Mac</title>
+<style>:root {
+  --canvas: #000000;
+  --surface: #202020;
+  --control: #303030;
+  --divider: #464646;
+  --supporting: #BDBDBD;
+  --text: #FFFFFF;
+  --action: #FFFFFF;
+  --on-action: #000000;
+  --action-pressed: #DCDCDC;
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 24px;
+  --gutter: 16px;
+  --control-radius: 8px;
+  --card-radius: 12px;
+  --line-gap: 4px;
+  --min-target: 48px;
+}
+:root { color-scheme: dark; font: 1rem/1.45 system-ui, sans-serif; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--canvas); color: var(--text); }
+[hidden] { display: none !important; }
+body { display: flex; flex-direction: column; }
+main { width: min(100%, 30rem); margin: 0 auto; padding: var(--space-xl) var(--gutter); }
+h1 { font-size: 1.375rem; line-height: 1.2; margin: 0 0 var(--space-sm); }
+p { margin: 0; color: var(--supporting); }
+form { margin-top: var(--space-lg); padding: var(--space-lg); display: grid; gap: var(--space-lg); border-radius: var(--card-radius); background: var(--surface); }
+label, #account-display { display: grid; gap: var(--line-gap); color: var(--supporting); font-size: .875rem; }
+input, button, #account { font: inherit; color: var(--text); min-height: var(--min-target); border-radius: var(--control-radius); border: 1px solid var(--divider); }
+input, #account { padding: 0 var(--space-md); width: 100%; background: var(--control); font-size: 1rem; }
+#account { margin: 0; display: flex; align-items: center; overflow-wrap: anywhere; white-space: pre-wrap; user-select: none; -webkit-user-select: none; }
+button { padding: var(--space-sm) var(--space-md); background: var(--surface); font-weight: 600; min-width: var(--min-target); }
+button:focus-visible, input:focus { outline: 2px solid var(--action); outline-offset: 2px; }
+button:active { background: var(--control); }
+button[type=submit] { color: var(--on-action); background: var(--action); border-color: var(--action); }
+button[type=submit]:active { background: var(--action-pressed); }
+.actions { display: flex; flex-wrap: wrap; gap: var(--space-sm); justify-content: flex-end; }
+#pending-actions { margin-top: var(--space-lg); }
+.lock-screen { position: fixed; inset: 0; z-index: 2; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; background: var(--canvas); color: var(--text); }
+.lock-screen-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-sm); padding: max(var(--space-sm), env(safe-area-inset-top)) var(--gutter) var(--space-sm); }
+.lock-screen-title { margin: 0; min-width: 0; font-size: 1.125rem; line-height: 1.2; color: var(--text); }
+.lock-screen-actions { display: flex; flex-shrink: 0; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-sm); }
+.lock-screen-stage { min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; }
+.lock-screen-picture { width: auto; height: auto; max-width: 100%; max-height: 100%; }
+.lock-screen-input { width: calc(100% - 2 * var(--gutter)); justify-self: center; margin-bottom: max(var(--space-md), env(safe-area-inset-bottom)); color: transparent; caret-color: var(--text); }
+.lock-screen-message { margin: 0; padding: 0 var(--gutter); text-align: center; }
+</style>
+</head>
+<body>
+<main id="setup">
+  <h1>Sign in to your Mac</h1>
+  <p id="status" role="status">Connecting to your Mac…</p>
+  <form id="credentials" autocomplete="off" hidden>
+    <div id="account-display" hidden>
+      <span id="account-caption">Mac user name</span>
+      <p id="account" aria-labelledby="account-caption"></p>
+    </div>
+    <label id="username-field">Mac user name<input id="username" type="text" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="63" required></label>
+    <label>Mac password<input id="password" type="password" autocapitalize="none" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="63" required></label>
+    <p id="validation" role="alert" hidden></p>
+    <div class="actions">
+      <button id="cancel-form" type="button">Cancel</button>
+      <button type="submit">Sign in</button>
+    </div>
+  </form>
+  <div id="pending-actions" class="actions"><button id="cancel-waiting" type="button">Cancel</button></div>
+</main>
+<div class="lock-screen" id="lock-screen" hidden></div>
+<script type="module">// AppShare Mac sign-in bundles the Apple ARD authentication routines of noVNC 1.7.0 (MPL 2.0).
+// The adapted RFB code is Copyright (C) 2020 The noVNC authors.
+// The MD5 implementation is Copyright (C) 2021 The noVNC authors.
+// Upstream source: https://github.com/novnc/noVNC/tree/63107bd06d9e1f6136ff21aeda8cd62cbf0d433e
+// AppShare distributes its build instructions and source changes in network/signin
+// of the corresponding AppShare source release.
+// 
+// 
+// --- noVNC LICENSE.txt ---
+// noVNC is Copyright (C) 2022 The noVNC authors
+// (./AUTHORS)
+// 
+// The noVNC core library files are licensed under the MPL 2.0 (Mozilla
+// Public License 2.0). The noVNC core library is composed of the
+// Javascript code necessary for full noVNC operation. This includes (but
+// is not limited to):
+// 
+//     core/**/*.js
+//     app/*.js
+//     test/playback.js
+// 
+// The HTML, CSS, font and images files that included with the noVNC
+// source distibution (or repository) are not considered part of the
+// noVNC core library and are licensed under more permissive licenses.
+// The intent is to allow easy integration of noVNC into existing web
+// sites and web applications.
+// 
+// The HTML, CSS, font and image files are licensed as follows:
+// 
+//     *.html                     : 2-Clause BSD license
+// 
+//     app/styles/*.css           : 2-Clause BSD license
+// 
+//     app/styles/Orbitron*       : SIL Open Font License 1.1
+//                                  (Copyright 2009 Matt McInerney)
+// 
+//     app/images/                : Creative Commons Attribution-ShareAlike
+//                                  http://creativecommons.org/licenses/by-sa/3.0/
+// 
+// Some portions of noVNC are copyright to their individual authors.
+// Please refer to the individual source files and/or to the noVNC commit
+// history: https://github.com/novnc/noVNC/commits/master
+// 
+// The are several files and projects that have been incorporated into
+// the noVNC core library. Here is a list of those files and the original
+// licenses (all MPL 2.0 compatible):
+// 
+//     core/base64.js          : MPL 2.0
+// 
+//     core/des.js             : Various BSD style licenses
+// 
+//     vendor/pako/            : MIT
+// 
+// Any other files not mentioned above are typically marked with
+// a copyright/license header at the top of the file. The default noVNC
+// license is MPL-2.0.
+// 
+// The following license texts are included:
+// 
+//     docs/LICENSE.MPL-2.0
+//     docs/LICENSE.OFL-1.1
+//     docs/LICENSE.BSD-3-Clause (New BSD)
+//     docs/LICENSE.BSD-2-Clause (Simplified BSD / FreeBSD)
+//     vendor/pako/LICENSE (MIT)
+// 
+// Or alternatively the license texts may be found here:
+// 
+//     http://www.mozilla.org/MPL/2.0/
+//     http://scripts.sil.org/OFL
+//     http://en.wikipedia.org/wiki/BSD_licenses
+//     https://opensource.org/licenses/MIT
+// 
+// --- noVNC AUTHORS ---
+// maintainers:
+// - Samuel Mannehed for Cendio AB (@samhed)
+// - Pierre Ossman for Cendio AB (@CendioOssman)
+// maintainersEmeritus:
+// - Joel Martin (@kanaka)
+// - Solly Ross (@directxman12)
+// - @astrand 
+// contributors:
+// # There are a bunch of people that should be here.
+// # If you want to be on this list, feel free send a PR
+// # to add yourself.
+// - jalf <git@jalf.dk>
+// - NTT corp.
+// 
+// --- noVNC docs/LICENSE.MPL-2.0 ---
+// Mozilla Public License Version 2.0
+// ==================================
+// 
+// 1. Definitions
+// --------------
+// 
+// 1.1. "Contributor"
+//     means each individual or legal entity that creates, contributes to
+//     the creation of, or owns Covered Software.
+// 
+// 1.2. "Contributor Version"
+//     means the combination of the Contributions of others (if any) used
+//     by a Contributor and that particular Contributor's Contribution.
+// 
+// 1.3. "Contribution"
+//     means Covered Software of a particular Contributor.
+// 
+// 1.4. "Covered Software"
+//     means Source Code Form to which the initial Contributor has attached
+//     the notice in Exhibit A, the Executable Form of such Source Code
+//     Form, and Modifications of such Source Code Form, in each case
+//     including portions thereof.
+// 
+// 1.5. "Incompatible With Secondary Licenses"
+//     means
+// 
+//     (a) that the initial Contributor has attached the notice described
+//         in Exhibit B to the Covered Software; or
+// 
+//     (b) that the Covered Software was made available under the terms of
+//         version 1.1 or earlier of the License, but not also under the
+//         terms of a Secondary License.
+// 
+// 1.6. "Executable Form"
+//     means any form of the work other than Source Code Form.
+// 
+// 1.7. "Larger Work"
+//     means a work that combines Covered Software with other material, in 
+//     a separate file or files, that is not Covered Software.
+// 
+// 1.8. "License"
+//     means this document.
+// 
+// 1.9. "Licensable"
+//     means having the right to grant, to the maximum extent possible,
+//     whether at the time of the initial grant or subsequently, any and
+//     all of the rights conveyed by this License.
+// 
+// 1.10. "Modifications"
+//     means any of the following:
+// 
+//     (a) any file in Source Code Form that results from an addition to,
+//         deletion from, or modification of the contents of Covered
+//         Software; or
+// 
+//     (b) any new file in Source Code Form that contains any Covered
+//         Software.
+// 
+// 1.11. "Patent Claims" of a Contributor
+//     means any patent claim(s), including without limitation, method,
+//     process, and apparatus claims, in any patent Licensable by such
+//     Contributor that would be infringed, but for the grant of the
+//     License, by the making, using, selling, offering for sale, having
+//     made, import, or transfer of either its Contributions or its
+//     Contributor Version.
+// 
+// 1.12. "Secondary License"
+//     means either the GNU General Public License, Version 2.0, the GNU
+//     Lesser General Public License, Version 2.1, the GNU Affero General
+//     Public License, Version 3.0, or any later versions of those
+//     licenses.
+// 
+// 1.13. "Source Code Form"
+//     means the form of the work preferred for making modifications.
+// 
+// 1.14. "You" (or "Your")
+//     means an individual or a legal entity exercising rights under this
+//     License. For legal entities, "You" includes any entity that
+//     controls, is controlled by, or is under common control with You. For
+//     purposes of this definition, "control" means (a) the power, direct
+//     or indirect, to cause the direction or management of such entity,
+//     whether by contract or otherwise, or (b) ownership of more than
+//     fifty percent (50%) of the outstanding shares or beneficial
+//     ownership of such entity.
+// 
+// 2. License Grants and Conditions
+// --------------------------------
+// 
+// 2.1. Grants
+// 
+// Each Contributor hereby grants You a world-wide, royalty-free,
+// non-exclusive license:
+// 
+// (a) under intellectual property rights (other than patent or trademark)
+//     Licensable by such Contributor to use, reproduce, make available,
+//     modify, display, perform, distribute, and otherwise exploit its
+//     Contributions, either on an unmodified basis, with Modifications, or
+//     as part of a Larger Work; and
+// 
+// (b) under Patent Claims of such Contributor to make, use, sell, offer
+//     for sale, have made, import, and otherwise transfer either its
+//     Contributions or its Contributor Version.
+// 
+// 2.2. Effective Date
+// 
+// The licenses granted in Section 2.1 with respect to any Contribution
+// become effective for each Contribution on the date the Contributor first
+// distributes such Contribution.
+// 
+// 2.3. Limitations on Grant Scope
+// 
+// The licenses granted in this Section 2 are the only rights granted under
+// this License. No additional rights or licenses will be implied from the
+// distribution or licensing of Covered Software under this License.
+// Notwithstanding Section 2.1(b) above, no patent license is granted by a
+// Contributor:
+// 
+// (a) for any code that a Contributor has removed from Covered Software;
+//     or
+// 
+// (b) for infringements caused by: (i) Your and any other third party's
+//     modifications of Covered Software, or (ii) the combination of its
+//     Contributions with other software (except as part of its Contributor
+//     Version); or
+// 
+// (c) under Patent Claims infringed by Covered Software in the absence of
+//     its Contributions.
+// 
+// This License does not grant any rights in the trademarks, service marks,
+// or logos of any Contributor (except as may be necessary to comply with
+// the notice requirements in Section 3.4).
+// 
+// 2.4. Subsequent Licenses
+// 
+// No Contributor makes additional grants as a result of Your choice to
+// distribute the Covered Software under a subsequent version of this
+// License (see Section 10.2) or under the terms of a Secondary License (if
+// permitted under the terms of Section 3.3).
+// 
+// 2.5. Representation
+// 
+// Each Contributor represents that the Contributor believes its
+// Contributions are its original creation(s) or it has sufficient rights
+// to grant the rights to its Contributions conveyed by this License.
+// 
+// 2.6. Fair Use
+// 
+// This License is not intended to limit any rights You have under
+// applicable copyright doctrines of fair use, fair dealing, or other
+// equivalents.
+// 
+// 2.7. Conditions
+// 
+// Sections 3.1, 3.2, 3.3, and 3.4 are conditions of the licenses granted
+// in Section 2.1.
+// 
+// 3. Responsibilities
+// -------------------
+// 
+// 3.1. Distribution of Source Form
+// 
+// All distribution of Covered Software in Source Code Form, including any
+// Modifications that You create or to which You contribute, must be under
+// the terms of this License. You must inform recipients that the Source
+// Code Form of the Covered Software is governed by the terms of this
+// License, and how they can obtain a copy of this License. You may not
+// attempt to alter or restrict the recipients' rights in the Source Code
+// Form.
+// 
+// 3.2. Distribution of Executable Form
+// 
+// If You distribute Covered Software in Executable Form then:
+// 
+// (a) such Covered Software must also be made available in Source Code
+//     Form, as described in Section 3.1, and You must inform recipients of
+//     the Executable Form how they can obtain a copy of such Source Code
+//     Form by reasonable means in a timely manner, at a charge no more
+//     than the cost of distribution to the recipient; and
+// 
+// (b) You may distribute such Executable Form under the terms of this
+//     License, or sublicense it under different terms, provided that the
+//     license for the Executable Form does not attempt to limit or alter
+//     the recipients' rights in the Source Code Form under this License.
+// 
+// 3.3. Distribution of a Larger Work
+// 
+// You may create and distribute a Larger Work under terms of Your choice,
+// provided that You also comply with the requirements of this License for
+// the Covered Software. If the Larger Work is a combination of Covered
+// Software with a work governed by one or more Secondary Licenses, and the
+// Covered Software is not Incompatible With Secondary Licenses, this
+// License permits You to additionally distribute such Covered Software
+// under the terms of such Secondary License(s), so that the recipient of
+// the Larger Work may, at their option, further distribute the Covered
+// Software under the terms of either this License or such Secondary
+// License(s).
+// 
+// 3.4. Notices
+// 
+// You may not remove or alter the substance of any license notices
+// (including copyright notices, patent notices, disclaimers of warranty,
+// or limitations of liability) contained within the Source Code Form of
+// the Covered Software, except that You may alter any license notices to
+// the extent required to remedy known factual inaccuracies.
+// 
+// 3.5. Application of Additional Terms
+// 
+// You may choose to offer, and to charge a fee for, warranty, support,
+// indemnity or liability obligations to one or more recipients of Covered
+// Software. However, You may do so only on Your own behalf, and not on
+// behalf of any Contributor. You must make it absolutely clear that any
+// such warranty, support, indemnity, or liability obligation is offered by
+// You alone, and You hereby agree to indemnify every Contributor for any
+// liability incurred by such Contributor as a result of warranty, support,
+// indemnity or liability terms You offer. You may include additional
+// disclaimers of warranty and limitations of liability specific to any
+// jurisdiction.
+// 
+// 4. Inability to Comply Due to Statute or Regulation
+// ---------------------------------------------------
+// 
+// If it is impossible for You to comply with any of the terms of this
+// License with respect to some or all of the Covered Software due to
+// statute, judicial order, or regulation then You must: (a) comply with
+// the terms of this License to the maximum extent possible; and (b)
+// describe the limitations and the code they affect. Such description must
+// be placed in a text file included with all distributions of the Covered
+// Software under this License. Except to the extent prohibited by statute
+// or regulation, such description must be sufficiently detailed for a
+// recipient of ordinary skill to be able to understand it.
+// 
+// 5. Termination
+// --------------
+// 
+// 5.1. The rights granted under this License will terminate automatically
+// if You fail to comply with any of its terms. However, if You become
+// compliant, then the rights granted under this License from a particular
+// Contributor are reinstated (a) provisionally, unless and until such
+// Contributor explicitly and finally terminates Your grants, and (b) on an
+// ongoing basis, if such Contributor fails to notify You of the
+// non-compliance by some reasonable means prior to 60 days after You have
+// come back into compliance. Moreover, Your grants from a particular
+// Contributor are reinstated on an ongoing basis if such Contributor
+// notifies You of the non-compliance by some reasonable means, this is the
+// first time You have received notice of non-compliance with this License
+// from such Contributor, and You become compliant prior to 30 days after
+// Your receipt of the notice.
+// 
+// 5.2. If You initiate litigation against any entity by asserting a patent
+// infringement claim (excluding declaratory judgment actions,
+// counter-claims, and cross-claims) alleging that a Contributor Version
+// directly or indirectly infringes any patent, then the rights granted to
+// You by any and all Contributors for the Covered Software under Section
+// 2.1 of this License shall terminate.
+// 
+// 5.3. In the event of termination under Sections 5.1 or 5.2 above, all
+// end user license agreements (excluding distributors and resellers) which
+// have been validly granted by You or Your distributors under this License
+// prior to termination shall survive termination.
+// 
+// ************************************************************************
+// *                                                                      *
+// *  6. Disclaimer of Warranty                                           *
+// *  -------------------------                                           *
+// *                                                                      *
+// *  Covered Software is provided under this License on an "as is"       *
+// *  basis, without warranty of any kind, either expressed, implied, or  *
+// *  statutory, including, without limitation, warranties that the       *
+// *  Covered Software is free of defects, merchantable, fit for a        *
+// *  particular purpose or non-infringing. The entire risk as to the     *
+// *  quality and performance of the Covered Software is with You.        *
+// *  Should any Covered Software prove defective in any respect, You     *
+// *  (not any Contributor) assume the cost of any necessary servicing,   *
+// *  repair, or correction. This disclaimer of warranty constitutes an   *
+// *  essential part of this License. No use of any Covered Software is   *
+// *  authorized under this License except under this disclaimer.         *
+// *                                                                      *
+// ************************************************************************
+// 
+// ************************************************************************
+// *                                                                      *
+// *  7. Limitation of Liability                                          *
+// *  --------------------------                                          *
+// *                                                                      *
+// *  Under no circumstances and under no legal theory, whether tort      *
+// *  (including negligence), contract, or otherwise, shall any           *
+// *  Contributor, or anyone who distributes Covered Software as          *
+// *  permitted above, be liable to You for any direct, indirect,         *
+// *  special, incidental, or consequential damages of any character      *
+// *  including, without limitation, damages for lost profits, loss of    *
+// *  goodwill, work stoppage, computer failure or malfunction, or any    *
+// *  and all other commercial damages or losses, even if such party      *
+// *  shall have been informed of the possibility of such damages. This   *
+// *  limitation of liability shall not apply to liability for death or   *
+// *  personal injury resulting from such party's negligence to the       *
+// *  extent applicable law prohibits such limitation. Some               *
+// *  jurisdictions do not allow the exclusion or limitation of           *
+// *  incidental or consequential damages, so this exclusion and          *
+// *  limitation may not apply to You.                                    *
+// *                                                                      *
+// ************************************************************************
+// 
+// 8. Litigation
+// -------------
+// 
+// Any litigation relating to this License may be brought only in the
+// courts of a jurisdiction where the defendant maintains its principal
+// place of business and such litigation shall be governed by laws of that
+// jurisdiction, without reference to its conflict-of-law provisions.
+// Nothing in this Section shall prevent a party's ability to bring
+// cross-claims or counter-claims.
+// 
+// 9. Miscellaneous
+// ----------------
+// 
+// This License represents the complete agreement concerning the subject
+// matter hereof. If any provision of this License is held to be
+// unenforceable, such provision shall be reformed only to the extent
+// necessary to make it enforceable. Any law or regulation which provides
+// that the language of a contract shall be construed against the drafter
+// shall not be used to construe this License against a Contributor.
+// 
+// 10. Versions of the License
+// ---------------------------
+// 
+// 10.1. New Versions
+// 
+// Mozilla Foundation is the license steward. Except as provided in Section
+// 10.3, no one other than the license steward has the right to modify or
+// publish new versions of this License. Each version will be given a
+// distinguishing version number.
+// 
+// 10.2. Effect of New Versions
+// 
+// You may distribute the Covered Software under the terms of the version
+// of the License under which You originally received the Covered Software,
+// or under the terms of any subsequent version published by the license
+// steward.
+// 
+// 10.3. Modified Versions
+// 
+// If you create software not governed by this License, and you want to
+// create a new license for such software, you may create and use a
+// modified version of this License if you rename the license and remove
+// any references to the name of the license steward (except to note that
+// such modified license differs from this License).
+// 
+// 10.4. Distributing Source Code Form that is Incompatible With Secondary
+// Licenses
+// 
+// If You choose to distribute Source Code Form that is Incompatible With
+// Secondary Licenses under the terms of this version of the License, the
+// notice described in Exhibit B of this License must be attached.
+// 
+// Exhibit A - Source Code Form License Notice
+// -------------------------------------------
+// 
+//   This Source Code Form is subject to the terms of the Mozilla Public
+//   License, v. 2.0. If a copy of the MPL was not distributed with this
+//   file, You can obtain one at http://mozilla.org/MPL/2.0/.
+// 
+// If it is not possible or desirable to put the notice in a particular
+// file, then You may include the notice in a location (such as a LICENSE
+// file in a relevant directory) where a recipient would be likely to look
+// for such a notice.
+// 
+// You may add additional accurate notices of copyright ownership.
+// 
+// Exhibit B - "Incompatible With Secondary Licenses" Notice
+// ---------------------------------------------------------
+// 
+//   This Source Code Form is "Incompatible With Secondary Licenses", as
+//   defined by the Mozilla Public License, v. 2.0.
+// 
+// --- noVNC docs/LICENSE.BSD-3-Clause ---
+// Copyright (c) <year>, <copyright holder>
+// All rights reserved.
+// 
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the <organization> nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+// 
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+// ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL <COPYRIGHT HOLDER> BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+// 
+// --- noVNC docs/LICENSE.BSD-2-Clause ---
+// Copyright (c) <year>, <copyright holder>
+// All rights reserved.
+// 
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+// 
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+// 
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+// ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL <COPYRIGHT HOLDER> BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+class AESECBCipher{constructor(){this._key=null}get algorithm(){return{name:"AES-ECB"}}static async importKey(key,_algorithm,extractable,keyUsages){let cipher=new AESECBCipher;return await cipher._importKey(key,extractable,keyUsages),cipher}async _importKey(key,extractable,keyUsages){this._key=await window.crypto.subtle.importKey("raw",key,{name:"AES-CBC"},extractable,keyUsages)}async encrypt(_algorithm,plaintext){let x=new Uint8Array(plaintext);if(x.length%16!==0||this._key===null)return null;let n=x.length/16;for(let i=0;i<n;i++){let y=new Uint8Array(await window.crypto.subtle.encrypt({name:"AES-CBC",iv:new Uint8Array(16)},this._key,x.slice(i*16,i*16+16))).slice(0,16);x.set(y,i*16)}return x}}function modPow(b,e,m){let r=1n;b=b%m;while(e>0n){if((e&1n)===1n)r=r*b%m;e=e>>1n,b=b*b%m}return r}function bigIntToU8Array(bigint,padLength=0){let hex=bigint.toString(16);if(padLength===0)padLength=Math.ceil(hex.length/2);hex=hex.padStart(padLength*2,"0");let length=hex.length/2,arr=new Uint8Array(length);for(let i=0;i<length;i++)arr[i]=parseInt(hex.slice(i*2,i*2+2),16);return arr}function u8ArrayToBigInt(arr){let hex="0x";for(let i=0;i<arr.length;i++)hex+=arr[i].toString(16).padStart(2,"0");return BigInt(hex)}class DHPublicKey{constructor(key){this._key=key}get algorithm(){return{name:"DH"}}exportKey(){return this._key}}class DHCipher{constructor(){this._g=null,this._p=null,this._gBigInt=null,this._pBigInt=null,this._privateKey=null}get algorithm(){return{name:"DH"}}static generateKey(algorithm,_extractable){let cipher=new DHCipher;return cipher._generateKey(algorithm),{privateKey:cipher,publicKey:new DHPublicKey(cipher._publicKey)}}_generateKey(algorithm){let{g,p}=algorithm;this._keyBytes=p.length,this._gBigInt=u8ArrayToBigInt(g),this._pBigInt=u8ArrayToBigInt(p),this._privateKey=window.crypto.getRandomValues(new Uint8Array(this._keyBytes)),this._privateKeyBigInt=u8ArrayToBigInt(this._privateKey),this._publicKey=bigIntToU8Array(modPow(this._gBigInt,this._privateKeyBigInt,this._pBigInt),this._keyBytes)}deriveBits(algorithm,length){let bytes=Math.ceil(length/8),pkey=new Uint8Array(algorithm.public),len=bytes>this._keyBytes?bytes:this._keyBytes,secret=modPow(u8ArrayToBigInt(pkey),this._privateKeyBigInt,this._pBigInt);return bigIntToU8Array(secret,len).slice(0,len)}}async function MD5(d){let s="";for(let i=0;i<d.length;i++)s+=String.fromCharCode(d[i]);return M(V(Y(X(s),8*s.length)))}function M(d){let f=new Uint8Array(d.length);for(let i=0;i<d.length;i++)f[i]=d.charCodeAt(i);return f}function X(d){let r=Array(d.length>>2);for(let m=0;m<r.length;m++)r[m]=0;for(let m=0;m<8*d.length;m+=8)r[m>>5]|=(255&d.charCodeAt(m/8))<<m%32;return r}function V(d){let r="";for(let m=0;m<32*d.length;m+=8)r+=String.fromCharCode(d[m>>5]>>>m%32&255);return r}function Y(d,g){d[g>>5]|=128<<g%32,d[14+(g+64>>>9<<4)]=g;let m=1732584193,f=-271733879,r=-1732584194,i=271733878;for(let n=0;n<d.length;n+=16){let h=m,t=f,g=r,e=i;f=ii(f=ii(f=ii(f=ii(f=hh(f=hh(f=hh(f=hh(f=gg(f=gg(f=gg(f=gg(f=ff(f=ff(f=ff(f=ff(f,r=ff(r,i=ff(i,m=ff(m,f,r,i,d[n+0],7,-680876936),f,r,d[n+1],12,-389564586),m,f,d[n+2],17,606105819),i,m,d[n+3],22,-1044525330),r=ff(r,i=ff(i,m=ff(m,f,r,i,d[n+4],7,-176418897),f,r,d[n+5],12,1200080426),m,f,d[n+6],17,-1473231341),i,m,d[n+7],22,-45705983),r=ff(r,i=ff(i,m=ff(m,f,r,i,d[n+8],7,1770035416),f,r,d[n+9],12,-1958414417),m,f,d[n+10],17,-42063),i,m,d[n+11],22,-1990404162),r=ff(r,i=ff(i,m=ff(m,f,r,i,d[n+12],7,1804603682),f,r,d[n+13],12,-40341101),m,f,d[n+14],17,-1502002290),i,m,d[n+15],22,1236535329),r=gg(r,i=gg(i,m=gg(m,f,r,i,d[n+1],5,-165796510),f,r,d[n+6],9,-1069501632),m,f,d[n+11],14,643717713),i,m,d[n+0],20,-373897302),r=gg(r,i=gg(i,m=gg(m,f,r,i,d[n+5],5,-701558691),f,r,d[n+10],9,38016083),m,f,d[n+15],14,-660478335),i,m,d[n+4],20,-405537848),r=gg(r,i=gg(i,m=gg(m,f,r,i,d[n+9],5,568446438),f,r,d[n+14],9,-1019803690),m,f,d[n+3],14,-187363961),i,m,d[n+8],20,1163531501),r=gg(r,i=gg(i,m=gg(m,f,r,i,d[n+13],5,-1444681467),f,r,d[n+2],9,-51403784),m,f,d[n+7],14,1735328473),i,m,d[n+12],20,-1926607734),r=hh(r,i=hh(i,m=hh(m,f,r,i,d[n+5],4,-378558),f,r,d[n+8],11,-2022574463),m,f,d[n+11],16,1839030562),i,m,d[n+14],23,-35309556),r=hh(r,i=hh(i,m=hh(m,f,r,i,d[n+1],4,-1530992060),f,r,d[n+4],11,1272893353),m,f,d[n+7],16,-155497632),i,m,d[n+10],23,-1094730640),r=hh(r,i=hh(i,m=hh(m,f,r,i,d[n+13],4,681279174),f,r,d[n+0],11,-358537222),m,f,d[n+3],16,-722521979),i,m,d[n+6],23,76029189),r=hh(r,i=hh(i,m=hh(m,f,r,i,d[n+9],4,-640364487),f,r,d[n+12],11,-421815835),m,f,d[n+15],16,530742520),i,m,d[n+2],23,-995338651),r=ii(r,i=ii(i,m=ii(m,f,r,i,d[n+0],6,-198630844),f,r,d[n+7],10,1126891415),m,f,d[n+14],15,-1416354905),i,m,d[n+5],21,-57434055),r=ii(r,i=ii(i,m=ii(m,f,r,i,d[n+12],6,1700485571),f,r,d[n+3],10,-1894986606),m,f,d[n+10],15,-1051523),i,m,d[n+1],21,-2054922799),r=ii(r,i=ii(i,m=ii(m,f,r,i,d[n+8],6,1873313359),f,r,d[n+15],10,-30611744),m,f,d[n+6],15,-1560198380),i,m,d[n+13],21,1309151649),r=ii(r,i=ii(i,m=ii(m,f,r,i,d[n+4],6,-145523070),f,r,d[n+11],10,-1120210379),m,f,d[n+2],15,718787259),i,m,d[n+9],21,-343485551),m=add(m,h),f=add(f,t),r=add(r,g),i=add(i,e)}return Array(m,f,r,i)}function cmn(d,g,m,f,r,i){return add(rol(add(add(g,d),add(f,i)),r),m)}function ff(d,g,m,f,r,i,n){return cmn(g&m|~g&f,d,g,r,i,n)}function gg(d,g,m,f,r,i,n){return cmn(g&f|m&~f,d,g,r,i,n)}function hh(d,g,m,f,r,i,n){return cmn(g^m^f,d,g,r,i,n)}function ii(d,g,m,f,r,i,n){return cmn(m^(g|~f),d,g,r,i,n)}function add(d,g){let m=(65535&d)+(65535&g);return(d>>16)+(g>>16)+(m>>16)<<16|65535&m}function rol(d,g){return d<<g|d>>>32-g}var rfbVersion=`RFB 003.008
+`,appleVersion=`RFB 003.889
+`,ardSecurity=30,maxKeyLength=512,maxBuffered=2*maxKeyLength+256+32;class ARDAuth{#state="version";#buffer=new Uint8Array(0);#challenge;constructor({send,requestCredentials,verified,fail}){this.send=send,this.requestCredentials=requestCredentials,this.verified=verified,this.fail=fail}receive(bytes){if(this.#state==="finished")return;if(this.#state==="credentials"||this.#state==="authenticating"||this.#buffer.length+bytes.length>maxBuffered){this.fail("invalidData");return}let buffer=new Uint8Array(this.#buffer.length+bytes.length);buffer.set(this.#buffer),buffer.set(bytes,this.#buffer.length),this.#buffer=buffer;while(this.#parse());}#take(count){let part=this.#buffer.subarray(0,count);return this.#buffer=this.#buffer.subarray(count),part}#parse(){switch(this.#state){case"version":{if(this.#buffer.length<rfbVersion.length)return!1;let version=String.fromCharCode(...this.#take(rfbVersion.length));if(version!==appleVersion&&version!==rfbVersion)return this.fail("unsupportedSecurity"),!1;return this.#state="security",this.send(new TextEncoder().encode(rfbVersion)),!0}case"security":{if(!this.#buffer.length||this.#buffer.length<=this.#buffer[0])return!1;if(!this.#take(this.#buffer[0]+1).subarray(1).includes(ardSecurity))return this.fail("unsupportedSecurity"),!1;return this.#state="challenge",this.send(Uint8Array.of(ardSecurity)),!0}case"challenge":{if(this.#buffer.length<4)return!1;let length=this.#buffer[2]<<8|this.#buffer[3];if(length<16||length>maxKeyLength)return this.fail("invalidData"),!1;if(this.#buffer.length<4+2*length)return!1;let header=this.#take(4);if(this.#challenge={generator:header.subarray(0,2),prime:this.#take(length),serverPublicKey:this.#take(length)},this.#buffer.length!==0)return this.fail("invalidData"),!1;return this.#state="credentials",this.requestCredentials(),!1}case"result":if(this.#buffer.length<4)return!1;if(this.#take(4).some((byte)=>byte!==0))this.fail("authenticationFailed");else this.close(),this.verified();return!1;default:return!1}}async authenticate(username,password){if(this.#state!=="credentials")return;this.#state="authenticating";let{generator,prime,serverPublicKey}=this.#challenge;this.#challenge=void 0;let credentials=window.crypto.getRandomValues(new Uint8Array(128));credentials.set(username),credentials[username.length]=0,credentials.set(password,64),credentials[64+password.length]=0,username.fill(0),password.fill(0);try{let keyPair=DHCipher.generateKey({g:generator,p:prime},!1),sharedKey=keyPair.privateKey.deriveBits({public:serverPublicKey},prime.length*8),key=await MD5(sharedKey);sharedKey.fill(0);let cipher=await AESECBCipher.importKey(key,{name:"AES-ECB"},!1,["encrypt"]);key.fill(0);let encrypted=await cipher.encrypt({name:"AES-ECB"},credentials);if(this.#state==="authenticating"){let response=new Uint8Array(encrypted.length+prime.length);response.set(encrypted),response.set(keyPair.publicKey.exportKey(),encrypted.length),this.#state="result",this.send(response),this.#parse()}}catch{if(this.#state!=="finished")this.fail("unavailable")}finally{credentials.fill(0)}}close(){this.#state="finished",this.#buffer=new Uint8Array(0),this.#challenge=void 0}}var maxEncodedJpeg=4*Math.ceil(87381.33333333333);var controlKeys=new Map([["Backspace",65288],["Tab",65289],["Enter",65293],["Escape",65307],["Home",65360],["ArrowLeft",65361],["ArrowUp",65362],["ArrowRight",65363],["ArrowDown",65364],["End",65367],["Delete",65535]]),inputKeys=new Map([["deleteContentBackward",65288],["deleteContentForward",65535],["insertLineBreak",65293],["insertParagraph",65293]]);function jpegFrame(encoded){if(typeof encoded!=="string"||encoded.length>maxEncodedJpeg||encoded.length%4!==0||!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded))return null;let binary=atob(encoded);if(binary.length>262144)return null;let bytes=Uint8Array.from(binary,(byte)=>byte.charCodeAt(0)),end=bytes.length-2;if(bytes[0]!==255||bytes[1]!==216||bytes[end]!==255||bytes[end+1]!==217)return null;let data=new DataView(bytes.buffer),dimensions;for(let offset=2;offset+4<=end;){if(bytes[offset++]!==255)return null;while(bytes[offset]===255)offset++;let marker=bytes[offset++];if(offset+2>end||marker===0||marker===216||marker===217)return null;let length=data.getUint16(offset);if(length<2||offset+length>end)return null;if(marker===192||marker===193||marker===194){if(dimensions||length<11||bytes[offset+2]!==8||length!==8+3*bytes[offset+7])return null;let height=data.getUint16(offset+3),width=data.getUint16(offset+5);if(width===0||height===0||width>4096||height>4096||width*height>12582912)return null;dimensions={width,height}}else if(marker>=192&&marker<=207&&marker!==196)return null;if(marker===218)return dimensions?{bytes,...dimensions}:null;offset+=length}return null}function textKey(character){let code=character.codePointAt(0);if(code>=32&&code<=126||code>=160&&code<=255)return code;if(code>=256&&(code<55296||code>57343))return 16777216+code;return null}function keyPacket(key,down){let packet=new Uint8Array([4,down,0,0,0,0,0,0]);return new DataView(packet.buffer).setUint32(4,key),packet}function pointerPacket({x,y},mask){let packet=new Uint8Array([5,mask,0,0,0,0]),coordinates=new DataView(packet.buffer);return coordinates.setUint16(2,x),coordinates.setUint16(4,y),packet}function element(document2,tag,className,contents){let node=document2.createElement(tag);if(node.className=className,contents)node.textContent=contents;return node}class LockScreenView{constructor({container,send,close}){this.container=container,this.send=send,this.close=close,this.active=!1,this.closed=!1,this.listeners=new AbortController}show(){if(this.active||this.closed)return;this.active=!0;let document2=this.container.ownerDocument,header=element(document2,"header","lock-screen-header"),title=element(document2,"h1","lock-screen-title","Mac Lock Screen"),actions=element(document2,"div","lock-screen-actions"),keyboard=element(document2,"button","","Keyboard"),enter=element(document2,"button","","Return"),close=element(document2,"button","","Close");for(let button of[keyboard,enter,close])button.type="button";keyboard.disabled=!0,enter.disabled=!0,this.inputControls=[keyboard,enter],this.stage=element(document2,"div","lock-screen-stage");let message=element(document2,"p","lock-screen-message","Waiting for your Mac’s Lock Screen…");message.setAttribute("role","status"),this.stage.append(message),this.input=element(document2,"input","lock-screen-input"),this.input.type="password",this.input.hidden=!0,this.input.setAttribute("aria-label","Type on the Mac Lock Screen"),this.input.setAttribute("autocomplete","off"),this.input.setAttribute("autocapitalize","none"),this.input.setAttribute("autocorrect","off"),this.input.setAttribute("enterkeyhint","go"),this.input.spellcheck=!1,actions.append(keyboard,enter,close),header.append(title,actions),this.container.replaceChildren(header,this.stage,this.input),this.container.hidden=!1,this.listen(keyboard,"click",()=>this.focusInput(!0)),this.listen(enter,"click",()=>this.press(controlKeys.get("Enter"))),this.listen(close,"click",()=>{this.destroy(),this.close()}),this.listen(this.input,"keydown",(event)=>{if(event.isComposing||event.keyCode===229)return;if(this.composing)this.clearInput(),this.restoreInput();let key=controlKeys.get(event.key);if(key&&!event.ctrlKey&&!event.metaKey&&!event.altKey&&!(event.key==="Tab"&&event.shiftKey))event.preventDefault(),this.press(key)}),this.listen(this.input,"focus",()=>this.restoreInput()),this.listen(this.input,"compositionstart",()=>{this.composing=!0,this.compositionText=null,this.compositionTail=!1}),this.input.addEventListener("compositionend",(event)=>{if(!this.active||!this.composing||this.input.ownerDocument.activeElement!==this.input||!event.isTrusted&&event.data&&event.data!==this.compositionText)return;if(this.composing=!1,this.compositionText=null,this.restoreInput(),this.type(event.data),!this.active)return;this.compositionTail=!0,clearTimeout(this.compositionTimer),this.compositionTimer=setTimeout(()=>{this.compositionTail=!1},0)},{signal:this.listeners.signal}),this.listen(this.input,"beforeinput",(event)=>{if(event.isComposing)return;let key=inputKeys.get(event.inputType);if(key)event.preventDefault(),this.press(key)}),this.listen(this.input,"input",(event)=>{if(event.isComposing||this.composing&&event.inputType==="insertCompositionText"){this.compositionText=event.data;return}if(this.composing=!1,this.compositionText=null,this.restoreInput(),!this.compositionTail&&event.inputType==="insertText")this.type(event.data)}),this.listen(this.input,"blur",()=>this.clearInput());for(let name of["paste","drop","contextmenu"])this.listen(this.input,name,(event)=>event.preventDefault());this.listen(this.stage,"pointerdown",(event)=>{if(!event.isPrimary||event.button!==0||!this.position(event))return;event.preventDefault(),this.tap={id:event.pointerId,x:event.clientX,y:event.clientY},this.stage.setPointerCapture(event.pointerId)}),this.listen(this.stage,"pointermove",(event)=>{if(this.tap?.id===event.pointerId&&this.tapDistance(event)>10)this.tap=null}),this.listen(this.stage,"pointerup",(event)=>{if(this.tap?.id!==event.pointerId||event.button!==0)return;let isTap=this.tapDistance(event)<=10;this.tap=null;let position=this.position(event);if(position&&isTap){if(this.send([pointerPacket(position,1),pointerPacket(position,0)]),this.active)this.focusInput()}});for(let name of["pointercancel","lostpointercapture"])this.listen(this.stage,name,(event)=>{if(this.tap?.id===event.pointerId)this.tap=null});this.listen(this.stage,"contextmenu",(event)=>event.preventDefault())}listen(target,name,callback){target.addEventListener(name,(event)=>{if(this.active&&event.isTrusted)callback(event)},{signal:this.listeners.signal})}focusInput(reopen=!1){if(!this.active||!this.image?.isConnected)return;if(reopen&&this.input.ownerDocument.activeElement===this.input)this.clearInput(),this.input.blur();this.input.hidden=!1,this.input.focus({preventScroll:!0})}clearInput(){this.composing=!1,this.compositionText=null,this.compositionTail=!1,clearTimeout(this.compositionTimer),this.input.value=""}restoreInput(){this.input.value="\uFEFF",this.input.setSelectionRange(1,1)}tapDistance(event){return Math.hypot(event.clientX-this.tap.x,event.clientY-this.tap.y)}position(event){let bounds=this.image?.isConnected?this.image.getBoundingClientRect():null;if(!bounds||bounds.width===0||bounds.height===0||event.clientX<bounds.left||event.clientX>=bounds.right||event.clientY<bounds.top||event.clientY>=bounds.bottom)return null;return{x:Math.round(65535*(event.clientX-bounds.left)/bounds.width),y:Math.round(65535*(event.clientY-bounds.top)/bounds.height)}}press(key){if(this.active&&this.image?.isConnected)this.send([keyPacket(key,1),keyPacket(key,0)])}type(text){if(!this.active||!this.image?.isConnected)return;let packets=[];for(let character of text??""){let key=textKey(character);if(key!==null){if(packets.push(keyPacket(key,1),keyPacket(key,0)),packets.length>256)break}}if(packets.length)this.send(packets)}picture(base64){if(!this.active)return!1;let frame=jpegFrame(base64);if(!frame)return!1;if(this.pending=frame,!this.decoding)this.decodePicture();return!0}async decodePicture(){while(this.active&&this.pending){let{bytes,width,height}=this.pending;this.pending=null;let image=element(this.container.ownerDocument,"img","lock-screen-picture");image.alt="Mac Lock Screen",image.draggable=!1;let url=URL.createObjectURL(new Blob([bytes],{type:"image/jpeg"}));this.decoding={image,url},image.src=url;try{if(await image.decode(),this.active&&image.naturalWidth===width&&image.naturalHeight===height){this.image=image,this.stage.replaceChildren(image);for(let button of this.inputControls)button.disabled=!1;if(this.displayedUrl)URL.revokeObjectURL(this.displayedUrl);this.displayedUrl=url}}catch{}finally{if(this.displayedUrl!==url)URL.revokeObjectURL(url);this.decoding=null}}}destroy(){if(this.closed)return;if(this.active=!1,this.closed=!0,this.listeners.abort(),this.input)this.clearInput(),this.input.blur(),this.input=null;if(this.pending=null,this.tap=null,this.decoding)this.decoding.image.removeAttribute("src"),URL.revokeObjectURL(this.decoding.url),this.decoding=null;if(this.displayedUrl)this.image.removeAttribute("src"),URL.revokeObjectURL(this.displayedUrl),this.displayedUrl=null;this.image=null,this.stage?.replaceChildren(),this.stage=null,this.inputControls=null,this.container.hidden=!0,this.container.replaceChildren()}}var maxChunk=65536,maxPending=4*maxChunk,maxEncodedChunk=4*Math.ceil(maxChunk/3);function post(type,body={}){let message={type,...body},apple=window.webkit?.messageHandlers?.appshareSignIn;if(apple)apple.postMessage(message);else window.AppShareSignIn.postMessage(JSON.stringify(message))}var element2=(id)=>document.getElementById(id),status=element2("status"),form=element2("credentials"),validation=element2("validation"),accountDisplay=element2("account-display"),account=element2("account"),usernameField=element2("username-field"),username=element2("username"),password=element2("password"),waiting=element2("pending-actions"),encoder=new TextEncoder,decoder=new TextDecoder("utf-8",{fatal:!0,ignoreBOM:!0}),ended=!1,inputNeeded=!1,interactive=!1,interactivePhase=!1,accountName=null,lockScreen=null,maxInputBytes=8,pending=[],pendingBytes=0,inFlight=0;function flush(){if(ended||inFlight!==0||pending.length===0)return;let bytes=pending.shift();inFlight=bytes.length;let binary="";for(let offset=0;offset<bytes.length;offset+=4096)binary+=String.fromCharCode(...bytes.subarray(offset,offset+4096));post("send",{data:btoa(binary)})}function send(bytes){if(ended)return;if(pendingBytes+bytes.length>maxPending){finish("bridgeOverload","error");return}for(let offset=0;offset<bytes.length;offset+=maxChunk)pending.push(bytes.subarray(offset,offset+maxChunk));pendingBytes+=bytes.length,flush()}var messages=new Map([["unlocked","Your Mac is unlocked."],["locked","Your Mac is still locked. Sign in at the Mac to continue."],["cancelled","Sign-in cancelled."],["denied","Your Mac did not allow this sign-in."],["busy","A Mac sign-in is already in progress."],["closed","The sign-in connection ended."],["unsupportedSecurity","Your Mac did not offer Mac account authentication."],["authenticationFailed","Your Mac did not accept these credentials. Reopen sign-in to try again."],["timeout","The sign-in request expired. Reopen sign-in to try again."],["unavailable","Sign-in could not connect to your Mac."]]);function acceptableAccount(name){if(typeof name!=="string"||name.length===0||/\p{Cc}/u.test(name))return!1;let bytes=encoder.encode(name);if(bytes.length<1||bytes.length>63||bytes.includes(0))return!1;try{return decoder.decode(bytes)===name}catch{return!1}}function showManualAccount(){account.textContent="",accountDisplay.hidden=!0,username.value="",username.disabled=!1,username.required=!0,usernameField.hidden=!1,status.textContent="Use the account you sign in to on this Mac."}function showSuppliedAccount(){username.value="",username.disabled=!0,username.required=!1,usernameField.hidden=!0,account.textContent=accountName,accountDisplay.hidden=!1,status.textContent="Enter the password for this Mac account."}function wipeAccount(){accountName=null,account.textContent="",accountDisplay.hidden=!0,username.value="",password.value="",username.disabled=!1,username.required=!0,usernameField.hidden=!1}function encodeBase64(bytes){let binary="";for(let offset=0;offset<bytes.length;offset+=4096)binary+=String.fromCharCode(...bytes.subarray(offset,offset+4096));return btoa(binary)}function postManualInput(packets){if(ended||!interactivePhase||packets.length===0||packets.some((bytes)=>!(bytes instanceof Uint8Array)||!bytes.length||bytes.length>maxInputBytes))return!1;if(packets.length>256)return finish("bridgeOverload","error"),!1;if(window.webkit?.messageHandlers?.appshareSignIn)for(let bytes of packets)post("input",{data:encodeBase64(bytes)});else{let batch=new Uint8Array(packets.reduce((n,bytes)=>n+bytes.length,0)),offset=0;for(let bytes of packets)batch.set(bytes,offset),offset+=bytes.length;post("inputBatch",{data:encodeBase64(batch)})}return!0}function destroyLockScreen(){interactivePhase=!1;let view=lockScreen;if(lockScreen=null,!view)return;try{view.destroy()}catch{let container=element2("lock-screen");container.hidden=!0,container.replaceChildren()}}function openLockScreen(){if(ended||lockScreen||accountName===null)return;accountName=null,account.textContent="";let container=element2("lock-screen");try{lockScreen=new LockScreenView({container,send:postManualInput,close:()=>finish("cancelled","close")}),interactivePhase=!0,element2("setup").hidden=!0,lockScreen.show()}catch{destroyLockScreen(),finish("unavailable","error")}}var auth=new ARDAuth({send,requestCredentials:()=>{if(inputNeeded=!0,accountName===null)showManualAccount();else showSuppliedAccount();if(form.hidden=!1,waiting.hidden=!0,accountName!==null)password.focus()},verified:()=>{if(interactive){openLockScreen();return}status.textContent="Waiting for your Mac to unlock…"},fail:(code)=>finish(code,"error")});function finish(code,notify){if(ended)return;if(ended=!0,inputNeeded=!0,interactive=!1,auth.close(),pending.length=0,pendingBytes=0,inFlight=0,destroyLockScreen(),wipeAccount(),form.reset(),form.hidden=!0,waiting.hidden=!0,element2("setup").hidden=!1,status.textContent=messages.get(code)??"The sign-in connection ended.",notify)post(notify,{code})}window.AppShareSignInReceive=(encoded)=>{if(ended)return;try{if(typeof encoded!=="string"||!encoded.length||encoded.length>maxEncodedChunk)throw Error("Invalid tunnel chunk");let binary=atob(encoded);if(binary.length>maxChunk)throw Error("Invalid tunnel chunk");let bytes=new Uint8Array(binary.length);for(let index=0;index<binary.length;index+=1)bytes[index]=binary.charCodeAt(index);auth.receive(bytes)}catch{finish("invalidData","error")}};window.AppShareSignInSent=()=>{if(ended||inFlight===0)return;pendingBytes-=inFlight,inFlight=0;try{flush()}catch{finish("unavailable","error")}};window.AppShareSignInClosed=(code)=>finish(code);window.AppShareSignInAccount=(name,interactiveMode=!1)=>{try{if(interactiveMode!==!0&&interactiveMode!==!1)return!1;if(name==null||ended||inputNeeded||accountName!==null||!acceptableAccount(name))return!1;return accountName=name,interactive=interactiveMode,!0}catch{return!1}};window.AppShareSignInPicture=(encoded)=>{try{if(ended||!interactivePhase||!lockScreen)return!1;return lockScreen.picture(encoded)===!0}catch{return!1}};for(let id of["cancel-waiting","cancel-form"])element2(id).addEventListener("click",()=>finish("cancelled","close"));window.addEventListener("pagehide",()=>finish("cancelled","close"));document.addEventListener("visibilitychange",()=>{if(document.hidden)finish("cancelled","close")});window.addEventListener("freeze",()=>finish("cancelled","close"));window.addEventListener("error",(event)=>{event.preventDefault(),finish("unavailable","error")});window.addEventListener("unhandledrejection",(event)=>{event.preventDefault(),finish("unavailable","error")});form.addEventListener("submit",(event)=>{if(event.preventDefault(),ended||form.hidden)return;let supplied=accountName,nameBytes=encoder.encode(supplied===null?username.value:supplied),passwordBytes=encoder.encode(password.value),invalidName=supplied===null&&(!nameBytes.length||nameBytes.length>63||nameBytes.includes(0)),invalidPassword=!passwordBytes.length||passwordBytes.length>63||passwordBytes.includes(0);if(invalidName||invalidPassword){nameBytes.fill(0),passwordBytes.fill(0),validation.textContent=supplied===null?"Use a Mac user name and password of up to 63 UTF-8 bytes each.":"Use a Mac password of up to 63 UTF-8 bytes.",validation.hidden=!1,(invalidName?username:password).focus();return}if(account.textContent="",!interactive)accountName=null;form.reset(),form.hidden=!0,waiting.hidden=!1,status.textContent="Signing in to your Mac…",auth.authenticate(nameBytes,passwordBytes),nameBytes.fill(0),passwordBytes.fill(0)});for(let event of["copy","cut","paste","dragstart","drop","contextmenu"])document.addEventListener(event,(action)=>action.preventDefault());if(!window.isSecureContext||!window.crypto?.subtle)finish("unavailable","error");else post("ready");
+</script>
+</body>
+</html>

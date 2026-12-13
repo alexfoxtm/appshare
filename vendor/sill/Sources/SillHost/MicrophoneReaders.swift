@@ -1,0 +1,94 @@
+import Foundation
+
+/// Which processes reading AppShare Microphone may hear a device's voice, and so count as demand
+/// (docs/microphone-plan.md; mic/README.md). The driver lists the processes with input running (pid and bundle,
+/// as coreaudiod knows them) to the signed host only, and plays the feed to the pids the host names here and
+/// to nobody else. Pure: the process facts come through `MicrophoneProcessFacts`, so a check can fake them.
+///
+/// A scoped share binds demand to its granted app. A reader counts when it is that app's own process, or when
+/// it is a helper the app provably owns: its executable inside the app's bundle, signed by the same team as the
+/// app, and a descendant of the app's process (Chromium and Electron apps record in an audio helper). Anything
+/// less (a bundle ID that merely matches, a helper of another team, an unsigned helper) is refused, and so is
+/// every reader while nothing is bound. No other process on the Mac is looked at.
+enum MicrophoneReaders {
+    struct Reader: Equatable, Hashable, Sendable {
+        let pid: Int32
+        let bundle: String
+    }
+
+    /// The granted app, as the scoped share saw it at the grant.
+    struct App: Equatable, Sendable {
+        let pid: Int32
+        let bundleID: String?
+        let bundlePath: String
+    }
+
+    enum Binding: Equatable, Sendable {
+        /// Nothing granted: no reader hears anything, and there is no demand.
+        case none
+        /// The whole-host mode (no scoped share): any reader, as before scoped sharing. Never used for a share.
+        case anyReader
+        case app(App)
+    }
+
+    /// How far up the parent chain a helper may be from the app (the browser, its zygote, the helper).
+    static let maxAncestry = 6
+
+    static func authorized(_ readers: [Reader], binding: Binding, facts: MicrophoneProcessFacts) -> [Int32] {
+        switch binding {
+        case .none:
+            return []
+        case .anyReader:
+            return Array(Set(readers.map(\.pid).filter { $0 > 0 })).sorted()
+        case .app(let app):
+            return Array(Set(readers.filter { belongs($0.pid, to: app, facts: facts) }.map(\.pid))).sorted()
+        }
+    }
+
+    static func belongs(_ pid: Int32, to app: App, facts: MicrophoneProcessFacts) -> Bool {
+        guard pid > 0, app.pid > 0 else { return false }
+        if pid == app.pid { return facts.isAlive(pid) }
+        guard let root = canonicalBundle(app.bundlePath),
+              let path = facts.executablePath(pid), let exe = canonical(path),
+              exe.hasPrefix(root + "/"),
+              let team = facts.teamID(pid), !team.isEmpty,
+              let appTeam = facts.teamID(app.pid), appTeam == team else { return false }
+        var current = pid
+        for _ in 0..<maxAncestry {
+            guard let parent = facts.parent(current), parent > 1, parent != current else { return false }
+            if parent == app.pid { return true }
+            current = parent
+        }
+        return false
+    }
+
+    private static func canonicalBundle(_ path: String) -> String? {
+        guard let c = canonical(path), c.hasSuffix(".app"), c != "/" else { return nil }
+        return c
+    }
+
+    private static func canonical(_ path: String) -> String? {
+        guard path.hasPrefix("/") else { return nil }
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+        return resolved.hasSuffix("/") ? String(resolved.dropLast()) : resolved
+    }
+
+    /// The driver's 'slmr' list: [{"pid": Int, "bundle": String}]; anything malformed is skipped.
+    static func parse(_ plist: Any?) -> [Reader] {
+        guard let list = plist as? [Any] else { return [] }
+        return list.prefix(64).compactMap { item in
+            guard let d = item as? [String: Any], let pid = (d["pid"] as? NSNumber)?.int32Value, pid > 0 else { return nil }
+            return Reader(pid: pid, bundle: d["bundle"] as? String ?? "")
+        }
+    }
+}
+
+/// What the binding asks of the system about a reader. The real one reads the kernel and code signing
+/// (`SystemProcessFacts`); a check fakes it.
+protocol MicrophoneProcessFacts {
+    func isAlive(_ pid: Int32) -> Bool
+    func parent(_ pid: Int32) -> Int32?
+    func executablePath(_ pid: Int32) -> String?
+    /// The team identifier of the running code, only when its signature is valid; nil for ad hoc or unsigned.
+    func teamID(_ pid: Int32) -> String?
+}

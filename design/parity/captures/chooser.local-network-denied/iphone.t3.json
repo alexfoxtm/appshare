@@ -1,0 +1,368 @@
+{
+  "success": true,
+  "data": {
+    "nodes": [
+      {
+        "index": 0,
+        "type": "Other",
+        "role": "_TtC7SwiftUIP33_ACC2C5639A7D76F611E170E831FCA49118SwiftUIApplication",
+        "subrole": "UIApplication",
+        "label": "AppShare",
+        "rect": {
+          "x": 0,
+          "y": 0,
+          "width": 466,
+          "height": 678
+        },
+        "enabled": true,
+        "depth": 0,
+        "pid": 32527,
+        "hittable": false,
+        "ref": "e1",
+        "kind": "other"
+      },
+      {
+        "index": 1,
+        "parentIndex": 0,
+        "type": "ScrollView",
+        "role": "SwiftUI.HostingScrollView",
+        "subrole": "UIScrollView",
+        "rect": {
+          "x": 74.65669160432252,
+          "y": 0.8453865336658354,
+          "width": 391.34330839567747,
+          "height": 632.3491271820449
+        },
+        "enabled": true,
+        "depth": 1,
+        "pid": 32527,
+        "hittable": true,
+        "ref": "e2",
+        "kind": "scroll-area"
+      },
+      {
+        "index": 2,
+        "parentIndex": 1,
+        "type": "StaticText",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Your Macs",
+        "rect": {
+          "x": 154.12302576891105,
+          "y": 24.234413965087285,
+          "width": 138.92518703241896,
+          "height": 34.3790523690773
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 32527,
+        "hittable": true,
+        "ref": "e3",
+        "kind": "text"
+      },
+      {
+        "index": 3,
+        "parentIndex": 1,
+        "type": "Image",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Warning",
+        "identifier": "exclamationmark.triangle",
+        "rect": {
+          "x": 100.01828761429759,
+          "y": 94.68329177057356,
+          "width": 16.907730673316692,
+          "height": 15.216957605985044
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 32527,
+        "hittable": true,
+        "ref": "e4",
+        "kind": "image"
+      },
+      {
+        "index": 4,
+        "parentIndex": 1,
+        "type": "StaticText",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "To find your Mac, allow Local Network for AppShare in Settings.",
+        "rect": {
+          "x": 127.07065669160431,
+          "y": 93.83790523690772,
+          "width": 239.24438902743145,
+          "height": 32.12468827930175
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 32527,
+        "hittable": true,
+        "ref": "e5",
+        "kind": "text"
+      },
+      {
+        "index": 5,
+        "parentIndex": 1,
+        "type": "Button",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Open Settings for Local Network",
+        "rect": {
+          "x": 127.07065669160431,
+          "y": 132.72568578553614,
+          "width": 106.51870324189525,
+          "height": 37.197007481296765
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 32527,
+        "hittable": true,
+        "ref": "e6",
+        "kind": "button"
+      },
+      {
+        "index": 6,
+        "parentIndex": 1,
+        "type": "StaticText",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "AppShare Network",
+        "rect": {
+          "x": 137.21529509559434,
+          "y": 209.5149625935162,
+          "width": 127.08977556109727,
+          "height": 17.189526184538636
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 32527,
+        "hittable": true,
+        "ref": "e7",
+        "kind": "text"
+      },
+      {
+        "index": 7,
+        "parentIndex": 1,
+        "type": "StaticText",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Signed out",
+        "rect": {
+          "x": 137.21529509559434,
+          "y": 230.08603491271822,
+          "width": 62.55860349127181,
+          "height": 15.216957605985044
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 32527,
+        "hittable": true,
+        "ref": "e8",
+        "kind": "text"
+      },
+      {
+        "index": 8,
+        "parentIndex": 1,
+        "type": "Button",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Sign In",
+        "rect": {
+          "x": 301.2202826267664,
+          "y": 208.81047381546136,
+          "width": 61.71321695760605,
+          "height": 37.19700748129674
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 32527,
+        "hittable": true,
+        "ref": "e9",
+        "kind": "button"
+      },
+      {
+        "index": 9,
+        "parentIndex": 1,
+        "type": "Button",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Add a Mac…",
+        "rect": {
+          "x": 89.87364921030758,
+          "y": 274.7506234413965,
+          "width": 286.5860349127182,
+          "height": 37.19700748129674
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 32527,
+        "hittable": true,
+        "ref": "e10",
+        "kind": "button"
+      },
+      {
+        "index": 10,
+        "parentIndex": 9,
+        "type": "StaticText",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Add a Mac…",
+        "rect": {
+          "x": 89.87364921030758,
+          "y": 274.7506234413965,
+          "width": 286.5860349127182,
+          "height": 37.19700748129674
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 32527,
+        "hittable": true,
+        "ref": "e11",
+        "kind": "text"
+      },
+      {
+        "index": 11,
+        "parentIndex": 9,
+        "type": "Image",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Add",
+        "identifier": "plus",
+        "rect": {
+          "x": 182.30257689110553,
+          "y": 287.431421446384,
+          "width": 12.117207520025943,
+          "height": 12.117207520025943
+        },
+        "enabled": true,
+        "depth": 3,
+        "pid": 32527,
+        "hittable": true,
+        "ref": "e12",
+        "kind": "image"
+      },
+      {
+        "index": 12,
+        "parentIndex": 1,
+        "type": "Other",
+        "role": "_UIScrollViewScrollIndicator",
+        "label": "Vertical scroll bar, 1 page",
+        "value": "0%",
+        "rect": {
+          "x": 363.84954280964257,
+          "y": 50.00851362864658,
+          "width": 25.361596009975017,
+          "height": 571.1861493398673
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 32527,
+        "hittable": true,
+        "ref": "e13",
+        "kind": "other"
+      },
+      {
+        "index": 13,
+        "parentIndex": 1,
+        "type": "Other",
+        "role": "_UIScrollViewScrollIndicator",
+        "label": "Vertical scroll bar, 1 page",
+        "value": "0%",
+        "rect": {
+          "x": 363.84954280964257,
+          "y": 50.00851362864658,
+          "width": 25.361596009975017,
+          "height": 571.1861493398673
+        },
+        "enabled": true,
+        "depth": 2,
+        "pid": 32527,
+        "hittable": true,
+        "ref": "e14",
+        "kind": "other"
+      },
+      {
+        "index": 14,
+        "parentIndex": 0,
+        "type": "StaticText",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "Requires AppShare on your Mac.",
+        "rect": {
+          "x": 89.87364921030758,
+          "y": 633.1945137157107,
+          "width": 167.10473815461347,
+          "height": 13.244389027431339
+        },
+        "enabled": true,
+        "depth": 1,
+        "pid": 32527,
+        "hittable": true,
+        "ref": "e15",
+        "kind": "text"
+      },
+      {
+        "index": 15,
+        "parentIndex": 0,
+        "type": "StaticText",
+        "role": "SwiftUI.AccessibilityNode",
+        "subrole": "NSObject",
+        "label": "AppShare version 0.6.2, build 315",
+        "rect": {
+          "x": 89.87364921030758,
+          "y": 653.2019950124687,
+          "width": 101.44638403990021,
+          "height": 12.117206982543735
+        },
+        "enabled": true,
+        "depth": 1,
+        "pid": 32527,
+        "hittable": true,
+        "ref": "e16",
+        "kind": "text"
+      }
+    ],
+    "truncated": false,
+    "appName": "dev.appshare.ipad.iphonehomeqa",
+    "appBundleId": "dev.appshare.ipad.iphonehomeqa",
+    "visibility": {
+      "partial": true,
+      "visibleNodeCount": 16,
+      "totalNodeCount": 16,
+      "reasons": [
+        "scroll-hidden-below"
+      ]
+    },
+    "keyboard": {
+      "kind": "absent",
+      "treeBound": true
+    },
+    "viewport": {
+      "width": 466,
+      "height": 678
+    },
+    "presentedSurface": "absent",
+    "snapshotQualityNotes": [
+      {
+        "code": "regular-geometry-clipped",
+        "clippedNodeCount": 1,
+        "droppedNodeCount": 0
+      }
+    ],
+    "snapshotDiagnostics": {
+      "stats": {
+        "count": 8,
+        "p50Ms": 40,
+        "p95Ms": 76,
+        "maxMs": 76,
+        "slowThresholdMs": 1500,
+        "platform": "ios",
+        "backends": {
+          "simulator-ax-bridge": 8
+        }
+      }
+    },
+    "refsGeneration": 690202
+  }
+}

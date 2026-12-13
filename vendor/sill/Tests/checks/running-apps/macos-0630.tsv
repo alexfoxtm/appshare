@@ -1,0 +1,61 @@
+# Dec 9, 2026 06:30 NSWorkspace/CGWindowList sample. AX state was not captured.
+# APP: pid, bundle, name, hidden. WIN: id, pid, layer, on-screen, title, bounds.
+# Window titles are anonymized with equal titles mapped to the same token.
+# Includes all 36 regular-app candidate windows and one row of each noise type.
+APP	606	com.apple.ActivityMonitor	Activity Monitor	false
+APP	789	com.astropad.workbench	Astropad Workbench	false
+APP	10466	com.apple.iCal	Calendar	false
+APP	24115	com.anthropic.claudefordesktop	Claude	false
+APP	25340	com.anthropic.claudefordesktop	Claude	false
+APP	77758	com.favro.desktop-app	Favro	false
+APP	613	com.apple.finder	Finder	false
+APP	91399	com.google.Chrome	Google Chrome	false
+APP	19061	com.anysphere.sand	Grok Bot	false
+APP	10468	com.apple.mail	Mail	false
+APP	10521	md.obsidian	Obsidian	false
+APP	56640	com.stablyai.orca	Orca	false
+APP	9611	com.apple.Safari	Safari	false
+APP	10507	com.tinyspeck.slackmacgap	Slack	false
+APP	64839	com.t3tools.t3code	T3 Code (Nightly)	false
+APP	934	io.tailscale.ipn.macsys	Tailscale	false
+APP	15004	dev.corey.wake	Wake	false
+APP	15007	us.zoom.xos	Zoom	false
+APP	6094	com.googlecode.iterm2	iTerm2	false
+WIN	19711	24115	0	false		0,940,500x500
+WIN	19704	64839	0	false	Window 1	0,31,2560x1314
+WIN	19543	19061	0	false	Window 2	3840,31,1280x1409
+WIN	19598	25340	0	false		3440,436,800x600
+WIN	19589	25340	0	true	Window 3	2560,31,2560x1409
+WIN	19566	24115	0	true	Window 3	0,31,2560x1314
+WIN	19552	19061	0	false		0,940,500x500
+WIN	19705	64839	0	false		0,940,500x500
+WIN	13773	15007	0	true	Window 4	0,31,2560x1314
+WIN	13416	10521	0	false	Window 5	0,31,2560x1316
+WIN	13038	9611	0	false		677,83,1210x185
+WIN	13029	9611	0	true	Window 6	0,31,2560x1314
+WIN	7316	10507	0	false		2554,25,2572x1421
+WIN	5435	15004	0	false		0,940,500x500
+WIN	19644	25340	0	false		0,940,500x500
+WIN	13045	15007	0	false		368,205,500x680
+WIN	12238	91399	0	false		0,940,500x500
+WIN	4366	9611	0	false		2182,75,378x135
+WIN	19777	56640	0	false		0,940,500x500
+WIN	2893	15007	0	false		0,940,500x500
+WIN	2892	15007	0	true	Window 7	640,120,1280x960
+WIN	2863	15007	0	false	Window 8	840,210,880x600
+WIN	45	606	0	false	Window 9	571,554,1280x659
+WIN	89	613	-2147483603	true		0,0,2560x1440
+WIN	5516	77758	0	false	Window 10	2560,31,2560x1409
+WIN	5515	77758	0	false	Window 11	1452,185,359x225
+WIN	679	613	0	false		0,940,64x64
+WIN	336	10521	0	false		0,940,500x500
+WIN	285	10468	0	false	Window 12	700,558,420x632
+WIN	195	10468	0	false		0,940,500x500
+WIN	161	10521	0	false	Window 13	716,484,752x718
+WIN	958	9611	0	false		420,75,626x476
+WIN	162	10521	0	false	Window 14	0,65,1128x1170
+WIN	159	10507	0	false	Window 15	2560,31,1280x1409
+WIN	158	10468	0	false	Window 16	3840,31,1280x1409
+WIN	156	10466	0	false	Window 17	0,31,2560x1312
+WIN	148	6094	0	false	Window 18	0,31,2560x1315
+WIN	19576	24115	0	false		880,389,800x600

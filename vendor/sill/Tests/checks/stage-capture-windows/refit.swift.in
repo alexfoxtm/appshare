@@ -1,0 +1,114 @@
+import CoreGraphics
+import Foundation
+
+private enum AXError { case success, cannotComplete }
+private func AXUIElementSetMessagingTimeout(_ element: NSObject, _ timeout: Double) {}
+
+private final class WindowSizer {
+    struct Placement {
+        let element = NSObject()
+        let windowID: UInt32 = 20
+        let appName = "Rotation fixture"
+    }
+
+    static let restoreTimeout = 0.1
+    static let landscape = CGRect(x: 2400, y: 25, width: 1040, height: 650)
+    static let portrait = CGRect(origin: landscape.origin, size: CGSize(width: 750, height: 832))
+    static var listed = landscape
+    static var sizeWrites = 0
+    static var positionWrites = 0
+    static var stillWanted = true
+    static var revokeOnRetry = false
+
+    static func frame(of element: NSObject) -> CGRect? { listed }
+    static func liveBounds(of id: UInt32) -> CGRect? { listed }
+
+    static func set(_ element: NSObject, size: CGSize) -> AXError {
+        precondition(size == portrait.size)
+        sizeWrites += 1
+        if revokeOnRetry && sizeWrites == 2 { stillWanted = false }
+        return .success
+    }
+
+    static func set(_ element: NSObject, position: CGPoint) -> AXError {
+        precondition(position == portrait.origin)
+        positionWrites += 1
+        if sizeWrites == 2 { listed = portrait }
+        return .success
+    }
+
+    static func setPosition(_ element: NSObject, _ origin: CGPoint) -> AXError {
+        set(element, position: origin)
+    }
+
+    // SIZER_MOVE
+}
+
+private final class Refit {
+    enum Failure: Error {
+        case moveRefused(AXError), superseded, windowMissing, captureTargetLost
+    }
+
+    struct Display { let isAlive = true }
+    struct StageOwner {
+        func ownsLiveWindow(_ window: UInt32) -> Bool { WindowSizer.liveBounds(of: window) != nil }
+    }
+
+    static func fmt(_ frame: CGRect) -> String {
+        "\(Int(frame.width)) × \(Int(frame.height))"
+    }
+
+    // FRAME_COMPARISON
+
+    func capturedFrame(exactWindow: Bool) async throws -> CGRect {
+        let sizer = WindowSizer()
+        let p = WindowSizer.Placement()
+        let before = WindowSizer.liveBounds(of: p.windowID)
+        let dest = WindowSizer.portrait
+        let positionOnly = false
+        let d = Display()
+        let attempt = 0
+        let wasFullScreen = false
+        let askedDest: CGRect? = WindowSizer.landscape
+        let window = p.windowID
+        let ordinaryOwner = exactWindow ? nil : StageOwner()
+        let liveApprovedBounds: (() -> CGRect?)? = exactWindow ? { WindowSizer.liveBounds(of: window) } : nil
+        let stillWanted = { WindowSizer.stillWanted }
+        var placement: WindowSizer.Placement?
+        func ownsReturned() -> Bool { true }
+        func releaseWindow() {}
+        func recordPlacement() { placement = p }
+        let ownedDisplay = 1, ownedGeneration = 1, ownedToken = UUID()
+        func abandonAttempt(display: Int, generation: Int, token: UUID, owner: WindowSizer.Placement) async {}
+        var live = CGRect.zero
+
+        // STAGE_MOVE
+
+        _ = (t0, settled)
+        return live
+    }
+}
+
+let captured = try await Refit().capturedFrame(exactWindow: false)
+guard captured == WindowSizer.portrait else {
+    let message = "Changed viewport left the staged capture at \(Int(captured.width)) × \(Int(captured.height)); expected 750 × 832.\n"
+    FileHandle.standardError.write(Data(message.utf8))
+    exit(1)
+}
+precondition(WindowSizer.sizeWrites == 2 && WindowSizer.positionWrites == 3,
+             "A changed viewport gets exactly one size and position retry.")
+print("Portrait refit fixture: staged capture uses the new frame after one retry.")
+
+WindowSizer.listed = WindowSizer.landscape
+WindowSizer.sizeWrites = 0
+WindowSizer.positionWrites = 0
+WindowSizer.revokeOnRetry = true
+do {
+    _ = try await Refit().capturedFrame(exactWindow: true)
+    preconditionFailure("An interrupted refit must stop before handing off the new frame.")
+} catch Refit.Failure.superseded {
+    precondition(WindowSizer.sizeWrites == 2 && WindowSizer.positionWrites == 2
+                 && WindowSizer.listed == WindowSizer.landscape,
+                 "A revoked scope cannot write the retry position.")
+}
+print("Revoked refit fixture: withdrawal after the retry size prevents the retry position.")

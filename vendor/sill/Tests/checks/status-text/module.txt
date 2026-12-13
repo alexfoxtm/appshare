@@ -1,0 +1,11 @@
+# Compiled as one module by ../module.py, each file's `import StreamProtocol` and `import SillHostCore` dropped, with main.swift.
+Sources/SillMenuBar/StatusText.swift
+Sources/SillMenuBar/StatusGlyph.swift
+Sources/SillHost/HostStatus.swift
+Sources/SillHost/ClientLink.swift
+Sources/SillHost/FirewallRule.swift
+Sources/SillHost/PrivacyPolicy.swift
+Sources/SillHost/HostIdentity.swift
+Sources/SillHost/LockPolicy.swift
+Sources/StreamProtocol/*.swift
+flags: -package-name sill

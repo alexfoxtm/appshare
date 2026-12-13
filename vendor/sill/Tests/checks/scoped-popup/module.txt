@@ -1,0 +1,6 @@
+Sources/SillHost/DarkenFacts.swift
+Sources/SillHost/ScopedPopupClick.swift
+Sources/SillHost/ScopedWheelScroll.swift
+Sources/SillHost/CatalogWindows.swift
+Sources/SillHost/ScopedWheelPoster.swift
+Sources/SillHost/ScopedPanelPointer.swift

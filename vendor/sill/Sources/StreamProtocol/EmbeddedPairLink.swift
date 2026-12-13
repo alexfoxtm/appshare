@@ -1,0 +1,61 @@
+import Foundation
+
+/// A one-use AppShare pairing invitation. The node ID selects a peer in the embedded network,
+/// and the fingerprint authenticates the Mac's TLS key before any proof crosses that route.
+public struct EmbeddedPairLink: Equatable, Sendable {
+    public let node: String
+    public let fingerprint: Data
+    public let secret: Data
+
+    private static let prefix = "appshare://network-pair?"
+
+    public init?(node: String, fingerprint: Data, secret: Data) {
+        guard (1...128).contains(node.utf8.count),
+              node.utf8.allSatisfy({
+                  (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+              }),
+              fingerprint.count == 32, secret.count == 32 else { return nil }
+        self.node = node
+        self.fingerprint = fingerprint
+        self.secret = secret
+    }
+
+    public var url: String {
+        let pin = fingerprint.map { String(format: "%02x", $0) }.joined()
+        let key = secret.map { String(format: "%02x", $0) }.joined()
+        return "\(Self.prefix)v=1&node=\(node)&pin=\(pin)&secret=\(key)"
+    }
+
+    public static func parse(_ text: String) -> Self? {
+        guard text.utf8.count <= 320, text.hasPrefix(prefix) else { return nil }
+        let fields = text.dropFirst(prefix.count).split(separator: "&", omittingEmptySubsequences: false)
+        guard fields.count == 4 else { return nil }
+        var values: [Substring: Substring] = [:]
+        for field in fields {
+            let pair = field.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard pair.count == 2, values.updateValue(pair[1], forKey: pair[0]) == nil else { return nil }
+        }
+        guard values["v"] == "1", let node = values["node"], let pin = values["pin"], let secret = values["secret"],
+              let fingerprint = decodeHex(pin), let key = decodeHex(secret) else { return nil }
+        return Self(node: String(node), fingerprint: fingerprint, secret: key)
+    }
+
+    private static func decodeHex(_ text: Substring) -> Data? {
+        let bytes = Array(text.utf8)
+        guard bytes.count == 64 else { return nil }
+        var decoded = Data(capacity: 32)
+        for i in stride(from: 0, to: bytes.count, by: 2) {
+            guard let high = hexDigit(bytes[i]), let low = hexDigit(bytes[i + 1]) else { return nil }
+            decoded.append(high << 4 | low)
+        }
+        return decoded
+    }
+
+    private static func hexDigit(_ ascii: UInt8) -> UInt8? {
+        switch ascii {
+        case 48...57: ascii - 48
+        case 97...102: ascii - 87
+        default: nil
+        }
+    }
+}

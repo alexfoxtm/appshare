@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>net.waypair.appshare.microphone</string>
+    <key>CFBundleExecutable</key><string>AppShareMicrophone</string>
+    <key>CFBundleName</key><string>AppShare Microphone</string>
+    <key>CFBundleDisplayName</key><string>AppShare Microphone</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundlePackageType</key><string>BNDL</string>
+    <key>CFBundleShortVersionString</key><string>0.0.1</string>
+    <key>CFBundleVersion</key><string>3</string>
+    <key>CFPlugInFactories</key>
+    <dict><key>56AAB067-0B9F-46C4-8514-F3A1D93A875E</key><string>AppShareMicrophoneEntryPoint</string></dict>
+    <key>CFPlugInTypes</key>
+    <dict><key>443ABAB8-E7B3-491A-B985-BEB9187030DB</key><array><string>56AAB067-0B9F-46C4-8514-F3A1D93A875E</string></array></dict>
+    <key>sandboxSafe</key><true/>
+</dict>
+</plist>

@@ -1,0 +1,4 @@
+module CAppShareNetwork {
+    header "appshare_network.h"
+    export *
+}

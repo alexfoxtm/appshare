@@ -1,0 +1,5 @@
+flags: -package-name sill
+Sources/StreamProtocol/Compatibility.swift
+Sources/StreamProtocol/Switcher.swift
+Sources/StreamProtocol/ScopedDivider.swift
+Sources/StreamProtocol/StreamMessage.swift

@@ -1,0 +1,6 @@
+build: dev.appshare.ipad.iphonehomeqa 0.6.2 (315), Debug, unsigned iOS Simulator. AppShare.debug.dylib SHA-256 662420c54312d6cf5adfc80a0c1f411b80bb2ede9a2509da5fe95f5c3c451f01
+executable-sha256: 47756b65ab850d5eff2b8be7acb23b5bd576f4bd43367c9be6a9bb18e03bc4f2
+device: iPhone Duo, iOS 27.1 Simulator
+captured: 2026-12-10T11:25:52+00:00, Codex via T3 agent-device snapshot --json
+fixture: -SillLayout 375x800 -SillConnectCase localnetwork. Synthetic Local Network state and signed-out AppShare Network.
+snapshot-sha256: 4480d03125d002f45c6e912080333b6f718ee04354a68dd07ae5e804759d4674

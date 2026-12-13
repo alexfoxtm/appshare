@@ -1,0 +1,4 @@
+Sources/SillHost/ScopedWindowFit.swift
+Sources/SillHost/CaptureScale.swift
+Sources/StreamProtocol/Viewport.swift
+Sources/StreamProtocol/StreamMessage.swift

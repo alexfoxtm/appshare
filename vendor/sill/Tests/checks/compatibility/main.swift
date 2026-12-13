@@ -1,0 +1,516 @@
+import Foundation
+
+// H3 of docs/update-notice-plan.md (its protocol part): SillVersion and the payloads, against
+// Sources/StreamProtocol compiled into this binary:
+//   swiftc -O Sources/StreamProtocol/*.swift Tests/checks/compatibility/main.swift -o check
+// Given a path, it also writes the payloads that H4 read with an older StreamProtocol (cb0ec55's),
+// the trackpad gestures plan's H6 (a kind 28 message, a window list with `gestures`), and the
+// clipboard's (a kind 32 message, a window list with `clipboard`).
+var failures = 0
+var checks = 0
+func check(_ ok: Bool, _ what: @autoclosure () -> String, line: Int = #line) {
+    checks += 1
+    if !ok { failures += 1; print("FAIL (line \(line)): \(what())") }
+}
+func v(_ s: String) -> SillVersion? { SillVersion(s) }
+
+// §3.2's examples.
+check(v("v0.4.0")?.components == [0, 4], "v0.4.0")
+check(v("V0.4")?.components == [0, 4], "V0.4")
+check(v(" 0.4.0 ")?.components == [0, 4], "' 0.4.0 '")
+check(v("\t0.4.0\n")?.components == [0, 4], "tab/newline")
+check(v("1.2.3-beta.1")?.components == [1, 2, 3], "1.2.3-beta.1")
+check(v("01.2")?.components == [1, 2], "01.2")
+check(v("1..2") == nil, "1..2")
+check(v("1.")?.components == [1], "1.")
+check(v("1...")?.components == [1], "1...")
+check(v("") == nil, "empty")
+check(v("   ") == nil, "spaces")
+check(v("dev") == nil, "dev")
+check(v("v") == nil, "v")
+check(v("vv1.0") == nil, "vv1.0")
+check(v(".1") == nil, ".1")
+check(v("v.1") == nil, "v.1")
+check(v("-1") == nil, "-1")
+check(v("+1") == nil, "+1")
+check(v("1234567890") == nil, "10 digits")
+check(v("123456789")?.components == [123456789], "9 digits")
+check(v("1.1234567890") == nil, "a 10-digit part")
+check(v("1.2.3.4.5.6.7.8")?.components == [1, 2, 3, 4, 5, 6, 7, 8], "eight parts")
+check(v("1.2.3.4.5.6.7.8.9") == nil, "nine parts")
+check(v("1.2.3.4.5.6.7.8.")?.components == [1, 2, 3, 4, 5, 6, 7, 8], "eight parts and a dot")
+check(v("0") == .zero && v("0.0.0") == .zero && v("v0") == .zero, "zero")
+check(v("٣.١") == nil, "Arabic-Indic digits are not ASCII")
+check(v("1.٣")?.components == [1], "a non-ASCII digit ends the prefix")
+check(v("１.2") == nil, "fullwidth digit")
+check(v("0.3.0 (85)") == v("0.3.0") && v("0.3.0 (85)") != nil, "0.3.0 (85) is 0.3.0")
+check(!(v("0.3.0 (85)")! > v("0.3.0")!), "0.3.0 (85) is not newer than 0.3.0")
+check(v("nightly") == nil, "nightly")
+check(v("v0.4.0-rc.1") == v("0.4"), "rc suffix ignored")
+check(v("2026.09.25")?.components == [2026, 9, 25], "a date-like tag")
+// Comparing.
+check(v("0.10")! > v("0.9")!, "0.10 > 0.9")
+check(v("1.0.1")! > v("1.0")!, "1.0.1 > 1.0")
+check(v("v0.4.0")! == v("0.4")!, "v0.4.0 == 0.4")
+check(v("0.4")! > v("0.3.9")!, "0.4 > 0.3.9")
+check(v("1")! == v("1.0.0")!, "1 == 1.0.0")
+check(v("1.0.0.1")! > v("1")!, "1.0.0.1 > 1")
+check(!(v("1.2")! < v("1.2")!), "irreflexive")
+check(v("v0.4.0")! > v("0.3.0")!, "tag with v against a bundle version")
+check(v("0.4.0")! > v("v0.3.0")!, "bundle with v")
+check(SillVersion.zero < v("0.0.1")!, "0 < 0.0.1")
+// Showing.
+check(v("0.4.0")!.description == "0.4", "0.4.0 shows 0.4")
+check(v("1")!.description == "1.0", "1 shows 1.0")
+check(v("1.0.1")!.description == "1.0.1", "1.0.1 shows 1.0.1")
+check(SillVersion.zero.description == "0.0", "0 shows 0.0")
+check(v("99")!.description == "99.0", "99 shows 99.0")
+check(v("1.2.0.0")!.description == "1.2", "1.2.0.0 shows 1.2")
+check(v("0.0.5")!.description == "0.0.5", "0.0.5 shows 0.0.5")
+check(SillVersion(components: [1, 0, 0]).components == [1], "trailing zeros dropped")
+check(v("1.2")!.hashValue == v("1.2.0")!.hashValue, "equal versions hash alike")
+
+// 1,000 random pairs against a reference: padded lexicographic comparison of the generated parts,
+// written with or without "v", with trailing ".0"s, leading zeros and a suffix.
+var rng = SystemRandomNumberGenerator()
+func reference(_ a: [Int], _ b: [Int]) -> Int {
+    for i in 0..<max(a.count, b.count) {
+        let x = i < a.count ? a[i] : 0, y = i < b.count ? b[i] : 0
+        if x != y { return x < y ? -1 : 1 }
+    }
+    return 0
+}
+func write(_ parts: [Int]) -> String {
+    var p = parts.isEmpty ? [0] : parts
+    for _ in 0..<Int.random(in: 0...2, using: &rng) where p.count < 8 { p.append(0) }
+    var s = p.map { n in Bool.random(using: &rng) && n < 10 ? "0\(n)" : "\(n)" }.joined(separator: ".")
+    if Bool.random(using: &rng) { s = (Bool.random(using: &rng) ? "v" : "V") + s }
+    if Int.random(in: 0...3, using: &rng) == 0 { s += ["-beta.1", " (85)", "+build.7", "rc1"].randomElement(using: &rng)! }
+    if Int.random(in: 0...5, using: &rng) == 0 { s = "  " + s + "\n" }
+    return s
+}
+var randomFailures = 0
+for _ in 0..<1000 {
+    let a = (0..<Int.random(in: 0...5, using: &rng)).map { _ in Int.random(in: 0...12, using: &rng) }
+    let b = Bool.random(using: &rng) ? a : (0..<Int.random(in: 0...5, using: &rng)).map { _ in Int.random(in: 0...12, using: &rng) }
+    let sa = write(a), sb = write(b)
+    guard let va = v(sa), let vb = v(sb) else { randomFailures += 1; print("no parse: \(sa.debugDescription) \(sb.debugDescription)"); continue }
+    let want = reference(a, b)
+    let got = va < vb ? -1 : (vb < va ? 1 : 0)
+    if want != got || (want == 0) != (va == vb) { randomFailures += 1; print("order: \(sa.debugDescription) vs \(sb.debugDescription): want \(want), got \(got)") }
+    // The description round-trips.
+    if v(va.description) != va { randomFailures += 1; print("round trip: \(sa.debugDescription) → \(va.description)") }
+}
+check(randomFailures == 0, "1,000 random pairs: \(randomFailures) wrong")
+
+// The payloads.
+let sorted = JSONEncoder(); sorted.outputFormatting = .sortedKeys
+func json<T: Encodable>(_ x: T) -> String { String(decoding: try! sorted.encode(x), as: UTF8.self) }
+let hello = Hello(appVersion: "1.0", build: "42", protocol: 1, device: "iPad (iPad14,1)")
+check(json(hello) == #"{"appVersion":"1.0","build":"42","device":"iPad (iPad14,1)","protocol":1}"#, "Hello's keys: \(json(hello))")
+check(json(Hello()) == "{}", "an empty hello is {}")
+check(Wire.decode(Hello.self, from: Data("{}".utf8)) == Hello(), "{} decodes")
+check(Wire.decode(Hello.self, from: Data(#"{"appVersion":"1.2","protocol":1,"extra":[1,2]}"#.utf8)) == Hello(appVersion: "1.2", protocol: 1),
+      "unknown keys are skipped")
+check(Wire.decode(Hello.self, from: Data(#"{"appVersion":12}"#.utf8)) == nil, "a number as the version does not decode")
+check(Wire.decode(Hello.self, from: Data("[]".utf8)) == nil, "not an object")
+// The five goodbyes this branch sends, byte for byte, through the host's own encoder (Wire).
+for reason in [Goodbye.quit, Goodbye.removed, Goodbye.remoteOff, Goodbye.internetOff, Goodbye.busy] {
+    let bytes = String(decoding: Wire.encode(Goodbye(reason: reason)), as: UTF8.self)
+    check(bytes == "{\"reason\":\"\(reason)\"}", "goodbye \(reason): \(bytes)")
+}
+let update = Goodbye(reason: Goodbye.update, message: "Update Sill on your iPad to keep using Mac mini. It needs version 1.2 or later.",
+                     minimumVersion: "1.2", reconnect: false)
+check(json(update) == #"{"message":"Update Sill on your iPad to keep using Mac mini. It needs version 1.2 or later.","minimumVersion":"1.2","reason":"update","reconnect":false}"#,
+      "the update goodbye: \(json(update))")
+check(Wire.decode(Goodbye.self, from: Data(#"{"reason":"quit"}"#.utf8)) == Goodbye(reason: "quit"), "an old goodbye reads with nil fields")
+check(Wire.decode(Goodbye.self, from: Data(#"{"message":"x"}"#.utf8)) == nil, "no reason: no goodbye")
+// A reason from a later host ("pairingRequired", this example until pairing at home made it a reason
+// the device knows, is Goodbye.pairingRequired now).
+let later = #"{"reason":"pairAgain","message":"Pair this iPad with Mac mini again: choose Pair iPhone or iPad… on the Mac.","reconnect":false}"#
+check(Wire.decode(Goodbye.self, from: Data(later.utf8))?.reason == "pairAgain", "a later reason decodes")
+check(Goodbye.pairingRequired == "pairingRequired" && Goodbye.update == "update", "pairing at home's reason and the update notice's, as their devices read them")
+// The window list with and without the new keys.
+let list = WindowList(macName: "Mac mini", windows: [], active: .desktop, launchID: "L", hostVersion: "0.4.0", protocol: SillProtocol.current)
+let listJSON = json(list)
+check(listJSON.contains(#""hostVersion":"0.4.0""#) && listJSON.contains(#""protocol":1"#), "the list carries both keys: \(listJSON)")
+let bare = json(WindowList(macName: "Mac mini", windows: [], active: .none, launchID: "L"))
+check(!bare.contains("hostVersion") && !bare.contains("protocol"), "nil keys are left out: \(bare)")
+let oldList = #"{"macName":"Mac mini","windows":[],"active":{"desktop":{}},"launchID":"L"}"#
+let decodedOld = Wire.decode(WindowList.self, from: Data(oldList.utf8))
+check(decodedOld != nil && decodedOld?.hostVersion == nil && decodedOld?.protocol == nil, "an older host's list decodes, both nil")
+check(StreamMessageKind.hello.rawValue == 23 && StreamMessageKind(rawValue: 23) == .hello, "kind 23 is hello")
+let helloMessage = StreamMessage(kind: .hello, timestamp: 1, isKeyframe: false, payload: Wire.encode(hello)).serialized()
+check(StreamMessage.parseHeader(helloMessage)?.kind == .hello, "the hello's header parses")
+check(SillProtocol.current == 1, "protocol 1")
+
+// Kind 28, the trackpad gesture (docs/trackpad-gestures-plan.md §4), and the window list's
+// `gestures`: additive both ways.
+check(TrackpadGesture.names == ["swipeUp", "swipeDown", "swipeLeft", "swipeRight", "pinch", "spread"], "the six names, in order: \(TrackpadGesture.names)")
+check(Set(TrackpadGesture.names).count == 6, "the six names are distinct")
+check(TrackpadGesture.generation == 1, "gestures 1: the six")
+let gesture = TrackpadGesture(gesture: TrackpadGesture.swipeUp, fingers: 3)
+check(json(gesture) == #"{"fingers":3,"gesture":"swipeUp"}"#, "a gesture's keys: \(json(gesture))")
+check(json(TrackpadGesture(gesture: TrackpadGesture.pinch)) == #"{"gesture":"pinch"}"#, "no finger count: left out")
+check(Wire.decode(TrackpadGesture.self, from: Data(#"{"gesture":"spread","fingers":4,"phase":"began"}"#.utf8)) == TrackpadGesture(gesture: "spread", fingers: 4),
+      "unknown keys are skipped (a later generation's fields)")
+check(Wire.decode(TrackpadGesture.self, from: Data(#"{"gesture":"rotate"}"#.utf8))?.gesture == "rotate", "a later name decodes as a string")
+check(Wire.decode(TrackpadGesture.self, from: Data(#"{"fingers":3}"#.utf8)) == nil, "no name: no gesture")
+check(Wire.decode(TrackpadGesture.self, from: Data(#"{"gesture":3}"#.utf8)) == nil, "a number as the name does not decode")
+check(Wire.decode(TrackpadGesture.self, from: Data(#"{"gesture":"swipeUp","fingers":"3"}"#.utf8)) == nil, "a string as the count does not decode")
+let takes = WindowList(macName: "Mac mini", windows: [], active: .desktop, launchID: "L", hostVersion: "0.5", protocol: 1, gestures: TrackpadGesture.generation)
+check(json(takes).contains(#""gestures":1"#), "a list from a host that takes them says gestures 1: \(json(takes))")
+check(!json(list).contains("gestures"), "a list without them leaves the key out: \(json(list))")
+check(decodedOld != nil && decodedOld?.gestures == nil, "an older host's list decodes, gestures nil")
+check(Wire.decode(WindowList.self, from: Wire.encode(takes))?.gestures == 1, "gestures round-trips")
+check(StreamMessageKind.gesture.rawValue == 28 && StreamMessageKind(rawValue: 28) == .gesture, "kind 28 is gesture")
+check(StreamMessageKind(rawValue: 27) == .fetchMenu && StreamMessageKind(rawValue: 43) == .audio, "27 is the menus' fetch, 43 the Mac's sound")
+// Kind 50, CursorKind: whether the cursor of the kind 14 after it is a standard one (Viewport.swift). 50, not the 46 it
+// was written with: 46 is held for the camera, 48 for the microphone, 49 for files.
+check(StreamMessageKind.cursorKind.rawValue == 50 && StreamMessageKind(rawValue: 50) == .cursorKind, "kind 50 is cursorKind")
+check(String(decoding: Wire.encode(CursorKind(standard: false)), as: UTF8.self) == #"{"standard":false}"#, "an app's own cursor: {\"standard\":false}")
+check(Wire.decode(CursorKind.self, from: Data(#"{"standard":true,"later":1}"#.utf8)) == CursorKind(standard: true), "a later field is skipped")
+check(Wire.decode(CursorKind.self, from: Data("{}".utf8)) == CursorKind(standard: nil), "an empty one decodes, standard nil")
+let gestureMessage = StreamMessage(kind: .gesture, timestamp: 1, isKeyframe: false, payload: Wire.encode(gesture)).serialized()
+check(StreamMessage.parseHeader(gestureMessage)?.kind == .gesture, "the gesture's header parses")
+check(gestureMessage.count == StreamMessage.headerLength + Wire.encode(gesture).count, "one header, then the JSON")
+// The Mac's sound (docs/audio-plan.md §3.4, H3's wire cases): the hello's codecs, AudioFormat, Send
+// Audio in kinds 16 and 17, the audio note and ClientStats' two fields, every one optional, and the
+// older payloads decoding the newer JSON (each `Old…` below is the type as it was before the sound).
+struct OldHello: Codable, Equatable { var appVersion: String?; var build: String?; var `protocol`: Int?; var device: String? }
+struct OldStreamSettings: Codable, Equatable {
+    var maxFPS: Int; var bitrate: Int; var captureScale: Double; var prioritizeSpeed: Bool; var virtualDisplay: Bool; var directWireless: Bool?
+}
+struct OldClientStats: Codable, Equatable {
+    var fps: Int; var frameAgeMs: Int; var rttMs: Int; var device: String; var frameAgeMaxMs: Int?; var rttMaxMs: Int?
+}
+struct OldChange: Codable, Equatable {
+    var token: Int?; var maxFPS: Int?; var bitrate: Int?; var captureScale: Double?; var prioritizeSpeed: Bool?; var virtualDisplay: Bool?; var directWireless: Bool?
+}
+let soundHello = Hello(appVersion: "0.6", build: "7", protocol: 1, device: "iPad (iPad14,1)", audio: AudioCodec.devicePlays)
+check(json(soundHello) == #"{"appVersion":"0.6","audio":["aac-eld"],"build":"7","device":"iPad (iPad14,1)","protocol":1}"#,
+      "the hello lists its codecs under \"audio\": \(json(soundHello))")
+check(Wire.decode(Hello.self, from: Wire.encode(soundHello)) == soundHello, "a hello with codecs round-trips")
+check(json(Hello(appVersion: "1.0")) == #"{"appVersion":"1.0"}"#, "a hello without codecs has no audio key (a device that plays no sound)")
+check(Wire.decode(Hello.self, from: Data(#"{"audio":["opus","aac-eld"],"later":1}"#.utf8))?.audio == ["opus", "aac-eld"],
+      "the codecs decode in the device's order, unknown keys skipped")
+check(Wire.decode(Hello.self, from: Data(#"{"audio":"aac-eld"}"#.utf8)) == nil, "codecs as one string do not decode")
+check(Wire.decode(OldHello.self, from: Wire.encode(soundHello)) == OldHello(appVersion: "0.6", build: "7", protocol: 1, device: "iPad (iPad14,1)"),
+      "an older host reads the new hello and skips its codecs")
+check(Wire.decode(Hello.self, from: Data(#"{"appVersion":"1.0","build":"42","protocol":1,"device":"iPad"}"#.utf8))?.audio == nil,
+      "an older device's hello: no codecs")
+var compactHello = hello
+compactHello.compactQuality = 1
+check(Wire.decode(Hello.self, from: Wire.encode(compactHello))?.compactQuality == 1 &&
+      Wire.decode(OldHello.self, from: Wire.encode(compactHello)) == Wire.decode(OldHello.self, from: Wire.encode(hello)),
+      "Compact capability round-trips and older hosts skip it")
+check(Wire.decode(Hello.self, from: Wire.encode(hello))?.compactQuality == nil,
+      "an older viewer does not opt in to Compact")
+
+// The host's pick: the first of the device's list (best first) that the host makes.
+check(AudioCodec.choose(offered: nil) == nil, "choose: no list (an older device), no sound")
+check(AudioCodec.choose(offered: []) == nil, "choose: an empty list, no sound")
+check(AudioCodec.choose(offered: ["opus"]) == nil, "choose: nothing this host makes, no sound")
+check(AudioCodec.choose(offered: ["aac-eld"]) == "aac-eld", "choose: aac-eld")
+check(AudioCodec.choose(offered: ["opus", "aac-eld"]) == "aac-eld", "choose: past a codec this host does not make")
+check(AudioCodec.choose(offered: ["AAC-ELD", "aac-eld "]) == nil, "choose: names are exact (no case folding, no trimming)")
+check(AudioCodec.choose(offered: ["opus", "aac-eld"], makes: ["aac-eld", "opus"]) == "opus", "choose: the device's order wins over the host's")
+check(AudioCodec.choose(offered: ["x", "aac-eld", "opus"], makes: ["opus", "aac-eld"]) == "aac-eld", "choose: the first the host makes, not the host's best")
+check(AudioCodec.choose(offered: ["aac-eld"], makes: []) == nil, "choose: a host that makes nothing sends nothing")
+check(AudioCodec.hostMakes == ["aac-eld"] && AudioCodec.devicePlays == ["aac-eld"] && AudioCodec.aacELD == "aac-eld", "the codec's name")
+// AudioFormat: every field, none, and a later host's.
+let format = AudioFormat(codec: "aac-eld", sampleRate: 48000, channels: 2, framesPerPacket: 480, primingFrames: 240, bitrate: 128_000,
+                         epoch: 3, cookie: Data([0xF8, 0xF0, 0x21, 0x2C, 0x00]), source: AudioFormat.sourceApp, app: "Safari")
+check(json(format) == #"{"app":"Safari","bitrate":128000,"channels":2,"codec":"aac-eld","cookie":"+PAhLAA=","epoch":3,"framesPerPacket":480,"primingFrames":240,"sampleRate":48000,"source":"app"}"#,
+      "AudioFormat's keys, the cookie in base64: \(json(format))")
+check(Wire.decode(AudioFormat.self, from: Wire.encode(format)) == format, "AudioFormat round-trips")
+check(Wire.decode(AudioFormat.self, from: Data("{}".utf8)) == AudioFormat() && json(AudioFormat()) == "{}", "{} is an AudioFormat with nothing in it")
+check(Wire.decode(AudioFormat.self, from: Data(#"{"codec":"opus","v":2,"channels":6}"#.utf8)) == AudioFormat(codec: "opus", channels: 6),
+      "a later host's format: unknown keys skipped, an unknown codec kept as its string")
+check(Wire.decode(AudioFormat.self, from: Data(#"{"cookie":"not base64!"}"#.utf8)) == nil, "a cookie that is not base64 does not decode")
+check([AudioFormat.sourceApp, AudioFormat.sourceDesktop, AudioFormat.sourceTest] == ["app", "desktop", "test"], "the source's words")
+// Send Audio (kind 16's settings, kind 17's change) and the audio note.
+let withSound = StreamSettings(maxFPS: 120, bitrate: 15_000_000, captureScale: 2, prioritizeSpeed: false, virtualDisplay: false,
+                               directWireless: false, sendAudio: true)
+check(json(withSound).contains(#""sendAudio":true"#) && Wire.decode(StreamSettings.self, from: Wire.encode(withSound)) == withSound,
+      "StreamSettings carries sendAudio and round-trips")
+let noSound = StreamSettings(maxFPS: 120, bitrate: 15_000_000, captureScale: 2, prioritizeSpeed: false, virtualDisplay: false,
+                             directWireless: false, sendAudio: nil)
+check(!json(noSound).contains("sendAudio"), "a host without sound leaves sendAudio out")
+check(Wire.decode(OldStreamSettings.self, from: Wire.encode(withSound))
+      == OldStreamSettings(maxFPS: 120, bitrate: 15_000_000, captureScale: 2, prioritizeSpeed: false, virtualDisplay: false, directWireless: false),
+      "an older device reads the new settings and skips sendAudio")
+check(Wire.decode(StreamSettings.self, from: Data(#"{"maxFPS":60,"bitrate":8000000,"captureScale":1,"prioritizeSpeed":true,"virtualDisplay":false,"directWireless":true}"#.utf8))?.sendAudio == nil,
+      "an older host's settings: sendAudio nil (no row)")
+check(HostSettingsChange(sendAudio: true).isEmpty == false && HostSettingsChange(token: 3).isEmpty && HostSettingsChange(sendAudio: false).isEmpty == false,
+      "a change with only sendAudio is not empty")
+check(HostSettingsChange(sendAudio: true).applied(to: noSound).sendAudio == true
+      && HostSettingsChange(sendAudio: false).applied(to: withSound).sendAudio == false
+      && HostSettingsChange(maxFPS: 60).applied(to: withSound).sendAudio == true,
+      "applied(to:) lays sendAudio over the settings and keeps it when the change has none")
+check(json(HostSettingsChange(token: 4, sendAudio: true)) == #"{"sendAudio":true,"token":4}"#, "kind 17 with Send Audio: \(json(HostSettingsChange(token: 4, sendAudio: true)))")
+check(Wire.decode(OldChange.self, from: Wire.encode(HostSettingsChange(token: 4, sendAudio: true))) == OldChange(token: 4),
+      "an older host reads a Send Audio change as an empty one")
+let noted = HostSettingsState(settings: withSound, persistent: true, virtualDisplayAvailable: true, softwareEncoder: false,
+                              audioNote: "Couldn’t capture the sound of Safari: it did not start within 2 s.")
+check(Wire.decode(HostSettingsState.self, from: Wire.encode(noted))?.audioNote == "Couldn’t capture the sound of Safari: it did not start within 2 s.",
+      "kind 16's audio note round-trips")
+check(!json(HostSettingsState(settings: withSound, persistent: true, virtualDisplayAvailable: true, softwareEncoder: false)).contains("audioNote"),
+      "no note, no key")
+// Kind 16's sessionPaired (2026-10-29, the security scan's finding 8): whether this session's key is on
+// the Mac's trust list, the one kind of session a host takes Direct Wireless from. Optional both ways:
+// an older host leaves it out (nil: the device's switch works as before), an older device skips it.
+struct OldState: Codable, Equatable { var settings: OldStreamSettings; var persistent: Bool; var virtualDisplayAvailable: Bool; var softwareEncoder: Bool }
+for paired in [false, true] {
+    let state = HostSettingsState(settings: withSound, persistent: true, virtualDisplayAvailable: true, softwareEncoder: false,
+                                  sessionPaired: paired)
+    check(json(state).contains(#""sessionPaired":\#(paired)"#) && Wire.decode(HostSettingsState.self, from: Wire.encode(state)) == state,
+          "kind 16 carries sessionPaired \(paired) and round-trips")
+    check(Wire.decode(OldState.self, from: Wire.encode(state))
+          == OldState(settings: OldStreamSettings(maxFPS: 120, bitrate: 15_000_000, captureScale: 2, prioritizeSpeed: false, virtualDisplay: false,
+                                                  directWireless: false),
+                      persistent: true, virtualDisplayAvailable: true, softwareEncoder: false),
+          "an older device reads it and skips sessionPaired \(paired)")
+}
+check(!json(HostSettingsState(settings: withSound, persistent: true, virtualDisplayAvailable: true, softwareEncoder: false)).contains("sessionPaired"),
+      "a state without it has no sessionPaired key")
+check(Wire.decode(HostSettingsState.self, from: Data(#"{"settings":{"maxFPS":60,"bitrate":8000000,"captureScale":1,"prioritizeSpeed":true,"virtualDisplay":false,"directWireless":true},"persistent":true,"virtualDisplayAvailable":true,"softwareEncoder":false}"#.utf8))?.sessionPaired == nil,
+      "an older host's state: sessionPaired nil")
+// ClientStats' two fields.
+let heard = ClientStats(fps: 60, frameAgeMs: 9, rttMs: 7, device: "iPad", frameAgeMaxMs: 20, rttMaxMs: 11, audioBehindMs: 42, audioLate: 3)
+check(Wire.decode(ClientStats.self, from: Wire.encode(heard)) == heard && json(heard).contains(#""audioBehindMs":42"#) && json(heard).contains(#""audioLate":3"#),
+      "ClientStats carries audioBehindMs and audioLate")
+check(Wire.decode(OldClientStats.self, from: Wire.encode(heard))
+      == OldClientStats(fps: 60, frameAgeMs: 9, rttMs: 7, device: "iPad", frameAgeMaxMs: 20, rttMaxMs: 11),
+      "an older host reads the new stats and skips the sound's")
+let quiet = ClientStats(fps: 60, frameAgeMs: 9, rttMs: 7, device: "iPad")
+check(!json(quiet).contains("audio") && Wire.decode(ClientStats.self, from: Wire.encode(quiet))?.audioLate == nil,
+      "a device that played no sound sends neither")
+// Kind 43.
+check(StreamMessageKind.audio.rawValue == 43 && StreamMessageKind(rawValue: 43) == .audio, "kind 43 is audio")
+check(StreamMessageKind(rawValue: 29) == nil && StreamMessageKind(rawValue: 42) == nil && StreamMessageKind(rawValue: 44) == .keyframeRequest,
+      "kinds 29 and 42 (#66's) are not this build's, and 44 is the keyframe request (32, #78's, is the clipboard: below)")
+
+// Kind 32, the clipboard (docs/clipboard-plan.md), and the window list's `clipboard`: additive both
+// ways. A host says it in its list, a device sends kind 32 only then, and an older peer skips the kind.
+let shares = WindowList(macName: "Mac mini", windows: [], active: .desktop, launchID: "L", hostVersion: "0.6", protocol: 1,
+                        gestures: TrackpadGesture.generation, clipboard: ClipboardPolicy.generation)
+check(json(shares).contains(#""clipboard":2"#) && json(shares).contains(#""gestures":1"#), "a list from a host that shares the clipboard says clipboard 2 (images too): \(json(shares))")
+check((shares.clipboard ?? 0) >= 1, "a device of generation 1 (its rule: clipboard 1 or more) still takes the text, and subscribes with {}, which the host answers with text alone")
+check(!json(takes).contains("clipboard") && !json(list).contains("clipboard"), "a list without it leaves the key out")
+check(decodedOld != nil && decodedOld?.clipboard == nil, "an older host's list decodes, clipboard nil")
+check(Wire.decode(WindowList.self, from: Wire.encode(shares)).map { $0.clipboard == 2 && $0.gestures == 1 } == true, "clipboard round-trips beside gestures")
+check(StreamMessageKind.clipboard.rawValue == 32 && StreamMessageKind(rawValue: 32) == .clipboard, "kind 32 is the clipboard")
+check([29, 30, 31, 33].allSatisfy { StreamMessageKind(rawValue: $0) == nil }, "29, 30, 31 and 33 not this build's")
+let clip = Clipboard(text: "Hello")
+check(json(clip) == #"{"text":"Hello"}"# && json(Clipboard()) == "{}" && json(Clipboard(stop: true)) == #"{"stop":true}"#, "kind 32's keys: \(json(clip))")
+check(Wire.decode(Clipboard.self, from: Data(#"{"text":"a","image":"AQID","later":1}"#.utf8)) == Clipboard(text: "a", image: Data([1, 2, 3])),
+      "pull request #66's shape decodes here, unknown keys skipped")
+let clipboardMessage = StreamMessage(kind: .clipboard, timestamp: 1, isKeyframe: false, payload: Wire.encode(clip)).serialized()
+check(StreamMessage.parseHeader(clipboardMessage)?.kind == .clipboard && clipboardMessage.count == StreamMessage.headerLength + Wire.encode(clip).count,
+      "the clipboard's header parses, then the JSON")
+// Kind 45, the Apple Pencil as a pen (docs/pencil-pressure-plan.md §3), and the window list's
+// `pencil`: additive both ways.
+check(PenInput.phases == ["hover", "down", "move", "up", "cancel", "leave"], "the six phases, in order: \(PenInput.phases)")
+check(Set(PenInput.phases).count == 6, "the six phases are distinct")
+check(PenInput.generation == 1 && PenInput.maxSamples == 32, "pencil 1: the six; 32 samples a message")
+let penSample = PenSample(x: 0.512344, y: 0.4, p: 0.42, alt: 1.05, az: 0.3, t: 4.2)
+let penMove = PenInput(phase: PenInput.move, samples: [penSample, PenSample(x: 0.52, y: 0.4, p: 0.5)])
+check(json(penMove) == #"{"phase":"move","samples":[{"alt":1.05,"az":0.3,"p":0.42,"t":4.2,"x":0.51234,"y":0.4},{"p":0.5,"x":0.52,"y":0.4}]}"#,
+      "a move's keys, a position at 5 places, nil fields left out: \(json(penMove))")
+check(json(PenInput(phase: PenInput.leave)) == #"{"phase":"leave"}"#, "a leave: its phase alone")
+check(json(PenSample(x: 0.123456789, y: 0.987654321, p: 0.123456, alt: 1.234567, az: -2.345678, t: 4.16)) == #"{"alt":1.2346,"az":-2.3457,"p":0.1235,"t":4.2,"x":0.12346,"y":0.98765}"#,
+      "rounded: a position to 5 places, pressure and angles to 4, a time to 1")
+check(Wire.decode(PenInput.self, from: Wire.encode(penMove)) == penMove, "a move round-trips")
+check(Wire.decode(PenInput.self, from: Data(#"{"phase":"move","samples":[{"x":0.5,"y":0.5,"p":0.3,"roll":1.2}],"pencil":"pro"}"#.utf8))
+      == PenInput(phase: "move", samples: [PenSample(x: 0.5, y: 0.5, p: 0.3)]), "unknown keys are skipped (a later Pencil's fields)")
+check(Wire.decode(PenInput.self, from: Data(#"{"phase":"squeeze"}"#.utf8))?.phase == "squeeze", "a later phase decodes as a string")
+check(Wire.decode(PenInput.self, from: Data(#"{"samples":[]}"#.utf8)) == nil, "no phase: no message")
+check(Wire.decode(PenInput.self, from: Data(#"{"phase":3}"#.utf8)) == nil, "a number as the phase does not decode")
+check(Wire.decode(PenInput.self, from: Data(#"{"phase":"down","samples":[{"x":0.5}]}"#.utf8)) == nil, "a sample without y does not decode")
+check(Wire.decode(PenInput.self, from: Data(#"{"phase":"down","samples":[{"x":0.5,"y":0.5,"p":"hard"}]}"#.utf8)) == nil, "a string as the pressure does not decode")
+// What a host acts on (`checked`).
+let one = [PenSample(x: 0.5, y: 0.5, p: 0.3)]
+for phase in [PenInput.hover, PenInput.down, PenInput.up] {
+    check(PenInput(phase: phase, samples: one).checked() == PenInput(phase: phase, samples: one), "\(phase) with one sample: taken")
+    check(PenInput(phase: phase).checked() == nil && PenInput(phase: phase, samples: []).checked() == nil, "\(phase) without a sample: skipped")
+    check(PenInput(phase: phase, samples: one + one).checked() == nil, "\(phase) with two samples: skipped")
+}
+check(PenInput(phase: PenInput.move, samples: one + one + one).checked()?.samples?.count == 3, "a move with three samples: taken")
+check(PenInput(phase: PenInput.move).checked() == nil, "a move without samples: skipped")
+check(PenInput(phase: PenInput.move, samples: Array(repeating: one[0], count: 32)).checked()?.samples?.count == 32, "32 samples: taken")
+check(PenInput(phase: PenInput.move, samples: Array(repeating: one[0], count: 33)).checked() == nil, "33 samples: skipped")
+check(PenInput(phase: PenInput.cancel).checked() == PenInput(phase: PenInput.cancel), "a cancel without a sample: taken")
+check(PenInput(phase: PenInput.cancel, samples: one).checked() == PenInput(phase: PenInput.cancel, samples: one), "a cancel with one: taken")
+check(PenInput(phase: PenInput.cancel, samples: one + one).checked() == nil, "a cancel with two: skipped")
+check(PenInput(phase: PenInput.leave, samples: one).checked() == PenInput(phase: PenInput.leave), "a leave: taken, its samples dropped")
+check(PenInput(phase: PenInput.leave, samples: Array(repeating: one[0], count: 33)).checked() == nil, "a leave with 33 samples: skipped")
+check(PenInput(phase: "squeeze", samples: one).checked() == nil, "a phase this build does not know: skipped")
+var wild = PenSample(x: 0.5, y: 0.5)
+wild.p = 1.7; wild.alt = 3; wild.az = 9; wild.t = -4
+check(wild.checked() == { var s = PenSample(x: 0.5, y: 0.5); s.p = 1; s.alt = .pi / 2; s.az = 9; s.t = 0; return s }(),
+      "pressure clamped to 1, altitude to π/2, a negative time to 0, the azimuth left")
+wild.p = -0.2; wild.alt = -1
+check(wild.checked()?.p == 0 && wild.checked()?.alt == 0, "pressure and altitude clamped to 0")
+check(PenSample(x: 1.4, y: -0.2).checked() == PenSample(x: 1.4, y: -0.2), "a position off the frame is passed on")
+for bad in [Double.nan, .infinity, -.infinity] {
+    var s = PenSample(x: 0.5, y: 0.5, p: 0.5)
+    s.x = bad; check(s.checked() == nil, "x \(bad): no sample")
+    s.x = 0.5; s.p = bad; check(s.checked() == nil, "pressure \(bad): no sample")
+    s.p = 0.5; s.az = bad; check(s.checked() == nil, "azimuth \(bad): no sample")
+    check(PenInput(phase: PenInput.move, samples: one + [s]).checked() == nil, "one bad sample: the message is skipped")
+}
+let withPencil = WindowList(macName: "Mac mini", windows: [], active: .desktop, launchID: "L", hostVersion: "0.6", protocol: 1,
+                            gestures: TrackpadGesture.generation, pencil: PenInput.generation)
+check(json(withPencil).contains(#""pencil":1"#), "a list from a host that takes the Pencil says pencil 1: \(json(withPencil))")
+check(!json(list).contains("pencil") && !json(takes).contains("pencil"), "a list without it leaves the key out")
+check(decodedOld != nil && decodedOld?.pencil == nil, "an older host's list decodes, pencil nil")
+check(Wire.decode(WindowList.self, from: Wire.encode(withPencil))?.pencil == 1 && Wire.decode(WindowList.self, from: Wire.encode(withPencil))?.gestures == 1,
+      "pencil round-trips, beside gestures")
+check(StreamMessageKind.pen.rawValue == 45 && StreamMessageKind(rawValue: 45) == .pen, "kind 45 is pen")
+check([46, 49, 51].allSatisfy { StreamMessageKind(rawValue: $0) == nil },
+      "46, 49 (held for the camera and files) and 51 not this build's (48 is AppShare's microphone)")
+let penMessage = StreamMessage(kind: .pen, timestamp: 1, isKeyframe: false, payload: Wire.encode(penMove)).serialized()
+check(StreamMessage.parseHeader(penMessage)?.kind == .pen, "the pen's header parses")
+check(penMessage.first == 45 && penMessage.count == StreamMessage.headerLength + Wire.encode(penMove).count, "kind 45 first, one header, then the JSON")
+
+// The window list's `keyRepeat` (#162's letters): a host that repeats a device's held key says 1 (set after
+// the initializer, whose parameters stay as they were), and a device sends it a hardware keyboard's
+// characters as keys only then. Additive: an older host's list decodes with it nil, and an older device's
+// reader skips the key.
+var repeats = shares
+repeats.keyRepeat = 1
+check(json(repeats).contains(#""keyRepeat":1"#), "a list from a host that repeats held keys says keyRepeat 1: \(json(repeats))")
+check(!json(shares).contains("keyRepeat") && !json(list).contains("keyRepeat") && shares.keyRepeat == nil,
+      "a list without it (the initializer's) leaves the key out")
+check(decodedOld != nil && decodedOld?.keyRepeat == nil, "an older host's list decodes, keyRepeat nil")
+check(Wire.decode(WindowList.self, from: Wire.encode(repeats)).map { $0.keyRepeat == 1 && $0.clipboard == 2 && $0.gestures == 1 } == true,
+      "keyRepeat round-trips beside clipboard and gestures")
+struct ReaderBefore: Decodable { var macName: String; var gestures: Int?; var clipboard: Int? }
+check(Wire.decode(ReaderBefore.self, from: Wire.encode(repeats)).map { $0.macName == "Mac mini" && $0.clipboard == 2 } == true,
+      "a reader from before it skips keyRepeat")
+
+// The window list's `desktopDisplays` and `desktopDisplay` (#91's tapping method), and kind 47: a host with
+// two displays or more says how many and which the Desktop streams, and a device sends kind 47 (empty) for
+// the next only then. Additive: an older host's list decodes with both nil, an older reader skips the keys,
+// and an older host skips the kind.
+var displays = repeats
+displays.desktopDisplays = 2
+displays.desktopDisplay = 1
+check(json(displays).contains(#""desktopDisplays":2"#) && json(displays).contains(#""desktopDisplay":1"#),
+      "a list from a host with two displays says desktopDisplays 2 and desktopDisplay 1: \(json(displays))")
+check(!json(repeats).contains("desktopDisplay") && repeats.desktopDisplays == nil && repeats.desktopDisplay == nil,
+      "a list without them (the initializer's) leaves the keys out")
+check(decodedOld != nil && decodedOld?.desktopDisplays == nil && decodedOld?.desktopDisplay == nil, "an older host's list decodes, both nil")
+check(Wire.decode(WindowList.self, from: Wire.encode(displays)).map { $0.desktopDisplays == 2 && $0.desktopDisplay == 1 && $0.keyRepeat == 1 } == true,
+      "desktopDisplays and desktopDisplay round-trip beside keyRepeat")
+check(Wire.decode(ReaderBefore.self, from: Wire.encode(displays)).map { $0.macName == "Mac mini" && $0.clipboard == 2 } == true,
+      "a reader from before them skips desktopDisplays and desktopDisplay")
+// Their names (docs/virtual-desktop-plan.md phase 1, PR #296's field): VoiceOver's "Display 2 of 3, DELL
+// U2723QE". Additive as the two: left out when nil, nil from an older host, skipped by an older reader.
+var named = displays
+named.desktopDisplayNames = ["Built-in Retina Display", "DELL U2723QE"]
+check(json(named).contains(#""desktopDisplayNames":["Built-in Retina Display","DELL U2723QE"]"#),
+      "a list with the stops' names says them in order: \(json(named))")
+check(!json(displays).contains("desktopDisplayNames") && displays.desktopDisplayNames == nil, "a list without names leaves the key out")
+check(decodedOld != nil && decodedOld?.desktopDisplayNames == nil, "an older host's list decodes, the names nil")
+check(Wire.decode(WindowList.self, from: Wire.encode(named)).map {
+          $0.desktopDisplayNames == ["Built-in Retina Display", "DELL U2723QE"] && $0.desktopDisplays == 2 && $0.desktopDisplay == 1
+      } == true, "the names round-trip beside desktopDisplays and desktopDisplay")
+struct ReaderOf173: Decodable { var macName: String; var desktopDisplays: Int?; var desktopDisplay: Int? }
+check(Wire.decode(ReaderOf173.self, from: Wire.encode(named)).map { $0.desktopDisplays == 2 && $0.desktopDisplay == 1 } == true,
+      "a reader of #173's two fields alone skips the names and reads the two")
+check(Wire.decode(ReaderBefore.self, from: Wire.encode(named)).map { $0.macName == "Mac mini" && $0.clipboard == 2 } == true,
+      "a reader from before them skips all three")
+check(StreamMessageKind.nextDisplay.rawValue == 47 && StreamMessageKind(rawValue: 47) == .nextDisplay, "kind 47 is the next display")
+check(StreamMessageKind(rawValue: 45) == .pen && StreamMessageKind(rawValue: 46) == nil,
+      "45 the Pencil's, 46 not this build's (held for the camera)")
+// Kind 48, the device's microphone (Microphone.swift, docs/microphone-plan.md §4): its number, the window list's
+// `microphone` and kind 16's `microphone`, which an older reader skips. The rest of its wire is the microphone
+// check's.
+check(StreamMessageKind.microphone.rawValue == 48 && StreamMessageKind(rawValue: 48) == .microphone, "kind 48 is the microphone")
+let micMessage = MicrophoneMessage.message(.end, now: 2)?.serialized() ?? Data()
+check(StreamMessage.parseHeader(micMessage).map { $0.kind == .microphone && $0.payloadLength == 1 } == true
+      && micMessage.first == 48 && micMessage.last == MicrophoneMessage.typeEnd, "a kind 48 end: its header and its one byte")
+var micList = WindowList(macName: "Mac mini", windows: [], active: .desktop)
+micList.microphone = MicrophoneCodec.generation
+check(Wire.decode(ReaderBefore.self, from: Wire.encode(micList)).map { $0.macName == "Mac mini" } == true, "a reader from before skips the list's microphone")
+check(Wire.decode(WindowList.self, from: Wire.encode(micList))?.microphone == 1, "the list's microphone round-trips")
+let nextMessage = StreamMessage(kind: .nextDisplay, timestamp: 1, isKeyframe: false, payload: Data()).serialized()
+check(StreamMessage.parseHeader(nextMessage).map { $0.kind == .nextDisplay && $0.payloadLength == 0 } == true
+      && nextMessage[nextMessage.startIndex] == 47, "kind 47's header parses, its payload empty")
+
+var creditedReader = ViewerCreditReader(hostTime: 1_000, now: 10)
+let shownPicture = StreamHeader(kind: .frame, timestamp: 1_000, isKeyframe: true, payloadLength: 100)
+_ = creditedReader.allowsFrame(shownPicture, now: 10)
+let delayedPicture = StreamHeader(kind: .frame, timestamp: 1_001, isKeyframe: true, payloadLength: 100)
+let freshDelta = StreamHeader(kind: .frame, timestamp: 1_013, isKeyframe: false, payloadLength: 40)
+let freshKey = StreamHeader(kind: .frame, timestamp: 1_013, isKeyframe: true, payloadLength: 120)
+creditedReader.receivedBytes(14, now: 23.2)
+creditedReader.receivedBytes(100, now: 23.2)
+let rejectedStale = !creditedReader.allowsFrame(delayedPicture, now: 23.2)
+let rejectedDelta = !creditedReader.allowsFrame(freshDelta, now: 23.2)
+check(rejectedStale && rejectedDelta && !creditedReader.allowsFrame(delayedPicture, now: 23.2)
+      && creditedReader.allowsFrame(freshKey, now: 23.2)
+      && creditedReader.offset == 114 && creditedReader.acknowledgement(now: 23.2)?.last == 114,
+      "a paused reader acknowledges discarded bytes and presents only from a fresh keyframe")
+
+// Recording the stream (#284, docs/recording-plan.md): a device's stats say `recording` true while it records,
+// and a host that shows it says `recordings` 1 in its window list. Display only, and additive both ways: a
+// device that is not recording leaves the key out (never false), a host before it skips the key, a device
+// before it sends none, and a reader from before the list's field skips it. No new kind.
+let recordingStats = ClientStats(fps: 60, frameAgeMs: 9, rttMs: 7, device: "iPad", frameAgeMaxMs: 20, rttMaxMs: 11,
+                                 audioBehindMs: 42, audioLate: 3, recording: true)
+check(json(recordingStats).contains(#""recording":true"#) && Wire.decode(ClientStats.self, from: Wire.encode(recordingStats)) == recordingStats,
+      "ClientStats carries recording true and round-trips: \(json(recordingStats))")
+check(heard.recording == nil && quiet.recording == nil && !json(heard).contains("recording") && !json(quiet).contains("recording"),
+      "stats without it (the initializer's) leave the key out")
+check(Wire.decode(OldClientStats.self, from: Wire.encode(recordingStats))
+      == OldClientStats(fps: 60, frameAgeMs: 9, rttMs: 7, device: "iPad", frameAgeMaxMs: 20, rttMaxMs: 11),
+      "a host from before the sound reads the stats and skips recording")
+struct StatsBefore: Decodable, Equatable { var fps: Int; var device: String; var audioBehindMs: Int?; var audioLate: Int? }
+check(Wire.decode(StatsBefore.self, from: Wire.encode(recordingStats)) == StatsBefore(fps: 60, device: "iPad", audioBehindMs: 42, audioLate: 3),
+      "a host from before recording (with the sound's fields) reads them and skips recording")
+check(Wire.decode(ClientStats.self, from: Data(#"{"fps":60,"frameAgeMs":9,"rttMs":7,"device":"iPad","audioLate":0}"#.utf8)).map { $0.recording == nil } == true,
+      "an older device's stats decode, recording nil")
+check(ClientStats(fps: 1, frameAgeMs: 1, rttMs: 1, device: "d", recording: true).recording == true
+      && ClientStats(fps: 1, frameAgeMs: 1, rttMs: 1, device: "d", recording: nil).recording == nil,
+      "the initializer keeps what it is given")
+var records = named
+records.recordings = 1
+check(json(records).contains(#""recordings":1"#), "a list from a host that shows a device's recording says recordings 1: \(json(records))")
+check(!json(named).contains("recordings") && named.recordings == nil && !json(list).contains("recordings") && list.recordings == nil,
+      "a list without it (the initializer's) leaves the key out")
+check(decodedOld != nil && decodedOld?.recordings == nil, "an older host's list decodes, recordings nil")
+check(Wire.decode(WindowList.self, from: Wire.encode(records)).map {
+          $0.recordings == 1 && $0.keyRepeat == 1 && $0.desktopDisplays == 2 && $0.clipboard == 2
+      } == true, "recordings round-trips beside keyRepeat, the Desktop's stops and the clipboard")
+check(Wire.decode(ReaderBefore.self, from: Wire.encode(records)).map { $0.macName == "Mac mini" && $0.clipboard == 2 } == true,
+      "a reader from before it skips recordings")
+check(Wire.decode(ReaderOf173.self, from: Wire.encode(records)).map { $0.desktopDisplays == 2 && $0.desktopDisplay == 1 } == true,
+      "a reader of 0.6.2's list skips recordings")
+
+// For H4: what cb0ec55's StreamProtocol must read.
+let out = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : nil
+if let out {
+    let payloads: [String: String] = [
+        "goodbyeUpdate": String(decoding: Wire.encode(update), as: UTF8.self),
+        "goodbyeLater": later,
+        "windowList": String(decoding: Wire.encode(list), as: UTF8.self),
+        "helloMessage": helloMessage.base64EncodedString(),
+        "gestureMessage": gestureMessage.base64EncodedString(),
+        "windowListGestures": String(decoding: Wire.encode(takes), as: UTF8.self),
+        "windowListClipboard": String(decoding: Wire.encode(shares), as: UTF8.self),
+        "windowListKeyRepeat": String(decoding: Wire.encode(repeats), as: UTF8.self),
+        "clipboardMessage": clipboardMessage.base64EncodedString(),
+        "penMessage": penMessage.base64EncodedString(),
+        "windowListPencil": String(decoding: Wire.encode(withPencil), as: UTF8.self),
+        "windowListDesktopStops": String(decoding: Wire.encode(named), as: UTF8.self),
+        "nextDisplayMessage": nextMessage.base64EncodedString(),
+        "windowListRecordings": String(decoding: Wire.encode(records), as: UTF8.self),
+        "clientStatsRecording": String(decoding: Wire.encode(recordingStats), as: UTF8.self),
+    ]
+    try! JSONSerialization.data(withJSONObject: payloads, options: [.sortedKeys, .prettyPrinted]).write(to: URL(fileURLWithPath: out))
+}
+print("\(checks) checks, \(failures) failed")
+exit(failures == 0 ? 0 : 1)

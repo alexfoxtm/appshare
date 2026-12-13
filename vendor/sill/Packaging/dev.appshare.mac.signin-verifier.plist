@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.appshare.mac.signin-verifier</string>
+	<key>BundleProgram</key>
+	<string>Contents/Library/HelperTools/dev.appshare.mac.signin-verifier</string>
+	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>dev.appshare.mac</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>dev.appshare.mac.signin-verifier</key>
+		<true/>
+	</dict>
+	<key>ProcessType</key>
+	<string>Background</string>
+</dict>
+</plist>

@@ -1,0 +1,6 @@
+Sources/StreamProtocol/*.swift
+Sources/SillHost/OriginPolicy.swift
+Sources/SillHost/HostIdentity.swift
+Sources/SillHost/HostIdentityStartup.swift
+Sources/SillHost/KeychainIdentityStore.swift
+flags: -package-name sill
