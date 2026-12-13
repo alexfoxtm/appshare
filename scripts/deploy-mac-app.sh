@@ -2,23 +2,28 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/mac-signing.sh"
+# shellcheck source=scripts/build-output.sh
+source "$here/build-output.sh"
 dest=/Applications
 app=
 quit=1
 launch=1
+host_only=0
+force_quit=0
 fail() { printf 'AppShare Mac deploy: %s\n' "$*" >&2; exit 1; }
-usage() { fail "usage: $0 [--dest DIR] [--no-quit] [--no-launch] [APP]"; }
+usage() { fail "usage: $0 [--dest DIR] [--no-quit] [--force-quit] [--no-launch] [--host-only] [APP]"; }
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dest) [[ $# -ge 2 && -n "$2" ]] || usage; dest="$2"; shift ;;
         --no-quit) quit=0 ;;
         --no-launch) launch=0 ;;
+        --host-only) host_only=1 ;;
+        --force-quit) force_quit=1 ;;
         -*) usage ;;
         *) [[ -z "$app" ]] || usage; app="$1" ;;
     esac
     shift
 done
-build_dir=
 lock=
 discard=1
 cleanup() {
@@ -30,22 +35,19 @@ cleanup() {
             printf 'AppShare Mac deploy: preserved the deployment copy in %s\n' "$lock" >&2
         fi
     fi
-    if [[ -n "$build_dir" ]]; then rm -rf "$build_dir"; fi
+    build_output_cleanup
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 if [[ -z "$app" ]]; then
     app="$("$here/build-mac-app.sh")"
-    if [[ "$app" == "$HOME/orca/tmp"/appshare-mac-build.??????/AppShare.app ]]; then
-        build_dir="${app%/AppShare.app}"
-    fi
 fi
 "$here/check-mac-signature.sh" "$app"
 
 # The unsigned iPad app Settings › iPhone & iPad installs, stored outside AppShare.app before the
 # installed app is replaced (a no-op when the iOS inputs did not change). A failure stops the deploy.
-"$here/stage-ipad-app.sh" ||
+[[ "$host_only" == 1 ]] || "$here/stage-ipad-app.sh" ||
     fail "Staging the iPad app failed (scripts/stage-ipad-app.sh); the installed AppShare.app was not replaced."
 
 mkdir -p "$dest"
@@ -63,7 +65,7 @@ staged="$lock/AppShare.app"
 
 if [[ "$quit" == 1 ]]; then
     # Select only the running app at the destination; it may still have the old ad hoc signature.
-    /usr/bin/osascript -l JavaScript - "$mac_bundle_id" "$installed" <<'JXA'
+    /usr/bin/osascript -l JavaScript - "$mac_bundle_id" "$installed" "$force_quit" <<'JXA'
 ObjC.import('AppKit')
 ObjC.bindFunction('getpgid', ['int', ['int']])
 // Read process liveness from the kernel. AppKit's terminated flag needs a run loop to update.
@@ -96,6 +98,7 @@ function run(argv) {
         return true
     }
     if (waitForExit(matches, 10)) return
+    if (argv[2] !== "1") throw Error("AppShare did not quit gracefully; no force quit attempted.")
     const forced = []
     for (const match of matches) {
         const {app, pid} = match
@@ -141,6 +144,22 @@ if ! "$here/check-mac-signature.sh" "$installed"; then
     fi
     discard=1
     fail 'Installed signature check failed. Deployment was rolled back.'
+fi
+if [[ "$had_previous" == 1 ]]; then
+    # Do not discard the previous bundle until a verified copy exists outside
+    # the deploy lock. If retention fails, leave the lock and the previous app.
+    prior_build="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$staged/Contents/Info.plist")"
+    compare_backup() {
+        local candidate="$1" number="$2" before after
+        before="$(/usr/bin/python3 "$here/build-output-receipt.py" "$staged" "$here/.." rollback-candidate "$number")" &&
+            after="$(/usr/bin/python3 "$here/build-output-receipt.py" "$candidate" "$here/.." rollback-candidate "$number")" &&
+            [[ "$before" = "$after" ]]
+    }
+    build_output_begin rollback-candidate || fail "Unable to prepare rollback storage."
+    /usr/bin/ditto "$staged" "$build_scratch/AppShare.app" || fail "Unable to stage previous app."
+    build_output_publish "$build_scratch/AppShare.app" "$prior_build" compare_backup "$here/.." ||
+        fail "Unable to verify retained rollback candidate."
+    printf 'AppShare Mac deploy: previous bundle retained at %s\n' "$build_published" >&2
 fi
 discard=1
 if [[ "$launch" == 1 ]]; then /usr/bin/open "$installed"; fi

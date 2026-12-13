@@ -10,12 +10,14 @@ root="$(cd "$here/.." && pwd)"
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=mac-signing.sh
 source "$here/mac-signing.sh"
+# shellcheck source=scripts/build-output.sh
+source "$here/build-output.sh"
 
 bundle_id="dev.appshare.ipad"
 team="${APPSHARE_IOS_TEAM:-$mac_team}"
 udid="${APPSHARE_IPAD_UDID:-}"
 expected_id="${team}.${bundle_id}"
-build_root="$HOME/orca/tmp/appshare-ipad-build"
+build_root="${TMPDIR:-/tmp}"
 profile_dirs=(
     "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
     "$HOME/Library/MobileDevice/Provisioning Profiles"
@@ -237,9 +239,12 @@ on_exit() {
         rm -rf "$backup"
         backup=""
     fi
+    build_output_cleanup || status=1
     exit "$status"
 }
 trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 if [[ "$fresh" == 1 ]]; then collect_matches; fi
 
@@ -268,8 +273,9 @@ if [[ "$dry" == 1 ]]; then
 fi
 
 build="$(python3 "$root/scripts/next-build-number.py" ipad)"
-mkdir -p "$build_root"
-derived="$(mktemp -d "$build_root/iphoneos-signed-$build.XXXXXX")"
+build_output_begin iphoneos-signed
+derived="$build_scratch/dd"
+mkdir "$derived"
 configure_xcode_command
 net_log="$derived/network.log"
 xcode_log="$derived/xcodebuild.log"
@@ -362,7 +368,13 @@ now_epoch="$(date "+%s")"
 remain=$((expires_epoch - now_epoch))
 days_left="$(awk -v r="$remain" 'BEGIN { printf "%.1f", r / 86400 }')"
 
-printf 'app: %s\n' "$app"
+verify_published_ipad() {
+    /usr/bin/codesign --verify --deep --strict "$1" &&
+        python3 "$root/scripts/check-product-artifacts.py" --ipad "$1" --ipad-build "$2" >&2
+}
+build_output_publish "$app" "$build" verify_published_ipad "$root" "$net_log" "$xcode_log" "$app.dSYM" ||
+    die "verified package could not be published; previous profile retained"
+printf 'app: %s\n' "$build_published"
 printf 'version: %s (%s)\n' "$version" "$build"
 printf 'profile-uuid: %s\n' "$emb_uuid"
 printf 'profile-name: %s\n' "$emb_name"

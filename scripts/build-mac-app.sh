@@ -7,10 +7,13 @@ source "$root/scripts/mac-signing.sh"
 mac_resolve_identity
 version="$(cat "$root/VERSION")"
 
-scratch_root="$HOME/orca/tmp"
-mkdir -p "$scratch_root"
-stage="$(mktemp -d "$scratch_root/appshare-mac-build.XXXXXX")"
-trap 'rm -rf "$stage"' EXIT
+# shellcheck source=scripts/build-output.sh
+source "$root/scripts/build-output.sh"
+build_output_begin mac
+stage="$build_scratch"
+trap build_output_cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 galaxy_apk="${APPSHARE_GALAXY_APK:-}"
 if [[ -n "$galaxy_apk" ]]; then
@@ -28,8 +31,8 @@ fi
 build_number="$(python3 "$root/scripts/next-build-number.py" mac)"
 printf 'Building AppShare Mac %s (%s)\n' "$version" "$build_number" >&2
 "$root/network/build.sh" apple >&2
-swift build --package-path "$source_dir" --scratch-path "$stage/swiftpm" -c release --product SillMenuBar >&2
-swift build --package-path "$source_dir" --scratch-path "$stage/swiftpm" -c release --product SignInVerifierHelper >&2
+swift build --package-path "$source_dir" --scratch-path "$stage/swiftpm" -c release --product SillMenuBar >"$stage/SillMenuBar.log" 2>&1 || { tail -n 80 "$stage/SillMenuBar.log" >&2; exit 1; }
+swift build --package-path "$source_dir" --scratch-path "$stage/swiftpm" -c release --product SignInVerifierHelper >"$stage/SignInVerifierHelper.log" 2>&1 || { tail -n 80 "$stage/SignInVerifierHelper.log" >&2; exit 1; }
 bin="$(swift build --package-path "$source_dir" --scratch-path "$stage/swiftpm" -c release --show-bin-path)"
 
 app="$stage/AppShare.app"
@@ -82,6 +85,11 @@ fi
 entitlements="$stage/AppShareDevelopment.entitlements"
 mac_sign_app "$app" "$entitlements"
 "$root/scripts/check-mac-signature.sh" "$app"
-rm -rf "$iconset" "$icon" "$entitlements"
-trap - EXIT
-printf '%s\n' "$app"
+verify_published_mac() {
+    "$root/scripts/check-mac-signature.sh" "$1" &&
+        python3 "$root/scripts/check-product-artifacts.py" --mac "$1" --mac-build "$2" >&2
+}
+build_output_publish "$app" "$build_number" verify_published_mac "$root" \
+    "$stage/SillMenuBar.log" "$stage/SignInVerifierHelper.log" \
+    "$bin/SillMenuBar.dSYM" "$bin/SignInVerifierHelper.dSYM"
+printf '%s\n' "$build_published"
