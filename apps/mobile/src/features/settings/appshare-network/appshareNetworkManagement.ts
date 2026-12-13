@@ -26,6 +26,43 @@ export const APP_SHARE_ACCOUNT_STATES = [
 
 export type AppShareAccountState = (typeof APP_SHARE_ACCOUNT_STATES)[number];
 
+/** Interface kinds the native side can actually observe. */
+export const APP_SHARE_PATH_INTERFACES = ["wifi", "cellular", "ethernet", "unknown"] as const;
+
+export type AppSharePathInterface = (typeof APP_SHARE_PATH_INTERFACES)[number];
+
+/**
+ * `local` is the direct LAN path to the Mac; `overlay` is the AppShare
+ * Network (embedded) path. `unknown` means native has no live observation.
+ */
+export const APP_SHARE_PATH_KINDS = ["local", "overlay", "unknown"] as const;
+
+export type AppSharePathKind = (typeof APP_SHARE_PATH_KINDS)[number];
+
+/**
+ * What native actually observed about the path in use. Addresses are numeric
+ * LAN literals and are only carried for the local path: the overlay path is
+ * managed by AppShare Network and exposes no address to the app.
+ */
+export interface AppSharePathStatus {
+  readonly kind: AppSharePathKind;
+  readonly interface: AppSharePathInterface;
+  /** This device's LAN address; null unless [kind] is local. */
+  readonly localAddress: string | null;
+  /** The Mac's LAN address; null unless [kind] is local. */
+  readonly peerAddress: string | null;
+  /** The observation predates the current engine generation. */
+  readonly stale: boolean;
+}
+
+const UNKNOWN_APP_SHARE_PATH: AppSharePathStatus = {
+  kind: "unknown",
+  interface: "unknown",
+  localAddress: null,
+  peerAddress: null,
+  stale: false,
+};
+
 export interface AppShareAccountStatus {
   readonly state: AppShareAccountState | null;
   readonly account: string | null;
@@ -42,6 +79,8 @@ export interface AppShareAccountStatus {
   readonly generation: number | null;
   /** Undefined for legacy status, null for a malformed logout record. */
   readonly lastLogout: NativeLogoutOutcome | null | undefined;
+  /** Observed path in use; all-unknown when native reported nothing usable. */
+  readonly path: AppSharePathStatus;
 }
 
 export type AppShareAccountKind = "signed-in" | "signed-out" | "unknown";
@@ -146,6 +185,7 @@ interface ParsedReply {
   readonly generation: number | null;
   readonly logoutOutcome: NativeLogoutOutcome | null;
   readonly lastLogout: NativeLogoutOutcome | null | undefined;
+  readonly path: AppSharePathStatus;
 }
 
 /** Terminal native markers that mean the saved sign-in was removed locally. */
@@ -198,6 +238,54 @@ function optionalGeneration(value: unknown): number | null {
 function parseAccountState(value: unknown): AppShareAccountState | null {
   if (typeof value !== "string") return null;
   return APP_SHARE_ACCOUNT_STATES.find((candidate) => candidate === value) ?? null;
+}
+
+function parsePathInterface(value: unknown): AppSharePathInterface {
+  if (typeof value !== "string") return "unknown";
+  return APP_SHARE_PATH_INTERFACES.find((candidate) => candidate === value) ?? "unknown";
+}
+
+function parsePathKind(value: unknown): AppSharePathKind {
+  if (typeof value !== "string") return "unknown";
+  return APP_SHARE_PATH_KINDS.find((candidate) => candidate === value) ?? "unknown";
+}
+
+/** Strict numeric IPv4/IPv6 literal; no host name, zone, port or token shape. */
+function isNumericAddress(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 45) return false;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
+  if (ipv4) {
+    return ipv4.slice(1).every((part) => {
+      const octet = Number(part);
+      return octet <= 255 && (part === "0" || !part.startsWith("0"));
+    });
+  }
+  // IPv6: hex groups and at most one `::`, no zone, port or embedded IPv4 shorthand.
+  if (!/^[0-9a-fA-F:]+$/.test(value) || !value.includes(":")) return false;
+  if (value.indexOf("::") !== value.lastIndexOf("::")) return false;
+  const groups = value.split(":");
+  if (groups.length > 8) return false;
+  if (!value.includes("::") && groups.length !== 8) return false;
+  return groups.every((group) => group.length <= 4);
+}
+
+/**
+ * The native path projection. Addresses survive only for the local path that
+ * is actually in use; anything malformed becomes an explicit unknown.
+ */
+function parseAppSharePath(value: unknown): AppSharePathStatus {
+  if (!isRecord(value)) return UNKNOWN_APP_SHARE_PATH;
+  const kind = parsePathKind(value.kind);
+  const local = kind === "local";
+  const localAddress = value.localAddress;
+  const peerAddress = value.peerAddress;
+  return {
+    kind,
+    interface: parsePathInterface(value.interface),
+    localAddress: local && isNumericAddress(localAddress) ? localAddress : null,
+    peerAddress: local && isNumericAddress(peerAddress) ? peerAddress : null,
+    stale: value.stale === true,
+  };
 }
 
 function parseRemovalMarker(value: unknown): RemovalMarker | null {
@@ -256,6 +344,7 @@ function parseReply(raw: string): ParsedReply | null {
     generation: optionalGeneration(value.generation),
     logoutOutcome: parseLogoutOutcome(value),
     lastLogout: "lastLogout" in value ? parseLogoutOutcome(value.lastLogout) : undefined,
+    path: parseAppSharePath(value.path),
   };
 }
 
@@ -339,6 +428,7 @@ function statusFromReply(reply: ParsedReply): AppShareAccountStatus {
     signOutFailure: reply.signOutFailure,
     generation: reply.generation,
     lastLogout: reply.lastLogout,
+    path: reply.path,
   };
 }
 

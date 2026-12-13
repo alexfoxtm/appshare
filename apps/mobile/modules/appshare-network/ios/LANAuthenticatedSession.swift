@@ -7,14 +7,28 @@ import Network
 public final class LANAuthenticatedSession: @unchecked Sendable {
     private let connection: NWConnection
     private let authorizedPath: @Sendable (NWPath?) -> Bool
+    /// Observed route facts for the Settings path projection. Display only:
+    /// numeric LAN literals, never a token, name or port.
+    let interfaceKind: String
+    let localAddress: String?
+    let peerAddress: String?
     private let lock = NSLock()
     private var ready = false
     fileprivate(set) var pairingTLS: LANPairing.TLS?
     private var closed = false
     private var unobserve: (@Sendable () -> Void)?
 
-    fileprivate init(connection: NWConnection, authorizedPath: @escaping @Sendable (NWPath?) -> Bool) {
+    fileprivate init(
+        connection: NWConnection,
+        interfaceKind: String = "unknown",
+        localAddress: String? = nil,
+        peerAddress: String? = nil,
+        authorizedPath: @escaping @Sendable (NWPath?) -> Bool
+    ) {
         self.connection = connection
+        self.interfaceKind = interfaceKind
+        self.localAddress = localAddress
+        self.peerAddress = peerAddress
         self.authorizedPath = authorizedPath
     }
 
@@ -169,7 +183,12 @@ enum LANSessionOpener {
         parameters.serviceClass = .interactiveVideo
 
         let connection = NWConnection(to: route.endpoint, using: parameters)
-        let session = LANAuthenticatedSession(connection: connection) { path in
+        let session = LANAuthenticatedSession(
+            connection: connection,
+            interfaceKind: route.interfaceKind,
+            localAddress: route.localAddress,
+            peerAddress: route.peerAddress
+        ) { path in
             ownerIsCurrent() && route.matches(path)
         }
         connection.pathUpdateHandler = { [weak session] path in session?.pathChanged(path) }
@@ -320,6 +339,23 @@ struct LANBoundRoute {
     var isCurrent: Bool {
         !sources.isDisjoint(with: currentSources)
     }
+
+    /// "wifi", "ethernet" or "unknown" for the observed bound interface.
+    var interfaceKind: String {
+        switch interface.type {
+        case .wifi: return "wifi"
+        case .wiredEthernet: return "ethernet"
+        default: return "unknown"
+        }
+    }
+
+    /// First source address on the bound interface, as a numeric literal.
+    var localAddress: String? {
+        sources.compactMap { HomePathAddress.format($0.address) }.sorted().first
+    }
+
+    /// The Mac's numeric LAN address.
+    var peerAddress: String? { HomePathAddress.format(destination) }
 
     func matches(_ path: NWPath?) -> Bool {
         guard let path, path.status == .satisfied,

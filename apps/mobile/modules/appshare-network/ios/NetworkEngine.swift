@@ -252,6 +252,11 @@ enum NetworkEngine {
         } else {
             out["peers"] = [[String: Any]]()
         }
+        // The Home Mirror path in use, exactly as the route decision observed
+        // it. Addresses stay numeric LAN literals and never enter logs.
+        if let path = HomePathStatus.payload(currentGeneration: currentGeneration) {
+            out["path"] = path
+        }
         for key in ["name", "displayName", "selfID", "account", "tailnet"] {
             if let value = reply[key] as? String, isPublicText(value) { out[key] = value }
         }
