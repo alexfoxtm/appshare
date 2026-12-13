@@ -19,6 +19,8 @@ import {
 
 const environment = vi.hoisted(() => ({
   screenReader: true,
+  /** The drawn controls' keyboard-ride offset (the real hook's Animated.Value). */
+  keyboardLift: 0,
   window: { width: 390, height: 844 },
   insets: { top: 0, left: 0, right: 0, bottom: 0 },
   posture: null as {
@@ -108,30 +110,45 @@ function emitNative(event: string, value: unknown) {
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ appearance: { baseFontSize: 16 } }),
 }));
-vi.mock("expo", () => ({
-  requireNativeView:
-    () =>
-    (props: {
-      accessibilityLabel?: string;
-      onViewportChange?: (event: { nativeEvent: Viewport }) => void;
-    }) => {
-      captured.viewport = props.onViewportChange
-        ? (viewport) => props.onViewportChange!({ nativeEvent: viewport })
-        : null;
-      return <div role="img" aria-label={props.accessibilityLabel} />;
-    },
-  requireOptionalNativeModule: () => ({
-    ...native,
-    prepareHomeRoute: async () => owner,
-    releaseRoute: async () => {},
-    connectRoute: async () => {
-      live = true;
-      emitNative("onConnectionStateChanged", connected());
-      emitNative("onSourcesChanged", await native.getSources());
-    },
-    beginRouteFocus: () => "fixture-focus",
-  }),
-}));
+vi.mock("expo", () => {
+  // One stable DOM ref per stage ref: an inline ref would detach/attach every
+  // commit and the zoom handle would remount in a loop.
+  const attached = new WeakMap<(node: unknown) => void, (node: unknown) => void>();
+  return {
+    requireNativeView:
+      () =>
+      (props: {
+        accessibilityLabel?: string;
+        onViewportChange?: (event: { nativeEvent: Viewport }) => void;
+        ref?: RefObject<unknown> | ((node: unknown) => void);
+      }) => {
+        captured.viewport = props.onViewportChange
+          ? (viewport) => props.onViewportChange!({ nativeEvent: viewport })
+          : null;
+        let setRef: ((node: unknown) => void) | undefined;
+        const ref = props.ref;
+        if (typeof ref === "function") {
+          setRef = attached.get(ref);
+          if (!setRef) {
+            setRef = (node) => ref(node);
+            attached.set(ref, setRef);
+          }
+        }
+        return <div role="img" aria-label={props.accessibilityLabel} ref={setRef} />;
+      },
+    requireOptionalNativeModule: () => ({
+      ...native,
+      prepareHomeRoute: async () => owner,
+      releaseRoute: async () => {},
+      connectRoute: async () => {
+        live = true;
+        emitNative("onConnectionStateChanged", connected());
+        emitNative("onSourcesChanged", await native.getSources());
+      },
+      beginRouteFocus: () => "fixture-focus",
+    }),
+  };
+});
 
 vi.mock("react-native", () => {
   const View = ({ children, style }: { children?: ReactNode; style?: unknown }) => (
@@ -276,7 +293,9 @@ vi.mock("../../components/ui/Sheet", () => ({
     return <section role="dialog">{children}</section>;
   },
 }));
-vi.mock("./useMirrorKeyboardLift", () => ({ useMirrorKeyboardLift: () => 0 }));
+vi.mock("./useMirrorKeyboardLift", () => ({
+  useMirrorKeyboardLift: () => environment.keyboardLift,
+}));
 vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
 vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => environment.posture }));
 vi.mock("./MirrorControlCapsule", () => ({
@@ -346,6 +365,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   owner = "fixture-owner";
   captured.viewport = null;
   captured.capsule.onHeight = null;
+  environment.keyboardLift = 0;
   environment.window = options.window ?? { width: 390, height: 844 };
   environment.insets = options.insets ?? { top: 0, left: 0, right: 0, bottom: 0 };
   environment.posture = options.posture ?? null;
@@ -910,6 +930,54 @@ it("keeps the revealed tuck column and the Display card on one side of a book cr
     const width = Number.parseFloat(element.style.width || "0");
     expect(width).toBeGreaterThan(0);
     expect(x + width <= 315 || x >= 323).toBe(true);
+  }
+});
+
+it("anchors the mounted Display card to the visible IME rail, not its origin", async () => {
+  keyboard.visible = true;
+  keyboard.height = 200;
+  try {
+    await using ui = await openPopover({
+      window: { width: 393, height: 852 },
+      insets: { top: 0, bottom: 34, left: 0, right: 0 },
+    });
+    // The picture slot mounts only while sharing; its 900x600 picture leaves
+    // the bottom letterbox band free, so the rail settles there.
+    await act(async () => ui.emit(screens));
+    await ui.press("Studio");
+    await act(async () => ui.share(sharing));
+    // The real lift is -(keyboard - safe bottom): the drawn rail settles at y584.
+    environment.keyboardLift = -(200 - 34);
+    await act(async () => ui.emitViewport({ ...viewport, zoom: 1, isFit: true }));
+    // The share may have closed the card; reopen only if it did.
+    if (ui.card() === null) await ui.press("Open display options");
+    const controls = ui.controls()!;
+    const origin = {
+      x: Number.parseFloat(controls.style.left),
+      y: Number.parseFloat(controls.style.top),
+      width: Number.parseFloat(controls.style.width),
+      height: Number.parseFloat(controls.style.maxHeight),
+    };
+    const ride = Number.parseFloat(
+      /translateY\((-?[\d.]+)px\)/.exec(controls.style.transform)?.[1] ?? "0",
+    );
+    const visibleRail = { ...origin, y: origin.y + ride };
+    // The drawn origin is the keyboard-free base (y750); the person sees y584.
+    expect(origin.y).toBe(750);
+    expect(visibleRail).toEqual({ x: 16.5, y: 584, width: 360, height: 56 });
+    const card = ui.card();
+    expect(card).not.toBeNull();
+    const cardRect = {
+      x: Number.parseFloat(card!.style.left),
+      y: 852 - Number.parseFloat(card!.style.bottom) - Number.parseFloat(card!.style.maxHeight),
+      width: Number.parseFloat(card!.style.width),
+      height: Number.parseFloat(card!.style.maxHeight),
+    };
+    expect(overlaps(cardRect, visibleRail)).toBe(false);
+    expect(cardRect.y + cardRect.height).toBeLessThanOrEqual(852 - 200);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
   }
 });
 
