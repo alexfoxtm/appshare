@@ -630,34 +630,39 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                   self.adaptiveIsCurrent(capture) else { return }
             let ceiling = min(capture.captureFPS, viewerFPS ?? capture.captureFPS)
             let now = ProcessInfo.processInfo.systemUptime
-            if enabled != capture.enabled {
-                if !enabled, let delivery = capture.gate?.boost(now: now, forcePending: true) {
-                    capture.recordGateCounters()
-                    self.deliver(delivery, for: capture)
-                }
-                capture.enabled = enabled
-                capture.fullCadence = fullCadence
-                capture.ceiling = ceiling
-                capture.resetGate()
-                self.stateLock.withLock {
-                    guard self.stream === capture.stream else { return }
-                    self.adaptiveEncoder = enabled ? capture.options.encoderID : nil
-                }
-                return
-            }
-            // Apply both changes to the same gate. A probe does not reset the viewer’s clock.
-            if ceiling != capture.ceiling {
-                capture.ceiling = ceiling
-                if let delivery = capture.gate?.setCeiling(ceiling, now: now) {
-                    capture.recordGateCounters()
-                    self.deliver(delivery, for: capture)
-                }
-            }
-            if fullCadence != capture.fullCadence {
-                capture.fullCadence = fullCadence
-                if let delivery = capture.gate?.setFullCadence(fullCadence, now: now) {
-                    capture.recordGateCounters()
-                    self.deliver(delivery, for: capture)
+            // A toggle replaces the gate (flushing the pending picture first when it goes off);
+            // a ceiling or cadence change applies to the same gate, so a probe does not reset the
+            // viewer's clock.
+            for step in DesktopAdaptive.steps(enabled: enabled, wasEnabled: capture.enabled,
+                                              ceiling: ceiling, wasCeiling: capture.ceiling,
+                                              fullCadence: fullCadence, wasFullCadence: capture.fullCadence) {
+                switch step {
+                case .flushPending:
+                    if let delivery = capture.gate?.boost(now: now, forcePending: true) {
+                        capture.recordGateCounters()
+                        self.deliver(delivery, for: capture)
+                    }
+                case .reset(let enabled, let ceiling, let fullCadence):
+                    capture.enabled = enabled
+                    capture.fullCadence = fullCadence
+                    capture.ceiling = ceiling
+                    capture.resetGate()
+                    self.stateLock.withLock {
+                        guard self.stream === capture.stream else { return }
+                        self.adaptiveEncoder = enabled ? capture.options.encoderID : nil
+                    }
+                case .ceiling(let ceiling):
+                    capture.ceiling = ceiling
+                    if let delivery = capture.gate?.setCeiling(ceiling, now: now) {
+                        capture.recordGateCounters()
+                        self.deliver(delivery, for: capture)
+                    }
+                case .fullCadence(let fullCadence):
+                    capture.fullCadence = fullCadence
+                    if let delivery = capture.gate?.setFullCadence(fullCadence, now: now) {
+                        capture.recordGateCounters()
+                        self.deliver(delivery, for: capture)
+                    }
                 }
             }
         }
