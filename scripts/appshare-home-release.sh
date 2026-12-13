@@ -30,7 +30,9 @@ fi
 bad=0
 actual_node="$(node --version 2>/dev/null || true)"
 if [[ "$actual_node" != "v$expected_node" ]]; then printf 'Need Node v%s (found %s)\n' "$expected_node" "${actual_node:-none}" >&2; bad=1; fi
-actual_pnpm="$(COREPACK_ENABLE_NETWORK=0 pnpm --version 2>/dev/null || true)"
+# Probe the preinstalled command outside this workspace, never Corepack/pnpm's
+# project-driven toolchain bootstrap or dependency-policy hook at preflight.
+actual_pnpm="$(cd / && COREPACK_ENABLE_NETWORK=0 npm_config_manage_package_manager_versions=false pnpm --version 2>/dev/null || true)"
 if [[ "$actual_pnpm" != "$expected_pnpm" ]]; then printf 'Need pnpm %s (found %s)\n' "$expected_pnpm" "${actual_pnpm:-none}" >&2; bad=1; fi
 vp_bin="${APPSHARE_VP:-$root/node_modules/.bin/vp}"
 if [[ ! -x "$vp_bin" ]]; then printf 'Need an executable Vite+ binary; set APPSHARE_VP\n' >&2; bad=1; fi
@@ -74,8 +76,7 @@ artifacts="$(cd "$artifacts" && pwd -P)"
 exported="$("$root/scripts/appshare-home-export.sh" "$rev")"
 work="${exported%/source}"
 owned="$(stat -f '%d:%i' "$work")"
-pending="$(mktemp -d "$artifacts/.pending-home-$platform-$number.XXXXXXXX")"
-pending_id="$(stat -f '%d:%i' "$pending")"
+pending=""
 finished=0
 cleanup() {
     local status=$?
@@ -96,6 +97,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
+pending="$(mktemp -d "$artifacts/.pending-home-$platform-$number.XXXXXXXX")"
+pending_id="$(stat -f '%d:%i' "$pending")"
 
 cd "$exported"
 export APP_VARIANT=production NODE_ENV=production APPSHARE_HOME_PAIRING=1

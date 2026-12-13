@@ -4,10 +4,14 @@ These steps describe unsigned Release builds of AppShare Home. Build 333 used pr
 
 ## Local release entry point
 
-Use `pnpm -C apps/mobile run home:release ios --plan REVIEWED_COMMIT BUILD_NUMBER`
+Use `./scripts/appshare-home-release.sh ios --plan REVIEWED_COMMIT BUILD_NUMBER`
 (or `android`) to identify the exact inputs without changing anything. Use
 `--preflight` for tools and platform inputs and `--build` only after an
-approved source/build number and engine input are available. For iOS, pass
+approved source/build number and engine input are available. Run this shell
+entry directly (or use the Mac `appshare-build mobile` command), rather than
+a package-manager script: pnpm may perform policy-driven dependency work before
+launching even a plan subcommand. Do not disable those supply-chain checks.
+For iOS, pass
 `APPSHARE_POD_LOCK` and its approved `APPSHARE_POD_LOCK_SHA256`; the runner
 uses `pod install --deployment` without accepting lock drift. Android can use
 `APPSHARE_OFFLINE=1` with populated package/Gradle caches.
