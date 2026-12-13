@@ -13,6 +13,8 @@ struct MirrorTrackpadProbe {
     dragBalance()
     secondaryClick()
     cumulativeSlop()
+    terminalDisplacement()
+    secondFingerAfterMovement()
     modeFence()
     print("MIRROR INPUT MODE PROBE: gating, travel, clamp, balance, slop, fence passed")
   }
@@ -162,6 +164,42 @@ struct MirrorTrackpadProbe {
       pointerActions(two.end(raw: fraction(0.5, 0.5), picture: picture, time: 0.2)).isEmpty)
   }
 
+  /// The lift carries the last sample: no MOVE is needed to disqualify a tap.
+  private static func terminalDisplacement() {
+    let picture = MirrorGeometry.Size(width: 100, height: 100)
+    var trackpad = MirrorTrackpadInterpreter()
+    _ = trackpad.begin(raw: fraction(0.5, 0.5), picture: picture, time: 0)
+    precondition(
+      pointerActions(
+        trackpad.end(
+          raw: fraction(0.5 + MirrorTrackpadInterpreter.tapSlop * 2, 0.5),
+          picture: picture, time: 0.1)
+      ).isEmpty)
+  }
+
+  /// A drag or slop the first finger already confirmed is not a two-finger tap.
+  private static func secondFingerAfterMovement() {
+    let picture = MirrorGeometry.Size(width: 100, height: 100)
+    var drag = MirrorTrackpadInterpreter()
+    _ = drag.begin(raw: fraction(0.4, 0.4), picture: picture, time: 0)
+    _ = drag.hold(picture: picture)
+    _ = drag.secondDown(
+      first: fraction(0.5, 0.5), second: fraction(0.6, 0.5), picture: picture, time: 0.6)
+    drag.partialLift()
+    precondition(
+      pointerActions(drag.end(raw: fraction(0.5, 0.5), picture: picture, time: 0.7)).isEmpty)
+
+    var slop = MirrorTrackpadInterpreter()
+    _ = slop.begin(raw: fraction(0.4, 0.4), picture: picture, time: 0)
+    _ = slop.move(
+      raw: fraction(0.4 + MirrorTrackpadInterpreter.tapSlop * 2, 0.4), picture: picture, time: 0.1)
+    _ = slop.secondDown(
+      first: fraction(0.5, 0.5), second: fraction(0.6, 0.5), picture: picture, time: 0.2)
+    slop.partialLift()
+    precondition(
+      pointerActions(slop.end(raw: fraction(0.5, 0.5), picture: picture, time: 0.3)).isEmpty)
+  }
+
   /// A mode change drops queued edges and releases a delivered press once.
   private static func modeFence() {
     var fence = MirrorInputFence<String>()
@@ -185,5 +223,16 @@ struct MirrorTrackpadProbe {
     let queued = fresh.submit(kind: .down, key: "leftUp", press: "press-B")
     precondition(fresh.modeChanged().isEmpty)
     precondition(!fresh.admits(queued))
+
+    // A held key is not mode-dependent: its queued up survives the fence.
+    var keys = MirrorInputFence<String>()
+    let keyDown = keys.submit(kind: .other, modeDependent: false)
+    precondition(keys.admits(keyDown))
+    keys.delivered(keyDown)
+    let keyUp = keys.submit(kind: .other, modeDependent: false)
+    let pointerMove = keys.submit(kind: .other)
+    precondition(keys.modeChanged().isEmpty)
+    precondition(keys.admits(keyUp))
+    precondition(!keys.admits(pointerMove))
   }
 }

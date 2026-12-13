@@ -2044,8 +2044,15 @@ final class MirrorSession {
       press = nil
       fenceKind = .other
     }
+    // Only pointer and scroll edges depend on the input mode; a key or text
+    // edge is the same event in both modes and must survive a mode switch.
+    let modeDependent: Bool
+    switch event {
+    case .pointer, .scroll: modeDependent = true
+    case .text, .key: modeDependent = false
+    }
     let fenceTicket = inputFence.submit(
-      kind: fenceKind, key: press?.upAction ?? "", press: press)
+      kind: fenceKind, key: press?.upAction ?? "", press: press, modeDependent: modeDependent)
     var fenceRefused = false
     guard controlLease == lease, controlInputArmed, controlFocus != nil,
           balancing || (keyboardEpoch.map { $0 == self.keyboardEpoch } ?? true),

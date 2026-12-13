@@ -2072,7 +2072,10 @@ class MirrorSession internal constructor(
       "leftUp", "rightUp" -> MirrorInputFence.Kind.UP
       else -> MirrorInputFence.Kind.OTHER
     }
-    val fenceTicket = inputFence.submit(fenceKind, press?.upAction ?: "", press)
+    // Only pointer and scroll edges depend on the input mode; a key or text
+    // edge is the same event in both modes and must survive a mode switch.
+    val modeDependent = event is MirrorControlEvent.Pointer || event is MirrorControlEvent.Scroll
+    val fenceTicket = inputFence.submit(fenceKind, press?.upAction ?: "", press, modeDependent)
     var fenceRefused = false
     if (move) controlMoveInFlight = true
     controlWrites += 1

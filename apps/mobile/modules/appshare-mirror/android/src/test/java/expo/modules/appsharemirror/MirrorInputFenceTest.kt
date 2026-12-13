@@ -60,6 +60,19 @@ class MirrorInputFenceTest {
   }
 
   @Test
+  fun aHeldKeyUpSurvivesAModeChange() {
+    val keyDown = fence.submit(MirrorInputFence.Kind.OTHER, modeDependent = false)
+    assertTrue(fence.admits(keyDown))
+    fence.delivered(keyDown)
+    val keyUp = fence.submit(MirrorInputFence.Kind.OTHER, modeDependent = false)
+    val move = fence.submit(MirrorInputFence.Kind.OTHER)
+
+    assertEquals(emptyList<Pair<String, String>>(), fence.modeChanged())
+    assertTrue("a key is the same event in both modes: its up still lands", fence.admits(keyUp))
+    assertFalse("a pointer edge queued from the old mode is dropped", fence.admits(move))
+  }
+
+  @Test
   fun aNewConnectionForgetsEveryDebt() {
     val pressDown = down("leftUp", "press-A")
     fence.delivered(pressDown)

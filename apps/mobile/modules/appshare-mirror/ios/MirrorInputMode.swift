@@ -166,7 +166,11 @@ struct MirrorTrackpadInterpreter {
   ) -> [MirrorTrackpadEvent] {
     if twoActive { return endTwoFinger(time: time) }
     var events: [MirrorTrackpadEvent] = []
-    if let raw { seed(raw, picture: picture) }
+    // The lift is a sample too: a stroke that only moved there is not a tap.
+    if let raw {
+      seed(raw, picture: picture)
+      if crossed(startPoint, raw) { moved = true }
+    }
     if pressed {
       if let at = cursor {
         events.append(.pointer(action: "leftUp", fraction: at))
@@ -190,16 +194,20 @@ struct MirrorTrackpadInterpreter {
     first: MirrorGeometry.Point?, second: MirrorGeometry.Point?,
     picture: MirrorGeometry.Size?, time: Double
   ) -> [MirrorTrackpadEvent] {
+    // A drag or slop already confirmed by the first finger stays confirmed:
+    // a second finger must not turn it into a secondary click.
+    let confirmed = moved || pressed
+    let firstStart = startPoint ?? first
     let events = balance()
     let mid = midpoint(first, second)
     lastPoint = nil
     moved = false
     twoActive = true
     twoLast = mid
-    twoMoved = false
+    twoMoved = confirmed
     twoStart = time
     twoLifted = false
-    twoFirstStart = first
+    twoFirstStart = firstStart
     twoSecondStart = second
     if let mid { seed(mid, picture: picture) }
     return events
@@ -307,10 +315,12 @@ struct MirrorTrackpadInterpreter {
 ///
 /// Every input event takes a `Ticket` when it is submitted and is checked
 /// again when it is about to reach the wire. A mode change bumps the
-/// generation, so events still queued from the old mode are dropped instead
-/// of arriving late. A button that already reached the wire is never
-/// stranded: `modeChanged` yields it exactly once, and its release is the
-/// only old-mode event still admitted.
+/// generation of mode-dependent events (pointer and scroll), so edges still
+/// queued from the old mode are dropped instead of arriving late. Keys and
+/// text are not mode-dependent: they keep their ticket across the fence, so a
+/// held key's up is never discarded. A button that already reached the wire
+/// is never stranded: `modeChanged` yields it exactly once, and its release
+/// is the only old-mode event still admitted.
 struct MirrorInputFence<Press: Equatable> {
   enum Kind { case down, up, other }
 
@@ -320,6 +330,7 @@ struct MirrorInputFence<Press: Equatable> {
     fileprivate let key: String
     fileprivate let press: Press?
     fileprivate let release: Bool
+    fileprivate let modeDependent: Bool
   }
 
   private var generation: UInt64 = 0
@@ -327,20 +338,27 @@ struct MirrorInputFence<Press: Equatable> {
   private var heldOrder: [String] = []
   private var releasing: Set<String> = []
 
-  func submit(kind: Kind, key: String = "", press: Press? = nil) -> Ticket {
-    Ticket(generation: generation, kind: kind, key: key, press: press, release: false)
+  func submit(
+    kind: Kind, key: String = "", press: Press? = nil, modeDependent: Bool = true
+  ) -> Ticket {
+    Ticket(
+      generation: generation, kind: kind, key: key, press: press, release: false,
+      modeDependent: modeDependent)
   }
 
   /// The fence's own up for a press `modeChanged` returned.
   func releaseTicket(key: String, press: Press) -> Ticket {
-    Ticket(generation: generation, kind: .up, key: key, press: press, release: true)
+    Ticket(
+      generation: generation, kind: .up, key: key, press: press, release: true,
+      modeDependent: false)
   }
 
-  /// The commit check. False drops the event: a stale queued edge, or an up
-  /// whose down never reached the wire or is already released here.
+  /// The commit check. False drops the event: a stale queued edge of a
+  /// mode-dependent event, or an up whose down never reached the wire or is
+  /// already released here.
   func admits(_ ticket: Ticket) -> Bool {
     if ticket.release { return held[ticket.key] == ticket.press }
-    guard ticket.generation == generation else { return false }
+    if ticket.modeDependent && ticket.generation != generation { return false }
     if ticket.kind == .up {
       return held[ticket.key] == ticket.press && !releasing.contains(ticket.key)
     }

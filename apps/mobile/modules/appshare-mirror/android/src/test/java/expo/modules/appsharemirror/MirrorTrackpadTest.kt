@@ -163,6 +163,35 @@ class MirrorTrackpadTest {
   }
 
   @Test
+  fun aLiftDisplacedBeyondTheSlopIsNotATap() {
+    val trackpad = MirrorTrackpadInterpreter()
+    trackpad.begin(point(0.5, 0.5), picture, 0.0)
+    // No MOVE at all: the only sample after the down is the up itself.
+    val events = trackpad.end(point(0.5 + MirrorTrackpadInterpreter.TAP_SLOP * 2, 0.5), picture, 0.1)
+    assertTrue(actions(events).isEmpty())
+  }
+
+  @Test
+  fun aSecondFingerAfterAConfirmedDragIsNotASecondaryClick() {
+    val trackpad = MirrorTrackpadInterpreter()
+    trackpad.begin(point(0.4, 0.4), picture, 0.0)
+    trackpad.hold(picture)
+    trackpad.secondDown(point(0.5, 0.5), point(0.6, 0.5), picture, 0.6)
+    trackpad.partialLift()
+    assertTrue(actions(trackpad.end(point(0.5, 0.5), picture, 0.7)).isEmpty())
+  }
+
+  @Test
+  fun aSecondFingerAfterConfirmedSlopIsNotASecondaryClick() {
+    val trackpad = MirrorTrackpadInterpreter()
+    trackpad.begin(point(0.4, 0.4), picture, 0.0)
+    trackpad.move(point(0.4 + MirrorTrackpadInterpreter.TAP_SLOP * 2, 0.4), picture, 0.1)
+    trackpad.secondDown(point(0.5, 0.5), point(0.6, 0.5), picture, 0.2)
+    trackpad.partialLift()
+    assertTrue(actions(trackpad.end(point(0.5, 0.5), picture, 0.3)).isEmpty())
+  }
+
+  @Test
   fun resetForgetsTheCursor() {
     val trackpad = MirrorTrackpadInterpreter()
     trackpad.begin(point(0.5, 0.5), picture, 0.0)

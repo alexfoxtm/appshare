@@ -167,7 +167,11 @@ class MirrorTrackpadInterpreter {
   ): List<MirrorTrackpadEvent> {
     if (twoActive) return endTwoFinger(time)
     val events = mutableListOf<MirrorTrackpadEvent>()
-    if (raw != null) seed(raw, picture)
+    // The lift is a sample too: a stroke that only moved there is not a tap.
+    if (raw != null) {
+      seed(raw, picture)
+      if (crossed(startPoint, raw)) moved = true
+    }
     val at = cursor
     if (pressed) {
       if (at != null) {
@@ -194,16 +198,20 @@ class MirrorTrackpadInterpreter {
     first: MirrorGeometry.Point?, second: MirrorGeometry.Point?,
     picture: MirrorGeometry.Size?, time: Double,
   ): List<MirrorTrackpadEvent> {
+    // A drag or slop already confirmed by the first finger stays confirmed:
+    // a second finger must not turn it into a secondary click.
+    val confirmed = moved || pressed
+    val firstStart = startPoint ?: first
     val events = balance()
     val mid = midpoint(first, second)
     lastPoint = null
     moved = false
     twoActive = true
     twoLast = mid
-    twoMoved = false
+    twoMoved = confirmed
     twoStart = time
     twoLifted = false
-    twoFirstStart = first
+    twoFirstStart = firstStart
     twoSecondStart = second
     if (mid != null) seed(mid, picture)
     return events
@@ -310,10 +318,12 @@ class MirrorTrackpadInterpreter {
  *
  * Every input event takes a [Ticket] when it is submitted and is checked
  * again when it is about to reach the wire. A mode change bumps the
- * generation, so events still queued from the old mode are dropped instead
- * of arriving late. A button that already reached the wire is never
- * stranded: [modeChanged] yields it exactly once, and its release is the
- * only old-mode event still admitted.
+ * generation of mode-dependent events (pointer and scroll), so edges still
+ * queued from the old mode are dropped instead of arriving late. Keys and
+ * text are not mode-dependent: they keep their ticket across the fence, so a
+ * held key's up is never discarded. A button that already reached the wire
+ * is never stranded: [modeChanged] yields it exactly once, and its release
+ * is the only old-mode event still admitted.
  */
 class MirrorInputFence<P> {
   enum class Kind { DOWN, UP, OTHER }
@@ -324,26 +334,29 @@ class MirrorInputFence<P> {
     internal val key: String,
     internal val press: P?,
     internal val release: Boolean,
+    internal val modeDependent: Boolean,
   )
 
   private var generation = 0L
   private val held = LinkedHashMap<String, P>()
   private val releasing = HashSet<String>()
 
-  fun submit(kind: Kind, key: String = "", press: P? = null): Ticket<P> =
-    Ticket(generation, kind, key, press, release = false)
+  fun submit(
+    kind: Kind, key: String = "", press: P? = null, modeDependent: Boolean = true,
+  ): Ticket<P> = Ticket(generation, kind, key, press, release = false, modeDependent)
 
   /** The fence's own up for a press [modeChanged] returned. */
   fun releaseTicket(key: String, press: P): Ticket<P> =
-    Ticket(generation, Kind.UP, key, press, release = true)
+    Ticket(generation, Kind.UP, key, press, release = true, modeDependent = false)
 
   /**
-   * The commit check. False drops the event: a stale queued edge, or an up
-   * whose down never reached the wire or is already released here.
+   * The commit check. False drops the event: a stale queued edge of a
+   * mode-dependent event, or an up whose down never reached the wire or is
+   * already released here.
    */
   fun admits(ticket: Ticket<P>): Boolean = when {
     ticket.release -> held[ticket.key] == ticket.press
-    ticket.generation != generation -> false
+    ticket.modeDependent && ticket.generation != generation -> false
     ticket.kind == Kind.UP -> held[ticket.key] == ticket.press && ticket.key !in releasing
     else -> true
   }
