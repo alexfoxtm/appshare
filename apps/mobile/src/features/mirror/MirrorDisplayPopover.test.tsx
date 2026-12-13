@@ -150,7 +150,11 @@ vi.mock("@react-navigation/native", () => {
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, left: 0, right: 0, bottom: 0 }),
 }));
-vi.mock("react-native-keyboard-controller", () => ({ useKeyboardState: () => 0 }));
+const keyboard = vi.hoisted(() => ({ visible: false, height: 0 }));
+vi.mock("react-native-keyboard-controller", () => ({
+  useKeyboardState: (select: (state: { isVisible: boolean; height: number }) => unknown) =>
+    select({ isVisible: keyboard.visible, height: keyboard.height }),
+}));
 vi.mock("react-native-gesture-handler", () => ({
   GestureDetector: ({ children }: { children: ReactNode }) => children,
 }));
@@ -732,5 +736,24 @@ it("yields Keyboard and zoom to the Display card and tucks them together", async
   } finally {
     environment.screenReader = true;
     vi.useRealTimers();
+  }
+});
+
+it("keeps the capsule reachable while the software keyboard is up", async () => {
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using ui = await openPopover();
+    vi.useFakeTimers();
+    try {
+      await act(async () => vi.advanceTimersByTime(5_000));
+      // The keyboard hold outranks the idle tuck: Hide stays one reach away.
+      expect(ui.button("Open display options")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
   }
 });

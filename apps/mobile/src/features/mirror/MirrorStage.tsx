@@ -158,6 +158,7 @@ export function MirrorStage(props: {
 }) {
   const { width, height, fontScale } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
   const keyboardLift = useMirrorKeyboardLift(insets.bottom);
   const readerEnabled = useScreenReaderEnabled();
@@ -398,9 +399,13 @@ export function MirrorStage(props: {
     ),
     y: insets.top + 8,
     width: Math.min(148, Math.max(48, width - insets.left - insets.right - 16)),
-    // The column draws only as tall as its measured chips; claiming the
-    // whole side would leave the Display sheet no room anywhere.
-    height: Math.max(columnHeight, capsuleHeight),
+    // The column draws only as tall as its measured chips, bounded by the
+    // space above the handle: claiming the whole side would leave the
+    // Display sheet no room anywhere.
+    height: Math.max(
+      0,
+      Math.min(Math.max(columnHeight, capsuleHeight), settledRail.rect.y - (insets.top + 8) - 8),
+    ),
   };
   const controlsRect: MirrorRect = tucked
     ? chrome.visible
@@ -598,6 +603,17 @@ export function MirrorStage(props: {
     dispatchChrome({ event: { type: "interact" }, env: chromeEnvRef.current, now: Date.now() });
   }, [session.share, showFit]);
 
+  // While the software keyboard is up the chrome may not tuck: the Hide
+  // action has to stay one reach away from the person typing.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keyboard visibility is a chrome activity source
+  useEffect(() => {
+    dispatchChrome({
+      event: { type: "hold", key: "keyboard", on: keyboardVisible },
+      env: chromeEnvRef.current,
+      now: Date.now(),
+    });
+  }, [keyboardVisible]);
+
   // The open zoom options are chrome too: the panel is drawn in the capsule's
   // slot, so it holds the capsule up only while that opening is actually
   // drawable. A stale opening releases instead of reappearing on dismissal.
@@ -661,14 +677,30 @@ export function MirrorStage(props: {
         ? status.title
         : null;
 
+  // Where the card can actually go around the rail. A top or right rail near
+  // the safe top has no room above it; the slot then moves to another side or
+  // becomes a safe-area sheet, never a zero-height modal with a scrim. The
+  // layout's own popover area keeps a book card on its side of the crease.
+  const popoverSlot = derivePopoverSlot({
+    window: { width, height },
+    safeArea: insets,
+    rail: controlsRect,
+    bounds: layout.popoverBounds,
+    inputDeck: trackpadDeck,
+    keyboardHeight,
+  });
+  // One reachability gate for every real Display action, not only the docked dock.
+  const panelReachable =
+    layout.capsule.mode === "docked" ? isDeckPanelReachable(layout.deck) : popoverSlot !== null;
+
   const openPopover = (): boolean => {
     if (waitingForWindow) return false;
     // A held Spaces shortcut or closed-state toggle must not orphan a newer
     // opening: only begin while nothing is live.
     if (!mayBeginOpening(openingRef.current)) return false;
-    // A pane with no room for the card head would open an unreachable card;
-    // the deck plan refuses it instead.
-    if (!isDeckPanelReachable(layout.deck)) return false;
+    // A pane with no room for the card would open an unreachable card; the
+    // deck plan and the rail slot both refuse it, before any side effect.
+    if (!panelReachable) return false;
     let originTag: number | null = null;
     try {
       originTag = findNodeHandle(displayRef.current) ?? null;
@@ -774,19 +806,7 @@ export function MirrorStage(props: {
     set((current) => (Math.abs(current - next) < 0.5 ? current : next));
   };
 
-  // Where the card can actually go around the rail. A top or right rail near
-  // the safe top has no room above it; the slot then moves to another side or
-  // becomes a safe-area sheet, never a zero-height modal with a scrim.
-  const popoverSlot = derivePopoverSlot({
-    window: { width, height },
-    safeArea: insets,
-    rail: controlsRect,
-    inputDeck: trackpadDeck,
-  });
-
   const popoverCardStyle: ViewStyle = useMemo(() => {
-    const bounds = layout.popoverBounds;
-    const cardWidth = Math.min(360, Math.max(0, bounds.width - 32));
     if (layout.capsule.mode === "docked" && layout.deck !== null) {
       // The deck plan owns the docked card: inline under the capsule when
       // the deck holds it, beside the capsule on a wide short deck, or in
@@ -880,8 +900,6 @@ export function MirrorStage(props: {
           },
         };
 
-  const panelReachable =
-    layout.capsule.mode === "docked" ? isDeckPanelReachable(layout.deck) : popoverSlot !== null;
   const opening = openingRef.current;
   /**
    * The opening this render belongs to. Every closure below is bound to it:

@@ -659,13 +659,20 @@ export function derivePopoverSlot(input: {
   readonly bounds?: MirrorRect;
   /** The trackpad deck once it exists: never covered by the card either. */
   readonly inputDeck?: MirrorRect | null;
+  /** The software keyboard's settled height: the card ends above it. */
+  readonly keyboardHeight?: number;
 }): MirrorPopoverSlot | null {
   const { window: size, safeArea, rail } = input;
   const gap = RAIL_GAP;
   const safeLeft = safeArea.left;
   const safeRight = size.width - safeArea.right;
   const safeTop = safeArea.top;
-  const safeBottom = size.height - safeArea.bottom;
+  // The card never grows behind the keyboard, so the effective bottom is the
+  // higher of the safe area and the keyboard's top edge.
+  const safeBottom = Math.min(
+    size.height - safeArea.bottom,
+    size.height - Math.max(0, input.keyboardHeight ?? 0),
+  );
   const deck = input.inputDeck ?? null;
   const area = input.bounds ?? {
     x: safeLeft,
