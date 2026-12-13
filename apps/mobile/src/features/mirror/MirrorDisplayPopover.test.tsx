@@ -357,6 +357,12 @@ type PopoverEnvironment = {
   window?: { width: number; height: number };
   insets?: { top: number; bottom: number; left: number; right: number };
   posture?: (typeof environment)["posture"];
+  /**
+   * Whether the helper presses the Display chip after mount (the default).
+   * A pane with no room for a chip draws only the handle, so there is
+   * nothing to press there.
+   */
+  openDisplay?: boolean;
 };
 
 async function openPopover(options: PopoverEnvironment = {}) {
@@ -414,7 +420,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   const button = (label: string) =>
     container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
   const press = (label: string) => act(async () => button(label)!.click());
-  await press("Open display options");
+  if (options.openDisplay !== false) await press("Open display options");
   return {
     button,
     press,
@@ -1007,6 +1013,49 @@ it("keeps an accessible Show controls handle when no card or sheet can open", as
   } finally {
     environment.screenReader = true;
     vi.useRealTimers();
+  }
+});
+
+it("keeps the handle in a compact landscape pane where the IME leaves no chip of column", async () => {
+  keyboard.visible = true;
+  keyboard.height = 335;
+  try {
+    // 844x390, safe bottom 20, IME 335: the keyboard top is y55. Safe top 0
+    // puts the tuck handle at y8-56, so the revealed column above it is zero
+    // high. No chip fits there - the Keyboard/Hide chip is absent by
+    // measurement, and the 48x48 handle is the accessible fallback instead of
+    // a zero-height control surface.
+    await using ui = await openPopover({
+      openDisplay: false,
+      window: { width: 844, height: 390 },
+      insets: { top: 0, bottom: 20, left: 0, right: 0 },
+    });
+    expect(ui.button("Show controls")).not.toBeNull();
+    expect(ui.button("Open display options")).toBeNull();
+    expect(ui.button("Keyboard")).toBeNull();
+    const controls = ui.controls();
+    expect(controls).not.toBeNull();
+    const rect = {
+      x: Number.parseFloat(controls!.style.left || "0"),
+      y: Number.parseFloat(controls!.style.top || "0"),
+      width: Number.parseFloat(controls!.style.width || "0"),
+      height: Number.parseFloat(controls!.style.maxHeight || controls!.style.height || "0"),
+    };
+    // The real handle, not a zero-height column, inside the window.
+    expect(rect).toEqual({ x: 788, y: 8, width: 48, height: 48 });
+    expect(rect.x + rect.width).toBeLessThanOrEqual(844);
+    expect(rect.y + rect.height).toBeLessThanOrEqual(390);
+    // Pressing the handle reveals no surface: the strip still holds no chip.
+    await ui.press("Show controls");
+    expect(ui.button("Show controls")).not.toBeNull();
+    expect(ui.button("Open display options")).toBeNull();
+    // No card or scrim opens over nothing: no trigger, no zero-height card.
+    expect(ui.card()).toBeNull();
+    expect(ui.button("Close display options")).toBeNull();
+    expect(ui.container.querySelector('[role="dialog"]')).toBeNull();
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
   }
 });
 
