@@ -13,11 +13,19 @@ struct StatusCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(presentation.header)
                     .font(StatusMenuMetrics.font.bold())
+                    // The popover is narrow: a long state line wraps at most
+                    // twice and never widens the menu.
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .help(presentation.header)
                 if let subtitle = presentation.subtitle {
                     Text(subtitle)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .lineLimit(3)
+                        .truncationMode(.tail)
                         .fixedSize(horizontal: false, vertical: true)
+                        .help(subtitle)
                 }
             }
             if let source = presentation.source {
@@ -122,14 +130,19 @@ private struct StatusRow: View {
                     .font(StatusMenuMetrics.font)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    // The full name stays available to the pointer and to VoiceOver.
+                    .help(row.title)
                 if let detail = row.detail {
                     Text(detail)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                        .help(detail)
                 }
             }
         }
+        .accessibilityElement(children: .combine)
     }
 }

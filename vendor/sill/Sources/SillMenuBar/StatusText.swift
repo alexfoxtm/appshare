@@ -225,14 +225,19 @@ enum StatusText {
             return ("Screen Recording Is Off", "Devices can connect but can’t see any windows.")
         }
         let count = s.devices.count
+        // View only is a state, not a hidden permission: say it where the device
+        // is named, and keep the recovery one Permissions step away.
+        let viewOnlyNote = permissions.accessibility
+            ? nil
+            : "View only: allow AppShare in Accessibility to send keyboard and pointer."
         if count > 0 {
             let who = count == 1 ? (s.devices[0].name.map(shortName) ?? "a Device") : "\(count) Devices"
             // The off-console view (docs/off-console-plan.md): what the devices see is not this Mac's screen.
-            if s.stream != nil { return ("Streaming to \(who)", s.offConsoleView ? offConsoleViewSubtitle : nil) }
+            if s.stream != nil { return ("Streaming to \(who)", s.offConsoleView ? offConsoleViewSubtitle : viewOnlyNote) }
             let connected = count == 1 ? (s.devices[0].name.map(shortName) ?? "Device") : "\(count) Devices"
             // A device recording says so instead of "Pick a window…" (`present` puts it first).
             let pick = recordingSubtitle(s) == nil ? "Pick a window on the device to start streaming." : nil
-            return ("\(connected) Connected", s.offConsoleView ? offConsoleViewSubtitle : pick)
+            return ("\(connected) Connected", s.offConsoleView ? offConsoleViewSubtitle : (viewOnlyNote ?? pick))
         }
         // Idle: the header alone, which the menu shows as its one status line (MenuBuilder.statusEntry).
         // The name devices find this Mac by is in the Pair Device window and on that line's help tag.

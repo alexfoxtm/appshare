@@ -812,6 +812,23 @@ enum DebugHooks {
         var blocksAll = blocked
         blocksAll.firewall = firewallSamples.first { $0.name == "all" }?.verdict
         list.append(Sample(name: "firewall-blocks-all", snapshot: blocksAll))
+        // Narrow popover with very long names: the card must wrap its header and
+        // middle-truncate each row instead of widening the menu.
+        let streamingBase = list.first { $0.name == "streaming" }?.snapshot ?? HostStatusSnapshot()
+        let connectedBase = list.first { $0.name == "connected" }?.snapshot ?? HostStatusSnapshot()
+        var longNames = streamingBase
+        longNames.devices = [HostStatusSnapshot.Device(
+            id: ObjectIdentifier(tokens[0]), endpoint: "192.168.1.23:52344",
+            name: "Alexandra’s Extremely Long Named iPad Pro with Keyboard (iPad14,1)",
+            fps: 118, frameAgeMs: 9, rttMs: 7, route: .wifi)]
+        longNames.stream?.title = "Safari — Apple Developer Documentation: ScreenCaptureKit and a very long article title"
+        list.append(Sample(name: "long-names", snapshot: longNames))
+        // Permissions states the menu must keep visible: capture denied, and
+        // capture allowed but no Accessibility (view only).
+        list.append(Sample(name: "permissions-capture-off", snapshot: connectedBase,
+                           permissions: PermissionState(screenRecording: false, accessibility: true)))
+        list.append(Sample(name: "permissions-view-only", snapshot: streamingBase,
+                           permissions: PermissionState(screenRecording: true, accessibility: false)))
         return list
     }
 
