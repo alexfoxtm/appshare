@@ -499,3 +499,90 @@ test("mounting while the keyboard is already up starts settled without animating
   expect(native.values[0]!.current).toBe(-280);
   expect(native.timing).not.toHaveBeenCalled();
 });
+
+// iPad keyboard shapes: floating, split, hardware accessory bar and Stage
+// Manager resizes exist only on device. Only the sequences the cases above
+// do not already prove are kept here; the device still owns whether the
+// shape and its events are real.
+
+test("a floating keyboard re-reporting one height neither re-animates nor accumulates the lift", async () => {
+  vi.useFakeTimers();
+  const rail = await mountRail();
+
+  await rail.emit("keyboardWillShow", { height: 260, duration: 220 });
+  advance(220);
+  await rail.emit("keyboardDidShow", { height: 260 });
+  expect(native.values[0]!.current).toBe(-260);
+
+  // Dragging the floating keyboard does not change its height. Even when the
+  // platform re-reports the frame, the lift stays at exactly one height.
+  const timings = native.timing.mock.calls.length;
+  await rail.emit("keyboardDidShow", { height: 260 });
+  expect(native.timing).toHaveBeenCalledTimes(timings);
+  await rail.emit("keyboardWillShow", { height: 260, duration: 220 });
+  expect(native.animations.at(-1)!.from).toBe(-260);
+  expect(native.animations.at(-1)!.to).toBe(-260);
+  advance(220);
+  expect(native.values[0]!.current).toBe(-260);
+});
+
+test("a hardware accessory bar with a nonzero height lifts by exactly its height, and the forced software keyboard replaces it", async () => {
+  vi.useFakeTimers();
+  const rail = await mountRail();
+  expect(native.timing).not.toHaveBeenCalled();
+
+  // Hardware keyboard attached: only the shortcut bar reports a frame.
+  await rail.emit("keyboardWillShow", { height: 44, duration: 250 });
+  expect(native.timing).toHaveBeenLastCalledWith(expect.anything(), {
+    toValue: -44,
+    duration: 250,
+    easing: expect.anything(),
+    useNativeDriver: true,
+  });
+  advance(250);
+  await rail.emit("keyboardDidShow", { height: 44 });
+  expect(native.values[0]!.current).toBe(-44);
+  expect(rail.heights.at(-1)).toBe(44);
+
+  // "Show on-screen keyboard": the software height replaces the bar's.
+  await rail.emit("keyboardWillShow", { height: 300, duration: 250 });
+  expect(native.animations.at(-1)!.from).toBe(-44);
+  expect(native.animations.at(-1)!.to).toBe(-300);
+  advance(250);
+  await rail.emit("keyboardDidShow", { height: 300 });
+  expect(native.values[0]!.current).toBe(-300);
+});
+
+test("a Stage Manager resize settles with the inset at did time, and a settled inset change moves nothing", async () => {
+  vi.useFakeTimers();
+  const rail = await mountRail(34);
+
+  await rail.emit("keyboardWillShow", { height: 300, duration: 250 });
+  advance(250);
+  await rail.emit("keyboardDidShow", { height: 300 });
+  expect(native.values[0]!.current).toBe(-266);
+
+  // The window shrinks: a new safe inset and a taller keyboard in window space.
+  await rail.setSafeAreaBottom(0);
+  await rail.emit("keyboardWillShow", { height: 340, duration: 250 });
+  // The first lift was 300 past the 34 pt inset.
+  expect(native.animations.at(-1)!.from).toBe(-266);
+  expect(native.animations.at(-1)!.to).toBe(-340);
+  advance(100);
+  const inFlight = native.animations.at(-1)!.sample();
+  // A second geometry change mid-animation keeps the same value and the same run.
+  await rail.setSafeAreaBottom(20);
+  expect(native.animations.at(-1)!.cancelled).toBe(false);
+  expect(native.values[0]!.current).toBe(inFlight);
+  advance(150);
+  await rail.emit("keyboardDidShow", { height: 340 });
+  // The 20 pt inset set mid-animation is read when the did settles.
+  expect(native.values[0]!.current).toBe(-320);
+
+  // Moving the window without a keyboard event does not move the lift.
+  const timings = native.timing.mock.calls.length;
+  await rail.setSafeAreaBottom(34);
+  expect(native.timing).toHaveBeenCalledTimes(timings);
+  expect(native.values[0]!.current).toBe(-320);
+  expect(rail.heights.at(-1)).toBe(340);
+});
