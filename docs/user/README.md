@@ -107,6 +107,7 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 - [Outside agents](./outside-agents.md) — Connecting Claude Code, Codex, ChatGPT, or bots to T3 Code over MCP, plus `t3 thread` host scripting.
 - [Mirror input modes](./input-modes.md) — Direct Touch and Touchpad control of a shared Mac, and when the switch appears.
 - [Mirror stream quality](./input-modes.md#quality) — Auto and presets from the Mac's own quality settings.
+- [Mirror zoom](./zoom.md) — Pinch to zoom on this device, Fit vs. Fill, and tapping after zooming.
 - [Secrets](./secrets.md) — 1Password CLI references and private in-thread agent secret cards.
 - [1Password service account](./secrets-1password-service-account.md) — Headless 1Password setup with a service account token.
 - [1Password Connect](./secrets-1password-connect.md) — Headless 1Password setup with a Connect server.
