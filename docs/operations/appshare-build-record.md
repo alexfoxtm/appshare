@@ -26,6 +26,15 @@ certificate, installed APK SHA-256 `502590a0…`, and the new AppShare process i
 the foreground. Data and settings were not reset. AppShare over Tailscale on the
 Galaxy is **not** verified end to end.
 
+## Mobile candidate stack (local, not released)
+
+| Field                            | Value                                                                                                                 |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Serial candidate                 | `297182d0` on `t3/candidate-a17`: Fit/Fill `dd977151` -> A16 `e4e1d716` -> input-mode `af9e51d9` -> A17 `c262bcfe`    |
+| Intermediate candidates          | `t3/fitfill-candidate` `1fe70ee2`, `t3/candidate-a16` `ea5d2c6d`, `t3/candidate-input` `aabff5db`                     |
+| Detached combined Terminal/pinch | `eaaea880` (detached HEAD): A15 chain + pinch `5ef93ec6`; quality `fca406b0` stopped on a real conflict and is absent |
+| Claims                           | Local source candidates only - no release claim, and physical behavior is unverified                                  |
+
 ## Terminal foreground preservation (A15) - local candidate
 
 | Field                 | Value                                                                                                                                                                              |
