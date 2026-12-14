@@ -113,12 +113,6 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     const creaseLeft = crease.rect.x - HINGE_CLEARANCE;
     const railX = Math.max(safe.left, w - safe.right - 8 - DUO_RAIL_WIDTH);
     const railTop = safe.top + DUO_STATUS_PILL_ROW + 8;
-    const railLimit = Math.min(h - safe.bottom, h - keyboard) - 8 - railTop;
-    const stack = clampNonNegative(input.railStackHeight ?? DUO_FULL_STACK);
-    const railHeight = Math.max(0, Math.min(stack, railLimit));
-    // The full stack fits exactly when the budget holds it: only then Help
-    // stays on the rail instead of folding into the overflow menu.
-    const duoRailFitsHelp = railLimit >= DUO_FULL_STACK;
     const banner: MirrorRect | null =
       bannerHeight > 0
         ? {
@@ -144,6 +138,17 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       (keyboard > 0 || openKeys) && stripY >= contentTop
         ? { x: safe.left, y: stripY, width: Math.max(0, w - safe.left - safe.right), height: stripHeight }
         : null;
+    // The rail budgets below the status pill but above everything reserved
+    // lower down: the strip (when drawn) caps the rail so the two never
+    // overlap. The rail clamps to that budget; its capsule scrolls inside it.
+    const railBottom =
+      keysStrip === null ? Math.min(h - safe.bottom, h - keyboard) : stripY - CHROME_GAP;
+    const railLimit = railBottom - 8 - railTop;
+    const stack = clampNonNegative(input.railStackHeight ?? DUO_FULL_STACK);
+    const railHeight = Math.max(0, Math.min(stack, railLimit));
+    // The full stack fits exactly when the budget holds it: only then Help
+    // stays on the rail instead of folding into the overflow menu.
+    const duoRailFitsHelp = railLimit >= DUO_FULL_STACK;
     return {
       device,
       vertical: true,

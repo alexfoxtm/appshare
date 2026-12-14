@@ -115,7 +115,12 @@ export function MirrorOverflowMenu(props: {
               value={
                 (props.quality?.settings
                   ? qualitySummary(props.quality.settings)?.current
-                  : undefined) ?? (props.frameRate ? `${props.frameRate.value} fps` : gt`Auto`)
+                  : undefined) ??
+                (props.frameRate
+                  ? props.frameRate.value === "auto"
+                    ? gt`Auto`
+                    : `${props.frameRate.value} fps`
+                  : gt`Auto`)
               }
               chevron
               busy={props.quality?.busy === true}

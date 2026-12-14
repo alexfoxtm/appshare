@@ -2241,8 +2241,11 @@ it("pins the Neon chrome tokens on the mounted bar, menu and key strip", async (
     // Exactly one keyboard control while the strip is drawn: the strip's
     // pinned hide. No corner duplicate inside the accessory rect.
     expect(ui.container.querySelector('button[aria-label="Show keyboard"]')).toBeNull();
-    const hide = ui.button("Hide keyboard")!;
-    if (android) expect(hide.getAttribute("data-class")).toContain("bg-[#222326]");
+    const hides = ui.container.querySelectorAll('button[aria-label="Hide keyboard"]');
+    expect(hides).toHaveLength(1);
+    for (const hide of hides) {
+      if (android) expect(hide.getAttribute("data-class")).toContain("bg-[#222326]");
+    }
     // The overflow menu is the dark M3 surface with tonal selected rows.
     await ui.press("More options");
     const menu = ui.container.querySelector('[role="menu"]')!;
@@ -2275,10 +2278,11 @@ it("pins the Neon chrome tokens on the mounted bar, menu and key strip", async (
   }
 });
 
-it("anchors the Duo overflow menu left of the rail inside the right screen", async () => {
-  // The Duo grammar exists on iOS only; Android renders the Galaxy top bar.
-  if (process.env.T3_MOBILE_TEST_PLATFORM === "android") return;
-  await using ui = await openPopover({
+it.skipIf(process.env.T3_MOBILE_TEST_PLATFORM === "android")(
+  "anchors the Duo overflow menu left of the rail inside the right screen",
+  async () => {
+    // The Duo grammar exists on iOS only; Android renders the Galaxy top bar.
+    await using ui = await openPopover({
     openDisplay: false,
     deviceType: "duo-unfolded",
     window: { width: 900, height: 1350 },
@@ -2298,11 +2302,13 @@ it("anchors the Duo overflow menu left of the rail inside the right screen", asy
   expect(x).toBe(548);
   expect(x + menuWidth).toBeLessThanOrEqual(836 - 8);
   expect(x).toBeGreaterThanOrEqual(446 + 8 + 8);
-});
+  },
+);
 
-it("anchors Duo help left of its trigger, clear of the rail", async () => {
+it.skipIf(process.env.T3_MOBILE_TEST_PLATFORM === "android")(
+  "anchors Duo help left of its trigger, clear of the rail",
+  async () => {
   // The Duo grammar exists on iOS only; Android renders the Galaxy top bar.
-  if (process.env.T3_MOBILE_TEST_PLATFORM === "android") return;
   await using ui = await openPopover({
     openDisplay: false,
     deviceType: "duo-unfolded",
@@ -2324,4 +2330,5 @@ it("anchors Duo help left of its trigger, clear of the rail", async () => {
   expect(left).toBe(336 + 8 + 8);
   expect(left + popoverWidth).toBeLessThanOrEqual(609 - 8);
   expect(Number.parseFloat(popover.style.top || "0")).toBe(72 + 44 * 3 + 16);
-});
+  },
+);

@@ -478,7 +478,10 @@ test("the Duo rail is the slim dark capsule under the status pill, in rail order
     // 6 pt padding around the 44 pt targets inside the 56 pt capsule.
     expect(screen.cls(rail)).toContain("px-[6px]");
     expect(screen.cls(rail)).toContain("py-[6px]");
-    expect(screen.cls(rail)).toContain("gap-[4px]");
+    // The stack scrolls inside the clamped capsule so nothing clips silently.
+    const scroller = rail.querySelector("[data-scroll]");
+    expect(scroller).not.toBeNull();
+    expect(screen.cls(scroller!)).toContain("flex-1");
     const labels = [...rail.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
     expect(labels).toEqual([
       "Disconnect",

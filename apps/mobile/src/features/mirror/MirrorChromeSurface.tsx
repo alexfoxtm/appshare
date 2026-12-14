@@ -180,9 +180,14 @@ function RoundButton(props: {
         !disabled && !highlighted && !props.destructive ? "bg-[#222326]" : "",
         // Disabled washes to the tonal surface with no press feedback at all.
         disabled ? `bg-white/[0.06] ${DISABLED_WASH}` : "active:opacity-70",
-        // The 120 ms ease-out curve from the spec has no transition utility
-        // in this harness, so the press morph and lift apply instantly;
-        // reduce motion keeps tint-only feedback.
+        // Press feedback is instant by harness limitation, recorded here so a
+        // future pass can time it: uniwind maps transition utilities to the
+        // `transitionProperty` style key, which only react-native-web
+        // consumes — RN 0.88 core has no transitionDuration, so there is no
+        // 120 ms ease-out on iOS/Android. Reanimated 4.8 ships with the app,
+        // but driving press scale/morph through shared values would change
+        // this component's structure, so it stays deferred with the .ios
+        // lane. Reduce motion keeps tint-only feedback either way.
         disabled || highlighted || !animated ? "" : "active:rounded-[16px]",
         disabled || !animated ? "" : "active:scale-[0.95]",
       ].join(" ")}
@@ -322,8 +327,16 @@ export function MirrorDuoRail(
         maxHeight: props.rect.height,
         borderRadius: 28,
       }}
-      className={`items-center gap-[4px] px-[6px] py-[6px] bg-transparent ${IOS_GLASS_BORDER}`}
+      className={`px-[6px] py-[6px] bg-transparent ${IOS_GLASS_BORDER}`}
     >
+      {/* The capsule clamps to the rail budget above the strip; the stack
+          scrolls inside it so cramped budgets clip nothing irreversibly. */}
+      <ScrollView
+        bounces={false}
+        showsVerticalScrollIndicator={false}
+        className="flex-1"
+        contentContainerStyle={{ alignItems: "center", gap: 4 }}
+      >
       <RoundButton
         label={gt`Disconnect`}
         icon={{ ios: "xmark", android: "close" }}
@@ -369,6 +382,7 @@ export function MirrorDuoRail(
           active={props.keyboard.checked}
         />
       ) : null}
+      </ScrollView>
     </GlassSurface>
   );
 }

@@ -238,6 +238,26 @@ describe("reserved bands and picture slot", () => {
     expect(chrome.keyboardInTopBar).toBe(false);
   });
 
+  test("Duo cramped by the IME: the rail budgets above the strip, never under it", () => {
+    // 673x400 with a 180 pt IME: the strip docks at y=176 while the
+    // unrestricted rail would run 72..330. The strip caps the rail budget.
+    const chrome = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        window: { width: 673, height: 400 },
+        safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
+        hinge: verticalHinge(336, 400),
+        keyboardReservedHeight: 180,
+      }),
+    );
+    expect(chrome.keysStrip).toEqual({ x: 0, y: 176, width: 673, height: 44 });
+    expect(chrome.duoRail).toEqual({ x: 609, y: 72, width: 56, height: 92 });
+    expect(overlap(chrome.duoRail!, chrome.keysStrip!)).toBe(false);
+    expect(chrome.duoRail!.y + chrome.duoRail!.height).toBeLessThanOrEqual(176 - 4);
+    expect(chrome.duoRailFitsHelp).toBe(false);
+    expect(chrome.content.y + chrome.content.height).toBe(176 - 4);
+  });
+
   test("Duo with the IME open: the strip docks above it, Help stays budgeted", () => {
     const chrome = deriveMirrorChrome(
       base({
