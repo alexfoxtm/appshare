@@ -4,6 +4,15 @@ import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
+ * Fit/Fill as a frozen base scale: Fit draws at the whole frame (gesture zoom
+ * 1), Fill at the cover. A stroke freezes one of them; the gesture magnifies
+ * on top and never changes it. There is no UIScrollView on Android, so the
+ * stroke owns the floor explicitly instead of inheriting it from a zooming
+ * view the way the iOS scroll-view port does.
+ */
+internal enum class MirrorBaseScale { FIT, FILL }
+
+/**
  * One two-finger pinch's arithmetic, kept pure so a sample sequence is
  * testable without a device. The view owns classification, the picture and
  * the wire; this class only turns finger samples into zoom and pan.
@@ -14,11 +23,13 @@ import kotlin.math.hypot
  * pan limits. While nothing is clamped the steps compose to the same state
  * as one step from the first sample, so the sequence never drifts.
  *
- * Fit and fill are only the base scale the stroke starts from
- * ([MirrorGeometry.fitScale] of the frozen pane and picture): the gesture
- * multiplies the gesture zoom and pans the offset, it never toggles the
- * base. The pane, picture and ceiling are fixed for the stroke: the view
- * cancels a stroke whenever any of them changes.
+ * Fit and fill are only the base scale frozen for this stroke: gesture zoom 1
+ * for a Fit stroke, the cover for a Fill one. The gesture multiplies the
+ * gesture zoom and pans the offset, it never toggles the base, and a Fill
+ * stroke floors at the cover, so it can never report fit. The pane, picture,
+ * base and ceiling are fixed for the stroke: the view cancels a stroke
+ * whenever any of them changes, and a mid-idle base change (fit/fill/setZoom
+ * or a resize) re-derives the limits instead of touching a live stroke.
  *
  * Taps and clicks keep their existing mapping ([MirrorGeometry.frameFraction]):
  * its math is the same focal inverse ([MirrorFocalZoom.inverse] with the
@@ -35,6 +46,8 @@ internal class MirrorPinchStroke(
   startPan: MirrorGeometry.Point,
   spacing: Double,
   mid: MirrorGeometry.Point,
+  /** The base frozen for this stroke; the gesture never toggles it. */
+  val base: MirrorBaseScale = MirrorBaseScale.FIT,
 ) {
   val zoom: Double get() = cursor.gestureZoom
   val panX: Double get() = cursor.offsetX
@@ -45,7 +58,18 @@ internal class MirrorPinchStroke(
   private val viewHeight = pane.height
   private val contentWidth = picture.width
   private val contentHeight = picture.height
-  /** The frozen fit base: gesture zoom 1 is the whole picture fitted. */
+  /**
+   * The frozen floor: gesture zoom 1 is the whole picture fitted for a Fit
+   * stroke, the cover for a Fill one. A Fill stroke floors at the cover, so
+   * it can never report fit; a Fit stroke floors at 1, so it can always come
+   * back. Computed from the frozen pane and picture, never re-derived.
+   */
+  val floor: Double = if (base == MirrorBaseScale.FILL) {
+    MirrorGeometry.coverZoom(pane, picture)
+  } else {
+    MirrorGeometry.MIN_ZOOM
+  }
+  /** The focal model's base: the fit scale gesture zoom 1 draws at. */
   private val baseScale = MirrorGeometry.fitScale(pane, picture)
   private var lastSpacing = spacing
   private var lastMidX = mid.x
@@ -85,7 +109,7 @@ internal class MirrorPinchStroke(
       contentWidth = contentWidth,
       contentHeight = contentHeight,
       baseScale = baseScale,
-      minScale = MirrorGeometry.MIN_ZOOM,
+      minScale = floor,
       maxScale = ceiling,
       out = cursor,
     )

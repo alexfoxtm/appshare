@@ -172,6 +172,25 @@ object MirrorGeometry {
   }
 
   /**
+   * Where a pinch with a frozen base comes to rest (§5.4): the gesture
+   * factor settles to 1 inside the low band, so the drawing rests at the
+   * base — at fit for a Fit stroke, at the cover for a Fill one.
+   *
+   * Only the low band is kept. The absolute cover snap of [settleZoom] is
+   * retired from the gesture path: passing through or ending on the cover
+   * changes no mode, and a Fill stroke already sits on the cover. This is
+   * the Android spelling of iOS `MirrorZoomMapping.settleGesture` and the
+   * `applyPinchEnd` factor settle. [settleZoom] itself stays for the §8
+   * settle vectors and any absolute reading; the gesture path never calls
+   * it with a cover again.
+   */
+  fun settleStroke(zoom: Double, base: Double): Double {
+    val floor = if (base.isFinite() && base > 0.0) base else MIN_ZOOM
+    if (!zoom.isFinite()) return floor
+    return floor * settleZoom(zoom / floor, 1.0)
+  }
+
+  /**
    * A point in the pane as fractions of the frame, **not clamped**. Null
    * when the drawn size is not positive or the result is not finite.
    * Fractions travel to the host's `InputEvent`, which maps them onto the
