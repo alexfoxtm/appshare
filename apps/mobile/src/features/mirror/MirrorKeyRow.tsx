@@ -60,7 +60,7 @@ export function MirrorKeyRow(props: {
           disabled={props.disabled}
           onPress={() => props.onPress(entry.usage)}
           className={[
-            "shrink-0 items-center justify-center rounded-full bg-secondary px-3",
+            "shrink-0 items-center justify-center rounded-xl bg-[#26272B] px-3",
             HIT_TARGET,
             props.disabled ? "opacity-60" : "active:opacity-70",
           ].join(" ")}
