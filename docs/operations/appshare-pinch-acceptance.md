@@ -92,7 +92,8 @@ The first four are the smoothness thresholds. `stream fps` catches the old
 30 Hz behaviour: the Mac keeps sending 60 fps, but the old view only drew a
 new picture when the 30 Hz viewport event went out, so the median cadence
 collapses to ~30. The Mac-side send rate itself is not visible from adb; the
-pre-pinch cadence is printed as a detail line.
+phone's pre-pinch draw cadence is printed as a detail line, and it is not the
+Mac stream rate.
 
 Capture validity is reported below the thresholds:
 

@@ -542,8 +542,8 @@ def analyze_capture(
         )
     if fps_before is not None:
         details.append(
-            f"pre-pinch cadence {fps_before:.1f} fps (the Mac stream going in; "
-            "60 fps is the documented rate)"
+            f"pre-pinch draw cadence {fps_before:.1f} fps "
+            "(the phone's frames before the gesture)"
         )
 
     return Report(capture=str(files.framestats), checks=checks, details=details)

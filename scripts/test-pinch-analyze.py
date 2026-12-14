@@ -84,6 +84,17 @@ class PinchAnalyze(unittest.TestCase):
         self.assertFalse(check(plain, "flagged frames").ok)
         self.assertFalse(check(plain, "p95 frame cost").ok)
 
+    def test_pre_pinch_detail_is_a_draw_cadence_not_the_mac_stream(self):
+        report = self.analyze("good")
+        detail = next(
+            line for line in report.details if line.startswith("pre-pinch draw cadence")
+        )
+        self.assertIn("60.0 fps", detail)
+        self.assertNotIn("mac", detail.lower())
+        self.assertNotIn("stream", detail.lower())
+        # The verdict itself stays the in-window median cadence.
+        self.assertEqual(check(report, "stream fps").value, "120.0 (median cadence)")
+
     def test_percentile_is_nearest_rank(self):
         self.assertEqual(mod.percentile([1, 2, 3, 4, 5], 50), 3)
         self.assertEqual(mod.percentile(list(range(1, 101)), 95), 95)
