@@ -14,11 +14,16 @@ import { useGT } from "gt-react-native";
 import { useEffect, useState, type ReactNode } from "react";
 import { BackHandler, View } from "react-native";
 
-import type { HostSettings, MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
+import type {
+  HostSettings,
+  MirrorInputMode,
+  QualityField,
+} from "../../../modules/appshare-mirror/src/index.ts";
 import { AppText } from "../../components/ui/AppText";
 import { MirrorMenuPanel, MirrorMenuRow } from "./MirrorChromeSurface";
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { MirrorQualitySection } from "./MirrorQualitySection";
+import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
 import { qualitySummary } from "./mirrorQuality.ts";
 
 export type MirrorMenuPage = "root" | "input" | "scaling" | "quality" | "spaces";
@@ -46,6 +51,10 @@ export function MirrorOverflowMenu(props: {
     readonly disabled: boolean;
     readonly note: string | null;
     readonly onChange: (bitrate: number | null) => void;
+    /** Per-field host rows (frame rate, resolution), as in the Display card. */
+    readonly fields?: boolean;
+    readonly changeField?: (field: QualityField, value: number | null) => void;
+    readonly remembered?: MirrorQualityMemory;
   } | null;
   readonly frameRate?: {
     readonly value: "auto" | 30 | 60 | 120;
@@ -236,6 +245,13 @@ export function MirrorOverflowMenu(props: {
               disabled={props.quality?.disabled ?? false}
               note={props.quality?.note ?? null}
               onChange={(bitrate) => props.quality?.onChange(bitrate)}
+              fields={props.quality?.fields}
+              onChangeField={
+                props.quality?.changeField
+                  ? (field, value) => void props.quality?.changeField?.(field, value)
+                  : undefined
+              }
+              remembered={props.quality?.remembered}
             />
           ) : null}
           {frameRatesShown ? (

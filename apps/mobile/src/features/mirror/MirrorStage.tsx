@@ -1330,11 +1330,17 @@ export function MirrorStage(props: {
               onReset: zoom.scale > 1 ? () => void zoom.run("fit") : undefined,
             }}
             quality={{
-              settings: session.quality.settings,
-              busy: session.quality.busy,
+              ...session.quality,
               disabled: session.acting || session.disconnecting,
-              note: session.quality.note,
               onChange: session.quality.change,
+              remembered: props.rememberedQuality,
+              changeField: async (field, value) => {
+                const answer = await session.quality.changeField(field, value);
+                if (answer?.applied && field !== "bitrate") {
+                  props.onRememberQuality?.(props.macId, field, value);
+                }
+                return answer;
+              },
             }}
             frameRate={{
               value: mirrorFrameRate,
