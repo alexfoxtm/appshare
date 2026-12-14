@@ -371,7 +371,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   private fun maybeStart() {
     if (!attached) return
     val next = pending ?: return
-    if (!focused || !visible || !HomeTerminalRegistry.acceptsStart(module)) return
+    if (!focused || !hasWindowFocus() || !visible || !HomeTerminalRegistry.acceptsStart(module)) return
     // One owner at a time: applySelection already retired a changed tuple.
     if (active != null || activeOwner != null) return
     val size = grid ?: terminal.nativePrepare()?.also { grid = it }
@@ -582,22 +582,31 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     val input = active?.inputState() ?: return
     if (phase != "ready" || !HomeTerminalAdmission.isHeld(activeClaim)) return
     if (input.active && !HomeTerminalAdmission.isLive(activeClaim)) return
-    this@HomeTerminalView.onStatus(
-      mapOf(
-        "owner" to owner,
-        "phase" to "ready",
-        "input" to mapOf(
-          "state" to if (input.active) "active" else "suspended",
-          "generation" to input.generation,
-        ),
-        "modifier" to when (modifier) {
-          Modifier.NONE -> "none"
-          Modifier.CTRL -> "ctrl"
-          Modifier.META -> "meta"
-        },
-      ),
-    )
+    this@HomeTerminalView.onStatus(readyStatus(owner, input))
   }
+
+  fun inputPresentation(owner: String): Map<String, Any>? {
+    if (activeOwner != owner || phase != "ready" || !hasWindowFocus() ||
+      !isActuallyVisible() || deviceLocked()
+    ) return null
+    val input = active?.currentInteractiveInput() ?: return null
+    return readyStatus(owner, input)
+  }
+
+  private fun readyStatus(owner: String, input: HomeTerminalInputFence.State): Map<String, Any> =
+    mapOf(
+      "owner" to owner,
+      "phase" to "ready",
+      "input" to mapOf(
+        "state" to if (input.active) "active" else "suspended",
+        "generation" to input.generation,
+      ),
+      "modifier" to when (modifier) {
+        Modifier.NONE -> "none"
+        Modifier.CTRL -> "ctrl"
+        Modifier.META -> "meta"
+      },
+    )
 
   /**
    * The one place a pending modifier is applied. Toolbar keys pass their raw
@@ -737,6 +746,13 @@ internal object HomeTerminalRegistry {
       if (view.sendKey(owner, sequence, key, generation)) return true
     }
     return false
+  }
+
+  fun inputPresentation(module: Any, owner: String): Map<String, Any>? {
+    for (view in viewsFor(module)) {
+      view.inputPresentation(owner)?.let { return it }
+    }
+    return null
   }
 
   fun onBackground() {

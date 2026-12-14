@@ -3,6 +3,7 @@ package expo.modules.appsharemirror
 import android.os.Handler
 import android.os.Looper
 import com.facebook.react.bridge.ReactContext
+import com.facebook.react.bridge.WindowFocusChangeListener
 import com.facebook.react.common.LifecycleState
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.functions.Queues
@@ -17,6 +18,11 @@ import expo.modules.kotlin.modules.ModuleDefinition
  */
 class AppShareMirrorModule : Module() {
   private val owner = Any()
+  private var terminalFocusContext: ReactContext? = null
+  private val terminalFocus = WindowFocusChangeListener { focused ->
+    HomeTerminalAdmission.setWindowFocused(owner, focused)
+    if (focused && lifetime.isModule(owner)) HomeTerminalRegistry.admissionChanged(owner)
+  }
   private val lifetime get() = MirrorSessionStore.lifetime
   private val session: MirrorSession
     get() = MirrorSessionStore.get(appContext.reactContext ?: throw MirrorModuleError("cancelled", "Cancelled."))
@@ -31,6 +37,9 @@ class AppShareMirrorModule : Module() {
       // Start from the real state: a module created in the background admits
       // nothing, and a replacement retires the previous module's reservation.
       HomeTerminalAdmission.bindModule(owner, resumed)
+      terminalFocusContext = react
+      react?.addWindowFocusChangeListener(terminalFocus)
+      HomeTerminalAdmission.setWindowFocused(owner, react?.currentActivity?.hasWindowFocus() == true)
       val stale = HomeTerminalRegistry.bindModule(owner, resumed)
       if (stale.isNotEmpty()) Handler(Looper.getMainLooper()).post { stale.forEach { it.onHostDestroy() } }
     }
@@ -50,6 +59,8 @@ class AppShareMirrorModule : Module() {
       }
     }
     OnDestroy {
+      terminalFocusContext?.removeWindowFocusChangeListener(terminalFocus)
+      terminalFocusContext = null
       if (lifetime.isModule(owner)) {
         HomeTerminalAdmission.releaseModule(owner)
         lifetime.destroy(owner)
@@ -336,6 +347,12 @@ class AppShareMirrorModule : Module() {
       val observed = exactSequence(generation)
       exact != null && observed != null &&
         HomeTerminalRegistry.sendKey(this@AppShareMirrorModule.owner, owner, exact, key, observed)
+    }.runOnQueue(Queues.MAIN)
+
+    // Read-only reconciliation when RN focus and native view events arrive
+    // in a different order. Never opens or resumes an attachment.
+    AsyncFunction("currentHomeTerminalInputPresentation") { terminalOwner: String ->
+      HomeTerminalRegistry.inputPresentation(owner, terminalOwner)
     }.runOnQueue(Queues.MAIN)
 
     // MARK: - Dedicated Terminal (§ terminal)

@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => {
     revision: "rev_1",
     owner: "terminal-owner-1",
   });
-  const flags = { appState: "active", focused: true, scopedInput: false };
+  const flags = { appState: "active", focused: true, scopedInput: false, focusRead: false };
   const goBack = vi.fn();
   const navigate = vi.fn();
   // One stable navigation: a new object per render would restart the screen's
@@ -44,6 +44,7 @@ const mocks = vi.hoisted(() => {
     cancel: vi.fn(),
     sendKey: vi.fn(async () => true),
     sendScopedKey: vi.fn(async () => true),
+    readInput: vi.fn<(_owner: string) => Promise<unknown>>(),
     keepAwakeActivate: vi.fn(async (_tag: string) => {}),
     keepAwakeDeactivate: vi.fn(async (_tag: string) => {}),
     surface: undefined as undefined | { onStatus: (event: { nativeEvent: unknown }) => void },
@@ -201,6 +202,7 @@ vi.mock("./homeTerminalView", async (importOriginal) => ({
       ...(mocks.flags.scopedInput
         ? { sendHomeTerminalKeyForPresentation: mocks.sendScopedKey }
         : {}),
+      ...(mocks.flags.focusRead ? { currentHomeTerminalInputPresentation: mocks.readInput } : {}),
     },
     View: () => null,
   }),
@@ -282,12 +284,14 @@ function reset() {
   mocks.flags.appState = "active";
   mocks.flags.focused = true;
   mocks.flags.scopedInput = false;
+  mocks.flags.focusRead = false;
   mocks.reserve.mockClear();
   mocks.cancel.mockClear();
   mocks.goBack.mockClear();
   mocks.navigate.mockClear();
   mocks.sendKey.mockReset().mockResolvedValue(true);
   mocks.sendScopedKey.mockReset().mockResolvedValue(true);
+  mocks.readInput.mockReset().mockResolvedValue(null);
   mocks.keepAwakeActivate.mockClear();
   mocks.keepAwakeDeactivate.mockClear();
   mocks.surface = undefined;
@@ -421,6 +425,48 @@ it.skipIf(process.env.T3_MOBILE_TEST_PLATFORM !== "android")(
       expect(mocks.cancel).not.toHaveBeenCalled();
       expect(mocks.reserve).toHaveBeenCalledOnce();
       expect(mocks.keepAwakeActivate).toHaveBeenCalledTimes(2);
+    } finally {
+      await screen.dispose();
+    }
+  },
+);
+
+it.skipIf(process.env.T3_MOBILE_TEST_PLATFORM !== "android")(
+  "reconciles a native resume ahead of delayed RN blur only using real focus readback",
+  async () => {
+    reset();
+    mocks.flags.scopedInput = true;
+    mocks.flags.focusRead = true;
+    const screen = setup();
+    try {
+      await screen.start();
+      const status = { owner: mocks.selection.owner, phase: "ready" };
+      const resumed = { ...status, input: { state: "active", generation: 3 } } as const;
+      await screen.emit({ ...status, input: { state: "active", generation: 1 } });
+      await screen.emit({ ...status, input: { state: "suspended", generation: 2 } });
+      await screen.emit(resumed);
+      const focus = Promise.withResolvers<unknown>();
+      mocks.readInput.mockReturnValueOnce(focus.promise);
+      await screen.windowFocus(false);
+      await screen.windowFocus(true);
+      expect(screen.container.querySelector("[data-cover]")).not.toBeNull();
+      expect(mocks.readInput).toHaveBeenLastCalledWith(status.owner);
+      await act(async () => focus.resolve(resumed));
+      expect(screen.container.querySelector("[data-cover]")).toBeNull();
+      await screen.press("Show keyboard");
+      expect(mocks.sendScopedKey).toHaveBeenLastCalledWith(status.owner, 1, "keyboard", 3);
+
+      // An in-flight snapshot from the last focus cannot open the deck after
+      // yet another real blur, even when its read happened before that blur.
+      const stale = Promise.withResolvers<unknown>();
+      mocks.readInput.mockReturnValueOnce(stale.promise);
+      await screen.windowFocus(false);
+      await screen.windowFocus(true);
+      await screen.windowFocus(false);
+      await act(async () => stale.resolve(resumed));
+      expect(screen.container.querySelector("[data-cover]")).not.toBeNull();
+      expect(mocks.cancel).not.toHaveBeenCalled();
+      expect(mocks.reserve).toHaveBeenCalledOnce();
     } finally {
       await screen.dispose();
     }

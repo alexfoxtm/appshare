@@ -280,6 +280,7 @@ function HomeTerminalSession({
     let drainOwner: object | null = null;
     let input: TerminalStatus["input"];
     let minimumGeneration = 1;
+    let focusRead: object | null = null;
     const queue: TerminalKey[] = [];
 
     function ownsRoute() {
@@ -416,6 +417,7 @@ function HomeTerminalSession({
     const removeBlur = navigation.addListener("blur", retire);
     const removeBack = navigation.addListener("beforeRemove", retire);
     function loseInput() {
+      focusRead = null;
       discardInput();
       if (hasInputPresentation && input?.state === "active") {
         // JS focus returning is not a native resume. The prior presentation
@@ -425,9 +427,50 @@ function HomeTerminalSession({
       }
       if (phase !== "ready") retire();
     }
+    function reconcileFocus() {
+      const read = bridge?.module.currentHomeTerminalInputPresentation;
+      if (
+        !hasInputPresentation ||
+        !bridge ||
+        !selection ||
+        typeof read !== "function" ||
+        stopped ||
+        phase !== "ready" ||
+        !ownsRoute() ||
+        !activity.current() ||
+        maySend()
+      )
+        return;
+      const attempt = {};
+      focusRead = attempt;
+      // A resumed native event can precede RN's delayed blur. Only a new
+      // read of the exact native view's real focus may settle that ordering.
+      void Promise.resolve()
+        .then(() => read.call(bridge.module, selection.owner))
+        .then((raw) => {
+          if (focusRead !== attempt || stopped || !ownsRoute() || !activity.current()) return;
+          const current = readTerminalStatus(raw);
+          if (
+            current?.owner !== selection.owner ||
+            current.phase !== "ready" ||
+            current.input?.state !== "active" ||
+            (input !== undefined &&
+              (current.input.generation < input.generation ||
+                (current.input.generation === input.generation && input.state === "suspended")))
+          )
+            return;
+          minimumGeneration = current.input.generation;
+          setMinimumInputGeneration(minimumGeneration);
+          status(current);
+        })
+        .catch(() => {
+          // An unavailable read cannot certify input. Wait for native status.
+        });
+    }
     const change = AppState.addEventListener("change", (next) => {
       if (next !== "active") loseInput();
       activity.notify();
+      if (next === "active") reconcileFocus();
     });
     const blur =
       Platform.OS === "android"
@@ -440,6 +483,7 @@ function HomeTerminalSession({
       Platform.OS === "android"
         ? AppState.addEventListener("focus", () => {
             activity.setWindowFocused(true);
+            reconcileFocus();
           })
         : undefined;
     actions.current = { selection, close, status, sendKey };
