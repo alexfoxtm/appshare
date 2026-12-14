@@ -81,10 +81,14 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var strokeSpacing = 0.0
   private var strokeMidX = 0.0
   private var strokeMidY = 0.0
+  /** The scroll stroke's previous sample; the pinch keeps its own in [pinch]. */
   private var lastSpacing = 0.0
   private var lastMidX = 0.0
   private var lastMidY = 0.0
-  private var lastMoveEmit = 0L
+  /** The classified pinch's arithmetic; null outside one. */
+  private var pinch: MirrorPinchStroke? = null
+  /** The JS event cadence only: the native transform is never behind it. */
+  private val emitCadence = MirrorEmitCadence()
   private var trailingEmit: Runnable? = null
   private var holdRunnable: Runnable? = null
   private var holdFired = false
@@ -430,6 +434,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     pan = MirrorGeometry.Point.ZERO
     gesture = "idle"
     strokeMode = StrokeMode.NONE
+    pinch = null
     scrollInFrame = false
     strokeMidX = 0.0
     strokeMidY = 0.0
@@ -494,37 +499,52 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     )
   }
 
-  private fun sendViewportChange() {
+  /** The native matrix alone: the picture follows the fingers with no JS roundtrip. */
+  private fun applyTransform() {
     surfaceController?.applyTransform(pane, picture, zoom, pan, density)
+  }
+
+  private fun emitViewportChange() {
     onViewportChange(currentViewport())
   }
 
+  private fun sendViewportChange() {
+    applyTransform()
+    emitViewportChange()
+  }
+
   /**
-   * Intermediate pinch moves go out at most 30 times a second (§4.4), with
+   * Intermediate pinch and pan moves: the native transform applies on every
+   * sample, so the surface shows the newest one on the next frame. Only the
+   * JavaScript viewport event goes out at most 30 times a second (§4.4), with
    * one trailing delivery of the latest state so the newest move is never
    * dropped. Classification and settle events stay immediate.
    */
   private fun sendViewportChangeThrottled() {
-    val now = SystemClock.uptimeMillis()
-    if (now - lastMoveEmit >= 34) {
-      lastMoveEmit = now
-      cancelTrailingDelivery()
-      sendViewportChange()
-      return
+    applyTransform()
+    when (val decision = emitCadence.offer(SystemClock.uptimeMillis())) {
+      MirrorEmitCadence.Decision.EmitNow -> {
+        // The pending delivery would only repeat this state: drop it.
+        trailingEmit?.let { mainHandler.removeCallbacks(it) }
+        trailingEmit = null
+        emitViewportChange()
+      }
+      is MirrorEmitCadence.Decision.EmitLater -> {
+        trailingEmit = Runnable {
+          trailingEmit = null
+          emitCadence.delivered(SystemClock.uptimeMillis())
+          emitViewportChange()
+        }
+        mainHandler.postDelayed(trailingEmit!!, decision.delayMs)
+      }
+      MirrorEmitCadence.Decision.KeepPending -> Unit
     }
-    if (trailingEmit != null) return
-    val delay = maxOf(0L, 34 - (now - lastMoveEmit))
-    trailingEmit = Runnable {
-      trailingEmit = null
-      lastMoveEmit = SystemClock.uptimeMillis()
-      sendViewportChange()
-    }
-    mainHandler.postDelayed(trailingEmit!!, delay)
   }
 
   private fun cancelTrailingDelivery() {
     trailingEmit?.let { mainHandler.removeCallbacks(it) }
     trailingEmit = null
+    emitCadence.cancel()
   }
 
   // MARK: - Commands
@@ -734,6 +754,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       MotionEvent.ACTION_DOWN -> {
         if (strokeMode == StrokeMode.CANCELLED) return true // latched until every finger lifts
         strokeMode = StrokeMode.POINTER
+        pinch = null
         strokeZoom = zoom
         strokePan = pan
         // Captured at first contact, even when null: a grant acquired
@@ -773,13 +794,14 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
           // so the classifying move already zooms.
           if (classifyTwoFinger(event) == StrokeMode.PINCH && strokeSpacing > 0) {
             val (spacingNow, midX, midY) = twoFinger(event)
-            applyPinchStep(strokeMidX, strokeMidY, midX, midY, spacingNow / strokeSpacing)
-            lastSpacing = spacingNow
-            lastMidX = midX
-            lastMidY = midY
+            startPinch()
+            applyPinchSample(spacingNow, midX, midY)
           }
         }
-        event.pointerCount == 2 && strokeMode == StrokeMode.PINCH -> applyTwoFingerMove(event)
+        event.pointerCount == 2 && strokeMode == StrokeMode.PINCH -> {
+          val (spacingNow, midX, midY) = twoFinger(event)
+          applyPinchSample(spacingNow, midX, midY)
+        }
         event.pointerCount == 2 && strokeMode == StrokeMode.SCROLL -> sendTwoFingerScroll(event)
         event.pointerCount == 1 && strokeMode == StrokeMode.POINTER -> movePointer(
           event.getX(0) / density.toDouble(), event.getY(0) / density.toDouble(),
@@ -818,6 +840,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     lastSpacing = spacing
     lastMidX = midX
     lastMidY = midY
+    pinch?.rebaseline(spacing, MirrorGeometry.Point(midX, midY))
   }
 
   private fun classifyTwoFinger(event: MotionEvent): StrokeMode {
@@ -866,27 +889,27 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     return strokeMode
   }
 
-  private fun applyPinchStep(fromX: Double, fromY: Double, toX: Double, toY: Double, factor: Double) {
-    val fitted = picture?.let { MirrorGeometry.fittedSize(pane, it) }
-      ?: MirrorGeometry.Size.ZERO
-    val step = MirrorGeometry.pinchStep(
-      zoom, pan, pane, fitted, ceilingZoom,
-      from = MirrorGeometry.Point(fromX, fromY),
-      to = MirrorGeometry.Point(toX, toY),
-      factor = factor,
+  /** Opens the classified pinch at the landing baseline the first step zooms from. */
+  private fun startPinch() {
+    val picture = picture ?: return
+    if (!MirrorGeometry.isDrawable(pane, picture) || !(strokeSpacing > 0)) return
+    pinch = MirrorPinchStroke(
+      pane = pane,
+      picture = picture,
+      ceiling = ceilingZoom,
+      startZoom = zoom,
+      startPan = pan,
+      spacing = strokeSpacing,
+      mid = MirrorGeometry.Point(strokeMidX, strokeMidY),
     )
-    zoom = step.zoom
-    pan = step.pan
-    sendViewportChangeThrottled()
   }
 
-  private fun applyTwoFingerMove(event: MotionEvent) {
-    if (strokeMode != StrokeMode.PINCH || lastSpacing <= 0) return
-    val (spacingNow, midX, midY) = twoFinger(event)
-    applyPinchStep(lastMidX, lastMidY, midX, midY, spacingNow / lastSpacing)
-    lastSpacing = spacingNow
-    lastMidX = midX
-    lastMidY = midY
+  private fun applyPinchSample(spacing: Double, midX: Double, midY: Double) {
+    val pinch = pinch ?: return
+    if (!pinch.sample(spacing, MirrorGeometry.Point(midX, midY))) return
+    zoom = pinch.zoom
+    pan = pinch.pan
+    sendViewportChangeThrottled()
   }
 
   private fun sendTwoFingerScroll(event: MotionEvent) {
@@ -979,6 +1002,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     pan = strokePan
     gesture = "idle"
     strokeMode = StrokeMode.CANCELLED
+    pinch = null
     scrollInFrame = false
     strokeMidX = 0.0
     strokeMidY = 0.0
@@ -990,6 +1014,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private fun endStroke() {
     val mode = strokeMode
     strokeMode = StrokeMode.NONE
+    pinch = null
     scrollInFrame = false
     scrollLease = null
     strokeLease = null
