@@ -55,8 +55,12 @@ final class AppShareMirrorView: ExpoView {
   private var strokeSpacing: Double = 0
   private var strokeMidpoint: MirrorGeometry.Point = .zero
   private var lastMidpoint: MirrorGeometry.Point = .zero
+  /// The scroll stroke's previous sample; the pinch keeps its own in `pinch`.
   private var lastSpacing: Double = 0
-  private var lastMoveEmit: UInt64 = 0
+  /// The classified pinch's arithmetic; nil outside one.
+  private var pinch: MirrorPinchStroke?
+  /// The JS event cadence only: the native transform is never behind it.
+  private let emitCadence = MirrorEmitCadence()
   private var holdTimer: Timer?
   private var holdFired = false
   private var downPoint = MirrorGeometry.Point.zero
@@ -271,6 +275,7 @@ final class AppShareMirrorView: ExpoView {
     hideKeyboard()
     activeTouches.removeAll()
     strokeMode = .none
+    pinch = nil
     trackpad = MirrorTrackpadInterpreter()
     picture = nil
     appliedFrameId = -1
@@ -354,41 +359,58 @@ final class AppShareMirrorView: ExpoView {
     liveSurface.applyPictureRect(rect ?? .zero)
   }
 
-  private func sendViewportChange() {
+  /// The native matrix alone: the picture follows the fingers with no JS roundtrip.
+  private func applyTransform() {
     syncLivePictureGeometry()
+  }
+
+  private func emitViewportChange() {
     onViewportChange(currentViewport())
   }
 
-  /// Intermediate pinch moves go out at most 30 times a second (§4.4),
-  /// with one trailing delivery of the latest state so the newest move is
-  /// never dropped. Classification and settle events stay immediate. One
-  /// clock for the elapsed test and the deadline: monotonic nanoseconds.
-  private let pinchEmitInterval: UInt64 = 33_333_334
+  private func sendViewportChange() {
+    applyTransform()
+    emitViewportChange()
+  }
+
+  /// Intermediate pinch and pan moves: the native transform applies on every
+  /// sample, so the surface shows the newest one on the next frame. Only the
+  /// JavaScript viewport event goes out at most 30 times a second (§4.4), with
+  /// one trailing delivery of the latest state so the newest move is never
+  /// dropped. Classification and settle events stay immediate.
   private var trailingWork: DispatchWorkItem?
 
   private func sendViewportChangeThrottled() {
-    let now = DispatchTime.now().uptimeNanoseconds
-    if now >= lastMoveEmit + pinchEmitInterval {
-      lastMoveEmit = now
+    applyTransform()
+    switch emitCadence.offer(now: Self.monotonicMillis()) {
+    case .emitNow:
+      // The pending delivery would only repeat this state: drop it.
       cancelTrailingDelivery()
-      sendViewportChange()
-      return
+      emitViewportChange()
+    case let .emitLater(delayMs):
+      let work = DispatchWorkItem { [weak self] in
+        guard let self else { return }
+        self.trailingWork = nil
+        self.emitCadence.delivered(now: Self.monotonicMillis())
+        self.emitViewportChange()
+      }
+      trailingWork = work
+      DispatchQueue.main.asyncAfter(
+        deadline: .now() + .milliseconds(Int(delayMs)), execute: work)
+    case .keepPending:
+      break
     }
-    guard trailingWork == nil else { return }
-    let work = DispatchWorkItem { [weak self] in
-      guard let self else { return }
-      self.trailingWork = nil
-      self.lastMoveEmit = DispatchTime.now().uptimeNanoseconds
-      self.sendViewportChange()
-    }
-    trailingWork = work
-    DispatchQueue.main.asyncAfter(
-      deadline: DispatchTime(uptimeNanoseconds: lastMoveEmit + pinchEmitInterval), execute: work)
+  }
+
+  /// Monotonic milliseconds: one clock for the cadence and its deadline.
+  private nonisolated static func monotonicMillis() -> Int64 {
+    Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000)
   }
 
   private func cancelTrailingDelivery() {
     trailingWork?.cancel()
     trailingWork = nil
+    emitCadence.cancel()
   }
 
   /// Deliver the newest throttled viewport now. Used when a stroke ends: the
@@ -396,8 +418,8 @@ final class AppShareMirrorView: ExpoView {
   private func flushTrailingDelivery() {
     guard trailingWork != nil else { return }
     cancelTrailingDelivery()
-    lastMoveEmit = DispatchTime.now().uptimeNanoseconds
-    sendViewportChange()
+    emitCadence.delivered(now: Self.monotonicMillis())
+    emitViewportChange()
   }
 
   // MARK: - Commands
@@ -631,6 +653,7 @@ final class AppShareMirrorView: ExpoView {
     switch activeTouches.count {
     case 1:
       strokeMode = .pointer
+      pinch = nil
       strokeStart = Stroke(zoom: zoom, pan: pan)
       if let touch = touches.first {
         beginPointer(at: point(touch))
@@ -682,7 +705,8 @@ final class AppShareMirrorView: ExpoView {
       let midNow = midpoint(pts)
       if classifyTwoFinger() == .pinch {
         if strokeSpacing > 0 {
-          applyPinchStep(from: strokeMidpoint, to: midNow, factor: spacingNow / strokeSpacing)
+          startPinch()
+          applyPinchSample(spacing: spacingNow, mid: midNow)
         }
       } else {
         // The first scroll displacement is measured from the landing
@@ -758,6 +782,7 @@ final class AppShareMirrorView: ExpoView {
     strokeMidpoint = midpoint(pts)
     lastSpacing = strokeSpacing
     lastMidpoint = strokeMidpoint
+    pinch?.rebaseline(spacing: strokeSpacing, mid: strokeMidpoint)
   }
 
   private func classifyTwoFinger() -> StrokeMode {
@@ -794,24 +819,26 @@ final class AppShareMirrorView: ExpoView {
     return strokeMode
   }
 
-  private func applyPinchStep(from: MirrorGeometry.Point, to: MirrorGeometry.Point, factor: Double) {
-    let step = MirrorGeometry.pinchStep(
-      zoom: zoom, pan: pan, pane: pane,
-      fitted: picture.map { MirrorGeometry.fittedSize(pane: pane, picture: $0) } ?? .zero,
-      maxZoom: ceilingZoom, from: from, to: to, factor: factor)
-    zoom = step.zoom
-    pan = step.pan
+  /// Opens the classified pinch at the landing baseline the first step zooms from.
+  private func startPinch() {
+    guard let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture), strokeSpacing > 0
+    else { return }
+    pinch = MirrorPinchStroke(
+      pane: pane, picture: picture, ceiling: ceilingZoom,
+      startZoom: zoom, startPan: pan, spacing: strokeSpacing, mid: strokeMidpoint)
+  }
+
+  private func applyPinchSample(spacing: Double, mid: MirrorGeometry.Point) {
+    guard let pinch, pinch.sample(spacing: spacing, mid: mid) else { return }
+    zoom = pinch.zoom
+    pan = pinch.pan
     sendViewportChangeThrottled()
   }
 
   private func applyTwoFingerMove() {
-    guard strokeMode == .pinch, lastSpacing > 0 else { return }
+    guard strokeMode == .pinch else { return }
     let pts = activeTouches.values.map { MirrorGeometry.Point(x: Double($0.x), y: Double($0.y)) }
-    let spacingNow = spacing(pts)
-    let midNow = midpoint(pts)
-    applyPinchStep(from: lastMidpoint, to: midNow, factor: spacingNow / lastSpacing)
-    lastSpacing = spacingNow
-    lastMidpoint = midNow
+    applyPinchSample(spacing: spacing(pts), mid: midpoint(pts))
   }
 
   private func sendTwoFingerScroll(from: MirrorGeometry.Point, to: MirrorGeometry.Point) {
@@ -877,6 +904,7 @@ final class AppShareMirrorView: ExpoView {
     }
     gesture = "idle"
     strokeMode = .cancelled
+    pinch = nil
     scrollInFrame = false
     cancelHoldTimer()
     cancelTrailingDelivery()
@@ -889,6 +917,7 @@ final class AppShareMirrorView: ExpoView {
   private func discardGesture(balancePress: Bool) {
     cancelHoldTimer()
     cancelTrailingDelivery()
+    pinch = nil
     discardTrackpad()
     pendingFraction = nil
     twoFingerTap = nil
@@ -911,6 +940,7 @@ final class AppShareMirrorView: ExpoView {
   private func endStroke() {
     let mode = strokeMode
     strokeMode = .none
+    pinch = nil
     scrollInFrame = false
     twoFingerLease?.end()
     twoFingerLease = nil
