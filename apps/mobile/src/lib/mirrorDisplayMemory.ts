@@ -4,10 +4,12 @@
  * selected when nothing is shared yet and never shares it automatically.
  * Removing the pairing forgets its entry.
  *
- * Pure map helpers with no imports, so the saved-Macs list and the Mirror
- * route can use them without pulling the app runtime chain into their
- * render graphs. Storage itself lives in mobile-preferences.
+ * Pure helpers with no runtime imports, so the saved-Macs list and the
+ * Mirror route can use them without pulling the app runtime chain into
+ * their render graphs. Storage itself lives in mobile-preferences.
  */
+
+import type * as MobilePreferences from "../persistence/mobile-preferences";
 
 export type MirrorDisplayMap = Readonly<Record<string, string>>;
 
@@ -50,4 +52,37 @@ export function forgetMirrorMacDisplay(
   const next = { ...current };
   delete next[macId];
   return next;
+}
+
+/** The device-side outcome of a confirmed pairing removal. */
+export type MacRemovalStatus = "forgotten" | "stale" | "managed-elsewhere" | "storage-failure";
+
+/**
+ * Whether a removal result must also forget the Mac's remembered display.
+ * Only a confirmed `forgotten` removal forgets: a stale pairing, a
+ * network-managed row or a failed removal keeps its pick.
+ */
+export function shouldForgetMirrorDisplayOnRemoval(status: MacRemovalStatus): boolean {
+  return status === "forgotten";
+}
+
+/**
+ * Forget one removed Mac's display through the preferences store. Resolves
+ * true when an entry was dropped, false when nothing was remembered.
+ * Rejects when the write fails: the pairing itself is already gone, so
+ * callers surface that instead of swallowing it.
+ */
+export async function forgetMirrorDisplayAfterRemoval(options: {
+  readonly macId: string;
+  readonly updatePreferences: (
+    transform: (current: MobilePreferences.Preferences) => Partial<MobilePreferences.Preferences>,
+  ) => Promise<unknown>;
+}): Promise<boolean> {
+  let forgotten = false;
+  await options.updatePreferences((current) => {
+    const next = forgetMirrorMacDisplay(current.mirrorLastDisplayByMac, options.macId);
+    forgotten = next !== current.mirrorLastDisplayByMac;
+    return forgotten ? { mirrorLastDisplayByMac: next } : {};
+  });
+  return forgotten;
 }
