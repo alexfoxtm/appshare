@@ -2,16 +2,6 @@ import Foundation
 import Network
 import os
 
-public enum HomeMirrorRouteError: Error {
-    case unavailable, ambiguous, identityUnavailable, pinMismatch, protocolMismatch, connectionFailed, timeout
-}
-
-protocol HomeMirrorObservation {
-    var savedOwner: HomeAuthorization { get }
-    var advertisedMacID: String { get }
-    var isCurrent: Bool { get }
-}
-
 extension LANRouteLease: HomeMirrorObservation {
     var advertisedMacID: String { saved.macID }
 }
@@ -116,12 +106,15 @@ public final class HomeMirrorRoute: @unchecked Sendable {
             // window produced no usable LAN observation at all: a lease that
             // fails pin, ALPN, staleness, ambiguity or cancellation throws.
             let browseDeadline = min(deadline, ContinuousClock.now.advanced(by: .seconds(3)))
-            while keep(), ContinuousClock.now < browseDeadline {
+            browsing: while keep(), ContinuousClock.now < browseDeadline {
                 try Task.checkCancellation()
                 let observations = await source.routeLeases(for: saved)
                 try Task.checkCancellation()
-                guard keep(), ContinuousClock.now < browseDeadline else { break }
-                if let lease = try Self.exactLease(observations, for: saved) {
+                switch try HomeMirrorSeam.step(
+                    observations: observations, owner: saved, macID: saved.record.macID,
+                    exhausted: source.isExhausted, keep: keep(), now: ContinuousClock.now,
+                    windowEnds: browseDeadline, deadline: deadline, cancelled: Task.isCancelled) {
+                case .lan(let lease):
                     let session = try await LANSessionOpener.open(
                         lease: lease, isCurrent: keep, identityIfPresent: { saved.identity() })
                     do {
@@ -132,9 +125,9 @@ public final class HomeMirrorRoute: @unchecked Sendable {
                         try Task.checkCancellation()
                         guard isCurrent() else { throw CancellationError() }
                         guard ContinuousClock.now < deadline else { throw HomeMirrorRouteError.timeout }
-                        guard keep(), try Self.exactLease(current, for: saved) === lease else {
-                            throw HomeMirrorRouteError.unavailable
-                        }
+                        guard keep(),
+                              try HomeMirrorSeam.exactLease(current, owner: saved, macID: saved.record.macID) === lease
+                        else { throw HomeMirrorRouteError.unavailable }
                         let pathToken = HomePathStatus.begin(HomePathObservation(
                             kind: .local,
                             interface: session.interfaceKind,
@@ -148,18 +141,28 @@ public final class HomeMirrorRoute: @unchecked Sendable {
                         session.close()
                         throw error
                     }
+                case .wait:
+                    try await Task.sleep(until: min(browseDeadline, ContinuousClock.now.advanced(by: .milliseconds(150))),
+                                         clock: .continuous)
+                case .fallback:
+                    // A terminal platform state can never produce a lease:
+                    // leave at once so the away fallback keeps the rest of
+                    // Mirror's deadline. Break, never throw: an error here
+                    // skips the fallback, while Android catches UNAVAILABLE
+                    // and dials it.
+                    break browsing
+                case .cancelled:
+                    throw CancellationError()
+                case .timeout:
+                    throw HomeMirrorRouteError.timeout
                 }
-                // A terminal platform state can never produce a lease: leave
-                // at once so the away fallback keeps the rest of Mirror's
-                // deadline. Break, never throw: an error here skips the
-                // fallback, while Android catches UNAVAILABLE and dials it.
-                if source.isExhausted { break }
-                try await Task.sleep(until: min(browseDeadline, ContinuousClock.now.advanced(by: .milliseconds(150))),
-                                     clock: .continuous)
             }
-            try Task.checkCancellation()
-            guard keep() else { throw CancellationError() }
-            guard ContinuousClock.now < deadline else { throw HomeMirrorRouteError.timeout }
+            switch HomeMirrorSeam.handoff(
+                keep: keep(), now: ContinuousClock.now, deadline: deadline, cancelled: Task.isCancelled) {
+            case .cancelled: throw CancellationError()
+            case .timeout: throw HomeMirrorRouteError.timeout
+            case .fallback: break
+            }
             // The LAN window is over: release the browser BEFORE the overlay
             // dial, as Android does, so a second open cannot start a parallel
             // LAN session while this one dials the fallback. release is
@@ -191,16 +194,6 @@ public final class HomeMirrorRoute: @unchecked Sendable {
         case .alpnMismatch: return .protocolMismatch
         case .transport: return .connectionFailed
         }
-    }
-
-    static func exactLease<Observation: HomeMirrorObservation>(
-        _ observations: [Observation], for saved: HomeAuthorization
-    ) throws -> Observation? {
-        let matching = observations.filter {
-            $0.savedOwner === saved && $0.advertisedMacID == saved.record.macID && $0.isCurrent
-        }
-        guard matching.count < 2 else { throw HomeMirrorRouteError.ambiguous }
-        return matching.first
     }
 
     // MARK: - The saved pairing over the embedded network
