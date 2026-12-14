@@ -6,6 +6,7 @@ import { msg } from "gt-react-native";
 
 import { m } from "../../i18n/messages";
 import type { CloseReason, MirrorError } from "../../../modules/appshare-mirror/src/index.ts";
+import type { MirrorControlLabel } from "./mirrorControlLabel";
 import type { DisconnectName } from "./useMirrorDisconnectName";
 
 export function disconnectConfirmation(identity: DisconnectName | null, owner: string | undefined) {
@@ -64,12 +65,9 @@ const errorCopy: Partial<Record<MirrorError["code"], () => string>> = {
   noPicture: () => m(msg("There is no picture yet.")),
   superseded: () => m(msg("A newer connection took its place.")),
   homeRouteUnavailable: () =>
-    m(
-      msg("Couldn’t reach this Mac. Check Wi-Fi or sign in to AppShare Network on both devices."),
-    ),
+    m(msg("Couldn’t reach this Mac. Check Wi-Fi or sign in to AppShare Network on both devices.")),
   homeRouteAmbiguous: () => m(msg("More than one local route was found for this Mac.")),
-  homeRouteAuthenticationUnavailable: () =>
-    m(msg("Couldn’t verify this Mac’s identity.")),
+  homeRouteAuthenticationUnavailable: () => m(msg("Couldn’t verify this Mac’s identity.")),
   homeIdentityUnavailable: () => m(msg("This device’s pairing identity is unavailable.")),
   homePinMismatch: () => m(msg("The Mac’s identity does not match the saved pairing.")),
   homeProtocolMismatch: () => m(msg("The Mac did not negotiate the expected AppShare protocol.")),
@@ -96,8 +94,7 @@ export const mirrorStatusCopy = {
   waitingForShare: () => m(msg("Waiting for the Mac to share…")),
   startingShare: () => m(msg("Starting the share…")),
   pictureUnavailable: () => m(msg("This build can’t display the shared picture.")),
-  foreignMac: () =>
-    m(msg("This route opened a different Mac. Go back and open the right one.")),
+  foreignMac: () => m(msg("This route opened a different Mac. Go back and open the right one.")),
   sharingEnded: () => m(msg("Sharing ended.")),
 } as const;
 
@@ -113,4 +110,28 @@ const shareEndReasonCopy: Record<string, () => string> = {
 export function describeShareEndReason(reason: string | null): string | null {
   if (reason === null) return null;
   return shareEndReasonCopy[reason]?.() ?? m(msg("Sharing ended."));
+}
+
+/**
+ * The input label and its known reasons. The title is the only claim: a
+ * reason explains a view-only picture and never offers an action.
+ */
+export const mirrorControlCopy = {
+  control: () => m(msg("Control")),
+  viewOnly: () => m(msg("View only")),
+  reason: {
+    windowShare: () => m(msg("Window share")),
+    waitingForMac: () => m(msg("Waiting for the Mac")),
+    askingMac: () => m(msg("Asking the Mac")),
+    stopping: () => m(msg("Stopping control")),
+    hostNotAllowing: () => m(msg("The Mac isn’t allowing control")),
+  } satisfies Record<NonNullable<MirrorControlLabel["reason"]>, () => string>,
+} as const;
+
+/** One compact line: the title, then the reason only when one is known. */
+export function describeControlLabel(label: MirrorControlLabel): string {
+  const title =
+    label.mode === "control" ? mirrorControlCopy.control() : mirrorControlCopy.viewOnly();
+  const reason = label.reason === null ? null : mirrorControlCopy.reason[label.reason]();
+  return reason === null ? title : `${title} · ${reason}`;
 }
