@@ -15,6 +15,7 @@ import {
   installAppearanceRuntime,
   useAppearancePreferences,
 } from "./features/settings/appearance/AppearancePreferencesProvider";
+import { HomeTerminalProvider } from "./features/terminal/HomeTerminalProvider";
 import { I18nProvider } from "./i18n/I18nProvider";
 import { useMobileNavigationTheme } from "./lib/useMobileNavigationTheme";
 import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
@@ -71,17 +72,19 @@ function AppContent() {
               style={{ position: "absolute", width: 0, height: 0 }}
               snapshot={`${orientation.revision}:${orientation.key}`}
             />
-            <NavigationContainer
-              ref={navigation}
-              theme={navigationTheme}
-              onReady={() => {
-                reconcileOrientation();
-                void SplashScreen.hideAsync().catch(() => {});
-              }}
-              onStateChange={() => reconcileOrientation()}
-            >
-              <RootStack reconcileOrientation={reconcileOrientation} />
-            </NavigationContainer>
+            <HomeTerminalProvider>
+              <NavigationContainer
+                ref={navigation}
+                theme={navigationTheme}
+                onReady={() => {
+                  reconcileOrientation();
+                  void SplashScreen.hideAsync().catch(() => {});
+                }}
+                onStateChange={() => reconcileOrientation()}
+              >
+                <RootStack reconcileOrientation={reconcileOrientation} />
+              </NavigationContainer>
+            </HomeTerminalProvider>
           </NativeLayoutMetricsProvider>
           <Dialog.Host />
           <OverlayPortalHost />

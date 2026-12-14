@@ -65,20 +65,23 @@ export function RootStack({
       <Stack.Screen
         name="HomeTerminal"
         component={HomeTerminalRouteScreen}
-        // The native terminal owns the whole surface and every gesture; a
-        // system swipe-back would unmount it mid-session.
+        // The native terminal lives above the navigator and shows through this
+        // card, which is why it must never draw an opaque background. The
+        // native terminal also owns every gesture; a system swipe-back would
+        // pop the controller mid-session.
         options={{
           ...(Platform.OS === "ios"
-            ? { orientation: "all" as const, statusBarStyle: themeAppearance === "dark" ? "light" as const : "dark" as const }
+            ? {
+                orientation: "all" as const,
+                statusBarStyle: themeAppearance === "dark" ? ("light" as const) : ("dark" as const),
+              }
             : {}),
+          contentStyle: { backgroundColor: "transparent" },
           gestureEnabled: false,
         }}
       />
       <Stack.Screen name="SettingsAppearance" component={SettingsAppearanceRouteScreen} />
-      <Stack.Screen
-        name="SettingsAppShareNetwork"
-        component={SettingsAppShareNetworkRouteScreen}
-      />
+      <Stack.Screen name="SettingsAppShareNetwork" component={SettingsAppShareNetworkRouteScreen} />
       <Stack.Screen
         name="SettingsOpenSourceLicenses"
         component={SettingsOpenSourceLicensesRouteScreen}

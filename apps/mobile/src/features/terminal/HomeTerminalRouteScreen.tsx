@@ -1,16 +1,18 @@
 import { useIsFocused, useNavigation } from "@react-navigation/native";
-import type { NavigationProp, RouteProp } from "@react-navigation/native";
+import type { RouteProp } from "@react-navigation/native";
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useGT } from "gt-react-native";
-import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
-  ActivityIndicator,
-  AppState,
-  Pressable,
-  Platform,
-  StyleSheet,
-  View,
-  type NativeSyntheticEvent,
-} from "react-native";
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ElementRef,
+} from "react";
+import { ActivityIndicator, AppState, Pressable, Platform, StyleSheet, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -23,11 +25,9 @@ import {
   findAppBarMenuItem,
   menuActionsFromAppBarItems,
 } from "../../components/ui/menuActionItems";
-import { ScreenContent } from "../../components/ui/ScreenContent";
 import { IconButton } from "../../components/ui/IconButton";
 import { stepTerminalFontSize } from "../../lib/appearancePreferences";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { TerminalSurface } from "./NativeTerminalSurface";
 import {
   TerminalAccessory,
   TERMINAL_ACCESSORY_HEIGHT,
@@ -37,13 +37,9 @@ import {
 import { getMobileTerminalTheme } from "./terminalTheme";
 import type { PendingModifier } from "./terminalInput";
 import { consumeTerminal, type TerminalSelection } from "../connection/terminalSelection";
-import {
-  readTerminalStatus,
-  resolveHomeTerminal,
-  type TerminalKey,
-  type TerminalPhase,
-  type TerminalStatus,
-} from "./homeTerminalView";
+import { useHomeTerminalRegistry, useHomeTerminalSnapshot } from "./HomeTerminalProvider";
+import { terminalKey } from "./homeTerminalRegistry";
+import type { TerminalKey, TerminalPhase } from "./homeTerminalView";
 
 function subscribeToAppState(notify: () => void) {
   const changes = AppState.addEventListener("change", notify);
@@ -60,33 +56,6 @@ function appIsActive() {
   return AppState.currentState === "active";
 }
 
-// Native phases only move forward. A late event can neither restart a finished
-// owner nor put a waiting surface back over an opened one.
-const PHASE_RANK: Readonly<Record<TerminalPhase, number>> = {
-  connecting: 0,
-  waiting: 1,
-  opening: 2,
-  ready: 3,
-  ended: 4,
-  unavailable: 4,
-  closed: 4,
-  failed: 4,
-};
-
-function isLivePhase(phase: TerminalPhase) {
-  return PHASE_RANK[phase] < PHASE_RANK.ended;
-}
-
-type SessionState =
-  | { readonly kind: "idle" }
-  | {
-      readonly kind: "live";
-      readonly selection: TerminalSelection;
-      readonly phase: TerminalPhase;
-    }
-  | { readonly kind: "rejected" }
-  | { readonly kind: "retired" };
-
 export function HomeTerminalRouteScreen({
   route,
 }: {
@@ -101,7 +70,7 @@ export function HomeTerminalRouteScreen({
     return null;
   }
   return (
-    <HomeTerminalSession
+    <HomeTerminalController
       key={`${route.key}:${visit.index}`}
       routeKey={route.key}
       selection={selection}
@@ -139,8 +108,10 @@ function TerminalBarButton(props: {
 // route old presses by toolbar position after a route's params are replaced.
 function TerminalHeader(props: {
   ready: boolean;
-  label: string;
-  close: () => void;
+  backLabel: string;
+  endLabel: string;
+  onBack: () => void;
+  onEnd: () => void;
   fontMenu: ReturnType<typeof useTerminalFontMenu>;
 }) {
   const gt = useGT();
@@ -159,9 +130,9 @@ function TerminalHeader(props: {
       }}
     >
       <TerminalBarButton
-        label={gt`Back`}
+        label={props.backLabel}
         icon={Platform.OS === "ios" ? "chevron.left" : "arrow.left"}
-        onPress={props.close}
+        onPress={props.onBack}
       />
       <AppText
         accessibilityRole="header"
@@ -204,22 +175,17 @@ function TerminalHeader(props: {
         )
       ) : null}
       <TerminalBarButton
-        label={props.label}
+        label={props.endLabel}
         icon={props.ready ? "trash" : "xmark"}
-        onPress={props.close}
+        onPress={props.onEnd}
       />
     </View>
   );
 }
 
-type TerminalActions = {
-  selection: TerminalSelection | undefined;
-  close(): void;
-  sendKey(key: TerminalKey): void;
-  status(status: TerminalStatus): void;
-};
+type Refusal = "another-terminal" | "unavailable" | "rejected";
 
-function HomeTerminalSession({
+function HomeTerminalController({
   routeKey,
   selection,
 }: {
@@ -227,11 +193,13 @@ function HomeTerminalSession({
   readonly selection: TerminalSelection | undefined;
 }) {
   const gt = useGT();
-  const navigation = useNavigation<NavigationProp<RootStackParamList>>();
+  const registry = useHomeTerminalRegistry();
+  const snapshot = useHomeTerminalSnapshot();
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const isFocused = useIsFocused();
-  const insets = useSafeAreaInsets();
   const appActive = useSyncExternalStore(subscribeToAppState, appIsActive);
   const active = isFocused && appActive;
+  const insets = useSafeAreaInsets();
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const keyboardHeight = useKeyboardState((state) => state.height);
   const [requestedKeys, setRequestedKeys] = useState(false);
@@ -248,176 +216,98 @@ function HomeTerminalSession({
     onDecreaseFontSize: () => setTerminalFontSize(stepTerminalFontSize(fontSize, -1)),
     onIncreaseFontSize: () => setTerminalFontSize(stepTerminalFontSize(fontSize, 1)),
   });
-  const [modifier, setModifier] = useState<PendingModifier | null>(null);
-  const bridge = useMemo(resolveHomeTerminal, []);
-  const NativeView = bridge?.View;
-  const [state, setState] = useState<SessionState>({ kind: "idle" });
-  const claim = useRef<TerminalSelection | null>(null);
-  const actions = useRef<TerminalActions | null>(null);
+  const [owner, setOwner] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
+  const claimed = useRef<TerminalSelection | null>(null);
+  const areaRef = useRef<ElementRef<typeof View>>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns the native attachment across navigation and app events
+  // The press is consumed once; opening the same Mac again resumes the owner
+  // already reserved above the navigator instead of reserving a second one.
+  /* oxlint-disable react/set-state-in-effect, t3code/no-unreasoned-state-sync -- one admission per press: the result is native registry state, not derivable from props */
   useLayoutEffect(() => {
-    let mounted = true;
-    let stopped = false;
-    let reserved = false;
-    let closing = false;
-    let phase: TerminalPhase = "connecting";
-    let sequence = 0;
-    let draining = false;
-    const queue: TerminalKey[] = [];
-
-    function current() {
-      if (!mounted || !appIsActive() || !navigation.isFocused()) return false;
-      const stack = navigation.getState();
-      const top = stack.routes[stack.index];
-      const selected = top?.params && "selection" in top.params ? top.params.selection : undefined;
-      return top?.key === routeKey && top.name === "HomeTerminal" && selected === selection;
+    if (!selection) {
+      setRefusal("rejected");
+      return;
     }
-
-    function finish(next: SessionState = { kind: "retired" }) {
-      if (stopped) return;
-      stopped = true;
-      claim.current = null;
-      queue.length = 0;
-      if (reserved && selection) {
-        reserved = false;
-        try {
-          bridge?.module.cancelHomeTerminal(selection.owner);
-        } catch {
-          // Native module invalidation independently tears down its attachment.
-        }
+    if (claimed.current !== selection) {
+      if (!consumeTerminal(selection, routeKey)) {
+        setRefusal("rejected");
+        return;
       }
-      if (mounted) setState(next);
+      claimed.current = selection;
     }
-
-    function close() {
-      if (closing || !current()) return;
-      closing = true;
-      try {
-        finish();
-        if (!current()) return;
-        if (navigation.canGoBack()) navigation.goBack();
-        else navigation.navigate("Connections");
-      } finally {
-        closing = false;
-      }
-    }
-
-    function status(value: TerminalStatus) {
-      if (stopped || !reserved || !selection || value.owner !== selection.owner) return;
-      if (!current()) return finish();
-      if (value.phase === "ready" && value.modifier !== undefined) {
-        setModifier(value.modifier === "none" ? null : value.modifier);
-      }
-      if (PHASE_RANK[value.phase] <= PHASE_RANK[phase]) return;
-      phase = value.phase;
-      const next: SessionState = { kind: "live", selection, phase };
-      if (isLivePhase(phase)) setState(next);
-      else finish(next);
-    }
-
-    async function drain() {
-      if (draining || !selection || !bridge) return;
-      draining = true;
-      try {
-        while (queue.length && !stopped && phase === "ready" && reserved) {
-          if (!current()) return finish();
-          const key = queue.shift();
-          if (!key) return;
-          if (!(await bridge.module.sendHomeTerminalKey(selection.owner, ++sequence, key))) {
-            finish({ kind: "live", selection, phase: "failed" });
-            return;
-          }
-        }
-      } catch {
-        finish({ kind: "live", selection, phase: "failed" });
-      } finally {
-        draining = false;
-      }
-    }
-
-    function sendKey(key: TerminalKey) {
-      if (!current() || stopped || !reserved || phase !== "ready" || queue.length >= 32) return;
-      queue.push(key);
-      void drain();
-    }
-
-    const retire = () => finish();
-    const removeBlur = navigation.addListener("blur", retire);
-    const removeBack = navigation.addListener("beforeRemove", retire);
-    const change = AppState.addEventListener("change", (next) => {
-      if (next !== "active") retire();
-    });
-    const blur = AppState.addEventListener("blur", retire);
-    actions.current = { selection, close, status, sendKey };
-
-    // Claim synchronously once per instance. Deferring only the reservation lets
-    // StrictMode discard its probe without ever creating a native attachment.
-    if (!claim.current && consumeTerminal(selection, routeKey)) claim.current = selection;
-    if (!selection || claim.current !== selection || !current()) {
-      finish({ kind: "rejected" });
+    const result = registry.open(selection);
+    if (result.kind === "opened") {
+      setOwner(result.owner);
+      setRefusal(null);
+    } else if (result.kind === "refused") {
+      setOwner(null);
+      setRefusal("another-terminal");
     } else {
-      queueMicrotask(() => {
-        if (!mounted || stopped) return;
-        claim.current = null;
-        if (!current()) return finish();
-        if (!bridge) return finish({ kind: "live", selection, phase: "unavailable" });
-        try {
-          reserved = bridge.module.reserveHomeTerminal(
-            selection.owner,
-            selection.macId,
-            selection.revision,
-          );
-        } catch {
-          return finish({ kind: "live", selection, phase: "failed" });
-        }
-        if (!reserved) return finish({ kind: "rejected" });
-        if (!current()) return finish();
-        setState({ kind: "live", selection, phase: "connecting" });
-      });
+      setOwner(null);
+      setRefusal("unavailable");
     }
-    return () => {
-      mounted = false;
-      actions.current = null;
-      if (reserved) finish();
-      removeBlur();
-      removeBack();
-      change.remove();
-      blur.remove();
-    };
-  }, [bridge, navigation, routeKey, selection]);
+  }, [registry, routeKey, selection]);
+  /* oxlint-enable react/set-state-in-effect, t3code/no-unreasoned-state-sync */
 
-  function handleStatus(event: NativeSyntheticEvent<TerminalStatus>) {
-    const next = readTerminalStatus(event.nativeEvent);
-    const current = actions.current;
-    if (next && current && current.selection === selection) current.status(next);
-  }
+  // Blur only gates the viewer. The owner and its PTY stay reserved until the
+  // explicit trash (or the native session ends on its own).
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the hoisted native view's input gate in step with route focus
+  useEffect(() => {
+    if (!owner) return;
+    if (!active) {
+      registry.detach(owner);
+      return;
+    }
+    registry.attach(owner);
+    return () => registry.detach(owner);
+  }, [active, owner, registry]);
 
-  function sendKey(key: TerminalKey) {
-    const current = actions.current;
-    if (current && current.selection === selection) current.sendKey(key);
-  }
+  // The measured content rect is the PTY's size. While the route is hidden the
+  // layout may still change (the keyboard dismisses); never resize a hidden
+  // terminal from it, and re-measure when the route returns.
+  const publishRect = useCallback(() => {
+    if (!owner || !active) return;
+    areaRef.current?.measureInWindow((x, y, width, height) => {
+      if (width > 0 && height > 0) registry.setRect(owner, { x, y, width, height });
+    });
+  }, [active, owner, registry]);
 
-  function close() {
-    const current = actions.current;
-    if (current && current.selection === selection) current.close();
-  }
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sizes the hoisted native view from the route's real measured rect
+  useLayoutEffect(() => {
+    publishRect();
+  }, [publishRect]);
 
-  const admitted = state.kind === "live" ? state : null;
-  const phase: TerminalPhase | null = admitted?.phase ?? null;
+  // A push animates the screen into place; a rect measured mid-transition is
+  // not the final PTY size. Measure again once the transition settles.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-measures after the push settles so the PTY grid is final
+  useEffect(() => {
+    if (!owner) return;
+    return navigation.addListener("transitionEnd", publishRect);
+  }, [navigation, owner, publishRect]);
+
+  const key = selection ? terminalKey(selection) : null;
+  const session = snapshot.session && snapshot.session.owner === owner ? snapshot.session : null;
+  const ended = key && snapshot.ended?.key === key ? snapshot.ended : null;
+  const live = session !== null && session.reserved;
+  const phase: TerminalPhase | null = session?.phase ?? ended?.phase ?? null;
   const ready = phase === "ready";
-  const showNative =
-    admitted !== null &&
-    admitted.selection === selection &&
-    active &&
-    NativeView !== undefined &&
-    isLivePhase(admitted.phase);
+  const modifier: PendingModifier | null =
+    session?.modifier === "ctrl" || session?.modifier === "meta" ? session.modifier : null;
 
-  const actionAccessibilityLabel = ready
-    ? gt`End terminal`
-    : admitted !== null && isLivePhase(admitted.phase)
-      ? gt`Cancel terminal`
-      : gt`Close terminal`;
+  const sendKey = (terminalKeyValue: TerminalKey) => {
+    if (owner) void registry.sendKey(owner, terminalKeyValue);
+  };
+
+  const leave = () => {
+    if (navigation.canGoBack()) navigation.goBack();
+    else navigation.navigate("Connections");
+  };
+
+  const endTerminal = () => {
+    if (owner) registry.end(owner);
+    leave();
+  };
 
   const describePhase = (
     value: TerminalPhase,
@@ -445,16 +335,24 @@ function HomeTerminalSession({
   };
 
   const copy: { title: string; detail?: string; busy?: boolean } | null =
-    state.kind === "rejected"
-      ? { title: gt`This Terminal session is no longer available.` }
-      : state.kind === "retired"
-        ? { title: gt`The terminal closed.` }
-        : phase === null
-          ? null
-          : describePhase(phase);
+    refusal === "another-terminal"
+      ? {
+          title: gt`Another Terminal is still running.`,
+          detail: gt`Open it and end it before starting a new one.`,
+        }
+      : refusal === "unavailable"
+        ? {
+            title: gt`Terminal isn’t available on this version.`,
+            detail: gt`Update AppShare on both devices and try again.`,
+          }
+        : refusal === "rejected"
+          ? { title: gt`This Terminal session is no longer available.` }
+          : phase === null
+            ? null
+            : describePhase(phase);
 
-  function keyLabel(key: TerminalToolbarAction["key"]) {
-    switch (key) {
+  function keyLabel(keyValue: TerminalToolbarAction["key"]) {
+    switch (keyValue) {
       case "esc":
         return gt`Escape key`;
       case "tab":
@@ -478,105 +376,103 @@ function HomeTerminalSession({
   const bottom =
     (keyboardVisible ? keyboardHeight : insets.bottom) +
     (showAccessory ? TERMINAL_ACCESSORY_HEIGHT : 0);
+  const endLabel = ready ? gt`End terminal` : live ? gt`Cancel terminal` : gt`Close terminal`;
 
   return (
-    <View style={{ flex: 1, backgroundColor: theme.background }}>
+    <View style={{ flex: 1 }}>
+      {live ? null : (
+        <View
+          pointerEvents="none"
+          style={[StyleSheet.absoluteFill, { backgroundColor: theme.background }]}
+        />
+      )}
       <TerminalHeader
         ready={ready}
-        label={actionAccessibilityLabel}
-        close={close}
+        backLabel={gt`Back`}
+        endLabel={endLabel}
+        onBack={leave}
+        onEnd={live ? endTerminal : leave}
         fontMenu={fontMenu}
       />
-      <ScreenContent surface="canvas">
-        <View style={{ flex: 1, backgroundColor: theme.background }}>
-          <View
-            style={{
-              flex: 1,
-              paddingBottom: bottom,
-              marginLeft: insets.left + 6,
-              marginRight: insets.right + 6,
-            }}
-          >
-            {showNative && admitted !== null ? (
-              <TerminalSurface
-                pairedView={NativeView}
-                selection={admitted.selection}
-                onStatus={handleStatus}
-                theme={theme}
-                fontSize={fontSize}
-                style={{ flex: 1 }}
-              />
-            ) : null}
-            {copy !== null ? (
-              <View
-                style={[
-                  StyleSheet.absoluteFill,
-                  { justifyContent: "center", alignItems: "center" },
-                ]}
-              >
-                <View style={{ maxWidth: 420, alignItems: "center", padding: 20 }}>
-                  {copy.busy ? <ActivityIndicator color={theme.foreground} /> : null}
+      <View style={{ flex: 1 }} pointerEvents="box-none">
+        <View
+          ref={areaRef}
+          onLayout={publishRect}
+          pointerEvents="box-none"
+          style={{
+            flex: 1,
+            paddingBottom: bottom,
+            marginLeft: insets.left + 6,
+            marginRight: insets.right + 6,
+          }}
+        >
+          {copy !== null ? (
+            <View
+              pointerEvents="none"
+              style={[StyleSheet.absoluteFill, { justifyContent: "center", alignItems: "center" }]}
+            >
+              <View style={{ maxWidth: 420, alignItems: "center", padding: 20 }}>
+                {copy.busy ? <ActivityIndicator color={theme.foreground} /> : null}
+                <AppText
+                  accessibilityLiveRegion="polite"
+                  className="mt-3 text-center text-base"
+                  style={{ color: theme.foreground }}
+                >
+                  {copy.title}
+                </AppText>
+                {copy.detail ? (
                   <AppText
-                    accessibilityLiveRegion="polite"
-                    className="mt-3 text-center text-base"
-                    style={{ color: theme.foreground }}
+                    className="mt-2 text-center text-sm"
+                    style={{ color: theme.mutedForeground }}
                   >
-                    {copy.title}
+                    {copy.detail}
                   </AppText>
-                  {copy.detail ? (
-                    <AppText
-                      className="mt-2 text-center text-sm"
-                      style={{ color: theme.mutedForeground }}
-                    >
-                      {copy.detail}
-                    </AppText>
-                  ) : null}
-                </View>
+                ) : null}
               </View>
-            ) : null}
-            {ready && !showAccessory ? (
-              <View
-                style={{
-                  minHeight: 48,
-                  flexDirection: "row",
-                  justifyContent: "flex-end",
-                  alignItems: "center",
-                  paddingHorizontal: 8,
+            </View>
+          ) : null}
+          {ready && !showAccessory ? (
+            <View
+              style={{
+                minHeight: 48,
+                flexDirection: "row",
+                justifyContent: "flex-end",
+                alignItems: "center",
+                paddingHorizontal: 8,
+              }}
+            >
+              <IconButton
+                accessibilityLabel={gt`Show keyboard`}
+                icon="keyboard"
+                onPress={() => {
+                  setRequestedKeys(true);
+                  sendKey("keyboard");
                 }}
-              >
-                <IconButton
-                  accessibilityLabel={gt`Show keyboard`}
-                  icon="keyboard"
-                  onPress={() => {
-                    setRequestedKeys(true);
-                    sendKey("keyboard");
-                  }}
-                />
-              </View>
-            ) : null}
-          </View>
-          {showAccessory ? (
-            <TerminalAccessory
-              hostPlatform="mac"
-              terminalTheme={theme}
-              pendingModifier={modifier}
-              onPress={({ key }) => {
-                if (key !== "alt") sendKey(key);
-              }}
-              keyLabel={keyLabel}
-              insets={{
-                left: insets.left,
-                right: insets.right,
-                bottom: keyboardVisible ? 0 : insets.bottom,
-              }}
-              onDismiss={() => {
-                setRequestedKeys(false);
-                sendKey("keyboard");
-              }}
-            />
+              />
+            </View>
           ) : null}
         </View>
-      </ScreenContent>
+        {showAccessory ? (
+          <TerminalAccessory
+            hostPlatform="mac"
+            terminalTheme={theme}
+            pendingModifier={modifier}
+            onPress={({ key }) => {
+              if (key !== "alt") sendKey(key);
+            }}
+            keyLabel={keyLabel}
+            insets={{
+              left: insets.left,
+              right: insets.right,
+              bottom: keyboardVisible ? 0 : insets.bottom,
+            }}
+            onDismiss={() => {
+              setRequestedKeys(false);
+              sendKey("keyboard");
+            }}
+          />
+        ) : null}
+      </View>
     </View>
   );
 }

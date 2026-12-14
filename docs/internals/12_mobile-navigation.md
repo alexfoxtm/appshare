@@ -35,6 +35,27 @@ behavior that is easy to break:
   `NativeScrollView` (lint enforces this): shifting via bounds origin rather than content offset
   avoids React Native layout passes resetting scroll position under the side bar.
 
+### Terminal route over a hoisted native view
+
+The paired-Mac Terminal is not owned by its route.
+[`HomeTerminalProvider`](../../apps/mobile/src/features/terminal/HomeTerminalProvider.tsx) renders
+the one `HomeTerminal` native view below the navigator (first sibling, so every screen covers it),
+and [`HomeTerminalRouteScreen`](../../apps/mobile/src/features/terminal/HomeTerminalRouteScreen.tsx)
+is a controller: it measures the content rect, reports focus as `viewerActive`, and only the trash
+ends the owner. Blur and Back keep the PTY alive, so while a session is live the native view must
+never be hidden, given zero alpha, or unmounted, and `viewerActive` may gate input, IME and
+accessibility only.
+
+The route card is deliberately transparent (`contentStyle` plus no route background) and its
+content is `pointerEvents="box-none"`, so taps in the terminal area should reach the native view
+below. UIKit hit-testing still stops at the native stack's own container views
+(`RNSStackHostComponentView`, the `UINavigationController` view, and
+`RNSStackScreenComponentView`), which are hit-testable by default. Touch-through therefore needs a
+change in the [react-native-screens fork](../../apps/mobile/deps/README.md#react-native-screens):
+a per-screen pass-through that propagates `pointerEvents="box-none"` to the screen view, the
+navigation controller view and the stack host (Android: the screen and its fragment container).
+The tarball has to be rebuilt after that change; the JS side is already wired for it.
+
 ## Native media presentations
 
 - iOS uses AVKit for full-screen video, Quick Look for documents, and our own

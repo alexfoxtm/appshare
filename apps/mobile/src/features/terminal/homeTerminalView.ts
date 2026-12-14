@@ -36,6 +36,11 @@ interface HomeTerminalModule {
 export interface HomeTerminalViewProps extends ViewProps {
   /** All three fields travel as one dictionary so they update atomically. */
   readonly selection: TerminalSelection;
+  /**
+   * False while no route shows this session. It gates input, IME and
+   * accessibility only; the view stays attached and the session keeps running.
+   */
+  readonly viewerActive?: boolean;
   readonly terminalStyle: {
     readonly appearanceScheme: "light" | "dark";
     readonly backgroundColor: string;
