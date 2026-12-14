@@ -380,7 +380,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
       return
     }
     // Mandatory one-use reservation before the view may render or dial.
-    val claim = HomeTerminalAdmission.claim(next.owner, next.macId, next.revision, module) ?: return
+    val claim = HomeTerminalAdmission.claim(next.owner, next.macId, next.revision, module, rootView) ?: return
     pending = null
     activeClaim = claim
     activeOwner = next.owner

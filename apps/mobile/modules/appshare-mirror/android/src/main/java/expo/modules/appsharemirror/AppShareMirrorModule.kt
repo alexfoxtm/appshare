@@ -18,14 +18,22 @@ import expo.modules.kotlin.modules.ModuleDefinition
  */
 class AppShareMirrorModule : Module() {
   private val owner = Any()
+  private val terminalDecorFocus = HomeTerminalDecorFocus(owner)
   private var terminalFocusContext: ReactContext? = null
-  private val terminalFocus = WindowFocusChangeListener { focused ->
-    HomeTerminalAdmission.setWindowFocused(owner, focused)
-    if (focused && lifetime.isModule(owner)) HomeTerminalRegistry.admissionChanged(owner)
-  }
+  // RN's forwarded focus value may be delayed. It is only a chance to discover
+  // a newly created decor; the direct listener is the focus authority.
+  private val terminalFocus = WindowFocusChangeListener { refreshTerminalWindow() }
   private val lifetime get() = MirrorSessionStore.lifetime
   private val session: MirrorSession
     get() = MirrorSessionStore.get(appContext.reactContext ?: throw MirrorModuleError("cancelled", "Cancelled."))
+
+  private fun refreshTerminalWindow() {
+    val refresh = Runnable {
+      if (lifetime.isModule(owner)) terminalDecorFocus.observe(appContext.currentActivity)
+    }
+    if (Looper.myLooper() == Looper.getMainLooper()) refresh.run()
+    else Handler(Looper.getMainLooper()).post(refresh)
+  }
 
   override fun definition() = ModuleDefinition {
     Name("AppShareMirror")
@@ -39,13 +47,14 @@ class AppShareMirrorModule : Module() {
       HomeTerminalAdmission.bindModule(owner, resumed)
       terminalFocusContext = react
       react?.addWindowFocusChangeListener(terminalFocus)
-      HomeTerminalAdmission.setWindowFocused(owner, react?.currentActivity?.hasWindowFocus() == true)
+      refreshTerminalWindow()
       val stale = HomeTerminalRegistry.bindModule(owner, resumed)
       if (stale.isNotEmpty()) Handler(Looper.getMainLooper()).post { stale.forEach { it.onHostDestroy() } }
     }
     OnActivityEntersForeground {
       if (lifetime.isModule(owner)) {
         lifetime.resume(owner)
+        refreshTerminalWindow()
         HomeTerminalAdmission.setForeground(owner, true)
         HomeTerminalRegistry.onForeground()
       }
@@ -61,6 +70,7 @@ class AppShareMirrorModule : Module() {
     OnDestroy {
       terminalFocusContext?.removeWindowFocusChangeListener(terminalFocus)
       terminalFocusContext = null
+      Handler(Looper.getMainLooper()).post { terminalDecorFocus.close() }
       if (lifetime.isModule(owner)) {
         HomeTerminalAdmission.releaseModule(owner)
         lifetime.destroy(owner)
@@ -315,6 +325,7 @@ class AppShareMirrorModule : Module() {
         installed = lifetime.isModule(this@AppShareMirrorModule.owner) &&
           MirrorSessionStore.homeSource() != null,
         module = this@AppShareMirrorModule.owner,
+        window = terminalDecorFocus.windowFor(appContext.currentActivity),
       )
       // The synchronous admission fence re-runs the pending view's start checks.
       if (reserved) {
