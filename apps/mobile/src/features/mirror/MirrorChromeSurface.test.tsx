@@ -127,6 +127,7 @@ vi.mock("../../components/ui/AppSymbol", () => ({
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
+vi.mock("./MirrorQualitySection", () => ({ MirrorQualitySection: () => null }));
 vi.mock("../../components/ui/GlassSurface", () => ({
   GlassSurface: ({
     children,
@@ -135,6 +136,7 @@ vi.mock("../../components/ui/GlassSurface", () => ({
     testID,
     tintColor,
     fallbackColor,
+    colorScheme,
   }: {
     children?: ReactNode;
     style?: unknown;
@@ -142,6 +144,7 @@ vi.mock("../../components/ui/GlassSurface", () => ({
     testID?: string;
     tintColor?: string;
     fallbackColor?: string;
+    colorScheme?: string;
   }) => (
     <div
       data-glass=""
@@ -150,6 +153,7 @@ vi.mock("../../components/ui/GlassSurface", () => ({
       data-style={JSON.stringify(style ?? null)}
       data-tint={tintColor}
       data-fallback={fallbackColor}
+      data-scheme={colorScheme}
     >
       {children}
     </div>
@@ -165,6 +169,7 @@ import {
   MirrorMenuRow,
   MirrorTopBar,
 } from "./MirrorChromeSurface";
+import { MirrorOverflowMenu } from "./MirrorOverflowMenu";
 
 const iconSize = platform === "android" ? 22 : 18;
 const destructiveTint = platform === "ios" ? "accent-[#FF6961]" : "accent-[#FF8A8D]";
@@ -263,9 +268,13 @@ test("the top bar pins one line of tonal round targets with the exact chrome tok
       // iOS draws the native glass circle with the translucent rose tint.
       const glass = exit.parentElement!;
       expect(glass.hasAttribute("data-glass")).toBe(true);
+      expect(glass.getAttribute("data-scheme")).toBe("dark");
       expect(screen.styleOf(glass)).toMatchObject({ borderRadius: 24, width: 44, height: 44 });
       expect(glass.getAttribute("data-tint")).toBe("rgba(255,69,58,0.16)");
       expect(screen.cls(exit)).toContain("flex-1");
+      // The pressable stretches across the whole circle, not just the icon.
+      expect(screen.cls(exit)).toContain("self-stretch");
+      expect(screen.styleOf(exit)).toMatchObject({ flex: 1, alignSelf: "stretch" });
     }
     const exitIcon = exit.querySelector("[data-symbol]")!;
     expect(exitIcon.getAttribute("data-size")).toBe(String(iconSize));
@@ -436,8 +445,9 @@ test("keyboard focus paints the chrome focus ring with resolved numbers", async 
         borderColor: "#346BF1",
       });
     } else {
-      // The ring rides the glass circle so the shape never changes.
+      // The ring rides the glass circle with 2 pt width so the shape holds.
       expect(screen.styleOf(overflow.parentElement!)).toMatchObject({ borderRadius: 24 });
+      expect(screen.cls(overflow.parentElement!)).toContain("border-2");
       expect(screen.cls(overflow.parentElement!)).toContain("border-[#346BF1]");
     }
   } finally {
@@ -458,6 +468,7 @@ test("the Duo rail is the slim dark capsule under the status pill, in rail order
     const rail = screen.container.querySelector('[data-testid="mirror-chrome"]')!;
     expect(rail.hasAttribute("data-glass")).toBe(true);
     // Theme-independent dark recipe on the container.
+    expect(rail.getAttribute("data-scheme")).toBe("dark");
     expect(rail.getAttribute("data-tint")).toBe("rgba(23,23,25,0.5)");
     expect(screen.styleOf(rail)).toMatchObject({
       width: 56,
@@ -717,6 +728,78 @@ test("the help popover is the compact anchored platter with five gesture rows", 
     expect(screen.container.textContent).toContain("Pinch = local zoom (double-tap resets)");
   } finally {
     await screen.dispose();
+  }
+});
+
+test("the help popover anchors left of a Duo trigger", async () => {
+  const screen = setup();
+  try {
+    await screen.mount(
+      <MirrorHelpPopover
+        anchor={{ x: 609, y: 200, width: 56, height: 44 }}
+        side="left"
+        mode="directTouch"
+        window={{ width: 673, height: 841 }}
+        safeArea={{ top: 32, bottom: 20, left: 0, right: 0 }}
+        onClose={() => {}}
+      />,
+    );
+    const popover = screen.container.querySelector("[data-class]")!;
+    // 260 pt iOS / 272 dp Android, right edge 8 left of the rail trigger.
+    const expectedWidth = platform === "android" ? 272 : 260;
+    expect(screen.styleOf(popover).width).toBe(expectedWidth);
+    expect(screen.styleOf(popover).left! as number + (expectedWidth as number)).toBe(609 - 8);
+    // Vertically aligned with the trigger, never below it over the rail.
+    expect(screen.styleOf(popover).top).toBe(200);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("the Quality row survives without host settings when a frame rate exists", async () => {
+  const screen = setup();
+  const scaling = {
+    mode: "fit" as const,
+    fitLabel: "Fit screen",
+    fillDisabled: false,
+    enabled: true,
+    onSelect: () => {},
+  };
+  const frameRate = { value: 30 as const, disabled: false, onChange: () => {} };
+  try {
+    // No host settings, but this device still offers frame rates.
+    await screen.mount(
+      <MirrorOverflowMenu
+        rect={{ x: 98, y: 92, width: 280, height: 300 }}
+        onClose={() => {}}
+        display={{ name: "Studio", onOpen: () => {} }}
+        scaling={scaling}
+        quality={null}
+        frameRate={frameRate}
+      />,
+    );
+    const row = screen.button("Quality");
+    expect(row.textContent).toContain("30 fps");
+    expect(row.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(CHROME_TINT);
+  } finally {
+    await screen.dispose();
+  }
+  const bare = setup();
+  try {
+    // Neither source: no dead row.
+    await bare.mount(
+      <MirrorOverflowMenu
+        rect={{ x: 98, y: 92, width: 280, height: 300 }}
+        onClose={() => {}}
+        display={{ name: "Studio", onOpen: () => {} }}
+        scaling={scaling}
+        quality={null}
+        frameRate={null}
+      />,
+    );
+    expect(bare.container.querySelector('button[aria-label="Quality"]')).toBeNull();
+  } finally {
+    await bare.dispose();
   }
 });
 

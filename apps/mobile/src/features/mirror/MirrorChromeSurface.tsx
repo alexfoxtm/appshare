@@ -122,10 +122,11 @@ function RoundButton(props: {
     return (
       <GlassSurface
         glassEffectStyle="regular"
+        colorScheme="dark"
         tintColor={props.destructive ? "rgba(255,69,58,0.16)" : IOS_GLASS_TINT}
         fallbackColor={props.destructive ? "rgba(43,21,23,0.92)" : IOS_GLASS_FALLBACK}
         style={{ borderRadius: 24, width: 44, height: 44 }}
-        className={`items-center justify-center bg-transparent ${IOS_GLASS_BORDER} ${focused ? "border-[#346BF1]" : ""}`}
+        className={`items-center justify-center bg-transparent ${IOS_GLASS_BORDER} ${focused ? "border-2 border-[#346BF1]" : ""}`}
       >
         <Pressable
           ref={props.buttonRef}
@@ -136,9 +137,11 @@ function RoundButton(props: {
           onPress={props.onPress}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
-          style={{ flex: 1 }}
+          // Stretch across the whole circle: the parent centers on the cross
+          // axis, so without this the fill and touch area hug the icon.
+          style={{ flex: 1, alignSelf: "stretch" }}
           className={[
-            "flex-1 items-center justify-center",
+            "flex-1 items-center justify-center self-stretch",
             highlighted ? `${ACTIVE_FILL} rounded-full` : "",
             disabled ? DISABLED_WASH : "active:opacity-70",
             disabled || !animated ? "" : "active:scale-[0.96]",
@@ -177,7 +180,9 @@ function RoundButton(props: {
         !disabled && !highlighted && !props.destructive ? "bg-[#222326]" : "",
         // Disabled washes to the tonal surface with no press feedback at all.
         disabled ? `bg-white/[0.06] ${DISABLED_WASH}` : "active:opacity-70",
-        // The press morph and lift run only with motion wanted.
+        // The 120 ms ease-out curve from the spec has no transition utility
+        // in this harness, so the press morph and lift apply instantly;
+        // reduce motion keeps tint-only feedback.
         disabled || highlighted || !animated ? "" : "active:rounded-[16px]",
         disabled || !animated ? "" : "active:scale-[0.95]",
       ].join(" ")}
@@ -227,6 +232,7 @@ export function MirrorTopBar(
         {Platform.OS === "ios" ? (
           <GlassSurface
             glassEffectStyle="regular"
+            colorScheme="dark"
             tintColor="rgba(255,255,255,0.12)"
             fallbackColor="rgba(255,255,255,0.12)"
             style={{ borderRadius: 14, width: 28, height: 28 }}
@@ -305,6 +311,7 @@ export function MirrorDuoRail(
     <GlassSurface
       testID="mirror-chrome"
       glassEffectStyle="regular"
+      colorScheme="dark"
       tintColor="rgba(23,23,25,0.5)"
       fallbackColor="#1C1C1E"
       style={{
@@ -534,6 +541,10 @@ export function MirrorMenuRow(props: {
 /** The anchored gesture cheat sheet, opened by `?` (left of the Duo rail). */
 export function MirrorHelpPopover(props: {
   readonly anchor: MirrorRect;
+  /** Below the trigger on the bar grammars, left of it on the Duo rail. */
+  readonly side?: "below" | "left";
+  /** Leftmost the panel may start; the Duo passes the right screen's edge. */
+  readonly leftBound?: number;
   readonly mode: "directTouch" | "touchpad";
   readonly window: { readonly width: number; readonly height: number };
   readonly safeArea: {
@@ -545,24 +556,37 @@ export function MirrorHelpPopover(props: {
   readonly onClose: () => void;
 }) {
   const gt = useGT();
+  const side = props.side ?? "below";
   const panelWidth = Platform.OS === "android" ? 272 : 260;
-  const width = Math.min(
-    panelWidth,
-    Math.max(0, props.window.width - props.safeArea.left - props.safeArea.right - 16),
-  );
+  const leftBound = props.leftBound ?? props.safeArea.left + 8;
+  const width =
+    side === "left"
+      ? Math.min(
+          panelWidth,
+          Math.max(0, props.anchor.x - 8 - leftBound),
+          Math.max(0, props.window.width - props.safeArea.left - props.safeArea.right - 16),
+        )
+      : Math.min(
+          panelWidth,
+          Math.max(0, props.window.width - props.safeArea.left - props.safeArea.right - 16),
+        );
   const height = 232;
-  const left = Math.max(
-    props.safeArea.left + 8,
-    Math.min(
-      props.anchor.x + props.anchor.width - width,
-      props.window.width - props.safeArea.right - 8 - width,
-    ),
-  );
-  const below = props.anchor.y + props.anchor.height + 6;
-  const top = Math.max(
-    props.safeArea.top + 8,
-    Math.min(below, props.window.height - props.safeArea.bottom - 8 - height),
-  );
+  const windowRight = props.window.width - props.safeArea.right - 8;
+  const windowBottom = props.window.height - props.safeArea.bottom - 8;
+  const left =
+    side === "left"
+      ? Math.max(leftBound, Math.min(props.anchor.x - 8 - width, windowRight - width))
+      : Math.max(
+          leftBound,
+          Math.min(props.anchor.x + props.anchor.width - width, windowRight - width),
+        );
+  const top =
+    side === "left"
+      ? Math.max(props.safeArea.top + 8, Math.min(props.anchor.y, windowBottom - height))
+      : Math.max(
+          props.safeArea.top + 8,
+          Math.min(props.anchor.y + props.anchor.height + 6, windowBottom - height),
+        );
   const rows =
     props.mode === "touchpad"
       ? [
@@ -590,6 +614,7 @@ export function MirrorHelpPopover(props: {
         style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
       />
       <View
+        testID="mirror-help"
         style={{ position: "absolute", left, top, width, maxHeight: height }}
         className="gap-[4px] rounded-[16px] border border-white/[0.08] bg-[#1C1D20] p-[12px]"
       >

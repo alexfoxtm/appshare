@@ -208,6 +208,36 @@ describe("reserved bands and picture slot", () => {
     expect(chrome.keyboardInTopBar).toBe(false);
   });
 
+  test("Duo standalone Keys: the strip docks at the bottom deck", () => {
+    const chrome = deriveMirrorChrome(
+      base({
+        platform: "ios",
+        window: { width: 900, height: 1350 },
+        safeArea: { top: 32, bottom: 20, left: 0, right: 0 },
+        hinge: verticalHinge(446, 1350),
+        keysOpen: true,
+      }),
+    );
+    expect(chrome.keysStrip).toEqual({ x: 0, y: 1350 - 20 - 44, width: 900, height: 44 });
+    expect(chrome.content.y + chrome.content.height).toBe(1350 - 20 - 44 - 4);
+    expect(chrome.duoRailFitsHelp).toBe(true);
+  });
+
+  test("short landscape with an explicit strip: a real 48-high band", () => {
+    const chrome = deriveMirrorChrome(
+      base({
+        window: { width: 840, height: 470 },
+        safeArea: { top: 0, bottom: 12, left: 0, right: 0 },
+        keysOpen: true,
+      }),
+    );
+    // The zero-height corner band cannot host the strip: it docks its own.
+    expect(chrome.keysStrip).toEqual({ x: 0, y: 470 - 12 - 48, width: 840, height: 48 });
+    expect(chrome.content.y + chrome.content.height).toBe(470 - 12 - 48 - 4);
+    expect(chrome.keyboardButton).toBeNull();
+    expect(chrome.keyboardInTopBar).toBe(false);
+  });
+
   test("Duo with the IME open: the strip docks above it, Help stays budgeted", () => {
     const chrome = deriveMirrorChrome(
       base({

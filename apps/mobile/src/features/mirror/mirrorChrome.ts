@@ -129,12 +129,19 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
           }
         : null;
     const contentTop = banner === null ? safe.top : banner.y + banner.height + BANNER_GAP;
-    // An open IME docks the single-row accessory strip above it, exactly like
-    // the horizontal grammars; the picture ends above the strip.
+    // An open IME docks the single-row accessory strip above it; an explicit
+    // Keys toggle docks the same strip at the bottom deck. Either way the
+    // picture ends above the strip.
     const stripHeight = 44;
-    const stripY = keyboard > 0 ? Math.max(0, keyboardTop - stripHeight) : -1;
+    const openKeys = input.keysOpen === true;
+    const stripY =
+      keyboard > 0
+        ? Math.max(0, keyboardTop - stripHeight)
+        : openKeys
+          ? h - Math.max(safe.bottom, 8) - stripHeight
+          : -1;
     const keysStrip: MirrorRect | null =
-      keyboard > 0 && stripY >= contentTop
+      (keyboard > 0 || openKeys) && stripY >= contentTop
         ? { x: safe.left, y: stripY, width: Math.max(0, w - safe.left - safe.right), height: stripHeight }
         : null;
     return {
@@ -233,8 +240,25 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       };
     }
   } else if (input.keysOpen === true) {
-    keysStrip = bottomBand;
-    bottomCeiling = bottomBand.y - CHROME_GAP;
+    // An explicitly opened strip reserves its own band: below 480 pt the
+    // corner band is zero, so the strip docks a real 48/44-high rect at the
+    // bottom instead of inheriting the zero-height band.
+    const docked: MirrorRect =
+      cornerBand === 0
+        ? {
+            x: safe.left,
+            y: h - Math.max(safe.bottom, 8) - keyStripHeight,
+            width: Math.max(0, w - safe.left - safe.right),
+            height: keyStripHeight,
+          }
+        : bottomBand;
+    if (docked.y >= topFloor) {
+      keysStrip = docked;
+      bottomCeiling = docked.y - CHROME_GAP;
+    } else {
+      // No room for the strip: the resting toggle stays the one control.
+      bottomCeiling = cornerBand === 0 ? h - safe.bottom : bottomBand.y - CHROME_GAP;
+    }
     keyboardButton = null;
   } else {
     bottomCeiling = cornerBand === 0 ? h - safe.bottom : bottomBand.y - CHROME_GAP;

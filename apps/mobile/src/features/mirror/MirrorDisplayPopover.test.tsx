@@ -2274,3 +2274,54 @@ it("pins the Neon chrome tokens on the mounted bar, menu and key strip", async (
     keyboard.height = 0;
   }
 });
+
+it("anchors the Duo overflow menu left of the rail inside the right screen", async () => {
+  // The Duo grammar exists on iOS only; Android renders the Galaxy top bar.
+  if (process.env.T3_MOBILE_TEST_PLATFORM === "android") return;
+  await using ui = await openPopover({
+    openDisplay: false,
+    deviceType: "duo-unfolded",
+    window: { width: 900, height: 1350 },
+    insets: { top: 32, bottom: 20, left: 0, right: 0 },
+    posture: {
+      orientation: "vertical",
+      bent: true,
+      rect: { x: 446, y: 0, width: 8, height: 1350 },
+    },
+  });
+  await ui.press("More options");
+  const menu = ui.container.querySelector<HTMLElement>('[role="menu"]')!;
+  const x = Number.parseFloat(menu.style.left || "0");
+  const menuWidth = Number.parseFloat(menu.style.width || "0");
+  // 280 wide, right edge 8 left of the 836 rail, clear of the 454 crease.
+  expect(menuWidth).toBe(280);
+  expect(x).toBe(548);
+  expect(x + menuWidth).toBeLessThanOrEqual(836 - 8);
+  expect(x).toBeGreaterThanOrEqual(446 + 8 + 8);
+});
+
+it("anchors Duo help left of its trigger, clear of the rail", async () => {
+  // The Duo grammar exists on iOS only; Android renders the Galaxy top bar.
+  if (process.env.T3_MOBILE_TEST_PLATFORM === "android") return;
+  await using ui = await openPopover({
+    openDisplay: false,
+    deviceType: "duo-unfolded",
+    window: { width: 673, height: 841 },
+    insets: { top: 32, bottom: 20, left: 0, right: 0 },
+    posture: {
+      orientation: "vertical",
+      bent: true,
+      rect: { x: 336, y: 0, width: 8, height: 841 },
+    },
+  });
+  // The full stack fits, so Help stays on the rail instead of the overflow.
+  await ui.press("Gestures and help");
+  const popover = ui.container.querySelector<HTMLElement>('[data-testid="mirror-help"]')!;
+  const left = Number.parseFloat(popover.style.left || "0");
+  const popoverWidth = Number.parseFloat(popover.style.width || "0");
+  // Shrunk to the 249 pt crease-to-rail gap, right edge 8 left of the trigger.
+  expect(popoverWidth).toBe(609 - 8 - (336 + 8 + 8));
+  expect(left).toBe(336 + 8 + 8);
+  expect(left + popoverWidth).toBeLessThanOrEqual(609 - 8);
+  expect(Number.parseFloat(popover.style.top || "0")).toBe(72 + 44 * 3 + 16);
+});

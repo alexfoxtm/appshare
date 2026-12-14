@@ -554,8 +554,9 @@ export function MirrorStage(props: {
           }
         : { x: insets.left, y: insets.top, width: 0, height: 0 };
   const menuWidth = Math.min(280, Math.max(0, width - insets.left - insets.right - 24));
-  // On the Duo the menu anchors LEFT of the rail trigger, wholly on the right
-  // screen and clear of the crease — never below the trigger.
+  // On the Duo the menu anchors LEFT of the rail trigger, sized to the
+  // right pane: between the crease and the rail, never below the trigger
+  // and never overlapping the rail.
   const overflowRect: MirrorRect =
     railChrome.vertical && railChrome.duoRail !== null ? (
       (() => {
@@ -563,20 +564,26 @@ export function MirrorStage(props: {
           hinge !== null && hinge.orientation === "vertical"
             ? hinge.rect.x + hinge.rect.width + 8
             : insets.left;
+        const paneLeft = creaseRight + 8;
+        const paneRight = width - insets.right - 8;
+        const duoMenuWidth = Math.max(
+          0,
+          Math.min(menuWidth, paneRight - paneLeft, railChrome.duoRail.x - 8 - paneLeft),
+        );
         const menuHeight = Math.max(
           0,
           Math.min(440, height - insets.top - insets.bottom - 16),
         );
         return {
           x: Math.min(
-            Math.max(creaseRight + 8, railChrome.duoRail.x - 8 - menuWidth),
-            Math.max(creaseRight + 8, width - insets.right - 8 - menuWidth),
+            Math.max(paneLeft, railChrome.duoRail.x - 8 - duoMenuWidth),
+            Math.max(paneLeft, paneRight - duoMenuWidth),
           ),
           y: Math.min(
             Math.max(overflowAnchor.y, insets.top + 8),
             Math.max(insets.top + 8, height - insets.bottom - 8 - menuHeight),
           ),
-          width: menuWidth,
+          width: duoMenuWidth,
           height: menuHeight,
         };
       })()
@@ -1266,7 +1273,9 @@ export function MirrorStage(props: {
               helpOpen={helpOpen}
               overflowOpen={overflowOpen}
               helpVisible={railChrome.duoRailFitsHelp}
-              keyboard={keyboardControl ?? null}
+              // One keyboard control: while the strip is drawn its pinned
+              // hide owns it, so the rail stands its toggle down.
+              keyboard={railChrome.keysStrip !== null ? null : (keyboardControl ?? null)}
             />
           ) : railChrome.topBar !== null ? (
             <MirrorTopBar
@@ -1318,6 +1327,12 @@ export function MirrorStage(props: {
         {helpOpen ? (
           <MirrorHelpPopover
             anchor={helpAnchor}
+            side={railChrome.vertical ? "left" : "below"}
+            leftBound={
+              railChrome.vertical && hinge !== null && hinge.orientation === "vertical"
+                ? hinge.rect.x + hinge.rect.width + 8
+                : undefined
+            }
             mode={inputModeControl?.mode ?? "directTouch"}
             window={{ width, height }}
             safeArea={insets}

@@ -8,7 +8,9 @@
  * native-style platter: the platform difference is the row styling, not a
  * second copy of the tree. (A SwiftUI/UIMenu `.ios` variant lives in another
  * lane: this API stays the shared contract, and that variant takes precedence
- * on iOS once it lands — merge it after this one.)
+ * on iOS once it lands — merge it after this one. Until then the drill-down
+ * below ships on both platforms, and press feedback stays instant: the
+ * 120 ms curve has no transition utility in this harness.)
  */
 
 import { useGT } from "gt-react-native";
@@ -106,16 +108,17 @@ export function MirrorOverflowMenu(props: {
             chevron
             onPress={() => setPage("scaling")}
           />
-          {props.quality?.settings ? (
+          {(props.quality?.settings ?? props.frameRate?.value) ? (
             <MirrorMenuRow
               icon={"slider.horizontal.3"}
               title={gt`Quality`}
               value={
-                qualitySummary(props.quality.settings)?.current ??
-                (props.frameRate ? `${props.frameRate.value} fps` : gt`Auto`)
+                (props.quality?.settings
+                  ? qualitySummary(props.quality.settings)?.current
+                  : undefined) ?? (props.frameRate ? `${props.frameRate.value} fps` : gt`Auto`)
               }
               chevron
-              busy={props.quality.busy}
+              busy={props.quality?.busy === true}
               onPress={() => setPage("quality")}
             />
           ) : null}
@@ -215,6 +218,7 @@ export function MirrorOverflowMenu(props: {
               disabled={props.quality.disabled}
               note={props.quality.note}
               onChange={props.quality.onChange}
+              tone="dark"
             />
           ) : null}
           {props.frameRate ? (

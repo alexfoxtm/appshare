@@ -21,12 +21,14 @@ vi.mock("../../components/ui/AppText", () => ({
     children,
     accessibilityRole,
     accessibilityLiveRegion,
+    className,
   }: {
     children: ReactNode;
     accessibilityRole?: string;
     accessibilityLiveRegion?: "off" | "polite" | "assertive";
+    className?: string;
   }) => (
-    <span role={accessibilityRole} aria-live={accessibilityLiveRegion}>
+    <span role={accessibilityRole} aria-live={accessibilityLiveRegion} data-class={className}>
       {children}
     </span>
   ),
@@ -37,18 +39,21 @@ vi.mock("../../components/ui/RowPressable", () => ({
     children,
     accessibilityLabel,
     accessibilityState,
+    className,
     disabled,
     onPress,
   }: {
     children: ReactNode;
     accessibilityLabel?: string;
     accessibilityState?: { selected?: boolean; disabled?: boolean };
+    className?: string;
     disabled?: boolean;
     onPress?: () => void;
   }) => (
     <button
       aria-label={accessibilityLabel}
       aria-selected={accessibilityState?.selected}
+      data-class={className}
       disabled={disabled}
       onClick={onPress}
     >
@@ -196,6 +201,33 @@ it("keeps the running stream and the away note as read-only lines", async () => 
     expect(text).toContain("Away from home: this sets the away quality (Low · 4 Mbps).");
     expect(text).toContain("Running: 1512×982 at 60 fps · 15 Mbps");
     expect(text).toContain("Sets the quality on the Mac for every device.");
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("pins the dark menu ink when the overflow menu hosts the section", async () => {
+  const ui = setup();
+  const cls = (element: Element | null) => element?.getAttribute("data-class") ?? "";
+  try {
+    await ui.render({ tone: "dark", note: "The Mac kept Balanced." });
+    // Cards, title, muted lines and refusal all stay legible on the dark panel.
+    for (const button of ui.buttons()) {
+      expect(cls(button)).toContain("bg-[#26272B]");
+      expect(cls(button)).not.toContain("bg-secondary");
+    }
+    expect(cls(ui.button("Auto. The Mac's quality now: Balanced · 15 Mbps"))).toContain(
+      "border-[#4B7CF3]",
+    );
+    expect(ui.container.textContent).toContain("The Mac kept Balanced.");
+    const tints = [...ui.container.querySelectorAll("[data-class]")]
+      .map((node) => node.getAttribute("data-class") ?? "")
+      .join(" ");
+    expect(tints).toContain("text-[#F5F5F5]");
+    expect(tints).toContain("text-[#838383]");
+    expect(tints).toContain("text-[#FF6467]");
+    expect(tints).not.toContain("text-secondary-foreground");
+    expect(tints).not.toContain("text-foreground-muted");
   } finally {
     await ui.dispose();
   }

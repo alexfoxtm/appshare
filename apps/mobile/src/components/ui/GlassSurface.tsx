@@ -33,6 +33,12 @@ interface GlassSurfaceProps extends ViewProps {
   readonly opaque?: boolean;
   readonly fallbackColor?: ColorValue;
   readonly fallbackClassName?: string;
+  /**
+   * Forces the native material scheme. Defaults to the app appearance; the
+   * always-dark Mirror chrome passes "dark" so glass never follows a light
+   * theme into the light.
+   */
+  readonly colorScheme?: "dark" | "light";
 }
 
 export function GlassSurface({
@@ -45,6 +51,7 @@ export function GlassSurface({
   tintColorClassName,
   fallbackColor,
   fallbackClassName,
+  colorScheme,
   className,
   style,
   ...props
@@ -79,7 +86,7 @@ export function GlassSurface({
         tintColorClassName={
           tintColorClassName ?? (tintColor === undefined ? "accent-glass-tint" : undefined)
         }
-        colorScheme={isDarkMode ? "dark" : "light"}
+        colorScheme={colorScheme ?? (isDarkMode ? "dark" : "light")}
         style={[surfaceStyle, style]}
       >
         {children}
