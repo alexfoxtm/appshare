@@ -6,7 +6,7 @@ import { AccessibilityInfo, AppState, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
-import { SheetOpenContext } from "../../components/ui/SheetOpenContext";
+import { SheetOpenContext, SheetRetiredContext } from "../../components/ui/SheetOpenContext";
 import { observeHomeDiscovery, type HomeDiscoverySnapshot } from "../../connection/homeDiscovery";
 
 // A Bonjour instance is arbitrary text. Omit ambiguous labels whole, including
@@ -53,14 +53,22 @@ export function HomeDiscoverySection({
   const navigation = useNavigation();
   // The sheet flips this at the start of a close, before its dismissal ends.
   const sheetOpen = use(SheetOpenContext);
+  // A covering modal hides the sheet temporarily; only this says it is gone.
+  const sheetRetired = use(SheetRetiredContext);
+  const sheetOpenRef = useRef(sheetOpen);
   const [snapshot, setSnapshot] = useState<HomeDiscoverySnapshot | null>(null);
   const [initialReaderEnabled, setInitialReaderEnabled] = useState(false);
   const readerOverride = useRef<boolean | null>(null);
   const retryDiscovery = useRef<() => void>(() => {});
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a cover suspends publishing without retiring the native browse
+  useLayoutEffect(() => {
+    sheetOpenRef.current = sheetOpen;
+  }, [sheetOpen]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stop native browsing at the event boundary, even for batched blur and focus
   useLayoutEffect(() => {
-    if (!sheetOpen) return;
+    if (sheetRetired) return;
     let mounted = true;
     let current: { dispose?: () => void } | null = null;
     // A reader change supersedes the initial query without replaying the visible status.
@@ -92,7 +100,12 @@ export function HomeDiscoverySection({
         });
       try {
         const dispose = observeHomeDiscovery((next) => {
-          if (current !== owner || !navigation.isFocused() || AppState.currentState !== "active")
+          if (
+            current !== owner ||
+            !sheetOpenRef.current ||
+            !navigation.isFocused() ||
+            AppState.currentState !== "active"
+          )
             return;
           setSnapshot(next);
           onPolicyDenied?.(next.phase === "policyDenied");
@@ -124,7 +137,7 @@ export function HomeDiscoverySection({
       reader.remove();
       stop();
     };
-  }, [navigation, onPolicyDenied, sheetOpen]);
+  }, [navigation, onPolicyDenied, sheetRetired]);
 
   const status = snapshot && discoveryStatus(gt, snapshot);
   const announcement = hidden || snapshot?.phase === "searching" ? null : status;
@@ -146,7 +159,7 @@ export function HomeDiscoverySection({
     }
   }, [announcement, initialReaderEnabled, navigation]);
 
-  if (hidden || !snapshot) return null;
+  if (hidden || !sheetOpen || !snapshot) return null;
   const displayNames = snapshot.phase === "ready" ? snapshot.names.filter(isDisplayName) : [];
   const names = [...new Set(displayNames)];
   const unnamed =
