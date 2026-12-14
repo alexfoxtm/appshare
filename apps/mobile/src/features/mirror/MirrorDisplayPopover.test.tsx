@@ -901,6 +901,41 @@ it("keeps the accepted screen through overlapping taps and early catalog changes
   expect(ui.container.textContent).not.toContain("Switching to");
 });
 
+it("keeps the key row off a live window share even with an armed control grant", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emit(macOffer));
+  const frame = Promise.withResolvers<void>();
+  native.shareRoute.mockReturnValueOnce(frame.promise);
+  await ui.press(requestWindow);
+  await act(async () => {
+    ui.emit(pending);
+    ui.share({ phase: "starting", target: "window" });
+  });
+  await act(async () => ui.emit(choiceOffer));
+  await ui.press("Fixture, Draft");
+  native.getShareState.mockResolvedValue(approved);
+  await act(async () => frame.resolve());
+  // The Mac reports an armed lease on the window share: control is active.
+  const windowControl: Sources = {
+    screen: {
+      offered: false,
+      canControl: false,
+      displays: [],
+      controlState: "active",
+      controlRevision: "22222222-2222-4222-8222-222222222222",
+      controlKeyboard: false,
+    },
+    window: { offered: false },
+    siblings: [],
+  };
+  await act(async () => ui.emit(windowControl));
+  await ui.press("Open display options");
+  // A window is single-window input: no key row, unlike a whole-display grant.
+  expect(ui.button("Escape key")).toBeNull();
+  expect(ui.button("Return key")).toBeNull();
+  expect(native.sendRouteKey).not.toHaveBeenCalled();
+});
+
 it("keeps the native picture mounted through a foreground interruption", async () => {
   await using ui = await openPopover();
   await act(async () => ui.emit(screens));

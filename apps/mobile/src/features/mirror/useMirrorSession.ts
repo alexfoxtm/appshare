@@ -2227,6 +2227,9 @@ export function useMirrorSession(
 
   const keyRow = mirrorKeyRowState({
     consent: controlConsent,
+    // A window share is single-window: the key row (like Touchpad) belongs to
+    // a whole-display grant only, even when native reports control active.
+    screenShare: snapshot.share?.phase === "sharing" && snapshot.share.target === "screen",
     nativePath: isMirrorKeyRowAvailable(),
     acting,
     disconnecting,
