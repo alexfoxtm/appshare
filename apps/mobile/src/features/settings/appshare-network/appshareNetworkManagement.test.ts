@@ -4,7 +4,9 @@ import { SETTINGS_PAGE_TARGETS } from "../components/settings-page-targets";
 import { appShareNetworkContentPadding } from "./appshareNetworkLayout";
 import {
   accountStateOf,
+  APP_SHARE_STATUS_EVENT,
   createAppShareNetworkManagement,
+  formatAppShareAccountIdentity,
   recoverPendingSignOut,
   signOutAvailable,
   type AppShareNetworkNative,
@@ -172,6 +174,9 @@ it("preserves the account on failed removal and never confirms from another gene
     state: "needsLogin" as const,
     account: null,
     name: null,
+    tailnet: null,
+    displayName: null,
+    selfID: null,
     accountSaved: null,
     autoStartConsent: null,
     canSignOut: null,
@@ -183,6 +188,10 @@ it("preserves the account on failed removal and never confirms from another gene
       interface: "unknown" as const,
       localAddress: null,
       peerAddress: null,
+      via: "unknown" as const,
+      region: null,
+      peerEndpoint: null,
+      tailnetAddress: null,
       stale: false,
       rttMs: null,
       sampleAgeMs: null,
@@ -507,6 +516,10 @@ it("projects only observed path facts and keeps addresses for the local path alo
     interface: "wifi",
     localAddress: "192.168.1.5",
     peerAddress: "192.168.1.20",
+    via: "unknown",
+    region: null,
+    peerEndpoint: null,
+    tailnetAddress: null,
     stale: false,
     rttMs: 24,
     sampleAgeMs: 800,
@@ -531,6 +544,10 @@ it("projects only observed path facts and keeps addresses for the local path alo
     interface: "cellular",
     localAddress: null,
     peerAddress: null,
+    via: "unknown",
+    region: null,
+    peerEndpoint: null,
+    tailnetAddress: null,
     stale: false,
     rttMs: 31,
     sampleAgeMs: 5000,
@@ -560,6 +577,10 @@ it("projects only observed path facts and keeps addresses for the local path alo
     expect(["local", "unknown"]).toContain(read.status.path.kind);
     expect(read.status.path.localAddress).toBeNull();
     expect(read.status.path.peerAddress).toBeNull();
+    expect(read.status.path.via).toBe("unknown");
+    expect(read.status.path.region).toBeNull();
+    expect(read.status.path.peerEndpoint).toBeNull();
+    expect(read.status.path.tailnetAddress).toBeNull();
     expect(read.status.path.rttMs).toBeNull();
     expect(read.status.path.sampleAgeMs).toBeNull();
     expect(read.status.path.transport).toBe("unknown");
@@ -609,6 +630,10 @@ it("projects only observed path facts and keeps addresses for the local path alo
     interface: "unknown",
     localAddress: null,
     peerAddress: null,
+    via: "unknown",
+    region: null,
+    peerEndpoint: null,
+    tailnetAddress: null,
     stale: true,
     rttMs: null,
     sampleAgeMs: null,
@@ -629,6 +654,10 @@ it("projects only observed path facts and keeps addresses for the local path alo
     interface: "unknown",
     localAddress: "10.0.0.5",
     peerAddress: "10.0.0.20",
+    via: "unknown",
+    region: null,
+    peerEndpoint: null,
+    tailnetAddress: null,
     stale: false,
     rttMs: null,
     sampleAgeMs: null,
@@ -656,9 +685,331 @@ it("projects only observed path facts and keeps addresses for the local path alo
     interface: "unknown",
     localAddress: null,
     peerAddress: null,
+    via: "unknown",
+    region: null,
+    peerEndpoint: null,
+    tailnetAddress: null,
     stale: false,
     rttMs: null,
     sampleAgeMs: null,
     transport: "unknown",
   });
+});
+
+it("accepts the reported route facts and refuses anything that is not an exact token", async () => {
+  const managementFor = (path: unknown) =>
+    createAppShareNetworkManagement(() => ({
+      call: async () => JSON.stringify({ ok: true, state: "running", peers: [], path }),
+    }));
+
+  const relay = await managementFor({
+    kind: "overlay",
+    interface: "cellular",
+    stale: false,
+    via: "derp",
+    region: "fra",
+    peerEndpoint: "192.0.2.20:41641",
+    tailnetAddress: "100.64.0.9",
+  }).readStatus();
+  if (relay.kind !== "status") throw new Error("expected status");
+  expect(relay.status.path).toMatchObject({
+    via: "derp",
+    region: "fra",
+    peerEndpoint: "192.0.2.20:41641",
+    tailnetAddress: "100.64.0.9",
+  });
+
+  const direct = await managementFor({
+    kind: "local",
+    interface: "wifi",
+    stale: false,
+    via: "direct",
+    region: null,
+    peerEndpoint: "[fd00::20]:41641",
+    tailnetAddress: "fd00::5",
+  }).readStatus();
+  if (direct.kind !== "status") throw new Error("expected status");
+  expect(direct.status.path).toMatchObject({
+    via: "direct",
+    region: null,
+    peerEndpoint: "[fd00::20]:41641",
+    tailnetAddress: "fd00::5",
+  });
+
+  // A bare IPv6 endpoint without a port is a numeric literal, not guesswork.
+  const bareIpv6 = await managementFor({
+    kind: "overlay",
+    interface: "wifi",
+    stale: false,
+    peerEndpoint: "fd00::20",
+  }).readStatus();
+  if (bareIpv6.kind !== "status") throw new Error("expected status");
+  expect(bareIpv6.status.path.peerEndpoint).toBe("fd00::20");
+
+  // Anything outside the exact tokens is refused: a future route name, a
+  // display-case region, a host name endpoint, a CIDR tailnet address and
+  // out-of-range ports never reach the UI as facts. No route is inferred.
+  const refused: Array<{
+    readonly path: Record<string, unknown>;
+    readonly via: "unknown" | "direct" | "derp";
+    readonly region: string | null;
+    readonly peerEndpoint: string | null;
+    readonly tailnetAddress: string | null;
+  }> = [
+    {
+      path: {
+        via: "relay",
+        region: "fra",
+        peerEndpoint: "192.0.2.20:41641",
+        tailnetAddress: "100.64.0.9",
+      },
+      via: "unknown",
+      region: "fra",
+      peerEndpoint: "192.0.2.20:41641",
+      tailnetAddress: "100.64.0.9",
+    },
+    {
+      path: {
+        via: "DIRECT",
+        region: "FRA",
+        peerEndpoint: "mac.local:41641",
+        tailnetAddress: "100.64.0.9/32",
+      },
+      via: "unknown",
+      region: null,
+      peerEndpoint: null,
+      tailnetAddress: null,
+    },
+    {
+      path: {
+        via: "derp",
+        region: "Frankfurt!",
+        peerEndpoint: "192.0.2.20:0",
+        tailnetAddress: "vpn",
+      },
+      via: "derp",
+      region: null,
+      peerEndpoint: null,
+      tailnetAddress: null,
+    },
+    {
+      path: {
+        via: "direct",
+        region: "",
+        peerEndpoint: "192.0.2.20:",
+        tailnetAddress: "999.0.0.1",
+      },
+      via: "direct",
+      region: null,
+      peerEndpoint: null,
+      tailnetAddress: null,
+    },
+    {
+      path: {
+        via: "derp",
+        region: "fra",
+        peerEndpoint: "192.0.2.20:99999",
+        tailnetAddress: "100.64.0.9",
+      },
+      via: "derp",
+      region: "fra",
+      peerEndpoint: null,
+      tailnetAddress: "100.64.0.9",
+    },
+    {
+      path: { via: null, region: null, peerEndpoint: null, tailnetAddress: null },
+      via: "unknown",
+      region: null,
+      peerEndpoint: null,
+      tailnetAddress: null,
+    },
+  ];
+  for (const { path, ...expected } of refused) {
+    const read = await managementFor({
+      kind: "overlay",
+      interface: "cellular",
+      stale: false,
+      ...path,
+    }).readStatus();
+    if (read.kind !== "status") throw new Error("expected status");
+    expect(read.status.path).toMatchObject(expected);
+  }
+
+  // A stale record drops the new route facts with everything else.
+  const staleRelay = await managementFor({
+    kind: "overlay",
+    interface: "cellular",
+    stale: true,
+    via: "derp",
+    region: "fra",
+    peerEndpoint: "192.0.2.20:41641",
+    tailnetAddress: "100.64.0.9",
+  }).readStatus();
+  if (staleRelay.kind !== "status") throw new Error("expected status");
+  expect(staleRelay.status.path.via).toBe("unknown");
+  expect(staleRelay.status.path.region).toBeNull();
+  expect(staleRelay.status.path.peerEndpoint).toBeNull();
+  expect(staleRelay.status.path.tailnetAddress).toBeNull();
+});
+
+it("derives the account identity from the native identity fields alone", async () => {
+  const managementFor = (status: Record<string, unknown>) =>
+    createAppShareNetworkManagement(() => ({
+      call: async () => JSON.stringify({ ok: true, peers: [], ...status }),
+    }));
+
+  // All fields reported: the login, the tailnet and the display name.
+  const full = await managementFor({
+    state: "running",
+    account: "ada@example.com",
+    name: "iPad",
+    tailnet: "example.ts.net",
+    displayName: "Ada iPad",
+    selfID: "node-abc123",
+  }).readStatus();
+  if (full.kind !== "status") throw new Error("expected status");
+  expect(full.status.account).toBe("ada@example.com");
+  expect(full.status.tailnet).toBe("example.ts.net");
+  expect(full.status.displayName).toBe("Ada iPad");
+  expect(full.status.selfID).toBe("node-abc123");
+  expect(formatAppShareAccountIdentity(full.status)).toEqual({
+    login: "ada@example.com",
+    tailnet: "example.ts.net",
+    device: "Ada iPad",
+  });
+
+  // A login URL is never an identity label, even if the engine ever echoed one.
+  const urlLeak = await managementFor({
+    state: "running",
+    account: "https://login.tailscale.com/a/secret",
+    tailnet: "https://example.ts.net/a/login",
+    displayName: "Ada iPad",
+    selfID: "node-abc123",
+  }).readStatus();
+  if (urlLeak.kind !== "status") throw new Error("expected status");
+  expect(urlLeak.status.account).toBeNull();
+  expect(urlLeak.status.tailnet).toBeNull();
+  expect(urlLeak.status.displayName).toBe("Ada iPad");
+
+  // A malformed node id is refused; overlong labels are refused.
+  const malformed = await managementFor({
+    state: "running",
+    account: "ada@example.com",
+    name: "iPad",
+    tailnet: "x".repeat(129),
+    displayName: "  ",
+    selfID: "node/abc:123",
+  }).readStatus();
+  if (malformed.kind !== "status") throw new Error("expected status");
+  expect(malformed.status.tailnet).toBeNull();
+  expect(malformed.status.displayName).toBeNull();
+  expect(malformed.status.selfID).toBeNull();
+});
+
+it("formats one deterministic identity regardless of the reported underlay", () => {
+  const identity = {
+    account: "ada@example.com",
+    tailnet: "example.ts.net",
+    displayName: "Ada iPad",
+    name: "iPad",
+    selfID: "node-abc123",
+  };
+  // All fields: the login, the tailnet and the display name win.
+  expect(formatAppShareAccountIdentity(identity)).toEqual({
+    login: "ada@example.com",
+    tailnet: "example.ts.net",
+    device: "Ada iPad",
+  });
+
+  // Missing email: the tailnet still identifies the login context; the
+  // login reads as not reported instead of alternating to a generic line.
+  expect(
+    formatAppShareAccountIdentity({ ...identity, account: null }),
+  ).toEqual({ login: null, tailnet: "example.ts.net", device: "Ada iPad" });
+
+  // Missing tailnet: the login still stands on its own.
+  expect(formatAppShareAccountIdentity({ ...identity, tailnet: null })).toEqual({
+    login: "ada@example.com",
+    tailnet: null,
+    device: "Ada iPad",
+  });
+
+  // The device prefers the display name, then the bare name.
+  expect(
+    formatAppShareAccountIdentity({ ...identity, displayName: null }).device,
+  ).toBe("iPad");
+
+  // Node-id-only fallback: the node id names the device inside the
+  // structured triple, never as the whole account row on its own.
+  expect(
+    formatAppShareAccountIdentity({
+      account: null,
+      tailnet: null,
+      displayName: null,
+      name: null,
+      selfID: "node-abc123",
+    }),
+  ).toEqual({ login: null, tailnet: null, device: "node-abc123" });
+
+  // Nothing reported: every fact reads as not reported.
+  expect(
+    formatAppShareAccountIdentity({
+      account: null,
+      tailnet: null,
+      displayName: null,
+      name: null,
+      selfID: null,
+    }),
+  ).toEqual({ login: null, tailnet: null, device: null });
+});
+
+it("keeps a tailnet-only account signed in across a handover that drops the email", async () => {
+  const management = createAppShareNetworkManagement(() => ({
+    call: async () =>
+      JSON.stringify({
+        ok: true,
+        state: "needsLogin",
+        peers: [],
+        account: null,
+        tailnet: "example.ts.net",
+        generation: 9,
+      }),
+  }));
+  const read = await management.readStatus();
+  if (read.kind !== "status") throw new Error("expected status");
+  expect(accountStateOf(read.status)).toBe("signed-in");
+  expect(signOutAvailable(read.status)).toBe(true);
+});
+
+it("subscribes to native status refreshes and degrades to focus-driven reads", () => {
+  const seen: string[] = [];
+  const removed: string[] = [];
+  const withEvents = createAppShareNetworkManagement(() => ({
+    addListener: (event: string, _listener: () => void) => {
+      seen.push(event);
+      return { remove: () => void removed.push(event) };
+    },
+  }));
+  expect(withEvents.subscribeStatus).toBeDefined();
+  const listener = () => {};
+  const unsubscribe = withEvents.subscribeStatus?.(listener);
+  expect(seen).toEqual([APP_SHARE_STATUS_EVENT]);
+  unsubscribe?.();
+  expect(removed).toEqual([APP_SHARE_STATUS_EVENT]);
+
+  const functionUnsubscribe = createAppShareNetworkManagement(() => ({
+    addListener: () => () => void removed.push("fn"),
+  }));
+  functionUnsubscribe.subscribeStatus?.(() => {})();
+  expect(removed).toContain("fn");
+
+  const withoutEvents = createAppShareNetworkManagement(() => ({}));
+  expect(() => withoutEvents.subscribeStatus?.(() => {})()).not.toThrow();
+
+  const throwing = createAppShareNetworkManagement(() => ({
+    addListener: () => {
+      throw new Error("no events");
+    },
+  }));
+  expect(() => throwing.subscribeStatus?.(() => {})()).not.toThrow();
 });

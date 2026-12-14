@@ -17,6 +17,7 @@ import { SettingsSection } from "../components/SettingsSection";
 import {
   accountStateOf,
   APP_SHARE_SAMPLE_FRESH_MS,
+  formatAppShareAccountIdentity,
   recoverPendingSignOut,
   signOutAvailable,
   type AppShareAccountStatus,
@@ -72,15 +73,33 @@ function interfaceLabel(gt: ReturnType<typeof useGT>, kind: AppSharePathInterfac
 }
 
 /**
+ * The route in use, exactly as native reported it. A reported relay or
+ * direct route names itself with its region; anything else falls back to
+ * the reported kind, and a path native never described stays Not reported.
+ * No relay or direct route is ever inferred from the kind or the underlay.
+ */
+function connectionPathLabel(gt: ReturnType<typeof useGT>, path: AppSharePathStatus): string {
+  if (path.via === "direct") return gt`Direct`;
+  if (path.via === "derp") {
+    return path.region ? gt`DERP relay · ${{ region: path.region }}` : gt`DERP relay`;
+  }
+  if (path.kind === "local") return gt`Local network`;
+  if (path.kind === "overlay") return gt`AppShare Network`;
+  return gt`Not reported`;
+}
+
+/**
  * The path actually in use, as native observed it. Addresses are shown only
  * for a fresh local path: the overlay path is managed by AppShare Network and
- * a stale observation may no longer describe anything.
+ * a stale observation may no longer describe anything. Reported route facts
+ * (relay/direct, region, peer endpoint, tailnet address) render as reported;
+ * anything native did not report reads as Not reported, never as a guess.
  */
 function ConnectionPathSection({ path }: { path: AppSharePathStatus }) {
   const gt = useGT();
   const local = path.kind === "local";
   const overlay = path.kind === "overlay";
-  const pathLabel = local ? gt`Local network` : overlay ? gt`AppShare Network` : gt`Not reported`;
+  const pathLabel = connectionPathLabel(gt, path);
   const footer = path.stale
     ? gt`This path was observed earlier and may be out of date.`
     : local
@@ -96,6 +115,14 @@ function ConnectionPathSection({ path }: { path: AppSharePathStatus }) {
         detail={pathLabel}
       />
       <ListRowLayout label={gt`Interface`} detail={interfaceLabel(gt, path.interface)} />
+      <ListRowLayout
+        label={gt`Tailnet IP`}
+        detail={path.tailnetAddress ?? gt`Not reported`}
+      />
+      <ListRowLayout
+        label={gt`Peer endpoint`}
+        detail={path.peerEndpoint ?? gt`Not reported`}
+      />
       {local && !path.stale && path.localAddress ? (
         <ListRowLayout label={gt`This device`} detail={path.localAddress} />
       ) : null}
@@ -320,9 +347,15 @@ export function SettingsAppShareNetworkRouteScreen({
   }, [management, settleSignOut]);
 
   // Opening the browser may leave the navigation screen focused throughout.
+  // A network change (Wi-Fi to cellular, path re-resolution) does not blur
+  // this screen, so a native status-refresh event must reread too: the
+  // handler performs a fresh readStatus, never applying a cached value.
   useFocusEffect(
     useCallback(() => {
       void refresh();
+      const unsubscribeStatus = management.subscribeStatus?.(() => {
+        void refresh();
+      });
       const subscription = AppState.addEventListener("change", (next) => {
         if (next === "active") void refresh();
         else {
@@ -332,10 +365,11 @@ export function SettingsAppShareNetworkRouteScreen({
       });
       return () => {
         subscription.remove();
+        unsubscribeStatus?.();
         readGeneration.current += 1;
         cancelSignIn();
       };
-    }, [refresh, cancelSignIn]),
+    }, [refresh, cancelSignIn, management]),
   );
 
   const signOut = useCallback(async () => {
@@ -509,6 +543,12 @@ export function SettingsAppShareNetworkRouteScreen({
 
   const status = read?.kind === "status" ? read.status : null;
   const accountKind = status ? accountStateOf(status) : "unknown";
+  // Identity only: the formatter reads no path or interface fact, so the
+  // same login renders identically on Wi-Fi and on cellular.
+  const identity = status ? formatAppShareAccountIdentity(status) : null;
+  const identityLogin = identity?.login ?? gt`Unknown`;
+  const identityTailnet = identity?.tailnet ?? gt`Unknown`;
+  const identityDevice = identity?.device ?? gt`Unknown`;
   const busy = signingIn !== null || stopping || signingOut;
   const canSignIn =
     management.beginSignIn !== undefined &&
@@ -614,14 +654,9 @@ export function SettingsAppShareNetworkRouteScreen({
                         ? gt`Sign in to connect AppShare Network.`
                         : status?.state === "starting"
                           ? gt`Connecting to AppShare Network…`
-                          : (status?.account ??
-                            (accountKind === "signed-in"
-                              ? gt`AppShare Network has this device's sign-in.`
-                              : accountKind === "signed-out"
-                                ? gt`This device has no AppShare Network sign-in.`
-                                : gt`AppShare Network didn't report a sign-in state.`))
+                          : gt`${{ login: identityLogin }} · ${{ tailnet: identityTailnet }}`
                   }
-                  detail={status?.name ?? undefined}
+                  detail={identityDevice}
                 />
               </SettingsSection>
             )}
