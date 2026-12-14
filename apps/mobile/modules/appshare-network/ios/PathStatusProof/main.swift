@@ -106,6 +106,17 @@ check("unnamed-transport-absent",
 HomePathStatus.noteSample(token: newRoute, rttMs: -1, transport: "tcp", sampledAtNanos: 4_000_000_000)
 check("malformed-measurement-dropped",
       HomePathStatus.payload(currentGeneration: 14, nowNanos: 5_000_000_000)?["rttMs"] as? Int == 8)
+
+// A sample timestamped after the read clock is age 0, never a wrapped huge
+// value, and the age recovers once the clock passes the sample.
+HomePathStatus.resetForProof()
+let futureToken = HomePathStatus.begin(HomePathObservation(
+    kind: .local, interface: "wifi", localAddress: nil, peerAddress: nil, generation: 21))
+HomePathStatus.noteSample(token: futureToken, rttMs: 12, transport: "tcp", sampledAtNanos: 5_000_000_000)
+check("future-sample-age-zero",
+      HomePathStatus.payload(currentGeneration: 21, nowNanos: 1_000_000_000)?["sampleAgeMs"] as? UInt64 == 0)
+check("future-sample-age-recovers",
+      HomePathStatus.payload(currentGeneration: 21, nowNanos: 6_000_000_000)?["sampleAgeMs"] as? UInt64 == 1_000)
 HomePathStatus.resetForProof()
 
 if failures > 0 {
