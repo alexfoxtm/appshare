@@ -290,6 +290,28 @@ describe("spacesShortcutFits", () => {
       }),
     ).toBe(false);
   });
+
+  test("the input-mode switch shares the row's budget", () => {
+    const base = {
+      availableWidth: 560,
+      labels: true,
+      zoomSwitch: true,
+      spaceCount: 4,
+    };
+    expect(spacesShortcutFits(base)).toBe(true);
+    // The switch takes the room the shortcut was proven against.
+    expect(spacesShortcutFits({ ...base, inputMode: true })).toBe(false);
+    // A phone width never fits it beside the switch.
+    expect(
+      spacesShortcutFits({
+        availableWidth: 361,
+        labels: false,
+        zoomSwitch: false,
+        spaceCount: 2,
+        inputMode: true,
+      }),
+    ).toBe(false);
+  });
 });
 
 describe("capsuleSpacesModel (stage eligibility)", () => {
@@ -319,5 +341,10 @@ describe("capsuleSpacesModel (stage eligibility)", () => {
     // Book: the pane, not the window, is what decides.
     expect(capsuleSpacesModel({ ...base, availableWidth: 313 })).toBeNull();
     expect(capsuleSpacesModel({ ...base, spaces: offer({ ids: ["2"] }) })).toBeNull();
+  });
+
+  test("the input-mode switch retires the shortcut instead of crowding Disconnect", () => {
+    expect(capsuleSpacesModel(base)).toEqual({ current: 2, count: 3 });
+    expect(capsuleSpacesModel({ ...base, inputMode: true })).toBeNull();
   });
 });

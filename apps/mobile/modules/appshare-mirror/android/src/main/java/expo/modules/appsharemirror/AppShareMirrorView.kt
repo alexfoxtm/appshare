@@ -108,6 +108,14 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   /** True only while this view's surface actually shows the session's picture. */
   private var pictureShown = false
 
+  // Touchpad mode (relative pointer): the pure interpreter owns the cursor
+  // and the button bookkeeping; this view owns the hold timer and the lease.
+  private var trackpad = MirrorTrackpadInterpreter()
+  private var trackpadActive = false
+  private var trackpadLease: MirrorControlLease? = null
+  private var trackpadHold: Runnable? = null
+  private var installedInputMode: ((String) -> Unit)? = null
+
   private enum class StrokeMode { NONE, POINTER, UNDECIDED, PINCH, SCROLL, CANCELLED }
 
   /** A one-finger touch on the Mac: nothing is sent before lift, slop or hold. */
@@ -174,6 +182,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val keyboard: (Boolean) -> Unit = { visible -> if (visible) showKeyboard() else hideKeyboard() }
     installedKeyboard = keyboard
     session.onControlKeyboard = keyboard
+    val inputMode: (String) -> Unit = { mode -> applyInputMode(mode) }
+    installedInputMode = inputMode
+    session.onControlInputMode = inputMode
     // A re-attach with unchanged bounds runs no layout: consume here what
     // the layout pass would, emitting at most once.
     deliverForLayout(paneChanged = false)
@@ -190,6 +201,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (session.onCapturePointerRelease === installedPointerRelease) session.onCapturePointerRelease = null
     // Balance a held press on the still-live lease; an uncommitted tap sends nothing.
     releasePointer(null, null, tap = false)
+    discardTrackpad()
     scrollLease = null
     strokeLease = null
     rightDown?.let { (point, lease) -> session.sendControlPointer("rightUp", point, lease) }
@@ -198,11 +210,13 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     // before this view drops its callback, and only when it is still ours.
     hideKeyboard()
     if (session.onControlKeyboard === installedKeyboard) session.onControlKeyboard = null
+    if (session.onControlInputMode === installedInputMode) session.onControlInputMode = null
     installedFirstFrame = null
     installedSizeChanged = null
     installedShareEnded = null
     installedPointerRelease = null
     installedKeyboard = null
+    installedInputMode = null
   }
 
   override fun onAttachedToWindow() {
@@ -295,6 +309,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     presentation.displayedFrameId = null
     presentation.displayedReadiness = 0
     session.withdrawControlForSurface(presentation)
+    discardTrackpad()
     if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) cancelStroke()
     rightDown = null
     balanceHeldKeys()
@@ -372,6 +387,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   private fun setFirstPicture(size: MirrorGeometry.Size, target: MirrorSession.ShareTarget) {
+    discardTrackpad()
     picture = size
     this.target = target
     // A window share always starts at fit and ignores startAt.
@@ -398,6 +414,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val current = picture
     if (session.lastFrame?.first != id || current == null) return
     if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) cancelStroke()
+    discardTrackpad()
     picture = size
     if (!MirrorGeometry.isDrawable(pane, size)) {
       // No drawable pane: keep the zoom and the remembered pane untouched.
@@ -418,6 +435,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     // The release goes first: a stop or disconnect with a finger down sends
     // one leftUp at the cached point before the view clears.
     releasePointer(null, null, tap = false)
+    discardTrackpad()
+    trackpad = MirrorTrackpadInterpreter()
     scrollLease = null
     pendingFrame = null
     readiness.clear()
@@ -603,6 +622,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       // A hold or drag caches geometry of the old pane: cancel it first.
       cancelStroke()
     }
+    if (paneChanged) discardTrackpad()
     if (paneChanged) {
       updatePane(next)
       if (picture?.let { !MirrorGeometry.isDrawable(next, it) } == true) {
@@ -730,6 +750,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   // MARK: - Touches
 
   override fun onTouchEvent(event: MotionEvent): Boolean {
+    val trackpadTime = event.eventTime / 1000.0
+    if (trackpadActive ||
+      (event.actionMasked == MotionEvent.ACTION_DOWN && canStartTrackpad)
+    ) {
+      if (handleTrackpad(event, trackpadTime)) return true
+    }
     when (event.actionMasked) {
       MotionEvent.ACTION_DOWN -> {
         if (strokeMode == StrokeMode.CANCELLED) return true // latched until every finger lifts
@@ -912,6 +938,135 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       MirrorGeometry.panLimits(pane, fitted, zoom),
     )
     sendViewportChangeThrottled()
+  }
+
+  // MARK: - Touchpad (relative pointer over the same absolute events)
+
+  /** Touchpad needs the live armed grant and a picture to map into. */
+  private val canStartTrackpad: Boolean
+    get() = session.controlInputMode == MirrorInputMode.TOUCHPAD &&
+      picture != null && currentLease() != null
+
+  /**
+   * The session's mode changed: no gesture crosses it, and a pressed button is
+   * balanced once. Returning to Direct Touch drops the interpreter, so a later
+   * Touchpad seeds from its first valid point.
+   */
+  private fun applyInputMode(mode: String) {
+    if (trackpadActive) discardTrackpad()
+    if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) cancelStroke()
+    if (mode == MirrorInputMode.DIRECT_TOUCH) trackpad.reset()
+  }
+
+  /**
+   * The one pointer-to-frame conversion every Touchpad path uses: down, move,
+   * up and both midpoints. The raw event is view-space dp; the interpreter
+   * only ever sees frame fractions, exactly like the Swift side.
+   */
+  private fun trackpadFraction(
+    event: MotionEvent, index: Int, picture: MirrorGeometry.Size?,
+  ): MirrorGeometry.Point? = picture?.let {
+    MirrorGeometry.frameFraction(pointerIndex(event, index), pane, it, zoom, pan)
+  }
+
+  /** Both fingers in frame fractions: the midpoint drives scroll, each start the slop. */
+  private fun trackpadPoints(
+    event: MotionEvent, picture: MirrorGeometry.Size?,
+  ): Pair<MirrorGeometry.Point?, MirrorGeometry.Point?> {
+    if (picture == null || event.pointerCount < 2) return null to null
+    return trackpadFraction(event, 0, picture) to trackpadFraction(event, 1, picture)
+  }
+
+  /** Consumes the event when the Touchpad owns it. */
+  private fun handleTrackpad(event: MotionEvent, time: Double): Boolean {
+    val picture = picture
+    when (event.actionMasked) {
+      MotionEvent.ACTION_DOWN -> {
+        if (trackpadActive) discardTrackpad()
+        val lease = currentLease() ?: return false
+        if (!canStartTrackpad) return false
+        trackpadActive = true
+        trackpadLease = lease
+        sendTrackpad(trackpad.begin(trackpadFraction(event, 0, picture), picture, time))
+        scheduleTrackpadHold()
+        return true
+      }
+      MotionEvent.ACTION_POINTER_DOWN -> {
+        if (event.pointerCount == 2) {
+          cancelTrackpadHold()
+          val (first, second) = trackpadPoints(event, picture)
+          sendTrackpad(trackpad.secondDown(first, second, picture, time))
+        } else {
+          discardTrackpad()
+        }
+        return true
+      }
+      MotionEvent.ACTION_MOVE -> {
+        when (event.pointerCount) {
+          1 -> sendTrackpad(trackpad.move(trackpadFraction(event, 0, picture), picture, time))
+          2 -> {
+            val (first, second) = trackpadPoints(event, picture)
+            sendTrackpad(trackpad.secondMove(first, second))
+          }
+          else -> Unit
+        }
+        return true
+      }
+      MotionEvent.ACTION_POINTER_UP -> {
+        trackpad.partialLift()
+        return true
+      }
+      MotionEvent.ACTION_UP -> {
+        sendTrackpad(trackpad.end(trackpadFraction(event, 0, picture), picture, time))
+        cancelTrackpadHold()
+        trackpadLease = null
+        trackpadActive = false
+        return true
+      }
+      MotionEvent.ACTION_CANCEL -> {
+        discardTrackpad()
+        if (strokeMode == StrokeMode.CANCELLED) endStroke()
+        return true
+      }
+    }
+    return false
+  }
+
+  private fun scheduleTrackpadHold() {
+    cancelTrackpadHold()
+    val hold = Runnable {
+      trackpadHold = null
+      if (!trackpadActive) return@Runnable
+      val picture = picture ?: return@Runnable
+      sendTrackpad(trackpad.hold(picture))
+    }
+    trackpadHold = hold
+    mainHandler.postDelayed(hold, 500)
+  }
+
+  private fun cancelTrackpadHold() {
+    trackpadHold?.let { mainHandler.removeCallbacks(it) }
+    trackpadHold = null
+  }
+
+  /** Drop the stroke; a pressed button is balanced exactly once. */
+  private fun discardTrackpad() {
+    cancelTrackpadHold()
+    sendTrackpad(trackpad.cancel())
+    trackpadLease = null
+    trackpadActive = false
+  }
+
+  private fun sendTrackpad(events: List<MirrorTrackpadEvent>) {
+    val lease = trackpadLease ?: return
+    for (event in events) {
+      when (event) {
+        is MirrorTrackpadEvent.Pointer ->
+          session.sendControlPointer(event.action, interior(event.fraction), lease)
+        is MirrorTrackpadEvent.Scroll ->
+          session.sendControlScroll(event.x, event.y, event.dx, event.dy, lease)
+      }
+    }
   }
 
   private fun sendControlScroll(

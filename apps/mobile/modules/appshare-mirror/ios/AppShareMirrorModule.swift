@@ -364,6 +364,25 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
+    AsyncFunction("setRouteInputMode") {
+      (owner: String, focusId: String, mode: String, revision: String, promise: Promise) in
+      let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          _ = try self.routeAdmission(requested)
+          guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
+          let snapshot = try self.session.setInputMode(
+            owner: owner, focus: focus, mode: mode, revision: revision)
+          promise.resolve(snapshot)
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
     // MARK: - View (§4.4)
 
     View(AppShareMirrorView.self) {

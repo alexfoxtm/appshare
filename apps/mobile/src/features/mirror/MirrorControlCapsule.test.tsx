@@ -56,15 +56,37 @@ vi.mock("react-native", () => ({
   Pressable: ({
     accessibilityLabel,
     accessibilityRole,
+    accessibilityState,
+    accessibilityHint,
+    accessibilityValue,
     children,
     onPress,
+    disabled,
   }: {
     accessibilityLabel?: string;
     accessibilityRole?: string;
+    accessibilityState?: {
+      checked?: boolean;
+      disabled?: boolean;
+      busy?: boolean;
+    };
+    accessibilityHint?: string;
+    accessibilityValue?: { text?: string };
     children?: ReactNode;
     onPress?: () => void;
+    disabled?: boolean;
   }) => (
-    <button role={accessibilityRole} aria-label={accessibilityLabel} onClick={onPress}>
+    <button
+      role={accessibilityRole}
+      aria-label={accessibilityLabel}
+      aria-checked={accessibilityState?.checked}
+      aria-disabled={accessibilityState?.disabled ?? disabled}
+      aria-busy={accessibilityState?.busy}
+      aria-valuetext={accessibilityValue?.text}
+      data-hint={accessibilityHint}
+      disabled={disabled}
+      onClick={disabled ? undefined : onPress}
+    >
       {children}
     </button>
   ),
@@ -226,6 +248,63 @@ test("keeps the one Fit/Fill switch inside the same toolbar", async () => {
     const toolbar = screen.toolbar();
     expect(toolbar.querySelector('button[aria-label="Fit screen"]')).not.toBeNull();
     expect(toolbar.querySelector('button[aria-label="Fill"]')).not.toBeNull();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("the input-mode switch paints the native mode and asks for the other one", async () => {
+  const screen = setup("ios");
+  const onSelect = vi.fn();
+  try {
+    await screen.mount({
+      inputMode: { mode: "directTouch", pending: false, disabled: false, onSelect },
+    });
+    const chip = screen
+      .toolbar()
+      .querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Input mode"]');
+    if (!chip) throw new Error("Input-mode switch was not rendered");
+    expect(chip.getAttribute("aria-checked")).toBe("false");
+    expect(chip.getAttribute("aria-valuetext")).toBe("Direct Touch");
+    expect(chip.getAttribute("data-hint")).toBe(
+      "Off maps touches directly. On moves a pointer with finger travel.",
+    );
+    expect(chip.textContent).toContain("Direct Touch");
+    act(() => chip.click());
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("touchpad");
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("a pending input-mode change is Touchpad-checked, busy and cannot be pressed again", async () => {
+  const screen = setup("ios");
+  const onSelect = vi.fn();
+  try {
+    await screen.mount({
+      inputMode: { mode: "touchpad", pending: true, disabled: true, onSelect },
+    });
+    const chip = screen
+      .toolbar()
+      .querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Input mode"]');
+    if (!chip) throw new Error("Input-mode switch was not rendered");
+    expect(chip.getAttribute("aria-checked")).toBe("true");
+    expect(chip.getAttribute("aria-valuetext")).toBe("Switching input mode…");
+    expect(chip.getAttribute("aria-busy")).toBe("true");
+    expect(chip.disabled).toBe(true);
+    expect(chip.textContent).toContain("Touchpad");
+    act(() => chip.click());
+    expect(onSelect).not.toHaveBeenCalled();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("no input-mode switch exists when the live grant does not offer it", async () => {
+  const screen = setup("ios");
+  try {
+    await screen.mount();
+    expect(screen.toolbar().querySelector('button[aria-label="Input mode"]')).toBeNull();
   } finally {
     await screen.dispose();
   }

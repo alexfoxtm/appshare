@@ -322,10 +322,28 @@ class MirrorSession internal constructor(
   /** The lease that editor claimed under: a replacement grant never inherits it. */
   private var controlKeyboardResponderLease: MirrorControlLease? = null
   var onControlKeyboard: ((Boolean) -> Unit)? = null
+  /**
+   * The effective input mode changed (selection, grant loss, window swap).
+   * The view applies it on the main thread and cancels any stroke it owns.
+   */
+  var onControlInputMode: ((String) -> Unit)? = null
+  /**
+   * Direct Touch unless a Touchpad was selected while an armed full-display
+   * grant allowed it. Authority loss resets it, so a stale selection never
+   * outlives its grant.
+   */
+  @Volatile private var inputMode: String = MirrorInputMode.DIRECT_TOUCH
   @Volatile private var controlMoveInFlight = false
   private var controlWrites = 0
   /** Latched on Main while one lease retirement is being published. */
   private var controlRetiring = false
+  /** The mode-change fence over the async input queue; reset per connection. */
+  private val inputFence = MirrorInputFence<PointerPress>()
+  /** The last pointer fraction that reached the wire, for the fence's balancing up. */
+  private var lastPointerPoint: MirrorGeometry.Point? = null
+
+  /** One held pointer button: the lease that pressed it and the up that balances it. */
+  private data class PointerPress(val lease: MirrorControlLease, val upAction: String)
 
   /** The revision the decoder stamps on a unit when it is admitted to the codec. */
   internal val controlRenderRevision: Long get() = controlRevision
@@ -334,6 +352,7 @@ class MirrorSession internal constructor(
   internal val controlInputArmed: Boolean get() = publishedLease != null
   internal val controlLease: MirrorControlLease? get() = publishedLease
   internal val controlKeyboardWanted: Boolean get() = controlKeyboardVisible
+  internal val controlInputMode: String get() = inputMode
 
   /** Exact decoder/attachment readiness; it moves synchronously on loss or reconfiguration. */
   private fun currentReadiness(): Long = pictureBinding?.readiness ?: 0
@@ -1269,6 +1288,7 @@ class MirrorSession internal constructor(
 
   /** Republish only a changed control or window-offer projection, so a first frame does not echo the whole list. */
   private fun publishControlSourcesLocked() {
+    refreshInputModeLocked()
     if (windowList == null) return
     refreshControlRevisionLocked()
     val state = controlStateLocked()
@@ -1278,6 +1298,18 @@ class MirrorSession internal constructor(
       sources.controlKeyboard == keyboard && sources.windowOffer == offer
     ) return
     publishSourcesLocked()
+  }
+
+  /**
+   * The mode never outlives the authority that allowed it. One choke point:
+   * every grant, revoke, pause, replacement or mount change publishes here.
+   */
+  private fun refreshInputModeLocked() {
+    val singleWindow = publishedLease?.picture?.window != null
+    val next = MirrorInputMode.effective(inputMode, publishedLease != null, singleWindow)
+    if (next == inputMode) return
+    inputMode = next
+    onControlInputMode?.invoke(next)
   }
 
   private fun armControlLocked(ask: ControlAsk, scope: String, generation: String) {
@@ -1611,6 +1643,95 @@ class MirrorSession internal constructor(
     }
   }
 
+  /**
+   * Select the input mode for this exact owner, focus and revision. The same
+   * guards as the keyboard apply, and a mode change never touches the lease or
+   * asks the Mac for anything. Touchpad resolves to Direct Touch unless an
+   * armed full-display grant allows it; the view applies the effective mode
+   * after the lock, and the returned snapshot is that truth, not the ask.
+   */
+  internal suspend fun setInputModeRoute(
+    owner: String, focus: MirrorModuleLifetime.RouteFocus, mode: String, revision: String,
+  ): Map<String, Any> {
+    var applied: String? = null
+    var notify: ((String) -> Unit)? = null
+    try {
+      return shareMutex.withLock {
+        requireRouteShareLocked(RouteShare(owner, focus))
+        requireSelectedHomeLocked()
+        requireControlRevisionLocked(revision)
+        requireControlFocusLocked(focus)
+        val armed = publishedLease != null
+        val singleWindow = publishedLease?.picture?.window != null
+        val requested = MirrorInputMode.parse(mode)
+        val next = MirrorInputMode.effective(requested, armed, singleWindow)
+        if (next != inputMode) {
+          inputMode = next
+          applied = next
+          notify = onControlInputMode
+          fenceInputLocked()
+        }
+        MirrorInputMode.snapshot(requested, armed, singleWindow)
+      }
+    } finally {
+      applied?.let { next -> notify?.invoke(next) }
+    }
+  }
+
+  /**
+   * A mode change is a fence for the input queue: edges still queued from the
+   * old mode are dropped at their commit check, and a button that already
+   * reached the wire is released exactly once under the lease that pressed it.
+   */
+  private fun fenceInputLocked() {
+    val owed = inputFence.modeChanged()
+    if (owed.isEmpty()) return
+    val at = lastPointerPoint
+    for ((key, press) in owed) {
+      val lease = press.lease
+      if (at == null || controlWrites >= MAX_CONTROL_WRITES) {
+        closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
+        return
+      }
+      val payload = try {
+        MirrorControlEvent.Pointer(press.upAction, at.x, at.y).payload(lease.scope)
+      } catch (_: IllegalArgumentException) {
+        closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
+        return
+      }
+      val ticket = inputFence.releaseTicket(key, press)
+      var fenceRefused = false
+      controlWrites += 1
+      val queued = enqueueWriteLocked(
+        MirrorWireKind.INPUT, payload,
+        authorize = { committing ->
+          if (!inputFence.admits(ticket)) {
+            fenceRefused = true
+            false
+          } else if (!leaseCurrentLocked(lease)) {
+            false
+          } else {
+            if (committing) inputFence.delivered(ticket)
+            true
+          }
+        },
+        onFailure = { closeConnectionLocked(lease.owner, "refused", failure = error("notOffered")) },
+        onSkipped = {
+          if (!fenceRefused && publishedLease === lease) {
+            closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
+          }
+        },
+        onFinished = { controlWrites -= 1 },
+      )
+      if (!queued) {
+        controlWrites -= 1
+        if (publishedLease === lease) {
+          closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
+        }
+      }
+    }
+  }
+
   /** The IME hid itself (back or a lost window): the sources event reports it. */
   internal fun controlKeyboardHidden() {
     controlKeyboardVisible = false
@@ -1939,6 +2060,23 @@ class MirrorSession internal constructor(
       revokeControl(lease)
       return
     }
+    val pointer = event as? MirrorControlEvent.Pointer
+    val press = when (pointer?.action) {
+      "leftDown" -> PointerPress(lease, "leftUp")
+      "rightDown" -> PointerPress(lease, "rightUp")
+      "leftUp", "rightUp" -> PointerPress(lease, pointer.action)
+      else -> null
+    }
+    val fenceKind = when (pointer?.action) {
+      "leftDown", "rightDown" -> MirrorInputFence.Kind.DOWN
+      "leftUp", "rightUp" -> MirrorInputFence.Kind.UP
+      else -> MirrorInputFence.Kind.OTHER
+    }
+    // Only pointer and scroll edges depend on the input mode; a key or text
+    // edge is the same event in both modes and must survive a mode switch.
+    val modeDependent = event is MirrorControlEvent.Pointer || event is MirrorControlEvent.Scroll
+    val fenceTicket = inputFence.submit(fenceKind, press?.upAction ?: "", press, modeDependent)
+    var fenceRefused = false
     if (move) controlMoveInFlight = true
     controlWrites += 1
     scope.launch(Dispatchers.Main) {
@@ -1959,10 +2097,23 @@ class MirrorSession internal constructor(
         }
         val queued = enqueueWriteLocked(
           MirrorWireKind.INPUT, payload,
-          authorize = { leaseCurrentLocked(lease) && (!gated || current()) },
+          authorize = { committing ->
+            if (!inputFence.admits(fenceTicket)) {
+              fenceRefused = true
+              false
+            } else if (!leaseCurrentLocked(lease) || (gated && !current())) {
+              false
+            } else {
+              if (committing) {
+                inputFence.delivered(fenceTicket)
+                pointer?.let { lastPointerPoint = MirrorGeometry.Point(it.x, it.y) }
+              }
+              true
+            }
+          },
           onFailure = { closeConnectionLocked(lease.owner, "refused", failure = error("notOffered")) },
           onSkipped = {
-            if (release && publishedLease === lease) {
+            if (!fenceRefused && release && publishedLease === lease) {
               closeConnectionLocked(lease.owner, "refused", failure = error("notOffered"))
             }
           },
@@ -2452,6 +2603,8 @@ class MirrorSession internal constructor(
   }
 
   private fun advanceConnectEpoch() {
+    inputFence.reset()
+    lastPointerPoint = null
     routeOwner = null
     // A new owner is a new presentation: no revision, focus or consumed identity survives it.
     controlPresentationRevision = null

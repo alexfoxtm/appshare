@@ -269,6 +269,8 @@ final class MirrorSession {
     admission: MirrorModuleLifecycle.Admission? = nil, routeAttempt: String? = nil
   ) -> Int {
     pendingStartOutcome = nil
+    inputFence.reset()
+    lastPointerPoint = nil
     return connectionOwner.withLock { owner in
       owner.startOutcome = nil
       owner.homeFailure = nil
@@ -1504,6 +1506,10 @@ final class MirrorSession {
   private var controlFocus: MirrorRouteFocus?
   private var controlIsAppActive: (@MainActor () -> Bool)?
   private var controlKeyboard = false
+  /// The input mode this presentation may use now: Direct Touch unless a
+  /// Touchpad was selected while an armed full-display grant allowed it.
+  /// Authority loss resets it, so a stale selection never outlives its grant.
+  private(set) var inputMode: MirrorInputMode = .directTouch
   /// The presentation whose responder owns the keyboard. A late callback
   /// from an older presentation can never change newer status.
   private var keyboardPresentation: UUID?
@@ -1533,6 +1539,16 @@ final class MirrorSession {
   /// Bounded control write chain: an unbounded queue of held keys is a leak.
   private var controlWritesPending = 0
   private static let maxPendingControlWrites = 32
+  /// The mode-change fence over the ordered input queue; reset per connection.
+  private var inputFence = MirrorInputFence<PointerPress>()
+  /// The last pointer fraction that reached the wire, for the fence's balancing up.
+  private var lastPointerPoint: MirrorGeometry.Point?
+
+  /// One held pointer button: the lease that pressed it and the up that balances it.
+  private struct PointerPress: Equatable {
+    let lease: MirrorControlLease
+    let upAction: String
+  }
 
   /// What a revision identifies: the offer or decision, the presentation that
   /// shows it and the route that owns it. A change retires the old revision.
@@ -1803,6 +1819,86 @@ final class MirrorSession {
     publishControlChange()
   }
 
+  /// Select the input mode for this exact owner, focus and revision. The
+  /// revision guard is the same one the keyboard uses; a mode change never
+  /// touches the lease or asks the Mac for anything. Touchpad resolves to
+  /// Direct Touch unless an armed full-display grant allows it, and the
+  /// returned snapshot is the effective truth, not the ask.
+  func setInputMode(
+    owner: String, focus: MirrorRouteFocus?, mode: String, revision: String
+  ) throws -> [String: Any] {
+    guard ownerToken == owner else { throw MirrorModuleError.superseded }
+    guard let issuingFocus = focus, issuingFocus === eligibleControlFocus,
+      issuingFocus.id == controlRevisionBasis?.focusID, revision == controlRevision
+    else { throw MirrorModuleError.superseded }
+    if let focus {
+      guard focus.isActive else { throw MirrorModuleError.cancelled }
+      guard case let .connected(macId, _, _) = connection, macId == focus.macId else {
+        throw MirrorModuleError.superseded
+      }
+    }
+    guard case .connected = connection, link != nil else { throw MirrorModuleError.notConnected }
+    let requested = MirrorInputMode(wire: mode)
+    let singleWindow = controlLease?.singleWindow == true
+    let previous = inputMode
+    inputMode = MirrorInputModeAvailability.effective(
+      requested: requested, armed: controlInputArmed, singleWindow: singleWindow)
+    if inputMode != previous {
+      fenceInput()
+      liveViewHost?.inputModeChanged()
+    }
+    return MirrorInputModeAvailability.snapshot(
+      requested: requested, armed: controlInputArmed, singleWindow: singleWindow)
+  }
+
+  /// A mode change is a fence for the input queue: edges still queued from
+  /// the old mode are dropped at their commit check, and a button that already
+  /// reached the wire is released exactly once under the lease that pressed it.
+  private func fenceInput() {
+    let owed = inputFence.modeChanged()
+    guard !owed.isEmpty else { return }
+    let at = lastPointerPoint ?? MirrorGeometry.Point(x: 0.5, y: 0.5)
+    for release in owed {
+      let lease = release.press.lease
+      guard controlWritesPending < Self.maxPendingControlWrites,
+        let payload = MirrorInput.pointer(
+          action: release.press.upAction, x: at.x, y: at.y
+        ).payload(scopedWindowSwitch: lease.controlScope)
+      else {
+        closeControlLink()
+        return
+      }
+      let ticket = inputFence.releaseTicket(key: release.key, press: release.press)
+      controlWritesPending += 1
+      let writeTicket = ControlWriteTicket()
+      let focus = controlFocus
+      let isAppActive: @MainActor () -> Bool = controlIsAppActive ?? { false }
+      var fenceRefused = false
+      enqueueWrite(
+        .input, payload: payload, focus: focus, isAppActive: isAppActive,
+        authorize: { session, committing in
+          guard session.inputFence.admits(ticket) else {
+            fenceRefused = true
+            return false
+          }
+          guard session.controlLease == lease, session.controlLeaseCurrent else { return false }
+          if committing {
+            session.inputFence.delivered(ticket)
+            writeTicket.once { session.controlWritesPending -= 1 }
+          }
+          return true
+        },
+        onRejected: { session in
+          writeTicket.once { session.controlWritesPending -= 1 }
+          if !fenceRefused, session.controlLease == lease { session.closeControlLink() }
+        },
+        onFailure: { session in
+          writeTicket.once { session.controlWritesPending -= 1 }
+          if session.controlEpoch == lease.epoch { session.closeControlLink() }
+        })
+    }
+  }
+
   /// Show or hide the native keyboard for the exact mounted control view.
   /// Hiding is always safe and retires the keyboard generation first; showing
   /// requires an armed lease for this focus and a responder that actually
@@ -1928,6 +2024,36 @@ final class MirrorSession {
       guard case let .pointer(action, _, _) = event else { return false }
       return action == "leftUp" || action == "rightUp"
     }()
+    let pointer: (action: String, x: Double, y: Double)? = {
+      if case let .pointer(action, x, y) = event { return (action, x, y) }
+      return nil
+    }()
+    let press: PointerPress?
+    let fenceKind: MirrorInputFence<PointerPress>.Kind
+    switch pointer?.action {
+    case "leftDown":
+      press = PointerPress(lease: lease, upAction: "leftUp")
+      fenceKind = .down
+    case "rightDown":
+      press = PointerPress(lease: lease, upAction: "rightUp")
+      fenceKind = .down
+    case "leftUp", "rightUp":
+      press = PointerPress(lease: lease, upAction: pointer?.action ?? "")
+      fenceKind = .up
+    default:
+      press = nil
+      fenceKind = .other
+    }
+    // Only pointer and scroll edges depend on the input mode; a key or text
+    // edge is the same event in both modes and must survive a mode switch.
+    let modeDependent: Bool
+    switch event {
+    case .pointer, .scroll: modeDependent = true
+    case .text, .key: modeDependent = false
+    }
+    let fenceTicket = inputFence.submit(
+      kind: fenceKind, key: press?.upAction ?? "", press: press, modeDependent: modeDependent)
+    var fenceRefused = false
     guard controlLease == lease, controlInputArmed, controlFocus != nil,
           balancing || (keyboardEpoch.map { $0 == self.keyboardEpoch } ?? true),
           let payload = event.payload(scopedWindowSwitch: lease.controlScope)
@@ -1957,6 +2083,10 @@ final class MirrorSession {
     enqueueWrite(
       .input, payload: payload, focus: focus, isAppActive: isAppActive,
       authorize: { session, committing in
+        guard session.inputFence.admits(fenceTicket) else {
+          fenceRefused = true
+          return false
+        }
         guard session.controlLease == lease, session.controlLeaseCurrent else { return false }
         if lease.singleWindow {
           guard session.windowList?.viewerModes?.singleWindow?.pictureScope == lease.controlScope
@@ -1975,6 +2105,8 @@ final class MirrorSession {
         if committing {
           if let key { session.owedKeyUps[key.usage] = key.down ? debt : nil }
           if isMove { session.controlMoveQueued = false }
+          session.inputFence.delivered(fenceTicket)
+          if let pointer { session.lastPointerPoint = MirrorGeometry.Point(x: pointer.x, y: pointer.y) }
           ticket.once { session.controlWritesPending -= 1 }
         }
         return true
@@ -1982,6 +2114,7 @@ final class MirrorSession {
       onRejected: { session in
         if isMove { session.controlMoveQueued = false }
         ticket.once { session.controlWritesPending -= 1 }
+        if fenceRefused { return }
         let owed = key.map { !$0.down && session.owedKeyUps[$0.usage] == debt } ?? false
         if session.controlLease == lease && (owed || releasingPointer) { session.closeControlLink() }
       },
@@ -2370,6 +2503,7 @@ final class MirrorSession {
   }
 
   private func publishControlChange() {
+    refreshInputMode()
     refreshControlRevision()
     let state = controlPhase.sourceState
     let keyboard = state == "active" && controlKeyboard
@@ -2383,6 +2517,17 @@ final class MirrorSession {
     next.controlRevision = controlRevision
     sources = next
     onControlChanged?()
+  }
+
+  /// The mode never outlives the authority that allowed it. One choke point:
+  /// every grant, revoke, pause, replacement or detach publishes here.
+  private func refreshInputMode() {
+    let singleWindow = controlLease?.singleWindow == true
+    let next = MirrorInputModeAvailability.effective(
+      requested: inputMode, armed: controlInputArmed, singleWindow: singleWindow)
+    guard next != inputMode else { return }
+    inputMode = next
+    liveViewHost?.inputModeChanged()
   }
 
   // Input remains disabled until the authenticated control and surface scopes are wired.
