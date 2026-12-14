@@ -418,3 +418,401 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
     deck: null,
   };
 }
+
+/** Edge inset of the compact rail inside the safe area. */
+const RAIL_EDGE = 8;
+/** Gap between the rail and the picture band, hinge or deck. */
+const RAIL_GAP = 8;
+/** One column of labelled chips (the Disconnect chip plus side padding). */
+const RAIL_COLUMN_WIDTH = 148;
+/** The tucked handle's target: Android's 48 dp minimum, a comfortable iOS target. */
+const RAIL_TUCK_SIZE = 48;
+
+/**
+ * Where the compact controls sit: one group, never a second pill over the
+ * picture or the remote Dock. The slot priority is measured, never name-based:
+ * a safe right column when a vertical crease leaves one in landscape, the
+ * bottom letterbox band, the top band only when the bottom is occupied, else a
+ * tuck. Laptop posture keeps the existing deck and gets no rail.
+ */
+export type MirrorControlRail =
+  | {
+      readonly kind: "rail";
+      readonly slot: "right" | "bottom" | "top";
+      readonly rect: MirrorRect;
+      /** One vertical column instead of one horizontal row. */
+      readonly column: boolean;
+    }
+  | { readonly kind: "tuck"; readonly rect: MirrorRect };
+
+export type MirrorControlRailInput = {
+  readonly window: { readonly width: number; readonly height: number };
+  readonly safeArea: {
+    readonly top: number;
+    readonly bottom: number;
+    readonly left: number;
+    readonly right: number;
+  };
+  readonly hinge: MirrorHinge | null;
+  readonly keyboardHeight: number;
+  /** The interactive picture slot (`deriveMirrorLayout().pictureRect`). */
+  readonly pane: MirrorRect;
+  /** The remote picture's native size; null until a viewport reports it. */
+  readonly picture: { readonly width: number; readonly height: number } | null;
+  /**
+   * Measured capsule sizes. A column stacks the chips, so its height is
+   * measured separately; sharing one value made the right slot oscillate
+   * right -> tuck -> right as the layout changed shape.
+   */
+  readonly capsule: {
+    readonly height: number;
+    readonly width: number;
+    readonly columnHeight?: number;
+  };
+  /** Current viewer zoom; above 1 the picture covers the pane (no letterbox). */
+  readonly zoom?: number;
+  /** The gesture lane's trackpad deck: never covered. */
+  readonly inputDeck?: MirrorRect | null;
+  /**
+   * The slot chosen when the keyboard appeared. It is kept while it still
+   * fits, so intermediate IME heights cannot flip the row between bottom and
+   * top; the normal priority decides when it no longer fits.
+   */
+  readonly preferred?: "bottom" | "top" | null;
+};
+
+function intersects(a: MirrorRect, b: MirrorRect): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+}
+
+/** The picture as the native view fits it inside the pane, centred. */
+function fittedPicture(
+  pane: MirrorRect,
+  picture: { readonly width: number; readonly height: number } | null,
+): MirrorRect {
+  if (picture === null || picture.width <= 0 || picture.height <= 0) return pane;
+  if (!(pane.width > 0) || !(pane.height > 0)) return pane;
+  const scale = Math.min(pane.width / picture.width, pane.height / picture.height);
+  const width = picture.width * scale;
+  const height = picture.height * scale;
+  return {
+    x: pane.x + (pane.width - width) / 2,
+    y: pane.y + (pane.height - height) / 2,
+    width,
+    height,
+  };
+}
+
+/** Conservative Dock zone: the bottom eighth of the picture, its centre two fifths. */
+function dockZone(fitted: MirrorRect): MirrorRect {
+  const width = fitted.width * 0.4;
+  const height = fitted.height * 0.08;
+  return {
+    x: fitted.x + (fitted.width - width) / 2,
+    y: fitted.y + fitted.height - height,
+    width,
+    height,
+  };
+}
+
+export function deriveControlRail(input: MirrorControlRailInput): MirrorControlRail {
+  const { window, safeArea, hinge, pane, capsule } = input;
+  const height = Math.max(0, capsule.height);
+  const keyboardTop = window.height - Math.max(0, input.keyboardHeight);
+  const safeBottom = window.height - safeArea.bottom;
+  // At Fill or any zoom above 1 the picture covers the pane, so the letterbox
+  // bands are gone even while a gesture keeps the viewport transiently null.
+  const fitted = (input.zoom ?? 1) > 1 ? pane : fittedPicture(pane, input.picture);
+  const dock = dockZone(fitted);
+  // A book posture's rows stay on the chosen side of the crease: centering in
+  // the whole pane would draw the row across it.
+  const book = hinge !== null && hinge.orientation === "vertical";
+  const hingeCentre = book ? hinge.rect.x + hinge.rect.width / 2 : 0;
+  const sideX = book
+    ? hingeCentre < window.width / 2
+      ? pane.x
+      : hinge.rect.x + hinge.rect.width
+    : pane.x;
+  const sideWidth = book
+    ? hingeCentre < window.width / 2
+      ? hinge.rect.x - pane.x
+      : pane.x + pane.width - (hinge.rect.x + hinge.rect.width)
+    : pane.width;
+  const rowWidth = Math.max(0, Math.min(capsule.width, sideWidth - 2 * RAIL_EDGE));
+  const centeredX = sideX + (sideWidth - rowWidth) / 2;
+
+  // The rail hugs the safe edge it belongs to (the capsule's existing 12 pt
+  // contract at the bottom, the safe top above), and is admitted only while
+  // that exact rect clears the fitted picture.
+  const bottomRect: MirrorRect = {
+    x: centeredX,
+    y: Math.min(safeBottom, keyboardTop) - 12 - height,
+    width: rowWidth,
+    height,
+  };
+  const bottomFits =
+    height > 0 &&
+    rowWidth > 0 &&
+    bottomRect.y >= pane.y + RAIL_GAP &&
+    !intersects(bottomRect, fitted) &&
+    (input.inputDeck == null || !intersects(bottomRect, input.inputDeck));
+
+  const topRect: MirrorRect = {
+    x: centeredX,
+    y: safeArea.top + RAIL_EDGE,
+    width: rowWidth,
+    height,
+  };
+  const topFits =
+    height > 0 &&
+    rowWidth > 0 &&
+    topRect.y + height <= keyboardTop - RAIL_GAP &&
+    !intersects(topRect, fitted) &&
+    (input.inputDeck == null || !intersects(topRect, input.inputDeck));
+
+  // A laptop deck owns the controls; this rail is for flat and book panes.
+  const laptop = hinge !== null && hinge.orientation === "horizontal" && (hinge.bent ?? true);
+  if (!laptop) {
+    // Right column: the measured Duo-landscape shape - a vertical crease, a
+    // landscape window and real column width right of it. No device name.
+    const rightEdge =
+      hinge === null ? 0 : window.width - (hinge.rect.x + hinge.rect.width) - safeArea.right;
+    if (
+      hinge !== null &&
+      hinge.orientation === "vertical" &&
+      window.width > window.height &&
+      rightEdge >= RAIL_COLUMN_WIDTH + RAIL_EDGE
+    ) {
+      const x = hinge.rect.x + hinge.rect.width + RAIL_EDGE;
+      let top = safeArea.top + RAIL_EDGE;
+      let columnBottom = Math.min(safeBottom, keyboardTop) - RAIL_EDGE;
+      // Any overlap with the trackpad deck, partial included, is excluded.
+      const deck = input.inputDeck ?? null;
+      const deckOverlapsX =
+        deck !== null && deck.x < x + RAIL_COLUMN_WIDTH && x < deck.x + deck.width;
+      if (deck !== null && deckOverlapsX && deck.y + deck.height > top && deck.y < columnBottom) {
+        if (deck.y + deck.height - top < columnBottom - deck.y)
+          top = deck.y + deck.height + RAIL_GAP;
+        else columnBottom = deck.y - RAIL_GAP;
+      }
+      if (intersects({ x, y: top, width: RAIL_COLUMN_WIDTH, height: columnBottom - top }, dock)) {
+        columnBottom = Math.min(columnBottom, dock.y - RAIL_GAP);
+      }
+      const columnHeight = Math.max(0, columnBottom - top);
+      const columnNeeds = Math.max(height, input.capsule.columnHeight ?? height);
+      if (columnHeight >= columnNeeds + RAIL_EDGE) {
+        return {
+          kind: "rail",
+          slot: "right",
+          column: true,
+          rect: { x, y: top, width: RAIL_COLUMN_WIDTH, height: columnHeight },
+        };
+      }
+    }
+    // The bottom stays the home slot with the keyboard up: it is the animated
+    // one (base + lift = settled). The session's pinned choice only damps the
+    // intermediate heights, it never forbids the bottom.
+    if (input.preferred === "top" && topFits) {
+      return { kind: "rail", slot: "top", column: false, rect: topRect };
+    }
+    if (bottomFits) return { kind: "rail", slot: "bottom", column: false, rect: bottomRect };
+    if (topFits) return { kind: "rail", slot: "top", column: false, rect: topRect };
+  }
+  let tuckX = Math.max(
+    safeArea.left + RAIL_EDGE,
+    window.width - safeArea.right - RAIL_EDGE - RAIL_TUCK_SIZE,
+  );
+  if (hinge !== null && hinge.orientation === "vertical") {
+    const creaseLeft = hinge.rect.x - RAIL_GAP;
+    const creaseRight = hinge.rect.x + hinge.rect.width + RAIL_GAP;
+    if (tuckX < creaseRight && creaseLeft < tuckX + RAIL_TUCK_SIZE) {
+      const leftRoom = creaseLeft - (safeArea.left + RAIL_EDGE);
+      const rightRoom = window.width - safeArea.right - RAIL_EDGE - creaseRight;
+      tuckX =
+        rightRoom >= leftRoom
+          ? creaseRight
+          : Math.max(safeArea.left + RAIL_EDGE, creaseLeft - RAIL_TUCK_SIZE);
+    }
+  }
+  let tuckY = Math.max(
+    safeArea.top + RAIL_EDGE,
+    Math.min(keyboardTop, safeBottom) - 12 - RAIL_TUCK_SIZE,
+  );
+  const blockedRects: Array<MirrorRect | null> = [dock, input.inputDeck ?? null];
+  if (hinge !== null && hinge.orientation === "horizontal") {
+    blockedRects.push({
+      x: 0,
+      y: hinge.rect.y - RAIL_GAP,
+      width: window.width,
+      height: hinge.rect.height + 2 * RAIL_GAP,
+    });
+  }
+  // The handle keeps out of the Dock zone, the trackpad deck and the crease.
+  for (const blocked of blockedRects) {
+    if (blocked === null) continue;
+    const handle = { x: tuckX, y: tuckY, width: RAIL_TUCK_SIZE, height: RAIL_TUCK_SIZE };
+    if (intersects(handle, blocked)) {
+      tuckY = Math.max(safeArea.top + RAIL_EDGE, blocked.y - RAIL_GAP - RAIL_TUCK_SIZE);
+    }
+  }
+  return {
+    kind: "tuck",
+    rect: { x: tuckX, y: tuckY, width: RAIL_TUCK_SIZE, height: RAIL_TUCK_SIZE },
+  };
+}
+
+/** The smallest card worth opening instead of a zero-height modal. */
+export const MIRROR_POPOVER_MIN = { width: 240, height: 160 } as const;
+
+/**
+ * Where the Display/zoom card can actually open around the rail: the free
+ * safe region on each side, largest-first by fixed preference, or a safe-area
+ * sheet when no side holds a readable card. Null means nothing is usable and
+ * the stage must not open an unusable modal with a scrim.
+ */
+export type MirrorPopoverSlot =
+  | {
+      readonly kind: "card";
+      readonly placement: "above" | "below" | "left" | "right";
+      readonly rect: MirrorRect;
+    }
+  | { readonly kind: "sheet"; readonly rect: MirrorRect };
+
+export function derivePopoverSlot(input: {
+  readonly window: { readonly width: number; readonly height: number };
+  readonly safeArea: {
+    readonly top: number;
+    readonly bottom: number;
+    readonly left: number;
+    readonly right: number;
+  };
+  readonly rail: MirrorRect;
+  /**
+   * The layout's own popover area (a book posture's side of the crease): the
+   * card may never cross the hinge just because the safe area spans it.
+   */
+  readonly bounds?: MirrorRect;
+  /** The trackpad deck once it exists: never covered by the card either. */
+  readonly inputDeck?: MirrorRect | null;
+  /** The software keyboard's settled height: the card ends above it. */
+  readonly keyboardHeight?: number;
+}): MirrorPopoverSlot | null {
+  const { window: size, safeArea, rail } = input;
+  const gap = RAIL_GAP;
+  const safeLeft = safeArea.left;
+  const safeRight = size.width - safeArea.right;
+  const safeTop = safeArea.top;
+  // The card never grows behind the keyboard, so the effective bottom is the
+  // higher of the safe area and the keyboard's top edge.
+  const safeBottom = Math.min(
+    size.height - safeArea.bottom,
+    size.height - Math.max(0, input.keyboardHeight ?? 0),
+  );
+  const deck = input.inputDeck ?? null;
+  // The caller's bounds may be stale (an old rail position or the full safe
+  // area); the card must always fit the actual IME-safe rect as well.
+  const safeRect: MirrorRect = {
+    x: safeLeft,
+    y: safeTop,
+    width: safeRight - safeLeft,
+    height: safeBottom - safeTop,
+  };
+  const requested = input.bounds ?? safeRect;
+  const left = Math.max(requested.x, safeRect.x);
+  const top = Math.max(requested.y, safeRect.y);
+  const right = Math.min(requested.x + requested.width, safeRect.x + safeRect.width);
+  const bottom = Math.min(requested.y + requested.height, safeRect.y + safeRect.height);
+  const area: MirrorRect = {
+    x: left,
+    y: top,
+    width: Math.max(0, right - left),
+    height: Math.max(0, bottom - top),
+  };
+  /** Clamp to the layout's own area, then reject the deck. */
+  const free = (rect: MirrorRect): MirrorRect | null => {
+    const x = Math.max(rect.x, area.x);
+    const y = Math.max(rect.y, area.y);
+    const right = Math.min(rect.x + rect.width, area.x + area.width);
+    const bottom = Math.min(rect.y + rect.height, area.y + area.height);
+    if (right <= x || bottom <= y) return null;
+    const clamped = { x, y, width: right - x, height: bottom - y };
+    if (deck !== null && intersects(clamped, deck)) return null;
+    return clamped;
+  };
+  const candidates: Array<{
+    placement: "above" | "below" | "left" | "right";
+    rect: MirrorRect | null;
+  }> = [
+    {
+      placement: "above",
+      rect: free({
+        x: safeLeft,
+        y: safeTop,
+        width: safeRight - safeLeft,
+        height: rail.y - gap - safeTop,
+      }),
+    },
+    {
+      placement: "below",
+      rect: free({
+        x: safeLeft,
+        y: rail.y + rail.height + gap,
+        width: safeRight - safeLeft,
+        height: safeBottom - (rail.y + rail.height + gap),
+      }),
+    },
+    {
+      placement: "left",
+      rect: free({
+        x: safeLeft,
+        y: safeTop,
+        width: rail.x - gap - safeLeft,
+        height: safeBottom - safeTop,
+      }),
+    },
+    {
+      placement: "right",
+      rect: free({
+        x: rail.x + rail.width + gap,
+        y: safeTop,
+        width: safeRight - (rail.x + rail.width + gap),
+        height: safeBottom - safeTop,
+      }),
+    },
+  ];
+  // The drawn card loses 32 pt of padding inside its slot, so the slot must
+  // hold the minimum CARD, not merely the minimum number.
+  const usable = candidates.filter(
+    (
+      candidate,
+    ): candidate is { placement: "above" | "below" | "left" | "right"; rect: MirrorRect } =>
+      candidate.rect !== null &&
+      candidate.rect.width >= MIRROR_POPOVER_MIN.width + 32 &&
+      candidate.rect.height >= MIRROR_POPOVER_MIN.height,
+  );
+  const first = usable[0];
+  if (first !== undefined) return { kind: "card", ...first };
+  let sheet: MirrorRect | null = free({
+    x: safeLeft + RAIL_EDGE,
+    y: safeTop + RAIL_EDGE,
+    width: Math.max(0, safeRight - safeLeft - 2 * RAIL_EDGE),
+    height: Math.max(0, safeBottom - safeTop - 2 * RAIL_EDGE),
+  });
+  if (sheet !== null && intersects(sheet, rail)) {
+    // The sheet keeps off the rail too: the larger free half above or below it.
+    const halves = [
+      { ...sheet, height: Math.max(0, rail.y - gap - sheet.y) },
+      {
+        ...sheet,
+        y: rail.y + rail.height + gap,
+        height: Math.max(0, sheet.y + sheet.height - (rail.y + rail.height + gap)),
+      },
+    ].filter((rect) => rect.height >= MIRROR_POPOVER_MIN.height);
+    sheet = halves.sort((a, b) => b.height - a.height)[0] ?? null;
+  }
+  return sheet !== null &&
+    sheet.width >= MIRROR_POPOVER_MIN.width &&
+    sheet.height >= MIRROR_POPOVER_MIN.height
+    ? { kind: "sheet", rect: sheet }
+    : null;
+}

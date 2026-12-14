@@ -247,7 +247,7 @@ describe("spacesShortcutFits", () => {
       spacesShortcutFits({
         availableWidth: 560,
         labels: true,
-        fitAvailable: true,
+        zoomSwitch: true,
         spaceCount: 4,
       }),
     ).toBe(true);
@@ -255,7 +255,7 @@ describe("spacesShortcutFits", () => {
       spacesShortcutFits({
         availableWidth: 560,
         labels: false,
-        fitAvailable: false,
+        zoomSwitch: false,
         spaceCount: 4,
       }),
     ).toBe(true);
@@ -267,7 +267,7 @@ describe("spacesShortcutFits", () => {
       spacesShortcutFits({
         availableWidth: 300,
         labels: true,
-        fitAvailable: true,
+        zoomSwitch: true,
         spaceCount: 4,
       }),
     ).toBe(false);
@@ -276,7 +276,7 @@ describe("spacesShortcutFits", () => {
       spacesShortcutFits({
         availableWidth: 343,
         labels: false,
-        fitAvailable: true,
+        zoomSwitch: true,
         spaceCount: 4,
       }),
     ).toBe(false);
@@ -285,7 +285,7 @@ describe("spacesShortcutFits", () => {
       spacesShortcutFits({
         availableWidth: 560,
         labels: true,
-        fitAvailable: false,
+        zoomSwitch: false,
         spaceCount: 1,
       }),
     ).toBe(false);
@@ -301,13 +301,13 @@ describe("capsuleSpacesModel (stage eligibility)", () => {
     availableWidth: 560,
     labels: true,
     fontScale: 1,
-    fitAvailable: true,
+    zoomSwitch: true,
   };
 
   test("admits the shortcut where the pane fits under the conservative policy", () => {
     expect(capsuleSpacesModel(base)).toEqual({ current: 2, count: 3 });
     // Same pane without Fit has even more room.
-    expect(capsuleSpacesModel({ ...base, fitAvailable: false })).toEqual({
+    expect(capsuleSpacesModel({ ...base, zoomSwitch: false })).toEqual({
       current: 2,
       count: 3,
     });

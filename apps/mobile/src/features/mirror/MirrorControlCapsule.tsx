@@ -1,5 +1,6 @@
 /**
- * The floating (or deck-docked) control capsule: Display, Spaces, Fit, Disconnect.
+ * The floating (or deck-docked) control capsule: Display, Spaces, the zoom
+ * switch, Disconnect.
  *
  * Ferry-inspired placement (one centred pill over the full picture, with
  * Disconnect on the bar), AppShare look (glass/tonal capsule, text chips).
@@ -7,9 +8,9 @@
  *
  * Round 2 notes: the root no longer centres itself — the stage positions the
  * wrapper inside the actual side rectangle (book) or deck, so the capsule
- * cannot cover the hinge. Fit takes the contract label ("Fit screen" /
- * "Fit window", hint "Shows the whole picture"). While an action is in
- * flight the controls disable so a second tap cannot stack a stale command.
+ * cannot cover the hinge. The zoom switch takes the contract labels ("Fit
+ * screen" / "Fit window", hint "Shows the whole picture"). While an action is
+ * in flight the controls disable so a second tap cannot stack a stale command.
  *
  * Spaces (round 1/3, ownership in round 2) is an optional shortcut to the
  * display sheet's desktop row. The stage passes it only when this pane's own
@@ -129,9 +130,6 @@ function useOpaqueMirrorCapsule() {
 export function MirrorControlCapsule(props: {
   readonly displayName: string;
   readonly macName: DisconnectName | null;
-  readonly fitAvailable: boolean;
-  readonly fitLabel: string;
-  readonly fitHint: string;
   /** Window font scale; the capsule model drops the name at AX1. */
   readonly fontScale: number;
   readonly maxWidth: number;
@@ -170,15 +168,15 @@ export function MirrorControlCapsule(props: {
     readonly onToggle: () => void;
   };
   /**
-   * The stage's zoom controls, drawn inside this capsule instead of their own
-   * row. When present it replaces the direct Fit chip; Fit stays one tap
-   * inside the expanded options.
+   * The stage's one zoom surface, drawn inside this capsule instead of its own
+   * row: the Fit/Fill switch. It replaces every other Fit or zoom control.
    */
   readonly zoomSlot?: ReactNode;
+  /** One vertical column (the Duo right rail) instead of one horizontal row. */
+  readonly column?: boolean;
   /** Ownership captured when the confirmation opens, checked at confirm. */
   readonly captureToken: () => MirrorActionToken;
   readonly onOpenDisplay: () => void;
-  readonly onFit: () => void;
   readonly onDisconnected: () => void;
   readonly onDisconnectError: (message: string) => void;
   readonly disconnect: (token: MirrorActionToken) => Promise<string | null>;
@@ -228,10 +226,9 @@ export function MirrorControlCapsule(props: {
     width: props.maxWidth,
     fontScale: props.fontScale,
     name: props.displayName,
-    fitAvailable: props.fitAvailable,
     spaces: props.spaces !== undefined,
     keyboard: props.keyboard !== undefined,
-    zoomToggle: props.zoomSlot !== undefined,
+    zoomSwitch: props.zoomSlot !== undefined,
   });
   return (
     <View
@@ -244,7 +241,11 @@ export function MirrorControlCapsule(props: {
         minHeight: MIRROR_CAPSULE_HEIGHT,
         overflow: "hidden",
       }}
-      className="flex-row flex-wrap items-center justify-center gap-2 border border-transparent px-3 py-1"
+      className={
+        props.column
+          ? "flex-col items-stretch gap-2 border border-transparent px-3 py-1"
+          : "flex-row flex-wrap items-center justify-center gap-2 border border-transparent px-3 py-1"
+      }
     >
       {/* The backing can swap native views without remounting controls. Its inset covers the reserved border. */}
       <GlassSurface
@@ -346,20 +347,7 @@ export function MirrorControlCapsule(props: {
         </Pressable>
       ) : null}
 
-      {props.zoomSlot ??
-        (props.fitAvailable ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={props.fitLabel}
-            accessibilityHint={props.fitHint}
-            onPress={props.onFit}
-            disabled={shareDisabled}
-            {...chipFocus("fit")}
-            className={`shrink-0 items-center justify-center rounded-full bg-secondary px-4 ${HIT_TARGET}`}
-          >
-            <AppText className="text-sm font-t3-medium text-secondary-foreground">Fit</AppText>
-          </Pressable>
-        ) : null)}
+      {props.zoomSlot}
 
       <View
         accessibilityElementsHidden

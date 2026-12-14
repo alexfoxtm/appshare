@@ -63,8 +63,8 @@ import {
   MirrorControlHandle,
 } from "./MirrorControlCapsule";
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
-import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
-import { zoomPanelMinHeight, ZoomControls, type ZoomTrigger } from "./ZoomControls";
+import { MirrorZoomSwitch } from "./MirrorZoomSwitch";
+import type { MirrorZoomMode } from "./mirrorZoomMode.ts";
 import { useMirrorKeyboardLift } from "./useMirrorKeyboardLift";
 import {
   autoTuckAllowed,
@@ -72,7 +72,13 @@ import {
   INITIAL_CHROME_STATE,
   type ChromeEnv,
 } from "./mirrorChromePolicy.ts";
-import { deriveMirrorLayout, floatingCapsuleBottom, isDeckPanelReachable } from "./mirrorLayout.ts";
+import {
+  deriveControlRail,
+  deriveMirrorLayout,
+  derivePopoverSlot,
+  isDeckPanelReachable,
+  type MirrorRect,
+} from "./mirrorLayout.ts";
 import {
   capsuleSpacesModel,
   isSpaceOwnership,
@@ -127,9 +133,6 @@ function useScreenReaderEnabled() {
   return enabled;
 }
 
-/** One mount of the local zoom options, from open to close. */
-type ZoomOpening = { readonly id: number; readonly mountKey: string };
-
 export function MirrorStage(props: {
   readonly macId: string;
   readonly revision: string;
@@ -152,8 +155,9 @@ export function MirrorStage(props: {
 }) {
   const { width, height, fontScale } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
-  const keyboardLift = useMirrorKeyboardLift();
+  const keyboardLift = useMirrorKeyboardLift(insets.bottom);
   const readerEnabled = useScreenReaderEnabled();
   const screenReader = readerEnabled === true;
   const navigation = useNavigation();
@@ -170,6 +174,13 @@ export function MirrorStage(props: {
    * which wraps past `MIRROR_CAPSULE_HEIGHT` at accessibility type sizes.
    */
   const [capsuleHeight, setCapsuleHeight] = useState(MIRROR_CAPSULE_HEIGHT);
+  // Measured separately from the row: a column stacks the chips, and sharing
+  // one measurement made the right slot oscillate right -> tuck -> right.
+  const [columnHeight, setColumnHeight] = useState(MIRROR_CAPSULE_HEIGHT);
+  /** The rail slot pinned for the current keyboard session (see the effect below). */
+  const [preferredRail, setPreferredRail] = useState<"bottom" | "top" | null>(null);
+  /** The compact sheet opened from a handle that has no room for a column. */
+  const [compactOpen, setCompactOpen] = useState(false);
   const resolve = useMessages();
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -196,31 +207,6 @@ export function MirrorStage(props: {
   /** Set synchronously on a successful owned disconnect: the one navigation
       that follows must not re-confirm, even before React updates. */
   const leavingRef = useRef(false);
-  /**
-   * The local zoom options are one opening. Every press is bound to the record
-   * it drew, so a callback from a removed or replaced panel cannot act on its
-   * successor, and the chrome hold is derived from whether that opening is
-   * actually drawable rather than from a flag that can outlive it.
-   */
-  const [zoomOptions, setZoomOptions] = useState<ZoomOpening | null>(null);
-  const zoomOptionsRef = useRef<ZoomOpening | null>(null);
-  const zoomOptionsSeq = useRef(0);
-  /**
-   * The trigger mounted now: its identity fences a press that outlived the
-   * control that drew it, and its enabled flag is read at delivery.
-   */
-  const zoomTriggerRef = useRef<ZoomTrigger | null>(null);
-  const onZoomTrigger = useCallback((trigger: ZoomTrigger | null) => {
-    zoomTriggerRef.current = trigger;
-  }, []);
-  /** Delivery-time mount identity, drawability and space for queued presses. */
-  const zoomGateRef = useRef({ key: "", drawable: false, fits: true });
-  const closeZoomOptions = useCallback((opening?: ZoomOpening) => {
-    const current = zoomOptionsRef.current;
-    if (current === null || (opening !== undefined && current !== opening)) return;
-    zoomOptionsRef.current = null;
-    setZoomOptions(null);
-  }, []);
 
   /**
    * The opening loses authority without a person dismissal: a blur, AppState
@@ -242,9 +228,8 @@ export function MirrorStage(props: {
     () =>
       props.subscribeToRouteInactive(() => {
         retireOpening();
-        closeZoomOptions();
       }),
-    [props.subscribeToRouteInactive, retireOpening, closeZoomOptions],
+    [props.subscribeToRouteInactive, retireOpening],
   );
 
   const layout = useMemo(
@@ -330,39 +315,140 @@ export function MirrorStage(props: {
           },
         }
       : undefined;
-  /**
-   * The floating controls share one bounded column above the bottom anchor.
-   * It never reaches past the safe top, so a 320-high pane with a 230 keyboard
-   * still scrolls to every action.
-   */
-  const floatingControlsMaxHeight = Math.max(
-    0,
-    height - Math.max(insets.top, 0) - layout.capsule.bottom,
-  );
-  // The capsule owns its row now; the zoom panel shares that bounded pane.
-  const zoomSpace =
-    layout.capsule.mode === "floating"
-      ? Math.max(0, floatingControlsMaxHeight - capsuleHeight - 8)
-      : undefined;
-  const footnote = useScaledTextRole("footnote");
-  const zoomFits =
-    zoomSpace === undefined || zoomSpace >= zoomPanelMinHeight(footnote.lineHeight, fontScale);
   const toolbarMaxWidth =
     layout.capsule.mode === "docked" && layout.deck !== null
       ? Math.max(0, Math.min(layout.capsule.maxWidth, layout.deck.controlsRect.width))
       : layout.capsule.maxWidth;
+
+  // One compact controls group, placed by measured space (never by device name):
+  // a right column when a vertical crease leaves one in landscape, the bottom
+  // letterbox band, the top band only when the bottom is occupied, else a tuck.
+  // The gesture lane's trackpad deck once it exists: the rail never covers it.
+  const trackpadDeck: MirrorRect | null = null;
+  const railInput = {
+    window: { width, height },
+    safeArea: insets,
+    hinge,
+    keyboardHeight,
+    pane: layout.pictureRect,
+    picture: zoom.picture,
+    zoom: zoom.scale,
+    capsule: { height: capsuleHeight, width: Math.min(360, toolbarMaxWidth), columnHeight },
+    inputDeck: trackpadDeck,
+    preferred: preferredRail,
+  };
+  const settledRail = deriveControlRail(railInput);
+  // One stable fallback per keyboard session: the first settled slot sticks
+  // while it still fits, so intermediate IME heights cannot flip the row.
+  // Scalar deps: the rail object is recreated every render.
+  const settledSlot = settledRail.kind === "rail" ? settledRail.slot : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pins the rail slot for one IME session
+  useEffect(() => {
+    if (!keyboardVisible) {
+      setPreferredRail(null);
+      return;
+    }
+    // Only a real horizontal rail is pinned: an early tuck must not freeze a
+    // choice before the viewport settles, and a column has no ride to damp.
+    setPreferredRail(
+      (current) =>
+        current ?? (settledSlot === "bottom" || settledSlot === "top" ? settledSlot : null),
+    );
+  }, [keyboardVisible, settledSlot]);
+  const baseRail = deriveControlRail({ ...railInput, keyboardHeight: 0 });
+  // A bottom rail rides the keyboard's own animation: its keyboard-free rect
+  // plus the animated lift equals the settled rect exactly.
+  const ridesKeyboard =
+    settledRail.kind === "rail" &&
+    settledRail.slot === "bottom" &&
+    baseRail.kind === "rail" &&
+    baseRail.slot === "bottom";
+  // In a tuck only the handle draws at rest; the full row is an explicit press.
+  const tucked = settledRail.kind === "tuck";
+  // A tuck never draws a bottom row over the Dock: the full controls open as a
+  // safe column above the handle, or the person gets only the reachable handle.
+  // The revealed column stays on one side of a vertical crease, like the rail.
+  const tuckMaxWidth = Math.min(148, Math.max(48, width - insets.left - insets.right - 16));
+  let tuckX = Math.max(insets.left + 8, width - insets.right - 8 - tuckMaxWidth);
+  let tuckWidth = tuckMaxWidth;
+  if (hinge !== null && hinge.orientation === "vertical") {
+    const leftRoom = hinge.rect.x - 8 - (insets.left + 8);
+    const rightRoom = width - insets.right - 8 - (hinge.rect.x + hinge.rect.width + 8);
+    if (rightRoom >= leftRoom) {
+      tuckX = hinge.rect.x + hinge.rect.width + 8;
+      tuckWidth = Math.max(48, Math.min(tuckMaxWidth, rightRoom));
+    } else {
+      tuckWidth = Math.max(48, Math.min(tuckMaxWidth, leftRoom));
+      tuckX = Math.max(insets.left + 8, hinge.rect.x - 8 - tuckWidth);
+    }
+  }
+  const tuckColumn: MirrorRect = {
+    x: tuckX,
+    y: insets.top + 8,
+    width: tuckWidth,
+    // The column draws only as tall as its measured chips, bounded by the
+    // space above the handle: claiming the whole side would leave the
+    // Display sheet no room anywhere.
+    height: Math.max(
+      0,
+      Math.min(Math.max(columnHeight, capsuleHeight), settledRail.rect.y - (insets.top + 8) - 8),
+    ),
+  };
+  // A column too short for one chip would replace the handle with nothing:
+  // keep the accessible handle instead of an unusable control surface.
+  const tuckUsable = tuckColumn.height >= 48;
+  // When even one chip does not fit above the handle, the handle opens the
+  // controls as a safe sheet instead of being a button without actions. Below
+  // 48 pt the sheet cannot hold one target, so the handle stays the whole
+  // surface rather than an invisible button.
+  const compactSheetRect: MirrorRect = {
+    x: insets.left + 8,
+    y: insets.top + 8,
+    width: Math.max(0, width - insets.left - insets.right - 16),
+    height: Math.max(
+      0,
+      Math.min(height - insets.bottom, height - keyboardHeight) - insets.top - 16,
+    ),
+  };
+  const drawCompactSheet = tucked && !tuckUsable && compactOpen && compactSheetRect.height >= 48;
+  // The sheet is the revealed section: it owns the controls rect while it
+  // draws, so the capsule is never squeezed into the 48 pt handle box.
+  const controlsRect: MirrorRect = drawCompactSheet
+    ? compactSheetRect
+    : tucked
+      ? chrome.visible && tuckUsable
+        ? tuckColumn
+        : settledRail.rect
+      : ridesKeyboard
+        ? baseRail.rect
+        : settledRail.rect;
+  const controlsColumn = tucked
+    ? chrome.visible && tuckUsable
+    : settledRail.kind === "rail" && settledRail.column;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the compact sheet belongs to one chrome reveal
+  useEffect(() => {
+    if (!chrome.visible || !tucked || tuckUsable) setCompactOpen(false);
+  }, [chrome.visible, tucked, tuckUsable]);
+  // What the person actually sees at rest: the settled rail, the revealed
+  // column or the compact sheet. The keyboard ride only changes the animation
+  // origin, never this - the Display card must anchor to the visual position,
+  // not the origin.
+  const visualRail: MirrorRect = drawCompactSheet
+    ? compactSheetRect
+    : tucked && chrome.visible
+      ? tuckColumn
+      : settledRail.rect;
+  const controlsLift = ridesKeyboard;
+  // A column too short for one chip would replace the handle with nothing.
+  const showCapsule = drawCompactSheet || (chrome.visible && (!tucked || tuckUsable));
   /**
-   * One gate for the pill, the card, the hold and every press: a picture that
-   * can act, no Display card in the same slot, no open window chooser whose
-   * waiting screen already owns the pane, a linked native view, and enough
-   * room for a usable card. No trigger is drawn when the card it advertises
-   * cannot open.
+   * One gate for the switch and every press: a picture that can act, no
+   * Display card in the same slot, no open window chooser whose waiting screen
+   * already owns the pane, and a linked native view.
    */
   const zoomDrawable =
-    showPicture && !popoverOpen && !waitingForWindow && MirrorView !== null && zoomFits;
-  const drawnZoomOptions =
-    zoomOptions !== null && zoomOptions.mountKey === zoom.key && zoomFits ? zoomOptions : null;
-  const zoomOptionsVisible = drawnZoomOptions !== null && zoomDrawable && chrome.visible;
+    showPicture && !popoverOpen && !waitingForWindow && MirrorView !== null && zoom.mounted;
 
   /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
   const chromeEnv = useMemo<ChromeEnv>(
@@ -496,7 +582,6 @@ export function MirrorStage(props: {
       openingRef.current = null;
       pendingFocusRef.current = null;
       setPopoverOpen(false);
-      closeZoomOptions();
       return;
     }
     if (
@@ -506,7 +591,7 @@ export function MirrorStage(props: {
     ) {
       retireOpening();
     }
-  }, [actionable, connectionOwner, session.generation, retireOpening, closeZoomOptions]);
+  }, [actionable, connectionOwner, session.generation, retireOpening]);
 
   // The tuck policy is pure; these effects only mirror the hold sources React
   // and native already own. A hold keeps the chrome up, and the last release
@@ -536,31 +621,16 @@ export function MirrorStage(props: {
     dispatchChrome({ event: { type: "interact" }, env: chromeEnvRef.current, now: Date.now() });
   }, [session.share, showFit]);
 
-  // The open zoom options are chrome too: the panel is drawn in the capsule's
-  // slot, so it holds the capsule up only while that opening is actually
-  // drawable. A stale opening releases instead of reappearing on dismissal.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the drawable opening is the hold source
+  // While the software keyboard is up the chrome may not tuck: the Hide
+  // action has to stay one reach away from the person typing.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keyboard visibility is a chrome activity source
   useEffect(() => {
     dispatchChrome({
-      event: { type: "hold", key: "zoom", on: zoomOptionsVisible },
+      event: { type: "hold", key: "keyboard", on: keyboardVisible },
       env: chromeEnvRef.current,
       now: Date.now(),
     });
-  }, [zoomOptionsVisible]);
-
-  // Before paint: an opening that can no longer be drawn is retired, so no
-  // invisible card keeps a hold and no late callback can act for it.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retires the exact opening the render can no longer draw
-  useLayoutEffect(() => {
-    if (zoomOptionsRef.current !== null && !zoomOptionsVisible) closeZoomOptions();
-  }, [zoomOptionsVisible, closeZoomOptions]);
-
-  // Delivery-time gate for queued presses: the mount that drew them, the
-  // drawable slot and the space they need, read after commit.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- queued presses must see the committed gates
-  useLayoutEffect(() => {
-    zoomGateRef.current = { key: zoom.key, drawable: zoomDrawable, fits: zoomFits };
-  }, [zoom.key, zoomDrawable, zoomFits]);
+  }, [keyboardVisible]);
 
   // A newly drawn or advanced consent surface refreshes the tuck wait; focused
   // actions hold it through the capsule's own chrome hold.
@@ -599,14 +669,30 @@ export function MirrorStage(props: {
         ? status.title
         : null;
 
+  // Where the card can actually go around the rail. A top or right rail near
+  // the safe top has no room above it; the slot then moves to another side or
+  // becomes a safe-area sheet, never a zero-height modal with a scrim. The
+  // layout's own popover area keeps a book card on its side of the crease.
+  const popoverSlot = derivePopoverSlot({
+    window: { width, height },
+    safeArea: insets,
+    rail: visualRail,
+    bounds: layout.popoverBounds,
+    inputDeck: trackpadDeck,
+    keyboardHeight,
+  });
+  // One reachability gate for every real Display action, not only the docked dock.
+  const panelReachable =
+    layout.capsule.mode === "docked" ? isDeckPanelReachable(layout.deck) : popoverSlot !== null;
+
   const openPopover = (): boolean => {
     if (waitingForWindow) return false;
     // A held Spaces shortcut or closed-state toggle must not orphan a newer
     // opening: only begin while nothing is live.
     if (!mayBeginOpening(openingRef.current)) return false;
-    // A pane with no room for the card head would open an unreachable card;
-    // the deck plan refuses it instead.
-    if (!isDeckPanelReachable(layout.deck)) return false;
+    // A pane with no room for the card would open an unreachable card; the
+    // deck plan and the rail slot both refuse it, before any side effect.
+    if (!panelReachable) return false;
     let originTag: number | null = null;
     try {
       originTag = findNodeHandle(displayRef.current) ?? null;
@@ -708,12 +794,11 @@ export function MirrorStage(props: {
   /** Keep the popover anchor on the capsule's real height, not its minimum. */
   const onCapsuleHeight = (next: number) => {
     if (!Number.isFinite(next) || next <= 0) return;
-    setCapsuleHeight((current) => (Math.abs(current - next) < 0.5 ? current : next));
+    const set = controlsColumn ? setColumnHeight : setCapsuleHeight;
+    set((current) => (Math.abs(current - next) < 0.5 ? current : next));
   };
 
   const popoverCardStyle: ViewStyle = useMemo(() => {
-    const bounds = layout.popoverBounds;
-    const cardWidth = Math.min(360, Math.max(0, bounds.width - 32));
     if (layout.capsule.mode === "docked" && layout.deck !== null) {
       // The deck plan owns the docked card: inline under the capsule when
       // the deck holds it, beside the capsule on a wide short deck, or in
@@ -735,27 +820,52 @@ export function MirrorStage(props: {
     // extends past the safe top, in landscape or with the keyboard up. The
     // anchor uses the measured height, so a wrapped capsule at large type
     // never sits under the open card.
-    const anchorTop = height - layout.capsule.bottom - capsuleHeight - 12;
+    if (popoverSlot === null) {
+      // The mount gate refuses this opening, so this style is never drawn.
+      return { position: "absolute", left: 0, width: 0, maxHeight: 0 };
+    }
+    if (popoverSlot.kind === "sheet") {
+      const sheet = popoverSlot.rect;
+      return {
+        position: "absolute",
+        left: sheet.x,
+        top: sheet.y,
+        width: sheet.width,
+        maxHeight: sheet.height,
+      };
+    }
+    // The card is anchored to the same rail rect the controls draw in, so it
+    // cannot drift from its trigger, and it never grows past the safe top.
+    const slot = popoverSlot.rect;
+    const slotWidth = Math.min(360, Math.max(0, slot.width - 32));
+    const left = Math.max(slot.x + 16, slot.x + (slot.width - slotWidth) / 2);
+    if (popoverSlot.placement === "above") {
+      return {
+        position: "absolute",
+        left,
+        width: slotWidth,
+        bottom: height - (slot.y + slot.height),
+        maxHeight: slot.height,
+      };
+    }
+    if (popoverSlot.placement === "below") {
+      return { position: "absolute", left, width: slotWidth, top: slot.y, maxHeight: slot.height };
+    }
+    const columnHeight = Math.min(slot.height, 520);
     return {
       position: "absolute",
-      left: Math.max(bounds.x + 16, bounds.x + (bounds.width - cardWidth) / 2),
-      bottom: layout.capsule.bottom + capsuleHeight + 12,
-      width: cardWidth,
-      maxHeight: Math.max(0, anchorTop - Math.max(bounds.y, insets.top)),
+      left: slot.x + 16,
+      width: slotWidth,
+      top: slot.y + Math.max(0, (slot.height - columnHeight) / 2),
+      maxHeight: columnHeight,
     };
-  }, [layout, height, insets.top, capsuleHeight]);
-
-  // Book posture: the wrapper lives inside the actual side rectangle using
-  // the layout's hinge-derived side — never full-width alignment.
-  const floatingBounds =
-    layout.posture === "book"
-      ? { left: layout.popoverBounds.x, width: layout.popoverBounds.width }
-      : { left: 0, width };
+  }, [layout, height, insets, controlsRect, popoverSlot, trackpadDeck]);
 
   // The capsule shortcut keeps the conservative R1 policy (labels shown,
   // normal type scale) AND must prove from this pane's own width that the
-  // extra control does not crowd Disconnect, Display or Fit. The model is the
-  // single stage decision, so a test covers the policy, not just arithmetic.
+  // extra control does not crowd Disconnect, Display or the zoom switch. The
+  // model is the single stage decision, so a test covers the policy, not just
+  // arithmetic.
   const spacesOwnership = session.sources.screen.spacesOwnership;
   const canSelectSpaces =
     session.sources.screen.canSelectSpaces === true &&
@@ -770,7 +880,7 @@ export function MirrorStage(props: {
       availableWidth: layout.capsule.maxWidth,
       labels: layout.capsule.labels,
       fontScale,
-      fitAvailable: showFit,
+      zoomSwitch: zoomDrawable,
     }) ?? undefined;
   const capsuleSpacesControl =
     capsuleSpaces === undefined
@@ -779,11 +889,10 @@ export function MirrorStage(props: {
           ...capsuleSpaces,
           onOpen: () => {
             interact();
-            if (openPopover()) closeZoomOptions();
+            openPopover();
           },
         };
 
-  const panelReachable = isDeckPanelReachable(layout.deck);
   const opening = openingRef.current;
   /**
    * The opening this render belongs to. Every closure below is bound to it:
@@ -821,75 +930,34 @@ export function MirrorStage(props: {
       closePopover(decision.close);
       return;
     }
-    // Only an opening that was actually admitted owns the shared slot. A
-    // stale or unreachable toggle leaves the zoom options exactly as they are.
-    if (decision.open && openPopover()) closeZoomOptions();
+    // Only an opening that was actually admitted owns the shared slot.
+    if (decision.open) openPopover();
   };
 
   /**
-   * The Zoom pill toggles its own opening. The stage's chrome hold keeps it
-   * drawn while open; Display, a remount, a lost picture or a pane that cannot
-   * fit usable targets retires it instead of stacking two surfaces.
-   *
-   * The press acts only as the trigger instance that drew it, in the open
-   * state it was drawn in, still mounted and (to open) enabled; a callback
-   * that outlived its control is a no-op.
+   * One switch press. Fit returns to the whole picture, Fill grows to cover;
+   * the hook re-checks the mount, ownership and route at delivery, so a press
+   * retained past a remount is a no-op rather than a command on its successor.
    */
-  const toggleZoomOptions = (trigger: object, wasOpen: boolean) => {
-    const liveTrigger = zoomTriggerRef.current;
-    if (liveTrigger === null || liveTrigger.token !== trigger) return;
-    if (wasOpen) {
-      // A Close press may only close the opening it was drawn with; a newer
-      // opening has a different record and is left alone.
-      if (drawnZoomOptions !== null) closeZoomOptions(drawnZoomOptions);
-      return;
-    }
-    // A collapsed press cannot act once the card opened, nor while disabled.
-    if (liveTrigger.open || !liveTrigger.enabled) return;
-    if (zoomOptionsRef.current !== null) return;
-    const gate = zoomGateRef.current;
-    // The press belongs to the mount and slot that drew it.
-    if (!gate.drawable || !gate.fits || gate.key !== zoom.key) return;
+  const selectZoomMode = (mode: MirrorZoomMode) => {
+    if (!props.isRouteActive()) return;
     interact();
-    const next = { id: ++zoomOptionsSeq.current, mountKey: zoom.key };
-    zoomOptionsRef.current = next;
-    setZoomOptions(next);
+    void zoom.run(mode);
   };
 
   /**
-   * A command is bound to the opening and mount that drew it. At delivery it
-   * runs only while that exact record is still current and drawable; a late
-   * press from a removed card is a no-op.
+   * One definition for both capsule placements: the Fit/Fill switch folds
+   * into the capsule row, so there is no second zoom surface to place. The
+   * Display card owns the same slot, so it hides the switch while open.
    */
-  const runZoomCommand = (action: "zoomIn" | "zoomOut" | "fit" | "fill") => {
-    const opening = drawnZoomOptions;
-    if (opening === null || zoomOptionsRef.current !== opening) return;
-    const gate = zoomGateRef.current;
-    if (!gate.drawable || gate.key !== opening.mountKey) return;
-    interact();
-    void zoom.run(action);
-  };
-
-  /**
-   * One definition for both capsule placements. Floating draws it above the
-   * capsule; docked draws it after the capsule so Disconnect stays first.
-   * The Display card owns the same slot, so it hides this pill while open.
-   */
-  const zoomControls = zoomDrawable ? (
-    <ZoomControls
-      open={drawnZoomOptions !== null}
-      embedded
-      maxWidth={toolbarMaxWidth}
-      maxHeight={zoomSpace}
-      percent={zoom.percent}
-      value={zoom.text}
-      canZoomIn={zoom.canZoomIn}
-      canZoomOut={zoom.canZoomOut}
-      fitAvailable={zoom.fitAvailable}
+  const zoomSwitch = zoomDrawable ? (
+    <MirrorZoomSwitch
+      mode={zoom.mode}
       fitLabel={zoom.fitLabel}
       fitHint={zoom.fitHint}
-      fillAvailable={zoom.fillAvailable}
+      fillHint={zoom.fillHint}
       disabled={session.acting || session.disconnecting || !zoom.available}
+      fillDisabled={zoom.mode !== "fill" && !zoom.fillAvailable}
       chrome={{
         hold: (key, on, owner) =>
           dispatchChrome({
@@ -898,12 +966,7 @@ export function MirrorStage(props: {
             now: Date.now(),
           }),
       }}
-      onTrigger={onZoomTrigger}
-      onToggle={toggleZoomOptions}
-      onZoomIn={() => runZoomCommand("zoomIn")}
-      onZoomOut={() => runZoomCommand("zoomOut")}
-      onFit={() => runZoomCommand("fit")}
-      onFill={() => runZoomCommand("fill")}
+      onSelect={selectZoomMode}
     />
   ) : null;
 
@@ -945,13 +1008,10 @@ export function MirrorStage(props: {
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="always"
             >
-              {chrome.visible ? (
+              {showCapsule ? (
                 <MirrorControlCapsule
                   displayName={displayName}
                   macName={macName}
-                  fitAvailable={showFit}
-                  fitLabel={zoom.fitLabel}
-                  fitHint={zoom.fitHint}
                   fontScale={fontScale}
                   maxWidth={layout.capsule.maxWidth}
                   onHeight={onCapsuleHeight}
@@ -968,13 +1028,10 @@ export function MirrorStage(props: {
                   displayButtonRef={displayRef}
                   spaces={capsuleSpacesControl}
                   keyboard={keyboardControl}
-                  zoomSlot={zoomControls ?? undefined}
+                  column={controlsColumn}
+                  zoomSlot={zoomSwitch ?? undefined}
                   captureToken={session.captureToken}
                   onOpenDisplay={onOpenDisplay}
-                  onFit={() => {
-                    interact();
-                    void zoom.run("fit");
-                  }}
                   onDisconnected={exitAfterDisconnect}
                   onDisconnectError={setNotice}
                   disconnect={session.stopAndDisconnect}
@@ -989,14 +1046,12 @@ export function MirrorStage(props: {
             pointerEvents="box-none"
             style={{
               position: "absolute",
-              alignItems: "center",
-              left: floatingBounds.left,
-              width: floatingBounds.width,
-              // The layout keeps the settled height; the drawn container follows
-              // the keyboard's own animation instead of teleporting with it.
-              bottom: floatingCapsuleBottom(insets.bottom),
-              transform: [{ translateY: keyboardLift }],
-              maxHeight: floatingControlsMaxHeight,
+              alignItems: controlsColumn ? "stretch" : "center",
+              left: controlsRect.x,
+              top: controlsRect.y,
+              width: controlsRect.width,
+              maxHeight: controlsRect.height,
+              transform: [{ translateY: controlsLift ? keyboardLift : 0 }],
             }}
           >
             <ScrollView
@@ -1004,25 +1059,22 @@ export function MirrorStage(props: {
               style={{
                 flexGrow: 0,
                 alignSelf: "center",
-                maxHeight: floatingControlsMaxHeight,
-                maxWidth: Math.max(0, floatingBounds.width - 32),
+                maxHeight: controlsRect.height,
+                maxWidth: controlsRect.width,
               }}
               contentContainerStyle={{
-                alignItems: "center",
-                justifyContent: "flex-end",
+                alignItems: controlsColumn ? "stretch" : "center",
+                justifyContent: controlsColumn ? "flex-start" : "flex-end",
                 gap: 8,
               }}
               bounces={false}
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="always"
             >
-              {chrome.visible ? (
+              {showCapsule ? (
                 <MirrorControlCapsule
                   displayName={displayName}
                   macName={macName}
-                  fitAvailable={showFit}
-                  fitLabel={zoom.fitLabel}
-                  fitHint={zoom.fitHint}
                   fontScale={fontScale}
                   maxWidth={layout.capsule.maxWidth}
                   onHeight={onCapsuleHeight}
@@ -1039,19 +1091,21 @@ export function MirrorStage(props: {
                   displayButtonRef={displayRef}
                   spaces={capsuleSpacesControl}
                   keyboard={keyboardControl}
-                  zoomSlot={zoomControls ?? undefined}
+                  column={controlsColumn}
+                  zoomSlot={zoomSwitch ?? undefined}
                   captureToken={session.captureToken}
                   onOpenDisplay={onOpenDisplay}
-                  onFit={() => {
-                    interact();
-                    void zoom.run("fit");
-                  }}
                   onDisconnected={exitAfterDisconnect}
                   onDisconnectError={setNotice}
                   disconnect={session.stopAndDisconnect}
                 />
               ) : (
-                <MirrorControlHandle onShow={() => interact()} />
+                <MirrorControlHandle
+                  onShow={() => {
+                    interact();
+                    if (tucked && !tuckUsable) setCompactOpen(true);
+                  }}
+                />
               )}
             </ScrollView>
           </Animated.View>

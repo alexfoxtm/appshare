@@ -10,6 +10,7 @@ import {
 import { m, type MessageResolver } from "../../i18n/messages";
 import { describeMirrorError } from "./mirrorCopy";
 import { sameToken } from "./popoverDismiss.ts";
+import { zoomSwitchMode, type MirrorZoomMode } from "./mirrorZoomMode.ts";
 import type { MirrorActionToken } from "./useMirrorSession";
 
 type Mount = { view: AppShareMirrorViewHandle; token: MirrorActionToken };
@@ -58,7 +59,11 @@ export function useMirrorZoomAccess({
   const [mount, setMount] = useState<Mount | null>(null);
   const live = useRef<Mount | null>(null);
   const [viewport, setViewport] = useState<Viewport | null>(null);
+  /** Last settled switch choice: a transient null viewport must not flicker it. */
+  const [mode, setMode] = useState<MirrorZoomMode>("fit");
   const latest = useRef<Viewport | null>(null);
+  /** The last reported picture size; a transient null during a gesture must not erase the letterbox geometry. */
+  const lastPicture = useRef<{ width: number; height: number } | null>(null);
   const request = useRef(0);
   const controls = useMemo(() => ({ busy }), [busy]);
   const enabled = useRef(controls);
@@ -100,6 +105,7 @@ export function useMirrorZoomAccess({
 
   function record(next: Viewport) {
     if (!current()) return;
+    if (next.picture.width > 0 && next.picture.height > 0) lastPicture.current = next.picture;
     if (!next.pictureReady || next.gesture !== "idle") {
       request.current++;
       if (latest.current !== null) {
@@ -119,6 +125,7 @@ export function useMirrorZoomAccess({
     }
     latest.current = next;
     setViewport(next);
+    setMode(zoomSwitchMode(next));
   }
 
   async function run(action: string) {
@@ -176,15 +183,17 @@ export function useMirrorZoomAccess({
     key: JSON.stringify([macId, owner, generation, focus]),
     mounted: owned,
     ref,
+    // The native picture size, for the controls rail's letterbox bands.
+    picture: lastPicture.current,
+    /** Current magnification; above 1 the picture covers the pane. */
+    scale: viewport?.zoom ?? 1,
     available,
     fitAvailable,
     fitLabel,
     fitHint: resolve(msg("Shows the whole picture")),
+    fillHint: resolve(msg("Fills the view with the picture")),
+    mode,
     value: available ? { text: zoomValue(viewport, resolve) } : undefined,
-    text: available ? zoomValue(viewport, resolve) : undefined,
-    percent: available ? `${Math.round(viewport.zoom * 100)}%` : undefined,
-    canZoomIn: available && viewport.zoom < viewport.maxZoom,
-    canZoomOut: available && !viewport.isFit,
     fillAvailable,
     actions: available
       ? [

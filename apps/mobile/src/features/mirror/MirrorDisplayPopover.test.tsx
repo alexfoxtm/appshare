@@ -1,4 +1,10 @@
-import { act, type ReactNode, type RefObject } from "react";
+import {
+  act,
+  type ComponentProps,
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -10,13 +16,69 @@ import type {
   WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { MirrorStage } from "./MirrorStage";
+import {
+  deriveControlRail,
+  deriveMirrorLayout,
+  derivePopoverSlot,
+  type MirrorRect,
+} from "./mirrorLayout.ts";
 
-const environment = vi.hoisted(() => ({ screenReader: true }));
+const environment = vi.hoisted(() => ({
+  screenReader: true,
+  /** One test mounts the real capsule; every other keeps the fast stand-in. */
+  realCapsule: false,
+  /** The drawn controls' keyboard-ride offset (the real hook's Animated.Value). */
+  keyboardLift: 0,
+  window: { width: 390, height: 844 },
+  insets: { top: 0, left: 0, right: 0, bottom: 0 },
+  posture: null as {
+    orientation: "horizontal" | "vertical";
+    bent: boolean | null;
+    rect: { x: number; y: number; width: number; height: number };
+  } | null,
+}));
+
+/** RN style props as a DOM style object; only what the stage actually draws. */
+const domStyles = vi.hoisted(() => {
+  const flatten = (style: unknown): Record<string, unknown> | undefined => {
+    if (Array.isArray(style)) {
+      return style.reduce<Record<string, unknown>>(
+        (flat, entry) => Object.assign(flat, flatten(entry)),
+        {},
+      );
+    }
+    return style && typeof style === "object"
+      ? { ...(style as Record<string, unknown>) }
+      : undefined;
+  };
+  return {
+    toDom(style: unknown): Record<string, unknown> | undefined {
+      const flat = flatten(style);
+      if (flat === undefined) return undefined;
+      const { transform, ...rest } = flat;
+      if (Array.isArray(transform)) {
+        rest.transform = transform
+          .flatMap((entry) =>
+            Object.entries(entry as Record<string, number | string>).map(([key, value]) =>
+              key.startsWith("translate") && typeof value === "number"
+                ? `${key}(${value}px)`
+                : `${key}(${String(value)})`,
+            ),
+          )
+          .join(" ");
+      }
+      return rest;
+    },
+  };
+});
 
 const native = vi.hoisted(() => ({
   getConnectionState: vi.fn(),
   getSources: vi.fn<() => Promise<Sources>>(),
   getShareState: vi.fn<() => Promise<ShareState>>(),
+  fit: vi.fn(),
+  fill: vi.fn(),
+  zoomBy: vi.fn(),
   endRouteFocus: vi.fn(),
   stopSharingRoute: vi.fn<(owner: string) => Promise<void>>(),
   disconnectRoute: vi.fn<(owner: string) => Promise<void>>(),
@@ -37,6 +99,7 @@ const captured = vi.hoisted(() => ({
   announce: vi.fn(),
   measure: vi.fn<(callback: (x: number, y: number, w: number, h: number) => void) => void>(),
   viewport: null as ((viewport: Viewport) => void) | null,
+  capsule: { onHeight: null as ((height: number) => void) | null },
 }));
 
 let live = false;
@@ -58,38 +121,96 @@ function emitNative(event: string, value: unknown) {
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ appearance: { baseFontSize: 16 } }),
 }));
-vi.mock("expo", () => ({
-  requireNativeView:
-    () =>
-    (props: {
-      accessibilityLabel?: string;
-      onViewportChange?: (event: { nativeEvent: Viewport }) => void;
-    }) => {
-      captured.viewport = props.onViewportChange
-        ? (viewport) => props.onViewportChange!({ nativeEvent: viewport })
-        : null;
-      return <div role="img" aria-label={props.accessibilityLabel} />;
-    },
-  requireOptionalNativeModule: () => ({
-    ...native,
-    prepareHomeRoute: async () => owner,
-    releaseRoute: async () => {},
-    connectRoute: async () => {
-      live = true;
-      emitNative("onConnectionStateChanged", connected());
-      emitNative("onSourcesChanged", await native.getSources());
-    },
-    beginRouteFocus: () => "fixture-focus",
-  }),
-}));
+vi.mock("expo", () => {
+  // One stable DOM ref per stage ref: an inline ref would detach/attach every
+  // commit and the zoom handle would remount in a loop.
+  const attached = new WeakMap<object, (node: unknown) => void>();
+  return {
+    Platform: { OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios" },
+    requireNativeView:
+      () =>
+      (props: {
+        accessibilityLabel?: string;
+        onViewportChange?: (event: { nativeEvent: Viewport }) => void;
+        ref?: RefObject<unknown> | ((node: unknown) => void);
+      }) => {
+        captured.viewport = props.onViewportChange
+          ? (viewport) => props.onViewportChange!({ nativeEvent: viewport })
+          : null;
+        const ref = props.ref;
+        let setRef: ((node: unknown) => void) | undefined;
+        if (ref) {
+          setRef = attached.get(ref);
+          if (!setRef) {
+            setRef = (node) => {
+              // The command handle is what the module's imperative ref calls.
+              const handle = node && {
+                fit: native.fit,
+                fill: native.fill,
+                zoomBy: native.zoomBy,
+              };
+              if (typeof ref === "function") ref(handle);
+              else (ref as RefObject<unknown>).current = handle;
+            };
+            attached.set(ref, setRef);
+          }
+        }
+        return <div role="img" aria-label={props.accessibilityLabel} ref={setRef} />;
+      },
+    requireOptionalNativeModule: () => ({
+      ...native,
+      prepareHomeRoute: async () => owner,
+      releaseRoute: async () => {},
+      connectRoute: async () => {
+        live = true;
+        emitNative("onConnectionStateChanged", connected());
+        emitNative("onSourcesChanged", await native.getSources());
+      },
+      beginRouteFocus: () => "fixture-focus",
+    }),
+  };
+});
 
 vi.mock("react-native", () => {
-  const Container = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
+  const View = ({
+    children,
+    style,
+    accessibilityRole,
+    accessibilityLabel,
+  }: {
+    children?: ReactNode;
+    style?: unknown;
+    accessibilityRole?: string;
+    accessibilityLabel?: string;
+  }) => (
+    <div
+      role={accessibilityRole}
+      aria-label={accessibilityLabel}
+      style={domStyles.toDom(style) as CSSProperties | undefined}
+    >
+      {children}
+    </div>
+  );
+  // The stage's floating controls wrapper: the one rect the mounted checks read.
+  const AnimatedView = ({ children, style }: { children?: ReactNode; style?: unknown }) => (
+    <div data-animated-view style={domStyles.toDom(style) as CSSProperties | undefined}>
+      {children}
+    </div>
+  );
   return {
-    View: Container,
-    Animated: { View: Container },
-    ScrollView: ({ children, ref }: { children: ReactNode; ref?: RefObject<unknown> }) => (
+    View,
+    Animated: { View: AnimatedView },
+    ScrollView: ({
+      children,
+      ref,
+      style,
+    }: {
+      children: ReactNode;
+      ref?: RefObject<unknown>;
+      style?: unknown;
+    }) => (
       <div
+        style={domStyles.toDom(style) as CSSProperties | undefined}
         ref={(node) => {
           if (ref)
             ref.current = node && {
@@ -111,29 +232,46 @@ vi.mock("react-native", () => {
     },
     AppState: { addEventListener: () => ({ remove() {} }) },
     BackHandler: { addEventListener: () => ({ remove() {} }) },
-    useWindowDimensions: () => ({ width: 390, height: 844, fontScale: 1 }),
+    useWindowDimensions: () => ({ ...environment.window, fontScale: 1 }),
     Pressable: ({
+      accessibilityHint,
       accessibilityLabel,
+      accessibilityRole,
       accessibilityState,
       ref,
       children,
       disabled,
       onPress,
+      style,
     }: {
+      accessibilityHint?: string;
       accessibilityLabel?: string;
-      accessibilityState?: { selected?: boolean };
+      accessibilityRole?: string;
+      accessibilityState?: {
+        checked?: boolean | "mixed";
+        disabled?: boolean;
+        expanded?: boolean;
+        selected?: boolean;
+      };
       ref?: RefObject<unknown>;
       children?: ReactNode | (() => ReactNode);
       disabled?: boolean;
       onPress?: () => void;
+      style?: unknown;
     }) => (
       <button
+        style={domStyles.toDom(style) as CSSProperties | undefined}
         ref={(node) => {
           if (ref) ref.current = node && { measureInWindow: captured.measure };
           if (node && onPress) captured.presses.set(node, onPress);
         }}
+        role={accessibilityRole}
         aria-label={accessibilityLabel}
+        aria-description={accessibilityHint}
         aria-selected={accessibilityState?.selected}
+        aria-checked={accessibilityState?.checked}
+        aria-disabled={accessibilityState?.disabled}
+        aria-expanded={accessibilityState?.expanded}
         disabled={disabled}
         onClick={onPress}
       >
@@ -148,9 +286,13 @@ vi.mock("@react-navigation/native", () => {
   return { useNavigation: () => navigation };
 });
 vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 0, left: 0, right: 0, bottom: 0 }),
+  useSafeAreaInsets: () => environment.insets,
 }));
-vi.mock("react-native-keyboard-controller", () => ({ useKeyboardState: () => 0 }));
+const keyboard = vi.hoisted(() => ({ visible: false, height: 0 }));
+vi.mock("react-native-keyboard-controller", () => ({
+  useKeyboardState: (select: (state: { isVisible: boolean; height: number }) => unknown) =>
+    select({ isVisible: keyboard.visible, height: keyboard.height }),
+}));
 vi.mock("react-native-gesture-handler", () => ({
   GestureDetector: ({ children }: { children: ReactNode }) => children,
 }));
@@ -172,7 +314,25 @@ vi.mock("../../components/ui/Button", () => ({
 }));
 vi.mock("../../components/ui/Dialog", () => ({ confirm: vi.fn() }));
 vi.mock("../../components/ui/GlassSurface", () => ({
-  GlassSurface: ({ children }: { children: ReactNode }) => children,
+  GlassSurface: ({
+    children,
+    style,
+    role,
+    accessibilityLabel,
+  }: {
+    children: ReactNode;
+    style?: unknown;
+    role?: string;
+    accessibilityLabel?: string;
+  }) => (
+    <div
+      role={role}
+      aria-label={accessibilityLabel}
+      style={domStyles.toDom(style) as CSSProperties | undefined}
+    >
+      {children}
+    </div>
+  ),
 }));
 vi.mock("../../components/ui/ListToggleRow", () => ({ ListToggleRow: () => null }));
 vi.mock("../../components/ui/OverlayPortal", () => ({
@@ -184,45 +344,50 @@ vi.mock("../../components/ui/Sheet", () => ({
     return <section role="dialog">{children}</section>;
   },
 }));
-vi.mock("./useMirrorKeyboardLift", () => ({ useMirrorKeyboardLift: () => 0 }));
-vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
-vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => null }));
-vi.mock("./MirrorControlCapsule", () => ({
-  MIRROR_CAPSULE_HEIGHT: 56,
-  MIRROR_CAPSULE_IDLE_MS: 5_000,
-  MIRROR_DOCKED_TOP_PAD: 12,
-  MirrorControlCapsule: (props: {
-    displayName: string;
-    onOpenDisplay: () => void;
-    disconnect: () => Promise<string | null>;
-    disconnecting: boolean;
-    keyboard?: { checked: boolean; disabled: boolean; onToggle: () => void };
-    zoomSlot?: ReactNode;
-  }) => (
-    <div role="toolbar" aria-label="Mirror controls">
-      <button aria-label="Open display options" onClick={props.onOpenDisplay}>
-        {props.displayName}
-      </button>
-      {props.keyboard ? (
-        <button
-          role="switch"
-          aria-label="Keyboard"
-          disabled={props.keyboard.disabled}
-          onClick={props.keyboard.onToggle}
-        />
-      ) : null}
-      {props.zoomSlot}
-      <button
-        aria-label="Disconnect"
-        disabled={props.disconnecting}
-        onClick={() => void props.disconnect()}
-      />
-    </div>
-  ),
-  MirrorControlHandle: ({ onShow }: { onShow: () => void }) => (
-    <button aria-label="Show controls" onClick={onShow} />
-  ),
+vi.mock("./useMirrorKeyboardLift", () => ({
+  useMirrorKeyboardLift: () => environment.keyboardLift,
 }));
+vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
+vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => environment.posture }));
+vi.mock("./MirrorControlCapsule", async () => {
+  const actual =
+    await vi.importActual<typeof import("./MirrorControlCapsule")>("./MirrorControlCapsule");
+  return {
+    MIRROR_CAPSULE_HEIGHT: actual.MIRROR_CAPSULE_HEIGHT,
+    MIRROR_CAPSULE_IDLE_MS: actual.MIRROR_CAPSULE_IDLE_MS,
+    MIRROR_DOCKED_TOP_PAD: actual.MIRROR_DOCKED_TOP_PAD,
+    MirrorControlCapsule: (props: ComponentProps<typeof actual.MirrorControlCapsule>) => {
+      captured.capsule.onHeight = props.onHeight ?? null;
+      // One test mounts the real capsule: the stand-in is a shortcut, not a
+      // different contract.
+      if (environment.realCapsule) return <actual.MirrorControlCapsule {...props} />;
+      return (
+        <div role="toolbar" aria-label="Mirror controls">
+          <button aria-label="Open display options" onClick={props.onOpenDisplay}>
+            {props.displayName}
+          </button>
+          {props.keyboard ? (
+            <button
+              role="switch"
+              aria-label="Keyboard"
+              disabled={props.keyboard.disabled}
+              onClick={props.keyboard.onToggle}
+            />
+          ) : null}
+          {props.zoomSlot}
+          <button
+            aria-label="Disconnect"
+            disabled={props.disconnecting}
+            onClick={() => void props.disconnect(props.captureToken())}
+          />
+        </div>
+      );
+    },
+    MirrorControlHandle: ({ onShow }: { onShow: () => void }) => (
+      <button aria-label="Show controls" onClick={onShow} />
+    ),
+  };
+});
 
 const available: Sources = {
   screen: { offered: true, canControl: false, displays: [] },
@@ -238,11 +403,29 @@ const offeredWindow: WindowOffer = {
   pageCount: 2,
 };
 
-async function openPopover() {
+type PopoverEnvironment = {
+  window?: { width: number; height: number };
+  insets?: { top: number; bottom: number; left: number; right: number };
+  posture?: (typeof environment)["posture"];
+  /**
+   * Whether the helper presses the Display chip after mount (the default).
+   * A pane with no room for a chip draws only the handle, so there is
+   * nothing to press there.
+   */
+  openDisplay?: boolean;
+};
+
+async function openPopover(options: PopoverEnvironment = {}) {
   vi.resetAllMocks();
   live = false;
   owner = "fixture-owner";
   captured.viewport = null;
+  captured.capsule.onHeight = null;
+  environment.realCapsule = false;
+  environment.keyboardLift = 0;
+  environment.window = options.window ?? { width: 390, height: 844 };
+  environment.insets = options.insets ?? { top: 0, left: 0, right: 0, bottom: 0 };
+  environment.posture = options.posture ?? null;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("expo", { getViewConfig: () => ({}) });
   native.getConnectionState.mockImplementation(async () =>
@@ -263,25 +446,44 @@ async function openPopover() {
   native.requestWindowChoices.mockResolvedValue(offeredWindow);
   const container = document.createElement("div");
   const root = createRoot(container);
-  await act(async () =>
-    root.render(
-      <MirrorStage
-        macId="fixture-mac"
-        revision="fixture-revision"
-        active
-        isRouteActive={() => true}
-        subscribeToRouteInactive={() => () => {}}
-        onClose={() => {}}
-      />,
-    ),
+  // Stable prop identities: a rerender must not resubscribe the native session.
+  const isRouteActive = () => true;
+  const routeInactive: { retire: (() => void) | null } = { retire: null };
+  const subscribeToRouteInactive = (retire: () => void) => {
+    routeInactive.retire = retire;
+    return () => {
+      routeInactive.retire = null;
+    };
+  };
+  const onClose = () => {};
+  // A fresh element every time: the mocks read the mutable environment at render.
+  const stage = () => (
+    <MirrorStage
+      macId="fixture-mac"
+      revision="fixture-revision"
+      active
+      isRouteActive={isRouteActive}
+      subscribeToRouteInactive={subscribeToRouteInactive}
+      onClose={onClose}
+    />
   );
+  await act(async () => root.render(stage()));
   const button = (label: string) =>
     container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`);
   const press = (label: string) => act(async () => button(label)!.click());
-  await press("Open display options");
+  if (options.openDisplay !== false) await press("Open display options");
   return {
     button,
     press,
+    async rerender() {
+      await act(async () => root.render(stage()));
+    },
+    /** The route loses focus: the same blur a navigation or backgrounding fires. */
+    async blur() {
+      await act(async () => routeInactive.retire?.());
+    },
+    controls: () => container.querySelector<HTMLElement>("[data-animated-view]"),
+    card: () => container.querySelector<HTMLElement>('[aria-label="Display options"]'),
     emit: (sources: Sources) => emit(sources),
     share: (state: ShareState) => share(state),
     emitViewport(viewport: Viewport) {
@@ -305,7 +507,8 @@ async function openPopover() {
     },
     container,
     callback: (label: string) => captured.presses.get(button(label)!)!,
-    sheet: () => container.querySelector('[role="dialog"]'),
+    // The Display card is also a dialog; the chooser sheet is the <section>.
+    sheet: () => container.querySelector('section[role="dialog"]'),
     reoffer() {
       emit({ ...available, window: { offered: false } });
       emit(available);
@@ -678,7 +881,7 @@ const activeControl: Sources = {
   },
 };
 
-it("yields Keyboard and zoom to the Display card and tucks them together", async () => {
+it("yields Keyboard and the one zoom switch to the Display card and tucks them together", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_000);
   environment.screenReader = false;
@@ -691,46 +894,618 @@ it("yields Keyboard and zoom to the Display card and tucks them together", async
     await act(async () => ui.emit(activeControl));
     await act(async () => ui.emitViewport(viewport));
 
-    // Active control: one capsule toolbar carries Keyboard and the zoom trigger.
+    // Active control: one capsule toolbar carries Keyboard and the Fit/Fill switch.
     expect(ui.toolbars()).toHaveLength(1);
     expect(ui.button("Keyboard")).not.toBeNull();
-    expect(ui.button("Zoom")).not.toBeNull();
+    expect(ui.button("Fit screen")).not.toBeNull();
+    expect(ui.button("Fill")).not.toBeNull();
+    // Exactly one option is selected: this viewport is at cover.
+    expect(ui.button("Fill")?.getAttribute("aria-checked")).toBe("true");
+    expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("false");
 
-    // Open zoom: every command joins that same toolbar, no second surface.
-    await ui.press("Zoom");
-    const toolbar = ui.toolbars()[0]!;
-    for (const label of ["Zoom out", "Zoom in", "Fit screen", "Fill"]) {
-      expect(toolbar.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
-    }
-
-    // Open Display: its card takes the slot and retires Keyboard and zoom.
+    // Open Display: its card takes the slot and retires Keyboard and the switch.
     await ui.press("Open display options");
     expect(ui.button("Close display options")).not.toBeNull();
     expect(ui.button("Studio, selected")).not.toBeNull();
     expect(ui.button("Keyboard")).toBeNull();
-    expect(ui.button("Zoom")).toBeNull();
-    expect(ui.button("Close zoom options")).toBeNull();
+    expect(ui.button("Fit screen")).toBeNull();
+    expect(ui.button("Fill")).toBeNull();
 
-    // Close it: both controls return to the capsule.
+    // Close it: both controls return to the capsule, once each.
     await ui.press("Close display options");
     expect(ui.button("Close display options")).toBeNull();
     expect(ui.button("Keyboard")).not.toBeNull();
-    expect(ui.button("Zoom")).not.toBeNull();
+    expect(ui.container.querySelectorAll('[aria-label="Fit screen"]')).toHaveLength(1);
+    expect(ui.container.querySelectorAll('[aria-label="Fill"]')).toHaveLength(1);
 
-    // Idle: the capsule tucks to the grip, taking Keyboard and zoom with it.
+    // Idle: the capsule tucks to the grip, taking Keyboard and the switch with it.
     await act(async () => vi.advanceTimersByTime(5_000));
     expect(ui.button("Show controls")).not.toBeNull();
     expect(ui.toolbars()).toHaveLength(0);
     expect(ui.button("Keyboard")).toBeNull();
-    expect(ui.button("Zoom")).toBeNull();
+    expect(ui.button("Fit screen")).toBeNull();
 
     // The grip brings the whole capsule back together.
     await ui.press("Show controls");
     expect(ui.toolbars()).toHaveLength(1);
     expect(ui.button("Keyboard")).not.toBeNull();
-    expect(ui.button("Zoom")).not.toBeNull();
+    expect(ui.button("Fit screen")).not.toBeNull();
   } finally {
     environment.screenReader = true;
     vi.useRealTimers();
+  }
+});
+
+it("keeps the Display control reachable while typing after the idle timeout and a blur", async () => {
+  // Timers before mount: the tuck deadline is scheduled under the fake clock.
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using ui = await openPopover();
+    // The real capsule, without the Display card in its slot.
+    await ui.press("Close display options");
+    expect(ui.card()).toBeNull();
+    await act(async () => vi.advanceTimersByTime(5_000));
+    // The keyboard hold outranks the idle tuck: the Hide control stays.
+    expect(ui.button("Open display options")).not.toBeNull();
+    await ui.blur();
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("Open display options")).not.toBeNull();
+    const controls = ui.controls()!;
+    expect(
+      Number.parseFloat(controls.style.top) + Number.parseFloat(controls.style.maxHeight),
+    ).toBeLessThanOrEqual(844 - 300);
+  } finally {
+    environment.screenReader = true;
+    keyboard.visible = false;
+    keyboard.height = 0;
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the revealed tuck column and the Display card on one side of a book crease", async () => {
+  await using ui = await openPopover();
+  environment.window = { width: 393, height: 852 };
+  environment.posture = {
+    orientation: "vertical",
+    bent: true,
+    rect: { x: 315, y: 0, width: 8, height: 852 },
+  };
+  await ui.rerender();
+  const controls = ui.controls();
+  const card = ui.card();
+  expect(controls).not.toBeNull();
+  expect(card).not.toBeNull();
+  // The crease is x 315-323: either rect may sit left or right, never across.
+  for (const element of [controls!, card!]) {
+    const x = Number.parseFloat(element.style.left || "0");
+    const width = Number.parseFloat(element.style.width || "0");
+    expect(width).toBeGreaterThan(0);
+    expect(x + width <= 315 || x >= 323).toBe(true);
+  }
+});
+
+it("anchors the mounted Display card to the visible IME rail, not its origin", async () => {
+  keyboard.visible = true;
+  keyboard.height = 200;
+  try {
+    await using ui = await openPopover({
+      window: { width: 393, height: 852 },
+      insets: { top: 0, bottom: 34, left: 0, right: 0 },
+    });
+    // The picture slot mounts only while sharing; its 900x600 picture leaves
+    // the bottom letterbox band free, so the rail settles there.
+    await act(async () => ui.emit(screens));
+    await ui.press("Studio");
+    await act(async () => ui.share(sharing));
+    // The real lift is -(keyboard - safe bottom): the drawn rail settles at y584.
+    environment.keyboardLift = -(200 - 34);
+    await act(async () => ui.emitViewport({ ...viewport, zoom: 1, isFit: true }));
+    // The share may have closed the card; reopen only if it did.
+    if (ui.card() === null) await ui.press("Open display options");
+    const controls = ui.controls()!;
+    const origin = {
+      x: Number.parseFloat(controls.style.left),
+      y: Number.parseFloat(controls.style.top),
+      width: Number.parseFloat(controls.style.width),
+      height: Number.parseFloat(controls.style.maxHeight),
+    };
+    const ride = Number.parseFloat(
+      /translateY\((-?[\d.]+)px\)/.exec(controls.style.transform)?.[1] ?? "0",
+    );
+    const visibleRail = { ...origin, y: origin.y + ride };
+    // The drawn origin is the keyboard-free base (y750); the person sees y584.
+    expect(origin.y).toBe(750);
+    expect(visibleRail).toEqual({ x: 16.5, y: 584, width: 360, height: 56 });
+    const card = ui.card();
+    expect(card).not.toBeNull();
+    const cardRect = {
+      x: Number.parseFloat(card!.style.left),
+      y: 852 - Number.parseFloat(card!.style.bottom) - Number.parseFloat(card!.style.maxHeight),
+      width: Number.parseFloat(card!.style.width),
+      height: Number.parseFloat(card!.style.maxHeight),
+    };
+    expect(overlaps(cardRect, visibleRail)).toBe(false);
+    expect(cardRect.y + cardRect.height).toBeLessThanOrEqual(852 - 200);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it("keeps an accessible Show controls handle when no card or sheet can open", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  try {
+    // 200x200 is narrower than the card and sheet minimums: the slot is null.
+    await using ui = await openPopover({ window: { width: 200, height: 200 } });
+    await ui.press("Open display options");
+    expect(ui.card()).toBeNull();
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("Show controls")).not.toBeNull();
+    const controls = ui.controls()!;
+    const rect = {
+      x: Number.parseFloat(controls.style.left || "0"),
+      y: Number.parseFloat(controls.style.top || "0"),
+      width: Number.parseFloat(controls.style.width || "0"),
+      height: Number.parseFloat(controls.style.maxHeight || controls.style.height || "0"),
+    };
+    // Reachable: the handle column stays inside the window.
+    expect(rect.x).toBeGreaterThanOrEqual(0);
+    expect(rect.y).toBeGreaterThanOrEqual(0);
+    expect(rect.x + rect.width).toBeLessThanOrEqual(200);
+    expect(rect.y + rect.height).toBeLessThanOrEqual(200);
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the handle in a compact landscape pane where the IME leaves no chip of column", async () => {
+  keyboard.visible = true;
+  keyboard.height = 335;
+  try {
+    // 844x390, safe bottom 20, IME 335: the keyboard top is y55. Safe top 0
+    // puts the tuck handle at y8-56, so the revealed column above it is zero
+    // high. No chip fits there - the Keyboard/Hide chip is absent by
+    // measurement, and the 48x48 handle is the accessible fallback instead of
+    // a zero-height control surface.
+    await using ui = await openPopover({
+      openDisplay: false,
+      window: { width: 844, height: 390 },
+      insets: { top: 0, bottom: 20, left: 0, right: 0 },
+    });
+    expect(ui.button("Show controls")).not.toBeNull();
+    expect(ui.button("Open display options")).toBeNull();
+    expect(ui.button("Keyboard")).toBeNull();
+    const controls = ui.controls();
+    expect(controls).not.toBeNull();
+    const rect = {
+      x: Number.parseFloat(controls!.style.left || "0"),
+      y: Number.parseFloat(controls!.style.top || "0"),
+      width: Number.parseFloat(controls!.style.width || "0"),
+      height: Number.parseFloat(controls!.style.maxHeight || controls!.style.height || "0"),
+    };
+    // The real handle, not a zero-height column, inside the window.
+    expect(rect).toEqual({ x: 788, y: 8, width: 48, height: 48 });
+    expect(rect.x + rect.width).toBeLessThanOrEqual(844);
+    expect(rect.y + rect.height).toBeLessThanOrEqual(390);
+    // Pressing the handle reveals no surface: the strip still holds no chip.
+    await ui.press("Show controls");
+    expect(ui.button("Show controls")).not.toBeNull();
+    expect(ui.button("Open display options")).toBeNull();
+    // No card or scrim opens over nothing: no trigger, no zero-height card.
+    expect(ui.card()).toBeNull();
+    expect(ui.button("Close display options")).toBeNull();
+    expect(ui.container.querySelector('[role="dialog"]')).toBeNull();
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+const overlaps = (a: MirrorRect, b: MirrorRect) =>
+  a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+it("keeps the Display card clear of the visible IME rail and the keyboard", () => {
+  // The rail a person actually sees with a 200-high IME on a 393x852 window
+  // (safe bottom 34): the capsule bottom sits at keyboardTop - 12 - 56. The
+  // stage derives this from its real layout, so the test does too.
+  const window = { width: 393, height: 852 };
+  const safeArea = { top: 0, bottom: 34, left: 0, right: 0 };
+  const keyboardHeight = 200;
+  const keyboardTop = window.height - keyboardHeight;
+  const layout = deriveMirrorLayout({
+    window,
+    safeArea,
+    hinge: null,
+    screenReader: false,
+    keyboardHeight,
+    splitAtFold: true,
+  });
+  const rail = deriveControlRail({
+    window,
+    safeArea,
+    hinge: null,
+    keyboardHeight,
+    pane: layout.pictureRect,
+    picture: { width: 900, height: 600 },
+    zoom: 1,
+    capsule: { height: 56, width: Math.min(360, layout.capsule.maxWidth), columnHeight: 56 },
+  });
+  expect(rail).toEqual({
+    kind: "rail",
+    slot: "bottom",
+    column: false,
+    rect: { x: 16.5, y: keyboardTop - 12 - 56, width: 360, height: 56 },
+  });
+  const visibleRail = rail.kind === "rail" ? rail.rect : { x: 0, y: 0, width: 0, height: 0 };
+  expect(visibleRail.y).toBe(584);
+  expect(visibleRail.y + visibleRail.height).toBe(640);
+  const slot = derivePopoverSlot({
+    window,
+    safeArea,
+    rail: visibleRail,
+    bounds: layout.popoverBounds,
+    keyboardHeight,
+  });
+  expect(slot).not.toBeNull();
+  const card = slot!.rect;
+  expect(overlaps(card, visibleRail)).toBe(false);
+  expect(
+    overlaps(card, { x: 0, y: keyboardTop, width: window.width, height: keyboardHeight }),
+  ).toBe(false);
+});
+
+it("clamps a stale rail to the IME-safe rect instead of drawing the card under the keyboard", () => {
+  // Separate stale case, same window: a caller still holding the pre-IME
+  // bottom rail at y750-806 (and its pre-IME bounds) must not anchor the card
+  // at y742 (750 - 8) under the y652 keyboard.
+  const staleRail: MirrorRect = { x: 16, y: 750, width: 361, height: 56 };
+  const keyboardTop = 852 - 200;
+  const slot = derivePopoverSlot({
+    window: { width: 393, height: 852 },
+    safeArea: { top: 0, bottom: 34, left: 0, right: 0 },
+    rail: staleRail,
+    // Stale bounds too: the pre-IME card area, which runs under the keyboard.
+    bounds: { x: 0, y: 0, width: 393, height: 750 },
+    keyboardHeight: 200,
+  });
+  expect(slot).not.toBeNull();
+  const rect = slot!.rect;
+  expect(rect.y + rect.height).toBe(keyboardTop);
+  expect(overlaps(rect, staleRail)).toBe(false);
+  expect(overlaps(rect, { x: 0, y: keyboardTop, width: 393, height: 200 })).toBe(false);
+});
+
+it("keeps a trackpad deck rect clear of the rail and the card (pure: the stage cannot pass one yet)", () => {
+  // MirrorStage hardcodes `inputDeck = null`, so there is no mounted seam; the
+  // pure planners are the only place a deck rect can be exercised.
+  const inputDeck: MirrorRect = { x: 700, y: 300, width: 60, height: 200 };
+  const rail = deriveControlRail({
+    window: { width: 1350, height: 900 },
+    safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+    hinge: { orientation: "vertical", bent: null, rect: { x: 674, y: 0, width: 8, height: 900 } },
+    keyboardHeight: 0,
+    pane: { x: 0, y: 0, width: 1350, height: 900 },
+    picture: null,
+    capsule: { height: 44, width: 400 },
+    inputDeck,
+  });
+  expect(rail.kind).toBe("rail");
+  if (rail.kind === "rail") expect(overlaps(rail.rect, inputDeck)).toBe(false);
+  expect(
+    derivePopoverSlot({
+      window: { width: 393, height: 852 },
+      safeArea: { top: 59, bottom: 34, left: 0, right: 0 },
+      rail: { x: 16, y: 750, width: 361, height: 56 },
+      inputDeck: { x: 0, y: 0, width: 393, height: 820 },
+    }),
+  ).toBeNull();
+});
+
+it("keeps the rail slot and the Display card above the software keyboard", async () => {
+  keyboard.visible = true;
+  keyboard.height = 240;
+  try {
+    await using ui = await openPopover({ window: { width: 920, height: 420 } });
+    // A wrapped capsule reports 240: the tuck column and the card follow it.
+    await act(async () => captured.capsule.onHeight?.(240));
+    const keyboardTop = 420 - 240;
+    const controls = ui.controls()!;
+    const card = ui.card()!;
+    expect(ui.toolbars()).toHaveLength(1);
+    expect(controls.style.top).toBe("8px");
+    expect(
+      Number.parseFloat(controls.style.top) + Number.parseFloat(controls.style.maxHeight),
+    ).toBeLessThanOrEqual(keyboardTop);
+    expect(
+      Number.parseFloat(card.style.top) + Number.parseFloat(card.style.maxHeight),
+    ).toBeLessThanOrEqual(keyboardTop);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+/** Bring a mounted stage to a live picture and one viewport report. */
+async function showPicture(ui: Awaited<ReturnType<typeof openPopover>>, next: Viewport = viewport) {
+  await act(async () => ui.emit(screens));
+  await act(async () => ui.share(sharing));
+  await act(async () => ui.emitViewport(next));
+}
+
+const checked = (ui: Awaited<ReturnType<typeof openPopover>>, label: string) =>
+  ui.button(label)?.getAttribute("aria-checked");
+
+it("keeps one Fit/Fill switch on the Fold's inner side in book posture", async () => {
+  await using ui = await openPopover({
+    openDisplay: false,
+    window: { width: 673, height: 841 },
+    insets: { top: 32, bottom: 20, left: 0, right: 0 },
+    posture: {
+      orientation: "vertical",
+      bent: true,
+      rect: { x: 336, y: 0, width: 7, height: 841 },
+    },
+  });
+  await showPicture(ui);
+  expect(ui.container.querySelectorAll('[aria-label="Fit screen"]')).toHaveLength(1);
+  expect(ui.container.querySelectorAll('[aria-label="Fill"]')).toHaveLength(1);
+  expect(ui.container.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
+  const controls = ui.controls()!;
+  const x = Number.parseFloat(controls.style.left || "0");
+  const width = Number.parseFloat(controls.style.width || "0");
+  // The crease is x336-343: the whole group stays on one side of it.
+  expect(x + width <= 336 || x >= 343).toBe(true);
+});
+
+it("keeps the switch, Display and Disconnect together on an external display", async () => {
+  for (const window of [
+    { width: 768, height: 1024 },
+    { width: 1024, height: 768 },
+  ]) {
+    await using ui = await openPopover({
+      openDisplay: false,
+      window,
+      insets: { top: 24, bottom: 20, left: 0, right: 0 },
+    });
+    await showPicture(ui, { ...viewport, pane: { width: window.width, height: 600 } });
+    const toolbar = ui.toolbars()[0]!;
+    // One group: never a wide panel holding only Disconnect.
+    for (const label of ["Open display options", "Fit screen", "Fill", "Disconnect"]) {
+      expect(
+        toolbar.querySelector(`[aria-label="${label}"]`),
+        `${window.width} ${label}`,
+      ).not.toBeNull();
+    }
+    expect(ui.container.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
+    expect(checked(ui, "Fill")).toBe("true");
+  }
+});
+
+it("keeps the switch, Keyboard and Disconnect above an open keyboard", async () => {
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using ui = await openPopover({
+      window: { width: 673, height: 841 },
+      insets: { top: 32, bottom: 20, left: 0, right: 0 },
+    });
+    // The display start asks for control, so the Keyboard/Hide switch exists.
+    await act(async () => ui.emit(screens));
+    await ui.press("Studio");
+    await ui.press("Close display options");
+    await act(async () => ui.share(sharing));
+    await act(async () => ui.emit(activeControl));
+    await act(async () => ui.emitViewport(viewport));
+    const controls = ui.controls()!;
+    const top = Number.parseFloat(controls.style.top || "0");
+    const height = Number.parseFloat(controls.style.maxHeight || "0");
+    const ride = Number.parseFloat(
+      /translateY\((-?[\d.]+)px\)/.exec(controls.style.transform)?.[1] ?? "0",
+    );
+    // The visible rail, not its keyboard-free animation origin.
+    expect(top + ride + height).toBeLessThanOrEqual(841 - 300);
+    expect(ui.button("Fit screen")).not.toBeNull();
+    expect(ui.button("Keyboard")).not.toBeNull();
+    expect(ui.button("Disconnect")?.disabled).toBe(false);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it("moves the one selection when the picture's aspect ratio changes", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  const wide = { ...viewport, zoom: 1.5, coverZoom: 1.923, maxZoom: 9.615 };
+  await showPicture(ui, wide);
+  // Wide picture: the pane is still letterboxed at 1.5, so Fit is selected.
+  expect(checked(ui, "Fit screen")).toBe("true");
+  expect(checked(ui, "Fill")).toBe("false");
+  // A tall picture covers the same pane at the same zoom: Fill takes over.
+  await act(async () =>
+    ui.emitViewport({
+      ...wide,
+      picture: { width: 600, height: 900 },
+      fitted: { width: 333, height: 500 },
+      coverZoom: 1.169,
+      maxZoom: 5.845,
+    }),
+  );
+  expect(checked(ui, "Fit screen")).toBe("false");
+  expect(checked(ui, "Fill")).toBe("true");
+  expect(ui.container.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
+});
+
+it("reopens the Display card without duplicating the switch or losing its selection", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await showPicture(ui);
+  await ui.press("Open display options");
+  expect(ui.button("Fit screen")).toBeNull();
+  expect(ui.button("Fill")).toBeNull();
+  await ui.press("Close display options");
+  expect(ui.container.querySelectorAll('[aria-label="Fit screen"]')).toHaveLength(1);
+  expect(ui.container.querySelectorAll('[aria-label="Fill"]')).toHaveLength(1);
+  expect(checked(ui, "Fill")).toBe("true");
+});
+
+it("names Fit for the shared window and keeps one selection", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await act(async () => ui.emit(screens));
+  await act(async () => ui.share(approved));
+  await act(async () => ui.emitViewport({ ...viewport, zoom: 1, isFit: true, isCover: false }));
+  expect(ui.button("Fit window")).not.toBeNull();
+  expect(ui.button("Fit screen")).toBeNull();
+  expect(ui.container.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
+});
+
+it("runs Fit and Fill from the one switch on the mounted picture", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  // Android's view commands take no options object; iOS keeps { animated }.
+  const commandArgs = process.env.T3_MOBILE_TEST_PLATFORM === "android" ? [] : [{ animated: true }];
+  const fitted = {
+    ...viewport,
+    zoom: 1,
+    isFit: true,
+    isCover: false,
+    fitAvailable: false,
+  };
+  await showPicture(ui, fitted);
+  native.fit.mockResolvedValue(fitted);
+  // Already whole: Fit is selected and repeats no native command.
+  expect(checked(ui, "Fit screen")).toBe("true");
+  await ui.press("Fit screen");
+  expect(native.fit).not.toHaveBeenCalled();
+  native.fill.mockResolvedValue({ ...viewport, zoom: 2, isFit: false, isCover: true });
+  await ui.press("Fill");
+  expect(native.fill).toHaveBeenCalledExactlyOnceWith(...commandArgs);
+  expect(checked(ui, "Fill")).toBe("true");
+  native.fit.mockResolvedValue(fitted);
+  await ui.press("Fit screen");
+  expect(native.fit).toHaveBeenCalledExactlyOnceWith(...commandArgs);
+  expect(checked(ui, "Fit screen")).toBe("true");
+});
+
+/**
+ * Bring the stage to an active control grant: the share starts from the
+ * Display card, which is what asks the Mac for control, then the IME opens.
+ */
+async function startSharedControl(ui: Awaited<ReturnType<typeof openPopover>>) {
+  await act(async () => ui.emit(screens));
+  await ui.press("Studio");
+  await ui.press("Close display options");
+  await act(async () => ui.share(sharing));
+  await act(async () => ui.emit(activeControl));
+  await act(async () => ui.emitViewport(viewport));
+}
+
+it("draws the real capsule in the 84 pt compact sheet with Keyboard and Stop reachable", async () => {
+  await using ui = await openPopover({
+    window: { width: 844, height: 390 },
+    insets: { top: 0, bottom: 0, left: 0, right: 0 },
+  });
+  await startSharedControl(ui);
+  // The IME opens afterwards: 390 - 290 leaves a 100 pt strip above it, and
+  // the handle leaves a 24 pt column over that - no chip fits in a column.
+  keyboard.visible = true;
+  keyboard.height = 290;
+  try {
+    await ui.rerender();
+    environment.realCapsule = true;
+    await ui.rerender();
+    // At rest only the handle draws; the real capsule replaces it once the
+    // sheet is asked for.
+    expect(ui.toolbars()).toHaveLength(0);
+    await ui.press("Show controls");
+
+    const controls = ui.controls()!;
+    // The sheet owns the whole revealed section: 844 - 16 wide and
+    // 100 - 16 high, 8 pt inside the safe area, ending 8 pt above the IME
+    // (top y100) and far above the Dock.
+    expect({
+      x: controls.style.left,
+      y: controls.style.top,
+      width: controls.style.width,
+      height: controls.style.maxHeight,
+    }).toEqual({ x: "8px", y: "8px", width: "828px", height: "84px" });
+    // Explicitly clear of the IME (top y100) and of the Dock (bottom eighth).
+    const sheetBottom =
+      Number.parseFloat(controls.style.top) + Number.parseFloat(controls.style.maxHeight);
+    expect(sheetBottom).toBeLessThanOrEqual(390 - 290);
+    expect(sheetBottom).toBeLessThanOrEqual(390 * 0.92);
+
+    const toolbar = ui.toolbars()[0]!;
+    const buttons = [...toolbar.querySelectorAll<HTMLButtonElement>("button")];
+    const keyboardButton = toolbar.querySelector<HTMLButtonElement>(
+      '[role="switch"][aria-label="Keyboard"]',
+    );
+    expect(keyboardButton).not.toBeNull();
+    // Focus order: Display first, then Keyboard/Hide, the one zoom switch and
+    // finally Stop/Disconnect.
+    expect(buttons).toHaveLength(5);
+    expect(buttons[0]?.getAttribute("aria-label")).toContain("Open options");
+    expect(buttons.indexOf(keyboardButton!)).toBe(1);
+    expect(buttons[2]?.getAttribute("aria-label")).toBe("Fit screen");
+    expect(buttons[3]?.getAttribute("aria-label")).toBe("Fill");
+    expect(buttons.at(-1)?.getAttribute("aria-label")).toContain("Disconnect");
+    // Stop stays reachable while the sheet is up.
+    expect(buttons.at(-1)?.hasAttribute("disabled")).toBe(false);
+    // The real switch's role, name and state.
+    expect(keyboardButton!.getAttribute("role")).toBe("switch");
+    expect(keyboardButton!.getAttribute("aria-label")).toBe("Keyboard");
+    expect(keyboardButton!.getAttribute("aria-checked")).toBe("false");
+    expect(keyboardButton!.hasAttribute("disabled")).toBe(false);
+
+    // The Mac reports the keyboard responder: the same switch reads checked.
+    await act(async () =>
+      ui.emit({
+        ...activeControl,
+        screen: { ...activeControl.screen, controlKeyboard: true },
+      }),
+    );
+    expect(ui.button("Keyboard")?.getAttribute("aria-checked")).toBe("true");
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it("keeps the 39 pt case explicit: the handle stays the surface and no chip is invented", async () => {
+  await using ui = await openPopover({
+    window: { width: 844, height: 390 },
+    insets: { top: 0, bottom: 0, left: 0, right: 0 },
+  });
+  await startSharedControl(ui);
+  // 390 - 335 = 55 pt of strip above the IME. The sheet keeps 8 pt off the
+  // IME, leaving 39 pt: below the 48 pt shared gate and below the 56 pt
+  // capsule row. Dropping that margin would give 47 pt - enough for an iOS
+  // 44 target, not Android's 48, and still short of the capsule row - so no
+  // external safe surface is adopted. OPEN CASE: with a target that cannot
+  // fit, the handle remains the whole reachable control.
+  keyboard.visible = true;
+  keyboard.height = 335;
+  try {
+    await ui.rerender();
+    environment.realCapsule = true;
+    await ui.rerender();
+    await ui.press("Show controls");
+    expect(ui.toolbars()).toHaveLength(0);
+    expect(ui.button("Keyboard")).toBeNull();
+    expect(ui.button("Show controls")).not.toBeNull();
+    const controls = ui.controls()!;
+    expect({
+      x: controls.style.left,
+      y: controls.style.top,
+      width: controls.style.width,
+      height: controls.style.maxHeight,
+    }).toEqual({ x: "788px", y: "8px", width: "48px", height: "48px" });
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
   }
 });

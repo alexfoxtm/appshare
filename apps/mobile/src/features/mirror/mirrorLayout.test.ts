@@ -10,10 +10,14 @@
 import { describe, expect, test } from "vite-plus/test";
 
 import {
+  deriveControlRail,
   deriveMirrorLayout,
+  derivePopoverSlot,
   floatingCapsuleBottom,
   isDeckPanelReachable,
+  type MirrorControlRailInput,
   type MirrorLayoutInput,
+  type MirrorRect,
 } from "./mirrorLayout.ts";
 
 const phone: MirrorLayoutInput = {
@@ -724,5 +728,263 @@ describe("tabletop deck geometry (additive, laptop only)", () => {
     });
     expect(noHinge.deck).toBeNull();
     expect(isDeckPanelReachable(noHinge.deck)).toBe(true);
+  });
+});
+
+describe("compact control rail", () => {
+  const picture = { width: 1512, height: 945 };
+  const base = (overrides: Partial<MirrorControlRailInput> = {}): MirrorControlRailInput => ({
+    window: { width: 393, height: 852 },
+    safeArea: { top: 59, bottom: 34, left: 0, right: 0 },
+    hinge: null,
+    keyboardHeight: 0,
+    picture,
+    pane: { x: 0, y: 59, width: 393, height: 759 },
+    capsule: { height: 56, width: 361 },
+    inputDeck: null,
+    ...overrides,
+  });
+  const overlap = (a: MirrorRect, b: MirrorRect) =>
+    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+  const fitted = (pane: MirrorRect) => {
+    const scale = Math.min(pane.width / picture.width, pane.height / picture.height);
+    const width = picture.width * scale;
+    const height = picture.height * scale;
+    return {
+      x: pane.x + (pane.width - width) / 2,
+      y: pane.y + (pane.height - height) / 2,
+      width,
+      height,
+    };
+  };
+  const dock = (f: MirrorRect): MirrorRect => ({
+    x: f.x + (f.width - f.width * 0.4) / 2,
+    y: f.y + f.height - f.height * 0.08,
+    width: f.width * 0.4,
+    height: f.height * 0.08,
+  });
+
+  test("portrait keeps the bottom rail under the picture", () => {
+    const rail = deriveControlRail(base());
+    expect(rail.kind).toBe("rail");
+    if (rail.kind !== "rail") return;
+    expect(rail.slot).toBe("bottom");
+    expect(overlap(rail.rect, fitted(base().pane))).toBe(false);
+    expect(overlap(rail.rect, dock(fitted(base().pane)))).toBe(false);
+    expect(rail.rect.y + rail.rect.height).toBeLessThanOrEqual(852 - 34 - 8);
+  });
+
+  test("landscape letterbox too short tucks in the safe corner", () => {
+    const input = base({
+      window: { width: 852, height: 393 },
+      safeArea: { top: 0, bottom: 21, left: 59, right: 59 },
+      pane: { x: 59, y: 0, width: 734, height: 372 },
+      capsule: { height: 56, width: 560 },
+    });
+    const rail = deriveControlRail(input);
+    expect(rail.kind).toBe("tuck");
+    expect(overlap(rail.rect, fitted(input.pane))).toBe(false);
+    expect(overlap(rail.rect, dock(fitted(input.pane)))).toBe(false);
+    expect(rail.rect.x + rail.rect.width).toBeLessThanOrEqual(852 - 59);
+  });
+
+  test("Duo landscape uses one right column right of the crease, never the bottom", () => {
+    const input = base({
+      window: { width: 1350, height: 900 },
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      hinge: { orientation: "vertical", bent: null, rect: { x: 674, y: 0, width: 8, height: 900 } },
+      pane: { x: 0, y: 0, width: 1350, height: 900 },
+      capsule: { height: 44, width: 400 },
+    });
+    const rail = deriveControlRail(input);
+    expect(rail.kind).toBe("rail");
+    if (rail.kind !== "rail") return;
+    expect(rail.slot).toBe("right");
+    expect(rail.column).toBe(true);
+    expect(rail.rect.x).toBeGreaterThanOrEqual(682);
+    expect(overlap(rail.rect, dock(fitted(input.pane)))).toBe(false);
+  });
+
+  test("a too-narrow right pane tucks instead of overlapping", () => {
+    const input = base({
+      window: { width: 1350, height: 900 },
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      hinge: {
+        orientation: "vertical",
+        bent: null,
+        rect: { x: 1200, y: 0, width: 8, height: 900 },
+      },
+      pane: { x: 0, y: 0, width: 1350, height: 900 },
+      capsule: { height: 44, width: 400 },
+    });
+    expect(deriveControlRail(input).kind).toBe("tuck");
+  });
+
+  test("the keyboard pushes the rail to the top band or the tuck, never over it", () => {
+    const input = base({ keyboardHeight: 500 });
+    const rail = deriveControlRail(input);
+    if (rail.kind === "rail")
+      expect(rail.rect.y + rail.rect.height).toBeLessThanOrEqual(852 - 500 - 8);
+    else expect(rail.rect.y + rail.rect.height).toBeLessThanOrEqual(852 - 500 - 8);
+  });
+
+  test("a laptop deck owns the controls, so no rail is drawn", () => {
+    const input = base({
+      window: { width: 1350, height: 900 },
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      hinge: {
+        orientation: "horizontal",
+        bent: true,
+        rect: { x: 0, y: 446, width: 1350, height: 8 },
+      },
+      pane: { x: 0, y: 0, width: 1350, height: 446 },
+    });
+    expect(deriveControlRail(input).kind).toBe("tuck");
+  });
+
+  test("the trackpad deck is never covered by the right column", () => {
+    const input = base({
+      window: { width: 1350, height: 900 },
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      hinge: { orientation: "vertical", bent: null, rect: { x: 674, y: 0, width: 8, height: 900 } },
+      pane: { x: 0, y: 0, width: 1350, height: 900 },
+      capsule: { height: 44, width: 400 },
+      inputDeck: { x: 1100, y: 700, width: 250, height: 200 },
+    });
+    const rail = deriveControlRail(input);
+    expect(rail.kind).toBe("rail");
+    if (rail.kind === "rail") expect(overlap(rail.rect, input.inputDeck!)).toBe(false);
+  });
+
+  test("a portrait book row stays on one side of the vertical crease", () => {
+    const input = base({
+      window: { width: 393, height: 852 },
+      hinge: { orientation: "vertical", bent: null, rect: { x: 150, y: 0, width: 8, height: 852 } },
+      pane: { x: 0, y: 59, width: 393, height: 759 },
+    });
+    const rail = deriveControlRail(input);
+    expect(rail.kind).toBe("rail");
+    if (rail.kind !== "rail") return;
+    expect(rail.rect.x).toBeGreaterThanOrEqual(0);
+    expect(rail.rect.x + rail.rect.width).toBeLessThanOrEqual(150);
+  });
+
+  test("at Fill the picture covers the pane, so no bottom rail is claimed", () => {
+    expect(deriveControlRail(base({ zoom: 2 })).kind).toBe("tuck");
+  });
+
+  test("a partially overlapping trackpad deck clips the right column", () => {
+    const input = base({
+      window: { width: 1350, height: 900 },
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      hinge: { orientation: "vertical", bent: null, rect: { x: 674, y: 0, width: 8, height: 900 } },
+      pane: { x: 0, y: 0, width: 1350, height: 900 },
+      capsule: { height: 44, width: 400 },
+      inputDeck: { x: 700, y: 300, width: 60, height: 200 },
+    });
+    const rail = deriveControlRail(input);
+    expect(rail.kind).toBe("rail");
+    // Whatever free part survives, the column never overlaps the deck.
+    if (rail.kind === "rail") expect(overlap(rail.rect, input.inputDeck!)).toBe(false);
+  });
+
+  test("the column uses its own measured height, not the row's", () => {
+    const wide = base({
+      window: { width: 1350, height: 900 },
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      hinge: { orientation: "vertical", bent: null, rect: { x: 674, y: 0, width: 8, height: 900 } },
+      pane: { x: 0, y: 0, width: 1350, height: 900 },
+      capsule: { height: 44, width: 400, columnHeight: 880 },
+    });
+    expect(deriveControlRail(wide).kind).toBe("tuck");
+    const fits = base({
+      window: { width: 1350, height: 900 },
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      hinge: { orientation: "vertical", bent: null, rect: { x: 674, y: 0, width: 8, height: 900 } },
+      pane: { x: 0, y: 0, width: 1350, height: 900 },
+      capsule: { height: 44, width: 400, columnHeight: 200 },
+    });
+    expect(deriveControlRail(fits).kind).toBe("rail");
+  });
+
+  test("an accessibility-sized capsule tucks rather than crowding the picture", () => {
+    // A narrow pane whose bands are shorter than three wrapped rows.
+    const input = base({
+      window: { width: 320, height: 568 },
+      safeArea: { top: 20, bottom: 0, left: 0, right: 0 },
+      pane: { x: 0, y: 20, width: 320, height: 548 },
+      capsule: { height: 168, width: 288 },
+    });
+    expect(deriveControlRail(input).kind).toBe("tuck");
+  });
+});
+
+describe("popover slot around the rail", () => {
+  const slot = (
+    rail: MirrorRect,
+    overrides: Partial<Parameters<typeof derivePopoverSlot>[0]> = {},
+  ) =>
+    derivePopoverSlot({
+      window: { width: 393, height: 852 },
+      safeArea: { top: 59, bottom: 34, left: 0, right: 0 },
+      rail,
+      ...overrides,
+    });
+
+  test("a top rail near the safe top moves the card below", () => {
+    const result = slot({ x: 16, y: 67, width: 361, height: 56 });
+    expect(result).toMatchObject({ kind: "card", placement: "below" });
+  });
+
+  test("a right column puts the card on its left", () => {
+    const result = slot(
+      { x: 1186, y: 8, width: 148, height: 884 },
+      {
+        window: { width: 1350, height: 900 },
+        safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      },
+    );
+    expect(result).toMatchObject({ kind: "card", placement: "left" });
+  });
+
+  test("a bottom rail keeps the card above it", () => {
+    const result = slot({ x: 16, y: 750, width: 361, height: 56 });
+    expect(result).toMatchObject({ kind: "card", placement: "above" });
+  });
+
+  test("a deck that leaves no clear side is unreachable, never a covered sheet", () => {
+    const result = slot(
+      { x: 16, y: 750, width: 361, height: 56 },
+      {
+        inputDeck: { x: 0, y: 0, width: 393, height: 820 },
+      },
+    );
+    expect(result).toBeNull();
+  });
+
+  test("a book slot stays on its side of the crease", () => {
+    const result = slot(
+      { x: 16, y: 750, width: 361, height: 56 },
+      {
+        window: { width: 1080, height: 1920 },
+        safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+        bounds: { x: 0, y: 0, width: 526, height: 1920 },
+      },
+    );
+    expect(result).toMatchObject({ kind: "card" });
+    if (result?.kind === "card") {
+      expect(result.rect.x + result.rect.width).toBeLessThanOrEqual(526);
+    }
+  });
+
+  test("a safe area too small for a card is unreachable", () => {
+    const result = slot(
+      { x: 16, y: 10, width: 100, height: 20 },
+      {
+        window: { width: 120, height: 90 },
+        safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      },
+    );
+    expect(result).toBeNull();
   });
 });
