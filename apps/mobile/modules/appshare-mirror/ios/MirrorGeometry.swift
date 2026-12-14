@@ -126,6 +126,21 @@ enum MirrorGeometry {
     return zoom
   }
 
+  /// Where a pinch with a frozen base comes to rest (§5.4): the gesture
+  /// factor settles to 1 inside the low band, so the drawing rests at the
+  /// base - at fit for a Fit stroke, at the cover for a Fill one.
+  ///
+  /// Only the low band is kept. The absolute cover snap of `settleZoom` is
+  /// retired from the gesture path: passing through or ending on the cover
+  /// changes no mode, and a Fill stroke already sits on the cover.
+  /// `settleZoom` itself stays for the §8 settle vectors and any absolute
+  /// reading.
+  static func settleStroke(_ zoom: Double, base: Double) -> Double {
+    let floor = base.isFinite && base > 0 ? base : minZoom
+    guard zoom.isFinite else { return floor }
+    return floor * settleZoom(zoom / floor, coverZoom: 1)
+  }
+
   /// A point in the pane as fractions of the frame, **not clamped**. Nil
   /// when the drawn size is not positive or the result is not finite.
   /// Fractions travel to the host's `InputEvent`, which maps them onto the
