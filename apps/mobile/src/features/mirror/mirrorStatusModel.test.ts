@@ -13,6 +13,7 @@ import {
   pendingShareStatus,
   type MirrorStatusInput,
   type MirrorStatusKind,
+  type MirrorWaitingCause,
 } from "./mirrorStatusModel.ts";
 
 const MAC = "mac-a";
@@ -68,6 +69,40 @@ describe("mirrorStatusModel", () => {
     expect(mirrorStatusModel(fixture("connecting")).title).not.toBe(
       mirrorStatusModel(fixture("waitingForShare")).title,
     );
+  });
+
+  test("a waiting route names the reason the session already holds", () => {
+    const causes: ReadonlyArray<readonly [MirrorWaitingCause, string]> = [
+      ["macLocked", "The Mac is locked."],
+      ["otherUser", "Another user is on screen"],
+      ["notOffered", "The Mac is not offering a mirror right now."],
+    ];
+    for (const [cause, title] of causes) {
+      expect(mirrorStatusModel({ ...base, waitingCause: cause }).title).toBe(title);
+      expect(
+        mirrorStatusModel({
+          ...base,
+          connection: { phase: "connecting", macId: MAC },
+          waitingCause: cause,
+        }).title,
+      ).toBe(title);
+    }
+    // No cause keeps the generic lines, and an admitted start is in flight,
+    // not a wait, so it never takes the cause.
+    expect(mirrorStatusModel(base).title).toBe("Waiting for the Mac to share…");
+    expect(
+      mirrorStatusModel({
+        ...base,
+        connection: { phase: "connecting", macId: MAC },
+      }).title,
+    ).toBe("Connecting to the Mac…");
+    expect(
+      mirrorStatusModel({
+        ...base,
+        share: { phase: "starting", target: "screen" },
+        waitingCause: "macLocked",
+      }).title,
+    ).toBe("Starting the share…");
   });
 
   test("never surfaces a bridge message and never leaves the pending chip behind", () => {

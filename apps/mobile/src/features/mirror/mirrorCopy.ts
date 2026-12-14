@@ -45,6 +45,26 @@ export function describeCloseReason(reason: string | null): string | null {
   return closeReasonCopy[reason as CloseReason]?.() ?? m(msg("The connection closed."));
 }
 
+/**
+ * One next step for a closed connection, keyed by the native close reason.
+ * Only states the step the route already offers (Retry/Back): nothing new is
+ * probed, requested or retried on its own. Null means the title stands alone
+ * (paired again, updated, removed, foreign, cancelled, or generic).
+ */
+const closeGuidanceCopy: Partial<Record<CloseReason, () => string>> = {
+  macSleeping: () => m(msg("Wake the Mac, then Retry.")),
+  networkLost: () => m(msg("Check Wi-Fi or AppShare Network on both devices, then Retry.")),
+  timeout: () => m(msg("Try again.")),
+  busy: () => m(msg("Try again in a little while.")),
+  appBackgrounded: () => m(msg("Connect again to start sharing.")),
+};
+
+/** One next step for a close reason; null when the title stands alone. */
+export function describeCloseGuidance(reason: string | null): string | null {
+  if (reason === null) return null;
+  return closeGuidanceCopy[reason as CloseReason]?.() ?? null;
+}
+
 export function macRecoveryReason(reason: string | null) {
   return reason === "macLocked" || reason === "macSessionUnavailable" ? reason : null;
 }
@@ -92,9 +112,16 @@ export const mirrorStatusCopy = {
   checking: () => m(msg("Connecting to the mirror…")),
   connecting: () => m(msg("Connecting to the Mac…")),
   waitingForShare: () => m(msg("Waiting for the Mac to share…")),
+  // Qualified waiting lines restate the fixed error copy the session already
+  // holds (same source strings, so no new translation keys): a waiting
+  // connection names the reason instead of waiting generically.
+  waitingLocked: () => m(msg("The Mac is locked.")),
+  waitingOtherUser: () => m(msg("Another user is on screen")),
+  waitingNotOffered: () => m(msg("The Mac is not offering a mirror right now.")),
   startingShare: () => m(msg("Starting the share…")),
   pictureUnavailable: () => m(msg("This build can’t display the shared picture.")),
-  foreignMac: () => m(msg("This route opened a different Mac. Go back and open the right one.")),
+  foreignMac: () => m(msg("This route opened a different Mac.")),
+  foreignMacGuidance: () => m(msg("Go back and open the right one.")),
   sharingEnded: () => m(msg("Sharing ended.")),
 } as const;
 

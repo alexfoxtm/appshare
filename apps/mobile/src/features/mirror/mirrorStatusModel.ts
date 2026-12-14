@@ -24,6 +24,13 @@ export type MirrorStatusKind =
   | "foreign"
   | "error";
 
+/**
+ * The reason a live route still waits, from facts the session already holds:
+ * the sources publication (locked / another user / nothing offered). Unknown
+ * stays null and the line stays generic — a reason is never guessed.
+ */
+export type MirrorWaitingCause = "macLocked" | "otherUser" | "notOffered";
+
 export type MirrorStatusModel = {
   readonly kind: MirrorStatusKind;
   readonly title: string;
@@ -40,7 +47,29 @@ export type MirrorStatusInput = {
   readonly closedReason: string | null;
   /** Localized share-end reason; null when no share ended. */
   readonly shareEndedReason: string | null;
+  /** Known reason a live route still waits; null or omitted waits generically. */
+  readonly waitingCause?: MirrorWaitingCause | null;
 };
+
+/**
+ * Names the qualified waiting line. A start already admitted keeps its
+ * generic line: the start, not the wait, is in flight.
+ */
+function waitingTitle(
+  cause: MirrorWaitingCause | null | undefined,
+  fallback: () => string,
+): string {
+  switch (cause) {
+    case "macLocked":
+      return mirrorStatusCopy.waitingLocked();
+    case "otherUser":
+      return mirrorStatusCopy.waitingOtherUser();
+    case "notOffered":
+      return mirrorStatusCopy.waitingNotOffered();
+    default:
+      return fallback();
+  }
+}
 
 /**
  * Priority preserves the panel it replaces: loading, getter error, foreign
@@ -68,12 +97,15 @@ export function mirrorStatusModel(input: MirrorStatusInput): MirrorStatusModel {
     };
   }
   if (input.connection?.phase === "connecting") {
-    return { kind: "connecting", title: mirrorStatusCopy.connecting() };
+    return { kind: "connecting", title: waitingTitle(input.waitingCause, mirrorStatusCopy.connecting) };
   }
   if (input.share?.phase === "starting") {
     return { kind: "startingShare", title: mirrorStatusCopy.startingShare() };
   }
-  return { kind: "waitingForShare", title: mirrorStatusCopy.waitingForShare() };
+  return {
+    kind: "waitingForShare",
+    title: waitingTitle(input.waitingCause, mirrorStatusCopy.waitingForShare),
+  };
 }
 
 /**
