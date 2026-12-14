@@ -463,11 +463,10 @@ const RAIL_COLUMN_WIDTH = 148;
 const RAIL_TUCK_SIZE = 48;
 
 /**
- * Where the compact controls sit: one group, never a second pill over the
- * picture or the remote Dock. The slot priority is measured, never name-based:
- * a safe right column when a vertical crease leaves one in landscape, the
- * bottom letterbox band, the top band only when the bottom is occupied, else a
- * tuck. Laptop posture keeps the existing deck and gets no rail.
+ * Where the compact controls sit: one anchor for every posture, never a
+ * second pill over the remote Dock. The bottom safe row when it clears the
+ * picture, the Dock and the IME; else the fixed 148 pt right column; else
+ * the 48 dp handle. The hinge is never read: a fold must not move the panel.
  */
 export type MirrorControlRail =
   | {
@@ -487,6 +486,11 @@ export type MirrorControlRailInput = {
     readonly left: number;
     readonly right: number;
   };
+  /**
+   * The fold, kept for callers that describe the device. The anchored rail
+   * never reads it: the same window must place the panel the same way in
+   * every fold state.
+   */
   readonly hinge: MirrorHinge | null;
   readonly keyboardHeight: number;
   /** The interactive picture slot (`deriveMirrorLayout().pictureRect`). */
@@ -508,24 +512,10 @@ export type MirrorControlRailInput = {
   /** The gesture lane's trackpad deck: never covered. */
   readonly inputDeck?: MirrorRect | null;
   /**
-   * The stage's "Split at fold" toggle; mirrors `MirrorLayoutInput.splitAtFold`.
-   * Read only while a horizontal crease reports no angle (`bent` null): the
-   * toggle then decides laptop against flat, exactly as `deriveMirrorLayout`
-   * does. Absent keeps the old default (a null crease reads as laptop), so
-   * existing callers are unchanged.
-   */
-  readonly splitAtFold?: boolean;
-  /**
    * The tucked handle's target. Android needs 48 dp; iOS accepts 44, which is
    * what lets the handle fit a strip that 48 would overrun.
    */
   readonly tuckSize?: number;
-  /**
-   * The slot chosen when the keyboard appeared. It is kept while it still
-   * fits, so intermediate IME heights cannot flip the row between bottom and
-   * top; the normal priority decides when it no longer fits.
-   */
-  readonly preferred?: "bottom" | "top" | null;
 };
 
 function intersects(a: MirrorRect, b: MirrorRect): boolean {
@@ -563,36 +553,25 @@ function dockZone(fitted: MirrorRect): MirrorRect {
 }
 
 export function deriveControlRail(input: MirrorControlRailInput): MirrorControlRail {
-  const { window, safeArea, hinge, pane, capsule } = input;
+  const { window, safeArea, pane, capsule } = input;
   const height = Math.max(0, capsule.height);
   const keyboardTop = window.height - Math.max(0, input.keyboardHeight);
   const safeBottom = window.height - safeArea.bottom;
+  const safeLeft = safeArea.left;
+  const safeRight = window.width - safeArea.right;
   // At Fill or any zoom above 1 the picture covers the pane, so the letterbox
   // bands are gone even while a gesture keeps the viewport transiently null.
   const fitted = (input.zoom ?? 1) > 1 ? pane : fittedPicture(pane, input.picture);
   const dock = dockZone(fitted);
-  // A book posture's rows stay on the chosen side of the crease: centering in
-  // the whole pane would draw the row across it.
-  const book = hinge !== null && hinge.orientation === "vertical";
-  const hingeCentre = book ? hinge.rect.x + hinge.rect.width / 2 : 0;
-  const sideX = book
-    ? hingeCentre < window.width / 2
-      ? pane.x
-      : hinge.rect.x + hinge.rect.width
-    : pane.x;
-  const sideWidth = book
-    ? hingeCentre < window.width / 2
-      ? hinge.rect.x - pane.x
-      : pane.x + pane.width - (hinge.rect.x + hinge.rect.width)
-    : pane.width;
-  const rowWidth = Math.max(0, Math.min(capsule.width, sideWidth - 2 * RAIL_EDGE));
-  const centeredX = sideX + (sideWidth - rowWidth) / 2;
 
-  // The rail hugs the safe edge it belongs to (the capsule's existing 12 pt
-  // contract at the bottom, the safe top above), and is admitted only while
-  // that exact rect clears the fitted picture.
+  // The one home anchor: a row centred in the safe width, 12 pt above the
+  // safe bottom (or the IME). Admitted only while it clears the fitted
+  // picture, the Dock, the deck and the IME band. The hinge is never read:
+  // a fold must not move or narrow the panel.
+  const rowWidth = Math.max(0, Math.min(capsule.width, safeRight - safeLeft - 2 * RAIL_EDGE));
+  const rowX = safeLeft + (safeRight - safeLeft - rowWidth) / 2;
   const bottomRect: MirrorRect = {
-    x: centeredX,
+    x: rowX,
     y: Math.min(safeBottom, keyboardTop) - 12 - height,
     width: rowWidth,
     height,
@@ -602,104 +581,45 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
     rowWidth > 0 &&
     bottomRect.y >= pane.y + RAIL_GAP &&
     !intersects(bottomRect, fitted) &&
+    !intersects(bottomRect, dock) &&
     (input.inputDeck == null || !intersects(bottomRect, input.inputDeck));
+  if (bottomFits) return { kind: "rail", slot: "bottom", column: false, rect: bottomRect };
 
-  const topRect: MirrorRect = {
-    x: centeredX,
-    y: safeArea.top + RAIL_EDGE,
-    width: rowWidth,
-    height,
-  };
-  const topFits =
-    height > 0 &&
-    rowWidth > 0 &&
-    topRect.y + height <= keyboardTop - RAIL_GAP &&
-    !intersects(topRect, fitted) &&
-    (input.inputDeck == null || !intersects(topRect, input.inputDeck));
-
-  // A laptop deck owns the controls; this rail is for flat and book panes.
-  // A null crease follows the same toggle the layout reads: with the split
-  // off the posture is flat, so the bottom/top/tuck bands decide, never the
-  // deck that does not exist.
-  const laptop =
-    hinge !== null &&
-    hinge.orientation === "horizontal" &&
-    (hinge.bent ?? input.splitAtFold ?? true);
-  if (!laptop) {
-    // Right column: the measured Duo-landscape shape - a vertical crease, a
-    // landscape window and real column width right of it. No device name.
-    const rightEdge =
-      hinge === null ? 0 : window.width - (hinge.rect.x + hinge.rect.width) - safeArea.right;
-    if (
-      hinge !== null &&
-      hinge.orientation === "vertical" &&
-      window.width > window.height &&
-      rightEdge >= RAIL_COLUMN_WIDTH + RAIL_EDGE
-    ) {
-      const x = hinge.rect.x + hinge.rect.width + RAIL_EDGE;
-      let top = safeArea.top + RAIL_EDGE;
-      let columnBottom = Math.min(safeBottom, keyboardTop) - RAIL_EDGE;
-      // Any overlap with the trackpad deck, partial included, is excluded.
-      const deck = input.inputDeck ?? null;
-      const deckOverlapsX =
-        deck !== null && deck.x < x + RAIL_COLUMN_WIDTH && x < deck.x + deck.width;
-      if (deck !== null && deckOverlapsX && deck.y + deck.height > top && deck.y < columnBottom) {
-        if (deck.y + deck.height - top < columnBottom - deck.y)
-          top = deck.y + deck.height + RAIL_GAP;
-        else columnBottom = deck.y - RAIL_GAP;
-      }
-      if (intersects({ x, y: top, width: RAIL_COLUMN_WIDTH, height: columnBottom - top }, dock)) {
-        columnBottom = Math.min(columnBottom, dock.y - RAIL_GAP);
-      }
-      const columnHeight = Math.max(0, columnBottom - top);
-      const columnNeeds = Math.max(height, input.capsule.columnHeight ?? height);
-      if (columnHeight >= columnNeeds + RAIL_EDGE) {
-        return {
-          kind: "rail",
-          slot: "right",
-          column: true,
-          rect: { x, y: top, width: RAIL_COLUMN_WIDTH, height: columnHeight },
-        };
-      }
-    }
-    // The bottom stays the home slot with the keyboard up: it is the animated
-    // one (base + lift = settled). The session's pinned choice only damps the
-    // intermediate heights, it never forbids the bottom.
-    if (input.preferred === "top" && topFits) {
-      return { kind: "rail", slot: "top", column: false, rect: topRect };
-    }
-    if (bottomFits) return { kind: "rail", slot: "bottom", column: false, rect: bottomRect };
-    if (topFits) return { kind: "rail", slot: "top", column: false, rect: topRect };
+  // The one fallback: the same fixed 148 pt column at the right safe edge in
+  // every posture, shortened by the keyboard, the Dock and the trackpad deck.
+  // It is only as tall as its measured stack needs: claiming the whole edge
+  // would leave the Display card no safe side on a portrait window.
+  const x = safeRight - RAIL_EDGE - RAIL_COLUMN_WIDTH;
+  let top = safeArea.top + RAIL_EDGE;
+  let columnBottom = Math.min(safeBottom, keyboardTop) - RAIL_EDGE;
+  // Any overlap with the trackpad deck, partial included, is excluded.
+  const deck = input.inputDeck ?? null;
+  const deckOverlapsX = deck !== null && deck.x < x + RAIL_COLUMN_WIDTH && x < deck.x + deck.width;
+  if (deck !== null && deckOverlapsX && deck.y + deck.height > top && deck.y < columnBottom) {
+    if (deck.y + deck.height - top < columnBottom - deck.y) top = deck.y + deck.height + RAIL_GAP;
+    else columnBottom = deck.y - RAIL_GAP;
   }
-  // The caller enforces Android's 48 dp minimum; the model accepts iOS's 44.
+  if (intersects({ x, y: top, width: RAIL_COLUMN_WIDTH, height: columnBottom - top }, dock)) {
+    columnBottom = Math.min(columnBottom, dock.y - RAIL_GAP);
+  }
+  const columnHeight = Math.max(0, columnBottom - top);
+  const columnNeeds = Math.max(height, capsule.columnHeight ?? height);
+  if (x >= safeLeft && columnHeight >= columnNeeds + RAIL_EDGE) {
+    return {
+      kind: "rail",
+      slot: "right",
+      column: true,
+      rect: { x, y: top, width: RAIL_COLUMN_WIDTH, height: columnNeeds + RAIL_EDGE },
+    };
+  }
+
+  // Last resort: the 48 dp handle at the same right edge, kept off the Dock
+  // and the trackpad deck. The caller enforces Android's 48 dp minimum; the
+  // model accepts iOS's 44.
   const tuckSize = Math.max(1, input.tuckSize ?? RAIL_TUCK_SIZE);
-  let tuckX = Math.max(
-    safeArea.left + RAIL_EDGE,
-    window.width - safeArea.right - RAIL_EDGE - tuckSize,
-  );
-  if (hinge !== null && hinge.orientation === "vertical") {
-    const creaseLeft = hinge.rect.x - RAIL_GAP;
-    const creaseRight = hinge.rect.x + hinge.rect.width + RAIL_GAP;
-    if (tuckX < creaseRight && creaseLeft < tuckX + tuckSize) {
-      const leftRoom = creaseLeft - (safeArea.left + RAIL_EDGE);
-      const rightRoom = window.width - safeArea.right - RAIL_EDGE - creaseRight;
-      tuckX =
-        rightRoom >= leftRoom
-          ? creaseRight
-          : Math.max(safeArea.left + RAIL_EDGE, creaseLeft - tuckSize);
-    }
-  }
+  const tuckX = Math.max(safeLeft + RAIL_EDGE, safeRight - RAIL_EDGE - tuckSize);
   let tuckY = Math.max(safeArea.top + RAIL_EDGE, Math.min(keyboardTop, safeBottom) - 12 - tuckSize);
   const blockedRects: Array<MirrorRect | null> = [dock, input.inputDeck ?? null];
-  if (hinge !== null && hinge.orientation === "horizontal") {
-    blockedRects.push({
-      x: 0,
-      y: hinge.rect.y - RAIL_GAP,
-      width: window.width,
-      height: hinge.rect.height + 2 * RAIL_GAP,
-    });
-  }
-  // The handle keeps out of the Dock zone, the trackpad deck and the crease.
   for (const blocked of blockedRects) {
     if (blocked === null) continue;
     const handle = { x: tuckX, y: tuckY, width: tuckSize, height: tuckSize };
