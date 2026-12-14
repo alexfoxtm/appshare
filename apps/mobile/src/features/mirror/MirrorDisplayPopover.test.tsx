@@ -108,6 +108,7 @@ const native = vi.hoisted(() => ({
 const captured = vi.hoisted(() => ({
   presses: new WeakMap<HTMLButtonElement, () => void>(),
   longPresses: new WeakMap<HTMLButtonElement, () => void>(),
+  accessibilityAction: new WeakMap<HTMLButtonElement, (actionName: string) => void>(),
   confirm: vi.fn(),
   dismiss: vi.fn<(onClose: () => void) => void>(),
   focus: vi.fn(),
@@ -248,6 +249,7 @@ vi.mock("react-native", () => {
     BackHandler: { addEventListener: () => ({ remove() {} }) },
     useWindowDimensions: () => ({ ...environment.window, fontScale: 1 }),
     Pressable: ({
+      accessibilityActions,
       accessibilityHint,
       accessibilityLabel,
       accessibilityRole,
@@ -255,11 +257,13 @@ vi.mock("react-native", () => {
       ref,
       children,
       disabled,
+      onAccessibilityAction,
       onPress,
       onLongPress,
       style,
       testID,
     }: {
+      accessibilityActions?: readonly { name: string; label?: string }[];
       accessibilityHint?: string;
       accessibilityLabel?: string;
       accessibilityRole?: string;
@@ -272,6 +276,7 @@ vi.mock("react-native", () => {
       ref?: RefObject<unknown>;
       children?: ReactNode | (() => ReactNode);
       disabled?: boolean;
+      onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void;
       onPress?: () => void;
       onLongPress?: () => void;
       style?: unknown;
@@ -279,11 +284,18 @@ vi.mock("react-native", () => {
     }) => (
       <button
         data-testid={testID}
+        data-accessibility-actions={
+          accessibilityActions ? JSON.stringify(accessibilityActions) : undefined
+        }
         style={domStyles.toDom(style) as CSSProperties | undefined}
         ref={(node) => {
           if (ref) ref.current = node && { measureInWindow: captured.measure };
           if (node && onPress) captured.presses.set(node, onPress);
           if (node && onLongPress) captured.longPresses.set(node, onLongPress);
+          if (node && onAccessibilityAction)
+            captured.accessibilityAction.set(node, (actionName) =>
+              onAccessibilityAction({ nativeEvent: { actionName } }),
+            );
         }}
         role={accessibilityRole}
         aria-label={accessibilityLabel}
@@ -528,11 +540,25 @@ async function openPopover(options: PopoverEnvironment = {}) {
       if (!handler) throw new Error(`No long press on ${label}`);
       handler();
     });
+  const actions = (label: string) => {
+    const node = button(label);
+    return node?.dataset.accessibilityActions
+      ? (JSON.parse(node.dataset.accessibilityActions) as { name: string; label?: string }[])
+      : [];
+  };
+  const accessibilityAction = (label: string, actionName: string) =>
+    act(async () => {
+      const handler = button(label) ? captured.accessibilityAction.get(button(label)!) : undefined;
+      if (!handler) throw new Error(`No accessibility action on ${label}`);
+      handler(actionName);
+    });
   if (options.openDisplay !== false) await press("Open display options");
   return {
     button,
     press,
     longPress,
+    actions,
+    accessibilityAction,
     async rerender() {
       await act(async () => root.render(stage()));
     },
@@ -1383,9 +1409,8 @@ it("keeps the handle in a compact landscape pane where the IME leaves no chip of
   try {
     // 844x390, safe bottom 20, IME 335: the keyboard top is y55. Safe top 0
     // puts the tuck handle at y8-56, so the revealed column above it is zero
-    // high. No chip fits there - the Keyboard/Hide chip is absent by
-    // measurement, and the 48x48 handle is the accessible fallback instead of
-    // a zero-height control surface.
+    // high. No chip fits there, so the 48x48 handle is the accessible fallback
+    // instead of a zero-height control surface.
     await using ui = await openPopover({
       openDisplay: false,
       window: { width: 844, height: 390 },
@@ -1447,6 +1472,32 @@ it("long-presses the tucked handle into the exit surface and never on a plain ta
   }
 });
 
+it("exposes the tucked handle's More actions accessibility action into the same exit surface", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  try {
+    await using ui = await openPopover({ openDisplay: false });
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("Show controls")).not.toBeNull();
+
+    // The handle names the action assistive users can invoke; an action it
+    // does not own is ignored.
+    expect(ui.actions("Show controls")).toEqual([{ name: "longpress", label: "More actions" }]);
+    await ui.accessibilityAction("Show controls", "activate");
+    expect(ui.button("Back")).toBeNull();
+
+    // Invoking longpress is the long-press path: the exit surface opens with
+    // Disconnect and Back.
+    await ui.accessibilityAction("Show controls", "longpress");
+    expect(ui.button("Back")).not.toBeNull();
+    expect(ui.button("Disconnect")).not.toBeNull();
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
 it("keeps Disconnect and Back on the exit surface where no capsule fits", async () => {
   keyboard.visible = true;
   keyboard.height = 335;
@@ -1494,6 +1545,41 @@ it("keeps the Disconnect confirmation on the exit surface and tears down only on
       destructive: true,
     });
     // Opening the confirmation ends nothing by itself.
+    expect(native.stopSharingRoute).not.toHaveBeenCalled();
+    expect(native.disconnectRoute).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => request.onConfirm());
+    expect(native.stopSharingRoute).toHaveBeenCalledWith("fixture-owner");
+    expect(native.disconnectRoute).toHaveBeenCalledWith("fixture-owner");
+    expect(onClose).toHaveBeenCalledOnce();
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
+it("keeps Disconnect reachable from the action-opened exit and behind its confirmation", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  const onClose = vi.fn();
+  try {
+    await using ui = await openPopover({ openDisplay: false, onClose });
+    await act(async () => vi.advanceTimersByTime(5_000));
+    await ui.accessibilityAction("Show controls", "longpress");
+
+    // Reachable and enabled: the action path draws the same row.
+    expect(ui.button("Disconnect")?.disabled).toBe(false);
+    await ui.press("Disconnect");
+    expect(captured.confirm).toHaveBeenCalledOnce();
+    const request = captured.confirm.mock.lastCall![0];
+    expect(request).toMatchObject({
+      title: "Disconnect from this Mac?",
+      confirmText: "Disconnect",
+      destructive: true,
+    });
+    // Asking ends nothing by itself.
     expect(native.stopSharingRoute).not.toHaveBeenCalled();
     expect(native.disconnectRoute).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
@@ -1997,6 +2083,26 @@ it("keeps the key row out of the Display card until control is active", async ()
   expect(ui.button("Return key")).toBeNull();
 });
 
+it("names every key row button in the mounted Display card", async () => {
+  await using ui = await openPopover();
+  await startSharedControl(ui);
+  await ui.press("Open display options");
+  const row = ui.container.querySelector<HTMLElement>('[role="toolbar"][aria-label="Key row"]');
+  expect(row).not.toBeNull();
+  // Each key keeps its full accessible name over the short glyph face.
+  expect(
+    [...row!.querySelectorAll("button")].map((button) => button.getAttribute("aria-label")),
+  ).toEqual([
+    "Escape key",
+    "Tab key",
+    "Arrow left key",
+    "Arrow down key",
+    "Arrow up key",
+    "Arrow right key",
+    "Return key",
+  ]);
+});
+
 it("sends each key row usage through the HID key path and never asks for control", async () => {
   await using ui = await openPopover();
   await startSharedControl(ui);
@@ -2124,12 +2230,10 @@ it("keeps the 39 pt case explicit: the handle stays the surface and no chip is i
     insets: { top: 0, bottom: 0, left: 0, right: 0 },
   });
   await startSharedControl(ui);
-  // 390 - 335 = 55 pt of strip above the IME. The sheet keeps 8 pt off the
-  // IME, leaving 39 pt: below the 48 pt shared gate and below the 56 pt
-  // capsule row. Dropping that margin would give 47 pt - enough for an iOS
-  // 44 target, not Android's 48, and still short of the capsule row - so no
-  // external safe surface is adopted. OPEN CASE: with a target that cannot
-  // fit, the handle remains the whole reachable control.
+  // 390 - 335 = 55 pt of strip above the IME; the sheet keeps 8 pt off it,
+  // leaving 39 pt: below the 48 pt shared gate and the 56 pt capsule row.
+  // Dropping that margin gives 47 pt - enough for iOS 44, not Android 48 - so
+  // no external safe surface is adopted. OPEN CASE: the handle stays the control.
   keyboard.visible = true;
   keyboard.height = 335;
   try {
