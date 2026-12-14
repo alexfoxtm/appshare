@@ -19,17 +19,21 @@ import Foundation
 // - the settle is the gesture factor against the frozen base (low band only),
 //   not the absolute cover snap;
 // - matching shapes collapse the Fill floor onto Fit;
-// - consecutive strokes freeze whatever base the switch left.
+// - consecutive strokes freeze whatever base the switch left;
+// - off-centre focal points with a real pan lock the anchor math and the
+//   clamp-before-anchor order, including a stale start below the floor;
+// - the pure commands and resolver the view delegates to are checked by
+//   value, not by token.
 //
 // The view is a UIKit/ExpoModulesCore subclass and cannot be instantiated by
-// an offline swiftc probe, so the view half is covered the way
-// MirrorPinchTransformProbe does it: the real pure stroke and settle above,
-// plus audits of the exact view functions that freeze the base, floor commands
-// and resizes, and report the mode.
+// an offline swiftc probe, so its wiring is audited in the source, the way
+// MirrorPinchTransformProbe does it.
 
 @main
 private struct MirrorBaseScaleProbe {
   private static let pane = MirrorGeometry.Size(width: 400, height: 800)
+  /// Square to the pane: cover 1, both pan limits grow with the zoom.
+  private static let square = MirrorGeometry.Size(width: 400, height: 800)
   /// Wide picture: cover 3.2, ceiling 16.
   private static let wide = MirrorGeometry.Size(width: 1440, height: 900)
   private static let cover = MirrorGeometry.coverZoom(pane: pane, picture: wide)
@@ -43,6 +47,10 @@ private struct MirrorBaseScaleProbe {
     theSettleRestsAtTheBaseInsideTheLowBandAndStaysOtherwise()
     matchingShapesCollapseTheFillFloorOntoFit()
     consecutiveStrokesFreezeWhateverBaseTheSwitchLeft()
+    theBaseFloorIsTheMode()
+    offCentreFocalPointsKeepTheAnchor()
+    theFloorClampsBeforeTheAnchorMath()
+    aStaleStartBelowTheFloorClampsUp()
     theViewFreezesItsBaseIntoEveryStroke()
     theViewSettlesTheGestureFactorAgainstTheBase()
     theViewFloorsCommandsAndResizesAtTheBase()
@@ -51,7 +59,7 @@ private struct MirrorBaseScaleProbe {
     theViewDrawsFillThroughTheCoverRule()
     print(
       "PASS mirror base scale: Fill floors at cover, Fit crossing keeps Fit, "
-        + "factor settle, re-derive, degenerate, cover rect")
+        + "factor settle, re-derive, off-centre anchor, degenerate, cover rect")
   }
 
   // MARK: - Expectations
@@ -73,6 +81,7 @@ private struct MirrorBaseScaleProbe {
     startZoom: Double,
     spacing: Double = 100,
     at: MirrorGeometry.Point? = nil,
+    pan: MirrorGeometry.Point = .zero,
     picture: MirrorGeometry.Size? = nil,
     view: MirrorGeometry.Size? = nil
   ) -> MirrorPinchStroke {
@@ -82,7 +91,28 @@ private struct MirrorBaseScaleProbe {
       pane: view, picture: picture,
       ceiling: MirrorGeometry.maxZoom(
         coverZoom: MirrorGeometry.coverZoom(pane: view, picture: picture)),
-      startZoom: startZoom, startPan: .zero, spacing: spacing, mid: at ?? mid, base: base)
+      startZoom: startZoom, startPan: pan, spacing: spacing, mid: at ?? mid, base: base)
+  }
+
+  /// The documented one-step anchor formula, independent of the stroke:
+  /// `next` is given, so the probe decides the ratio the contract requires.
+  private static func anchored(
+    zoom: Double, pan: MirrorGeometry.Point, next: Double,
+    from: MirrorGeometry.Point, to: MirrorGeometry.Point,
+    picture: MirrorGeometry.Size? = nil
+  ) -> (zoom: Double, pan: MirrorGeometry.Point) {
+    let picture = picture ?? wide
+    let ratio = next / zoom
+    let cx = pane.width / 2
+    let cy = pane.height / 2
+    let raw = MirrorGeometry.Point(
+      x: to.x - cx - (from.x - cx - pan.x) * ratio,
+      y: to.y - cy - (from.y - cy - pan.y) * ratio)
+    let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
+    return (
+      next,
+      MirrorGeometry.clampPan(
+        raw, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: next)))
   }
 
   // MARK: - A Fill stroke floors at the cover and stays Fill
@@ -199,9 +229,8 @@ private struct MirrorBaseScaleProbe {
   private static func matchingShapesCollapseTheFillFloorOntoFit() {
     // Same shape as the pane: the cover is 1, so a Fill stroke floors where a
     // Fit one does. No mode can report fit and cover apart from the tie.
-    let same = MirrorGeometry.Size(width: 400, height: 800)
-    let fill = stroke(.fill, startZoom: 1.0, picture: same)
-    expectClose(MirrorGeometry.coverZoom(pane: pane, picture: same), 1.0, 0, "same shape covers at 1")
+    let fill = stroke(.fill, startZoom: 1.0, picture: square)
+    expectClose(MirrorGeometry.coverZoom(pane: pane, picture: square), 1.0, 0, "same shape covers at 1")
     expectClose(fill.floor, 1.0, 0, "the Fill floor collapses onto Fit")
     expect(fill.sample(spacing: 40, mid: mid), "the sample applies")
     expectClose(fill.zoom, MirrorGeometry.minZoom, 0, "the tie reads zoom 1")
@@ -223,10 +252,122 @@ private struct MirrorBaseScaleProbe {
     expect(second.base == .fill, "the second stroke freezes the switch's base")
   }
 
+  // MARK: - The base floor is the mode
+
+  private static func theBaseFloorIsTheMode() {
+    expectClose(MirrorBaseScale.fit.floor(pane: pane, picture: wide), 1, 0, "Fit floors at 1")
+    expectClose(
+      MirrorBaseScale.fill.floor(pane: pane, picture: wide), cover, 0, "Fill floors at the cover")
+    expectClose(
+      MirrorBaseScale.fill.floor(pane: pane, picture: nil), 1, 0, "no picture floors at 1")
+    expectClose(
+      MirrorBaseScale.fill.floor(pane: .zero, picture: wide), 1, 0,
+      "an undrawable pane floors at 1")
+  }
+
+  // MARK: - Off-centre focal points with a real pan
+
+  private static func offCentreFocalPointsKeepTheAnchor() {
+    // Both bases start well above their floor so both pan limits are
+    // positive: an off-centre midpoint with a non-zero pan can actually hold.
+    // A centre focal with zero pan would pass for any ratio.
+    let cases: [(base: MirrorBaseScale, picture: MirrorGeometry.Size, zoom: Double, pan: MirrorGeometry.Point)] = [
+      (.fit, square, 2, MirrorGeometry.Point(x: 30, y: -40)),
+      (.fill, wide, cover * 2, MirrorGeometry.Point(x: 120, y: 60)),
+    ]
+    for test in cases {
+      let start = MirrorGeometry.Point(x: 120, y: 260)
+      let stroke = MirrorPinchStroke(
+        pane: pane, picture: test.picture,
+        ceiling: MirrorGeometry.maxZoom(
+          coverZoom: MirrorGeometry.coverZoom(pane: pane, picture: test.picture)),
+        startZoom: test.zoom, startPan: test.pan, spacing: 80, mid: start, base: test.base)
+      var spacing = 80.0
+      var from = start
+      var anchoredSamples = 0
+      for index in 0..<30 {
+        spacing *= index % 2 == 0 ? 1.06 : 0.94
+        let to = MirrorGeometry.Point(
+          x: min(max(from.x + (index % 2 == 0 ? 18 : -12), 0), pane.width),
+          y: min(max(from.y + (index % 3 == 0 ? 14 : -9), 0), pane.height))
+        let beforeZoom = stroke.zoom
+        let beforePan = stroke.pan
+        expect(stroke.sample(spacing: spacing, mid: to), "the off-centre sample applies")
+        expect(stroke.base == test.base, "the gesture never toggles the base")
+        let fitted = MirrorGeometry.fittedSize(pane: pane, picture: test.picture)
+        let limit = MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: stroke.zoom)
+        guard abs(stroke.pan.x) < limit.x - 1e-9, abs(stroke.pan.y) < limit.y - 1e-9,
+          let fraction = MirrorGeometry.frameFraction(
+            point: from, pane: pane, picture: test.picture, zoom: beforeZoom, pan: beforePan)
+        else {
+          from = to
+          continue
+        }
+        anchoredSamples += 1
+        let drawnWidth = fitted.width * stroke.zoom
+        let drawnHeight = fitted.height * stroke.zoom
+        let left = pane.width / 2 - drawnWidth / 2 + stroke.pan.x
+        let top = pane.height / 2 - drawnHeight / 2 + stroke.pan.y
+        expectClose(left + fraction.x * drawnWidth, to.x, 1e-6, "off-centre anchor x")
+        expectClose(top + fraction.y * drawnHeight, to.y, 1e-6, "off-centre anchor y")
+        from = to
+      }
+      expect(anchoredSamples > 10, "most \(test.base) samples compare unclamped")
+    }
+  }
+
+  // MARK: - The floor clamps before the anchor math
+
+  private static func theFloorClampsBeforeTheAnchorMath() {
+    // At the Fill floor, pulling in must compute the pan with ratio 1: the old
+    // order clamped the zoom afterwards and committed the pan of the rejected
+    // zoom. The midpoint moves, so the pan is not trivially zero.
+    let from = MirrorGeometry.Point(x: 140, y: 300)
+    let to = MirrorGeometry.Point(x: 175, y: 340)
+    let startPan = MirrorGeometry.Point(x: 100, y: 0)
+    let stroke = MirrorPinchStroke(
+      pane: pane, picture: wide, ceiling: ceiling,
+      startZoom: cover, startPan: startPan, spacing: 120, mid: from, base: .fill)
+    expect(stroke.sample(spacing: 100, mid: to), "the pull-in applies")
+    expectClose(stroke.zoom, cover, 0, "the sample stays on the floor")
+    let accepted = anchored(zoom: cover, pan: startPan, next: cover, from: from, to: to)
+    expectClose(stroke.pan.x, accepted.pan.x, 1e-12, "the pan is anchored at ratio 1 x")
+    expectClose(stroke.pan.y, accepted.pan.y, 1e-12, "the pan is anchored at ratio 1 y")
+    expect(abs(accepted.pan.x - startPan.x) > 1e-3, "the moved midpoint moves the pan")
+    // The rejected ratio would have put the pan elsewhere: the case has teeth.
+    let rejected = anchored(
+      zoom: cover, pan: startPan, next: cover * (100.0 / 120.0), from: from, to: to)
+    expect(abs(rejected.pan.x - stroke.pan.x) > 1e-6, "the rejected ratio is not committed")
+  }
+
+  // MARK: - A stale start below the floor
+
+  private static func aStaleStartBelowTheFloorClampsUp() {
+    // Unreachable from the view (a stroke freezes the base the view already
+    // floored at), but the stroke contract matches Android's minScale: a
+    // direct start below the floor clamps on the first sample.
+    let from = MirrorGeometry.Point(x: 150, y: 300)
+    let to = MirrorGeometry.Point(x: 260, y: 420)
+    let startPan = MirrorGeometry.Point(x: 30, y: -20)
+    let stale = MirrorPinchStroke(
+      pane: pane, picture: wide, ceiling: ceiling,
+      startZoom: MirrorGeometry.minZoom, startPan: startPan,
+      spacing: 100, mid: from, base: .fill)
+    expect(stale.sample(spacing: 100, mid: to), "the first sample applies")
+    expectClose(stale.zoom, cover, 0, "the first sample clamps up to the cover")
+    let expected = anchored(
+      zoom: MirrorGeometry.minZoom, pan: startPan, next: cover, from: from, to: to)
+    expectClose(stale.pan.x, expected.pan.x, 1e-12, "the pan is anchored at the accepted scale x")
+    expectClose(stale.pan.y, expected.pan.y, 1e-12, "the pan is anchored at the accepted scale y")
+    expect(stale.pan.x > 0, "the stale pan is not silently centred")
+    expect(stale.base == .fill, "the base stays Fill")
+  }
+
   // MARK: - The view's contract (source audit)
 
   // The view is a UIKit/ExpoModulesCore subclass and cannot be instantiated by
-  // an offline swiftc probe, so the exact wiring is audited in its source.
+  // an offline swiftc probe. The pure helpers above carry the values; the
+  // audits below only pin that the view delegates to them.
 
   private static func moduleRoot() -> URL {
     URL(fileURLWithPath: #filePath)
@@ -272,26 +413,94 @@ private struct MirrorBaseScaleProbe {
   }
 
   private static func theViewFloorsCommandsAndResizesAtTheBase() {
+    // Values first: a Fill drawing under the NEW cover resolves at it.
+    let oldPane = MirrorGeometry.Size(width: 400, height: 800)
+    let newPane = MirrorGeometry.Size(width: 200, height: 800)
+    let oldCover = MirrorGeometry.coverZoom(pane: oldPane, picture: wide)
+    let newCover = MirrorGeometry.coverZoom(pane: newPane, picture: wide)
+    expectClose(oldCover, 3.2, 1e-12, "the old pane covers at 3.2")
+    expectClose(newCover, 6.4, 1e-12, "the new pane covers at 6.4")
+    let under = 4.8
+    let resolved = MirrorBaseScale.fill.resolvedGeometry(
+      zoom: under, pan: MirrorGeometry.Point(x: 10_000, y: 0),
+      pane: newPane, picture: wide, oldCover: oldCover, oldPane: oldPane)
+    expectClose(resolved.zoom, newCover, 0, "a Fill zoom under the new cover resolves at it")
+    let fitted = MirrorGeometry.fittedSize(pane: newPane, picture: wide)
+    let limits = MirrorGeometry.panLimits(pane: newPane, fitted: fitted, zoom: newCover)
+    expect(abs(resolved.pan.x) <= limits.x + 1e-12, "the pan is held to the new limits")
+    expect(abs(resolved.pan.x) < 10_000, "the stale pan is not kept")
+    // The same zoom on a Fit base keeps its value: the floor is the base.
+    let fit = MirrorBaseScale.fit.resolvedGeometry(
+      zoom: under, pan: .zero,
+      pane: newPane, picture: wide, oldCover: oldCover, oldPane: oldPane)
+    expectClose(fit.zoom, under, 0, "a Fit drawing keeps its zoom")
+    // A stale fit zoom on Fill resolves at the cover too.
+    let stale = MirrorBaseScale.fill.resolvedGeometry(
+      zoom: MirrorGeometry.minZoom, pan: .zero,
+      pane: newPane, picture: wide, oldCover: oldCover, oldPane: oldPane)
+    expectClose(stale.zoom, newCover, 0, "a stale fit zoom resolves at the new cover")
+    expect(stale.pan.x == 0 && stale.pan.y == 0, "the stale fit pan stays centred")
+    // Above the new cover the value stays.
+    let above = MirrorBaseScale.fill.resolvedGeometry(
+      zoom: newCover * 1.5, pan: .zero,
+      pane: newPane, picture: wide, oldCover: oldCover, oldPane: oldPane)
+    expectClose(above.zoom, newCover * 1.5, 1e-12, "a Fill zoom above the cover stays")
+    // The sitting cover retargets, and the pan scales with the pane.
+    let retarget = MirrorBaseScale.fill.resolvedGeometry(
+      zoom: oldCover, pan: .zero,
+      pane: newPane, picture: wide, oldCover: oldCover, oldPane: oldPane)
+    expectClose(retarget.zoom, newCover, 0, "a sitting cover retargets")
+    let scaled = MirrorBaseScale.fit.resolvedGeometry(
+      zoom: 10, pan: MirrorGeometry.Point(x: 100, y: 50),
+      pane: newPane, picture: wide, oldCover: oldCover, oldPane: oldPane)
+    expectClose(scaled.pan.x, 50, 1e-12, "the pan scales with the pane x")
+    expectClose(scaled.pan.y, 50, 1e-12, "the pan scales with the pane y")
+    // The view delegates to the resolver and floors commands at the base.
     let view = source("ios/AppShareMirrorView.swift")
     expect(
       memberBody(view, "func setZoom(").contains("baseFloor"),
       "setZoom must floor at the base, or a command from Fill would go under the cover")
     expect(
-      memberBody(view, "private func resolveGeometry(").contains("MirrorBaseScale.fill"),
-      "a resize must re-derive a Fill drawing at the new cover, or a fold would leave it under it")
+      memberBody(view, "private func resolveGeometry(").contains("base.resolvedGeometry("),
+      "a resize must resolve through the base, or a fold would leave Fill under the cover")
   }
 
   private static func theViewMovesTheBaseOnlyThroughTheSwitchAndNewShares() {
+    // Values first: each command's base and zoom on a drawable picture.
+    let fit = MirrorBaseCommand.fit.applied(pane: pane, picture: wide)
+    expect(fit.base == .fit, "fit() selects Fit")
+    expectClose(fit.zoom, MirrorGeometry.minZoom, 0, "fit() draws at zoom 1")
+    let fill = MirrorBaseCommand.fill.applied(pane: pane, picture: wide)
+    expect(fill.base == .fill, "fill() selects Fill")
+    expectClose(fill.zoom, cover, 0, "fill() draws at the cover")
+    // A window share ignores startAt; a screen share reads it.
+    for startAt in ["fit", "cover"] {
+      let window = MirrorBaseCommand.firstFrame(isWindowShare: true, startAt: startAt)
+        .applied(pane: pane, picture: wide)
+      expect(window.base == .fit, "a window share starts at Fit for startAt \(startAt)")
+      expectClose(window.zoom, MirrorGeometry.minZoom, 0, "a window share starts at zoom 1")
+    }
+    for startAt in ["fit", "cover"] {
+      let screen = MirrorBaseCommand.firstFrame(isWindowShare: false, startAt: startAt)
+        .applied(pane: pane, picture: wide)
+      expect(
+        screen.base == (startAt == "fit" ? MirrorBaseScale.fit : .fill),
+        "a screen share follows \(startAt)")
+      expectClose(
+        screen.zoom, startAt == "fit" ? MirrorGeometry.minZoom : cover, 0,
+        "a screen share starts at the \(startAt) zoom")
+    }
+    // The view runs exactly these commands at the three move sites.
     let view = source("ios/AppShareMirrorView.swift")
     expect(
-      memberBody(view, "func fit(").contains("MirrorBaseScale.fit"),
-      "fit() moves the base to Fit")
+      memberBody(view, "func fit(").contains("MirrorBaseCommand.fit"),
+      "fit() must run the switch command")
     expect(
-      memberBody(view, "func fill(").contains("MirrorBaseScale.fill"),
-      "fill() moves the base to Fill")
+      memberBody(view, "func fill(").contains("MirrorBaseCommand.fill"),
+      "fill() must run the switch command")
     expect(
-      memberBody(view, "private func applyFirstFrame(").contains("MirrorBaseScale.fill"),
-      "a cover start moves the base to Fill")
+      memberBody(view, "private func applyFirstFrame(").contains("MirrorBaseCommand.firstFrame"),
+      "a first frame must run the share-start command")
   }
 
   private static func theViewReportsTheModeNotAnEqualityOfNumbers() {

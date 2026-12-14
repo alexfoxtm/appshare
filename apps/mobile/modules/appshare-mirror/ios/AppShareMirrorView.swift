@@ -229,7 +229,7 @@ final class AppShareMirrorView: ExpoView {
   /// drawing never drops under the cover - not from a pinch, a command or a
   /// resize - so it can never report fit.
   private var baseFloor: Double {
-    base == MirrorBaseScale.fill ? coverZoom : MirrorGeometry.minZoom
+    base.floor(pane: pane, picture: picture)
   }
 
   // MARK: - Attach
@@ -342,13 +342,11 @@ final class AppShareMirrorView: ExpoView {
       self.target = target
       // A window share always starts at fit and ignores `startAt`; a screen
       // share starts at `startAt`. Read once here, never on rotation (§5.5).
-      if target == .window || startAt == "fit" {
-        base = MirrorBaseScale.fit
-        zoom = MirrorGeometry.minZoom
-      } else {
-        base = MirrorBaseScale.fill
-        zoom = MirrorGeometry.coverZoom(pane: pane, picture: size)
-      }
+      let start = MirrorBaseCommand.firstFrame(
+        isWindowShare: target == .window, startAt: startAt
+      ).applied(pane: pane, picture: size)
+      base = start.base
+      zoom = start.zoom
       lastDrawable = LastDrawable(pane: pane, cover: MirrorGeometry.coverZoom(pane: pane, picture: size))
       pan = .zero
       gesture = "idle"
@@ -576,8 +574,9 @@ final class AppShareMirrorView: ExpoView {
   func fit(animated: Bool) -> [String: Any] {
     guard activeTouches.isEmpty, let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture)
     else { return currentViewport() }
-    base = MirrorBaseScale.fit
-    zoom = MirrorGeometry.minZoom
+    let next = MirrorBaseCommand.fit.applied(pane: pane, picture: picture)
+    base = next.base
+    zoom = next.zoom
     pan = .zero
     gesture = "idle"
     sendViewportChange()
@@ -631,9 +630,9 @@ final class AppShareMirrorView: ExpoView {
     }
     // The base moves to Fill: a base change establishes a new reference, it
     // does not recentre - the pan stays anchored at the pane centre.
-    base = MirrorBaseScale.fill
-    let cover = MirrorGeometry.coverZoom(pane: pane, picture: picture)
-    return try setZoom(cover, anchor: nil, animated: animated)
+    let next = MirrorBaseCommand.fill.applied(pane: pane, picture: picture)
+    base = next.base
+    return try setZoom(next.zoom, anchor: nil, animated: animated)
   }
 
   func zoomBy(_ factor: Double, anchor: MirrorGeometry.Point?, animated: Bool) throws -> [String: Any] {
@@ -761,44 +760,16 @@ final class AppShareMirrorView: ExpoView {
     lastDrawable = LastDrawable(pane: pane, cover: MirrorGeometry.coverZoom(pane: pane, picture: picture))
   }
 
-  /// §5.5 for a new pane, a new picture, or both. Fit first: a view at zoom
-  /// 1 stays fitted, even when the shapes matched and zoom 1 was also the
-  /// cover. Cover only from above fit. Anything else keeps its value, held
-  /// to the new range. The pan scales with the pane and is held to the new
-  /// limits. The base is the floor throughout: a Fill drawing never drops
-  /// under the new cover, whatever the resize, so a Fill view cannot come
-  /// back reporting fit.
+  /// §5.5 for a new pane, a new picture, or both. The pure resolver owns the
+  /// order and the base floor; this method only feeds it this view's state.
   private func resolveGeometry(
     zoom: Double, pan: MirrorGeometry.Point,
     pane: MirrorGeometry.Size, picture: MirrorGeometry.Size,
     oldCover: Double?, oldPane: MirrorGeometry.Size
   ) -> (zoom: Double, pan: MirrorGeometry.Point) {
-    let cover = MirrorGeometry.coverZoom(pane: pane, picture: picture)
-    let ceiling = MirrorGeometry.maxZoom(coverZoom: cover)
-    let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
-    let scaleX = oldPane.width > 0 ? pane.width / oldPane.width : 1
-    let scaleY = oldPane.height > 0 ? pane.height / oldPane.height : 1
-    let scaled = MirrorGeometry.Point(x: pan.x * scaleX, y: pan.y * scaleY)
-    let raw: (zoom: Double, pan: MirrorGeometry.Point)
-    if zoom == MirrorGeometry.minZoom {
-      raw = (MirrorGeometry.minZoom, .zero)
-    } else if let oldCover, zoom == oldCover {
-      raw = (cover, MirrorGeometry.clampPan(
-        scaled, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: cover)))
-    } else {
-      let kept = MirrorGeometry.clampZoom(zoom, maxZoom: ceiling)
-      raw = kept == MirrorGeometry.minZoom
-        ? (kept, .zero)
-        : (kept, MirrorGeometry.clampPan(
-          scaled, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: kept)))
-    }
-    // The base is the floor: a Fill base retargets whatever the zoom reads,
-    // even a stale fit, up to the new cover.
-    if base == MirrorBaseScale.fill, raw.zoom < cover {
-      return (cover, MirrorGeometry.clampPan(
-        raw.pan, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: cover)))
-    }
-    return raw
+    base.resolvedGeometry(
+      zoom: zoom, pan: pan, pane: pane, picture: picture,
+      oldCover: oldCover, oldPane: oldPane)
   }
 
   // MARK: - Mouse and trackpad
