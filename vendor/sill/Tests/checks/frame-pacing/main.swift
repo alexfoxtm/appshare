@@ -90,6 +90,30 @@ check(FramePacing.requestDue(now: 2, lastRequest: 0, lastKeyframe: 0, besideHeal
 check(!FramePacing.requestDue(now: 4, lastRequest: 0, lastKeyframe: 1, besideHealthyHome: true), "protect healthy peer after periodic key")
 check(FramePacing.requestDue(now: 5, lastRequest: 0, lastKeyframe: 1, besideHealthyHome: true), "request due after four seconds")
 
+// Sill's HomePacing.Requests: one keyframe serves every home viewer that waits for one.
+var requests = FramePacing.Requests()
+check(requests.due(now: 0), "the first home request is not spaced")
+requests.recordRequest(now: 10)
+check(!requests.due(now: 10.249, oneOff: true) && requests.due(now: 10.25, oneOff: true),
+      "back-to-back home requests are at least 0.25 s apart")
+requests.recordKeyframe(now: 10.3)
+check(!requests.due(now: 11.3, otherHomeKeyframeInFlight: true, oneOff: true)
+      && requests.due(now: 11.3, otherHomeKeyframeInFlight: false, oneOff: true)
+      && !requests.due(now: 14.299, otherHomeKeyframeInFlight: true, oneOff: true)
+      && requests.due(now: 14.3, otherHomeKeyframeInFlight: true, oneOff: true),
+      "a request waits for another home viewer's keyframe, but not without end")
+requests.recordRequest(now: 20)
+check(!requests.due(now: 21.99) && requests.due(now: 22), "a repeat keeps its 2 s")
+requests.recordKeyframe(now: 30)
+requests.recordRequest(now: 30)
+check(!requests.due(now: 33.99, besideCalm: true) && requests.due(now: 34, besideCalm: true),
+      "beside a calm home viewer a request keeps its 4 s")
+requests.recordRequest(now: 40)
+requests.recordKeyframe(now: 40)
+check(requests.due(now: 40.25, oneOff: true), "a one-off asks at the spacing, not the repeat")
+requests.reset()
+check(requests.due(now: 40.01), "a stream stop cancels the wait")
+
 for awayOrBackground in [false, true] {
     let limit: Double = awayOrBackground ? 30 : 10
     func eviction(_ connected: Double, bytes: Int = 0, age: Double = 0, drain: Double? = nil)
@@ -112,6 +136,18 @@ for _ in 0..<2048 { times.removeOldest() }
 check(times.oldest == 2048, "FIFO timestamps survive compaction")
 for _ in 2048..<3000 { times.removeOldest() }
 check(times.oldest == nil, "empty queue has no stale frame age")
+var lateTimes = FramePacing.FrameTimes()
+lateTimes.append(0, keyframe: true)
+lateTimes.append(0.5)
+lateTimes.append(0.6)
+lateTimes.removeOldest(at: 1.0)
+check(lateTimes.oldest == 0.5 && abs(lateTimes.lateWait(now: 1.9) - 0.9) < 0.000_001
+      && lateTimes.lateWait(now: 2.0) == 1.0,
+      "a follower's wait counts from when the keyframe ahead was taken")
+lateTimes.removeOldest(at: 1.5)
+check(abs(lateTimes.lateWait(now: 1.9) - 0.9) < 0.000_001, "taking a delta does not restart the late clock")
+lateTimes.removeOldest(at: 2.2)
+check(lateTimes.count == 0 && lateTimes.lateWait(now: 3) == 0, "an empty queue has no late wait")
 var credit = ViewerCredit(now: 100, away: true)
 check(!credit.fits(1, bitrate: 1_000_000) && credit.acknowledge(0, now: 100.2),
       "video credit starts only after the viewer confirms the offer")
@@ -346,6 +382,31 @@ follower = runningHome(at: 100)
 check(homeFrame(false, .init(bytes: 8_000, messages: 1, frames: 1, oldestWait: 1), at: 101, &follower)
       == .drop(askNow: false), "home deltas are late after a second")
 
+// D. The time cap: after the keyframe ahead was taken, a follower's wait is bounded from then
+// (Sill's HomePacing.homeLate), whatever the follower allowance.
+var cappedState = runningHome(at: 100)
+cappedState.lastLoss = 100
+let cappedBacklog = FramePacing.Backlog(bytes: 200_000, messages: 6, frames: 6, oldestWait: 1.5,
+                                       sinceKeyframe: 1.5, takenKeyframeBytes: largeKeyframe, keyframeTook: 1.9,
+                                       lateWait: 1.5)
+check(homeFrame(false, cappedBacklog, at: 100.4, &cappedState) == .drop(askNow: false),
+      "a follower waits no longer than the cap after its keyframe was taken")
+var uncappedState = runningHome(at: 100)
+uncappedState.lastLoss = 100
+var uncapped = cappedBacklog
+uncapped.lateWait = FramePacing.homeLate
+check(homeFrame(false, uncapped, at: 100.4, &uncappedState) == .send(parameterSets: false),
+      "the same frame within the cap still follows its keyframe")
+var normalState = runningHome(at: 100)
+check(homeFrame(false, .init(bytes: 8_000, messages: 1, frames: 1, oldestWait: 0.2, lateWait: 0.2), at: 100.2,
+                &normalState) == .send(parameterSets: false),
+      "an ordinary frame is unchanged by the cap")
+var inFlightState = runningHome(at: 100)
+var inFlightBacklog = behindKeyframe(400_000, wait: 1.5)
+inFlightBacklog.lateWait = 1.5
+check(homeFrame(false, inFlightBacklog, at: 100.4, &inFlightState) == .send(parameterSets: false),
+      "a keyframe still in flight keeps its followers' allowance")
+
 // C. One early repeat, for a one-off loss whose keyframe came before the queue had drained.
 let draining = FramePacing.Backlog(bytes: 60_000, messages: 2, frames: 2, oldestWait: 0.05)
 func legacyRetryDue(_ state: FramePacing.State, uptime: TimeInterval, backlog: FramePacing.Backlog = .init()) -> Bool {
@@ -534,7 +595,7 @@ final class HomeViewer {
             if message.sound { audioUnsent -= 1 } else { inflight -= 1 }
             if message.frame {
                 homeKeyframe.frameTaken(at: now)
-                frameTimes.removeOldest()
+                frameTimes.removeOldest(at: now)
                 lastFrameDrainAt = frameTimes.oldest == nil ? nil : now
             }
         }
@@ -567,8 +628,7 @@ final class HomeModel {
     var now = HomeModel.start
     var forced = true
     var sinceKey = 0
-    var lastHomeRequest = 0.0
-    var lastKeyframeAt = 0.0
+    var homeRequests = FramePacing.Requests()
     var requests = 0
 
     init(_ stream: HomeStream, _ viewers: [HomeViewer]) {
@@ -582,7 +642,8 @@ final class HomeModel {
                             homeKeyframeBytes: viewer.homeKeyframe.outstandingBytes,
                             framesBeforeHomeKeyframe: viewer.homeKeyframe.hasOlderFrames,
                             sinceKeyframe: viewer.homeKeyframe.takenAt.map { max(0, now - $0) },
-                            takenKeyframeBytes: viewer.homeKeyframe.takenBytes, keyframeTook: viewer.homeKeyframe.took)
+                            takenKeyframeBytes: viewer.homeKeyframe.takenBytes, keyframeTook: viewer.homeKeyframe.took,
+                            lateWait: viewer.frameTimes.lateWait(now: now))
     }
 
     func exceedsLimits(_ viewer: HomeViewer, adding bytes: Int = 0) -> Bool {
@@ -602,7 +663,7 @@ final class HomeModel {
         if frame {
             if key { viewer.homeKeyframe.sent(bytes: bytes, framesAhead: viewer.frameTimes.count, at: now) }
             if viewer.frameTimes.oldest == nil { viewer.lastFrameDrainAt = now }
-            viewer.frameTimes.append(now)
+            viewer.frameTimes.append(now, keyframe: key)
         }
         viewer.handed += Double(bytes)
         viewer.untaken.append(.init(end: viewer.handed, bytes: bytes, frame: frame, key: key, stamp: now))
@@ -619,7 +680,7 @@ final class HomeModel {
     }
 
     func note(_ viewer: HomeViewer) {
-        lastHomeRequest = now
+        homeRequests.recordRequest(now: now)
         viewer.pacing.requestedRecovery(uptime: now)
         requests += 1
     }
@@ -629,8 +690,9 @@ final class HomeModel {
         guard !viewer.evicted, viewer.pacing.recoveryRequestDue(uptime: now, early: early),
               FramePacing.readyToAsk(viewer.pacing, backlog: backlog) else { return false }
         let beside = viewers.contains { $0 !== viewer && !$0.evicted && FramePacing.calm($0.pacing, now: now) }
-        guard FramePacing.requestDue(now: now, lastRequest: lastHomeRequest, lastKeyframe: lastKeyframeAt,
-                                     besideHealthyHome: beside, early: early) else { return false }
+        let inFlight = viewers.contains { $0.homeKeyframe.outstandingBytes > 0 }
+        guard homeRequests.due(now: now, otherHomeKeyframeInFlight: inFlight,
+                               besideCalm: beside, oneOff: early) else { return false }
         note(viewer)
         return true
     }
@@ -682,7 +744,7 @@ final class HomeModel {
             if step % (steps / stream.fps) == 0 {
                 let key = forced || sinceKey >= Int(Double(stream.fps) * stream.gop)
                 if key { forced = false; sinceKey = 0 } else { sinceKey += 1 }
-                if key { lastKeyframeAt = now }
+                if key { homeRequests.recordKeyframe(now: now) }
                 var wantKeyframe = false
                 for viewer in viewers where !viewer.evicted {
                     if key { send(100, to: viewer) }

@@ -25,6 +25,20 @@ enum FramePacing {
     static let earlyRepeatDelay: TimeInterval = 0.25
     /// How many of those quick requests a one-off keeps after its first.
     static let quickRepeats = 1
+    /// The time cap: a frame that has waited this long after the keyframe ahead of it was taken
+    /// is late, and so is every frame behind it (`FrameTimes.lateWait`). Sill's `HomePacing.homeLate`.
+    static let homeLate: TimeInterval = 1
+    /// The least time between two home keyframe requests, across home viewers: one keyframe
+    /// serves every device that waits for one. Sill's `HomePacing.keyframeSpacing`.
+    static let keyframeSpacing: TimeInterval = 0.25
+    /// How long a request waits while another home viewer is still taking a keyframe.
+    /// Sill's `HomePacing.inFlightKeyframeWait`.
+    static let inFlightKeyframeWait: TimeInterval = 4
+    /// A home viewer that keeps losing frames asks at most this often. Sill's `repeatSpacing`.
+    static let repeatSpacing: TimeInterval = 2
+    /// Beside a home viewer that keeps up, and since the last keyframe of any kind: the encoder's
+    /// own interval. Sill's `calmSpacing`.
+    static let calmSpacing: TimeInterval = 4
 
     /// A quick round trip alone says little about downlink capacity. Above LAN RTT,
     /// keep at least the original picker grace even on a short-delay path.
@@ -124,6 +138,9 @@ enum FramePacing {
         var takenKeyframeBytes = 0
         var keyframeTook: TimeInterval = 0
         var homeFollowerHold = HomeFollowerHold()
+        /// How long the oldest frame not taken has waited, counted from when the keyframe ahead
+        /// of it was taken if that is later (`FrameTimes.lateWait`): the time cap's clock.
+        var lateWait: TimeInterval = 0
     }
 
     enum Decision: Equatable {
@@ -138,6 +155,10 @@ enum FramePacing {
         // The keyframe's time allowance only applies to it and its followers.
         let limit = slack == nil || backlog.framesBeforeHomeKeyframe ? 1 : keyframeLimit
         let late = backlog.oldestWait >= limit
+        // The time cap (Sill's `HomePacing.homeLate`): once the keyframe ahead was taken, the wait
+        // behind it is bounded from then, whatever the follower allowance. While a keyframe is
+        // still in flight the allowance above bounds its followers by bytes instead.
+        let capped = !away && backlog.homeKeyframeBytes == 0 && backlog.lateWait > homeLate
         if away { state.backlogFloor = min(state.backlogFloor, backlog.bytes) }
         if state.needsKeyframe {
             // A home recovery must not stack a fresh reference picture behind queued video.
@@ -171,7 +192,7 @@ enum FramePacing {
         } else {
             let follows = slack.map { backlog.bytes - backlog.homeKeyframeBytes + frameBytes <= $0 } ?? false
             let held = backlog.homeFollowerHold.admits(deltaBytes: frameBytes, pendingBytes: backlog.bytes)
-            overBudget = late || (!keyframe && backlog.messages > 2 && !follows && !held)
+            overBudget = capped || late || (!keyframe && backlog.messages > 2 && !follows && !held)
         }
         guard overBudget else {
             if keyframe, !away { state.followable = true }
@@ -227,6 +248,44 @@ enum FramePacing {
                            besideHealthyHome: Bool, early: Bool = false) -> Bool {
         if besideHealthyHome { return now - max(lastRequest, lastKeyframe) >= 4 }
         return now - lastRequest >= (early ? earlyRepeatDelay : 2)
+    }
+
+    /// Home keyframe requests shared by every home viewer, as Sill's `HomePacing.Requests`: one
+    /// keyframe serves every device that waits for one, so requests are spaced and wait (but not
+    /// without end) for a keyframe another viewer is still taking. `reset` ends a stream's wait.
+    struct Requests {
+        private(set) var lastRequestAt: TimeInterval?
+        private(set) var lastKeyframeAt: TimeInterval?
+
+        mutating func recordRequest(now: TimeInterval) { lastRequestAt = now }
+        mutating func recordKeyframe(now: TimeInterval) { lastKeyframeAt = now }
+
+        /// A stream stopped: nothing in flight from it may hold the next one's request.
+        mutating func reset() {
+            lastRequestAt = nil
+            lastKeyframeAt = nil
+        }
+
+        /// Whether a request may be made now on behalf of one home viewer: never within
+        /// `keyframeSpacing` of the last, nor while another home viewer is still taking a keyframe
+        /// sent less than `inFlightKeyframeWait` ago. Then at once for a `oneOff`; for a viewer that
+        /// keeps losing frames `repeatSpacing` after the last request, and `besideCalm` (another
+        /// home viewer has lost nothing for `calmAfter`) `calmSpacing` after it and after the last
+        /// keyframe.
+        func due(now: TimeInterval, otherHomeKeyframeInFlight: Bool = false,
+                 besideCalm: Bool = false, oneOff: Bool = false) -> Bool {
+            if let last = lastRequestAt, now - last < FramePacing.keyframeSpacing { return false }
+            if otherHomeKeyframeInFlight, let keyframe = lastKeyframeAt,
+               now - keyframe < FramePacing.inFlightKeyframeWait { return false }
+            if oneOff { return true }
+            if besideCalm {
+                if let last = lastRequestAt, now - last < FramePacing.calmSpacing { return false }
+                if let keyframe = lastKeyframeAt, now - keyframe < FramePacing.calmSpacing { return false }
+                return true
+            }
+            if let last = lastRequestAt, now - last < FramePacing.repeatSpacing { return false }
+            return true
+        }
     }
 
     enum Eviction: Equatable {
@@ -302,16 +361,27 @@ enum FramePacing {
 
     /// Content-processed completions drain the connection's send queue in submission order.
     struct FrameTimes {
-        private var times: [TimeInterval] = []
+        private struct Frame {
+            var at: TimeInterval
+            var keyframe: Bool
+        }
+        private var times: [Frame] = []
         private var head = 0
+        /// When the last keyframe it took was taken: the frames behind it count their wait for the
+        /// time cap from then (`lateWait`).
+        private var keyframeTakenAt = -TimeInterval.infinity
 
         var count: Int { times.count - head }
-        var oldest: TimeInterval? { head < times.count ? times[head] : nil }
+        var oldest: TimeInterval? { head < times.count ? times[head].at : nil }
 
-        mutating func append(_ now: TimeInterval) { times.append(now) }
+        mutating func append(_ now: TimeInterval, keyframe: Bool = false) {
+            times.append(Frame(at: now, keyframe: keyframe))
+        }
 
-        mutating func removeOldest() {
-            guard oldest != nil else { return }
+        /// The oldest was taken at `takenAt` (its `.contentProcessed`).
+        mutating func removeOldest(at takenAt: TimeInterval? = nil) {
+            guard head < times.count else { return }
+            if times[head].keyframe, let takenAt { keyframeTakenAt = takenAt }
             head += 1
             if head == times.count {
                 times.removeAll(keepingCapacity: true)
@@ -320,6 +390,14 @@ enum FramePacing {
                 times.removeFirst(head)
                 head = 0
             }
+        }
+
+        /// The oldest frame's wait counted from when the keyframe ahead of it was taken, if that is
+        /// later; 0 with none. The time cap's (`FramePacing.homeLate`): the frames that queued
+        /// behind a keyframe while the link took it start their clock once it is taken.
+        func lateWait(now: TimeInterval) -> TimeInterval {
+            guard head < times.count else { return 0 }
+            return max(0, now - max(times[head].at, keyframeTakenAt))
         }
     }
 }
@@ -400,13 +478,14 @@ struct ViewerCredit {
         return !advancingKeyframe(now: now)
     }
 
-    mutating func handed(_ bytes: Int, frameAt: TimeInterval? = nil, indivisibleAt: TimeInterval? = nil) {
+    mutating func handed(_ bytes: Int, frameAt: TimeInterval? = nil, indivisibleAt: TimeInterval? = nil,
+                         keyframe: Bool = false) {
         if let indivisibleAt {
             indivisibleKeyframe = (sent, sent + UInt64(bytes), indivisibleAt)
         }
         sent += UInt64(bytes)
         if let frameAt {
-            video.append(frameAt)
+            video.append(frameAt, keyframe: keyframe)
             videoEnds.append(sent)
         }
     }
@@ -483,7 +562,7 @@ struct ViewerCredit {
         justAcked.removeAll(keepingCapacity: true)
         for end in videoEnds.prefix(frames) {
             if let at = video.oldest { justAcked.append((at, end)) }
-            video.removeOldest()
+            video.removeOldest(at: now)
         }
         videoEnds.removeFirst(frames)
         return true

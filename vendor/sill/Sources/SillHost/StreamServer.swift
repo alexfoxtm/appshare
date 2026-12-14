@@ -601,6 +601,8 @@ final class StreamServer {
                     scheduleCatalogRelease(for: client)
                 }
             } else if stopped {
+                // A stop ends any request wait: nothing in flight from this stream can hold the next one.
+                homeRequests.reset()
                 let now = Date().timeIntervalSince1970
                 for client in clients.values {
                     if client.deferredCatalog != nil { releaseCatalog(for: client) }
@@ -3579,7 +3581,9 @@ final class StreamServer {
             }
             let now = Date().timeIntervalSince1970
             if message.kind == .frame, message.isKeyframe {
-                lastKeyframeUptime = ProcessInfo.processInfo.systemUptime
+                let uptime = ProcessInfo.processInfo.systemUptime
+                lastKeyframeUptime = uptime
+                homeRequests.recordKeyframe(now: uptime)
             }
             var wantKeyframe = false
             defer { if wantKeyframe { onKeyframeNeeded?() } }
@@ -3849,7 +3853,7 @@ final class StreamServer {
     }
 
     private var lastRemoteKeyframeRequest: TimeInterval = 0
-    private var lastHomeKeyframeRequest: TimeInterval = 0
+    private var homeRequests = FramePacing.Requests()
     private var lastKeyframeUptime: TimeInterval = 0
 
     private func backlog(of client: Client, now: TimeInterval) -> FramePacing.Backlog {
@@ -3861,7 +3865,8 @@ final class StreamServer {
                             framesBeforeHomeKeyframe: client.homeKeyframe.hasOlderFrames,
                             sinceKeyframe: client.homeKeyframe.takenAt.map { max(0, now - $0) },
                             takenKeyframeBytes: client.homeKeyframe.takenBytes, keyframeTook: client.homeKeyframe.took,
-                            homeFollowerHold: client.homeFollowerHold)
+                            homeFollowerHold: client.homeFollowerHold,
+                            lateWait: client.frameTimes.lateWait(now: now))
     }
 
     private func requireFreshPicture(_ client: Client) {
@@ -4034,7 +4039,7 @@ final class StreamServer {
         if let scopedPublication, scopedPublication.grant?.recipient != id { return false }
         if let credit = client.credit {
             guard credit.confirmed, credit.video.oldest == nil, client.waitingFrames.isEmpty else { return false }
-            let lastRequest = max(lastRemoteKeyframeRequest, lastHomeKeyframeRequest)
+            let lastRequest = max(lastRemoteKeyframeRequest, homeRequests.lastRequestAt ?? 0)
             let anotherViewer = scopedPublication == nil && clients.values.contains {
                 $0 !== client && !$0.evicted && !$0.revoked && !$0.backgroundPaused && $0.firstPictureQueued
                     && !$0.route.isRemote && $0.connection.state == .ready && now - $0.lastHeardAt < 2
@@ -4053,15 +4058,32 @@ final class StreamServer {
             $0 !== client && !$0.evicted && !$0.backgroundPaused && !$0.route.isRemote
                 && $0.connection.state == .ready && (remote || FramePacing.calm($0.pacing, now: now))
         }
-        let last = remote ? lastRemoteKeyframeRequest : lastHomeKeyframeRequest
-        guard FramePacing.requestDue(now: uptime, lastRequest: last, lastKeyframe: lastKeyframeUptime,
-                                     besideHealthyHome: beside, early: early) else { return false }
+        if remote {
+            guard FramePacing.requestDue(now: uptime, lastRequest: lastRemoteKeyframeRequest,
+                                         lastKeyframe: lastKeyframeUptime,
+                                         besideHealthyHome: beside, early: early) else { return false }
+        } else {
+            // A home request waits for any keyframe another home viewer is still taking, up to 4 s,
+            // and never comes within 0.25 s of the last one (Sill's `HomePacing.Requests.due`).
+            guard homeRequests.due(now: uptime, otherHomeKeyframeInFlight: homeKeyframeInFlight(),
+                                   besideCalm: beside, oneOff: early) else { return false }
+        }
         noteRecoveryRequest(for: client, uptime: uptime)
         return true
     }
 
+    /// Whether any home viewer is still taking a keyframe: a home request waits for it
+    /// (`FramePacing.Requests.due`), but not more than `inFlightKeyframeWait`.
+    private func homeKeyframeInFlight() -> Bool {
+        clients.values.contains { client in
+            guard !client.route.isRemote, !client.evicted else { return false }
+            if client.homeKeyframe.outstandingBytes > 0 { return true }
+            return client.credit.map { $0.acknowledged < client.videoKeyframeEnd } ?? false
+        }
+    }
+
     private func noteRecoveryRequest(for client: Client, uptime: TimeInterval) {
-        if client.route.isRemote { lastRemoteKeyframeRequest = uptime } else { lastHomeKeyframeRequest = uptime }
+        if client.route.isRemote { lastRemoteKeyframeRequest = uptime } else { homeRequests.recordRequest(now: uptime) }
         client.pacing.requestedRecovery(uptime: uptime)
     }
 
@@ -4357,7 +4379,8 @@ final class StreamServer {
         let remote = client.route.isRemote
         let legacyHome = !remote && client.credit == nil
         guard !exceedsPacingLimits(client, now: now, adding: data.count) else { return }
-        client.credit?.handed(data.count, frameAt: frameAt, indivisibleAt: indivisible ? now : nil)
+        client.credit?.handed(data.count, frameAt: frameAt, indivisibleAt: indivisible ? now : nil,
+                              keyframe: isKeyframe)
         if isFrame, isKeyframe, let credit = client.credit {
             client.videoKeyframeEnd = credit.sent
             client.videoKeyframeAt = now
@@ -4381,7 +4404,7 @@ final class StreamServer {
                 client.homeFollowerHold.sentKeyframe(bytes: data.count)
             }
             if client.frameTimes.oldest == nil { client.lastFrameDrainAt = now }
-            client.frameTimes.append(now)
+            client.frameTimes.append(now, keyframe: isKeyframe)
         }
         client.connection.send(content: data, completion: .contentProcessed { [weak self, weak client] error in
             guard let client else { return }
@@ -4399,7 +4422,7 @@ final class StreamServer {
             if isFrame {
                 let takenAt = Date().timeIntervalSince1970
                 if !remote { client.homeKeyframe.frameTaken(at: takenAt) }
-                client.frameTimes.removeOldest()
+                client.frameTimes.removeOldest(at: takenAt)
                 client.lastFrameDrainAt = client.frameTimes.oldest == nil ? nil : takenAt
             }
             if isKeyframe, client.deferredCatalog != nil, error == nil { self?.releaseCatalog(for: client) }

@@ -40,6 +40,8 @@ Run `./scripts/check-upstream.sh` to print comparisons. Review individual change
 
 ## Adopted changes
 
+- 2026-12-14 — Adapted Noah Saffer's home-pacing time cap and request spacing from [Saffsanity/sill](https://github.com/Saffsanity/sill) (`HomePacing.homeLate`, `HomePacing.Requests.due`, `Backlog.FrameTimes.lateWait`). A follower's wait now counts from when the keyframe ahead of it was taken, and no frame waits past the 1 s cap once that keyframe is taken; while one is still in flight the existing 2 s allowance bounds it. Home keyframe requests share a 0.25 s minimum spacing and wait up to 4 s for another home viewer's keyframe, then keep the 2 s repeat and 4 s calm spacing; a stream stop resets the wait. AppShare's quick repeat (#450) stays. Checked with `Tests/checks/frame-pacing`.
+
 - 2026-12-08 — Skipped the merge of [Saffsanity/sill#449](https://github.com/Saffsanity/sill/pull/449), [`1dcc3a1679106b10a13b086ae55798c01cf65b0d`](https://github.com/Saffsanity/sill/commit/1dcc3a1679106b10a13b086ae55798c01cf65b0d). Noah Saffer's `ISOKeys.swift`, `KeyRepeat.swift`, `KeyStrokes.swift` and `TextComposition.swift` are unchanged from `a1ef3c9a`, which AppShare already adapted. The later `KeyChords.swift` difference is set A's modifier work, not an ISO change.
 
 - 2026-12-08 — Skipped the merge of [Saffsanity/sill#458](https://github.com/Saffsanity/sill/pull/458), [`ec78261aa67c9556b91d47326b8267909ba05c1d`](https://github.com/Saffsanity/sill/commit/ec78261aa67c9556b91d47326b8267909ba05c1d). Its second parent is `deb4ef1a`, which AppShare already adapted for modifier locks and trackpad pointer-follow. No file in the merge differs from both parents. Touch mode, command-key routing and the rest of set A stay out.

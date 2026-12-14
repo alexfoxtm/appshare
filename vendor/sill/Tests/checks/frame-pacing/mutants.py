@@ -1,6 +1,7 @@
 """Mutants of FramePacing's rules for a home viewer without credit (the loss that remains of
 Saffsanity/sill#442): A, deltas follow a large keyframe; B, a keyframe still being taken is not
-late for its own size; C, one early repeat. Each changes FramePacing.swift in one place and must
+late for its own size; C, one early repeat; D, the time cap counts from the keyframe's taking;
+R, home requests are spaced. Each changes FramePacing.swift in one place and must
 fail the check. usage: mutants.py ROOT"""
 import os, subprocess, sys, tempfile
 ROOT = sys.argv[1]; HERE = os.path.dirname(os.path.abspath(__file__))
@@ -48,21 +49,37 @@ M = [
      "let lastKeyframe = backlog.homeKeyframeBytes > 0 ? backlog.homeKeyframeBytes : backlog.takenKeyframeBytes",
      "let lastKeyframe = backlog.keyframeBytes > 0 ? backlog.keyframeBytes : backlog.takenKeyframeBytes"),
     ("C: an early repeat can be spent with video waiting",
-     "legacyHome && repeatsEarly && backlog.frames == 0", "legacyHome && repeatsEarly"),
+     "legacyHome && backlog.frames == 0 && (repeatsEarly || (quickArmed && quickLeft > 0))",
+     "legacyHome && (repeatsEarly || (quickArmed && quickLeft > 0))"),
     ("C: paired and away recovery can use a legacy early repeat",
-     "legacyHome && repeatsEarly && backlog.frames == 0", "repeatsEarly && backlog.frames == 0"),
+     "legacyHome && backlog.frames == 0 && (repeatsEarly || (quickArmed && quickLeft > 0))",
+     "backlog.frames == 0 && (repeatsEarly || (quickArmed && quickLeft > 0))"),
     ("C: clearing legacy eligibility leaves an unanswered loss",
-     "            oneOffLoss = false\n            repeatsEarly = false\n        }",
-     "            repeatsEarly = false\n        }"),
+     "            oneOffLoss = false\n            repeatsEarly = false\n",
+     "            repeatsEarly = false\n"),
     ("C: an admitted keyframe keeps the early repeat",
-     "            needsKeyframe = false\n            wantsKeyframe = false\n            recoveryRequestedAt = nil\n            clearEarlyRecovery()\n",
-     "            needsKeyframe = false\n            wantsKeyframe = false\n            recoveryRequestedAt = nil\n"),
+     "            let kept = quickLeft\n            clearEarlyRecovery()\n",
+     "            let kept = quickLeft\n"),
     ("C: a restart keeps the early repeat",
      "            clearEarlyRecovery()\n        }\n\n        mutating func admittedKeyframe",
      "        }\n\n        mutating func admittedKeyframe"),
     ("C: early beside a healthy home viewer", "if besideHealthyHome { return", "if besideHealthyHome, !early { return"),
     ("C: the spacing ignores the early repeat", "return now - lastRequest >= (early ? earlyRepeatDelay : 2)",
      "return now - lastRequest >= 2"),
+    ("D removed: no time cap", "let capped = !away && backlog.homeKeyframeBytes == 0 && backlog.lateWait > homeLate",
+     "let capped = false"),
+    ("D: the cap counts from the frame's hand time", "backlog.lateWait > homeLate", "backlog.oldestWait > homeLate"),
+    ("D: the cap applies while a keyframe is in flight",
+     "let capped = !away && backlog.homeKeyframeBytes == 0 && backlog.lateWait > homeLate",
+     "let capped = !away && backlog.lateWait > homeLate"),
+    ("R removed: no spacing between requests",
+     "if let last = lastRequestAt, now - last < FramePacing.keyframeSpacing { return false }",
+     "if let last = lastRequestAt, now - last < 0 { return false }"),
+    ("R: no wait for another home viewer's keyframe",
+     "if otherHomeKeyframeInFlight, let keyframe = lastKeyframeAt,",
+     "if false, let keyframe = lastKeyframeAt,"),
+    ("R: the in-flight wait never ends", "now - keyframe < FramePacing.inFlightKeyframeWait", "true"),
+    ("R: a stream stop keeps the wait", "            lastRequestAt = nil\n            lastKeyframeAt = nil\n", ""),
 ]
 source = open(F).read()
 caught = 0
