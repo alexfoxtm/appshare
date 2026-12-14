@@ -103,6 +103,26 @@ class HomeTerminalAdmissionTest {
   }
 
   @Test
+  fun shadeBlurRetiresOnlyTheUntakenReservation() {
+    val module = Any()
+    HomeTerminalAdmission.bindModule(module, resumed = true)
+    assertTrue(HomeTerminalAdmission.reserve(owner, mac, revision, installed = true, module = module))
+    HomeTerminalAdmission.setWindowFocused(Any(), false)
+    assertTrue(HomeTerminalAdmission.isLive(owner))
+    HomeTerminalAdmission.setWindowFocused(module, false)
+    assertFalse(HomeTerminalAdmission.isLive(owner))
+    assertFalse(HomeTerminalAdmission.reserve("blocked", mac, revision, installed = true, module = module))
+    HomeTerminalAdmission.setWindowFocused(module, true)
+    assertTrue(HomeTerminalAdmission.claim(owner, mac, revision, module) == null)
+    assertTrue(HomeTerminalAdmission.reserve("fresh", mac, revision, installed = true, module = module))
+    val opened = checkNotNull(HomeTerminalAdmission.claim("fresh", mac, revision, module))
+    HomeTerminalAdmission.setWindowFocused(module, false)
+    assertTrue(HomeTerminalAdmission.isHeld(opened))
+    HomeTerminalAdmission.setWindowFocused(module, true)
+    assertTrue(HomeTerminalAdmission.isLive(opened))
+  }
+
+  @Test
   fun refusesInvalidUninstalledAndLateOwners() {
     assertFalse(HomeTerminalAdmission.reserve(owner, mac, revision, installed = false))
     assertFalse(HomeTerminalAdmission.reserve("bad owner!", mac, revision, installed = true))

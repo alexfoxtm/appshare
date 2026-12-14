@@ -43,6 +43,7 @@ interface HomeTerminalModule {
     key: TerminalKey,
     generation: number,
   ): Promise<boolean>;
+  currentHomeTerminalInputPresentation?(owner: string): Promise<unknown>;
 }
 
 export interface HomeTerminalViewProps extends ViewProps {

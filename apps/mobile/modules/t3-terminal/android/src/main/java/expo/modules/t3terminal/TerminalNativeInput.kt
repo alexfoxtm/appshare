@@ -47,6 +47,7 @@ internal class TerminalNativeInputView(context: Context) : View(context) {
   private val sentLengths = TerminalSentLengths()
   private val held = HashSet<Int>()
   private var composing = ""
+  private var imeOwner: Any? = null
 
   var onText: ((String) -> Unit)? = null
   var onDelete: ((Int) -> Unit)? = null
@@ -54,9 +55,7 @@ internal class TerminalNativeInputView(context: Context) : View(context) {
     set(value) {
       field = value
       if (!value) {
-        clearComposition()
-        // Retirement drops every length the IME could still refer to.
-        sentLengths.clear()
+        retireImeConnection()
       }
     }
 
@@ -78,7 +77,12 @@ internal class TerminalNativeInputView(context: Context) : View(context) {
       EditorInfo.IME_FLAG_NO_EXTRACT_UI or
       EditorInfo.IME_FLAG_NO_FULLSCREEN or
       EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-    return Connection(this)
+    // A late callback from a retired editor must not adopt the next
+    // foreground presentation, even when input is enabled again.
+    retireImeConnection()
+    val owner = Any()
+    imeOwner = owner
+    return Connection(this, owner)
   }
 
   override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean = keyEvent(event)
@@ -88,6 +92,12 @@ internal class TerminalNativeInputView(context: Context) : View(context) {
   fun clearComposition() {
     composing = ""
     held.clear()
+  }
+
+  private fun retireImeConnection() {
+    imeOwner = null
+    clearComposition()
+    sentLengths.clear()
   }
 
   private fun send(text: String) {
@@ -152,27 +162,33 @@ internal class TerminalNativeInputView(context: Context) : View(context) {
       (value and KeyCharacterMap.COMBINING_ACCENT) == 0 &&
       value !in 0xD800..0xDFFF
 
-  private inner class Connection(target: View) : BaseInputConnection(target, false) {
+  private inner class Connection(target: View, private val owner: Any) : BaseInputConnection(target, false) {
+    private fun isCurrent(): Boolean = enabledForInput && imeOwner === owner
+
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+      if (!isCurrent()) return false
       composing = ""
       if (text != null) send(text.toString())
       return true
     }
 
     override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
-      if (enabledForInput) composing = text?.toString().orEmpty()
+      if (!isCurrent()) return false
+      composing = text?.toString().orEmpty()
       return true
     }
 
     override fun finishComposingText(): Boolean {
+      if (!isCurrent()) return false
       commitComposition()
       return true
     }
 
-    override fun setComposingRegion(start: Int, end: Int): Boolean = true
+    override fun setComposingRegion(start: Int, end: Int): Boolean = isCurrent()
 
     override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-      if (enabledForInput && beforeLength > 0) {
+      if (!isCurrent()) return false
+      if (beforeLength > 0) {
         // These lengths are UTF-16 units.
         val count = sentLengths.removeUnits(beforeLength)
         if (count > 0) onDelete?.invoke(count)
@@ -181,7 +197,8 @@ internal class TerminalNativeInputView(context: Context) : View(context) {
     }
 
     override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
-      if (enabledForInput && beforeLength > 0) {
+      if (!isCurrent()) return false
+      if (beforeLength > 0) {
         // These lengths are code points.
         val count = sentLengths.removeCodePoints(beforeLength)
         if (count > 0) onDelete?.invoke(count)
@@ -189,14 +206,20 @@ internal class TerminalNativeInputView(context: Context) : View(context) {
       return true
     }
 
-    override fun sendKeyEvent(event: KeyEvent): Boolean = keyEvent(event)
+    override fun sendKeyEvent(event: KeyEvent): Boolean = isCurrent() && keyEvent(event)
 
     override fun performEditorAction(editorAction: Int): Boolean {
-      if (enabledForInput && editorAction == EditorInfo.IME_ACTION_SEND) {
+      if (!isCurrent()) return false
+      if (editorAction == EditorInfo.IME_ACTION_SEND) {
         commitComposition()
         send("\r")
       }
       return true
+    }
+
+    override fun closeConnection() {
+      if (isCurrent()) retireImeConnection()
+      super.closeConnection()
     }
 
     override fun getEditable(): android.text.Editable? = null
