@@ -748,7 +748,55 @@ struct MirrorRouteOwnerProbe {
     try await body()
   }
 
+  private static func lockedCatalogRetiresHomeRoute() async throws {
+    let transport = RouteTransport()
+    let session = MirrorSession(viewOnly: true)
+    session.transport = transport
+    let selected = MirrorHomeSelection(
+      revision: "fixture", current: { true }, observe: { _ in {} }, removed: {})
+    let first = try session.prepareRoute(macId: "A", selection: selected)
+    _ = try await session.connectRoute(macId: "A", attempt: first)
+    let firstLink = transport.links[0]
+    firstLink.offerScreen()
+    check(session.sources.screenOffered, "Fresh Home catalog offers Mirror")
+
+    let locked = RouteSignal()
+    session.onConnection = {
+      if $0 == .closed(macId: "A", reason: "macLocked", message: nil, willRetry: false) {
+        locked.fire()
+      }
+    }
+    firstLink.list(#"{"macName":"Fixture","windows":[],"locked":true}"#)
+    await locked.wait()
+    check(session.ownerToken == nil && session.lastFrame == nil && !session.sources.screenOffered,
+      "Lock retires the entire route, not just its offer")
+    firstLink.offerScreen()
+    check(!session.sources.screenOffered, "An old offer cannot open the retired route")
+
+    let second = try session.prepareRoute(macId: "A", selection: selected)
+    _ = try await session.connectRoute(macId: "A", attempt: second)
+    let secondLink = transport.links[1]
+    firstLink.list(#"{"macName":"Fixture","windows":[],"locked":true}"#)
+    secondLink.offerScreen()
+    check(session.ownerToken == second && session.sources.screenOffered,
+      "Only the fresh attempt may see a fresh offer")
+
+    let unavailable = RouteSignal()
+    session.onConnection = {
+      if $0 == .closed(macId: "A", reason: "macSessionUnavailable", message: nil, willRetry: false) {
+        unavailable.fire()
+      }
+    }
+    secondLink.list(#"{"macName":"Fixture","windows":[],"locked":true,"offConsole":true}"#)
+    await unavailable.wait()
+    check(session.ownerToken == nil && !session.sources.screenOffered,
+      "Off-console takes precedence over the lock bit and closes without retry")
+  }
+
   static func main() async throws {
+    HomeRouteGate.shared.setInstalled(true)
+    defer { HomeRouteGate.shared.setInstalled(false) }
+    try await run("authenticated Home lock and off-console", lockedCatalogRetiresHomeRoute)
     try await run("one confirmed window", approvedWindow)
     try await run("v2 window", v2Window)
     try await run("v2 window refusal", v2WindowRefusal)

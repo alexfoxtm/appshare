@@ -9,6 +9,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
 import type {
+  CloseReason,
   RouteShareSelection,
   ShareState,
   Sources,
@@ -416,6 +417,8 @@ type PopoverEnvironment = {
    * nothing to press there.
    */
   openDisplay?: boolean;
+  /** Called when the route asks to close, e.g. the recovery panel's Cancel. */
+  onClose?: () => void;
 };
 
 async function openPopover(options: PopoverEnvironment = {}) {
@@ -458,7 +461,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
       routeInactive.retire = null;
     };
   };
-  const onClose = () => {};
+  const onClose = options.onClose ?? (() => {});
   // A fresh element every time: the mocks read the mutable environment at render.
   const stage = () => (
     <MirrorStage
@@ -494,6 +497,21 @@ async function openPopover(options: PopoverEnvironment = {}) {
       captured.viewport?.(viewport);
     },
     toolbars: () => [...container.querySelectorAll<HTMLElement>('[role="toolbar"]')],
+    async closeConnection(reason: CloseReason, macId = "fixture-mac") {
+      if (macId === "fixture-mac") live = false;
+      await act(async () =>
+        emitNative("onConnectionStateChanged", {
+          phase: "closed",
+          reason,
+          macId,
+          willRetry: false,
+        }),
+      );
+    },
+    retryConnection(nextOwner: string) {
+      owner = nextOwner;
+      return press("Retry");
+    },
     async reconnect(nextOwner: string, sources: Sources) {
       live = false;
       await act(async () =>
@@ -523,6 +541,78 @@ async function openPopover(options: PopoverEnvironment = {}) {
     },
   };
 }
+
+it("hides the old Mirror surface at lock and reconnects only on an explicit retry", async () => {
+  await using ui = await openPopover();
+  const oldPicture: ShareState = {
+    phase: "sharing",
+    target: "screen",
+    picture: { width: 1440, height: 900 },
+  };
+  await act(async () => ui.share(oldPicture));
+  expect(ui.container.querySelector('[role="img"]')).not.toBeNull();
+  await ui.closeConnection("macLocked");
+  expect(ui.container.textContent).toContain("Unlock your Mac to continue");
+  expect(ui.container.textContent).toContain("After unlocking on the Mac");
+  expect(ui.container.querySelector('[role="img"]')).toBeNull();
+  expect(ui.toolbars()).toHaveLength(0);
+
+  // A stale drawable or offered catalog is not an unlock confirmation.
+  await act(async () => {
+    ui.share(oldPicture);
+    ui.emit(available);
+  });
+  expect(ui.container.textContent).toContain("Unlock your Mac to continue");
+  expect(ui.container.querySelector('[role="img"]')).toBeNull();
+  expect(native.shareRoute).not.toHaveBeenCalled();
+  expect(native.requestRouteControl).not.toHaveBeenCalled();
+
+  await ui.retryConnection("explicit-fresh-owner");
+  expect(ui.container.textContent).not.toContain("Unlock your Mac to continue");
+  expect(ui.button("Open display options")).not.toBeNull();
+  expect(ui.container.querySelector('[role="img"]')).toBeNull();
+  expect(native.shareRoute).not.toHaveBeenCalled();
+  expect(native.requestRouteControl).not.toHaveBeenCalled();
+});
+
+it("distinguishes off-console and lets Cancel exit without reconnecting or requesting access", async () => {
+  const onClose = vi.fn();
+  await using ui = await openPopover({ onClose });
+  await ui.closeConnection("macSessionUnavailable");
+  expect(ui.container.textContent).toContain("Your Mac session is unavailable");
+  expect(ui.container.textContent).toContain("Sign in to your account on the Mac");
+  expect(ui.container.textContent).not.toContain("Unlock your Mac to continue");
+  expect(ui.container.querySelector('[role="img"]')).toBeNull();
+  await ui.press("Cancel");
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(native.shareRoute).not.toHaveBeenCalled();
+  expect(native.requestRouteControl).not.toHaveBeenCalled();
+  expect(native.stopSharingRoute).not.toHaveBeenCalled();
+  expect(native.disconnectRoute).not.toHaveBeenCalled();
+});
+
+it("does not replace this route with another Mac's late close", async () => {
+  await using ui = await openPopover();
+  await ui.closeConnection("macLocked", "another-mac");
+  expect(ui.container.textContent).not.toContain("Unlock your Mac to continue");
+  expect(ui.button("Open display options")).not.toBeNull();
+});
+
+it("still retires the picture for a generic close from an old bridge without a Mac id", async () => {
+  await using ui = await openPopover();
+  await act(async () =>
+    ui.share({ phase: "sharing", target: "screen", picture: { width: 1440, height: 900 } }),
+  );
+  expect(ui.container.querySelector('[role="img"]')).not.toBeNull();
+  live = false;
+  await act(async () =>
+    emitNative("onConnectionStateChanged", { phase: "closed", reason: "timeout", willRetry: false }),
+  );
+  expect(ui.container.querySelector('[role="img"]')).toBeNull();
+  expect(ui.toolbars()).toHaveLength(0);
+  expect(ui.button("Back")).not.toBeNull();
+  expect(ui.container.textContent).not.toContain("Unlock your Mac to continue");
+});
 
 it("retires an open chooser at delivery even when React batches the revoke and reoffer", async () => {
   await using ui = await openPopover();

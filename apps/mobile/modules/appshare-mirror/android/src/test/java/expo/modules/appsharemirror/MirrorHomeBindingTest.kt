@@ -40,6 +40,41 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class, DelicateCoroutinesApi::class)
 class MirrorHomeBindingTest {
   @Test
+  fun authenticatedUnavailableCatalogClosesTheHomeRouteWithAnExactReason() = onMain {
+    listOf(false to "macLocked", true to "macSessionUnavailable").forEach { (offConsole, reason) ->
+      Peer().use { peer ->
+        val ticket = Ticket(peer)
+        val session = makeSession(source = MirrorHomeRouteSource { _, _, _, _ -> ticket })
+        val lifetime = MirrorModuleLifetime {}
+        val module = Any()
+        lifetime.create(module, resumed = true)
+        val foreground = lifetime.foreground(module)
+        val owner = session.prepareRoute("saved", foreground)
+        try {
+          session.connectRoute("saved", owner, foreground)
+          peer.read(23)
+          val offer = CompletableDeferred<Unit>()
+          session.onSources = { if (it.screenOffered) offer.complete(Unit) }
+          peer.list(granted = false)
+          offer.await()
+          val closed = CompletableDeferred<MirrorSession.Connection.Closed>()
+          session.onConnection = { if (it is MirrorSession.Connection.Closed) closed.complete(it) }
+          peer.send(2, """{"macName":"Fixture","windows":[],"locked":true,"offConsole":$offConsole}""".toByteArray())
+          val state = closed.await()
+          assertEquals(reason, state.reason)
+          assertFalse(state.willRetry)
+          assertNull(session.ownerToken)
+          assertNull(session.lastFrame)
+          assertFalse(session.sources.screenOffered)
+          assertFalse(session.sources.canControl)
+        } finally {
+          session.disconnect()
+        }
+      }
+    }
+  }
+
+  @Test
   fun composedRoutesScopeScreenSharingAndCleanupToTheExactOwner() = onMain {
     Peer().use { firstPeer ->
       Peer().use { secondPeer ->

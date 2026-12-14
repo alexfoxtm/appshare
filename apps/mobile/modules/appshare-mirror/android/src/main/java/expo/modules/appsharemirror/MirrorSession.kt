@@ -727,6 +727,12 @@ class MirrorSession internal constructor(
         closeConnectionLocked(inbound.owner, "refused", failure = error("notOffered"))
         return
       }
+      if (home && routeOwner != null && list != null && (list.locked == true || list.offConsole == true)) {
+        // Report only the current pinned Home link's catalog, after retiring the picture and input.
+        val reason = if (list.offConsole == true) "macSessionUnavailable" else "macLocked"
+        closeConnectionLocked(inbound.owner, reason, failure = error("notOffered"))
+        return
+      }
       if (home && routeOwner != null && modes != null && currentCatalog != modes.generation) {
         // Also retire unused offers. Any earlier catalog is stale, even if
         // its display and picture happen to match this withdrawal.

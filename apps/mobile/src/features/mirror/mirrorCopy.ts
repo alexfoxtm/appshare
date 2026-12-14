@@ -29,6 +29,8 @@ const closeReasonCopy: Record<CloseReason, () => string> = {
   networkLost: () => m(msg("Lost the connection to the Mac.")),
   refused: () => m(msg("The mirror connection closed.")),
   timeout: () => m(msg("The Mac did not answer in time.")),
+  macLocked: () => m(msg("Unlock your Mac to continue")),
+  macSessionUnavailable: () => m(msg("Your Mac session is unavailable")),
   appBackgrounded: () => m(msg("Mirroring stopped when the app went to the background.")),
   moduleInactive: () => m(msg("Mirror is unavailable in this app session.")),
   moduleReplaced: () => m(msg("Mirror restarted in the app.")),
@@ -40,6 +42,10 @@ const closeReasonCopy: Record<CloseReason, () => string> = {
 export function describeCloseReason(reason: string | null): string | null {
   if (reason === null) return null;
   return closeReasonCopy[reason as CloseReason]?.() ?? m(msg("The connection closed."));
+}
+
+export function macRecoveryReason(reason: string | null) {
+  return reason === "macLocked" || reason === "macSessionUnavailable" ? reason : null;
 }
 
 const errorCopy: Partial<Record<MirrorError["code"], () => string>> = {
