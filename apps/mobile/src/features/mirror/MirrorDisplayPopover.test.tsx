@@ -26,6 +26,9 @@ import {
   type MirrorRect,
 } from "./mirrorLayout.ts";
 
+/** The inlined Platform.OS of this transform, as other platform tests read it. */
+const isAndroid = process.env.T3_MOBILE_TEST_PLATFORM === "android";
+
 const environment = vi.hoisted(() => ({
   screenReader: true,
   /** One test mounts the real capsule; every other keeps the fast stand-in. */
@@ -1342,11 +1345,19 @@ it("keeps the Duo picture on the far screen from the right rail", async () => {
     width: Number.parseFloat(picture.style.width || "0"),
     height: Number.parseFloat(picture.style.height || "0"),
   };
-  // The 56 pt rail on the right screen under the 32 pt pill row plus 8.
-  expect(controlsRect).toEqual({ x: 836, y: 72, width: 56, height: 274 });
-  expect(controlsRect.x).toBeGreaterThanOrEqual(454);
-  // The picture keeps the far screen, edge-to-edge, never under the rail.
-  expect(pictureRect).toEqual({ x: 0, y: 32, width: 438, height: 1298 });
+  if (isAndroid) {
+    // The Duo grammar is iOS-only (spec §2.1): the same window under the
+    // Android transform is the Galaxy grammar - one top bar, full-width picture.
+    expect(controlsRect).toEqual({ x: 0, y: 32, width: 900, height: 56 });
+    expect(pictureRect).toEqual({ x: 0, y: 92, width: 900, height: 1178 });
+  } else {
+    // The 56 pt rail on the right screen under the 32 pt pill row plus 8.
+    expect(controlsRect).toEqual({ x: 836, y: 72, width: 56, height: 274 });
+    expect(controlsRect.x).toBeGreaterThanOrEqual(454);
+    // The picture keeps the far screen, edge-to-edge, never under the rail.
+    expect(pictureRect).toEqual({ x: 0, y: 32, width: 438, height: 1298 });
+    expect(pictureRect.x + pictureRect.width).toBeLessThanOrEqual(controlsRect.x);
+  }
   expect(overlaps(pictureRect, controlsRect)).toBe(false);
 });
 
@@ -1373,9 +1384,14 @@ it("keeps the book rail on the right screen and the Display card on its side", a
     width: Number.parseFloat(controls!.style.width || "0"),
     height: Number.parseFloat(controls!.style.maxHeight || controls!.style.height || "0"),
   };
-  // The 56 pt right rail under the pill row (32 + 8), never a wide card and
-  // never a top bar on a vertical division.
-  expect(controlsRect).toEqual({ x: 609, y: 72, width: 56, height: 274 });
+  if (isAndroid) {
+    // Android is always the Galaxy grammar: the vertical division keeps the
+    // top bar instead of the iOS Duo rail.
+    expect(controlsRect).toEqual({ x: 0, y: 32, width: 673, height: 56 });
+  } else {
+    // The 56 pt right rail under the pill row (32 + 8), never a wide card.
+    expect(controlsRect).toEqual({ x: 609, y: 72, width: 56, height: 274 });
+  }
   // The card is the surface that still respects the fold: it stays inside the
   // layout's chosen side, so the crease is never crossed.
   const x = Number.parseFloat(card!.style.left || "0");
@@ -1589,7 +1605,10 @@ it("keeps the chrome fixed around a trackpad deck", async () => {
   const inputDeck: MirrorRect = { x: 1100, y: 0, width: 250, height: 60 };
   await using ui = await openPopover({ window: { width: 1350, height: 900 }, inputDeck });
   // The chrome bands are reserved by the spec geometry, not moved by the deck.
-  expect(chromeRect(ui.controls()!)).toEqual({ x: 0, y: 28, width: 1350, height: 52 });
+  // The Android top bar starts at the safe top and is 56 dp tall.
+  expect(chromeRect(ui.controls()!)).toEqual(
+    isAndroid ? { x: 0, y: 0, width: 1350, height: 56 } : { x: 0, y: 28, width: 1350, height: 52 },
+  );
   const card = ui.card();
   expect(card).not.toBeNull();
   const cardRect = {
@@ -1691,7 +1710,13 @@ it("keeps one item set on the Duo rail in book posture", async () => {
   });
   const rail = ui.controls()!;
   const labels = [...rail.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"));
-  expect(labels).toEqual(["Disconnect", "Open display options", "More options", "Show keyboard"]);
+  // On Android the same window is the Galaxy top bar: help is wide enough to
+  // stay and Keyboard is the bottom-corner button, not a bar item.
+  expect(labels).toEqual(
+    isAndroid
+      ? ["Disconnect", "Open display options", "Gestures and help", "More options"]
+      : ["Disconnect", "Open display options", "More options", "Show keyboard"],
+  );
   // The Fit/Fill switch is a Scaling menu row, never a rail chip.
   expect(ui.button("Fit screen")).toBeNull();
   expect(ui.button("Fill")).toBeNull();
@@ -1755,12 +1780,13 @@ it("holds the picture above the key strip through a keyboard shrink", async () =
     Number.parseFloat(picture().style.top || "0") +
     Number.parseFloat(picture().style.height || "0");
 
-  // IME up: the picture ends above the accessory strip (844-300-44-4).
+  // IME up: the picture ends above the accessory strip. The strip is 44 pt on
+  // iOS and 48 dp on Android, hence the platform-branched expectation.
   keyboard.visible = true;
   keyboard.height = 300;
   await ui.rerender();
   const raised = pictureBottom();
-  expect(raised).toBe(496);
+  expect(raised).toBe(isAndroid ? 844 - 300 - 48 - 4 : 844 - 300 - 44 - 4);
 
   // Hide starts: the height is already 0, the reservation is still lifted.
   keyboard.visible = false;
@@ -1769,10 +1795,11 @@ it("holds the picture above the key strip through a keyboard shrink", async () =
   await ui.rerender();
   expect(pictureBottom()).toBe(raised);
 
-  // The did event settles: the strip is gone and the picture extends.
+  // The did event settles: the strip is gone and the picture extends to the
+  // bottom corner band (56 dp on Android, 52 pt on iOS, with the 8 pt floor).
   environment.keyboardReserved = null;
   await ui.rerender();
-  expect(pictureBottom()).toBe(780);
+  expect(pictureBottom()).toBe(isAndroid ? 844 - 8 - 56 - 4 : 844 - 8 - 52 - 4);
 });
 
 it("paints the one selected mode in the Scaling menu", async () => {
@@ -1963,7 +1990,9 @@ it("draws the real bar with Keyboard, help and Stop reachable", async () => {
     // Ultra-short landscape folds Keyboard into the top bar: one line, no
     // corner duplicate, every action still a real target.
     const bar = ui.controls()!;
-    expect(chromeRect(bar)).toEqual({ x: 0, y: 28, width: 844, height: 52 });
+    expect(chromeRect(bar)).toEqual(
+      isAndroid ? { x: 0, y: 0, width: 844, height: 56 } : { x: 0, y: 28, width: 844, height: 52 },
+    );
     for (const label of [
       "Disconnect",
       "Open display options",
