@@ -257,11 +257,14 @@ export function emptyViewport(): Viewport {
  * Derives the full viewport from the settled state. `zoom > 1` is an exact
  * comparison: the native side stores exactly 1 at fit, after a settle, after
  * `fit()` and at a fit start — there is no threshold in `fitAvailable`.
+ * `isCover` is the base mode, not an equality with the cover: a pinch from
+ * Fit can pass the cover and still read Fit.
  */
 export function buildViewport(args: {
   pictureReady: boolean;
   pane: Size;
   picture: Size;
+  base: "fit" | "fill";
   zoom: number;
   pan: Point;
   gesture: "idle" | "pinching";
@@ -288,7 +291,7 @@ export function buildViewport(args: {
     fitted,
     visible: visibleFraction({ pane, fitted, zoom, pan }),
     isFit: zoom === MIRROR_MIN_ZOOM,
-    isCover: zoom === coverZoom,
+    isCover: args.base === "fill",
     fitAvailable: zoom > MIRROR_MIN_ZOOM,
     gesture,
   };

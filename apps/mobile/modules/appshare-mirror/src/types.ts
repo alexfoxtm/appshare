@@ -195,7 +195,12 @@ export type Viewport = {
   visible: Rect;
   /** pictureReady and zoom === 1; the pan is always zero at zoom 1. */
   isFit: boolean;
-  /** pictureReady and zoom === coverZoom; true together with isFit when coverZoom is 1. */
+  /**
+   * The native's Fill reading. The scroll-view port reports the base mode
+   * (`base == .fill`), not an equality with the cover: a pinch from Fit can
+   * pass the cover and still read Fit. True together with isFit when a Fill
+   * base has nothing to draw differently (coverZoom is 1).
+   */
   isCover: boolean;
   /** pictureReady and zoom > 1: show the Fit button (§4.4). */
   fitAvailable: boolean;
