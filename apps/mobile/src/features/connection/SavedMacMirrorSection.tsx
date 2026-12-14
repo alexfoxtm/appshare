@@ -37,6 +37,7 @@ import {
 } from "./savedMacs";
 import { readSavedMacs } from "./savedMacsNative";
 import { launchTerminal } from "./terminalSelection";
+import { forgetMirrorMacDisplay } from "../../lib/mirrorDisplayMemory";
 
 const SWIPE_ACTION_WIDTH = 80;
 const SWIPE_OPEN_THRESHOLD = SWIPE_ACTION_WIDTH / 2;
@@ -834,6 +835,23 @@ export function SavedMacMirrorSection({
         if (request !== generation.current) return;
         removing.current = false;
         if (!active()) return;
+        // The pairing is gone (or changed): its remembered display goes with
+        // it. An unconfirmed removal keeps everything. The store write loads
+        // lazily so the saved-Macs list never pulls the app runtime chain
+        // into its render graph; the memory helper itself is import-free.
+        if (result.status === "forgotten" || result.status === "stale") {
+          const macId = row.macId;
+          void import("../../persistence/imperative").then(
+            ({ updatePreferences }) =>
+              updatePreferences((current) => {
+                const next = forgetMirrorMacDisplay(current.mirrorLastDisplayByMac, macId);
+                return next === current.mirrorLastDisplayByMac
+                  ? {}
+                  : { mirrorLastDisplayByMac: next };
+              }).catch(() => {}),
+            () => {},
+          );
+        }
         report(
           result.status === "forgotten"
             ? gt`Forgotten on this device.`

@@ -19,6 +19,14 @@
  * flight: dismissal is not cancellation. The chooser restore is fenced by its
  * own instance, the live route and the row's actual positive-area visibility,
  * so a pick, a late native callback or a reopened chooser cannot steal focus.
+ *
+ * Round 4: a ready window offer lists its choices right in the card (no
+ * extra chooser step while the Mac's offer is already shareable). Inline
+ * rows carry the same pick-time validation — live offer id, ready phase,
+ * live opening and current window epoch — and a superseded offer refuses
+ * with an honest notice. The card also names its window states (loading,
+ * empty, refused) instead of an empty list. Displays preselect the Mac's
+ * remembered pick without ever sharing it automatically.
  */
 
 import { useGT } from "gt-react-native";
@@ -66,6 +74,12 @@ export function MirrorDisplayPopover(props: {
   readonly windowEpoch: number;
   readonly getWindowEpoch: () => number;
   readonly currentDisplayId?: string;
+  /**
+   * The last display this Mac shared, for preselection only. The card marks
+   * the remembered row selected when nothing is shared yet; opening the card
+   * never shares it automatically.
+   */
+  readonly rememberedDisplayId?: string;
   readonly currentWindowLabel: string | null;
   readonly unavailableNotice: string | null;
   readonly showSplitToggle: boolean;
@@ -125,6 +139,19 @@ export function MirrorDisplayPopover(props: {
   const chooserPickedRef = useRef(false);
   const chooserHandledRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
+  /** The newest live offer; a pick validates against this, not its render. */
+  const liveOfferRef = useRef(props.liveOffer);
+  useEffect(() => {
+    liveOfferRef.current = props.liveOffer;
+  });
+  /** A refused stale pick explains itself until the next offer arrives. */
+  const [windowNotice, setWindowNotice] = useState<string | null>(null);
+  const liveOfferId = props.liveOffer?.offerId;
+  // The notice belongs to the superseded offer; a new one clears it.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a new offer retires the stale-pick notice
+  useEffect(() => {
+    setWindowNotice(null);
+  }, [liveOfferId]);
   useLayoutEffect(() => {
     // Setup restores the flag: an effect replay (cleanup then setup) must not
     // leave a mounted popover looking unmounted.
@@ -245,6 +272,39 @@ export function MirrorDisplayPopover(props: {
   // dismissal, so the sheet's own close stays the one path.
 
   const screen = props.sources.screen;
+  /** Preselection only: the remembered pick never shares on its own. */
+  const effectiveCurrentDisplayId = props.currentDisplayId ?? props.rememberedDisplayId;
+  /**
+   * A ready offer lists its choices right in the card: no extra
+   * "Share a window" step while the Mac's offer is already shareable.
+   */
+  const liveWindowOffer = windowOffered ? props.liveOffer : undefined;
+  const inlineOffer =
+    liveWindowOffer !== undefined &&
+    liveWindowOffer.phase === "ready" &&
+    liveWindowOffer.choices.length > 0
+      ? liveWindowOffer
+      : null;
+  /**
+   * Pick-time validation mirrors the chooser: the row acts only while its
+   * offer is still the live one, the opening still owns the route and the
+   * window catalog has not been revoked. A superseded offer refuses with an
+   * honest notice instead of sharing a stale window.
+   */
+  const pickInlineChoice = (offerId: string, choiceId: string) => {
+    const live = liveOfferRef.current;
+    if (
+      live === undefined ||
+      live.offerId !== offerId ||
+      live.phase !== "ready" ||
+      props.windowEpoch !== props.getWindowEpoch() ||
+      !props.isOpeningLive()
+    ) {
+      setWindowNotice(gt`The window list changed. Pick again.`);
+      return;
+    }
+    props.onShareWindowChoice({ offerId, choiceId });
+  };
   const displayNames = new Set(screen.displays.map((display) => display.name));
   const showDefaultScreenAction =
     screen.displays.length === 0 && screen.currentDisplayId === undefined;
@@ -311,7 +371,7 @@ export function MirrorDisplayPopover(props: {
                     </RowPressable>
                   ) : null}
                   {screen.displays.map((display) => {
-                    const selected = display.id === props.currentDisplayId;
+                    const selected = display.id === effectiveCurrentDisplayId;
                     const sameName = screen.displays.filter((other) => other.name === display.name);
                     let label = display.name;
                     if (sameName.length > 1) {
@@ -388,6 +448,11 @@ export function MirrorDisplayPopover(props: {
               ) : null}
               {windowOffered ? (
                 <View className="gap-2">
+                  {windowNotice ? (
+                    <AppText className="px-2 py-1 text-xs text-foreground-muted">
+                      {windowNotice}
+                    </AppText>
+                  ) : null}
                   {props.sources.siblings.map((sibling) => (
                     <RowPressable
                       key={sibling.windowId}
@@ -403,19 +468,61 @@ export function MirrorDisplayPopover(props: {
                       >{`${sibling.app} — ${sibling.title}`}</AppText>
                     </RowPressable>
                   ))}
-                  <RowPressable
-                    ref={shareWindowRowRef}
-                    accessibilityRole="button"
-                    accessibilityLabel="Share a window"
-                    accessibilityHint="Opens the window chooser"
-                    disabled={props.disabled}
-                    onPress={openChooser}
-                    className="items-center rounded-2xl border border-border px-4 py-3"
-                  >
-                    <AppText className="text-base font-t3-medium text-foreground">
-                      Share a window…
-                    </AppText>
-                  </RowPressable>
+                  {inlineOffer !== null ? (
+                    inlineOffer.choices.map((choice) => (
+                      <RowPressable
+                        key={`${inlineOffer.offerId}:${choice.id}`}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Share ${choice.app}, ${choice.title}`}
+                        disabled={props.disabled}
+                        onPress={() => pickInlineChoice(inlineOffer.offerId, choice.id)}
+                        className="rounded-2xl bg-secondary px-4 py-3"
+                      >
+                        <View className="gap-0.5">
+                          <AppText className="text-base font-t3-medium text-secondary-foreground">
+                            {choice.title}
+                          </AppText>
+                          <AppText className="text-xs text-foreground-muted">
+                            {[choice.app, choice.detail].filter(Boolean).join(" · ")}
+                          </AppText>
+                        </View>
+                      </RowPressable>
+                    ))
+                  ) : (
+                    <>
+                      {liveWindowOffer === undefined ||
+                      liveWindowOffer.phase === "pending" ||
+                      liveWindowOffer.phase === "available" ? (
+                        <View className="flex-row items-center gap-2 px-2 py-3">
+                          <ActivityIndicator accessibilityLabel="Loading windows" />
+                          <AppText className="text-sm text-foreground-muted">
+                            {gt`Loading windows…`}
+                          </AppText>
+                        </View>
+                      ) : liveWindowOffer.phase === "denied" ? (
+                        <AppText className="px-2 py-3 text-sm text-foreground-muted">
+                          {gt`The Mac did not allow window sharing.`}
+                        </AppText>
+                      ) : (
+                        <AppText className="px-2 py-3 text-sm text-foreground-muted">
+                          {gt`No windows are available.`}
+                        </AppText>
+                      )}
+                      <RowPressable
+                        ref={shareWindowRowRef}
+                        accessibilityRole="button"
+                        accessibilityLabel="Share a window"
+                        accessibilityHint="Opens the window chooser"
+                        disabled={props.disabled}
+                        onPress={openChooser}
+                        className="items-center rounded-2xl border border-border px-4 py-3"
+                      >
+                        <AppText className="text-base font-t3-medium text-foreground">
+                          Share a window…
+                        </AppText>
+                      </RowPressable>
+                    </>
+                  )}
                 </View>
               ) : null}
 

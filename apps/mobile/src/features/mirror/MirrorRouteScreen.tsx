@@ -23,6 +23,13 @@ function readAppState() {
 
 export function MirrorRouteScreen(props: {
   readonly route: RouteProp<RootStackParamList, "Mirror">;
+  /**
+   * The Mac's remembered display for preselection in the Display card.
+   * Selection only: the stage never shares it automatically.
+   */
+  readonly rememberedDisplayId?: string;
+  /** Persist the last successfully shared display for this Mac. */
+  readonly onRememberDisplay?: (macId: string, displayId: string) => void;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
@@ -115,6 +122,8 @@ export function MirrorRouteScreen(props: {
       macId={selection.macId}
       revision={selection.revision}
       intent={selection.intent}
+      rememberedDisplayId={props.rememberedDisplayId}
+      onRememberDisplay={props.onRememberDisplay}
       active={presence.interactive}
       foreground={presence.foreground}
       isRouteActive={isRouteActive}

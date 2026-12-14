@@ -32,6 +32,12 @@ import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
 import type { FollowUpBehavior } from "../lib/followUpBehavior";
 import { isMicrophoneKind, type MicrophoneEntry } from "../lib/microphonePriority";
 import { MOBILE_THEME_IDS, type MobileThemeId, type MobileThemeMode } from "../lib/mobileTheme";
+import {
+  forgetMirrorMacDisplay as forgetMirrorMacFromMap,
+  rememberMirrorDisplay as rememberMirrorDisplayInMap,
+  sanitizeMirrorDisplayMap,
+  type MirrorDisplayMap,
+} from "../lib/mirrorDisplayMemory";
 import * as MobileDatabase from "./mobile-database";
 import * as MobileSecureStorage from "./mobile-secure-storage";
 import { MobileStorageDecodeError, MobileStorageEncodeError } from "./mobile-storage";
@@ -167,6 +173,12 @@ export interface Preferences {
   readonly followUpBehavior?: FollowUpBehavior;
   /** Unset means off: haptic ticks stay silent until opted in. */
   readonly streamingHapticsEnabled?: boolean;
+  /**
+   * The last chosen display id per paired Mac. Preselection only: opening
+   * the Display card never re-shares it automatically. Forgotten with the
+   * Mac pairing.
+   */
+  readonly mirrorLastDisplayByMac?: MirrorDisplayMap;
   /** The client `language` setting: a locale code or "system". Unset means English. */
   readonly language?: string;
   readonly microphones?: ReadonlyArray<MicrophoneEntry>;
@@ -275,6 +287,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     composerEnterBehavior?: ComposerEnterBehavior;
     followUpBehavior?: FollowUpBehavior;
     streamingHapticsEnabled?: boolean;
+    mirrorLastDisplayByMac?: MirrorDisplayMap;
     language?: string;
     microphones?: ReadonlyArray<MicrophoneEntry>;
     projectGroupingEnabled?: boolean;
@@ -426,6 +439,10 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.streamingHapticsEnabled === "boolean") {
     preferences.streamingHapticsEnabled = parsed.streamingHapticsEnabled;
+  }
+  const sanitizedDisplayMap = sanitizeMirrorDisplayMap(parsed.mirrorLastDisplayByMac);
+  if (sanitizedDisplayMap !== undefined) {
+    preferences.mirrorLastDisplayByMac = sanitizedDisplayMap;
   }
   if (typeof parsed.language === "string") preferences.language = parsed.language;
   if (Array.isArray(parsed.microphones)) {
@@ -727,5 +744,31 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
     savePatch: Effect.fn("MobilePreferencesStore.savePatch")((patch) => update(() => patch)),
   });
 });
+
+/**
+ * Remember one paired Mac's last chosen display. Returns a store patch:
+ * empty when there is nothing new to save. Selection only — callers must
+ * never share the remembered display automatically.
+ */
+export function rememberMirrorDisplay(
+  preferences: Preferences,
+  macId: string,
+  displayId: string,
+): Partial<Preferences> {
+  const next = rememberMirrorDisplayInMap(preferences.mirrorLastDisplayByMac, macId, displayId);
+  return next === preferences.mirrorLastDisplayByMac ? {} : { mirrorLastDisplayByMac: next };
+}
+
+/**
+ * Forget one Mac's remembered display when its pairing is removed. Returns
+ * a store patch: empty when nothing was remembered.
+ */
+export function forgetMirrorMacDisplay(
+  preferences: Preferences,
+  macId: string,
+): Partial<Preferences> {
+  const next = forgetMirrorMacFromMap(preferences.mirrorLastDisplayByMac, macId);
+  return next === preferences.mirrorLastDisplayByMac ? {} : { mirrorLastDisplayByMac: next };
+}
 
 export const layer = Layer.effect(MobilePreferencesStore, make());

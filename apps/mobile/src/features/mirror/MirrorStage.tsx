@@ -159,6 +159,13 @@ export function MirrorStage(props: {
   readonly onSelectSpace?: (
     request: MirrorSpaceRequest,
   ) => MirrorSpaceAdmission | Promise<MirrorSpaceAdmission>;
+  /**
+   * The Mac's remembered display for preselection in the Display card.
+   * Selection only: the stage never shares it automatically.
+   */
+  readonly rememberedDisplayId?: string;
+  /** Persist the last successfully shared display for this Mac. */
+  readonly onRememberDisplay?: (macId: string, displayId: string) => void;
 }) {
   const { width, height, fontScale } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -1210,6 +1217,7 @@ export function MirrorStage(props: {
               windowEpoch={session.windowEpoch}
               getWindowEpoch={session.getWindowEpoch}
               currentDisplayId={session.shownScreen?.id}
+              rememberedDisplayId={props.rememberedDisplayId}
               currentWindowLabel={currentWindowLabel}
               unavailableNotice={session.unavailableNotice}
               showSplitToggle={showSplitToggle}
@@ -1241,6 +1249,11 @@ export function MirrorStage(props: {
                   // after the person closed the card.
                   if (!result.ok && isSameOpening(openingRef.current, held)) {
                     setNotice(result.message);
+                  }
+                  // Remember the last successfully shared display for this
+                  // Mac: preselection only, never an automatic share.
+                  if (result.ok && displayId !== undefined) {
+                    props.onRememberDisplay?.(props.macId, displayId);
                   }
                 });
               }}

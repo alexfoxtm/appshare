@@ -1,10 +1,17 @@
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
+import type { RouteProp } from "@react-navigation/native";
+import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult } from "effect/reactivity";
 import { Platform } from "react-native";
+import { useCallback } from "react";
 
 import { ConnectionsRouteScreen } from "./features/connection/ConnectionsRouteScreen";
 import type { HomeSelection } from "./features/connection/savedMacs";
 import type { TerminalSelection } from "./features/connection/terminalSelection";
 import { MirrorRouteScreen } from "./features/mirror/MirrorRouteScreen";
+import { rememberMirrorDisplay } from "./persistence/mobile-preferences";
+import { mobilePreferencesAtom, saveMobilePreferences } from "./state/preferences";
+import { useAtomCommand } from "./state/use-atom-command";
 import { HomeTerminalRouteScreen } from "./features/terminal/HomeTerminalRouteScreen";
 import { SettingsAppShareNetworkRouteScreen } from "./features/settings/appshare-network/SettingsAppShareNetworkRouteScreen";
 import { useAppearancePreferences } from "./features/settings/appearance/AppearancePreferencesProvider";
@@ -32,6 +39,38 @@ declare global {
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
+/**
+ * The Mirror screen with its remembered display: the Mac's last shared
+ * display preselects in the Display card (selection only, never an
+ * automatic share). This lives beside the stack because the route screen
+ * module stays free of the app runtime chain its unit tests cannot load.
+ */
+function MirrorScreenWithRememberedDisplay(props: {
+  readonly route: RouteProp<RootStackParamList, "Mirror">;
+}) {
+  const preferencesResult = useAtomValue(mobilePreferencesAtom);
+  const savePreferences = useAtomCommand(saveMobilePreferences);
+  const macId = props.route.params?.selection.macId ?? "";
+  const rememberedDisplayId = AsyncResult.isSuccess(preferencesResult)
+    ? preferencesResult.value.mirrorLastDisplayByMac?.[macId]
+    : undefined;
+  const handleRememberDisplay = useCallback(
+    (rememberedMacId: string, displayId: string) => {
+      void savePreferences({
+        transform: (current) => rememberMirrorDisplay(current, rememberedMacId, displayId),
+      });
+    },
+    [savePreferences],
+  );
+  return (
+    <MirrorRouteScreen
+      route={props.route}
+      rememberedDisplayId={rememberedDisplayId}
+      onRememberDisplay={handleRememberDisplay}
+    />
+  );
+}
+
 export function RootStack({
   reconcileOrientation,
 }: {
@@ -51,7 +90,7 @@ export function RootStack({
       <Stack.Screen name="Connections" component={ConnectionsRouteScreen} />
       <Stack.Screen
         name="Mirror"
-        component={MirrorRouteScreen}
+        component={MirrorScreenWithRememberedDisplay}
         // The left edge belongs to the Mac's one-finger drags: no system
         // swipe-back here. Leaving still passes the Disconnect confirmation
         // via beforeRemove while the route owns a live session.

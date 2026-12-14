@@ -5,7 +5,12 @@ import * as Option from "effect/Option";
 import { vi } from "vite-plus/test";
 
 import { MobileDatabase, MobileDatabaseError } from "./mobile-database";
-import { layer, MobilePreferencesStore } from "./mobile-preferences";
+import {
+  forgetMirrorMacDisplay,
+  layer,
+  MobilePreferencesStore,
+  rememberMirrorDisplay,
+} from "./mobile-preferences";
 import { MobileSecureStorage, MobileSecureStorageError } from "./mobile-secure-storage";
 
 vi.mock("expo-secure-store", () => ({}));
@@ -18,7 +23,7 @@ it.effect("rejects preference updates before transforming an incomplete snapshot
     loadPreferencesJson: Effect.suspend(() =>
       failedRead === "database"
         ? Effect.fail(new MobileDatabaseError({ operation: "load-preferences", cause: "offline" }))
-        : Effect.succeed(Option.some(row)),
+        : Effect.succeedSome(row),
     ),
   });
   const secure = Layer.mock(MobileSecureStorage, {
@@ -37,5 +42,94 @@ it.effect("rejects preference updates before transforming an incomplete snapshot
     expect(yield* store.load).toEqual({ baseFontSize: 21 });
     expect((yield* Effect.flip(store.update(transform)))._tag).toBe("MobilePreferencesSaveError");
     expect(transform).not.toHaveBeenCalled();
+  }).pipe(Effect.provide(layer), Effect.provide([database, secure]));
+});
+
+it("remembers one Mac display, keeps the others and forgets on removal", () => {
+  expect(rememberMirrorDisplay({}, "mac-a", "d1")).toEqual({
+    mirrorLastDisplayByMac: { "mac-a": "d1" },
+  });
+  // Same pick twice saves nothing.
+  expect(
+    rememberMirrorDisplay({ mirrorLastDisplayByMac: { "mac-a": "d1" } }, "mac-a", "d1"),
+  ).toEqual({});
+  // A new pick replaces only its own Mac.
+  expect(
+    rememberMirrorDisplay({ mirrorLastDisplayByMac: { "mac-a": "d1" } }, "mac-a", "d2"),
+  ).toEqual({ mirrorLastDisplayByMac: { "mac-a": "d2" } });
+  expect(
+    rememberMirrorDisplay({ mirrorLastDisplayByMac: { "mac-a": "d1" } }, "mac-b", "d9"),
+  ).toEqual({ mirrorLastDisplayByMac: { "mac-a": "d1", "mac-b": "d9" } });
+  // Empty identities never persist.
+  expect(rememberMirrorDisplay({}, "", "d1")).toEqual({});
+  expect(rememberMirrorDisplay({}, "mac-a", "")).toEqual({});
+
+  // Forgetting drops only the removed Mac.
+  expect(
+    forgetMirrorMacDisplay({ mirrorLastDisplayByMac: { "mac-a": "d1", "mac-b": "d9" } }, "mac-a"),
+  ).toEqual({ mirrorLastDisplayByMac: { "mac-b": "d9" } });
+  expect(forgetMirrorMacDisplay({ mirrorLastDisplayByMac: { "mac-a": "d1" } }, "mac-a")).toEqual({
+    mirrorLastDisplayByMac: {},
+  });
+  expect(forgetMirrorMacDisplay({}, "mac-a")).toEqual({});
+  expect(forgetMirrorMacDisplay({ mirrorLastDisplayByMac: { "mac-b": "d9" } }, "mac-a")).toEqual(
+    {},
+  );
+});
+
+it.effect("sanitizes the remembered display map on load", () => {
+  const row = {
+    payload: JSON.stringify({
+      mirrorLastDisplayByMac: {
+        "mac-a": "d1",
+        "mac-b": 42,
+        "": "d2",
+        "mac-c": "",
+        "mac-d": "d4",
+      },
+      themeMode: "dark",
+    }),
+    updatedAt: 1,
+  };
+  const database = Layer.mock(MobileDatabase, {
+    loadPreferencesJson: Effect.succeedSome(row),
+  });
+  const secure = Layer.mock(MobileSecureStorage, {
+    getItem: () => Effect.succeed(null),
+  });
+
+  return Effect.gen(function* () {
+    const store = yield* MobilePreferencesStore;
+    expect(yield* store.load).toEqual({
+      themeMode: "dark",
+      mirrorLastDisplayByMac: { "mac-a": "d1", "mac-d": "d4" },
+    });
+  }).pipe(Effect.provide(layer), Effect.provide([database, secure]));
+});
+
+it.effect("persists a remembered display and forgets it when the Mac is removed", () => {
+  let stored: { payload: string; updatedAt: number } | null = null;
+  const database = Layer.mock(MobileDatabase, {
+    loadPreferencesJson: Effect.suspend(() =>
+      stored === null ? Effect.succeedNone : Effect.succeedSome(stored),
+    ),
+    savePreferencesJson: (payload: string, updatedAt: number) =>
+      Effect.sync(() => {
+        stored = { payload, updatedAt };
+      }),
+  });
+  const secure = Layer.mock(MobileSecureStorage, {
+    getItem: () => Effect.succeed(null),
+    removeItem: () => Effect.void,
+  });
+
+  return Effect.gen(function* () {
+    const store = yield* MobilePreferencesStore;
+    expect(yield* store.load).toEqual({});
+    yield* store.update((current) => rememberMirrorDisplay(current, "mac-a", "d1"));
+    expect(yield* store.load).toEqual({ mirrorLastDisplayByMac: { "mac-a": "d1" } });
+    // The pairing is removed: the remembered display goes with it.
+    yield* store.update((current) => forgetMirrorMacDisplay(current, "mac-a"));
+    expect(yield* store.load).toEqual({});
   }).pipe(Effect.provide(layer), Effect.provide([database, secure]));
 });
