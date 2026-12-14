@@ -35,6 +35,17 @@ Galaxy is **not** verified end to end.
 | Detached combined Terminal/pinch | `eaaea880` (detached HEAD): A15 chain + pinch `5ef93ec6`; quality `fca406b0` stopped on a real conflict and is absent |
 | Claims                           | Local source candidates only - no release claim, and physical behavior is unverified                                  |
 
+## Android 335 (built 2026-12-14, not installed)
+
+| Field                      | Value                                                                                                                |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Source commit / tree       | `3345b8b88865197954d448cb78bf4df977352cd5` / `4fb526a2682cff8fcd4fc06e90f5f35cf767c939` (full-agreed-scope assembly) |
+| Package / version          | `dev.appshare.android.debug` / 0.7.0 (versionCode 335), arm64-v8a                                                    |
+| Unsigned APK SHA-256       | `292580f3`-class receipt in `home-android-335.VEnhR6MM/receipt.json`                                                 |
+| Signed APK SHA-256         | `f023dc9c72619b882139fe97930e142cfbbf0043b45b0c66da22e960c7e95fa7`                                                   |
+| Signer certificate SHA-256 | `179ea8d4f15f09f0d591fa2702026f8f85282e6ad19bffaece759de38fa17a88`                                                   |
+| Allocator                  | 335 recorded (home `android.txt`, readback)                                                                          |
+
 ## Terminal foreground preservation (A15) - local candidate
 
 | Field                 | Value                                                                                                                                                                              |
