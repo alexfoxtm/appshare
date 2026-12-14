@@ -194,6 +194,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (session.onCapturePointerRelease === installedPointerRelease) session.onCapturePointerRelease = null
     // Balance a held press on the still-live lease; an uncommitted tap sends nothing.
     releasePointer(null, null, tap = false)
+    // Nothing of this view outlives it: the classified stroke's pane, picture
+    // and ceiling are frozen to the old surface, and the queued delivery would
+    // target a detached view. The next attach starts clean.
+    cancelTrailingDelivery()
+    pinch = null
+    strokeMode = StrokeMode.NONE
     scrollLease = null
     strokeLease = null
     rightDown?.let { (point, lease) -> session.sendControlPointer("rightUp", point, lease) }
@@ -376,6 +382,20 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   private fun setFirstPicture(size: MirrorGeometry.Size, target: MirrorSession.ShareTarget) {
+    // A new share replaces the drawing: nothing of the old stroke may survive
+    // into it. The stroke froze its pane, picture and ceiling, and its pending
+    // delivery describes the old picture, so both go before the swap. A
+    // committed press is balanced once; fingers still down stay latched out
+    // until they lift, as iOS discardGesture does.
+    releasePointer(null, null, tap = false)
+    cancelTrailingDelivery()
+    pinch = null
+    scrollLease = null
+    strokeLease = null
+    scrollInFrame = false
+    if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) {
+      strokeMode = StrokeMode.CANCELLED
+    }
     picture = size
     this.target = target
     // A window share always starts at fit and ignores startAt.
