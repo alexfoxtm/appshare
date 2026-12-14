@@ -22,8 +22,9 @@ test("the row carries the exact HID usages the native key path sends", () => {
   }
 });
 
-test("the row exists only on an active grant with the native path", () => {
+test("the row exists only on an active whole-display grant with the native path", () => {
   const base = {
+    screenShare: true,
     nativePath: true,
     acting: false,
     disconnecting: false,
@@ -35,11 +36,14 @@ test("the row exists only on an active grant with the native path", () => {
   expect(mirrorKeyRowState({ ...base, consent: "active" })).toEqual({ disabled: false });
   // No native implementation: the row is absent, never a dead button.
   expect(mirrorKeyRowState({ ...base, consent: "active", nativePath: false })).toBeNull();
+  // A window share is single-window: an armed lease does not admit the row.
+  expect(mirrorKeyRowState({ ...base, consent: "active", screenShare: false })).toBeNull();
 });
 
 test("in-flight work disables the row instead of removing it", () => {
   const active = {
     consent: "active" as const,
+    screenShare: true,
     nativePath: true,
     acting: false,
     disconnecting: false,

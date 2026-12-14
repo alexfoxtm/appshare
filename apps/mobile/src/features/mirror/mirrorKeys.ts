@@ -34,17 +34,21 @@ export function isMirrorKeyUsage(usage: number): boolean {
 
 /**
  * The row's admission. It exists only while the Mac's control consent is
- * active and this build has the native HID tap path. In-flight work disables
- * it instead of removing it, so the row never jumps while a person aims.
+ * active for a whole-display share and this build has the native HID tap
+ * path: a window share is single-window, so it has no key row (the same rule
+ * that keeps Touchpad off one). In-flight work disables it instead of
+ * removing it, so the row never jumps while a person aims.
  */
 export function mirrorKeyRowState(input: {
   readonly consent: "available" | "pending" | "active" | undefined;
+  /** The live share is a whole display, not one Mac window. */
+  readonly screenShare: boolean;
   readonly nativePath: boolean;
   readonly acting: boolean;
   readonly disconnecting: boolean;
   readonly controlStopping: boolean;
 }): { readonly disabled: boolean } | null {
-  if (input.consent !== "active" || !input.nativePath) return null;
+  if (input.consent !== "active" || !input.screenShare || !input.nativePath) return null;
   return {
     disabled: input.acting || input.disconnecting || input.controlStopping,
   };
