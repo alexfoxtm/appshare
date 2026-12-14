@@ -155,6 +155,119 @@ class MirrorQualitySettingsTest {
   }
 
   @Test
+  fun aHostBitrateUpdateBeforeTheAutoWriteCancelsTheStaleRestore() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      link.settings(settings(8_000_000))
+      val pinning = async { rig.session.changeQuality(25_000_000) }
+      runCurrent()
+      link.settings(settings(25_000_000, answering = token(link)))
+      pinning.await()
+      assertEquals(25_000_000, rig.session.qualityPinnedBitrate)
+
+      // Hold the restore inside the writer, after its first admission and
+      // before the commit authorization that precedes the bytes.
+      val hold = CompletableDeferred<Unit>()
+      link.writeHold = hold
+      val automatic = async { runCatching { rig.session.changeQuality(null) } }
+      runCurrent()
+      assertEquals(MirrorWireKind.CHANGE_SETTINGS, link.attempts.last())
+      assertFalse(automatic.isCompleted)
+
+      // The Mac's user moves the bitrate while the restore is queued.
+      link.settings(settings(40_000_000))
+      hold.complete(Unit)
+      runCurrent()
+
+      val failure = automatic.await().exceptionOrNull()
+      assertEquals("cancelled", (failure as MirrorModuleError).code)
+      assertNull(rig.session.qualityPendingBitrate)
+      assertNull(rig.session.qualityPinnedBitrate)
+      assertEquals(40_000_000, rig.session.hostSettings?.bitrate)
+      // Only the pin's own change ever reached the wire.
+      assertEquals(listOf(MirrorWireKind.CHANGE_SETTINGS), link.writes.toList())
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun aDomainChangeBeforeTheAutoWriteCancelsTheStaleRestore() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      link.settings(settings(8_000_000))
+      val pinning = async { rig.session.changeQuality(25_000_000) }
+      runCurrent()
+      link.settings(settings(25_000_000, answering = token(link)))
+      pinning.await()
+      assertEquals(25_000_000, rig.session.qualityPinnedBitrate)
+
+      val hold = CompletableDeferred<Unit>()
+      link.writeHold = hold
+      val automatic = async { runCatching { rig.session.changeQuality(null) } }
+      runCurrent()
+      assertEquals(MirrorWireKind.CHANGE_SETTINGS, link.attempts.last())
+      assertFalse(automatic.isCompleted)
+
+      // Same bitrate, but the connection now sets the away quality.
+      link.settings(settings(25_000_000, away = true))
+      hold.complete(Unit)
+      runCurrent()
+
+      val failure = automatic.await().exceptionOrNull()
+      assertEquals("cancelled", (failure as MirrorModuleError).code)
+      assertNull(rig.session.qualityPendingBitrate)
+      assertNull(rig.session.qualityPinnedBitrate)
+      assertTrue(rig.session.hostSettings?.away?.thisConnectionAway == true)
+      assertEquals(listOf(MirrorWireKind.CHANGE_SETTINGS), link.writes.toList())
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun aSameValueHostUpdateDoesNotCancelTheQueuedAutoWrite() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      link.settings(settings(8_000_000))
+      val pinning = async { rig.session.changeQuality(25_000_000) }
+      runCurrent()
+      link.settings(settings(25_000_000, answering = token(link)))
+      pinning.await()
+
+      val hold = CompletableDeferred<Unit>()
+      link.writeHold = hold
+      val automatic = async { rig.session.changeQuality(null) }
+      runCurrent()
+      assertEquals(MirrorWireKind.CHANGE_SETTINGS, link.attempts.last())
+      assertFalse(automatic.isCompleted)
+
+      // A plain update that moves neither the value nor the domain keeps the
+      // pin's ownership: the restore is still the undo of this device's change.
+      link.settings(settings(25_000_000))
+      hold.complete(Unit)
+      runCurrent()
+      assertFalse(automatic.isCompleted)
+      val restore = JSONObject(link.sent.last().second!!.toString(Charsets.UTF_8))
+      assertEquals(8_000_000, restore.getInt("bitrate"))
+      link.settings(settings(8_000_000, answering = restore.getInt("token")))
+      assertTrue(automatic.await().applied)
+      assertNull(rig.session.qualityPinnedBitrate)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
   fun aHostUpdateAfterTheChangeRetiresThePinSoAutoWritesNothing() = runTest {
     Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
     try {
@@ -392,9 +505,12 @@ class MirrorQualitySettingsTest {
     val attempts = mutableListOf<MirrorWireKind>()
     val writes = mutableListOf<MirrorWireKind>()
     val sent = mutableListOf<Pair<MirrorWireKind, ByteArray?>>()
+    /** Pauses a write after it is attempted and before its commit authorization. */
+    var writeHold: CompletableDeferred<Unit>? = null
 
     override suspend fun send(kind: MirrorWireKind, payload: ByteArray?, authorize: suspend () -> Boolean) {
       attempts += kind
+      writeHold?.await()
       if (!authorize()) return
       writes += kind
       sent += kind to payload

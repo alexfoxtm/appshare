@@ -2809,6 +2809,13 @@ class MirrorSession internal constructor(
    * change, and only while the Mac still runs that value in the same Home or
    * away domain: a value the Mac's user or another device changed since is
    * left alone. A selection that changed nothing records nothing to undo.
+   *
+   * Ownership is checked again at the writer gate, just before the bytes:
+   * Auto is cancelled without a write if the exact pin, the Mac's value or
+   * the domain moved since it was queued, so it follows the Mac instead of
+   * overwriting it. That is a pre-send check only: the legacy protocol has no
+   * compare-and-set, and once a change is on the wire a concurrent host-side
+   * write can still race it. The Mac's kind 16 answer is then the only truth.
    */
   internal suspend fun changeQuality(bitrate: Int?): MirrorQualityAnswer {
     if (bitrate != null && bitrate !in MIRROR_QUALITY_PRESETS) throw error("notOffered")
@@ -2877,6 +2884,22 @@ class MirrorSession internal constructor(
           mirrorSettingsChange(token, target),
           authorize = { _ ->
             if (settingsWaiter !== next || !beforeDeadline(deadline) || link == null) {
+              return@enqueueWriteLocked false
+            }
+            // Auto writes only while the exact pin, host value and domain it
+            // was queued under still hold: a kind 16 that moved any of them
+            // retired the pin first, and the old restore would overwrite the
+            // Mac's newer choice. This runs again at commit, just before the
+            // bytes; after that there is no compare-and-set to rely on.
+            val current = hostSettings
+            val currentAway = current?.away?.thisConnectionAway == true
+            if (bitrate == null &&
+              (qualityPin !== pin || current == null ||
+                current.bitrate != state.bitrate || currentAway != away)
+            ) {
+              settingsWaiter = null
+              next.timeout.cancel()
+              next.deferred.completeExceptionally(error("cancelled"))
               return@enqueueWriteLocked false
             }
             true
