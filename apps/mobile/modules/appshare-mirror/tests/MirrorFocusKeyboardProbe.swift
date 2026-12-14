@@ -21,15 +21,22 @@ private final class Harness {
   let scope = MirrorFocusScope(session: "session-1", lease: "lease-1")
   let state = HarnessState()
   let keyboard: MirrorFocusKeyboard
+  private let gate = MirrorHostFocusGate(currentEpoch: { 0 })
 
   init(engaged: Bool = true) {
     let state = self.state
     keyboard = MirrorFocusKeyboard(
       permits: { state.permitted },
       perform: { state.intents.append($0) })
-    keyboard.isEngaged = engaged
     keyboard.mount(scope: scope)
+    gate.mount(keyboard)
+    if engaged { engage() }
     state.intents.removeAll()
+  }
+
+  /// Engages through the gate, the only path production has.
+  func engage() {
+    if let subscription = gate.subscription { _ = gate.engage(subscription) }
   }
 
   var permitted: Bool {
@@ -50,6 +57,33 @@ private final class Harness {
   }
 }
 
+/// The queued-call identity: a subscription names one connection epoch and one
+/// mounted scope. The harness reuses real bridges, so engaging is accepted
+/// exactly as in production while publishing no IME intent by itself (there is
+/// no transport in this layer at all).
+private final class GateHarness {
+  var epoch = 0
+  var intents: [MirrorFocusDecision] = []
+  lazy var gate = MirrorHostFocusGate(currentEpoch: { [unowned self] in self.epoch })
+
+  func mount(_ scope: MirrorFocusScope) -> (MirrorHostFocusSubscription, MirrorFocusKeyboard) {
+    let keyboard = MirrorFocusKeyboard(
+      permits: { true },
+      perform: { [weak self] decision in self?.intents.append(decision) })
+    keyboard.mount(scope: scope)
+    guard let subscription = gate.mount(keyboard) else {
+      preconditionFailure("a mounted bridge must mint a subscription")
+    }
+    return (subscription, keyboard)
+  }
+
+  func report(
+    _ sequence: UInt64, _ generation: UInt64, state: String = "editable"
+  ) -> [String: Any] {
+    ["scope": "session-1", "seq": sequence, "generation": generation, "state": state]
+  }
+}
+
 private final class Probe {
   private(set) var checks = 0
 
@@ -59,6 +93,11 @@ private final class Probe {
   }
 
   func run() {
+    queuedEngageFromPriorConnectionIsRefused()
+    engageWithWrongScopeIsRefused()
+    lateReportFromPriorConnectionIsDropped()
+    retiredSubscriptionCanNeverReturn()
+    currentSubscriptionAcceptedButInert()
     editableShowsOnce()
     repeatAfterHideStaysHidden()
     differentFieldClearsHide()
@@ -73,6 +112,99 @@ private final class Probe {
     malformedMessages()
     wireShape()
     print("FOCUS KEYBOARD PROBE: \(checks) assertions passed")
+  }
+
+  /// A reconnect advances the epoch and mounts a replacement, here under the
+  /// very same scope string. Only the epoch tells the two apart, so a queued
+  /// engage minted for the old connection must be refused, never redirected.
+  private func queuedEngageFromPriorConnectionIsRefused() {
+    let harness = GateHarness()
+    let scope = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    let (first, firstBridge) = harness.mount(scope)
+    check(harness.gate.engage(first))
+    check(firstBridge.isEngaged)
+    check(harness.intents.isEmpty, "engaging publishes no IME intent")
+
+    harness.epoch = 1
+    check(!harness.gate.engage(first), "a reconnect alone refuses the queued engage")
+    let (second, secondBridge) = harness.mount(scope)
+    check(!harness.gate.engage(first), "a queued engage from the old epoch is refused")
+    check(!secondBridge.isEngaged)
+    check(harness.gate.engage(second), "the current subscription still engages")
+    check(secondBridge.isEngaged)
+    check(harness.intents.isEmpty)
+  }
+
+  /// A subscription that does not name the mounted session and lease engages
+  /// nothing.
+  private func engageWithWrongScopeIsRefused() {
+    let harness = GateHarness()
+    let (current, bridge) = harness.mount(
+      MirrorFocusScope(session: "session-1", lease: "lease-1"))
+    check(
+      !harness.gate.engage(
+        MirrorHostFocusSubscription(
+          epoch: current.epoch,
+          scope: MirrorFocusScope(session: "session-1", lease: "lease-2"))))
+    check(
+      !harness.gate.engage(
+        MirrorHostFocusSubscription(
+          epoch: current.epoch,
+          scope: MirrorFocusScope(session: "session-2", lease: "lease-1"))))
+    check(!bridge.isEngaged)
+    check(harness.gate.engage(current))
+    check(bridge.isEngaged)
+  }
+
+  /// The wire scope names only the session, and a reconnect may reuse it. A
+  /// report queued from the prior connection carries that same session string,
+  /// so without the subscription epoch it would land on the replacement.
+  private func lateReportFromPriorConnectionIsDropped() {
+    let harness = GateHarness()
+    let (first, firstBridge) = harness.mount(
+      MirrorFocusScope(session: "session-1", lease: "lease-1"))
+    check(harness.gate.engage(first))
+    check(harness.gate.receive(first, harness.report(1, 7)) == .showKeyboard)
+    check(firstBridge.keyboardVisible)
+
+    harness.epoch = 1
+    let (second, secondBridge) = harness.mount(
+      MirrorFocusScope(session: "session-1", lease: "lease-2"))
+    check(harness.gate.engage(second))
+    check(harness.gate.receive(first, harness.report(2, 7)) == .none)
+    check(!secondBridge.keyboardVisible)
+    check(
+      harness.gate.receive(second, harness.report(2, 7)) == .showKeyboard,
+      "the replacement's own report still applies")
+    check(secondBridge.keyboardVisible)
+  }
+
+  /// Retirement is final: the old subscription can neither engage nor deliver
+  /// again, and the gate keeps no bridge to redirect it to.
+  private func retiredSubscriptionCanNeverReturn() {
+    let harness = GateHarness()
+    let (subscription, bridge) = harness.mount(
+      MirrorFocusScope(session: "session-1", lease: "lease-1"))
+    check(harness.gate.engage(subscription))
+    harness.gate.retire()
+    check(harness.gate.subscription == nil)
+    check(!harness.gate.engage(subscription))
+    check(harness.gate.receive(subscription, harness.report(1, 1)) == .none)
+    check(!bridge.keyboardVisible)
+  }
+
+  /// The exact current subscription is accepted, and accepting it is inert:
+  /// it only names a bridge, and no transport or keyboard activation exists in
+  /// this layer.
+  private func currentSubscriptionAcceptedButInert() {
+    let harness = GateHarness()
+    let (subscription, bridge) = harness.mount(
+      MirrorFocusScope(session: "session-1", lease: "lease-1"))
+    check(harness.gate.engage(subscription))
+    check(bridge.isEngaged)
+    check(harness.intents.isEmpty, "engage publishes no IME intent")
+    check(harness.gate.receive(subscription, harness.report(1, 1)) == .showKeyboard)
+    check(harness.intents == [.showKeyboard])
   }
 
   /// The first editable report opens the IME; a re-publication of the same
@@ -196,7 +328,7 @@ private final class Probe {
     check(!harness.keyboard.keyboardVisible)
     harness.keyboard.recordManualHide()
     check(!harness.keyboard.suppressed)
-    harness.keyboard.isEngaged = true
+    harness.engage()
     check(harness.send(1, 1) == .showKeyboard)
   }
 
