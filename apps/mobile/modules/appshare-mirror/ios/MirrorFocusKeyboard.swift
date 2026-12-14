@@ -80,9 +80,9 @@ enum MirrorFocusMessageDecoder {
 /// decisions this returns.
 ///
 /// Host focus metadata is a negotiated capability, not an assumption. Until
-/// `isEngaged` is set by the lane that negotiates it, every entry point is
-/// inert: no message, manual action or permission change can alter the
-/// keyboard, so a host that never sends focus metadata keeps today's behavior.
+/// the owning gate engages it, every entry point is inert: no message, manual
+/// action or permission change can alter the keyboard, so a host that never
+/// sends focus metadata keeps today's behavior.
 final class MirrorFocusKeyboard {
   /// The permission seam: true only while the exact scope holds an armed
   /// control grant and the app is active. Read live for every event.
@@ -102,8 +102,16 @@ final class MirrorFocusKeyboard {
   private let perform: (MirrorFocusDecision) -> Void
   private var adapter: MirrorFocusEventAdapter
 
-  /// Whether the host advertised focus metadata for this session.
-  var isEngaged = false
+  /// Whether the host advertised focus metadata for this connection.
+  private(set) var isEngaged = false
+
+  /// The authorized scope this bridge is mounted for; nil once unmounted.
+  var scope: MirrorFocusScope? { adapter.policy.scope }
+
+  /// Retirement is final for one connection: a late message, manual action or
+  /// re-subscription from it must never revive the reducer or publish an IME
+  /// intent. A reconnect is a new connection with a new bridge.
+  private var retired = false
 
   init(permits: @escaping () -> Bool, perform: @escaping (MirrorFocusDecision) -> Void) {
     permission = Permission(permits)
@@ -114,13 +122,22 @@ final class MirrorFocusKeyboard {
   var keyboardVisible: Bool { adapter.keyboardVisible }
   var suppressed: Bool { adapter.policy.suppressed }
 
+  /// The host advertised focus metadata. Only the gate that owns this bridge
+  /// may engage it, and a retired connection can never re-engage.
+  fileprivate func engage() {
+    if !retired { isEngaged = true }
+  }
+
   /// Mount one authorized scope. A lease replacement is an unmount followed
   /// by a mount, never an in-place adopt.
   func mount(scope: MirrorFocusScope) {
+    guard !retired else { return }
     apply(adapter.mount(scope: scope))
   }
 
   func unmount() {
+    guard !retired else { return }
+    retired = true
     apply(adapter.unmount())
   }
 
@@ -128,7 +145,7 @@ final class MirrorFocusKeyboard {
   /// nothing.
   @discardableResult
   func receive(_ message: [String: Any]) -> MirrorFocusDecision {
-    guard isEngaged, let decoded = MirrorFocusMessageDecoder.decode(message),
+    guard !retired, isEngaged, let decoded = MirrorFocusMessageDecoder.decode(message),
       let scope = adapter.policy.scope, let event = decoded.event(for: scope)
     else { return .none }
     return apply(adapter.receive(event))
@@ -138,21 +155,21 @@ final class MirrorFocusKeyboard {
   /// caller already owns the keyboard action, so the decision is recorded,
   /// not executed here.
   func recordManualHide() {
-    guard isEngaged else { return }
+    guard !retired, isEngaged else { return }
     _ = adapter.manualHide()
   }
 
   /// The person pressed Show: suppression clears. The caller shows the
   /// keyboard; the policy records only the visibility it can confirm.
   func recordExplicitShow() {
-    guard isEngaged else { return }
+    guard !retired, isEngaged else { return }
     _ = adapter.explicitShow()
   }
 
   /// The responder ended on its own (system dismissal or focus loss). The
   /// keyboard is already gone, so this clears the lifetime without acting.
   func recordBlur() {
-    guard isEngaged else { return }
+    guard !retired, isEngaged else { return }
     _ = adapter.blur()
   }
 
@@ -160,7 +177,7 @@ final class MirrorFocusKeyboard {
   /// opens nothing by itself. A new lease is a new scope instead.
   @discardableResult
   func permissionChanged() -> MirrorFocusDecision {
-    guard isEngaged else { return .none }
+    guard !retired, isEngaged else { return .none }
     return apply(adapter.permissionChanged())
   }
 
@@ -168,5 +185,87 @@ final class MirrorFocusKeyboard {
   private func apply(_ decision: MirrorFocusDecision) -> MirrorFocusDecision {
     if decision != .none { perform(decision) }
     return decision
+  }
+}
+
+/// The exact identity one queued host-focus call acts on: the connection
+/// epoch and the mounted session/lease scope. It is minted with the bridge and
+/// passed back with every engage or report, so a call queued for an earlier
+/// lease is revalidated against this identity instead of reaching whatever is
+/// mounted when it runs.
+struct MirrorHostFocusSubscription: Equatable {
+  let epoch: Int
+  let scope: MirrorFocusScope
+}
+
+/// Owns the one focus bridge host-focus calls may reach and the subscription
+/// that names it. A mount replaces both; retirement latches the old bridge
+/// unmounted. A call for any other subscription is refused, never redirected
+/// to a replacement, and an epoch advance alone is enough to refuse it.
+///
+/// Identity is all this gate decides. The bridge still reads the live control
+/// permission for every event before the policy sees it, so a revalidated
+/// subscription can never widen what the keyboard is allowed to do.
+final class MirrorHostFocusGate {
+  private struct Mounted {
+    let subscription: MirrorHostFocusSubscription
+    let bridge: MirrorFocusKeyboard
+  }
+
+  private let currentEpoch: () -> Int?
+  private var mounted: Mounted?
+
+  init(currentEpoch: @escaping () -> Int?) {
+    self.currentEpoch = currentEpoch
+  }
+
+  /// The identity of the mounted bridge, or nil when none is mounted.
+  var subscription: MirrorHostFocusSubscription? { mounted?.subscription }
+
+  /// The mounted bridge, for paths that already own the session lock and
+  /// revalidate the lease themselves.
+  var bridge: MirrorFocusKeyboard? { mounted?.bridge }
+
+  /// The bridge only when `subscription` names it under the current epoch.
+  func bridge(for subscription: MirrorHostFocusSubscription) -> MirrorFocusKeyboard? {
+    guard let mounted, let epoch = currentEpoch(), subscription.epoch == epoch,
+      subscription == mounted.subscription
+    else { return nil }
+    return mounted.bridge
+  }
+
+  /// Registers an already mounted bridge. Returns the exact subscription a
+  /// caller must carry back, or nil when the bridge is not mounted.
+  @discardableResult
+  func mount(_ bridge: MirrorFocusKeyboard) -> MirrorHostFocusSubscription? {
+    retire()
+    guard let scope = bridge.scope, let epoch = currentEpoch() else { return nil }
+    let subscription = MirrorHostFocusSubscription(epoch: epoch, scope: scope)
+    mounted = Mounted(subscription: subscription, bridge: bridge)
+    return subscription
+  }
+
+  /// Engages only the exact current bridge; a stale subscription engages
+  /// nothing.
+  @discardableResult
+  func engage(_ subscription: MirrorHostFocusSubscription) -> Bool {
+    guard let bridge = bridge(for: subscription) else { return false }
+    bridge.engage()
+    return true
+  }
+
+  /// Delivers only to the exact current bridge; a stale report is dropped.
+  @discardableResult
+  func receive(
+    _ subscription: MirrorHostFocusSubscription, _ message: [String: Any]
+  ) -> MirrorFocusDecision {
+    bridge(for: subscription)?.receive(message) ?? .none
+  }
+
+  /// Retires the mounted bridge exactly once; it can never be mounted again.
+  func retire() {
+    guard let mounted else { return }
+    self.mounted = nil
+    mounted.bridge.unmount()
   }
 }

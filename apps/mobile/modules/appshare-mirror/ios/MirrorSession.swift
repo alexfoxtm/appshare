@@ -1515,9 +1515,12 @@ final class MirrorSession {
   private var controlFocus: MirrorRouteFocus?
   private var controlIsAppActive: (@MainActor () -> Bool)?
   private var controlKeyboard = false
-  /// The focus reducer for this control lifetime. It exists only with an armed
-  /// lease and stays inert until the host negotiates focus metadata.
-  private var focusKeyboard: MirrorFocusKeyboard?
+  /// The focus reducer for this control lifetime, reachable only through the
+  /// subscription of the exact connection epoch and mounted lease scope. It
+  /// exists only with an armed lease and stays inert until the host negotiates
+  /// focus metadata.
+  private lazy var hostFocus = MirrorHostFocusGate(
+    currentEpoch: { [weak self] in self?.connectEpoch })
   /// The input mode this presentation may use now: Direct Touch unless a
   /// Touchpad was selected while an armed full-display grant allowed it.
   /// Authority loss resets it, so a stale selection never outlives its grant.
@@ -1932,7 +1935,7 @@ final class MirrorSession {
     guard visible else {
       // Bind the manual Hide before the view drops the keyboard lifetime, so
       // it names the editor that was focused when the person hid it.
-      focusKeyboard?.recordManualHide()
+      hostFocus.bridge?.recordManualHide()
       // The mounted view retires its own keyboard lifetime while draining
       // held keys; without a view there is nothing to drain.
       if liveViewHost != nil {
@@ -1948,7 +1951,7 @@ final class MirrorSession {
     guard setKeyboardVisible(true) else { throw MirrorModuleError.notOffered }
     // Explicit Show clears a manual Hide. It cannot open on its own here:
     // the native path above already owns the keyboard action.
-    focusKeyboard?.recordExplicitShow()
+    hostFocus.bridge?.recordExplicitShow()
     publishControlChange()
   }
 
@@ -1968,7 +1971,7 @@ final class MirrorSession {
       } else {
         // The responder refused: the policy must not believe the keyboard is
         // up, or it would suppress the next real attempt.
-        focusKeyboard?.recordBlur()
+        hostFocus.bridge?.recordBlur()
       }
     case .hideKeyboard:
       setKeyboardVisible(false)
@@ -1982,43 +1985,60 @@ final class MirrorSession {
   /// an unmount followed by a mount, never an in-place adopt.
   private func mountFocusKeyboard(_ lease: MirrorControlLease) {
     guard let owner = ownerToken else { return }
-    let bridge = focusKeyboard ?? MirrorFocusKeyboard(
+    let bridge = MirrorFocusKeyboard(
       permits: { [weak self] in self?.focusKeyboardPermits() ?? false },
       perform: { [weak self] decision in
         guard let self else { return }
         self.performFocusDecision(decision)
       })
-    focusKeyboard = bridge
     bridge.mount(
       scope: MirrorFocusScope(
         session: owner, lease: "\(lease.controlScope):\(lease.grantedGeneration)"))
+    // A mount replaces the previous bridge; a call queued for it keeps its old
+    // subscription and is refused from here on.
+    hostFocus.mount(bridge)
   }
 
   private func retireFocusKeyboard() {
-    guard let bridge = focusKeyboard else { return }
-    // Drop the reference first: executing its hide decision must not reenter
-    // a reducer that is already unmounting.
-    focusKeyboard = nil
-    bridge.unmount()
+    // The gate drops its reference before unmounting: executing the hide
+    // decision must not reenter a reducer that is already unmounting.
+    hostFocus.retire()
+  }
+
+  /// The exact subscription of the mounted focus bridge under a still-current
+  /// lease, or nil. The future network lane mints it when the host advertises
+  /// focus metadata and carries it back with every report; a reconnect mints a
+  /// new one because its epoch advanced.
+  func hostFocusSubscription() -> MirrorHostFocusSubscription? {
+    guard controlInputArmed, let subscription = hostFocus.subscription,
+      subscription.epoch == connectEpoch
+    else { return nil }
+    return subscription
   }
 
   /// One host focus report. The host capability is negotiated by the network
   /// lane that owns the wire format; until it calls `engageHostFocus`, this is
-  /// inert. The message is `{scope, seq, generation, state}`.
-  func receiveHostFocus(_ message: [String: Any]) {
-    focusKeyboard?.receive(message)
+  /// inert. The message is `{scope, seq, generation, state}` and carries no
+  /// field text. A report from a replaced connection is dropped by its
+  /// subscription, never delivered to the replacement.
+  func receiveHostFocus(_ subscription: MirrorHostFocusSubscription, message: [String: Any]) {
+    hostFocus.receive(subscription, message)
   }
 
-  /// The host advertised focus metadata for this control lifetime.
-  func engageHostFocus() {
-    focusKeyboard?.isEngaged = true
+  /// The host advertised focus metadata for the control lifetime named by
+  /// `subscription`. The call may be queued, so it revalidates the exact lease
+  /// and connection at delivery: a prior lease's engage can never reach a
+  /// replacement bridge.
+  func engageHostFocus(_ subscription: MirrorHostFocusSubscription) {
+    guard controlInputArmed else { return }
+    hostFocus.engage(subscription)
   }
 
   /// The responder ended on its own (system dismissal or focus loss): the
   /// focus lifetime ends with it, unlike a programmatic hide that keeps a
   /// manual Hide.
   func keyboardResigned() {
-    focusKeyboard?.recordBlur()
+    hostFocus.bridge?.recordBlur()
     keyboardEnded()
   }
 
