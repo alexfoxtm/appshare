@@ -514,8 +514,9 @@ it("projects only observed path facts and keeps addresses for the local path alo
   });
 
   // The overlay path is managed by AppShare Network: no address is carried,
-  // even if a future native reply tried to attach one. Its measured sample is
-  // kept: that is the honest latency for the path in use.
+  // even if a future native reply tried to attach one. The app's overlay
+  // socket is loopback to the engine, so an attached sample and its transport
+  // can never describe the Mac round trip and are dropped too.
   const overlay = await managementFor({
     kind: "overlay",
     interface: "cellular",
@@ -532,9 +533,9 @@ it("projects only observed path facts and keeps addresses for the local path alo
     localAddress: null,
     peerAddress: null,
     stale: false,
-    rttMs: 31,
-    sampleAgeMs: 5000,
-    transport: "udp",
+    rttMs: null,
+    sampleAgeMs: null,
+    transport: "unknown",
   });
 
   // Unknown kinds, non-numeric "addresses" (a token or host name), malformed
@@ -660,4 +661,100 @@ it("projects only observed path facts and keeps addresses for the local path alo
     sampleAgeMs: null,
     transport: "unknown",
   });
+});
+
+it("projects exactly the Android HomePathStatus facts and never invents relay, direct or UDP", async () => {
+  // Fixtures mirror HomePathStatus.payload (appshare-lan, Kotlin): {kind,
+  // interface, stale} always; numeric LAN addresses only for a fresh local
+  // record; rttMs and sampleAgeMs as one measured pair, with a transport only
+  // when native truly named it. The producer observes nothing else.
+  const pathFor = async (path: unknown) => {
+    const management = createAppShareNetworkManagement(() => ({
+      call: async () => JSON.stringify({ ok: true, state: "running", peers: [], path }),
+    }));
+    const read = await management.readStatus();
+    if (read.kind !== "status") throw new Error("expected status");
+    return read.status.path;
+  };
+  const honest = (path: unknown) => {
+    const text = JSON.stringify(path);
+    expect(text).not.toMatch(/relay/i);
+    expect(text).not.toMatch(/direct/i);
+    expect(text).not.toMatch(/udp/i);
+  };
+
+  // A fresh local Wi-Fi or Ethernet record carries the session-open TCP sample.
+  for (const [interfaceKind, localAddress, peerAddress, rttMs, sampleAgeMs] of [
+    ["wifi", "192.168.1.5", "192.168.1.20", 24, 800],
+    ["ethernet", "10.0.0.5", "10.0.0.20", 12, 300],
+  ] as const) {
+    const path = await pathFor({
+      kind: "local",
+      interface: interfaceKind,
+      stale: false,
+      localAddress,
+      peerAddress,
+      rttMs,
+      sampleAgeMs,
+      transport: "tcp",
+    });
+    expect(path).toEqual({
+      kind: "local",
+      interface: interfaceKind,
+      localAddress,
+      peerAddress,
+      stale: false,
+      rttMs,
+      sampleAgeMs,
+      transport: "tcp",
+    });
+    honest(path);
+  }
+
+  // HomePathFacts.OVERLAY: no interface, address, transport or sample is
+  // observed, so every detail but the path kind stays unknown.
+  const overlay = await pathFor({ kind: "overlay", interface: "unknown", stale: false });
+  expect(overlay).toEqual({
+    kind: "overlay",
+    interface: "unknown",
+    localAddress: null,
+    peerAddress: null,
+    stale: false,
+    rttMs: null,
+    sampleAgeMs: null,
+    transport: "unknown",
+  });
+  honest(overlay);
+
+  // A retired engine generation is stale: HomePathStatus omits the address
+  // and the measured sample even though the link once had them.
+  const stale = await pathFor({ kind: "local", interface: "wifi", stale: true });
+  expect(stale).toEqual({
+    kind: "local",
+    interface: "wifi",
+    localAddress: null,
+    peerAddress: null,
+    stale: true,
+    rttMs: null,
+    sampleAgeMs: null,
+    transport: "unknown",
+  });
+  honest(stale);
+
+  // A regressed age is not an ordered sample: the pair is dropped whole and a
+  // named UDP transport never survives it.
+  const regressed = await pathFor({
+    kind: "local",
+    interface: "wifi",
+    stale: false,
+    localAddress: "192.168.1.5",
+    peerAddress: "192.168.1.20",
+    rttMs: 31,
+    sampleAgeMs: -1,
+    transport: "udp",
+  });
+  expect(regressed.rttMs).toBeNull();
+  expect(regressed.sampleAgeMs).toBeNull();
+  expect(regressed.transport).toBe("unknown");
+  honest(regressed);
 });
