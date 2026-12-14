@@ -31,6 +31,7 @@ import type { Size, Viewport } from "./types.ts";
 import type { MirrorMount, MirrorViewEvent, MountStep } from "./viewport.ts";
 import {
   applyAttachedFrame,
+  applyFill,
   applyFirstFrame,
   applyFit,
   applyGeometryChange,
@@ -195,9 +196,13 @@ describe("behaviour checks (pure)", () => {
 
   test("3: a pinch passes the cover and stops at 5x cover", () => {
     const state = applyFirstFrame(initialMirrorViewState(pane), picture, "window");
-    const atCover = viewportOf(applySetZoom(state, cover));
+    // Fill is the base choice; a plain setZoom to the cover is still Fit.
+    const atCover = viewportOf(applyFill(state));
+    expect(atCover.zoom).toBe(atCover.coverZoom);
     expect(atCover.isCover).toBe(true);
     expect(atCover.fitAvailable).toBe(true);
+    const pinchedToCover = viewportOf(applySetZoom(state, cover));
+    expect(pinchedToCover.isCover).toBe(false);
     const past = viewportOf(applySetZoom(state, cover * 5));
     expect(past.zoom).toBe(past.maxZoom);
     const clamped = viewportOf(applySetZoom(state, cover * 5 + 3));
@@ -215,6 +220,23 @@ describe("behaviour checks (pure)", () => {
     expect(view.pan).toEqual({ x: 0, y: 0 });
   });
 
+  test("4b: the base is a mode; a pinch magnifies on top and never changes it", () => {
+    const fit = applyFirstFrame(initialMirrorViewState(pane), picture, "screen");
+    const pinchedFromFit = applyPinchStep(applyPinchBegin(fit),
+      { x: 100, y: 200 }, { x: 100, y: 200 }, cover * 1.5);
+    expect(viewportOf(pinchedFromFit).zoom).toBeGreaterThan(cover);
+    expect(viewportOf(pinchedFromFit).isCover).toBe(false);
+    expect(viewportOf(applyPinchEnd(pinchedFromFit)).isCover).toBe(false);
+
+    const filled = applyFill(fit);
+    const pinchedFromFill = applyPinchStep(applyPinchBegin(filled),
+      { x: 100, y: 200 }, { x: 100, y: 200 }, 2);
+    expect(viewportOf(pinchedFromFill).isCover).toBe(true);
+    expect(viewportOf(applyPinchEnd(pinchedFromFill)).isCover).toBe(true);
+
+    expect(viewportOf(applyFit(filled)).isCover).toBe(false);
+  });
+
   test("7: rotation keeps fit, tracks cover, and never invents a cover from matching shapes", () => {
     // At fit with different shapes: still zoom 1, still fit.
     const fitted = applyGeometryChange(
@@ -222,27 +244,31 @@ describe("behaviour checks (pure)", () => {
       { pane: { width: 760, height: 340 } });
     expect(viewportOf(fitted)).toMatchObject({ zoom: 1, isFit: true });
     // At cover above fit: the zoom is the new cover.
-    const covering = applySetZoom(
-      applyFirstFrame(initialMirrorViewState(pane), picture, "screen"), cover);
+    const covering = applyFill(
+      applyFirstFrame(initialMirrorViewState(pane), picture, "screen"));
     const turned = applyGeometryChange(covering, { pane: { width: 760, height: 340 } });
     const turnedView = viewportOf(turned);
     expect(turnedView.zoom).toBe(turnedView.coverZoom);
     expect(turnedView.isCover).toBe(true);
-    // Matching shapes at zoom 1 (both fit and cover), turned so shapes differ.
+    // Matching shapes at zoom 1: Fit is the base, so turning to different
+    // shapes must not invent a Fill.
     const same = { width: 1376, height: 944 };
     const matched = applyFirstFrame(initialMirrorViewState(same), { ...same }, "screen");
-    expect(viewportOf(matched)).toMatchObject({ isFit: true, isCover: true });
+    expect(viewportOf(matched)).toMatchObject({ isFit: true, isCover: false });
     const diverged = applyGeometryChange(matched, { pane: { width: 1376, height: 800 } });
     const divergedView = viewportOf(diverged);
     expect(divergedView).toMatchObject({
       zoom: 1, isFit: true, isCover: false, fitAvailable: false,
     });
-    // The same for a screen that was started with startAt="cover".
+    // A Fill base started at cover on matching shapes keeps Fill and tracks the
+    // new cover once the shapes differ.
     const covered = applyFirstFrame(
       initialMirrorViewState(same, { startAt: "cover" }), { ...same }, "screen");
     expect(viewportOf(covered).zoom).toBe(1);
     const coveredTurned = applyGeometryChange(covered, { pane: { width: 1376, height: 800 } });
-    expect(viewportOf(coveredTurned)).toMatchObject({ zoom: 1, isFit: true, isCover: false });
+    expect(viewportOf(coveredTurned)).toMatchObject({
+      zoom: viewportOf(coveredTurned).coverZoom, isFit: false, isCover: true,
+    });
   });
 
   test("8: a tap maps to the pixel under the finger within one pixel", () => {
@@ -475,7 +501,7 @@ describe("behaviour checks (pure)", () => {
     const nan = { width: Number.NaN, height: 660 };
     expect(coverZoomFor(nan, picture)).toBe(1);
     const view = buildViewport({
-      pictureReady: true, pane: zero, picture, zoom: 1,
+      pictureReady: true, pane: zero, picture, base: "fit", zoom: 1,
       pan: { x: 0, y: 0 }, gesture: "idle",
     });
     expect(view.canZoom).toBe(false);

@@ -11,7 +11,7 @@ import { m, type MessageResolver } from "../../i18n/messages";
 import { describeMirrorError } from "./mirrorCopy";
 import { useReduceMotion, zoomAnimated } from "./mirrorReduceMotion.ts";
 import { sameToken } from "./popoverDismiss.ts";
-import { zoomSwitchMode, type MirrorZoomMode } from "./mirrorZoomMode.ts";
+import { chooseZoomSwitchMode, initialZoomSwitchState, readZoomSwitch } from "./mirrorZoomMode.ts";
 import type { MirrorActionToken } from "./useMirrorSession";
 
 type Mount = { view: AppShareMirrorViewHandle; token: MirrorActionToken };
@@ -64,7 +64,7 @@ export function useMirrorZoomAccess({
   const live = useRef<Mount | null>(null);
   const [viewport, setViewport] = useState<Viewport | null>(null);
   /** Last settled switch choice: a transient null viewport must not flicker it. */
-  const [mode, setMode] = useState<MirrorZoomMode>("fit");
+  const [zoomSwitch, setZoomSwitch] = useState(initialZoomSwitchState);
   const latest = useRef<Viewport | null>(null);
   /** The last reported picture size; a transient null during a gesture must not erase the letterbox geometry. */
   const lastPicture = useRef<{ width: number; height: number } | null>(null);
@@ -110,6 +110,7 @@ export function useMirrorZoomAccess({
   function record(next: Viewport) {
     if (!current()) return;
     if (next.picture.width > 0 && next.picture.height > 0) lastPicture.current = next.picture;
+    setZoomSwitch((state) => readZoomSwitch(state, next));
     if (!next.pictureReady || next.gesture !== "idle") {
       request.current++;
       if (latest.current !== null) {
@@ -129,7 +130,6 @@ export function useMirrorZoomAccess({
     }
     latest.current = next;
     setViewport(next);
-    setMode(zoomSwitchMode(next));
   }
 
   async function run(action: string) {
@@ -170,6 +170,8 @@ export function useMirrorZoomAccess({
         return;
       }
       record(after);
+      // Fit and Fill are the switch's own base choices: the answer decides it.
+      if (action === "fit" || action === "fill") setZoomSwitch(chooseZoomSwitchMode(action));
       const outcome = zoomResult(before, after, action);
       if (outcome) AccessibilityInfo.announceForAccessibility(outcome);
     } catch (error) {
@@ -182,7 +184,9 @@ export function useMirrorZoomAccess({
   const fitLabel = windowShare ? resolve(msg("Fit window")) : resolve(msg("Fit screen"));
   const available = owned && !busy && viewport !== null;
   const fitAvailable = available && viewport.fitAvailable;
-  const fillAvailable = available && viewport.coverZoom > 1 && !viewport.isCover;
+  // The base, not the momentary zoom: Fill is offered whenever the picture
+  // could cover the pane and the base is not Fill already.
+  const fillAvailable = available && viewport.coverZoom > 1 && zoomSwitch.mode !== "fill";
   return {
     key: JSON.stringify([macId, owner, generation, focus]),
     mounted: owned,
@@ -196,7 +200,7 @@ export function useMirrorZoomAccess({
     fitLabel,
     fitHint: resolve(msg("Shows the whole picture")),
     fillHint: resolve(msg("Fills the view with the picture")),
-    mode,
+    mode: zoomSwitch.mode,
     value: available ? { text: zoomValue(viewport, resolve) } : undefined,
     fillAvailable,
     actions: available

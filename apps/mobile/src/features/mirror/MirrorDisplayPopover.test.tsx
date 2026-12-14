@@ -1202,7 +1202,8 @@ const viewport: Viewport = {
   fitted: { width: 390, height: 260 },
   visible: { x: 0, y: 0, width: 1, height: 1 },
   isFit: false,
-  isCover: false,
+  // The base reading: this picture is based on the cover (Fill).
+  isCover: true,
   fitAvailable: true,
   gesture: "idle",
 };
@@ -2015,14 +2016,15 @@ it("keeps the switch, Keyboard and Disconnect above an open keyboard", async () 
   }
 });
 
-it("moves the one selection when the picture's aspect ratio changes", async () => {
+it("keeps the base across a picture aspect change and moves it only on a choice", async () => {
   await using ui = await openPopover({ openDisplay: false });
-  const wide = { ...viewport, zoom: 1.5, coverZoom: 1.923, maxZoom: 9.615 };
+  const wide = { ...viewport, zoom: 1.5, coverZoom: 1.923, maxZoom: 9.615, isCover: false };
   await showPicture(ui, wide);
   // Wide picture: the pane is still letterboxed at 1.5, so Fit is selected.
   expect(checked(ui, "Fit screen")).toBe("true");
   expect(checked(ui, "Fill")).toBe("false");
-  // A tall picture covers the same pane at the same zoom: Fill takes over.
+  // A tall picture covers the same pane at the same zoom. Geometry is not a
+  // base choice: the switch does not move.
   await act(async () =>
     ui.emitViewport({
       ...wide,
@@ -2032,9 +2034,40 @@ it("moves the one selection when the picture's aspect ratio changes", async () =
       maxZoom: 5.845,
     }),
   );
+  expect(checked(ui, "Fit screen")).toBe("true");
+  expect(checked(ui, "Fill")).toBe("false");
+  // The switch is the way to change it.
+  native.fill.mockResolvedValue({ ...wide, zoom: 1.169, isCover: true });
+  await ui.press("Fill");
   expect(checked(ui, "Fit screen")).toBe("false");
   expect(checked(ui, "Fill")).toBe("true");
   expect(ui.container.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
+});
+
+it("holds the switch through a pinch, from either base", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  const fit = { ...viewport, zoom: 1, isFit: true, isCover: false, fitAvailable: false };
+  await showPicture(ui, fit);
+  expect(checked(ui, "Fit screen")).toBe("true");
+  // From Fit the pinch passes the cover; the base never moves.
+  for (const zoom of [1.4, 2.6]) {
+    await act(async () => ui.emitViewport({ ...fit, zoom, isFit: false, gesture: "pinching" }));
+  }
+  await act(async () => ui.emitViewport({ ...fit, zoom: 2.6, isFit: false }));
+  expect(checked(ui, "Fit screen")).toBe("true");
+  expect(checked(ui, "Fill")).toBe("false");
+  // From Fill it pinches back in; still Fill, because no choice was made.
+  native.fill.mockResolvedValue({ ...fit, zoom: 2, isFit: false, isCover: true });
+  await ui.press("Fill");
+  expect(checked(ui, "Fill")).toBe("true");
+  for (const zoom of [1.6, 1.2]) {
+    await act(async () =>
+      ui.emitViewport({ ...fit, zoom, isFit: false, isCover: false, gesture: "pinching" }),
+    );
+  }
+  await act(async () => ui.emitViewport({ ...fit, zoom: 1.2, isFit: false, isCover: false }));
+  expect(checked(ui, "Fit screen")).toBe("false");
+  expect(checked(ui, "Fill")).toBe("true");
 });
 
 it("reopens the Display card without duplicating the switch or losing its selection", async () => {

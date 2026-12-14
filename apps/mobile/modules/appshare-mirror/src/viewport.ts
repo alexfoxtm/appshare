@@ -33,6 +33,11 @@ export type MirrorViewState = {
   picture: Size | null;
   target: ShareTarget | null;
   startAt: StartAt;
+  /**
+   * The chosen base scale: Fill draws at the cover, Fit at the whole frame.
+   * A pinch magnifies on top of it and never changes it.
+   */
+  base: "fit" | "fill";
   zoom: number;
   pan: Point;
   gesture: "idle" | "pinching";
@@ -53,6 +58,7 @@ export function initialMirrorViewState(
     picture: null,
     target: null,
     startAt: opts?.startAt ?? "fit",
+    base: "fit",
     zoom: MIRROR_MIN_ZOOM,
     pan: { x: 0, y: 0 },
     gesture: "idle",
@@ -75,14 +81,13 @@ export function applyFirstFrame(
   picture: Size,
   target: ShareTarget,
 ): MirrorViewState {
-  const startZoom =
-    target === "window" || state.startAt === "fit"
-      ? MIRROR_MIN_ZOOM
-      : coverZoomFor(state.pane, picture);
+  const startFilled = target === "screen" && state.startAt !== "fit";
+  const startZoom = startFilled ? coverZoomFor(state.pane, picture) : MIRROR_MIN_ZOOM;
   return {
     ...state,
     picture: { ...picture },
     target,
+    base: startFilled ? "fill" : "fit",
     zoom: startZoom,
     pan: { x: 0, y: 0 },
     gesture: "idle",
@@ -98,6 +103,7 @@ export function viewportOf(state: MirrorViewState): Viewport {
       pictureReady: false,
       pane: state.pane,
       picture: { width: 0, height: 0 },
+      base: state.base,
       zoom: MIRROR_MIN_ZOOM,
       pan: { x: 0, y: 0 },
       gesture: state.gesture,
@@ -108,6 +114,7 @@ export function viewportOf(state: MirrorViewState): Viewport {
     pictureReady: true,
     pane: state.pane,
     picture: state.picture,
+    base: state.base,
     zoom: state.zoom,
     pan: state.pan,
     gesture: state.gesture,
@@ -124,10 +131,17 @@ export function mountEvents(state: MirrorViewState): Array<"viewportChange" | "p
   return state.picture === null ? ["viewportChange"] : ["viewportChange", "pictureReady"];
 }
 
-/** `fit()`: zoom 1, pan zero. Changes this device's drawing only (§1.5). */
+/** `fit()`: base Fit, zoom 1, pan zero. Changes this device's drawing only (§1.5). */
 export function applyFit(state: MirrorViewState): MirrorViewState {
   if (state.picture === null) return state;
-  return { ...state, zoom: MIRROR_MIN_ZOOM, pan: { x: 0, y: 0 }, gesture: "idle" };
+  return { ...state, base: "fit", zoom: MIRROR_MIN_ZOOM, pan: { x: 0, y: 0 }, gesture: "idle" };
+}
+
+/** `fill()`: base Fill, zoom at the cover, centred. Changes this device's drawing only. */
+export function applyFill(state: MirrorViewState): MirrorViewState {
+  if (state.picture === null) return state;
+  const coverZoom = coverZoomFor(state.pane, state.picture);
+  return { ...state, base: "fill", zoom: coverZoom, pan: { x: 0, y: 0 }, gesture: "idle" };
 }
 
 function setZoomIn(
@@ -234,10 +248,10 @@ export function applyPinchCancel(state: MirrorViewState, stroke: PinchStroke): M
 
 /**
  * The pane or the picture changes: rotation, Split View, Stage Manager, a
- * fold, the keyboard, or a Mac-side window resize (§5.5). Fit first: a view
- * at zoom 1 stays fitted. Cover only from above fit. Anything else keeps its
- * value, held to the new range. The pan scales with the pane and is held to
- * the new limits.
+ * fold, the keyboard, or a Mac-side window resize (§5.5). The base is a
+ * mode: Fill tracks the new cover, Fit keeps a view at zoom 1 fitted, and
+ * anything else keeps its value, held to the new range. The pan scales with
+ * the pane and is held to the new limits.
  */
 export function applyGeometryChange(
   state: MirrorViewState,
@@ -269,10 +283,9 @@ export function applyGeometryChange(
   const scaleY = scalePane && scalePane.height > 0 ? pane.height / scalePane.height : 1;
   const scaledPan = { x: state.pan.x * scaleX, y: state.pan.y * scaleY };
   const fitted = fittedSize(pane, picture);
-  if (state.zoom === MIRROR_MIN_ZOOM) {
-    return { ...state, pane, picture, zoom: MIRROR_MIN_ZOOM, pan: { x: 0, y: 0 }, lastDrawable };
-  }
-  if (oldCover !== null && state.zoom === oldCover) {
+  // A Fill base is drawn at the cover, so a rotation keeps it covering; a Fit
+  // base is not tracked to the cover even when a pinch happens to sit on it.
+  if (state.base === "fill" && oldCover !== null && state.zoom === oldCover) {
     return {
       ...state,
       pane,
@@ -281,6 +294,9 @@ export function applyGeometryChange(
       pan: clampPan(scaledPan, panLimits(pane, fitted, coverZoom)),
       lastDrawable,
     };
+  }
+  if (state.zoom === MIRROR_MIN_ZOOM) {
+    return { ...state, pane, picture, zoom: MIRROR_MIN_ZOOM, pan: { x: 0, y: 0 }, lastDrawable };
   }
   const zoom = clampZoom(state.zoom, maxZoom);
   if (zoom === MIRROR_MIN_ZOOM) {
