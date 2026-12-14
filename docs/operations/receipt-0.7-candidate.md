@@ -19,14 +19,22 @@ The candidate is the mobile 0.7 line assembled in verified rounds from:
 - round 3: path record `bcd62aab`, shared keyboard state `621dc076`;
 - round 4/5: pinch smoothness `2b26e262` + frame stats `88cdd70c` (conflict resolved by hand, reviewed
   behavior kept) and the iOS two-finger classifier `454473d4`.
+- round 7 (assembly4): reduce-motion `feebc2ed` (zoom honors the platform reduce-motion
+  preference; old Fit/Fill harness pins known-off), network-docs `c99f4979`, fps-preference
+  `3e1d2a5e`, touch-parity `d0864869`, orientation-wiring `4b55bc12`.
+- round 8 (assembly4): entitlements fix `732c1d25` (drop `associatedDomains`, remote push off).
 
-Not included: the Mac-host-only lanes (Sill/AppShare menu parity, stage lock, adaptive FPS) and the
-remaining unmerged parity rows; those are separate product surfaces or still under review.
+Parked, not merged: terminal-persist `a7adb3b4` — HEAD keeps the inline admission/queue/generation
+machine; the lane's provider/registry rewrite predates A15-suspension and stays engineering work
+for a separate re-implementation lane.
+
+Not included: the Mac-host-only lanes (Sill/AppShare menu parity, stage lock, adaptive FPS);
+those are separate product surfaces.
 
 ## Verification at the candidate
 
-- Full mobile suite (`vp test run --project unit --project react`): **405 passed, 3 skipped, 0 failed**
-  (57 files), unchanged across the pinch/frame-stats resolution and the iOS classifier merge.
+- Full mobile suite (`vp test run --project unit --project react`) at assembly4 HEAD: **534 passed,
+  3 skipped, 0 failed** (70 files).
 - Android Kotlin harness at the assembly: **48/48**; `MirrorPinchGestureTest` 20/20;
   JS mirror suite 202/202; Swift pinch transform and gesture probes PASS.
 - Version-matrix tests: 14 OK.
