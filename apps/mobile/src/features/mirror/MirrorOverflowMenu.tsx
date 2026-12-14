@@ -2,7 +2,8 @@
  * The anchored `⋯` overflow menu from the Neon rail spec §5.2: one drill-down
  * panel (never a centered modal) whose root rows carry their current value, a
  * checkmark for direct toggles and a chevron for submenus. Submenus replace the
- * panel in place; the back header pops one level.
+ * panel in place; the back header pops one level, and Android's hardware Back
+ * pops one level before it closes the dropdown.
  *
  * Android draws it as the M3 Expressive menu surface, iOS as the same dark
  * native-style platter: the platform difference is the row styling, not a
@@ -10,10 +11,11 @@
  */
 
 import { useGT } from "gt-react-native";
-import { useState, type ReactNode } from "react";
-import { View } from "react-native";
+import { useEffect, useState, type ReactNode } from "react";
+import { BackHandler, View } from "react-native";
 
 import type { HostSettings, MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
+import { AppText } from "../../components/ui/AppText";
 import { MirrorMenuPanel, MirrorMenuRow } from "./MirrorChromeSurface";
 import type { MirrorRect } from "./mirrorLayout.ts";
 import { MirrorQualitySection } from "./MirrorQualitySection";
@@ -69,6 +71,31 @@ export function MirrorOverflowMenu(props: {
     spaces: gt`Spaces`,
   };
   const frameRates = ["auto", 30, 60, 120] as const;
+  const frameRateName = (value: (typeof frameRates)[number]) =>
+    value === "auto" ? gt`Auto` : `${value} fps`;
+
+  // Android hardware Back pops one submenu level before closing the dropdown.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to BackHandler while the menu is open
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (page !== "root") {
+        setPage("root");
+        return true;
+      }
+      props.onClose();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [page, props.onClose]);
+
+  // A row exists only when its submenu has something to show: no entry point
+  // leads to an empty page.
+  const qualitySection = props.quality?.settings?.supported === true;
+  const frameRatesShown = props.frameRate != null;
+  const qualityValue =
+    (props.quality?.settings ? qualitySummary(props.quality.settings)?.current : null) ??
+    (props.frameRate ? frameRateName(props.frameRate.value) : gt`Auto`);
+  const spacesRow = props.spaces?.row ?? null;
 
   return (
     <MirrorMenuPanel
@@ -98,20 +125,17 @@ export function MirrorOverflowMenu(props: {
             />
           ) : null}
           <MirrorMenuRow
-            icon={"arrow.up.left.and.arrow.down.right"}
+            icon="arrow.up.left.and.arrow.down.right"
             title={gt`Scaling`}
             value={props.scaling.mode === "fill" ? gt`Fill` : props.scaling.fitLabel}
             chevron
             onPress={() => setPage("scaling")}
           />
-          {props.quality?.settings ? (
+          {qualitySection || frameRatesShown ? (
             <MirrorMenuRow
-              icon={"slider.horizontal.3"}
+              icon="slider.horizontal.3"
               title={gt`Quality`}
-              value={
-                qualitySummary(props.quality.settings)?.current ??
-                (props.frameRate ? `${props.frameRate.value} fps` : gt`Auto`)
-              }
+              value={qualityValue}
               chevron
               onPress={() => setPage("quality")}
             />
@@ -123,10 +147,14 @@ export function MirrorOverflowMenu(props: {
               value={props.keys.open ? gt`On` : gt`Off`}
               checked={props.keys.open}
               disabled={!props.keys.available}
-              onPress={props.keys.onToggle}
+              // The strip it opens lives at the bottom edge: dismiss to see it.
+              onPress={() => {
+                props.keys?.onToggle();
+                props.onClose();
+              }}
             />
           ) : null}
-          {props.spaces ? (
+          {props.spaces && spacesRow !== null ? (
             <MirrorMenuRow
               icon="square.grid.2x2"
               title={gt`Spaces`}
@@ -137,7 +165,7 @@ export function MirrorOverflowMenu(props: {
           ) : null}
           {props.split ? (
             <MirrorMenuRow
-              icon={"square.split.2x1"}
+              icon="square.split.2x1"
               title={gt`Split at fold`}
               value={props.split.value ? gt`On` : gt`Off`}
               checked={props.split.value}
@@ -146,7 +174,7 @@ export function MirrorOverflowMenu(props: {
           ) : null}
           {props.help ? (
             <MirrorMenuRow
-              icon={"questionmark.bubble"}
+              icon="questionmark.bubble"
               title={gt`Gestures & help`}
               chevron
               onPress={() => {
@@ -158,80 +186,89 @@ export function MirrorOverflowMenu(props: {
         </>
       ) : null}
 
-      {page === "input" ? (
+      {page === "input" && props.input ? (
         <>
-          {props.input ? (
-            <>
-              <MirrorMenuRow
-                icon={{ ios: "hand.point.up.left", android: "touch_app" }}
-                title={gt`Direct Touch`}
-                checked={props.input.mode === "directTouch"}
-                disabled={!props.input.enabled}
-                onPress={() => props.input?.onChange("directTouch")}
-              />
-              <MirrorMenuRow
-                icon={{ ios: "computermouse", android: "mouse" }}
-                title={gt`Trackpad`}
-                checked={props.input.mode === "touchpad"}
-                disabled={!props.input.enabled}
-                onPress={() => props.input?.onChange("touchpad")}
-              />
-            </>
-          ) : null}
+          <MirrorMenuRow
+            icon={{ ios: "hand.point.up.left", android: "touch_app" }}
+            title={gt`Direct Touch`}
+            checked={props.input.mode === "directTouch"}
+            disabled={!props.input.enabled}
+            onPress={() => props.input?.onChange("directTouch")}
+          />
+          <MirrorMenuRow
+            icon={{ ios: "computermouse", android: "mouse" }}
+            title={gt`Trackpad`}
+            checked={props.input.mode === "touchpad"}
+            disabled={!props.input.enabled}
+            onPress={() => props.input?.onChange("touchpad")}
+          />
         </>
       ) : null}
 
       {page === "scaling" ? (
         <>
           <MirrorMenuRow
-            icon={"arrow.down.right.and.arrow.up.left"}
+            icon="arrow.down.right.and.arrow.up.left"
             title={props.scaling.fitLabel}
             checked={props.scaling.mode === "fit"}
             disabled={!props.scaling.enabled}
             onPress={() => props.scaling.onSelect("fit")}
           />
           <MirrorMenuRow
-            icon={"arrow.up.left.and.arrow.down.right"}
+            icon="arrow.up.left.and.arrow.down.right"
             title={gt`Fill screen`}
             checked={props.scaling.mode === "fill"}
             disabled={!props.scaling.enabled || props.scaling.fillDisabled}
             onPress={() => props.scaling.onSelect("fill")}
           />
           {props.scaling.onReset ? (
-            <MirrorMenuRow icon={"minus"} title={gt`Reset zoom`} onPress={props.scaling.onReset} />
+            <MirrorMenuRow icon="minus" title={gt`Reset zoom`} onPress={props.scaling.onReset} />
           ) : null}
         </>
       ) : null}
 
       {page === "quality" ? (
-        <View className="px-1 py-2">
-          {props.quality ? (
+        <View className="gap-3 px-1 py-2">
+          {qualitySection ? (
             <MirrorQualitySection
-              settings={props.quality.settings}
-              busy={props.quality.busy}
-              disabled={props.quality.disabled}
-              note={props.quality.note}
-              onChange={props.quality.onChange}
+              settings={props.quality?.settings ?? null}
+              busy={props.quality?.busy ?? false}
+              disabled={props.quality?.disabled ?? false}
+              note={props.quality?.note ?? null}
+              onChange={(bitrate) => props.quality?.onChange(bitrate)}
             />
           ) : null}
-          {props.frameRate ? (
-            <View className="mt-2 gap-1">
+          {frameRatesShown ? (
+            <View className="gap-1">
+              <AppText
+                accessibilityRole="header"
+                className="px-3 text-xs font-t3-bold uppercase text-foreground-muted"
+              >
+                {gt`Frame rate`}
+              </AppText>
               {frameRates.map((value) => (
                 <MirrorMenuRow
                   key={value}
-                  icon={"slider.horizontal.3"}
-                  title={value === "auto" ? gt`Frame rate: Auto` : gt`Frame rate: ${value} fps`}
+                  icon="timer"
+                  title={frameRateName(value)}
                   checked={props.frameRate?.value === value}
                   disabled={props.frameRate?.disabled}
                   onPress={() => props.frameRate?.onChange(value)}
                 />
               ))}
+              {props.frameRate?.disabled ? (
+                <AppText className="px-3 text-xs text-foreground-muted">
+                  {gt`Screen shares only.`}
+                </AppText>
+              ) : null}
             </View>
           ) : null}
         </View>
       ) : null}
 
-      {page === "spaces" ? <View className="px-3 py-2">{props.spaces?.row}</View> : null}
+      {page === "spaces" && spacesRow !== null ? (
+        <View className="px-3 py-2">{spacesRow}</View>
+      ) : null}
     </MirrorMenuPanel>
   );
 }
