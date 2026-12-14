@@ -48,7 +48,8 @@ final class MirrorHomeBinding {
       return MirrorHomeSelection(
         revision: revision, current: { ticket.isCurrent },
         observe: { ticket.observe($0) }, removed: { ticket.removed() },
-        savedWiFi: { ticket.isSavedWiFi || ticket.isSavedNetwork })
+        savedWiFi: { ticket.isSavedWiFi || ticket.isSavedNetwork },
+        canReconnect: { ticket.canRetry(macId: macId, revision: revision) })
     } catch let error as HomeMirrorRouteError { throw failure(error) }
   }
 

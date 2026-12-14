@@ -86,6 +86,35 @@ enum NetworkEngine {
         generationLock.withLock { engineGeneration &+= 1 }
     }
 
+    // MARK: - Retry admission
+
+    /// Whether one retry after a transport loss may reuse the embedded
+    /// engine: it is running and no Stop/Logout reset is in flight. Callers
+    /// are off `queue`; the read runs there so the answer is the engine's own
+    /// status, never a cached main-thread snapshot.
+    static func retryEngineState() -> (running: Bool, resetting: Bool) {
+        retryEngineState {
+            let status = statusForSignIn().status
+            return (ok: status["ok"] as? Bool == true, state: status["state"] as? String ?? "")
+        }
+    }
+
+    /// The queue half with the engine read injected, so the offline proof can
+    /// drive every status without a filesystem or the C ABI.
+    static func retryEngineState(
+        readStatus: () -> (ok: Bool, state: String)
+    ) -> (running: Bool, resetting: Bool) {
+        queue.sync {
+            let resetting = isResetting
+            guard !resetting else { return (running: false, resetting: true) }
+            let status = readStatus()
+            return (running: status.ok && status.state == "running", resetting: false)
+        }
+    }
+
+    /// A Stop/Logout reset brackets the engine call: nothing may retry inside it.
+    private static var isResetting: Bool { generationLock.withLock { resets > 0 } }
+
     // This bit of local intent never identifies a peer. A stopped account is
     // still signed in, while a failed sign-out must never start on its own.
     private enum Preference: String { case enabled, stopped, signedOut, signOutFailed }
