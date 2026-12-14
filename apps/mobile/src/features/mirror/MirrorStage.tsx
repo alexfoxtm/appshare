@@ -53,6 +53,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { getOptionalAppShareMirrorView } from "../../../modules/appshare-mirror/src/index.ts";
+import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { ViewIntent } from "../connection/savedMacs";
 import { isConnectionActionable } from "./mirrorGuards.ts";
 import {
@@ -325,6 +326,30 @@ export function MirrorStage(props: {
             if (!mayBeginOpening(openingRef.current) || !props.isRouteActive()) return;
             if (!session.control.canToggleKeyboard) return;
             void session.control.toggleKeyboard().then((message) => {
+              if (message !== null) setNotice(message);
+            });
+          },
+        }
+      : undefined;
+  // The input-mode switch shares the capsule with Keyboard: it exists only
+  // inside a live grant that admits Touchpad, and a press never asks for
+  // control again.
+  const inputModeControlState = session.control.inputMode;
+  const inputModeControl =
+    showChrome &&
+    showPicture &&
+    !popoverOpen &&
+    !waitingForWindow &&
+    MirrorView !== null &&
+    inputModeControlState !== null
+      ? {
+          mode: inputModeControlState.mode,
+          pending: inputModeControlState.pending,
+          disabled: !inputModeControlState.canSelect,
+          onSelect: (mode: MirrorInputMode) => {
+            if (!mayBeginOpening(openingRef.current) || !props.isRouteActive()) return;
+            if (!inputModeControlState.canSelect) return;
+            void inputModeControlState.select(mode).then((message) => {
               if (message !== null) setNotice(message);
             });
           },
@@ -771,6 +796,7 @@ export function MirrorStage(props: {
       labels: layout.capsule.labels,
       fontScale,
       fitAvailable: showFit,
+      inputMode: inputModeControl !== undefined,
     }) ?? undefined;
   const capsuleSpacesControl =
     capsuleSpaces === undefined
@@ -968,6 +994,7 @@ export function MirrorStage(props: {
                   displayButtonRef={displayRef}
                   spaces={capsuleSpacesControl}
                   keyboard={keyboardControl}
+                  inputMode={inputModeControl}
                   zoomSlot={zoomControls ?? undefined}
                   captureToken={session.captureToken}
                   onOpenDisplay={onOpenDisplay}
@@ -1039,6 +1066,7 @@ export function MirrorStage(props: {
                   displayButtonRef={displayRef}
                   spaces={capsuleSpacesControl}
                   keyboard={keyboardControl}
+                  inputMode={inputModeControl}
                   zoomSlot={zoomControls ?? undefined}
                   captureToken={session.captureToken}
                   onOpenDisplay={onOpenDisplay}

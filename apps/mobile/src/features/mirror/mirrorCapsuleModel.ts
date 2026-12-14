@@ -22,6 +22,7 @@ import {
   CAPSULE_DIVIDER,
   CAPSULE_FIT_CHIP,
   CAPSULE_GAP,
+  CAPSULE_INPUT_MODE_CHIP,
   CAPSULE_KEYBOARD_CHIP,
   CAPSULE_SIDE_PADDING,
   CAPSULE_ZOOM_CHIP,
@@ -82,21 +83,30 @@ export function capsuleIdentity(input: {
   readonly spaces: boolean;
   /** The Keyboard switch is in the row (control active). */
   readonly keyboard?: boolean;
+  /** The input-mode switch is in the row (full-display control active). */
+  readonly inputMode?: boolean;
   /** The zoom expander replaces the direct Fit chip. */
   readonly zoomToggle?: boolean;
 }): CapsuleIdentity {
   const scale = Math.max(1, input.fontScale);
   if (scale >= MIRROR_CAPSULE_LABEL_MAX_SCALE) return { mode: "icon", nameMaxWidth: null };
   const keyboard = input.keyboard === true;
+  const inputMode = input.inputMode === true;
   const zoomToggle = input.zoomToggle === true;
   const fit = !zoomToggle && input.fitAvailable;
-  const children = 3 + (input.spaces ? 1 : 0) + (keyboard ? 1 : 0) + (fit || zoomToggle ? 1 : 0);
+  const children =
+    3 +
+    (input.spaces ? 1 : 0) +
+    (keyboard ? 1 : 0) +
+    (inputMode ? 1 : 0) +
+    (fit || zoomToggle ? 1 : 0);
   const fixed =
     CAPSULE_SIDE_PADDING +
     (children - 1) * CAPSULE_GAP +
     CAPSULE_DISPLAY_CHIP +
     (input.spaces ? MIRROR_SPACES_SHORTCUT_WIDTH : 0) +
     (keyboard ? CAPSULE_KEYBOARD_CHIP : 0) +
+    (inputMode ? CAPSULE_INPUT_MODE_CHIP : 0) +
     (zoomToggle ? CAPSULE_ZOOM_CHIP : fit ? ACTION_PADDING + FIT_TEXT * scale : 0) +
     CAPSULE_DIVIDER +
     CAPSULE_DISCONNECT_LEAD +

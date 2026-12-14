@@ -116,3 +116,50 @@ test("keyboard and zoom chips shorten the name before Disconnect loses room", ()
     }),
   ).toEqual({ mode: "icon", nameMaxWidth: null });
 });
+
+test("the input-mode switch takes its room before the name", () => {
+  // 393 phone with Fit and the switch: no useful name left beside Disconnect.
+  expect(
+    capsuleIdentity({
+      width: 361,
+      fontScale: 1,
+      name: "Safari",
+      fitAvailable: true,
+      spaces: false,
+      inputMode: true,
+    }),
+  ).toEqual({ mode: "icon", nameMaxWidth: null });
+  // iPad cap without Fit: the name still tops out at the token cap.
+  expect(
+    capsuleIdentity({
+      width: 560,
+      fontScale: 1,
+      name: "Visual Studio Code",
+      fitAvailable: false,
+      spaces: false,
+      inputMode: true,
+    }),
+  ).toEqual({ mode: "short", nameMaxWidth: 128 });
+  // AX1.5 keeps its state words and drops the name even with only the switch.
+  expect(
+    capsuleIdentity({
+      width: 560,
+      fontScale: 1.5,
+      name: "Safari",
+      fitAvailable: false,
+      spaces: false,
+      inputMode: true,
+    }),
+  ).toEqual({ mode: "icon", nameMaxWidth: null });
+  // 360 phone: even without Fit the switch leaves no room for a name.
+  expect(
+    capsuleIdentity({
+      width: 328,
+      fontScale: 1,
+      name: "Safari",
+      fitAvailable: false,
+      spaces: false,
+      inputMode: true,
+    }),
+  ).toEqual({ mode: "icon", nameMaxWidth: null });
+});

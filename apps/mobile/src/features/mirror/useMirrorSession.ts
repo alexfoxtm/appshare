@@ -14,9 +14,11 @@ import {
   getAppShareMirror,
   getOptionalAppShareMirrorView,
   isMirrorError,
+  isMirrorInputModeAvailable,
   isRouteControlAvailable,
   type ConnectionState,
   type ControlState,
+  type MirrorInputMode,
   type MirrorStartOutcome,
   type RouteShareSelection,
   type ShareState,
@@ -26,6 +28,15 @@ import {
 import type { ViewIntent } from "../connection/savedMacs";
 import { isConnectionActionable, shouldInvalidatePending } from "./mirrorGuards.ts";
 import { describeMirrorError } from "./mirrorCopy.ts";
+import {
+  INITIAL_INPUT_MODE_STATE,
+  beginInputModeChange,
+  failInputModeChange,
+  inputModeView,
+  settleInputModeChange,
+  type MirrorInputModeFence,
+  type MirrorInputModeState,
+} from "./mirrorInputMode.ts";
 
 export type MirrorSessionSnapshot = {
   readonly connection: ConnectionState | null;
@@ -75,6 +86,17 @@ export type MirrorControlSnapshot = {
   readonly keyboardVisible: boolean;
   readonly canToggleKeyboard: boolean;
   readonly toggleKeyboard: () => Promise<string | null>;
+  /**
+   * The input-mode switch, or null when it must not exist: no native
+   * capability, no live grant that admits Touchpad, or no presentation to
+   * bind a call to. Selecting never asks for control.
+   */
+  readonly inputMode: {
+    readonly mode: MirrorInputMode;
+    readonly pending: boolean;
+    readonly canSelect: boolean;
+    readonly select: (mode: MirrorInputMode) => Promise<string | null>;
+  } | null;
 };
 
 /** One press settled at offer intake: fixed before React can batch updates. */
@@ -465,6 +487,14 @@ export function useMirrorSession(
   // on a successor.
   const [controlRequest, setControlRequest] = useState<ControlAttempt | null>(null);
   const [keyboardBusy, setKeyboardBusy] = useState(false);
+  // The input-mode switch: the last native snapshot and the one change in
+  // flight, both fenced to the presentation that drew them. The ref is the
+  // value a press and a late answer read, so a batched render cannot hide a
+  // newer call.
+  const [inputModeState, setInputModeState] =
+    useState<MirrorInputModeState>(INITIAL_INPUT_MODE_STATE);
+  const inputModeStateRef = useRef<MirrorInputModeState>(INITIAL_INPUT_MODE_STATE);
+  const inputModeOpRef = useRef(0);
   const controlAttemptRef = useRef<ControlAttempt | null>(null);
   const displayStart = useRef<{
     token: MirrorActionToken;
@@ -489,10 +519,22 @@ export function useMirrorSession(
     [isRouteActive],
   );
 
+  /** One write path: the ref a callback reads and the state the chip paints. */
+  const commitInputModeState = useCallback((next: MirrorInputModeState) => {
+    inputModeStateRef.current = next;
+    setInputModeState(next);
+  }, []);
+
   const retireControl = useCallback(() => {
     controlAttemptRef.current = null;
     keyboardInFlightRef.current = null;
     keyboardOpRef.current += 1;
+    // Retire any input-mode answer still in flight: its presentation is gone.
+    inputModeOpRef.current += 1;
+    if (inputModeStateRef.current.pending !== null) {
+      inputModeStateRef.current = { ...inputModeStateRef.current, pending: null };
+      setInputModeState(inputModeStateRef.current);
+    }
     setControlRequest(null);
     setKeyboardBusy(false);
   }, []);
@@ -1820,6 +1862,62 @@ export function useMirrorSession(
     [isControlTargetCurrent],
   );
 
+  /**
+   * Ask native for one input mode on the exact active grant. The ask carries
+   * the presentation's owner, focus and revision; the answer is the effective
+   * mode and is applied only while that same presentation is still current.
+   * This never asks the Mac for control.
+   */
+  const selectControlInputMode = useCallback(
+    async (presentation: ControlPresentation, mode: MirrorInputMode): Promise<string | null> => {
+      if (controlAttemptRef.current?.kind === "stop") return null;
+      if (presentation.consent !== "active") return null;
+      if (!isControlRevision(presentation.revision)) return null;
+      if (!isControlTargetCurrent(presentation, false)) return null;
+      const api = getAppShareMirror();
+      if (!isMirrorInputModeAvailable() || api.setRouteInputMode === undefined) return null;
+      const fence: MirrorInputModeFence = {
+        owner: presentation.owner,
+        focus: presentation.focus,
+        revision: presentation.revision,
+        generation: presentation.gen,
+      };
+      const id = ++inputModeOpRef.current;
+      const started = beginInputModeChange({
+        state: inputModeStateRef.current,
+        id,
+        fence,
+        requested: mode,
+      });
+      if (started === null) return null;
+      commitInputModeState(started);
+      try {
+        const answered = await api.setRouteInputMode(
+          presentation.owner,
+          presentation.focus,
+          mode,
+          presentation.revision,
+        );
+        if (inputModeOpRef.current !== id) return null;
+        if (!isControlTargetCurrent(presentation, false)) return null;
+        const settled = settleInputModeChange({
+          state: inputModeStateRef.current,
+          id,
+          fence,
+          snapshot: answered,
+        });
+        if (settled.applied) commitInputModeState(settled.state);
+        return null;
+      } catch (value) {
+        if (inputModeOpRef.current === id) {
+          commitInputModeState(failInputModeChange(inputModeStateRef.current, id));
+        }
+        return toMessage(value);
+      }
+    },
+    [commitInputModeState, isControlTargetCurrent],
+  );
+
   const renderedFocus = routeFocusRef.current;
   const shownSources = snapshot.sources;
   const controlConsent = shownSources?.screen.controlState;
@@ -1894,6 +1992,26 @@ export function useMirrorSession(
             : controlConsent === "available"
               ? "available"
               : "unavailable";
+
+  const inputModeFence: MirrorInputModeFence | null =
+    controlPresentation === null
+      ? null
+      : {
+          owner: controlPresentation.owner,
+          focus: controlPresentation.focus,
+          revision: controlPresentation.revision,
+          generation: controlPresentation.gen,
+        };
+  const inputMode = inputModeView({
+    state: inputModeState,
+    fence: inputModeFence,
+    native: isMirrorInputModeAvailable(),
+    // Touchpad needs an armed full-display grant; a window share is single-window.
+    granted:
+      controlPhase === "active" &&
+      snapshot.share?.phase === "sharing" &&
+      snapshot.share.target === "screen",
+  });
 
   const selectDisplay = async (
     displayId: string | undefined,
@@ -2016,6 +2134,15 @@ export function useMirrorSession(
         controlPresentation === null
           ? Promise.resolve(null)
           : toggleControlKeyboard(controlPresentation),
+      inputMode:
+        inputMode === null || controlPresentation === null
+          ? null
+          : {
+              mode: inputMode.mode,
+              pending: inputMode.pending,
+              canSelect: inputMode.canSelect,
+              select: (mode) => selectControlInputMode(controlPresentation, mode),
+            },
     } satisfies MirrorControlSnapshot,
   };
 }

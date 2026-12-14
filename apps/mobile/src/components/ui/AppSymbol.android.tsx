@@ -83,6 +83,8 @@ import IconHome from "@tabler/icons-react-native/IconHome";
 import IconInfoCircle from "@tabler/icons-react-native/IconInfoCircle";
 import IconKeyboard from "@tabler/icons-react-native/IconKeyboard";
 import IconKeyboardHide from "@tabler/icons-react-native/IconKeyboardHide";
+import IconHandFinger from "@tabler/icons-react-native/IconHandFinger";
+import IconMouse from "@tabler/icons-react-native/IconMouse";
 import IconLock from "@tabler/icons-react-native/IconLock";
 import IconLayoutColumns from "@tabler/icons-react-native/IconLayoutColumns";
 import IconLayoutSidebar from "@tabler/icons-react-native/IconLayoutSidebar";
@@ -360,11 +362,13 @@ const ANDROID_ICON_BY_MATERIAL_NAME = {
   lock: IconLock,
   more_vert: IconDotsVertical,
   merge: IconGitMerge,
+  mouse: IconMouse,
   psychology: IconBrain,
   public: IconWorld,
   remove: IconMinus,
   smartphone: IconDeviceMobile,
   terminal: IconTerminal2,
+  touch_app: IconHandFinger,
   visibility: IconEye,
 } satisfies Partial<Record<AndroidSymbol, Icon>>;
 

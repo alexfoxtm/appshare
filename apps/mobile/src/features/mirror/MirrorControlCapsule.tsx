@@ -33,6 +33,7 @@ import { AccessibilityInfo, Platform, Pressable, View } from "react-native";
 import { useEffect, useRef, useState } from "react";
 import type { ElementRef, ReactNode, Ref } from "react";
 
+import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import { MOBILE_MOTION, MOBILE_SHAPE } from "../../lib/designTokens";
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -42,6 +43,7 @@ import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSi
 import { capsuleIdentity } from "./mirrorCapsuleModel.ts";
 import { newCapsuleHoldOwner, type ChromeHoldOwner } from "./mirrorChromePolicy.ts";
 import { disconnectConfirmation } from "./mirrorCopy";
+import { nextInputMode } from "./mirrorInputMode.ts";
 import type { DisconnectName } from "./useMirrorDisconnectName";
 import type { MirrorActionToken } from "./useMirrorSession";
 
@@ -170,6 +172,17 @@ export function MirrorControlCapsule(props: {
     readonly onToggle: () => void;
   };
   /**
+   * Input-mode switch, present only while a full-display control grant is
+   * live. It paints the last native snapshot, never the ask: a pending change
+   * disables the chip until native answers.
+   */
+  readonly inputMode?: {
+    readonly mode: MirrorInputMode;
+    readonly pending: boolean;
+    readonly disabled: boolean;
+    readonly onSelect: (mode: MirrorInputMode) => void;
+  };
+  /**
    * The stage's zoom controls, drawn inside this capsule instead of their own
    * row. When present it replaces the direct Fit chip; Fit stays one tap
    * inside the expanded options.
@@ -224,6 +237,12 @@ export function MirrorControlCapsule(props: {
     if (!focusedChips.current.delete("keyboard")) return;
     if (focusedChips.current.size === 0) chromeRef.current?.hold("focus", false, holdOwner);
   }, [props.keyboard, holdOwner]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a removed focused chip may never blur; release its hold
+  useEffect(() => {
+    if (props.inputMode !== undefined) return;
+    if (!focusedChips.current.delete("inputMode")) return;
+    if (focusedChips.current.size === 0) chromeRef.current?.hold("focus", false, holdOwner);
+  }, [props.inputMode, holdOwner]);
   const identity = capsuleIdentity({
     width: props.maxWidth,
     fontScale: props.fontScale,
@@ -231,6 +250,7 @@ export function MirrorControlCapsule(props: {
     fitAvailable: props.fitAvailable,
     spaces: props.spaces !== undefined,
     keyboard: props.keyboard !== undefined,
+    inputMode: props.inputMode !== undefined,
     zoomToggle: props.zoomSlot !== undefined,
   });
   return (
@@ -342,6 +362,59 @@ export function MirrorControlCapsule(props: {
             ].join(" ")}
           >
             {gt`Keyboard`}
+          </AppText>
+        </Pressable>
+      ) : null}
+
+      {props.inputMode ? (
+        <Pressable
+          accessibilityRole="switch"
+          accessibilityLabel={gt`Input mode`}
+          accessibilityHint={gt`Off maps touches directly. On moves a pointer with finger travel.`}
+          accessibilityValue={{
+            text: props.inputMode.pending
+              ? gt`Switching input mode…`
+              : props.inputMode.mode === "touchpad"
+                ? gt`Touchpad`
+                : gt`Direct Touch`,
+          }}
+          accessibilityState={{
+            checked: props.inputMode.mode === "touchpad",
+            disabled: props.inputMode.disabled,
+            busy: props.inputMode.pending,
+          }}
+          disabled={props.inputMode.disabled}
+          onPress={() => props.inputMode?.onSelect(nextInputMode(props.inputMode.mode))}
+          {...chipFocus("inputMode")}
+          className={[
+            "shrink-0 flex-row items-center justify-center gap-1.5 rounded-full px-3",
+            HIT_TARGET,
+            props.inputMode.mode === "touchpad" ? "bg-primary" : "bg-secondary",
+            props.inputMode.disabled ? "opacity-60" : "active:opacity-70",
+          ].join(" ")}
+        >
+          <SymbolView
+            name={
+              props.inputMode.mode === "touchpad"
+                ? { ios: "computermouse", android: "mouse" }
+                : { ios: "hand.point.up.left", android: "touch_app" }
+            }
+            size={18}
+            tintColorClassName={
+              props.inputMode.mode === "touchpad"
+                ? "accent-primary-foreground"
+                : "accent-secondary-foreground"
+            }
+          />
+          <AppText
+            className={[
+              "shrink text-sm font-t3-medium",
+              props.inputMode.mode === "touchpad"
+                ? "text-primary-foreground"
+                : "text-secondary-foreground",
+            ].join(" ")}
+          >
+            {props.inputMode.mode === "touchpad" ? gt`Touchpad` : gt`Direct Touch`}
           </AppText>
         </Pressable>
       ) : null}

@@ -11,6 +11,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 import type {
   ConnectionState,
+  MirrorInputModeSnapshot,
   ShareState,
   Sources,
 } from "../../../modules/appshare-mirror/src/index.ts";
@@ -114,6 +115,11 @@ function makeApi() {
     sources: deferred<Sources>(),
     share: deferred<ShareState>(),
   };
+  const inputModeCalls: {
+    args: [string, string, string, string];
+    resolve: (snapshot: MirrorInputModeSnapshot) => void;
+    reject: (error: unknown) => void;
+  }[] = [];
   const gates = {
     connect: deferred<void>(),
     shareScreen: deferred<void>(),
@@ -175,6 +181,13 @@ function makeApi() {
     setRouteKeyboard: vi.fn(
       async (_owner: string, _focus: string, _visible: boolean, _revision: string) => {},
     ),
+    setRouteInputMode: vi.fn(
+      (owner: string, focus: string, mode: string, revision: string) =>
+        new Promise<MirrorInputModeSnapshot>((resolve, reject) => {
+          inputModeCalls.push({ args: [owner, focus, mode, revision], resolve, reject });
+        }),
+    ),
+    inputModeCalls,
     requestWindowChoices: async () => ({
       offerId: "",
       phase: "denied" as const,
@@ -632,6 +645,7 @@ const controlDisplays = [
 function screenSources(input: {
   controlState?: "available" | "pending" | "active";
   controlRevision?: string;
+  controlKeyboard?: boolean;
   currentDisplayId?: string;
 }): Sources {
   return {
@@ -652,6 +666,27 @@ const sharingD1: ShareState = {
   displayId: "d1",
   picture: { width: 900, height: 600 },
 };
+
+/** Bring the session to an active control grant with the given revision. */
+async function reachActiveControl(harness: ReturnType<typeof setup>, revision: string) {
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  await act(async () => {
+    void harness.latest().shareRoute({ target: "screen", displayId: "d1" });
+  });
+  await act(async () => {
+    harness.api.emit("onShareStateChanged", sharingD1);
+    harness.api.gates.shareScreen.resolve();
+  });
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({ controlState: "active", controlRevision: revision, controlKeyboard: false }),
+    ),
+  );
+}
 
 it("asks for control once per explicit open or switch and never again on its own", async () => {
   const harness = setup();
@@ -753,6 +788,84 @@ it("asks for control once per explicit open or switch and never again on its own
   for (const removed of ["request", "canRequest", "stop", "canStop"]) {
     expect(control).not.toHaveProperty(removed);
   }
+  await harness.dispose();
+});
+
+it("selects the input mode on the live grant and paints only the native answer", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  const control = harness.latest().control;
+  expect(control.phase).toBe("active");
+  const inputMode = control.inputMode;
+  if (!inputMode) throw new Error("input mode was not offered");
+  expect(inputMode).toMatchObject({ mode: "directTouch", pending: false, canSelect: true });
+
+  let result: string | null | undefined;
+  await act(async () => {
+    void inputMode.select("touchpad").then((message) => {
+      result = message;
+    });
+  });
+  expect(harness.api.setRouteInputMode).toHaveBeenCalledExactlyOnceWith(
+    "attempt-a",
+    "focus-1",
+    "touchpad",
+    controlRevisionOf(1),
+  );
+  // The ask is not painted: the switch keeps the actual mode and disables.
+  expect(harness.latest().control.inputMode).toMatchObject({
+    mode: "directTouch",
+    pending: true,
+    canSelect: false,
+  });
+
+  await act(async () => {
+    harness.api.inputModeCalls[0]!.resolve({
+      mode: "touchpad",
+      requested: "touchpad",
+      available: ["directTouch", "touchpad"],
+    });
+  });
+  expect(result).toBeNull();
+  expect(harness.latest().control.inputMode).toMatchObject({
+    mode: "touchpad",
+    pending: false,
+    canSelect: true,
+  });
+  await harness.dispose();
+});
+
+it("drops an input-mode answer once the control presentation changed", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  const inputMode = harness.latest().control.inputMode;
+  if (!inputMode) throw new Error("input mode was not offered");
+  await act(async () => {
+    void inputMode.select("touchpad");
+  });
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({
+        controlState: "active",
+        controlRevision: controlRevisionOf(2),
+        controlKeyboard: false,
+      }),
+    ),
+  );
+  await act(async () => {
+    harness.api.inputModeCalls[0]!.resolve({
+      mode: "touchpad",
+      requested: "touchpad",
+      available: ["directTouch", "touchpad"],
+    });
+  });
+  // The stale answer painted nothing; the new presentation starts at Direct Touch.
+  expect(harness.latest().control.inputMode).toMatchObject({
+    mode: "directTouch",
+    pending: false,
+    canSelect: true,
+  });
   await harness.dispose();
 });
 

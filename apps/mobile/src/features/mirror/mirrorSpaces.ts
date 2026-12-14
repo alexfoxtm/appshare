@@ -206,6 +206,8 @@ export const CAPSULE_DISPLAY_NAME = 128;
 export const CAPSULE_FIT_CHIP = 56;
 /** Keyboard switch (icon, gap, word, px-4), present only while control is active. */
 export const CAPSULE_KEYBOARD_CHIP = 124;
+/** Input-mode switch (icon, gap, mode word, px-3), present only with a live full-display grant. */
+export const CAPSULE_INPUT_MODE_CHIP = 148;
 /** Collapsed zoom expander chip (icon, gap, word, px-3). */
 export const CAPSULE_ZOOM_CHIP = 84;
 export const CAPSULE_DIVIDER = 1;
@@ -224,14 +226,17 @@ export function spacesShortcutFits(input: {
   readonly labels: boolean;
   readonly fitAvailable: boolean;
   readonly spaceCount: number;
+  /** The input-mode switch shares the row. */
+  readonly inputMode?: boolean;
 }): boolean {
   if (input.spaceCount < 2) return false;
-  const controls = input.fitAvailable ? 5 : 4; // display, spaces, [fit], divider, disconnect
+  const controls = 4 + (input.fitAvailable ? 1 : 0) + (input.inputMode === true ? 1 : 0); // display, spaces, [input], [fit], divider, disconnect
   const required =
     CAPSULE_SIDE_PADDING +
     CAPSULE_DISPLAY_CHIP +
     (input.labels ? CAPSULE_DISPLAY_NAME : 0) +
     MIRROR_SPACES_SHORTCUT_WIDTH +
+    (input.inputMode === true ? CAPSULE_INPUT_MODE_CHIP : 0) +
     (input.fitAvailable ? CAPSULE_FIT_CHIP : 0) +
     CAPSULE_DIVIDER +
     CAPSULE_DISCONNECT_CHIP +
@@ -256,6 +261,8 @@ export function capsuleSpacesModel(input: {
   readonly labels: boolean;
   readonly fontScale: number;
   readonly fitAvailable: boolean;
+  /** The input-mode switch shares the row. */
+  readonly inputMode?: boolean;
 }): { readonly current: number; readonly count: number } | null {
   if (!input.receiver) return null;
   if (!input.labels || input.fontScale >= 1.5) return null;
@@ -268,6 +275,7 @@ export function capsuleSpacesModel(input: {
       labels: input.labels,
       fitAvailable: input.fitAvailable,
       spaceCount: offer.ids.length,
+      inputMode: input.inputMode,
     })
   ) {
     return null;
