@@ -11,7 +11,7 @@
  */
 
 import { useGT } from "gt-react-native";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { BackHandler, View } from "react-native";
 
 import type { HostSettings, MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
@@ -75,18 +75,24 @@ export function MirrorOverflowMenu(props: {
     value === "auto" ? gt`Auto` : `${value} fps`;
 
   // Android hardware Back pops one submenu level before closing the dropdown.
+  // The listener is registered once: BackHandler calls the newest listener
+  // first, so re-registering per render would let this menu swallow the Back
+  // that belongs to the Display picker opened above it.
+  const handleHardwareBack = useEffectEvent(() => {
+    if (page !== "root") {
+      setPage("root");
+      return true;
+    }
+    props.onClose();
+    return true;
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to BackHandler while the menu is open
   useEffect(() => {
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (page !== "root") {
-        setPage("root");
-        return true;
-      }
-      props.onClose();
-      return true;
-    });
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () =>
+      handleHardwareBack(),
+    );
     return () => subscription.remove();
-  }, [page, props.onClose]);
+  }, []);
 
   // A row exists only when its submenu has something to show: no entry point
   // leads to an empty page.
@@ -110,10 +116,9 @@ export function MirrorOverflowMenu(props: {
             title={gt`Display`}
             value={props.display.name}
             chevron
-            onPress={() => {
-              props.onClose();
-              props.display.onOpen();
-            }}
+            // The anchored Display picker is this row's submenu: it opens
+            // over the menu and its Back returns here, not to the mirror.
+            onPress={() => props.display.onOpen()}
           />
           {props.input ? (
             <MirrorMenuRow

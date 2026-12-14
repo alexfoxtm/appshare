@@ -305,7 +305,16 @@ export function MirrorMenuPanel(props: {
           <AppText className="text-sm font-t3-bold text-foreground">{props.title}</AppText>
         </Pressable>
       ) : null}
-      {props.children}
+      {/* The header stays pinned; the rows scroll so a tall page (Quality)
+          can never lose its last rows under the panel's max height. */}
+      <ScrollView
+        bounces={false}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="always"
+        style={{ flexShrink: 1 }}
+      >
+        {props.children}
+      </ScrollView>
     </View>
   );
 }

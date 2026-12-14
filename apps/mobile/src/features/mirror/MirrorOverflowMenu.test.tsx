@@ -7,7 +7,7 @@
  * presses, and no row drawn twice (and no row leading to an empty page).
  */
 
-import { act, type ComponentProps, type ReactNode } from "react";
+import { act, type ComponentProps, type CSSProperties, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -18,18 +18,28 @@ const backHandlers = vi.hoisted(() => [] as Array<() => boolean>);
 vi.mock("react-native", () => ({
   View: ({
     children,
+    style,
     accessibilityRole,
     accessibilityLabel,
   }: {
     children?: ReactNode;
+    style?: Record<string, unknown>;
     accessibilityRole?: string;
     accessibilityLabel?: string;
   }) => (
-    <div role={accessibilityRole} aria-label={accessibilityLabel}>
+    <div
+      role={accessibilityRole}
+      aria-label={accessibilityLabel}
+      style={style as CSSProperties | undefined}
+    >
       {children}
     </div>
   ),
-  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  ScrollView: ({ children, style }: { children?: ReactNode; style?: Record<string, unknown> }) => (
+    <div data-scroll="" style={style as CSSProperties | undefined}>
+      {children}
+    </div>
+  ),
   ActivityIndicator: () => null,
   Pressable: ({
     children,
@@ -173,6 +183,13 @@ function setup() {
     row(label: string) {
       return container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
     },
+    /** The menu surface and its scrollable body. */
+    menu() {
+      return container.querySelector<HTMLElement>('[role="menu"]');
+    },
+    scroll() {
+      return container.querySelector<HTMLElement>("[data-scroll]");
+    },
     /** Rows showing a checkmark, by label. */
     checkmarked() {
       return this.rows()
@@ -272,6 +289,45 @@ it("drills into a submenu in place and Back pops exactly one level", async () =>
     expect(onClose).not.toHaveBeenCalled();
     await ui.hardwareBack();
     expect(onClose).toHaveBeenCalledOnce();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("opens the Display picker as the Display submenu without closing the overflow", async () => {
+  const ui = setup();
+  const onClose = vi.fn();
+  const onOpen = vi.fn();
+  try {
+    await ui.render({ onClose, display: { name: "Studio Display 2", onOpen } });
+    await ui.press("Display");
+    expect(onOpen).toHaveBeenCalledOnce();
+    // The picker is the child menu: its Back returns to this root, so the
+    // overflow must stay open underneath it.
+    expect(onClose).not.toHaveBeenCalled();
+    expect(ui.row("Quality")).not.toBeNull();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("scrolls the menu body so every row stays reachable under the pinned back header", async () => {
+  const ui = setup();
+  try {
+    await ui.render();
+    // The surface stays anchored and bounded by the stage's rect…
+    expect(ui.menu()!.style.maxHeight).toBe("440px");
+    // …and the rows live in a body that can shrink and scroll inside it.
+    const body = ui.scroll()!;
+    expect(body.style.flexShrink).toBe("1");
+    for (const row of ui.rows()) expect(body.contains(row)).toBe(true);
+
+    // The longest page keeps its last frame-rate row in the scrollable body…
+    await ui.press("Quality");
+    expect(body.contains(ui.row("120 fps")!)).toBe(true);
+    expect(body.contains(ui.row("Auto")!)).toBe(true);
+    // …while the back header stays pinned outside it.
+    expect(body.contains(ui.row("Back")!)).toBe(false);
   } finally {
     await ui.dispose();
   }
