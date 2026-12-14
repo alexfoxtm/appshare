@@ -26,6 +26,8 @@ const harness = vi.hoisted(() => ({
     focus: [] as Array<() => void>,
     blur: [] as Array<() => void>,
   },
+  reader: false,
+  readerListeners: [] as Array<(enabled: boolean) => void>,
   discovery: {
     listeners: [] as Array<(event: Record<string, unknown>) => void>,
     token: "",
@@ -143,8 +145,16 @@ vi.mock("react-native", async () => {
     AccessibilityInfo: {
       announceForAccessibility: harness.announce,
       setAccessibilityFocus: harness.focus,
-      addEventListener: () => ({ remove: () => {} }),
-      isScreenReaderEnabled: async () => false,
+      addEventListener: (name: string, listener: (enabled: boolean) => void) => {
+        if (name === "screenReaderChanged") harness.readerListeners.push(listener);
+        return {
+          remove: () => {
+            const index = harness.readerListeners.indexOf(listener);
+            if (index >= 0) harness.readerListeners.splice(index, 1);
+          },
+        };
+      },
+      isScreenReaderEnabled: async () => harness.reader,
     },
     Linking: { openSettings: harness.openSettings },
     Pressable: ({
@@ -349,6 +359,8 @@ afterEach(() => {
   harness.navigation.focused = true;
   harness.navigation.focus.length = 0;
   harness.navigation.blur.length = 0;
+  harness.reader = false;
+  harness.readerListeners.length = 0;
   harness.discovery.listeners.length = 0;
   harness.discovery.token = "";
   harness.discovery.starts = 0;
@@ -544,6 +556,99 @@ networkTest("the Devices screen opens Add Mac and owns discovery across close an
   act(() => root.unmount());
   expect(harness.discovery.stop).toHaveBeenCalledTimes(2);
   expect(harness.discovery.stop).toHaveBeenLastCalledWith(secondToken);
+});
+
+networkTest(
+  "disposes the exact browse token at dismiss start and never announces afterwards",
+  async () => {
+    harness.local = true;
+    harness.reader = true;
+    harness.anchorTag = 42;
+    const sheet = setup();
+    await act(async () => {});
+    act(() => {
+      for (const listener of [...harness.discovery.listeners]) {
+        listener({
+          token: harness.discovery.token,
+          phase: "ready",
+          names: ["AppShare on Mac Studio"],
+          unnamedCount: 0,
+        });
+      }
+    });
+    expect(harness.announce).toHaveBeenCalledTimes(1);
+    const token = harness.discovery.token;
+    const stale = harness.discovery.listeners[0]!;
+
+    // Dismissal starts with blur, while the sheet content is still mounted.
+    act(() => {
+      for (const listener of [...harness.navigation.blur]) listener();
+    });
+    expect(sheet.button("Find nearby Macs")).not.toBeNull();
+    expect(harness.discovery.stop).toHaveBeenCalledExactlyOnceWith(token);
+    expect(harness.discovery.listeners).toHaveLength(0);
+
+    // A callback from the closed browse cannot repaint or announce.
+    act(() => {
+      stale({ token, phase: "policyDenied", names: [], unnamedCount: 0 });
+    });
+    expect(sheet.text()).not.toContain("Local Network access is blocked");
+    expect(harness.announce).toHaveBeenCalledTimes(1);
+    expect(harness.discovery.starts).toBe(1);
+
+    // The dismissal completes later and must not release anything twice.
+    sheet[Symbol.dispose]();
+    expect(harness.discovery.stop).toHaveBeenCalledTimes(1);
+  },
+);
+
+networkTest("drops a late callback from a closed or previous session", () => {
+  harness.local = true;
+  const first = setup();
+  const firstToken = harness.discovery.token;
+  const firstListener = harness.discovery.listeners[0]!;
+  act(() => {
+    firstListener({
+      token: firstToken,
+      phase: "ready",
+      names: ["AppShare on Mac Studio"],
+      unnamedCount: 0,
+    });
+  });
+  expect(first.text()).toContain("Mac Studio");
+  first[Symbol.dispose]();
+
+  // A callback after close changes nothing and starts no second browse.
+  act(() => {
+    firstListener({ token: firstToken, phase: "policyDenied", names: [], unnamedCount: 0 });
+  });
+  expect(harness.discovery.starts).toBe(1);
+
+  const second = setup();
+  const secondToken = harness.discovery.token;
+  act(() => {
+    for (const listener of [...harness.discovery.listeners]) {
+      listener({
+        token: secondToken,
+        phase: "ready",
+        names: ["AppShare on Mac mini"],
+        unnamedCount: 0,
+      });
+    }
+  });
+  expect(second.text()).toContain("Mac mini");
+  expect(second.text()).not.toContain("Mac Studio");
+
+  // The old browse cannot repaint the new session, even with its token.
+  act(() => {
+    firstListener({ token: firstToken, phase: "policyDenied", names: [], unnamedCount: 0 });
+    firstListener({ token: secondToken, phase: "policyDenied", names: [], unnamedCount: 0 });
+  });
+  expect(second.text()).toContain("Mac mini");
+  expect(second.text()).not.toContain("Local Network access is blocked");
+  expect(harness.discovery.starts).toBe(2);
+  expect(harness.discovery.listeners).toHaveLength(1);
+  second[Symbol.dispose]();
 });
 
 networkTest(
