@@ -1,5 +1,3 @@
-// @vitest-environment jsdom
-
 /**
  * The lift follows the keyboard's own events: the reported duration is used
  * exactly (a zero-duration change stays instant), a reversal retargets the
@@ -37,14 +35,14 @@ vi.mock("react-native-keyboard-controller", () => ({
   },
 }));
 
-import { useMirrorKeyboardLift } from "./useMirrorKeyboardLift";
+import { useMirrorKeyboard } from "./useMirrorKeyboard";
 
 function Probe() {
-  useMirrorKeyboardLift();
+  useMirrorKeyboard();
   return null;
 }
 
-test("uses the event duration exactly, retargets a reversal, and stops on unmount", async () => {
+test("uses the event duration exactly, drops a superseded did, and stops on unmount", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -67,9 +65,14 @@ test("uses the event duration exactly, retargets a reversal, and stops on unmoun
     useNativeDriver: true,
   });
 
-  // The did-only path (older Android) settles without animating.
+  // The old show's did arrives during the hide: it belongs to a superseded
+  // animation and must not settle the current one.
   act(() => native.listeners.get("keyboardDidShow")?.({ height: 240, duration: 0 }));
-  expect(native.setValue).toHaveBeenLastCalledWith(-240);
+  expect(native.setValue).not.toHaveBeenCalled();
+
+  // The current hide's did settles exactly.
+  act(() => native.listeners.get("keyboardDidHide")?.({ height: 0, duration: 0 }));
+  expect(native.setValue).toHaveBeenLastCalledWith(0);
 
   await act(async () => root.unmount());
   expect(native.stop).toHaveBeenCalled();
