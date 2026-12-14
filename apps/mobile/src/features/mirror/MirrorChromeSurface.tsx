@@ -1,9 +1,7 @@
 /**
- * The Mirror chrome surfaces from the Neon rail spec §4: the slim top bar on
- * Galaxy/iPad, the bottom-corner round buttons, the Duo's 56 pt right rail and
- * the anchored help sheet. One grammar per device class, resolved by
- * `deriveMirrorChrome`; these components only draw the rects and report
- * presses, never decide placement.
+ * The Mirror chrome surfaces from the Neon rail spec §4: top bar, corner
+ * buttons, the Duo's 56 pt right rail and the help sheet. `deriveMirrorChrome`
+ * decides placement; these components only draw the rects and report presses.
  */
 
 import { useGT } from "gt-react-native";
@@ -200,19 +198,21 @@ export function MirrorDuoRail(
           onPress={props.onHelp}
         />
       ) : null}
-      {divider}
       {props.keyboard !== null ? (
-        <RoundButton
-          label={props.keyboard.checked ? gt`Hide keyboard` : gt`Show keyboard`}
-          icon={
-            props.keyboard.checked
-              ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
-              : { ios: "keyboard", android: "keyboard" }
-          }
-          onPress={props.keyboard.onToggle}
-          disabled={props.keyboard.disabled}
-          active={props.keyboard.checked}
-        />
+        <>
+          {divider}
+          <RoundButton
+            label={props.keyboard.checked ? gt`Hide keyboard` : gt`Show keyboard`}
+            icon={
+              props.keyboard.checked
+                ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
+                : { ios: "keyboard", android: "keyboard" }
+            }
+            onPress={props.keyboard.onToggle}
+            disabled={props.keyboard.disabled}
+            active={props.keyboard.checked}
+          />
+        </>
       ) : null}
     </GlassSurface>
   );
