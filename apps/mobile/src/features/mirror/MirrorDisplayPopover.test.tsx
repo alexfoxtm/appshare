@@ -1482,10 +1482,11 @@ it("keeps the handle in a compact landscape pane where the IME leaves no chip of
   keyboard.visible = true;
   keyboard.height = 335;
   try {
-    // 844x390, safe bottom 20, IME 335: the keyboard top is y55. Safe top 0
-    // puts the tuck handle at y8-56, so the revealed column above it is zero
-    // high. No chip fits there, so the 48x48 handle is the accessible fallback
-    // instead of a zero-height control surface.
+    // 844x390, safe bottom 20, IME 335: the keyboard top is y55 and the tuck
+    // handle is y8-56, so the revealed column above it is zero high. Safe
+    // top 0 puts the tuck handle at y8-56 with no column above it. No chip
+    // fits - the Keyboard/Hide chip is absent by measurement, and the 48x48
+    // handle is the accessible fallback instead of a zero-height surface.
     await using ui = await openPopover({
       openDisplay: false,
       window: { width: 844, height: 390 },
@@ -2347,6 +2348,298 @@ it("draws one item set in every posture, with and without an active grant", asyn
   }
 });
 
+/**
+ * The mounted rail across the three device classes: one rail, one item set.
+ * Platform.OS is folded per run (iOS here), so the Galaxy vector is the
+ * phone-width cover screen; an iPad-width pane would take the iOS top row.
+ */
+type RailDevice = {
+  readonly device: "Duo" | "iPad" | "Galaxy";
+  readonly name: string;
+  readonly window: { width: number; height: number };
+  readonly insets: { top: number; bottom: number; left: number; right: number };
+  readonly posture: (typeof environment)["posture"];
+  /** The rail's exact drawn rect: one docking rule per device class. */
+  readonly rail: MirrorRect;
+};
+
+const railDevices: readonly RailDevice[] = [
+  {
+    device: "Duo",
+    name: "Duo portrait",
+    window: { width: 900, height: 1350 },
+    insets: { top: 32, bottom: 20, left: 0, right: 0 },
+    posture: {
+      orientation: "vertical",
+      bent: true,
+      rect: { x: 446, y: 0, width: 8, height: 1350 },
+    },
+    // The right screen's column: 148 wide at the right edge, under the pill.
+    rail: { x: 744, y: 72, width: 148, height: 56 },
+  },
+  {
+    device: "Duo",
+    name: "Duo landscape",
+    window: { width: 1350, height: 900 },
+    insets: { top: 32, bottom: 20, left: 0, right: 0 },
+    posture: {
+      orientation: "vertical",
+      bent: true,
+      rect: { x: 671, y: 0, width: 8, height: 900 },
+    },
+    rail: { x: 1194, y: 72, width: 148, height: 56 },
+  },
+  {
+    device: "iPad",
+    name: "iPad portrait",
+    window: { width: 820, height: 1180 },
+    insets: { top: 24, bottom: 20, left: 0, right: 0 },
+    posture: null,
+    // The home indicator owns the bottom: the row sits on the top safe edge.
+    rail: { x: 230, y: 32, width: 360, height: 56 },
+  },
+  {
+    device: "iPad",
+    name: "iPad landscape",
+    window: { width: 1180, height: 820 },
+    insets: { top: 24, bottom: 20, left: 0, right: 0 },
+    posture: null,
+    rail: { x: 410, y: 32, width: 360, height: 56 },
+  },
+  {
+    device: "Galaxy",
+    name: "Galaxy cover portrait",
+    window: { width: 412, height: 915 },
+    insets: { top: 32, bottom: 20, left: 0, right: 0 },
+    posture: null,
+    // The thumb row above the Android gesture area.
+    rail: { x: 26, y: 827, width: 360, height: 56 },
+  },
+  {
+    device: "Galaxy",
+    name: "Galaxy cover landscape",
+    window: { width: 915, height: 412 },
+    insets: { top: 32, bottom: 20, left: 0, right: 0 },
+    posture: null,
+    rail: { x: 277.5, y: 324, width: 360, height: 56 },
+  },
+];
+
+/** The one capsule item set, in its one order. */
+const RAIL_ITEMS = [
+  "Open display options",
+  "Show keyboard",
+  "Input mode",
+  "Fit screen",
+  "Fill",
+  "Disconnect",
+];
+
+/**
+ * A wide, short picture: its Dock keeps to the bottom of the pane and leaves
+ * the bottom rail's row free in every vector.
+ */
+const railViewport: Viewport = {
+  ...viewport,
+  picture: { width: 1512, height: 300 },
+  fitted: { width: 390, height: 77 },
+  zoom: 1,
+  isFit: true,
+  isCover: false,
+};
+
+const railRect = (ui: Awaited<ReturnType<typeof openPopover>>): MirrorRect => {
+  const controls = ui.controls()!;
+  return {
+    x: Number.parseFloat(controls.style.left || "0"),
+    y: Number.parseFloat(controls.style.top || "0"),
+    width: Number.parseFloat(controls.style.width || "0"),
+    height: Number.parseFloat(controls.style.maxHeight || controls.style.height || "0"),
+  };
+};
+
+const railButtons = (ui: Awaited<ReturnType<typeof openPopover>>) => [
+  ...ui.toolbars()[0]!.querySelectorAll<HTMLButtonElement>("button"),
+];
+
+const railItems = (ui: Awaited<ReturnType<typeof openPopover>>) =>
+  railButtons(ui).map((button) => button.getAttribute("aria-label"));
+
+/** Bring one device vector to a shared picture, with no Display card open. */
+async function mountSharedRail(device: RailDevice, options: { inputDeck?: MirrorRect } = {}) {
+  const ui = await openPopover({
+    window: device.window,
+    insets: device.insets,
+    posture: device.posture,
+    inputDeck: options.inputDeck,
+    openDisplay: false,
+  });
+  await act(async () => ui.emit(screens));
+  await act(async () => ui.share(sharing));
+  await act(async () => ui.emitViewport(railViewport));
+  return ui;
+}
+
+/**
+ * The same vector through the Display card: selecting a display is what makes
+ * the Mac's control grant addressable, so only this mount can arm the chips.
+ */
+async function mountGrantRail(device: RailDevice, granted: boolean) {
+  const ui = await openPopover({
+    window: device.window,
+    insets: device.insets,
+    posture: device.posture,
+  });
+  await act(async () => ui.emit(screens));
+  await ui.press("Studio");
+  await ui.press("Close display options");
+  await act(async () => ui.share(sharing));
+  if (granted) await act(async () => ui.emit(activeControl));
+  await act(async () => ui.emitViewport(railViewport));
+  return ui;
+}
+
+it("mounts the Duo rail as the right column under the pill in both orientations", async () => {
+  for (const device of railDevices.filter((entry) => entry.device === "Duo")) {
+    await using ui = await mountSharedRail(device);
+    expect(railRect(ui), device.name).toEqual(device.rail);
+    // The column is wholly on the right screen, past the crease.
+    const creaseRight = device.posture!.rect.x + device.posture!.rect.width;
+    expect(railRect(ui).x, device.name).toBeGreaterThanOrEqual(creaseRight);
+    expect(railItems(ui), device.name).toEqual(RAIL_ITEMS);
+    // No grant: the gated chips draw disabled, never absent.
+    expect(ui.button("Show keyboard")?.disabled, device.name).toBe(true);
+    expect(ui.button("Input mode")?.disabled, device.name).toBe(true);
+  }
+});
+
+// An iPad vector is an iOS run: the react project folds Platform.OS, and an
+// Android build puts the same pane's row on the bottom edge.
+it.skipIf(process.env.T3_MOBILE_TEST_PLATFORM === "android")(
+  "mounts the iPad rail on the top edge in portrait and landscape",
+  async () => {
+    for (const device of railDevices.filter((entry) => entry.device === "iPad")) {
+      await using ui = await mountSharedRail(device);
+      expect(railRect(ui), device.name).toEqual(device.rail);
+      // The home indicator owns the bottom: the row sits under the top safe edge.
+      expect(railRect(ui).y, device.name).toBe(device.insets.top + 8);
+      expect(railItems(ui), device.name).toEqual(RAIL_ITEMS);
+      expect(ui.button("Show keyboard")?.disabled, device.name).toBe(true);
+      expect(ui.button("Input mode")?.disabled, device.name).toBe(true);
+    }
+  },
+);
+
+it("mounts the Galaxy rail as the bottom row in portrait and landscape", async () => {
+  for (const device of railDevices.filter((entry) => entry.device === "Galaxy")) {
+    await using ui = await mountSharedRail(device);
+    expect(railRect(ui), device.name).toEqual(device.rail);
+    // The row rides the Android gesture edge, one 12 pt gap above it.
+    expect(railRect(ui).y + railRect(ui).height, device.name).toBe(
+      device.window.height - device.insets.bottom - 12,
+    );
+    expect(railItems(ui), device.name).toEqual(RAIL_ITEMS);
+    expect(ui.button("Show keyboard")?.disabled, device.name).toBe(true);
+    expect(ui.button("Input mode")?.disabled, device.name).toBe(true);
+  }
+});
+
+it("moves each mounted rail off a trackpad deck instead of drawing over it", async () => {
+  for (const device of railDevices) {
+    // A deck exactly where the rail would sit: the planner must move it.
+    const deck = device.rail;
+    await using ui = await mountSharedRail(device, { inputDeck: deck });
+    expect(railRect(ui), device.name).not.toEqual(deck);
+    expect(overlaps(railRect(ui), deck), device.name).toBe(false);
+    expect(ui.toolbars(), device.name).toHaveLength(1);
+    expect(railItems(ui), device.name).toEqual(RAIL_ITEMS);
+  }
+});
+
+it("keeps the picture above the painted rail through a shrinking keyboard", async () => {
+  // The reservation only shapes a bottom rail (the row that rides the IME).
+  const device = railDevices.find((entry) => entry.name === "Galaxy cover portrait")!;
+  await using ui = await mountSharedRail(device);
+  const pictureBottom = () => {
+    const picture = ui.container.querySelector('[role="img"]')!.parentElement!;
+    return (
+      Number.parseFloat(picture.style.top || "0") + Number.parseFloat(picture.style.height || "0")
+    );
+  };
+  const paintedRailTop = () => {
+    const controls = ui.controls()!;
+    const ride = Number.parseFloat(
+      /translateY\((-?[\d.]+)px\)/.exec(controls.style.transform)?.[1] ?? "0",
+    );
+    return Number.parseFloat(controls.style.top || "0") + ride;
+  };
+  const safeBottom = device.insets.bottom;
+  keyboard.visible = true;
+  keyboard.height = 340;
+  environment.keyboardLift = -(340 - safeBottom);
+  try {
+    await ui.rerender();
+    const raised = pictureBottom();
+    expect(raised).toBeLessThanOrEqual(paintedRailTop() - 8 + 0.001);
+
+    // A shrink to 320: the accepted height drops at once while the lift is
+    // still animating down from 340. The reservation holds the old lifted
+    // slot, so the picture cannot grow under the row mid-animation.
+    keyboard.height = 320;
+    environment.keyboardReserved = 340;
+    environment.keyboardLift = -(340 - safeBottom);
+    await ui.rerender();
+    expect(pictureBottom()).toBe(raised);
+    expect(pictureBottom()).toBeLessThanOrEqual(paintedRailTop() - 8 + 0.001);
+
+    // The did event settles: reservation and lift reach the new, lower row.
+    environment.keyboardReserved = null;
+    environment.keyboardLift = -(320 - safeBottom);
+    await ui.rerender();
+    expect(pictureBottom()).toBeGreaterThan(raised);
+    expect(pictureBottom()).toBeLessThanOrEqual(paintedRailTop() - 8 + 0.001);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+    environment.keyboardLift = 0;
+    environment.keyboardReserved = null;
+  }
+});
+
+it("keeps one mounted item set across device classes, changing only disabled with the grant", async () => {
+  for (const device of railDevices) {
+    const states: Array<{
+      labels: Array<string | null>;
+      disabled: Record<string, boolean>;
+    }> = [];
+    for (const granted of [false, true]) {
+      await using ui = await mountGrantRail(device, granted);
+      const buttons = railButtons(ui);
+      states.push({
+        labels: buttons.map((button) => button.getAttribute("aria-label")),
+        disabled: Object.fromEntries(
+          buttons.map((button) => [
+            button.getAttribute("aria-label")!,
+            button.hasAttribute("disabled"),
+          ]),
+        ),
+      });
+    }
+    const [noGrant, grant] = states as [(typeof states)[number], (typeof states)[number]];
+    expect(noGrant.labels, device.name).toEqual(RAIL_ITEMS);
+    // The grant changes what can act, never what exists or its order.
+    expect(grant.labels, device.name).toEqual(noGrant.labels);
+    for (const label of RAIL_ITEMS) {
+      if (label === "Show keyboard" || label === "Input mode") {
+        expect(noGrant.disabled[label], `${device.name} ${label} no grant`).toBe(true);
+        expect(grant.disabled[label], `${device.name} ${label} grant`).toBe(false);
+      } else {
+        expect(grant.disabled[label], `${device.name} ${label}`).toBe(noGrant.disabled[label]);
+      }
+    }
+  }
+});
+
 it("keeps the key row out of the Display card until control is active", async () => {
   await using ui = await openPopover();
   // A live picture with no control grant draws no key row.
@@ -2504,10 +2797,10 @@ it("keeps the 39 pt case explicit: the handle stays the surface and no chip is i
     insets: { top: 0, bottom: 0, left: 0, right: 0 },
   });
   await startSharedControl(ui);
-  // 390 - 335 = 55 pt of strip above the IME; the sheet keeps 8 pt off it,
-  // leaving 39 pt: below the 48 pt shared gate and the 56 pt capsule row.
-  // Dropping that margin gives 47 pt - enough for iOS 44, not Android 48 - so
-  // no external safe surface is adopted. OPEN CASE: the handle stays the control.
+  // 390 - 335 = 55 pt of strip above the IME; keeping 8 pt off it leaves 39,
+  // below the 48 pt shared gate and the 56 pt capsule row. A dropped margin
+  // would give 47 - an iOS 44 target, not Android's 48 - so no external safe
+  // surface is adopted. OPEN CASE: the handle remains the whole control.
   keyboard.visible = true;
   keyboard.height = 335;
   try {
