@@ -46,19 +46,27 @@ import {
   type TerminalStatus,
 } from "./homeTerminalView";
 
-function subscribeToAppState(notify: () => void) {
-  const changes = AppState.addEventListener("change", notify);
-  // Android reports window focus separately from AppState: the notification
-  // shade can blur this screen while the app still reads "active".
-  const blur = AppState.addEventListener("blur", notify);
-  return () => {
-    changes.remove();
-    blur.remove();
+function createTerminalActivity() {
+  // Android can blur the window while AppState still reports "active".
+  let windowFocused = true;
+  const listeners = new Set<() => void>();
+  const notify = () => {
+    for (const listener of listeners) listener();
   };
-}
-
-function appIsActive() {
-  return AppState.currentState === "active";
+  return {
+    current: () => AppState.currentState === "active" && windowFocused,
+    notify,
+    setWindowFocused(focused: boolean) {
+      windowFocused = focused;
+      notify();
+    },
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
 }
 
 // Native phases only move forward. A late event can neither restart a finished
@@ -231,7 +239,8 @@ function HomeTerminalSession({
   const navigation = useNavigation<NavigationProp<RootStackParamList>>();
   const isFocused = useIsFocused();
   const insets = useSafeAreaInsets();
-  const appActive = useSyncExternalStore(subscribeToAppState, appIsActive);
+  const [activity] = useState(createTerminalActivity);
+  const appActive = useSyncExternalStore(activity.subscribe, activity.current);
   const active = isFocused && appActive;
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const keyboardHeight = useKeyboardState((state) => state.height);
@@ -251,6 +260,10 @@ function HomeTerminalSession({
   });
   const [modifier, setModifier] = useState<PendingModifier | null>(null);
   const bridge = useMemo(resolveHomeTerminal, []);
+  const hasInputPresentation =
+    typeof bridge?.module.sendHomeTerminalKeyForPresentation === "function";
+  const [inputState, setInputState] = useState<TerminalStatus["input"]>();
+  const [minimumInputGeneration, setMinimumInputGeneration] = useState(1);
   const NativeView = bridge?.View;
   const [state, setState] = useState<SessionState>({ kind: "idle" });
   const claim = useRef<TerminalSelection | null>(null);
@@ -264,22 +277,42 @@ function HomeTerminalSession({
     let closing = false;
     let phase: TerminalPhase = "connecting";
     let sequence = 0;
-    let draining = false;
+    let drainOwner: object | null = null;
+    let input: TerminalStatus["input"];
+    let minimumGeneration = 1;
     const queue: TerminalKey[] = [];
 
-    function current() {
-      if (!mounted || !appIsActive() || !navigation.isFocused()) return false;
+    function ownsRoute() {
+      if (!mounted || !navigation.isFocused()) return false;
       const stack = navigation.getState();
       const top = stack.routes[stack.index];
       const selected = top?.params && "selection" in top.params ? top.params.selection : undefined;
       return top?.key === routeKey && top.name === "HomeTerminal" && selected === selection;
     }
 
+    function maySend() {
+      return (
+        ownsRoute() &&
+        activity.current() &&
+        (!hasInputPresentation ||
+          (input?.state === "active" && input.generation >= minimumGeneration))
+      );
+    }
+
+    function discardInput() {
+      drainOwner = null;
+      queue.length = 0;
+      if (mounted) {
+        setRequestedKeys(false);
+        setModifier(null);
+      }
+    }
+
     function finish(next: SessionState = { kind: "retired" }) {
       if (stopped) return;
       stopped = true;
       claim.current = null;
-      queue.length = 0;
+      discardInput();
       if (reserved && selection) {
         reserved = false;
         try {
@@ -292,11 +325,11 @@ function HomeTerminalSession({
     }
 
     function close() {
-      if (closing || !current()) return;
+      if (closing || !ownsRoute()) return;
       closing = true;
       try {
         finish();
-        if (!current()) return;
+        if (!ownsRoute()) return;
         if (navigation.canGoBack()) navigation.goBack();
         else navigation.navigate("Connections");
       } finally {
@@ -306,9 +339,23 @@ function HomeTerminalSession({
 
     function status(value: TerminalStatus) {
       if (stopped || !reserved || !selection || value.owner !== selection.owner) return;
-      if (!current()) return finish();
+      if (!ownsRoute()) return finish();
+      if (value.input !== undefined) {
+        if (input !== undefined) {
+          if (
+            value.input.generation < input.generation ||
+            (value.input.generation === input.generation && value.input.state !== input.state)
+          )
+            return;
+        }
+        if (value.input.generation !== input?.generation) {
+          discardInput();
+          input = value.input;
+          setInputState(input);
+        }
+      }
       if (value.phase === "ready" && value.modifier !== undefined) {
-        setModifier(value.modifier === "none" ? null : value.modifier);
+        if (maySend()) setModifier(value.modifier === "none" ? null : value.modifier);
       }
       if (PHASE_RANK[value.phase] <= PHASE_RANK[phase]) return;
       phase = value.phase;
@@ -318,27 +365,45 @@ function HomeTerminalSession({
     }
 
     async function drain() {
-      if (draining || !selection || !bridge) return;
-      draining = true;
+      if (drainOwner !== null || !selection || !bridge) return;
+      const attempt = {};
+      drainOwner = attempt;
       try {
-        while (queue.length && !stopped && phase === "ready" && reserved) {
-          if (!current()) return finish();
+        while (
+          drainOwner === attempt &&
+          queue.length &&
+          !stopped &&
+          phase === "ready" &&
+          reserved
+        ) {
+          if (!maySend()) return discardInput();
           const key = queue.shift();
           if (!key) return;
-          if (!(await bridge.module.sendHomeTerminalKey(selection.owner, ++sequence, key))) {
+          const scoped = bridge.module.sendHomeTerminalKeyForPresentation;
+          const accepted = await (typeof scoped === "function"
+            ? input?.state === "active" &&
+              scoped.call(bridge.module, selection.owner, ++sequence, key, input.generation)
+            : bridge.module.sendHomeTerminalKey(selection.owner, ++sequence, key));
+          if (drainOwner !== attempt || !maySend()) return;
+          if (!accepted) {
+            // Native may have just suspended before its status reached JS.
+            // User input is not a lifetime signal for an opened attachment.
+            if (typeof scoped === "function") return discardInput();
             finish({ kind: "live", selection, phase: "failed" });
             return;
           }
         }
       } catch {
-        finish({ kind: "live", selection, phase: "failed" });
+        if (drainOwner !== attempt || !maySend()) return;
+        if (hasInputPresentation) discardInput();
+        else finish({ kind: "live", selection, phase: "failed" });
       } finally {
-        draining = false;
+        if (drainOwner === attempt) drainOwner = null;
       }
     }
 
     function sendKey(key: TerminalKey) {
-      if (!current() || stopped || !reserved || phase !== "ready" || queue.length >= 32) return;
+      if (!maySend() || stopped || !reserved || phase !== "ready" || queue.length >= 32) return;
       queue.push(key);
       void drain();
     }
@@ -350,24 +415,45 @@ function HomeTerminalSession({
     const retire = () => finish();
     const removeBlur = navigation.addListener("blur", retire);
     const removeBack = navigation.addListener("beforeRemove", retire);
-    const change = AppState.addEventListener("change", (next) => {
-      if (next !== "active" && phase !== "ready") retire();
-    });
-    const blur = AppState.addEventListener("blur", () => {
+    function loseInput() {
+      discardInput();
+      if (hasInputPresentation && input?.state === "active") {
+        // JS focus returning is not a native resume. The prior presentation
+        // is stale even when the native suspend event is still queued.
+        minimumGeneration = Math.max(minimumGeneration, input.generation + 1);
+        setMinimumInputGeneration(minimumGeneration);
+      }
       if (phase !== "ready") retire();
+    }
+    const change = AppState.addEventListener("change", (next) => {
+      if (next !== "active") loseInput();
+      activity.notify();
     });
+    const blur =
+      Platform.OS === "android"
+        ? AppState.addEventListener("blur", () => {
+            loseInput();
+            activity.setWindowFocused(false);
+          })
+        : undefined;
+    const focus =
+      Platform.OS === "android"
+        ? AppState.addEventListener("focus", () => {
+            activity.setWindowFocused(true);
+          })
+        : undefined;
     actions.current = { selection, close, status, sendKey };
 
     // Claim synchronously once per instance. Deferring only the reservation lets
     // StrictMode discard its probe without ever creating a native attachment.
     if (!claim.current && consumeTerminal(selection, routeKey)) claim.current = selection;
-    if (!selection || claim.current !== selection || !current()) {
+    if (!selection || claim.current !== selection || !ownsRoute() || !activity.current()) {
       finish({ kind: "rejected" });
     } else {
       queueMicrotask(() => {
         if (!mounted || stopped) return;
         claim.current = null;
-        if (!current()) return finish();
+        if (!ownsRoute() || !activity.current()) return finish();
         if (!bridge) return finish({ kind: "live", selection, phase: "unavailable" });
         try {
           reserved = bridge.module.reserveHomeTerminal(
@@ -379,7 +465,7 @@ function HomeTerminalSession({
           return finish({ kind: "live", selection, phase: "failed" });
         }
         if (!reserved) return finish({ kind: "rejected" });
-        if (!current()) return finish();
+        if (!ownsRoute() || !activity.current()) return finish();
         setState({ kind: "live", selection, phase: "connecting" });
       });
     }
@@ -390,9 +476,10 @@ function HomeTerminalSession({
       removeBlur();
       removeBack();
       change.remove();
-      blur.remove();
+      blur?.remove();
+      focus?.remove();
     };
-  }, [bridge, navigation, routeKey, selection]);
+  }, [activity, bridge, hasInputPresentation, navigation, routeKey, selection]);
 
   function handleStatus(event: NativeSyntheticEvent<TerminalStatus>) {
     const next = readTerminalStatus(event.nativeEvent);
@@ -422,7 +509,11 @@ function HomeTerminalSession({
     isLivePhase(admitted.phase);
   // Keep the screen on only for a visible, active Terminal whose session is
   // actually opening or open. Blur, lock, close, error and unmount all clear it.
-  useTerminalKeepAwake(active && showNative && (phase === "opening" || phase === "ready"));
+  const interactive =
+    active &&
+    (!hasInputPresentation ||
+      (inputState?.state === "active" && inputState.generation >= minimumInputGeneration));
+  useTerminalKeepAwake(showNative && ((active && phase === "opening") || (interactive && ready)));
 
   const actionAccessibilityLabel = ready
     ? gt`End terminal`
@@ -485,15 +576,15 @@ function HomeTerminalSession({
     }
   }
 
-  const showAccessory = active && ready && (keyboardVisible || requestedKeys);
+  const showAccessory = interactive && ready && (keyboardVisible || requestedKeys);
   const bottom =
-    (active && keyboardVisible ? keyboardHeight : insets.bottom) +
+    (interactive && keyboardVisible ? keyboardHeight : insets.bottom) +
     (showAccessory ? TERMINAL_ACCESSORY_HEIGHT : 0);
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.background }}>
       <TerminalHeader
-        ready={ready}
+        ready={interactive && ready}
         label={actionAccessibilityLabel}
         close={close}
         fontMenu={fontMenu}
@@ -518,7 +609,7 @@ function HomeTerminalSession({
                   fontSize={fontSize}
                   style={{ flex: 1 }}
                 />
-                {!active ? (
+                {!(ready ? interactive : active) ? (
                   // Hidden, not unmounted: the attachment and shell stay, while
                   // no cell and no touch is exposed. Native also fences input.
                   <View
@@ -555,7 +646,7 @@ function HomeTerminalSession({
                 </View>
               </View>
             ) : null}
-            {active && ready && !showAccessory ? (
+            {interactive && ready && !showAccessory ? (
               <View
                 style={{
                   minHeight: 48,
