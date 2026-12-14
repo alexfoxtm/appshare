@@ -60,8 +60,19 @@ vi.mock("../../../components/ui/Button", () => ({
   ),
 }));
 vi.mock("../../../components/ui/ListRowLayout", () => ({
-  ListRowLayout: ({ label, detail }: { label: string; detail?: string }) => (
-    <span>{detail ? `${label}: ${detail}` : label}</span>
+  ListRowLayout: ({
+    label,
+    description,
+    detail,
+  }: {
+    label: string;
+    description?: string;
+    detail?: string;
+  }) => (
+    <span>
+      {detail ? `${label}: ${detail}` : label}
+      {description ? ` ${description}` : null}
+    </span>
   ),
 }));
 vi.mock("../../../components/ui/RowPressable", () => ({
@@ -204,11 +215,10 @@ function setup() {
 /**
  * Relay/direct path vocabulary and UDP are not observable by this app: the
  * overlay is loopback to the engine and the only measured sample is TLS over
- * TCP. The local footer's prose describes the LAN as direct, so that one
- * sentence is removed before the whole-text check.
+ * TCP. The page may never present either as an inferred fact.
  */
 function expectNoInferredPathFacts(page: ReturnType<typeof setup>) {
-  const text = page.text().replaceAll("Direct connection to your Mac on the same network.", "");
+  const text = page.text();
   expect(text).not.toMatch(/relay/i);
   expect(text).not.toMatch(/direct/i);
   expect(text).not.toMatch(/udp/i);
@@ -367,7 +377,8 @@ it("shows the observed path and withholds addresses for overlay or stale observa
         },
       },
     });
-    expect(page.hasText("Connection path")).toBe(true);
+    expect(page.hasText("Mac session")).toBe(true);
+    expect(page.hasText("Mac session: Connected")).toBe(true);
     expect(page.hasText("Path: Local network")).toBe(true);
     expect(page.hasText("Interface: Wi-Fi")).toBe(true);
     expect(page.hasText("This device: 192.168.1.5")).toBe(true);
@@ -413,7 +424,7 @@ it("shows the observed path and withholds addresses for overlay or stale observa
         },
       },
     });
-    expect(page.hasText("This path was observed earlier and may be out of date.")).toBe(true);
+    expect(page.hasText("This session was observed earlier and may be out of date.")).toBe(true);
     expect(page.hasText("10.0.0.5")).toBe(false);
     expect(page.hasText("10.0.0.20")).toBe(false);
   } finally {
@@ -427,9 +438,14 @@ it("states the path as unknown when native reports no observation", async () => 
     await page.mount();
     await page.focus();
     await page.deliver(page.reads[0]!, SIGNED_IN);
-    expect(page.hasText("Path: Not reported")).toBe(true);
+    expect(page.hasText("Path: Unknown")).toBe(true);
     expect(page.hasText("Interface: Unknown")).toBe(true);
-    expect(page.hasText("AppShare Network hasn't reported a connection path.")).toBe(true);
+    expect(page.hasText("Mac session: Not connected")).toBe(true);
+    expect(
+      page.hasText(
+        "Being signed in to AppShare Network doesn't connect a Mac. Open AppShare on a paired Mac to start a Mirror session.",
+      ),
+    ).toBe(true);
   } finally {
     await page.dispose();
   }
@@ -565,13 +581,13 @@ it("shows only native-measured latency and clears it when the engine generation 
       },
     };
     await page.focus();
-    expect(page.hasText("This path was observed earlier and may be out of date.")).toBe(true);
+    expect(page.hasText("This session was observed earlier and may be out of date.")).toBe(true);
     expect(page.hasText("192.168.1.5")).toBe(false);
     expect(page.hasText("192.168.1.20")).toBe(false);
     expect(page.hasText("9 ms")).toBe(false);
     expect(page.hasText("100 ms")).toBe(false);
     expect(page.hasText("Transport:")).toBe(false);
-    expect(page.hasText("Connection quality")).toBe(false);
+    expect(page.hasText("Mac session: Not confirmed")).toBe(true);
     expectNoInferredPathFacts(page);
 
     // A regressed age is not an ordered sample: the pair is dropped whole.
@@ -608,7 +624,7 @@ it("shows only native-measured latency and clears it when the engine generation 
     expect(page.hasText("Round trip")).toBe(false);
     expect(page.hasText("Sample age")).toBe(false);
     expect(page.hasText("Transport")).toBe(false);
-    expect(page.hasText("Connection quality")).toBe(false);
+    expect(page.hasText("Mac session: Connected")).toBe(true);
     expectNoInferredPathFacts(page);
 
     // No transport reported: Unknown, never a guessed TCP or UDP.
@@ -646,7 +662,7 @@ it("shows only native-measured latency and clears it when the engine generation 
       },
     };
     await page.focus();
-    expect(page.hasText("Connection quality")).toBe(false);
+    expect(page.hasText("Mac session: Connected")).toBe(true);
     expect(page.hasText("Round trip")).toBe(false);
     expect(page.hasText("Sample age")).toBe(false);
     expect(page.hasText("Transport")).toBe(false);
@@ -684,6 +700,161 @@ it("shows a half sample as Unavailable instead of inventing the missing age", as
     expect(page.hasText("Sample age: Unavailable")).toBe(true);
     expect(page.hasText("Transport: Unknown")).toBe(true);
     expectNoInferredPathFacts(page);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("keeps the overlay account separate from a Mac session", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, SIGNED_IN);
+    // The overlay's own state is ready...
+    expect(page.hasText("Signed in")).toBe(true);
+    expect(page.hasText("AppShare Network is connected on this device.")).toBe(true);
+    // ...but it never implies a Mac is reachable.
+    expect(page.hasText("Mac session: Not connected")).toBe(true);
+    expect(page.hasText("Path: Unknown")).toBe(true);
+    expect(page.hasText("Interface: Unknown")).toBe(true);
+    expect(
+      page.hasText(
+        "Being signed in to AppShare Network doesn't connect a Mac. Open AppShare on a paired Mac to start a Mirror session.",
+      ),
+    ).toBe(true);
+    expect(page.hasText("Mac session: Connected")).toBe(false);
+    expect(page.hasText("Connected to your Mac")).toBe(false);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("shows a connected Mac session beside the overlay account", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        path: {
+          kind: "local",
+          interface: "wifi",
+          localAddress: "192.168.1.5",
+          peerAddress: "192.168.1.20",
+          stale: false,
+          rttMs: 24,
+          sampleAgeMs: 800,
+          transport: "tcp",
+        },
+      },
+    });
+    // Both facts are named: the overlay account and the live Mac session.
+    expect(page.hasText("Signed in")).toBe(true);
+    expect(page.hasText("Mac session: Connected")).toBe(true);
+    expect(page.hasText("Path: Local network")).toBe(true);
+    expect(page.hasText("Interface: Wi-Fi")).toBe(true);
+    expect(page.hasText("This device: 192.168.1.5")).toBe(true);
+    expect(page.hasText("Mac: 192.168.1.20")).toBe(true);
+    expect(page.hasText("Round trip: 24 ms")).toBe(true);
+    expect(page.hasText("Sample age: 800 ms ago")).toBe(true);
+    expect(page.hasText("Transport: TCP")).toBe(true);
+    expectNoInferredPathFacts(page);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("marks a stale sample with its age and a stale session as unconfirmed", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        path: {
+          kind: "local",
+          interface: "wifi",
+          localAddress: "192.168.1.5",
+          peerAddress: "192.168.1.20",
+          stale: false,
+          rttMs: 40,
+          sampleAgeMs: 120_000,
+          transport: "tcp",
+        },
+      },
+    });
+    expect(page.hasText("Sample age: 2 min ago · Stale")).toBe(true);
+    expect(page.hasText("This sample is old and may not describe the current connection.")).toBe(
+      true,
+    );
+
+    // A record from a retired generation is not a live session: it is marked,
+    // keeps no sample, and still shows no address.
+    await page.focus();
+    await page.deliver(page.reads[1]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        path: {
+          kind: "local",
+          interface: "wifi",
+          localAddress: "192.168.1.5",
+          peerAddress: "192.168.1.20",
+          stale: true,
+          rttMs: null,
+          sampleAgeMs: null,
+          transport: "unknown",
+        },
+      },
+    });
+    expect(page.hasText("Mac session: Not confirmed")).toBe(true);
+    expect(page.hasText("This session was observed earlier and may be out of date.")).toBe(true);
+    expect(page.hasText("Round trip")).toBe(false);
+    expect(page.hasText("192.168.1.5")).toBe(false);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("names unknown fields as Unknown instead of guessing", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        path: {
+          kind: "local",
+          interface: "unknown",
+          localAddress: null,
+          peerAddress: null,
+          stale: false,
+          rttMs: 24,
+          sampleAgeMs: null,
+          transport: "unknown",
+        },
+      },
+    });
+    expect(page.hasText("Interface: Unknown")).toBe(true);
+    expect(page.hasText("Round trip: 24 ms")).toBe(true);
+    expect(page.hasText("Sample age: Unavailable")).toBe(true);
+    expect(page.hasText("Transport: Unknown")).toBe(true);
+    expect(page.hasText("Transport: TCP")).toBe(false);
+    expect(page.hasText("This device:")).toBe(false);
+    expect(page.hasText("Mac:")).toBe(false);
+
+    // No path at all is Unknown, never a claimed connection.
+    await page.focus();
+    await page.deliver(page.reads[1]!, SIGNED_IN);
+    expect(page.hasText("Path: Unknown")).toBe(true);
+    expect(page.hasText("Mac session: Not connected")).toBe(true);
   } finally {
     await page.dispose();
   }

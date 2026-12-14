@@ -758,3 +758,65 @@ it("projects exactly the Android HomePathStatus facts and never invents relay, d
   expect(regressed.transport).toBe("unknown");
   honest(regressed);
 });
+
+it("never derives a Mac session from the overlay account or its peer list", async () => {
+  const read = async (reply: Record<string, unknown>) => {
+    const management = createAppShareNetworkManagement(() => ({
+      call: async () => JSON.stringify({ ok: true, state: "running", ...reply }),
+    }));
+    const result = await management.readStatus();
+    if (result.kind !== "status") throw new Error("expected status");
+    return result.status;
+  };
+
+  // A ready overlay with an online Mac peer is still not a Mac session:
+  // peers describe the tailnet, not a connection this device opened.
+  const overlayOnly = await read({
+    peers: [{ id: "mac-1", name: "Studio Mac", online: true }],
+    account: "alex@example.com",
+  });
+  expect(accountStateOf(overlayOnly)).toBe("signed-in");
+  expect(overlayOnly.path.kind).toBe("unknown");
+  expect(overlayOnly.path.rttMs).toBeNull();
+  expect(overlayOnly.path.sampleAgeMs).toBeNull();
+
+  // The session path is the only Mac-session evidence, and the overlay path
+  // still exposes no address or measured sample.
+  const overlayPath = await read({
+    path: {
+      kind: "overlay",
+      interface: "unknown",
+      localAddress: "100.64.0.5",
+      peerAddress: "100.64.0.9",
+      stale: false,
+      rttMs: 31,
+      sampleAgeMs: 500,
+      transport: "tcp",
+    },
+  });
+  expect(overlayPath.path.kind).toBe("overlay");
+  expect(overlayPath.path.localAddress).toBeNull();
+  expect(overlayPath.path.peerAddress).toBeNull();
+  expect(overlayPath.path.rttMs).toBeNull();
+  expect(overlayPath.path.sampleAgeMs).toBeNull();
+  expect(overlayPath.path.transport).toBe("unknown");
+
+  // A retired generation is stale and keeps none of its old metrics.
+  const stale = await read({
+    path: {
+      kind: "local",
+      interface: "wifi",
+      localAddress: "192.168.1.5",
+      peerAddress: "192.168.1.20",
+      stale: true,
+      rttMs: 24,
+      sampleAgeMs: 800,
+      transport: "tcp",
+    },
+  });
+  expect(stale.path.stale).toBe(true);
+  expect(stale.path.localAddress).toBeNull();
+  expect(stale.path.rttMs).toBeNull();
+  expect(stale.path.sampleAgeMs).toBeNull();
+  expect(stale.path.transport).toBe("unknown");
+});

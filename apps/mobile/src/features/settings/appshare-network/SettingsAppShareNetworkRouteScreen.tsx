@@ -71,39 +71,15 @@ function interfaceLabel(gt: ReturnType<typeof useGT>, kind: AppSharePathInterfac
   }
 }
 
-/**
- * The path actually in use, as native observed it. Addresses are shown only
- * for a fresh local path: the overlay path is managed by AppShare Network and
- * a stale observation may no longer describe anything.
- */
-function ConnectionPathSection({ path }: { path: AppSharePathStatus }) {
-  const gt = useGT();
-  const local = path.kind === "local";
-  const overlay = path.kind === "overlay";
-  const pathLabel = local ? gt`Local network` : overlay ? gt`AppShare Network` : gt`Not reported`;
-  const footer = path.stale
-    ? gt`This path was observed earlier and may be out of date.`
-    : local
-      ? gt`Direct connection to your Mac on the same network.`
-      : overlay
-        ? gt`Your Mac is reached through AppShare Network.`
-        : gt`AppShare Network hasn't reported a connection path.`;
-  return (
-    <SettingsSection title={gt`Connection path`} footer={footer}>
-      <ListRowLayout
-        icon="point.3.connected.trianglepath.dotted"
-        label={gt`Path`}
-        detail={pathLabel}
-      />
-      <ListRowLayout label={gt`Interface`} detail={interfaceLabel(gt, path.interface)} />
-      {local && !path.stale && path.localAddress ? (
-        <ListRowLayout label={gt`This device`} detail={path.localAddress} />
-      ) : null}
-      {local && !path.stale && path.peerAddress ? (
-        <ListRowLayout label={gt`Mac`} detail={path.peerAddress} />
-      ) : null}
-    </SettingsSection>
-  );
+function pathLabel(gt: ReturnType<typeof useGT>, path: AppSharePathStatus): string {
+  switch (path.kind) {
+    case "local":
+      return gt`Local network`;
+    case "overlay":
+      return gt`AppShare Network`;
+    case "unknown":
+      return gt`Unknown`;
+  }
 }
 
 /** Compact duration for a native-reported age; never a predicted value. */
@@ -125,39 +101,60 @@ function transportLabel(gt: ReturnType<typeof useGT>, transport: AppSharePathTra
   }
 }
 
-/**
- * The latency native measured for the path in use. Values are shown exactly as
- * reported: a missing metric is Unavailable, a missing transport is Unknown,
- * and an old sample is marked stale instead of being passed off as current.
- * Nothing here is estimated.
- */
-function ConnectionQualitySection({ path }: { path: AppSharePathStatus }) {
+/** The Mac session, apart from the overlay account: signing in never implies a Mac. */
+function MacSessionSection({ path }: { path: AppSharePathStatus }) {
   const gt = useGT();
-  const hasSample = path.rttMs !== null || path.sampleAgeMs !== null;
-  const hasTransport = path.transport !== "unknown";
-  if (!hasSample && !hasTransport) return null;
+  const stale = path.kind !== "unknown" && path.stale;
+  const connected = path.kind !== "unknown" && !path.stale;
+  const local = path.kind === "local" && !path.stale;
+  const hasSample = connected && (path.rttMs !== null || path.sampleAgeMs !== null);
   const sampleStale = path.sampleAgeMs !== null && path.sampleAgeMs > APP_SHARE_SAMPLE_FRESH_MS;
-  const footer = sampleStale
-    ? gt`This sample is old and may not describe the current connection.`
-    : gt`Measured while opening the connection to your Mac.`;
+  const footer = stale
+    ? gt`This session was observed earlier and may be out of date.`
+    : !connected
+      ? gt`Being signed in to AppShare Network doesn't connect a Mac. Open AppShare on a paired Mac to start a Mirror session.`
+      : sampleStale
+        ? gt`This sample is old and may not describe the current connection.`
+        : path.kind === "local"
+          ? gt`Connected to your Mac over the local network.`
+          : gt`Connected to your Mac through AppShare Network.`;
   return (
-    <SettingsSection title={gt`Connection quality`} footer={footer}>
+    <SettingsSection title={gt`Mac session`} footer={footer}>
       <ListRowLayout
-        icon="timer"
-        label={gt`Round trip`}
-        detail={path.rttMs === null ? gt`Unavailable` : gt`${{ ms: Math.round(path.rttMs) }} ms`}
+        icon="laptopcomputer"
+        label={gt`Mac session`}
+        detail={connected ? gt`Connected` : stale ? gt`Not confirmed` : gt`Not connected`}
       />
-      <ListRowLayout
-        label={gt`Sample age`}
-        detail={
-          path.sampleAgeMs === null
-            ? gt`Unavailable`
-            : sampleStale
-              ? gt`${{ age: durationText(path.sampleAgeMs) }} ago · Stale`
-              : gt`${{ age: durationText(path.sampleAgeMs) }} ago`
-        }
-      />
-      <ListRowLayout label={gt`Transport`} detail={transportLabel(gt, path.transport)} />
+      <ListRowLayout label={gt`Path`} detail={connected ? pathLabel(gt, path) : gt`Unknown`} />
+      <ListRowLayout label={gt`Interface`} detail={interfaceLabel(gt, path.interface)} />
+      {local && path.localAddress ? (
+        <ListRowLayout label={gt`This device`} detail={path.localAddress} />
+      ) : null}
+      {local && path.peerAddress ? (
+        <ListRowLayout label={gt`Mac`} detail={path.peerAddress} />
+      ) : null}
+      {hasSample ? (
+        <>
+          <ListRowLayout
+            icon="timer"
+            label={gt`Round trip`}
+            detail={
+              path.rttMs === null ? gt`Unavailable` : gt`${{ ms: Math.round(path.rttMs) }} ms`
+            }
+          />
+          <ListRowLayout
+            label={gt`Sample age`}
+            detail={
+              path.sampleAgeMs === null
+                ? gt`Unavailable`
+                : sampleStale
+                  ? gt`${{ age: durationText(path.sampleAgeMs) }} ago · Stale`
+                  : gt`${{ age: durationText(path.sampleAgeMs) }} ago`
+            }
+          />
+          <ListRowLayout label={gt`Transport`} detail={transportLabel(gt, path.transport)} />
+        </>
+      ) : null}
     </SettingsSection>
   );
 }
@@ -614,19 +611,20 @@ export function SettingsAppShareNetworkRouteScreen({
                         ? gt`Sign in to connect AppShare Network.`
                         : status?.state === "starting"
                           ? gt`Connecting to AppShare Network…`
-                          : (status?.account ??
-                            (accountKind === "signed-in"
-                              ? gt`AppShare Network has this device's sign-in.`
-                              : accountKind === "signed-out"
-                                ? gt`This device has no AppShare Network sign-in.`
-                                : gt`AppShare Network didn't report a sign-in state.`))
+                          : status?.state === "running"
+                            ? gt`AppShare Network is connected on this device.`
+                            : (status?.account ??
+                              (accountKind === "signed-in"
+                                ? gt`AppShare Network has this device's sign-in.`
+                                : accountKind === "signed-out"
+                                  ? gt`This device has no AppShare Network sign-in.`
+                                  : gt`AppShare Network didn't report a sign-in state.`))
                   }
                   detail={status?.name ?? undefined}
                 />
               </SettingsSection>
             )}
-            {status ? <ConnectionPathSection path={status.path} /> : null}
-            {status ? <ConnectionQualitySection path={status.path} /> : null}
+            {status ? <MacSessionSection path={status.path} /> : null}
             {canSignIn ? (
               <Button
                 label={accountKind === "signed-in" ? gt`Start` : gt`Sign In`}
