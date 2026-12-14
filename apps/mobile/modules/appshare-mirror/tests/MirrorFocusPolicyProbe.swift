@@ -9,8 +9,59 @@ import Foundation
 /// The permission seam a test can drive. Production binds the same protocol
 /// to the session's armed control lease and route focus.
 private final class ProbePermission: MirrorFocusPermission {
-  var allowed = true
-  func permitsFocusKeyboard(session: String) -> Bool { allowed }
+  var permitted = true
+  func permitsFocusKeyboard(scope: MirrorFocusScope) -> Bool { permitted }
+}
+
+/// A synthetic mounted mirror surface: one adapter, one permission gate, one
+/// mounted scope. It models the calls the real view would make, with no UIKit.
+private final class MountedMirror {
+  let permission = ProbePermission()
+  private(set) var scope: MirrorFocusScope
+  private(set) var adapter: MirrorFocusEventAdapter
+  private(set) var log: [MirrorFocusDecision] = []
+
+  init(scope: MirrorFocusScope) {
+    self.scope = scope
+    adapter = MirrorFocusEventAdapter(permission: permission)
+    record(adapter.mount(scope: scope))
+  }
+
+  var keyboardVisible: Bool { adapter.keyboardVisible }
+  var hideScope: MirrorHideScope { adapter.policy.hideScope }
+
+  func focus(_ sequence: UInt64, _ editor: String?, _ kind: MirrorFocusKind = .editable) {
+    record(
+      adapter.receive(
+        MirrorFocusEvent(scope: scope, sequence: sequence, editor: editor, kind: kind)))
+  }
+
+  func foreignFocus(_ foreign: MirrorFocusScope, _ sequence: UInt64, _ editor: String?) {
+    record(
+      adapter.receive(
+        MirrorFocusEvent(scope: foreign, sequence: sequence, editor: editor, kind: .editable)))
+  }
+
+  func hide() { record(adapter.manualHide()) }
+  func show() { record(adapter.explicitShow()) }
+  func blur() { record(adapter.blur()) }
+
+  func revoke() {
+    permission.permitted = false
+    record(adapter.permissionChanged())
+  }
+
+  func grant() { permission.permitted = true }
+
+  func changeScope(_ next: MirrorFocusScope) {
+    record(adapter.unmount())
+    scope = next
+    record(adapter.mount(scope: next))
+  }
+
+  private func record(_ decision: MirrorFocusDecision) {
+    log.append(decision)
+  }
 }
 
 private final class Probe {
@@ -22,172 +73,252 @@ private final class Probe {
   }
 
   func event(
-    _ session: String, _ generation: UInt64, _ kind: MirrorFocusKind
+    _ scope: MirrorFocusScope, _ sequence: UInt64, _ editor: String?,
+    _ kind: MirrorFocusKind = .editable
   ) -> MirrorFocusEvent {
-    MirrorFocusEvent(session: session, generation: generation, kind: kind)
+    MirrorFocusEvent(scope: scope, sequence: sequence, editor: editor, kind: kind)
   }
 
   func run() {
     editableShowsAndRepeats()
     notEditableAndUnknown()
-    manualHideSuppression()
+    manualHideBoundToEditor()
+    unresolvedHideWithoutIdentity()
     staleAndForeign()
-    blurAndDisconnect()
-    sessionLifetime()
-    permissionGate()
+    blurAndReentry()
+    scopeLifetime()
+    mountedRepeatTapKeepsHide()
+    mountedDifferentFieldClearsHide()
+    mountedRevokeDismisses()
+    mountedSessionChangeResets()
+    mountedNoIdentityKeepsHide()
+    mountedExplicitShow()
     noFieldContent()
   }
 
   private func editableShowsAndRepeats() {
-    let s1 = "session-1"
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
     var policy = MirrorFocusPolicy()
-    check(policy.connect(session: s1) == .none)
-    check(policy.apply(event(s1, 1, .editable)) == .showKeyboard)
+    check(policy.connect(scope: s1) == .none)
+    check(policy.apply(event(s1, 1, "editor-A")) == .showKeyboard)
     check(policy.keyboardVisible)
-    check(policy.apply(event(s1, 1, .editable)) == .none, "a repeat must not show twice")
+    check(
+      policy.apply(event(s1, 2, "editor-A")) == .none,
+      "a bigger sequence for the same editor is a repeat")
     check(policy.keyboardVisible)
-    check(policy.apply(event(s1, 2, .editable)) == .none, "already visible")
-    check(policy.keyboardVisible)
+    check(policy.apply(event(s1, 2, "editor-A")) == .none)
   }
 
   private func notEditableAndUnknown() {
-    let s1 = "session-1"
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
     var policy = MirrorFocusPolicy()
-    policy.connect(session: s1)
-    check(policy.apply(event(s1, 1, .notEditable)) == .none)
+    policy.connect(scope: s1)
+    check(policy.apply(event(s1, 1, "editor-A", .notEditable)) == .none)
     check(!policy.keyboardVisible)
-    check(policy.apply(event(s1, 2, .unknown)) == .none)
+    check(policy.apply(event(s1, 2, "editor-A", .unknown)) == .none)
     check(!policy.keyboardVisible)
-    check(policy.apply(event(s1, 3, .editable)) == .showKeyboard)
-    check(policy.apply(event(s1, 3, .notEditable)) == .hideKeyboard)
-    check(!policy.keyboardVisible)
-    check(policy.apply(event(s1, 4, .editable)) == .showKeyboard)
-    check(policy.apply(event(s1, 4, .unknown)) == .none, "unknown never closes an editor")
+    check(policy.apply(event(s1, 3, "editor-A")) == .showKeyboard)
+    check(policy.apply(event(s1, 3, "editor-A", .unknown)) == .none, "unknown never closes")
     check(policy.keyboardVisible)
-    check(policy.apply(event(s1, 4, .notEditable)) == .hideKeyboard)
+    check(policy.apply(event(s1, 3, "editor-A", .notEditable)) == .hideKeyboard)
+    check(!policy.keyboardVisible)
+    check(
+      policy.apply(event(s1, 3, "editor-A")) == .none,
+      "a replayed event at the closing sequence cannot reopen")
+    check(policy.apply(event(s1, 4, "editor-A")) == .showKeyboard, "re-entry")
   }
 
-  private func manualHideSuppression() {
-    let s1 = "session-1"
+  private func manualHideBoundToEditor() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
     var policy = MirrorFocusPolicy()
-    policy.connect(session: s1)
-    check(policy.apply(event(s1, 1, .editable)) == .showKeyboard)
+    policy.connect(scope: s1)
+    check(policy.apply(event(s1, 1, "editor-A")) == .showKeyboard)
     check(policy.manualHide() == .hideKeyboard)
-    check(policy.suppressed)
-    check(policy.apply(event(s1, 1, .editable)) == .none, "same generation stays hidden")
-    check(policy.apply(event(s1, 1, .editable)) == .none)
+    check(policy.hideScope == .editor("editor-A"))
+    check(policy.apply(event(s1, 2, "editor-A")) == .none, "same editor, bigger sequence")
+    check(policy.apply(event(s1, 3, "editor-A")) == .none)
     check(!policy.keyboardVisible)
-    check(policy.apply(event(s1, 2, .editable)) == .showKeyboard, "a new focus clears Hide")
-    check(!policy.suppressed)
+    check(policy.apply(event(s1, 4, "editor-B")) == .showKeyboard, "different editor clears")
+    check(policy.hideScope == .none)
+    check(policy.keyboardVisible)
     check(policy.manualHide() == .hideKeyboard)
+    check(policy.apply(event(s1, 5, "editor-B")) == .none)
+    check(policy.apply(event(s1, 6, "editor-A")) == .showKeyboard)
+  }
+
+  private func unresolvedHideWithoutIdentity() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    var policy = MirrorFocusPolicy()
+    policy.connect(scope: s1)
     check(policy.manualHide() == .none)
-    check(policy.apply(event(s1, 2, .editable)) == .none)
+    check(policy.hideScope == .unresolved)
+    check(policy.apply(event(s1, 1, "editor-A")) == .none, "no identity keeps Hide")
+    check(policy.apply(event(s1, 2, "editor-A")) == .none)
+    check(!policy.keyboardVisible)
+    check(policy.explicitShow() == .showKeyboard, "explicit Show clears")
+    check(policy.hideScope == .none)
+
+    var noHide = MirrorFocusPolicy()
+    noHide.connect(scope: s1)
+    check(
+      noHide.apply(event(s1, 1, nil)) == .showKeyboard,
+      "no identity opens only when no Hide is active")
   }
 
   private func staleAndForeign() {
-    let s1 = "session-1"
-    let s2 = "session-2"
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    let s2 = MirrorFocusScope(session: "session-2", lease: "lease-2")
+    let s1b = MirrorFocusScope(session: "session-1", lease: "lease-2")
     var policy = MirrorFocusPolicy()
-    policy.connect(session: s1)
-    check(policy.apply(event(s1, 2, .editable)) == .showKeyboard)
-    check(policy.apply(event(s1, 1, .editable)) == .none, "stale generation")
+    policy.connect(scope: s1)
+    check(policy.apply(event(s1, 2, "editor-A")) == .showKeyboard)
+    check(policy.apply(event(s1, 1, "editor-A")) == .none, "stale sequence")
+    check(policy.apply(event(s1, 1, "editor-B")) == .none, "stale even for another editor")
     check(policy.keyboardVisible)
-    policy.manualHide()
-    check(policy.apply(event(s1, 1, .editable)) == .none, "stale cannot reopen")
-    check(policy.suppressed)
-    check(policy.apply(event(s2, 3, .editable)) == .none, "another session")
-    check(policy.session == s1)
-    check(!policy.keyboardVisible)
-  }
-
-  private func blurAndDisconnect() {
-    let s1 = "session-1"
-    let s2 = "session-2"
-    var policy = MirrorFocusPolicy()
-    policy.connect(session: s1)
-    check(policy.apply(event(s1, 1, .editable)) == .showKeyboard)
-    check(policy.blur(session: s1) == .hideKeyboard)
-    check(!policy.keyboardVisible)
-    check(policy.apply(event(s1, 1, .editable)) == .none, "a blurred generation never reopens")
-    check(policy.apply(event(s1, 2, .editable)) == .showKeyboard)
-    check(policy.blur(session: s2) == .none, "another session's blur")
+    check(policy.apply(event(s2, 3, "editor-B")) == .none, "another session")
+    check(policy.apply(event(s1b, 3, "editor-B")) == .none, "another lease")
+    check(policy.scope == s1)
     check(policy.keyboardVisible)
-    check(policy.disconnect(session: s1) == .hideKeyboard)
-    check(policy.session == nil)
-    check(policy.apply(event(s1, 3, .editable)) == .none, "disconnected session")
-    check(!policy.keyboardVisible)
   }
 
-  private func sessionLifetime() {
-    let s1 = "session-1"
-    let s2 = "session-2"
+  private func blurAndReentry() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    let s2 = MirrorFocusScope(session: "session-2", lease: "lease-2")
     var policy = MirrorFocusPolicy()
-    policy.connect(session: s1)
-    check(policy.apply(event(s1, 1, .editable)) == .showKeyboard)
-    check(policy.connect(session: s2) == .hideKeyboard, "switching session hides")
-    check(policy.session == s2)
-    check(policy.generation == 0)
-    check(policy.apply(event(s1, 2, .editable)) == .none, "old session ignored")
-    check(policy.apply(event(s2, 1, .editable)) == .showKeyboard)
+    policy.connect(scope: s1)
+    check(policy.apply(event(s1, 1, "editor-A")) == .showKeyboard)
+    check(policy.blur(scope: s2) == .none, "another scope's blur")
+    check(policy.keyboardVisible)
+    check(policy.blur(scope: s1) == .hideKeyboard)
+    check(!policy.keyboardVisible)
+    check(policy.apply(event(s1, 1, "editor-A")) == .none, "a replayed event cannot reopen")
+    check(policy.apply(event(s1, 2, "editor-A")) == .showKeyboard, "re-entry")
   }
 
-  private func permissionGate() {
-    let s1 = "session-1"
-    let s2 = "session-2"
-    let gate = ProbePermission()
-    gate.allowed = false
-    var adapter = MirrorFocusEventAdapter(permission: gate)
-    adapter.connect(session: s1)
-    check(adapter.receive(event(s1, 1, .editable)) == .none, "no grant, no keyboard")
-    check(!adapter.keyboardVisible)
+  private func scopeLifetime() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    let s1b = MirrorFocusScope(session: "session-1", lease: "lease-2")
+    var policy = MirrorFocusPolicy()
+    policy.connect(scope: s1)
+    check(policy.apply(event(s1, 1, "editor-A")) == .showKeyboard)
+    check(policy.connect(scope: s1b) == .hideKeyboard, "a lease change hides")
+    check(policy.sequence == 0)
+    check(policy.apply(event(s1, 2, "editor-A")) == .none, "old scope ignored")
+    check(policy.apply(event(s1b, 1, "editor-A")) == .showKeyboard)
+    check(policy.teardown(scope: s1) == .none, "another scope's teardown")
+    check(policy.isMounted)
+    check(policy.teardown(scope: s1b) == .hideKeyboard)
+    check(!policy.isMounted)
+    check(policy.teardown() == .none)
+  }
 
-    gate.allowed = true
-    check(adapter.receive(event(s1, 1, .editable)) == .showKeyboard, "repeat opens once permitted")
-    check(adapter.keyboardVisible)
-
-    gate.allowed = false
-    check(adapter.permissionChanged(session: s1) == .hideKeyboard, "revoked grant hides")
-    check(!adapter.keyboardVisible)
-    check(adapter.receive(event(s1, 1, .editable)) == .none)
-    gate.allowed = true
-    check(adapter.permissionChanged(session: s1) == .none, "a restored grant opens nothing alone")
-    check(!adapter.keyboardVisible)
-    check(adapter.receive(event(s1, 1, .editable)) == .showKeyboard)
-
-    check(adapter.manualHide() == .hideKeyboard)
-    gate.allowed = false
-    gate.allowed = true
-    check(adapter.receive(event(s1, 1, .editable)) == .none, "manual Hide survives the grant")
-    check(adapter.receive(event(s1, 2, .editable)) == .showKeyboard)
-
-    gate.allowed = false
-    check(adapter.receive(event(s2, 1, .editable)) == .none)
-    check(adapter.keyboardVisible, "a foreign event cannot hide the current keyboard")
-    check(adapter.receive(event(s1, 2, .editable)) == .hideKeyboard, "unauthorized repeat hides")
-    check(!adapter.keyboardVisible)
-    gate.allowed = true
-    check(adapter.receive(event(s1, 2, .editable)) == .showKeyboard)
-
-    gate.allowed = false
+  private func mountedRepeatTapKeepsHide() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    let mounted = MountedMirror(scope: s1)
+    mounted.focus(1, "editor-A")
+    check(mounted.keyboardVisible)
+    mounted.hide()
+    check(!mounted.keyboardVisible)
+    check(mounted.hideScope == .editor("editor-A"))
+    mounted.focus(2, "editor-A")
+    mounted.focus(3, "editor-A")
+    check(!mounted.keyboardVisible, "a re-published editor never clears Hide")
     check(
-      adapter.receive(event(s1, 2, .notEditable)) == .hideKeyboard,
-      "an unauthorized non-editable focus still reports the hide")
-    check(!adapter.keyboardVisible)
-    gate.allowed = true
-    check(
-      adapter.receive(event(s1, 2, .editable)) == .showKeyboard,
-      "a same-generation correction may show again")
+      mounted.log == [.none, .showKeyboard, .hideKeyboard, .none, .none],
+      "mounted repeat log: \(mounted.log)")
+  }
+
+  private func mountedDifferentFieldClearsHide() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    let mounted = MountedMirror(scope: s1)
+    mounted.focus(1, "editor-A")
+    mounted.hide()
+    mounted.focus(2, "editor-B")
+    check(mounted.keyboardVisible, "a genuinely different field clears Hide")
+    check(mounted.hideScope == .none)
+  }
+
+  private func mountedRevokeDismisses() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    let mounted = MountedMirror(scope: s1)
+    mounted.focus(1, "editor-A")
+    check(mounted.keyboardVisible)
+    mounted.revoke()
+    check(!mounted.keyboardVisible, "revoke dismisses")
+    mounted.focus(2, "editor-A")
+    check(!mounted.keyboardVisible, "no keyboard without the grant")
+    mounted.grant()
+    mounted.focus(2, "editor-A")
+    check(mounted.keyboardVisible)
+
+    mounted.hide()
+    mounted.revoke()
+    check(mounted.hideScope == .unresolved, "revoke stops trusting the identity")
+    mounted.grant()
+    mounted.focus(3, "editor-A")
+    check(!mounted.keyboardVisible, "unresolved Hide survives the restored grant")
+    mounted.show()
+    check(mounted.keyboardVisible, "explicit Show clears unresolved Hide")
+  }
+
+  private func mountedSessionChangeResets() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    let s2 = MirrorFocusScope(session: "session-2", lease: "lease-2")
+    let mounted = MountedMirror(scope: s1)
+    mounted.focus(1, "editor-A")
+    check(mounted.keyboardVisible)
+    mounted.changeScope(s2)
+    check(!mounted.keyboardVisible, "a session change hides")
+    mounted.foreignFocus(s1, 2, "editor-A")
+    check(!mounted.keyboardVisible, "foreign events are ignored")
+    mounted.focus(1, "editor-B")
+    check(mounted.keyboardVisible)
+  }
+
+  private func mountedNoIdentityKeepsHide() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    let mounted = MountedMirror(scope: s1)
+    mounted.focus(1, "editor-A")
+    mounted.hide()
+    mounted.focus(2, nil)
+    mounted.focus(3, nil)
+    check(!mounted.keyboardVisible, "no identity keeps Hide")
+    mounted.blur()
+    mounted.focus(4, "editor-A")
+    check(mounted.keyboardVisible, "re-entry after blur")
+  }
+
+  private func mountedExplicitShow() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    let mounted = MountedMirror(scope: s1)
+    mounted.focus(1, "editor-A")
+    mounted.hide()
+    mounted.show()
+    check(mounted.keyboardVisible)
+    mounted.hide()
+    mounted.revoke()
+    mounted.show()
+    check(!mounted.keyboardVisible, "explicit Show still needs the grant")
+    mounted.grant()
+    mounted.show()
+    check(mounted.keyboardVisible)
   }
 
   private func noFieldContent() {
-    let event = MirrorFocusEvent(session: "session-1", generation: 1, kind: .editable)
+    let event = MirrorFocusEvent(
+      scope: MirrorFocusScope(session: "session-1", lease: "lease-1"),
+      sequence: 1, editor: "editor-A", kind: .editable)
     let eventLabels = Mirror(reflecting: event).children.compactMap(\.label)
-    check(eventLabels == ["session", "generation", "kind"], "event shape: \(eventLabels)")
+    check(eventLabels == ["scope", "sequence", "editor", "kind"], "event shape: \(eventLabels)")
     let policyLabels = Mirror(reflecting: MirrorFocusPolicy()).children.compactMap(\.label)
     check(
-      policyLabels == ["session", "generation", "kind", "suppressed", "keyboardVisible"],
+      policyLabels
+        == [
+          "scope", "sequence", "closedSequence", "editor", "kind", "hideScope",
+          "keyboardVisible",
+        ],
       "policy shape: \(policyLabels)")
-    let forbidden = ["content", "text", "field"]
+    let forbidden = ["content", "text", "geometry", "field"]
     check(!eventLabels.contains { label in
       forbidden.contains { label.lowercased().contains($0) }
     })
