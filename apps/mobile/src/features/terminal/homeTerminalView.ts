@@ -21,16 +21,29 @@ export type TerminalPhase =
 
 export type TerminalKey = Exclude<TerminalToolbarAction["key"], "alt"> | "keyboard";
 
+type TerminalInputPresentation = Readonly<{
+  state: "active" | "suspended";
+  generation: number;
+}>;
+
 export type TerminalStatus = Readonly<{
   owner: string;
   phase: TerminalPhase;
   modifier?: PendingModifier | "none";
+  input?: TerminalInputPresentation;
 }>;
 
 interface HomeTerminalModule {
   reserveHomeTerminal(owner: string, macId: string, revision: string): boolean;
   cancelHomeTerminal(owner: string): void;
   sendHomeTerminalKey(owner: string, sequence: number, key: TerminalKey): Promise<boolean>;
+  sendHomeTerminalKeyForPresentation?(
+    owner: string,
+    sequence: number,
+    key: TerminalKey,
+    generation: number,
+  ): Promise<boolean>;
+  currentHomeTerminalInputPresentation?(owner: string): Promise<unknown>;
 }
 
 export interface HomeTerminalViewProps extends ViewProps {
@@ -102,5 +115,27 @@ export function readTerminalStatus(value: unknown): TerminalStatus | null {
   if (modifier !== undefined && modifier !== "ctrl" && modifier !== "meta" && modifier !== "none") {
     return null;
   }
-  return { owner, phase: phase as TerminalPhase, ...(modifier ? { modifier } : {}) };
+  let input: TerminalInputPresentation | undefined;
+  if ("input" in value) {
+    const candidate = value.input;
+    if (
+      phase !== "ready" ||
+      typeof candidate !== "object" ||
+      candidate === null ||
+      !("state" in candidate) ||
+      (candidate.state !== "active" && candidate.state !== "suspended") ||
+      !("generation" in candidate) ||
+      typeof candidate.generation !== "number" ||
+      !Number.isSafeInteger(candidate.generation) ||
+      candidate.generation < 1
+    )
+      return null;
+    input = { state: candidate.state, generation: candidate.generation };
+  }
+  return {
+    owner,
+    phase: phase as TerminalPhase,
+    ...(modifier ? { modifier } : {}),
+    ...(input ? { input } : {}),
+  };
 }

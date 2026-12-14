@@ -45,6 +45,8 @@ export function useMirrorKeyboardLift(safeBottom = 0) {
       lift.stopAnimation();
       Animated.timing(lift, {
         toValue,
+        // The system reports the real duration; zero is an instant change and
+        // must stay instant.
         duration: duration ?? 250,
         easing: Easing.bezier(0.25, 0.1, 0.25, 1),
         useNativeDriver: true,

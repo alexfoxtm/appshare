@@ -235,3 +235,49 @@ export type MirrorError = {
 };
 
 export type StartAt = "fit" | "cover";
+
+/**
+ * Kind 16's host settings, in the part a quality control reads and confirms
+ * (`HostSettingsState`, sill's StreamProtocol/HostSettings.swift). The Mac's
+ * own settings are the only quality state; the UI never keeps a copy.
+ *
+ * `supported: false` before the Mac sends one: an older Mac, or no
+ * connection. `bitrate` is the target this connection's control sets (the
+ * away quality for a connection the Mac counts as away). `stream` is the
+ * pipeline as it last started, so a pick is confirmed by the target first
+ * and by the running encoder when the Mac restarts it.
+ */
+export type HostSettings =
+  | { readonly supported: false }
+  | {
+      readonly supported: true;
+      readonly bitrate: number;
+      readonly maxFPS: number;
+      /** 2 = Retina, 1 = Standard. */
+      readonly captureScale: number;
+      readonly stream: {
+        readonly width: number;
+        readonly height: number;
+        readonly fps: number;
+        readonly mbps: number;
+      } | null;
+      readonly away: {
+        readonly homeBitrate: number;
+        readonly awayBitrate: number;
+        readonly thisConnectionAway: boolean;
+        readonly awayRunning: boolean;
+      } | null;
+      /** The preset this device pinned and the Mac confirmed; null while Auto. */
+      readonly pinnedBitrate: number | null;
+      /** The preset of the change waiting for its readback; null when none waits. */
+      readonly pendingBitrate: number | null;
+      /** The bitrate presets this build supports, ascending. */
+      readonly presets: readonly number[];
+    };
+
+/** One quality change's outcome: what was asked, whether the Mac took it, and its answer. */
+export type QualityChange = {
+  readonly requested: number;
+  readonly applied: boolean;
+  readonly settings: HostSettings;
+};

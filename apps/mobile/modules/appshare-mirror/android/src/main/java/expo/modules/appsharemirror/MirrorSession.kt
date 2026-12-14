@@ -98,6 +98,14 @@ class MirrorSession internal constructor(
   var onConnection: ((Connection) -> Unit)? = null
   var onShare: ((Share) -> Unit)? = null
   var onSources: ((Sources) -> Unit)? = null
+  var onHostSettings: ((MirrorHostSettings) -> Unit)? = null
+
+  /** One change's outcome: what was asked, whether the Mac took it, and the state it answered with. */
+  data class MirrorQualityAnswer(
+    val requested: Int,
+    val applied: Boolean,
+    val settings: MirrorHostSettings,
+  )
 
   /** First frame of the current share, with the share's target (§4.4). */
   var onFirstFrame: ((Int, MirrorGeometry.Size, ShareTarget) -> Unit)? = null
@@ -282,6 +290,46 @@ class MirrorSession internal constructor(
   private var reservedGeneration: String? = null
   private var desiredViewport: MirrorViewportMessage? = null
   private var committedViewport: MirrorViewportMessage? = null
+
+  // MARK: - Host settings (kind 16/17: quality)
+
+  /**
+   * The Mac's settings for this connection as kind 16 last reported them;
+   * null before the first one (an older Mac, or not connected yet). The one
+   * quality state: the UI reads it, never a copy of its own.
+   */
+  var hostSettings: MirrorHostSettings? = null
+    private set
+  /**
+   * The bitrate this device last set and the Mac confirmed; null while Auto.
+   * Auto is "the Mac's choice": it is selected when no preset is pinned.
+   */
+  val qualityPinnedBitrate: Int? get() = qualityPin?.bitrate
+  /** The bitrate of the change waiting for its readback; null when none waits. */
+  val qualityPendingBitrate: Int? get() = settingsWaiter?.target
+  /**
+   * This device's last acknowledged change: the bitrate it set, the bitrate
+   * right before it (what Auto restores), and the Home/away domain it set it
+   * in. Only a real, answered change records one; a host update that moves
+   * the bitrate or the domain retires it, so Auto never reverts a choice this
+   * device did not make.
+   */
+  private class QualityPin(val bitrate: Int, val restore: Int?, val away: Boolean)
+  private var qualityPin: QualityPin? = null
+  /** Strictly increasing for this process, never reset (the Mac's token rule). */
+  private var settingsToken = 0
+  private class SettingsWaiter(
+    val token: Int,
+    val target: Int,
+    val automatic: Boolean,
+    /** The bitrate just before the change; null once a host update makes it unreliable. */
+    var restore: Int?,
+    /** The domain the change was sent in; a different answer domain invalidates [restore]. */
+    val away: Boolean,
+    val deferred: CompletableDeferred<MirrorQualityAnswer>,
+    val timeout: Job,
+  )
+  private var settingsWaiter: SettingsWaiter? = null
 
   // MARK: - Control (mirrorControlConsent, Home only)
 
@@ -662,6 +710,13 @@ class MirrorSession internal constructor(
     consumedControl.clear()
     queuedSelection?.deferred?.completeExceptionally(failure)
     queuedSelection = null
+    settingsWaiter?.let {
+      settingsWaiter = null
+      it.timeout.cancel()
+      it.deferred.completeExceptionally(failure)
+    }
+    hostSettings = null
+    qualityPin = null
     clearReadyLocked()
     publishPictureLocked()
     lastFrame = null
@@ -710,6 +765,10 @@ class MirrorSession internal constructor(
   }
 
   private suspend fun receive(inbound: MirrorInbound, home: Boolean) {
+    if (inbound.kind == MirrorWireKind.HOST_SETTINGS) {
+      receiveHostSettings(inbound)
+      return
+    }
     if (inbound.kind != MirrorWireKind.WINDOW_LIST) return
     val list = parseMirrorWindowList(inbound.payload)
     val eligibility = list?.let(::mirrorEligibility) ?: MirrorEligibility()
@@ -802,6 +861,47 @@ class MirrorSession internal constructor(
       publishPictureLocked()
       if (connectEpoch != inbound.owner) return
       publishSourcesLocked(eligibility)
+    }
+  }
+
+  /**
+   * Kind 16: the Mac's settings, or its answer to this device's change
+   * (`answering` carries the change's token). Nothing here touches the share,
+   * the display or the link: a quality pick restarts the Mac's encoder, not
+   * this connection.
+   */
+  private suspend fun receiveHostSettings(inbound: MirrorInbound) {
+    val settings = parseMirrorHostSettings(inbound.payload) ?: return
+    shareMutex.withLock {
+      // The same admission as the window list: the Mac sends settings right
+      // after it, possibly while open() is still completing.
+      if (connectEpoch != inbound.owner || foreground?.isCurrent == false || revokedEpoch == inbound.owner) return
+      hostSettings = settings
+      val away = settings.away?.thisConnectionAway == true
+      val waiter = settingsWaiter
+      if (waiter != null && settings.answering == waiter.token) {
+        settingsWaiter = null
+        waiter.timeout.cancel()
+        val applied = settings.bitrate == waiter.target
+        when {
+          applied && waiter.automatic -> qualityPin = null
+          applied -> qualityPin = QualityPin(waiter.target, waiter.restore?.takeIf { waiter.away == away }, away)
+          // A refusal keeps the Mac's own value: a pin survives only while it
+          // still names what the Mac runs, in the same domain.
+          else -> qualityPin?.let { if (it.bitrate != settings.bitrate || it.away != away) qualityPin = null }
+        }
+        waiter.deferred.complete(MirrorQualityAnswer(waiter.target, applied, settings))
+      } else {
+        // A plain host update, or an answer to a request that is no longer
+        // waiting: either can move the value or the domain under a pin.
+        qualityPin?.let { pin ->
+          if (pin.bitrate != settings.bitrate || pin.away != away) qualityPin = null
+        }
+        if (waiter != null && (waiter.restore != settings.bitrate || waiter.away != away)) {
+          waiter.restore = null
+        }
+      }
+      onHostSettings?.invoke(settings)
     }
   }
 
@@ -2853,6 +2953,149 @@ class MirrorSession internal constructor(
     }
   }
 
+  /**
+   * Sets this connection's quality ([bitrate] one of MIRROR_QUALITY_PRESETS),
+   * or returns to Auto with null.
+   *
+   * Only the bitrate field is sent, on this connection's own link: the
+   * picture's size, the display, the share and the session stay as they are.
+   * The Mac answers every decodable change with a kind 16 carrying the
+   * token, so a resolved answer proves the value it reports; `applied` is
+   * false when the Mac kept another one (an older Mac refusing a newer
+   * preset), and the previous working preset stays pinned.
+   *
+   * Auto means the Mac's choice. It undoes this device's last acknowledged
+   * change, and only while the Mac still runs that value in the same Home or
+   * away domain: a value the Mac's user or another device changed since is
+   * left alone. A selection that changed nothing records nothing to undo.
+   *
+   * Ownership is checked again at the writer gate, just before the bytes:
+   * Auto is cancelled without a write if the exact pin, the Mac's value or
+   * the domain moved since it was queued, so it follows the Mac instead of
+   * overwriting it. That is a pre-send check only: the legacy protocol has no
+   * compare-and-set, and once a change is on the wire a concurrent host-side
+   * write can still race it. The Mac's kind 16 answer is then the only truth.
+   */
+  internal suspend fun changeQuality(bitrate: Int?): MirrorQualityAnswer {
+    if (bitrate != null && bitrate !in MIRROR_QUALITY_PRESETS) throw error("notOffered")
+    var waiter: SettingsWaiter? = null
+    var settled: MirrorQualityAnswer? = null
+    shareMutex.withLock {
+      if (connection !is Connection.Connected || link == null || ownerToken == null) throw error("notConnected")
+      val state = hostSettings ?: throw error("notConnected")
+      if (settingsWaiter != null) throw error("busy")
+      val away = state.away?.thisConnectionAway == true
+      val pin = qualityPin
+      val target = when {
+        bitrate == null -> {
+          when {
+            pin == null -> null
+            // The Mac's value or domain moved on, or there is nothing safe to
+            // restore: drop the pin and leave the Mac's own choice alone.
+            state.bitrate != pin.bitrate || away != pin.away -> {
+              qualityPin = null
+              null
+            }
+            pin.restore == null || pin.restore == pin.bitrate || pin.restore !in MIRROR_QUALITY_PRESETS -> {
+              qualityPin = null
+              null
+            }
+            else -> pin.restore
+          }
+        }
+        // A no-op is not ownership: selecting the running value records
+        // nothing, so Auto has nothing of its own to undo.
+        state.bitrate == bitrate -> {
+          if (pin != null && (pin.bitrate != bitrate || pin.away != away)) qualityPin = null
+          null
+        }
+        else -> bitrate
+      }
+      if (target == null) {
+        settled = MirrorQualityAnswer(bitrate ?: state.bitrate, true, state)
+      } else {
+        val token = ++settingsToken
+        val deferred = CompletableDeferred<MirrorQualityAnswer>()
+        val deadline = nanoTime() + SETTINGS_DEADLINE_NANOS
+        val timeout = scope.launch(Dispatchers.Main) {
+          delay((deadline - nanoTime()).nanoseconds)
+          shareMutex.withLock {
+            val current = settingsWaiter
+            if (current != null && current.token == token) {
+              settingsWaiter = null
+              current.deferred.completeExceptionally(error("timeout"))
+              hostSettings?.let { onHostSettings?.invoke(it) }
+            }
+          }
+        }
+        val next = SettingsWaiter(
+          token,
+          target,
+          automatic = bitrate == null,
+          restore = if (bitrate == null) null else state.bitrate,
+          away = away,
+          deferred = deferred,
+          timeout = timeout,
+        )
+        settingsWaiter = next
+        val sent = enqueueWriteLocked(
+          MirrorWireKind.CHANGE_SETTINGS,
+          mirrorSettingsChange(token, target),
+          authorize = { _ ->
+            if (settingsWaiter !== next || !beforeDeadline(deadline) || link == null) {
+              return@enqueueWriteLocked false
+            }
+            // Auto writes only while the exact pin, host value and domain it
+            // was queued under still hold: a kind 16 that moved any of them
+            // retired the pin first, and the old restore would overwrite the
+            // Mac's newer choice. This runs again at commit, just before the
+            // bytes; after that there is no compare-and-set to rely on.
+            val current = hostSettings
+            val currentAway = current?.away?.thisConnectionAway == true
+            if (bitrate == null &&
+              (qualityPin !== pin || current == null ||
+                current.bitrate != state.bitrate || currentAway != away)
+            ) {
+              settingsWaiter = null
+              next.timeout.cancel()
+              next.deferred.completeExceptionally(error("cancelled"))
+              return@enqueueWriteLocked false
+            }
+            true
+          },
+          onFailure = {
+            if (settingsWaiter === next) {
+              settingsWaiter = null
+              next.timeout.cancel()
+              next.deferred.completeExceptionally(error("notConnected"))
+            }
+          },
+        )
+        if (!sent) {
+          settingsWaiter = null
+          timeout.cancel()
+          throw error("notConnected")
+        }
+        waiter = next
+        // Shows the pending value; the answer's own kind 16 replaces it.
+        onHostSettings?.invoke(state)
+      }
+    }
+    val started = waiter ?: return settled ?: throw error("notConnected")
+    try {
+      return started.deferred.await()
+    } finally {
+      withContext(NonCancellable) {
+        shareMutex.withLock {
+          if (settingsWaiter === started) {
+            settingsWaiter = null
+            started.timeout.cancel()
+          }
+        }
+      }
+    }
+  }
+
   private fun enqueueViewportLocked(replay: Boolean = false) {
     if (replay) committedViewport = null
     if (pendingShare != null) return
@@ -2885,6 +3128,7 @@ class MirrorSession internal constructor(
     const val DEADLINE_NANOS = 10_000_000_000L
     const val WINDOW_DEADLINE_NANOS = 65_000_000_000L
     const val CONTROL_DEADLINE_NANOS = 65_000_000_000L
+    const val SETTINGS_DEADLINE_NANOS = 15_000_000_000L
     const val MAX_CONTROL_WRITES = 16
 
     fun error(code: String, cause: Throwable? = null): MirrorModuleError = MirrorModuleError(

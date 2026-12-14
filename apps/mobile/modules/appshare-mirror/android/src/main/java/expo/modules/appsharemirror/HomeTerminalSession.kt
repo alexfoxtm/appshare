@@ -23,7 +23,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * waits for an exact `terminalConsent` offer, sends the one-use request and
  * opens exactly one Mac Terminal attachment after the matching grant. Input
  * is admitted only after the attachment's `opened` event and only while this
- * owner is current; there is no reconnect, reattach, resume or replay.
+ * owner and foreground presentation are current. A short suspension holds
+ * this attachment; it never reconnects, reattaches or replays user input.
  */
 internal class HomeTerminalSession(
   private val context: Context,
@@ -31,13 +32,17 @@ internal class HomeTerminalSession(
   private val revision: String,
   private val owner: String,
   private val current: () -> Boolean,
+  private val interactive: () -> Boolean,
   columns: Int,
   rows: Int,
   private val onStatus: (String) -> Unit,
   private val onOutput: (ByteArray) -> Unit,
 ) {
   private sealed interface Outbound {
-    class Input(val bytes: ByteArray) : Outbound
+    class Input(val bytes: ByteArray, val generation: Long) : Outbound
+
+    /** A renderer-generated VT reply, never user input and never suspended. */
+    class Reply(val bytes: ByteArray) : Outbound
 
     class Resize(val columns: Int, val rows: Int) : Outbound
   }
@@ -53,6 +58,7 @@ internal class HomeTerminalSession(
   private val opened = CompletableDeferred<Unit>()
 
   @Volatile private var ready = false
+  private val inputFence = HomeTerminalInputFence()
   @Volatile private var attachmentOpened = false
   @Volatile private var link: MirrorLink? = null
   @Volatile private var attachment: String? = null
@@ -96,9 +102,47 @@ internal class HomeTerminalSession(
 
   /** Bytes from the native renderer, already bounded and transient. */
   fun input(bytes: ByteArray) {
-    if (bytes.isEmpty() || ended.get() || !ready) return
-    if (outbound.trySend(Outbound.Input(bytes)).isFailure) finish("failed")
+    val input = inputFence.snapshot()
+    if (bytes.isEmpty() || ended.get() || !ready || !input.active || !interactive()) return
+    if (outbound.trySend(Outbound.Input(bytes, input.generation)).isFailure &&
+      inputFence.allows(input.generation)
+    ) finish("failed")
   }
+
+  /** A VT reply: terminal-generated state, kept while user input is suspended. */
+  fun reply(bytes: ByteArray) {
+    if (bytes.isEmpty() || ended.get() || !ready) return
+    if (outbound.trySend(Outbound.Reply(bytes)).isFailure) finish("failed")
+  }
+
+  /**
+   * Stops user input for a short foreground loss. Queued user input is dropped
+   * by the writer, never replayed after resume; nothing typed in the
+   * background is ever buffered.
+   */
+  fun suspendInput() {
+    inputFence.setActive(false)
+  }
+
+  fun resumeInput(): Boolean {
+    if (ended.get() || !ready || !isCurrent() || !interactive()) return false
+    inputFence.setActive(true)
+    if (!ended.get()) return true
+    inputFence.setActive(false)
+    return false
+  }
+
+  fun inputState(): HomeTerminalInputFence.State = inputFence.snapshot()
+
+  fun currentInteractiveInput(): HomeTerminalInputFence.State? {
+    val input = inputFence.snapshot()
+    return input.takeIf {
+      ready && isCurrent() && interactive() && inputFence.allows(it.generation)
+    }
+  }
+
+  fun allowsToolbar(generation: Long?): Boolean =
+    !ended.get() && interactive() && inputFence.allowsToolbar(generation)
 
   fun resize(columns: Int, rows: Int) {
     val next = try {
@@ -433,16 +477,12 @@ internal class HomeTerminalSession(
     for (item in outbound) {
       if (ended.get() || link !== owned) return
       when (item) {
-        is Outbound.Input -> {
-          var offset = 0
-          while (offset < item.bytes.size) {
-            val count = minOf(HomeTerminalProtocol.MAX_DATA_BYTES, item.bytes.size - offset)
-            writeFenced(
-              owned, token, HomeTerminalProtocol.input(token, item.bytes.copyOfRange(offset, offset + count)),
-            )
-            offset += count
+        is Outbound.Input ->
+          inputFence.sendChunks(item.bytes, item.generation, HomeTerminalProtocol.MAX_DATA_BYTES) { bytes, current ->
+            writeFenced(owned, token, HomeTerminalProtocol.input(token, bytes), current)
           }
-        }
+        is Outbound.Reply ->
+          writeFenced(owned, token, HomeTerminalProtocol.input(token, item.bytes))
         is Outbound.Resize ->
           writeFenced(
             owned, token,
@@ -462,13 +502,26 @@ internal class HomeTerminalSession(
    * The commit rechecks ownership. A write whose owner retired is dropped,
    * never retried.
    */
-  private suspend fun writeFenced(owned: MirrorLink, token: String, payload: ByteArray) {
-    if (ended.get() || link !== owned) return
+  private suspend fun writeFenced(
+    owned: MirrorLink, token: String, payload: ByteArray, inputCurrent: (() -> Boolean)? = null,
+  ): Boolean {
+    if (ended.get() || link !== owned) return false
+    val staleInput = if (inputCurrent != null) AtomicBoolean() else null
     try {
-      owned.send(MirrorWireKind.TERMINAL, payload) { authorizeData(owned, token) }
+      owned.send(MirrorWireKind.TERMINAL, payload) {
+        if (!authorizeData(owned, token)) false
+        else if (inputCurrent != null && (!inputCurrent() || !interactive())) {
+          staleInput?.set(true)
+          false
+        } else true
+      }
     } catch (failure: MirrorWriteRevoked) {
-      if (!ended.get()) throw failure
+      // A foreground generation retired during the wait is a dropped user
+      // action, not a failed or revoked attachment. Other refusals still end it.
+      if (!ended.get() && staleInput?.get() != true) throw failure
+      return false
     }
+    return true
   }
 
   private suspend fun openAttachment(owned: MirrorLink, token: String) {
@@ -552,6 +605,7 @@ internal class HomeTerminalSession(
   private fun finish(phase: String) {
     if (!ended.compareAndSet(false, true)) return
     ready = false
+    inputFence.setActive(false)
     requestInFlight = false
     openInFlight = false
     requestWriteStarted = false

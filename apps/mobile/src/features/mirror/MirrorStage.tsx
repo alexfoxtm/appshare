@@ -1227,6 +1227,7 @@ export function MirrorStage(props: {
               canSelectSpaces={canSelectSpaces && !session.acting && !session.disconnecting}
               spacesOwnership={spacesOwnership}
               onSelectSpace={props.onSelectSpace}
+              quality={session.quality}
               onShareScreen={(displayId, label) => {
                 if (session.acting || session.disconnecting) return;
                 if (!canDispatch()) return;

@@ -1,7 +1,13 @@
 package expo.modules.appsharemirror
 
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
+import android.os.PowerManager
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
@@ -42,9 +48,20 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   private var lastSequence: Long? = null
   private var attachedOnce = false
   private var everFocused = false
-  private var phase: String? = null
+  @Volatile private var phase: String? = null
   private var modifier = Modifier.NONE
   private var protectedWindow: Window? = null
+
+  // A short foreground loss suspends an opened owner; it never restarts it.
+  private val suspension = HomeTerminalSuspension(HomeTerminalSuspension.BOUND_MILLIS)
+  private val suspendExpiry = Runnable { expireSuspension() }
+  private val cover = View(context)
+  private var watchingScreen = false
+  private val screenOff = object : BroadcastReceiver() {
+    override fun onReceive(receiverContext: Context?, intent: Intent?) {
+      if (intent?.action == Intent.ACTION_SCREEN_OFF) terminate("closed")
+    }
+  }
 
   @Volatile private var attached = false
   @Volatile private var focused = false
@@ -91,7 +108,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
       }
 
       override fun onReply(bytes: ByteArray) {
-        active?.input(bytes)
+        active?.reply(bytes)
       }
 
       override fun onUnavailable() {
@@ -103,12 +120,19 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     // The native responder exists from construction; the admission keeps its
     // whole subtree unfocusable until the attachment is ready.
     terminal.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+    // Opaque host-side cover: a suspended Terminal never shows its cells, even
+    // before JavaScript re-renders, and it swallows touches while suspended.
+    cover.setBackgroundColor(Color.BLACK)
+    cover.isClickable = true
+    cover.visibility = View.GONE
+    addView(cover, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
   }
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     attached = true
     attachedOnce = true
+    watchScreen()
     focused = hasWindowFocus()
     everFocused = everFocused || focused
     visible = isActuallyVisible()
@@ -124,6 +148,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   override fun onDetachedFromWindow() {
     attached = false
     shown = false
+    unwatchScreen()
     HomeTerminalRegistry.detach(this)
     terminate("closed")
     super.onDetachedFromWindow()
@@ -134,11 +159,12 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     if (!attached) return
     if (visibility != View.VISIBLE) {
       // An initially hidden view has not lost anything yet; only a view that
-      // was really shown treats this as the irreversible exit.
+      // was really shown lost the foreground. An opened owner is suspended
+      // (bounded), never restarted; a lock or an unopened one ends.
       val lost = shown
       visible = false
       shown = false
-      if (lost) terminate("closed")
+      if (lost) loseForeground()
       return
     }
     updateVisibility()
@@ -152,17 +178,20 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
 
   /**
    * Window visibility alone misses a hidden ancestor. A real loss after this
-   * owner was shown is an exit, exactly like a window going away.
+   * owner was shown follows the same bounded suspension as a window loss.
    */
   private fun updateVisibility() {
     val now = isActuallyVisible()
     val wasShown = shown
     visible = now
-    if (shown && !now) terminate("closed")
+    if (shown && !now) loseForeground()
     shown = now
     // A view hidden at attach may already be focused and measured: its first
     // real visibility retries admission instead of waiting for another event.
-    if (!wasShown && now) maybeStart()
+    if (!wasShown && now) {
+      maybeStart()
+      if (suspension.isSuspended) gainForeground()
+    }
   }
 
   private fun isActuallyVisible(): Boolean =
@@ -173,18 +202,26 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     focused = hasWindowFocus
     if (hasWindowFocus) everFocused = true
     if (!attached) return
-    // Real window blur is an irreversible exit for this owner, never a pause.
-    // An initially unfocused attach is not a blur: admission simply waits.
+    // A real window blur (notification shade, dialog, app switcher) suspends an
+    // opened owner; an initially unfocused attach is not a blur.
     if (!hasWindowFocus) {
-      if (everFocused) terminate("closed")
+      if (everFocused) loseForeground()
     } else {
-      maybeStart()
+      gainForeground()
     }
   }
 
-  /** The module's activity left the foreground: the owner is invalidated for good. */
+  /**
+   * The activity left the foreground. An opened owner is suspended within the
+   * bound; a locked display or an unopened owner ends exactly as before.
+   */
   fun onHostPause() {
-    terminate("closed")
+    loseForeground()
+  }
+
+  /** The activity returned: revalidate the kept owner before any input. */
+  fun onHostResume() {
+    gainForeground()
   }
 
   fun onHostDestroy() {
@@ -192,9 +229,94 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   }
 
   fun cleanup() {
+    unwatchScreen()
     HomeTerminalRegistry.detach(this)
     terminate("closed")
     terminal.cleanup()
+  }
+
+  /**
+   * A short foreground loss. Only an opened (`ready`) attachment is kept: the
+   * same claim, attachment and link stay, input is off and the cells are
+   * covered. A lock, or anything not yet opened, is still a final exit.
+   */
+  private fun loseForeground() {
+    if (deviceLocked()) return terminate("closed")
+    if (suspension.isSuspended) return
+    val session = active ?: return terminate("closed")
+    if (!bound || phase != "ready") return terminate("closed")
+    val now = SystemClock.elapsedRealtime()
+    session.suspendInput()
+    if (!suspension.suspend(now)) return
+    modifier = Modifier.NONE
+    cover.visibility = View.VISIBLE
+    terminal.setNativeInputEnabled(false)
+    terminal.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+    publishModifier()
+    removeCallbacks(suspendExpiry)
+    postDelayed(suspendExpiry, suspension.remainingMillis(now))
+  }
+
+  /**
+   * Revalidates the kept owner: the exact claim must still be held, the
+   * attachment and link still the same, the display still unlocked and the
+   * suspension still inside its bound. Nothing is re-dialed or re-requested.
+   */
+  private fun gainForeground() {
+    if (!suspension.isSuspended) return maybeStart()
+    if (deviceLocked()) return terminate("closed")
+    val now = SystemClock.elapsedRealtime()
+    // Wait, still suspended and still bounded, until every condition is back.
+    if (!attached || !visible || !focused || !HomeTerminalRegistry.foreground) return
+    when (suspension.resume(now)) {
+      HomeTerminalSuspension.Resume.EXPIRED -> return terminate("closed")
+      HomeTerminalSuspension.Resume.RESUMED -> {
+        removeCallbacks(suspendExpiry)
+        val session = active ?: return terminate("closed")
+        if (!bound || phase != "ready" || !HomeTerminalAdmission.isLive(activeClaim) ||
+          !session.resumeInput()
+        ) {
+          return terminate("closed")
+        }
+        cover.visibility = View.GONE
+        terminal.descendantFocusability = terminalFocusability
+        terminal.setNativeInputEnabled(true)
+        publishModifier()
+      }
+    }
+  }
+
+  private fun expireSuspension() {
+    if (suspension.expired(SystemClock.elapsedRealtime())) terminate("closed")
+  }
+
+  private fun deviceLocked(): Boolean {
+    val power = context.getSystemService(PowerManager::class.java)
+    val keyguard = context.getSystemService(KeyguardManager::class.java)
+    return HomeTerminalSuspension.isLocked(
+      interactive = power?.isInteractive ?: true,
+      keyguardLocked = keyguard?.isKeyguardLocked ?: false,
+    )
+  }
+
+  private fun watchScreen() {
+    if (watchingScreen) return
+    watchingScreen = true
+    try {
+      context.registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+    } catch (_: Exception) {
+      watchingScreen = false
+    }
+  }
+
+  private fun unwatchScreen() {
+    if (!watchingScreen) return
+    watchingScreen = false
+    try {
+      context.unregisterReceiver(screenOff)
+    } catch (_: Exception) {
+      // Already unregistered with the activity's context.
+    }
   }
 
   /** The synchronous cancellation fence's native cleanup, on the main thread. */
@@ -213,9 +335,12 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
    * One ordered fixed key for the exact ready owner. Returns false for a stale
    * owner, a non-increasing sequence, an unknown key or a retired session.
    */
-  fun sendKey(owner: String, sequence: Long, key: String): Boolean {
-    if (!bound || owner != activeOwner || phase != "ready" || active == null) return false
+  fun sendKey(owner: String, sequence: Long, key: String, generation: Long?): Boolean {
+    val session = active ?: return false
+    if (!bound || owner != activeOwner || phase != "ready") return false
+    if (suspension.isSuspended) return false
     if (!HomeTerminalAdmission.isLive(activeClaim)) return false
+    if (!session.allowsToolbar(generation)) return false
     if (key !in KEYS) return false
     val previous = lastSequence
     if (previous != null && sequence <= previous) return false
@@ -246,7 +371,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
   private fun maybeStart() {
     if (!attached) return
     val next = pending ?: return
-    if (!focused || !visible || !HomeTerminalRegistry.acceptsStart(module)) return
+    if (!focused || !hasWindowFocus() || !visible || !HomeTerminalRegistry.acceptsStart(module)) return
     // One owner at a time: applySelection already retired a changed tuple.
     if (active != null || activeOwner != null) return
     val size = grid ?: terminal.nativePrepare()?.also { grid = it }
@@ -255,7 +380,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
       return
     }
     // Mandatory one-use reservation before the view may render or dial.
-    val claim = HomeTerminalAdmission.claim(next.owner, next.macId, next.revision, module) ?: return
+    val claim = HomeTerminalAdmission.claim(next.owner, next.macId, next.revision, module, rootView) ?: return
     pending = null
     activeClaim = claim
     activeOwner = next.owner
@@ -271,6 +396,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
       revision = next.revision,
       owner = next.owner,
       current = { isCurrent(claim) },
+      interactive = { isInteractive(claim) },
       columns = size.first,
       rows = size.second,
       onStatus = { status ->
@@ -309,6 +435,7 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     if (claim != null && claim.owner == owner) HomeTerminalAdmission.retire(claim)
     else HomeTerminalAdmission.retire(owner, module)
     if (activeOwner != owner) return
+    clearSuspension()
     modifier = Modifier.NONE
     active = null
     activeSelection = null
@@ -324,7 +451,14 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     unprotect()
   }
 
+  private fun clearSuspension() {
+    suspension.clear()
+    removeCallbacks(suspendExpiry)
+    cover.visibility = View.GONE
+  }
+
   private fun terminate(reason: String) {
+    clearSuspension()
     active?.close(reason)
     pending?.let {
       HomeTerminalAdmission.retirePending(it.owner, it.macId, it.revision, module)
@@ -366,9 +500,21 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
     protectedWindow = null
   }
 
+  /**
+   * An opened holder doesn't depend on the ordering of Android's activity,
+   * focus and visibility callbacks. That keeps its output alive during the
+   * transition; starting or sending user input still requires actual focus.
+   */
   private fun isCurrent(claim: HomeTerminalAdmission.Reservation): Boolean =
+    attached && bound && activeClaim === claim &&
+      (if (phase == "ready") {
+        HomeTerminalAdmission.isHeld(claim) &&
+          (!suspension.isSuspended || !suspension.expired(SystemClock.elapsedRealtime()))
+      } else isInteractive(claim))
+
+  private fun isInteractive(claim: HomeTerminalAdmission.Reservation): Boolean =
     attached && bound && activeClaim === claim && focused && visible &&
-      HomeTerminalRegistry.foreground && HomeTerminalAdmission.isLive(claim)
+      HomeTerminalRegistry.foreground && !suspension.isSuspended && HomeTerminalAdmission.isLive(claim)
 
   private fun applySelection(value: Map<String, Any?>?) {
     val next = parseSelection(value)
@@ -433,19 +579,34 @@ class HomeTerminalView(context: Context, appContext: AppContext) : ExpoView(cont
 
   private fun publishModifier() {
     val owner = activeOwner ?: return
-    if (phase != "ready" || !HomeTerminalAdmission.isLive(activeClaim)) return
-    this@HomeTerminalView.onStatus(
-      mapOf(
-        "owner" to owner,
-        "phase" to "ready",
-        "modifier" to when (modifier) {
-          Modifier.NONE -> "none"
-          Modifier.CTRL -> "ctrl"
-          Modifier.META -> "meta"
-        },
-      ),
-    )
+    val input = active?.inputState() ?: return
+    if (phase != "ready" || !HomeTerminalAdmission.isHeld(activeClaim)) return
+    if (input.active && !HomeTerminalAdmission.isLive(activeClaim)) return
+    this@HomeTerminalView.onStatus(readyStatus(owner, input))
   }
+
+  fun inputPresentation(owner: String): Map<String, Any>? {
+    if (activeOwner != owner || phase != "ready" || !hasWindowFocus() ||
+      !isActuallyVisible() || deviceLocked()
+    ) return null
+    val input = active?.currentInteractiveInput() ?: return null
+    return readyStatus(owner, input)
+  }
+
+  private fun readyStatus(owner: String, input: HomeTerminalInputFence.State): Map<String, Any> =
+    mapOf(
+      "owner" to owner,
+      "phase" to "ready",
+      "input" to mapOf(
+        "state" to if (input.active) "active" else "suspended",
+        "generation" to input.generation,
+      ),
+      "modifier" to when (modifier) {
+        Modifier.NONE -> "none"
+        Modifier.CTRL -> "ctrl"
+        Modifier.META -> "meta"
+      },
+    )
 
   /**
    * The one place a pending modifier is applied. Toolbar keys pass their raw
@@ -580,11 +741,18 @@ internal object HomeTerminalRegistry {
     viewsFor(module).forEach { it.onAdmissionChanged() }
   }
 
-  fun sendKey(module: Any, owner: String, sequence: Long, key: String): Boolean {
+  fun sendKey(module: Any, owner: String, sequence: Long, key: String, generation: Long? = null): Boolean {
     for (view in viewsFor(module)) {
-      if (view.sendKey(owner, sequence, key)) return true
+      if (view.sendKey(owner, sequence, key, generation)) return true
     }
     return false
+  }
+
+  fun inputPresentation(module: Any, owner: String): Map<String, Any>? {
+    for (view in viewsFor(module)) {
+      view.inputPresentation(owner)?.let { return it }
+    }
+    return null
   }
 
   fun onBackground() {
@@ -594,6 +762,7 @@ internal object HomeTerminalRegistry {
 
   fun onForeground() {
     foreground = true
+    currentViews().forEach { it.onHostResume() }
   }
 
   /**

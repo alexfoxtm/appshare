@@ -19,8 +19,10 @@ import { Platform, requireNativeView, requireOptionalNativeModule } from "expo";
 
 import type {
   ConnectionState,
+  HostSettings,
   Mac,
   MirrorError,
+  QualityChange,
   ShareState,
   Size,
   Sources,
@@ -34,10 +36,12 @@ export type {
   ConnectionState,
   ControlState,
   Display,
+  HostSettings,
   Mac,
   MacId,
   MirrorError,
   Point,
+  QualityChange,
   Rect,
   ShareState,
   Size,
@@ -79,6 +83,7 @@ export type MirrorNativeEvents = {
   onConnectionStateChanged: (event: NativeSyntheticEvent<ConnectionState>) => void;
   onSourcesChanged: (event: NativeSyntheticEvent<Sources>) => void;
   onShareStateChanged: (event: NativeSyntheticEvent<ShareState>) => void;
+  onHostSettingsChanged: (event: NativeSyntheticEvent<HostSettings>) => void;
 };
 
 export type MirrorStartOutcome =
@@ -162,6 +167,18 @@ export type AppShareMirrorModule = {
   shareWindowId: (opts: { windowId: number }) => Promise<void>;
   stopSharing: () => Promise<void>;
   getShareState: () => Promise<ShareState>;
+  /**
+   * The Mac's settings for this connection (quality, frame rate ceiling and
+   * the running stream), or `{ supported: false }` before it sends one.
+   * Absent on a native build without host settings.
+   */
+  getHostSettings?: () => Promise<HostSettings>;
+  /**
+   * Set this connection's quality to one preset, or return to Auto with
+   * null. Resolves with the Mac's readback; `applied` is false when it kept
+   * another value. Absent on a native build without host settings.
+   */
+  changeQuality?: (bitrate: number | null) => Promise<QualityChange>;
   addListener: <E extends keyof MirrorNativeEvents>(
     eventName: E,
     listener: (event: Parameters<MirrorNativeEvents[E]>[0]["nativeEvent"]) => void,
@@ -291,6 +308,14 @@ export function getAppShareMirror(): AppShareMirrorModule {
     shareWindowId: (opts) => invoke("shareWindowId", [opts]),
     stopSharing: () => invoke("stopSharing"),
     getShareState: () => invoke("getShareState"),
+    getHostSettings: () => {
+      const native = optionalNativeModule();
+      if (typeof native?.getHostSettings !== "function") {
+        return Promise.resolve({ supported: false } as const);
+      }
+      return call(() => native.getHostSettings!());
+    },
+    changeQuality: (bitrate) => invoke("changeQuality", [bitrate]),
     addListener: <E extends keyof MirrorNativeEvents>(
       eventName: E,
       listener: (event: Parameters<MirrorNativeEvents[E]>[0]["nativeEvent"]) => void,
@@ -361,6 +386,22 @@ export function isRouteControlAvailable(): boolean {
 export function isMirrorInputModeAvailable(): boolean {
   try {
     return typeof optionalNativeModule()?.setRouteInputMode === "function";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether this native build implements the host-settings (quality) calls.
+ * False on an older build, so the UI hides the section instead of imitating
+ * it; the Mac's own kind 16 is a separate gate.
+ */
+export function isHostQualityAvailable(): boolean {
+  try {
+    const native = optionalNativeModule();
+    return (
+      typeof native?.getHostSettings === "function" && typeof native?.changeQuality === "function"
+    );
   } catch {
     return false;
   }

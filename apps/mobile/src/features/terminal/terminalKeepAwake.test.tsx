@@ -1,0 +1,129 @@
+import { act, StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vite-plus/test";
+
+const mocks = vi.hoisted(() => ({
+  activate: vi.fn(async (_tag: string) => {}),
+  deactivate: vi.fn(async (_tag: string) => {}),
+}));
+
+vi.mock("expo-keep-awake", () => ({
+  activateKeepAwakeAsync: mocks.activate,
+  deactivateKeepAwake: mocks.deactivate,
+}));
+
+import {
+  TERMINAL_KEEP_AWAKE_TAG,
+  TerminalKeepAwake,
+  useTerminalKeepAwake,
+} from "./terminalKeepAwake";
+
+/** Drains the serialized native transition queue. */
+async function settle() {
+  for (let index = 0; index < 4; index += 1) await Promise.resolve();
+}
+
+function container() {
+  const ownerDocument = {
+    nodeType: 9,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const element = {
+    nodeType: 1,
+    tagName: "DIV",
+    namespaceURI: "http://www.w3.org/1999/xhtml",
+    ownerDocument,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  vi.stubGlobal("document", ownerDocument);
+  vi.stubGlobal("window", { document: ownerDocument, HTMLIFrameElement: EventTarget });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  return element as unknown as HTMLElement;
+}
+
+function Probe({ active }: { readonly active: boolean }) {
+  useTerminalKeepAwake(active);
+  return null;
+}
+
+function reset() {
+  mocks.activate.mockClear();
+  mocks.deactivate.mockClear();
+}
+
+it("keeps one native lock for overlapping holders and releases exactly the last", async () => {
+  reset();
+  const controller = new TerminalKeepAwake({
+    activate: mocks.activate,
+    deactivate: mocks.deactivate,
+  });
+  const first = controller.hold();
+  const second = controller.hold();
+  await settle();
+  expect(mocks.activate).toHaveBeenCalledTimes(1);
+  expect(mocks.activate).toHaveBeenCalledWith(TERMINAL_KEEP_AWAKE_TAG);
+  first();
+  first();
+  await settle();
+  // One holder remains and a double release never decrements twice.
+  expect(mocks.deactivate).not.toHaveBeenCalled();
+  second();
+  await settle();
+  expect(mocks.deactivate).toHaveBeenCalledTimes(1);
+  expect(mocks.deactivate).toHaveBeenCalledWith(TERMINAL_KEEP_AWAKE_TAG);
+});
+
+it("releases when the app is backgrounded or locked and re-acquires on return", async () => {
+  reset();
+  const root = createRoot(container());
+  await act(async () => root.render(<Probe active />));
+  await settle();
+  expect(mocks.activate).toHaveBeenCalledTimes(1);
+
+  // Both a plain background and a lock leave AppState "active"; the screen
+  // passes the real state, so both are the same release here.
+  await act(async () => root.render(<Probe active={false} />));
+  await settle();
+  expect(mocks.deactivate).toHaveBeenCalledTimes(1);
+
+  // Reopening/returning acquires once more, never twice.
+  await act(async () => root.render(<Probe active />));
+  await settle();
+  expect(mocks.activate).toHaveBeenCalledTimes(2);
+
+  await act(async () => root.render(<Probe active={false} />));
+  await settle();
+  expect(mocks.deactivate).toHaveBeenCalledTimes(2);
+  await act(async () => root.unmount());
+});
+
+it("leaks nothing after unmount", async () => {
+  reset();
+  const root = createRoot(container());
+  await act(async () => root.render(<Probe active />));
+  await settle();
+  await act(async () => root.unmount());
+  await settle();
+  expect(mocks.activate).toHaveBeenCalledTimes(1);
+  expect(mocks.deactivate).toHaveBeenCalledTimes(1);
+});
+
+it("settles activated once under StrictMode's double effect", async () => {
+  reset();
+  const root = createRoot(container());
+  await act(async () =>
+    root.render(
+      <StrictMode>
+        <Probe active />
+      </StrictMode>,
+    ),
+  );
+  await settle();
+  // The serialized queue ends with one more activation than release.
+  expect(mocks.activate.mock.calls.length).toBe(mocks.deactivate.mock.calls.length + 1);
+  await act(async () => root.unmount());
+  await settle();
+  expect(mocks.deactivate.mock.calls.length).toBe(mocks.activate.mock.calls.length);
+});

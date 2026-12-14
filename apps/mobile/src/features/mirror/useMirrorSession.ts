@@ -13,12 +13,14 @@ import { m } from "../../i18n/messages";
 import {
   getAppShareMirror,
   getOptionalAppShareMirrorView,
+  isHostQualityAvailable,
   isMirrorError,
   isMirrorInputModeAvailable,
   isRouteControlAvailable,
   type ConnectionState,
   type ControlState,
   type MirrorInputMode,
+  type HostSettings,
   type MirrorStartOutcome,
   type RouteShareSelection,
   type ShareState,
@@ -37,12 +39,15 @@ import {
   type MirrorInputModeFence,
   type MirrorInputModeState,
 } from "./mirrorInputMode.ts";
+import { qualityChangeNote } from "./mirrorQuality.ts";
 
 export type MirrorSessionSnapshot = {
   readonly connection: ConnectionState | null;
   readonly sources: Sources | null;
   readonly windowEpoch: number;
   readonly share: ShareState | null;
+  /** The Mac's host settings (quality); null until it sends one. */
+  readonly hostSettings: HostSettings | null;
   readonly pendingWindow?: MirrorActionToken | null;
   readonly loading: boolean;
   readonly displaced?: boolean;
@@ -97,6 +102,15 @@ export type MirrorControlSnapshot = {
     readonly canSelect: boolean;
     readonly select: (mode: MirrorInputMode) => Promise<string | null>;
   } | null;
+};
+
+/** The Quality section's state: the Mac's own settings plus one change. */
+export type MirrorQualitySnapshot = {
+  readonly settings: HostSettings | null;
+  readonly busy: boolean;
+  readonly note: string | null;
+  /** A preset, or null for Auto. */
+  readonly change: (bitrate: number | null) => Promise<void>;
 };
 
 /** One press settled at offer intake: fixed before React can batch updates. */
@@ -447,6 +461,7 @@ export function useMirrorSession(
     sources: null,
     windowEpoch: 0,
     share: null,
+    hostSettings: null,
     loading: true,
     error: null,
     unavailableNotice: null,
@@ -456,6 +471,8 @@ export function useMirrorSession(
   const [acting, setActing] = useState(false);
   const [confirmed, setConfirmed] = useState<ScreenPicture | null>(null);
   const [switchingTo, setSwitchingTo] = useState<string | null>(null);
+  const [qualityBusy, setQualityBusy] = useState(false);
+  const [qualityNote, setQualityNote] = useState<string | null>(null);
   const shareRef = useRef<{ dispatched: boolean; silent: boolean } | null>(null);
   const macWindowRef = useRef<MirrorActionToken | null>(null);
   const resultRef = useRef<MirrorActionResult | null>(null);
@@ -514,6 +531,12 @@ export function useMirrorSession(
   const keyboardOpRef = useRef(0);
   /** The one keyboard call in flight, readable without a stale render. */
   const keyboardInFlightRef = useRef<number | null>(null);
+  /** Fences quality settlements: a connection change retires the old change. */
+  const qualityOpRef = useRef(0);
+  /** The one quality change in flight; a second tap is refused, not stacked. */
+  const qualityInFlightRef = useRef(false);
+  /** An event already delivered settings: a slower getter must not overwrite it. */
+  const hostSettingsSeenRef = useRef(false);
   /** Latest share publication, readable from event and promise continuations. */
   const shareStateRef = useRef<ShareState | null>(null);
   /** Last raw publication, kept to reconcile an offer that beat the share event. */
@@ -564,6 +587,40 @@ export function useMirrorSession(
     directAttemptRef.current = null;
     setDirectError(null);
   }, [retireDirectStart]);
+
+  /**
+   * One quality pick: the Mac's kind 16 is the state, its answer is the
+   * readback. A refusal keeps the previous preset and says which the Mac
+   * kept; a connection change retires the change instead of settling it.
+   */
+  const changeQuality = useCallback(async (bitrate: number | null) => {
+    if (!isHostQualityAvailable() || qualityInFlightRef.current) return;
+    if (connectionRef.current?.phase !== "connected") return;
+    const change = getAppShareMirror().changeQuality;
+    if (change === undefined) return;
+    const op = ++qualityOpRef.current;
+    qualityInFlightRef.current = true;
+    setQualityBusy(true);
+    setQualityNote(null);
+    try {
+      const answer = await change(bitrate);
+      if (op !== qualityOpRef.current) return;
+      setSnapshot((prev) => ({ ...prev, hostSettings: answer.settings }));
+      setQualityNote(qualityChangeNote(answer));
+    } catch (failure) {
+      if (op !== qualityOpRef.current) return;
+      setQualityNote(
+        isMirrorError(failure)
+          ? describeMirrorError(failure.code)
+          : m(msg("The quality did not change.")),
+      );
+    } finally {
+      if (op === qualityOpRef.current) {
+        qualityInFlightRef.current = false;
+        setQualityBusy(false);
+      }
+    }
+  }, []);
 
   const homeFailure = useSyncExternalStore(diagnosis.subscribe, () =>
     active ? diagnosis.snapshot(macId, mayAct) : null,
@@ -952,10 +1009,20 @@ export function useMirrorSession(
           retireControl();
           clearControlConsent();
           rawSourcesRef.current = null;
+          // Quality belongs to the connection: a replacement or reconnect
+          // starts from the Mac's own next kind 16, and an old change never
+          // settles here.
+          qualityOpRef.current += 1;
+          qualityInFlightRef.current = false;
+          hostSettingsSeenRef.current = false;
+          setQualityBusy(false);
+          setQualityNote(null);
           if (leftConnected) {
             retireShare();
             sourcesRef.current = null;
-            setSnapshot((prev) => ({ ...prev, sources: null, share: null }));
+            setSnapshot((prev) => ({ ...prev, sources: null, share: null, hostSettings: null }));
+          } else {
+            setSnapshot((prev) => ({ ...prev, hostSettings: null }));
           }
         }
         if (
@@ -1094,6 +1161,18 @@ export function useMirrorSession(
         setSnapshot((prev) => ({ ...prev, share }));
       }),
     ];
+    if (isHostQualityAvailable()) {
+      listeners.push(
+        api.addListener("onHostSettingsChanged", (settings) => {
+          if (!alive || !mayAct()) return;
+          // No connection-phase gate: the Mac sends settings right after the
+          // window list, which can beat the connected event to JS. Native
+          // retires old ones, and leaving connected clears this.
+          hostSettingsSeenRef.current = true;
+          setSnapshot((prev) => ({ ...prev, hostSettings: settings }));
+        }),
+      );
+    }
     const tryConnect = () => {
       if (!alive || !snapshotReady || connectAttemptedRef.current || !mayAct()) return;
       const current = connectionRef.current;
@@ -1178,10 +1257,13 @@ export function useMirrorSession(
 
     // Each getter stands alone: one rejection must not skip the others.
     void (async () => {
-      const [connection, sources, share] = await Promise.all([
+      const [connection, sources, share, hostSettings] = await Promise.all([
         api.getConnectionState().catch(() => null),
         api.getSources().catch(() => null),
         api.getShareState().catch(() => null),
+        isHostQualityAvailable()
+          ? (api.getHostSettings?.().catch(() => null) ?? Promise.resolve(null))
+          : Promise.resolve(null),
       ]);
       if (!alive || !mayAct()) return;
       // Fresh only: a failed getter with no event never admits a connect from
@@ -1199,6 +1281,10 @@ export function useMirrorSession(
         connection: nextConnection,
         sources: null,
         share: null,
+        hostSettings:
+          nextConnection?.phase === "connected" && !hostSettingsSeenRef.current
+            ? hostSettings
+            : prev.hostSettings,
         loading: false,
         error:
           connection === null || sources === null || share === null
@@ -2184,5 +2270,11 @@ export function useMirrorSession(
               select: (mode) => selectControlInputMode(controlPresentation, mode),
             },
     } satisfies MirrorControlSnapshot,
+    quality: {
+      settings: snapshot.hostSettings,
+      busy: qualityBusy,
+      note: qualityNote,
+      change: changeQuality,
+    } satisfies MirrorQualitySnapshot,
   };
 }

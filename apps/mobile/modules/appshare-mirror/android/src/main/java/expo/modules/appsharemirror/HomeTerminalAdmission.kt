@@ -10,9 +10,9 @@ package expo.modules.appsharemirror
  * render immediately, before the posted native cleanup runs.
  *
  * The reservation belongs to one exact live module instance and to the
- * activity's foreground lifetime. Losing either retires it synchronously,
- * even when no view was ever attached, and a late lifecycle callback from a
- * replaced module never clears the current one. Cancelling is final: the same
+ * activity's foreground lifetime. Losing the activity before take retires
+ * admission synchronously, even when no view was attached. An opened view can
+ * suspend its exact claim; a replaced module can never revive it. Cancelling is final: the same
  * claiming owner never revives, even across intervening reservations, so a
  * delayed JavaScript cleanup cannot re-arm an exited Terminal.
  */
@@ -37,6 +37,9 @@ internal object HomeTerminalAdmission {
   private var reservation: Reservation? = null
   private var module: Any? = null
   private var foreground = true
+  private var windowFocused = true
+  private var observedWindow: Any? = null
+  private var windowObserver: Any? = null
   // Opaque press IDs are one-use even across Expo module replacement.
   private val spentOwners = HashSet<String>()
 
@@ -53,6 +56,9 @@ internal object HomeTerminalAdmission {
         retireLocked()
         reservation = null
         module = owner
+        windowFocused = false
+        observedWindow = null
+        windowObserver = null
       }
       foreground = resumed
       if (!resumed) retireLocked()
@@ -60,14 +66,46 @@ internal object HomeTerminalAdmission {
   }
 
   /**
-   * The activity's foreground state for this exact module. Losing it is
-   * final for the current owner, and runs before any view cleanup.
+   * The activity's foreground state for this exact module. A taken claim is
+   * kept across a short foreground loss (it is held, never live for start or
+   * input), so the opened attachment can resume. Nothing new can reserve,
+   * take or start while backgrounded, and a retired claim never revives.
    */
   fun setForeground(owner: Any, value: Boolean) {
     synchronized(lock) {
       if (module !== owner) return
       foreground = value
-      if (!value) retireLocked()
+      if (!value && reservation?.taken == false) retireLocked()
+    }
+  }
+
+  /** Only the registered, physical decor observer can admit a new reservation. */
+  fun observeWindow(owner: Any, window: Any, observer: Any, focused: Boolean) {
+    synchronized(lock) {
+      if (module !== owner) return
+      if (windowObserver !== observer && reservation?.taken == false) retireLocked()
+      observedWindow = window
+      windowObserver = observer
+      windowFocused = focused
+      if (!focused && reservation?.taken == false) retireLocked()
+    }
+  }
+
+  fun setWindowFocused(owner: Any, observer: Any, focused: Boolean) {
+    synchronized(lock) {
+      if (module !== owner || windowObserver !== observer) return
+      windowFocused = focused
+      if (!focused && reservation?.taken == false) retireLocked()
+    }
+  }
+
+  fun forgetWindow(owner: Any, observer: Any) {
+    synchronized(lock) {
+      if (module !== owner || windowObserver !== observer) return
+      windowFocused = false
+      observedWindow = null
+      windowObserver = null
+      if (reservation?.taken == false) retireLocked()
     }
   }
 
@@ -78,6 +116,8 @@ internal object HomeTerminalAdmission {
       retireLocked()
       reservation = null
       module = null
+      observedWindow = null
+      windowObserver = null
     }
   }
 
@@ -86,12 +126,15 @@ internal object HomeTerminalAdmission {
    * backgrounded or already-spent owners refuse. The unbound form exists only
    * for offline unit vectors that never bind a module.
    */
-  fun reserve(owner: String, macId: String, revision: String, installed: Boolean, module: Any? = null): Boolean {
+  fun reserve(
+    owner: String, macId: String, revision: String, installed: Boolean,
+    module: Any? = null, window: Any? = null,
+  ): Boolean {
     if (!installed) return false
     if (!owner.matches(OWNER) || !macId.matches(MAC_ID) || !revision.matches(OPAQUE)) return false
     synchronized(lock) {
       if (module != null) {
-        if (module !== this.module || !foreground) return false
+        if (module !== this.module || !canClaimWindow(window)) return false
       } else if (this.module != null) {
         // A live module always names itself; never admit through an unbound call.
         return false
@@ -123,15 +166,20 @@ internal object HomeTerminalAdmission {
    * Takes the exact reservation once and returns it as the caller's claim.
    * The claim is bound to the issuing module; a replaced module gets nothing.
    */
-  fun claim(owner: String, macId: String, revision: String, module: Any?): Reservation? =
-    synchronized(lock) { takeLocked(owner, macId, revision, module) }
+  fun claim(owner: String, macId: String, revision: String, module: Any?, window: Any? = null): Reservation? =
+    synchronized(lock) { takeLocked(owner, macId, revision, module, window) }
 
   /** The unbound/legacy form used by offline vectors. */
   fun take(owner: String, macId: String, revision: String): Boolean =
-    synchronized(lock) { takeLocked(owner, macId, revision, null) != null }
+    synchronized(lock) { takeLocked(owner, macId, revision, null, null) != null }
 
-  private fun takeLocked(owner: String, macId: String, revision: String, module: Any?): Reservation? {
-    if (!foreground) return null
+  private fun canClaimWindow(window: Any?): Boolean =
+    foreground && windowFocused && (module == null || (window != null && window === observedWindow))
+
+  private fun takeLocked(
+    owner: String, macId: String, revision: String, module: Any?, window: Any?,
+  ): Reservation? {
+    if (!canClaimWindow(window)) return null
     val current = reservation ?: return null
     if (current.module !== module || this.module !== module) return null
     if (current.owner != owner || current.macId != macId || current.revision != revision) return null
@@ -191,14 +239,24 @@ internal object HomeTerminalAdmission {
       true
     }
 
-  /** Whether this exact claim still owns the live reservation. */
+  /**
+   * Whether this exact claim still owns the reservation, regardless of the
+   * activity's foreground state. Output and attachment ownership use this;
+   * start, input and key delivery use [isLive].
+   */
+  fun isHeld(claim: Reservation?): Boolean = synchronized(lock) { isHeldLocked(claim) }
+
+  /** [isHeld] and the activity is foregrounded: the only state that may start or type. */
   fun isLive(claim: Reservation?): Boolean = synchronized(lock) {
-    if (!foreground || claim == null) return false
-    claim === reservation && claim.module === module && !claim.cancelled && !claim.retired
+    foreground && isHeldLocked(claim)
   }
 
+  private fun isHeldLocked(claim: Reservation?): Boolean =
+    claim != null && claim === reservation && claim.module === module &&
+      !claim.cancelled && !claim.retired
+
   fun isLive(owner: String): Boolean = synchronized(lock) {
-    if (!foreground) return false
+    if (!foreground || !windowFocused) return false
     val current = reservation ?: return false
     if (current.module !== module) return false
     current.owner == owner && !current.cancelled && !current.retired
@@ -209,7 +267,10 @@ internal object HomeTerminalAdmission {
     synchronized(lock) {
       reservation = null
       module = null
+      observedWindow = null
+      windowObserver = null
       foreground = true
+      windowFocused = true
       spentOwners.clear()
     }
   }
