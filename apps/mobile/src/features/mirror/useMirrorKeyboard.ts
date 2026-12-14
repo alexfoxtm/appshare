@@ -73,10 +73,12 @@ export function useMirrorKeyboard(safeBottom = 0) {
         lift.setValue(toValue);
       }
       setHeight(result.state.height);
-      // A hide keeps the old reservation until its did settles; a show (or a
-      // settle) is already at its final height.
+      // An animated change never lowers the reservation: the painted lift is
+      // still at the old offset (a shrink from 336 to 292 would otherwise draw
+      // the rail over the picture for the animation's length). A show raises it
+      // at once; the matching did event settles it exactly.
       setReservedHeight((current) =>
-        decision.type === "settle" || decision.height > 0 ? decision.height : current,
+        decision.type === "settle" ? decision.height : Math.max(current, decision.height),
       );
     };
     const subscriptions = [
