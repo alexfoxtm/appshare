@@ -505,7 +505,9 @@ export function MirrorKeyStrip(props: {
           </Pressable>
         ))}
       </ScrollView>
-      <RoundButton label={props.hideLabel} icon={props.hideIcon} onPress={props.onHide} />
+      <View className="shrink-0">
+        <RoundButton label={props.hideLabel} icon={props.hideIcon} onPress={props.onHide} />
+      </View>
     </View>
   );
 }
