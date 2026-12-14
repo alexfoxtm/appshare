@@ -134,6 +134,13 @@ internal class HomeTerminalSession(
 
   fun inputState(): HomeTerminalInputFence.State = inputFence.snapshot()
 
+  fun currentInteractiveInput(): HomeTerminalInputFence.State? {
+    val input = inputFence.snapshot()
+    return input.takeIf {
+      ready && isCurrent() && interactive() && inputFence.allows(it.generation)
+    }
+  }
+
   fun allowsToolbar(generation: Long?): Boolean =
     !ended.get() && interactive() && inputFence.allowsToolbar(generation)
 

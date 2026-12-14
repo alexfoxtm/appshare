@@ -37,6 +37,7 @@ internal object HomeTerminalAdmission {
   private var reservation: Reservation? = null
   private var module: Any? = null
   private var foreground = true
+  private var windowFocused = true
   // Opaque press IDs are one-use even across Expo module replacement.
   private val spentOwners = HashSet<String>()
 
@@ -53,6 +54,7 @@ internal object HomeTerminalAdmission {
         retireLocked()
         reservation = null
         module = owner
+        windowFocused = true
       }
       foreground = resumed
       if (!resumed) retireLocked()
@@ -70,6 +72,15 @@ internal object HomeTerminalAdmission {
       if (module !== owner) return
       foreground = value
       if (!value && reservation?.taken == false) retireLocked()
+    }
+  }
+
+  /** Shade/window blur may occur without an activity lifecycle transition. */
+  fun setWindowFocused(owner: Any, focused: Boolean) {
+    synchronized(lock) {
+      if (module !== owner) return
+      windowFocused = focused
+      if (!focused && reservation?.taken == false) retireLocked()
     }
   }
 
@@ -93,7 +104,7 @@ internal object HomeTerminalAdmission {
     if (!owner.matches(OWNER) || !macId.matches(MAC_ID) || !revision.matches(OPAQUE)) return false
     synchronized(lock) {
       if (module != null) {
-        if (module !== this.module || !foreground) return false
+        if (module !== this.module || !foreground || !windowFocused) return false
       } else if (this.module != null) {
         // A live module always names itself; never admit through an unbound call.
         return false
@@ -133,7 +144,7 @@ internal object HomeTerminalAdmission {
     synchronized(lock) { takeLocked(owner, macId, revision, null) != null }
 
   private fun takeLocked(owner: String, macId: String, revision: String, module: Any?): Reservation? {
-    if (!foreground) return null
+    if (!foreground || !windowFocused) return null
     val current = reservation ?: return null
     if (current.module !== module || this.module !== module) return null
     if (current.owner != owner || current.macId != macId || current.revision != revision) return null
@@ -210,7 +221,7 @@ internal object HomeTerminalAdmission {
       !claim.cancelled && !claim.retired
 
   fun isLive(owner: String): Boolean = synchronized(lock) {
-    if (!foreground) return false
+    if (!foreground || !windowFocused) return false
     val current = reservation ?: return false
     if (current.module !== module) return false
     current.owner == owner && !current.cancelled && !current.retired
@@ -222,6 +233,7 @@ internal object HomeTerminalAdmission {
       reservation = null
       module = null
       foreground = true
+      windowFocused = true
       spentOwners.clear()
     }
   }
