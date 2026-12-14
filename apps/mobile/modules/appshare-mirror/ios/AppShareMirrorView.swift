@@ -99,6 +99,9 @@ final class AppShareMirrorView: ExpoView {
   private var twoFinger: MirrorTwoFingerGesture?
   /// The JS event cadence only: the native transform is never behind it.
   private let emitCadence = MirrorEmitCadence()
+  /// The one keyframe ask after a pinch settles sharper than fit.
+  private let liftAsk = MirrorLiftAsk()
+  private var liftAskWork: DispatchWorkItem?
   private var holdTimer: Timer?
   private var holdFired = false
   private var downPoint = MirrorGeometry.Point.zero
@@ -288,6 +291,7 @@ final class AppShareMirrorView: ExpoView {
       let owned = registration != nil && session.viewCallbackOwner == registration
       mayControlStroke = false
       discardGesture(balancePress: true)
+      cancelLiftAsk()
       activeTouches.removeAll()
       strokeMode = .none
       trackpad = MirrorTrackpadInterpreter()
@@ -338,6 +342,7 @@ final class AppShareMirrorView: ExpoView {
       // A new share replaces the drawing: nothing buffered for the old one
       // may survive into it.
       discardGesture(balancePress: true)
+      cancelLiftAsk()
       trackpad = MirrorTrackpadInterpreter()
       appliedFrameId = id
       self.picture = size
@@ -388,6 +393,7 @@ final class AppShareMirrorView: ExpoView {
     // The release goes first: a stop or disconnect with a finger down sends
     // one leftUp at the cached point before the view clears.
     discardGesture(balancePress: true)
+    cancelLiftAsk()
     hideKeyboard()
     activeTouches.removeAll()
     strokeMode = .none
@@ -1013,6 +1019,8 @@ final class AppShareMirrorView: ExpoView {
       for touch in touches { activeTouches[touch] = touch.location(in: self) }
       return
     }
+    // A new contact owns the view: the last pinch's pending ask is stale.
+    cancelLiftAsk()
     for touch in touches { activeTouches[touch] = touch.location(in: self) }
     if !mouse && (trackpadActive || canStartTrackpad) {
       if trackpadBegan(time: touches.first?.timestamp ?? 0) { return }
@@ -1159,6 +1167,8 @@ final class AppShareMirrorView: ExpoView {
     } else {
       strokeMode = .cancelled
     }
+    // An interrupted stroke is not a settle: no keyframe ask.
+    cancelLiftAsk()
   }
 
   private func rebaselineTwoFinger() {
@@ -1314,6 +1324,7 @@ final class AppShareMirrorView: ExpoView {
     cancelHoldTimer()
     cancelTrailingDelivery()
     touchFeedback.clear()
+    cancelLiftAsk()
     sendViewportChange()
   }
 
@@ -1384,8 +1395,65 @@ final class AppShareMirrorView: ExpoView {
       pan = MirrorGeometry.clampPan(
         pan, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: settled))
     }
+    // A settled pinch sharper than fit asks for one keyframe after the lift:
+    // the decoder redraws the current encode at full detail.
+    scheduleLiftAsk(settled)
     gesture = "idle"
     sendViewportChange()
+  }
+
+  // MARK: - Sharpness after lift
+
+  /// One keyframe ask after a pinch settled sharper than fit. The delay lets
+  /// a continuing pinch-lift-pinch finish; a new stroke, a cancel, a hidden
+  /// picture or a teardown drops it through `cancelLiftAsk` before it runs.
+  private func scheduleLiftAsk(_ settledZoom: Double) {
+    cancelLiftAsk()
+    guard let delay = liftAsk.settled(settledZoom, now: Self.monotonicMillis()) else { return }
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.liftAskWork = nil
+      self.runLiftAsk()
+    }
+    liftAskWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(delay)), execute: work)
+  }
+
+  /// The settle's ask is due: send it only while no stroke is active and this
+  /// view still shows the picture. The write is the existing kind-44 request;
+  /// the grant check there retires it if the picture moved meanwhile.
+  private func runLiftAsk() {
+    guard strokeMode == .none, activeTouches.isEmpty, zoom > MirrorGeometry.minZoom,
+      picture != nil, window != nil, !isHidden, alpha > 0.01,
+      appliedFrameId == session.lastFrame?.id,
+      UIApplication.shared.applicationState == .active
+    else {
+      // A new stroke, a Fit or a hidden picture made the settle's ask stale.
+      liftAsk.cancel()
+      return
+    }
+    guard liftAsk.take(now: Self.monotonicMillis()) else { return }
+    session.requestPictureKeyframe { [weak self] in
+      guard let self else { return false }
+      return self.window != nil && self.picture != nil
+        && self.appliedFrameId == self.session.lastFrame?.id
+    }
+  }
+
+  private func cancelLiftAsk() {
+    liftAsk.cancel()
+    liftAskWork?.cancel()
+    liftAskWork = nil
+  }
+
+  private func spacing(_ pts: [MirrorGeometry.Point]) -> Double {
+    guard pts.count == 2 else { return 0 }
+    return hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)
+  }
+
+  private func midpoint(_ pts: [MirrorGeometry.Point]) -> MirrorGeometry.Point {
+    guard pts.count == 2 else { return .zero }
+    return MirrorGeometry.Point(x: (pts[0].x + pts[1].x) / 2, y: (pts[0].y + pts[1].y) / 2)
   }
 
   /// The drawing exactly as it is shown: zoom and pan held to the current

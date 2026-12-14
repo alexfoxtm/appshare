@@ -340,6 +340,69 @@ enum MirrorZoomRebase {
   }
 }
 
+/// The one keyframe ask after a pinch settles sharper than fit.
+///
+/// A settle above fit offers one ask a few hundred milliseconds later, so a
+/// continuing pinch-lift-pinch sequence asks once instead of per lift. The
+/// ask is dropped by `cancel` on a new stroke, a three-finger cancel, a hidden
+/// view or a lost route, and it never repeats inside `minIntervalMs` - the
+/// same one-a-second floor the decoder's recovery asks keep.
+///
+/// It carries no timers and no wire: the view owns the dispatch, and the
+/// existing kind-44 write is what a true `take` authorizes.
+final class MirrorLiftAsk {
+  /// Let a continuing pinch-lift-pinch finish before asking.
+  static let settleDelayMs: Int64 = 400
+  /// The kind-44 path keeps at most one ask a second.
+  static let minIntervalMs: Int64 = 1_000
+
+  private let settleDelayMs: Int64
+  private let minIntervalMs: Int64
+  private var pendingAt: Int64?
+  private var lastAskAt: Int64?
+
+  init(
+    settleDelayMs: Int64 = MirrorLiftAsk.settleDelayMs,
+    minIntervalMs: Int64 = MirrorLiftAsk.minIntervalMs
+  ) {
+    self.settleDelayMs = settleDelayMs
+    self.minIntervalMs = minIntervalMs
+  }
+
+  /// A pinch settled at `settledZoom`: the delay to the one ask, or nil for
+  /// no ask. At fit there is nothing to sharpen, and that settle also drops an
+  /// ask still pending from an earlier one. While an ask is pending a second
+  /// settle keeps the first: one ask covers both.
+  func settled(_ settledZoom: Double, now: Int64) -> Int64? {
+    guard settledZoom > MirrorGeometry.minZoom else {
+      pendingAt = nil
+      return nil
+    }
+    if pendingAt != nil { return nil }
+    let floor = lastAskAt.map { $0 + minIntervalMs } ?? Int64.min
+    let at = max(now + settleDelayMs, floor)
+    pendingAt = at
+    return at - now
+  }
+
+  /// The scheduled ask ran at `now`: true when it may go out. The pending ask
+  /// is consumed either way - a throttled or early one is dropped, never
+  /// re-armed, because the next settle offers a fresh one.
+  func take(now: Int64) -> Bool {
+    guard let at = pendingAt else { return false }
+    pendingAt = nil
+    if now < at { return false }
+    if let last = lastAskAt, now - last < minIntervalMs { return false }
+    lastAskAt = now
+    return true
+  }
+
+  /// The settle's ask is stale: a new stroke, a cancel, a hidden view or a lost route.
+  func cancel() {
+    pendingAt = nil
+  }
+}
+
 /// The 30 Hz cadence of intermediate viewport events to JavaScript (§4.4).
 ///
 /// It never gates the native transform: the view applies that on every sample
