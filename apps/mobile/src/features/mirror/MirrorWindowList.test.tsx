@@ -1,7 +1,8 @@
 /**
  * Round-4 window list: the Display card lists a ready offer's windows
  * inline (no chooser step), validates every pick, preselects the remembered
- * display without sharing, and names its honest states.
+ * display without sharing, states the one-at-a-time display rule, labels
+ * the remembered row as remembered, and names its honest states.
  */
 
 import { act, type ReactNode, type RefObject } from "react";
@@ -271,9 +272,94 @@ it("preselects the remembered display without sharing on open", async () => {
     rememberedDisplayId: "b",
     onShareScreen,
   });
-  expect(ui.button("Desk, selected")?.getAttribute("aria-selected")).toBe("true");
+  // Preselection paints selected but reads remembered: it is not a share.
+  expect(ui.button("Desk, remembered")?.getAttribute("aria-selected")).toBe("true");
+  expect(ui.button("Desk, selected")).toBeNull();
   expect(ui.button("Studio, selected")).toBeNull();
+  expect(ui.button("Studio, remembered")).toBeNull();
+  expect(ui.container.textContent).toContain("Remembered. Tap to share.");
   // Preselection is paint only: opening the card shares nothing.
+  expect(onShareScreen).not.toHaveBeenCalled();
+});
+
+it("states the one-at-a-time rule only when the Mac offers displays", async () => {
+  const note = "One display at a time. Choosing another replaces the current share.";
+  const withScreens: Sources = {
+    screen: {
+      offered: true,
+      canControl: false,
+      displays: [
+        { id: "a", name: "Studio" },
+        { id: "b", name: "Desk" },
+      ],
+    },
+    window: { offered: false },
+    siblings: [],
+  };
+  await using ui = await renderCard({ sources: withScreens, currentDisplayId: "a" });
+  expect(ui.container.textContent).toContain(note);
+
+  // The default start action names no displays: there is no rule to state.
+  const withoutScreens: Sources = {
+    screen: { offered: true, canControl: false, displays: [] },
+    window: { offered: false },
+    siblings: [],
+  };
+  await using fallback = await renderCard({ sources: withoutScreens });
+  expect(fallback.container.textContent).not.toContain(note);
+
+  // A window-only Mac offers no displays either.
+  await using windowsOnly = await renderCard({ sources: offeredSources });
+  expect(windowsOnly.container.textContent).not.toContain(note);
+});
+
+it("switching displays shares the new one: one share replaces the last", async () => {
+  const onShareScreen = vi.fn();
+  const sources: Sources = {
+    screen: {
+      offered: true,
+      canControl: false,
+      displays: [
+        { id: "a", name: "Studio" },
+        { id: "b", name: "Desk" },
+      ],
+    },
+    window: { offered: false },
+    siblings: [],
+  };
+  await using ui = await renderCard({ sources, currentDisplayId: "a", onShareScreen });
+  expect(ui.button("Studio, selected")?.getAttribute("aria-selected")).toBe("true");
+  await ui.press("Desk");
+  // A single share of the new display: the host replaces, never adds.
+  expect(onShareScreen).toHaveBeenCalledExactlyOnceWith("b", "Desk");
+});
+
+it("labels the remembered display as remembered, distinct from the current share", async () => {
+  const onShareScreen = vi.fn();
+  const sources: Sources = {
+    screen: {
+      offered: true,
+      canControl: false,
+      displays: [
+        { id: "a", name: "Studio" },
+        { id: "b", name: "Desk" },
+      ],
+    },
+    window: { offered: false },
+    siblings: [],
+  };
+  await using ui = await renderCard({
+    sources,
+    currentDisplayId: "a",
+    rememberedDisplayId: "b",
+    onShareScreen,
+  });
+  expect(ui.button("Studio, selected")?.getAttribute("aria-selected")).toBe("true");
+  const remembered = ui.button("Desk, remembered");
+  expect(remembered).not.toBeNull();
+  expect(remembered?.getAttribute("aria-selected")).toBe("false");
+  expect(ui.button("Desk, selected")).toBeNull();
+  expect(ui.container.textContent).toContain("Remembered");
   expect(onShareScreen).not.toHaveBeenCalled();
 });
 

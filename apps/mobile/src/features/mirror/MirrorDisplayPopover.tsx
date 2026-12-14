@@ -28,7 +28,9 @@
  * superseded offer refuses with an honest notice. The card also names its
  * window states (loading, empty, refused) instead of an empty list.
  * Displays preselect the Mac's remembered pick without ever sharing it
- * automatically.
+ * automatically. The Screens section states the one-at-a-time rule and
+ * labels the remembered row as remembered, distinct from the display that
+ * is sharing.
  */
 
 import { useGT } from "gt-react-native";
@@ -308,8 +310,10 @@ export function MirrorDisplayPopover(props: {
   // dismissal, so the sheet's own close stays the one path.
 
   const screen = props.sources.screen;
-  /** Preselection only: the remembered pick never shares on its own. */
-  const effectiveCurrentDisplayId = props.currentDisplayId ?? props.rememberedDisplayId;
+  /**
+   * The remembered pick paints selected until something shares, but it is
+   * labelled remembered: preselection is never a share.
+   */
   /**
    * A ready offer lists its choices right in the card: no extra
    * "Share a window" step while the Mac's offer is already shareable. Both
@@ -397,6 +401,11 @@ export function MirrorDisplayPopover(props: {
                   <AppText className="px-2 text-xs font-t3-bold uppercase text-foreground-muted">
                     Screens
                   </AppText>
+                  {screen.displays.length > 0 ? (
+                    <AppText className="px-2 text-xs text-foreground-muted">
+                      {gt`One display at a time. Choosing another replaces the current share.`}
+                    </AppText>
+                  ) : null}
                   {showDefaultScreenAction ? (
                     <RowPressable
                       accessibilityRole="button"
@@ -411,7 +420,11 @@ export function MirrorDisplayPopover(props: {
                     </RowPressable>
                   ) : null}
                   {screen.displays.map((display) => {
-                    const selected = display.id === effectiveCurrentDisplayId;
+                    const isCurrent = display.id === props.currentDisplayId;
+                    const isRemembered =
+                      display.id === props.rememberedDisplayId && !isCurrent;
+                    const selected =
+                      isCurrent || (isRemembered && props.currentDisplayId === undefined);
                     const sameName = screen.displays.filter((other) => other.name === display.name);
                     let label = display.name;
                     if (sameName.length > 1) {
@@ -426,7 +439,7 @@ export function MirrorDisplayPopover(props: {
                       <RowPressable
                         key={display.id}
                         accessibilityRole="button"
-                        accessibilityLabel={`${label}${selected ? ", selected" : ""}`}
+                        accessibilityLabel={`${label}${isCurrent ? ", selected" : isRemembered ? ", remembered" : ""}`}
                         accessibilityState={{ selected }}
                         disabled={props.disabled}
                         onPress={() => props.onShareScreen(display.id, label)}
@@ -442,12 +455,21 @@ export function MirrorDisplayPopover(props: {
                             size={22}
                             tintColorClassName="accent-secondary-foreground"
                           />
-                          <AppText
-                            numberOfLines={1}
-                            className="flex-1 text-base font-t3-medium text-secondary-foreground"
-                          >
-                            {label}
-                          </AppText>
+                          <View className="flex-1 gap-0.5">
+                            <AppText
+                              numberOfLines={1}
+                              className="text-base font-t3-medium text-secondary-foreground"
+                            >
+                              {label}
+                            </AppText>
+                            {isRemembered ? (
+                              <AppText className="text-xs text-foreground-muted">
+                                {props.currentDisplayId === undefined
+                                  ? gt`Remembered. Tap to share.`
+                                  : gt`Remembered`}
+                              </AppText>
+                            ) : null}
+                          </View>
                         </View>
                       </RowPressable>
                     );
