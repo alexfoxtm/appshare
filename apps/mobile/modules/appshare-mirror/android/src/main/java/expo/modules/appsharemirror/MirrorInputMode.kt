@@ -74,7 +74,6 @@ class MirrorTrackpadInterpreter {
     const val TAP_WINDOW_SECONDS = 0.35
     /** Floor for a delta time, so a coalesced timestamp cannot spike the boost. */
     const val MIN_INTERVAL = 1.0 / 240.0
-    private const val EDGE = 1e-9
   }
 
   var cursor: MirrorGeometry.Point? = null
@@ -307,10 +306,8 @@ class MirrorTrackpadInterpreter {
   )
 
   /** The last interior pixel's fraction; the host indexes pixels by fraction. */
-  private fun limit(pixels: Double?): Double {
-    if (pixels == null || !pixels.isFinite() || pixels <= 0.0) return 1.0 - EDGE
-    return min(1.0 - EDGE, (pixels - 0.5) / pixels).coerceAtLeast(0.0)
-  }
+  private fun limit(pixels: Double?): Double =
+    if (pixels == null) MirrorGeometry.LAST_INTERIOR else MirrorGeometry.interiorLimit(pixels)
 }
 
 /**
