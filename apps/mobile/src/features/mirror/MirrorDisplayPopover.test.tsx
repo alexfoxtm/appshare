@@ -1212,6 +1212,86 @@ it("plans the mounted rail and Display card around an input deck", async () => {
   await ui.rerender();
   expect(controlsRect()).toEqual({ x: 690, y: 8, width: 148, height: 812 });
   expect(cardRect()).toEqual({ x: 16, y: 190, width: 360, height: 520 });
+
+  // A deck inside the card's own slot leaves it no room: the opening retires
+  // instead of drawing the card over the deck.
+  environment.inputDeck = { x: 100, y: 100, width: 200, height: 100 };
+  await ui.rerender();
+  expect(ui.card()).toBeNull();
+});
+
+it("cuts the docked Display card above an input deck", async () => {
+  // Laptop posture docks the card in the lower half; a trackpad deck at the
+  // bottom of it must shorten the card instead of leaving it underneath.
+  const inputDeck: MirrorRect = { x: 0, y: 800, width: 800, height: 200 };
+  await using ui = await openPopover({
+    window: { width: 800, height: 1000 },
+    posture: {
+      orientation: "horizontal",
+      bent: true,
+      rect: { x: 0, y: 600, width: 800, height: 8 },
+    },
+    inputDeck,
+  });
+  const card = ui.card();
+  expect(card).not.toBeNull();
+  const cardRect = {
+    x: Number.parseFloat(card!.style.left || "0"),
+    y: Number.parseFloat(card!.style.top || "0"),
+    width: Number.parseFloat(card!.style.width || "0"),
+    height: Number.parseFloat(card!.style.maxHeight || "0"),
+  };
+  // The planned card starts at y696 with 292 of room; the deck cuts it to 104.
+  expect(cardRect).toEqual({ x: 120, y: 696, width: 560, height: 104 });
+  expect(overlaps(cardRect, inputDeck)).toBe(false);
+
+  // A deck over the card's head leaves nothing to open: the opening retires.
+  environment.inputDeck = { x: 0, y: 700, width: 800, height: 300 };
+  await ui.rerender();
+  expect(ui.card()).toBeNull();
+});
+
+it("clips a usable tuck column to an input deck", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  // A tall measured column, so the deck can cross it mid-height.
+  await act(async () => captured.capsule.onHeight?.(240));
+  const inputDeck: MirrorRect = { x: 0, y: 100, width: 390, height: 100 };
+  environment.inputDeck = inputDeck;
+  await ui.rerender();
+  const controls = ui.controls()!;
+  const rect = {
+    x: Number.parseFloat(controls.style.left || "0"),
+    y: Number.parseFloat(controls.style.top || "0"),
+    width: Number.parseFloat(controls.style.width || "0"),
+    height: Number.parseFloat(controls.style.maxHeight || controls.style.height || "0"),
+  };
+  // 240 of column, cut at the deck's top edge: still one usable chip.
+  expect(rect).toEqual({ x: 234, y: 8, width: 148, height: 92 });
+  expect(overlaps(rect, inputDeck)).toBe(false);
+});
+
+it("keeps the tuck column and the compact sheet from drawing under an input deck", async () => {
+  const inputDeck: MirrorRect = { x: 200, y: 0, width: 190, height: 32 };
+  await using ui = await openPopover({ openDisplay: false, inputDeck });
+  const drawn = () => {
+    const controls = ui.controls()!;
+    return {
+      x: Number.parseFloat(controls.style.left || "0"),
+      y: Number.parseFloat(controls.style.top || "0"),
+      width: Number.parseFloat(controls.style.width || "0"),
+      height: Number.parseFloat(controls.style.maxHeight || controls.style.height || "0"),
+    };
+  };
+  // The deck crosses the column's top: nothing usable is left, so the
+  // accessible handle draws instead of a column over the deck.
+  expect(drawn()).toEqual({ x: 338, y: 788, width: 44, height: 44 });
+  expect(overlaps(drawn(), inputDeck)).toBe(false);
+  expect(ui.button("Show controls")).not.toBeNull();
+  // The compact sheet is bounded by the same deck: it refuses rather than draw.
+  await ui.press("Show controls");
+  expect(ui.button("Disconnect")).toBeNull();
+  expect(ui.sheet()).toBeNull();
+  expect(overlaps(drawn(), inputDeck)).toBe(false);
 });
 
 it("keeps the rail slot and the Display card above the software keyboard", async () => {

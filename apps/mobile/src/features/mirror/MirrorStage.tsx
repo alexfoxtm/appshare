@@ -73,6 +73,7 @@ import {
   type ChromeEnv,
 } from "./mirrorChromePolicy.ts";
 import {
+  clipToInputDeck,
   deriveControlRail,
   deriveMirrorLayout,
   derivePopoverSlot,
@@ -266,6 +267,10 @@ export function MirrorStage(props: {
     [props.subscribeToRouteInactive, retireOpening, closeZoomOptions],
   );
 
+  // The gesture lane's trackpad deck: the rail, the card and the docked panel
+  // never cover it. The route passes it once a producer exists; absent is no deck.
+  const trackpadDeck: MirrorRect | null = props.inputDeck ?? null;
+
   const layout = useMemo(
     () =>
       deriveMirrorLayout({
@@ -284,8 +289,19 @@ export function MirrorStage(props: {
         // wrapped capsule at accessibility sizes keeps its controls and the
         // panel clear of the hinge and the keyboard.
         dockedCapsule: { height: capsuleHeight, pad: MIRROR_DOCKED_TOP_PAD },
+        inputDeck: trackpadDeck,
       }),
-    [width, height, insets, hinge, screenReader, keyboardHeight, splitAtFold, capsuleHeight],
+    [
+      width,
+      height,
+      insets,
+      hinge,
+      screenReader,
+      keyboardHeight,
+      splitAtFold,
+      capsuleHeight,
+      trackpadDeck,
+    ],
   );
 
   const actionable =
@@ -374,9 +390,6 @@ export function MirrorStage(props: {
   // One compact controls group, placed by measured space (never by device name):
   // a right column when a vertical crease leaves one in landscape, the bottom
   // letterbox band, the top band only when the bottom is occupied, else a tuck.
-  // The gesture lane's trackpad deck: the rail and the card never cover it.
-  // The route passes it once a producer exists; absent is no deck.
-  const trackpadDeck: MirrorRect | null = props.inputDeck ?? null;
   const railInput = {
     window: { width, height },
     safeArea: insets,
@@ -436,18 +449,21 @@ export function MirrorStage(props: {
       tuckX = Math.max(insets.left + 8, hinge.rect.x - 8 - tuckWidth);
     }
   }
-  const tuckColumn: MirrorRect = {
-    x: tuckX,
-    y: insets.top + 8,
-    width: tuckWidth,
-    // The column draws only as tall as its measured chips, bounded by the
-    // space above the handle: claiming the whole side would leave the
-    // Display sheet no room anywhere.
-    height: Math.max(
-      0,
-      Math.min(Math.max(columnHeight, capsuleHeight), settledRail.rect.y - (insets.top + 8) - 8),
-    ),
-  };
+  const tuckColumn: MirrorRect = clipToInputDeck(
+    {
+      x: tuckX,
+      y: insets.top + 8,
+      width: tuckWidth,
+      // The column draws only as tall as its measured chips, bounded by the
+      // space above the handle: claiming the whole side would leave the
+      // Display sheet no room anywhere.
+      height: Math.max(
+        0,
+        Math.min(Math.max(columnHeight, capsuleHeight), settledRail.rect.y - (insets.top + 8) - 8),
+      ),
+    },
+    trackpadDeck,
+  );
   // A column too short for one chip would replace the handle with nothing:
   // keep the accessible handle instead of an unusable control surface.
   const tuckUsable = tuckColumn.height >= 48;
@@ -463,15 +479,18 @@ export function MirrorStage(props: {
     : settledRail.kind === "rail" && settledRail.column;
   // When even one chip does not fit above the handle, the handle opens the
   // controls as a safe sheet instead of being a button without actions.
-  const compactSheetRect: MirrorRect = {
-    x: insets.left + 8,
-    y: insets.top + 8,
-    width: Math.max(0, width - insets.left - insets.right - 16),
-    height: Math.max(
-      0,
-      Math.min(height - insets.bottom, height - keyboardHeight) - insets.top - 16,
-    ),
-  };
+  const compactSheetRect: MirrorRect = clipToInputDeck(
+    {
+      x: insets.left + 8,
+      y: insets.top + 8,
+      width: Math.max(0, width - insets.left - insets.right - 16),
+      height: Math.max(
+        0,
+        Math.min(height - insets.bottom, height - keyboardHeight) - insets.top - 16,
+      ),
+    },
+    trackpadDeck,
+  );
   const drawCompactSheet = tucked && !tuckUsable && compactOpen && compactSheetRect.height >= 48;
   // What the floating renderer actually draws: the revealed sheet is a real
   // bounded surface, not just a boolean gate over the 48 pt handle.
