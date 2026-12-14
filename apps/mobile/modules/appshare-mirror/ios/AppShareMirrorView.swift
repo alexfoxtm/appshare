@@ -1348,7 +1348,7 @@ final class AppShareMirrorView: ExpoView {
     guard generation == keyboardGeneration else { return }
     hideKeyboard()
     if let registration = callbackRegistration, session.viewCallbackOwner == registration {
-      session.keyboardEnded()
+      session.keyboardResigned()
     }
   }
 

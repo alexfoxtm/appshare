@@ -1515,6 +1515,9 @@ final class MirrorSession {
   private var controlFocus: MirrorRouteFocus?
   private var controlIsAppActive: (@MainActor () -> Bool)?
   private var controlKeyboard = false
+  /// The focus reducer for this control lifetime. It exists only with an armed
+  /// lease and stays inert until the host negotiates focus metadata.
+  private var focusKeyboard: MirrorFocusKeyboard?
   /// The input mode this presentation may use now: Direct Touch unless a
   /// Touchpad was selected while an armed full-display grant allowed it.
   /// Authority loss resets it, so a stale selection never outlives its grant.
@@ -1927,6 +1930,9 @@ final class MirrorSession {
       }
     }
     guard visible else {
+      // Bind the manual Hide before the view drops the keyboard lifetime, so
+      // it names the editor that was focused when the person hid it.
+      focusKeyboard?.recordManualHide()
       // The mounted view retires its own keyboard lifetime while draining
       // held keys; without a view there is nothing to drain.
       if liveViewHost != nil {
@@ -1940,7 +1946,80 @@ final class MirrorSession {
     guard controlInputArmed else { throw MirrorModuleError.notOffered }
     if let focus, controlFocus !== focus { throw MirrorModuleError.superseded }
     guard setKeyboardVisible(true) else { throw MirrorModuleError.notOffered }
+    // Explicit Show clears a manual Hide. It cannot open on its own here:
+    // the native path above already owns the keyboard action.
+    focusKeyboard?.recordExplicitShow()
     publishControlChange()
+  }
+
+  /// The focus reducer's permission is the one `setKeyboard` enforces: an
+  /// armed lease for this presentation and an active app, read live.
+  private func focusKeyboardPermits() -> Bool {
+    controlInputArmed && (controlIsAppActive?() ?? false)
+  }
+
+  /// Execute a reducer decision through the same keyboard path JavaScript
+  /// uses. The reducer never touches the responder itself.
+  private func performFocusDecision(_ decision: MirrorFocusDecision) {
+    switch decision {
+    case .showKeyboard:
+      if setKeyboardVisible(true) {
+        publishControlChange()
+      } else {
+        // The responder refused: the policy must not believe the keyboard is
+        // up, or it would suppress the next real attempt.
+        focusKeyboard?.recordBlur()
+      }
+    case .hideKeyboard:
+      setKeyboardVisible(false)
+      publishControlChange()
+    case .none:
+      break
+    }
+  }
+
+  /// Mount the reducer for the lease that just armed. A lease replacement is
+  /// an unmount followed by a mount, never an in-place adopt.
+  private func mountFocusKeyboard(_ lease: MirrorControlLease) {
+    guard let owner = ownerToken else { return }
+    let bridge = focusKeyboard ?? MirrorFocusKeyboard(
+      permits: { [weak self] in self?.focusKeyboardPermits() ?? false },
+      perform: { [weak self] decision in
+        guard let self else { return }
+        self.performFocusDecision(decision)
+      })
+    focusKeyboard = bridge
+    bridge.mount(
+      scope: MirrorFocusScope(
+        session: owner, lease: "\(lease.controlScope):\(lease.grantedGeneration)"))
+  }
+
+  private func retireFocusKeyboard() {
+    guard let bridge = focusKeyboard else { return }
+    // Drop the reference first: executing its hide decision must not reenter
+    // a reducer that is already unmounting.
+    focusKeyboard = nil
+    bridge.unmount()
+  }
+
+  /// One host focus report. The host capability is negotiated by the network
+  /// lane that owns the wire format; until it calls `engageHostFocus`, this is
+  /// inert. The message is `{scope, seq, generation, state}`.
+  func receiveHostFocus(_ message: [String: Any]) {
+    focusKeyboard?.receive(message)
+  }
+
+  /// The host advertised focus metadata for this control lifetime.
+  func engageHostFocus() {
+    focusKeyboard?.isEngaged = true
+  }
+
+  /// The responder ended on its own (system dismissal or focus loss): the
+  /// focus lifetime ends with it, unlike a programmatic hide that keeps a
+  /// manual Hide.
+  func keyboardResigned() {
+    focusKeyboard?.recordBlur()
+    keyboardEnded()
   }
 
   /// Capture the current lease for one pointer or scroll action. Nil means
@@ -2153,6 +2232,7 @@ final class MirrorSession {
       lease.presentation = presentation
       lease.armed = true
       controlLease = lease
+      mountFocusKeyboard(lease)
       publishControlChange()
       return
     }
@@ -2167,6 +2247,7 @@ final class MirrorSession {
     else { return }
     lease.armed = true
     controlLease = lease
+    mountFocusKeyboard(lease)
     publishControlChange()
   }
 
@@ -2362,6 +2443,7 @@ final class MirrorSession {
       ask.cancelDeadline()
       ask.reject(MirrorModuleError.cancelled)
     }
+    retireFocusKeyboard()
     let hadSurface = controlLease != nil || controlKeyboard
     owedKeyUps.removeAll()
     controlLease = nil
@@ -2444,6 +2526,7 @@ final class MirrorSession {
       controlStop = nil
       stop.reject(MirrorModuleError.cancelled)
     }
+    retireFocusKeyboard()
     let hadSurface = controlLease != nil || controlKeyboard
     owedKeyUps.removeAll()
     controlLease = nil

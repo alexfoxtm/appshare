@@ -90,7 +90,12 @@ export type MirrorControlSnapshot = {
   readonly phase: MirrorControlPhase;
   readonly keyboardVisible: boolean;
   readonly canToggleKeyboard: boolean;
-  readonly toggleKeyboard: () => Promise<string | null>;
+  /**
+   * The explicit intent for the drawn state: show or hide. Never an inversion
+   * of whatever reference happens to be current when the call is delivered.
+   * Manual show/hide stays the fallback while the host reports no focus.
+   */
+  readonly setKeyboard: (visible: boolean) => Promise<string | null>;
   /**
    * The input-mode switch, or null when it must not exist: no native
    * capability, no live grant that admits Touchpad, or no presentation to
@@ -1957,14 +1962,13 @@ export function useMirrorSession(
   );
 
   /** Show or hide the native keyboard for the exact active grant. */
-  const toggleControlKeyboard = useCallback(
-    async (presentation: ControlPresentation): Promise<string | null> => {
+  const setControlKeyboard = useCallback(
+    async (presentation: ControlPresentation, visible: boolean): Promise<string | null> => {
       if (keyboardInFlightRef.current !== null) return null;
       if (controlAttemptRef.current?.kind === "stop") return null;
       if (presentation.consent !== "active") return null;
       if (!isControlRevision(presentation.revision)) return null;
       if (!isControlTargetCurrent(presentation, false)) return null;
-      const next = sourcesRef.current?.screen.controlKeyboard !== true;
       const op = ++keyboardOpRef.current;
       keyboardInFlightRef.current = op;
       setKeyboardBusy(true);
@@ -1972,7 +1976,7 @@ export function useMirrorSession(
         await getAppShareMirror().setRouteKeyboard(
           presentation.owner,
           presentation.focus,
-          next,
+          visible,
           presentation.revision,
         );
         return null;
@@ -2256,10 +2260,12 @@ export function useMirrorSession(
       phase: controlPhase,
       keyboardVisible: controlPhase === "active" && shownSources?.screen.controlKeyboard === true,
       canToggleKeyboard: controlPhase === "active" && !keyboardBusy,
-      toggleKeyboard: () =>
+      // The stage names the intent from the same drawn visibility the label
+      // shows; a host publication arriving later cannot invert the press.
+      setKeyboard: (visible) =>
         controlPresentation === null
           ? Promise.resolve(null)
-          : toggleControlKeyboard(controlPresentation),
+          : setControlKeyboard(controlPresentation, visible),
       inputMode:
         inputMode === null || controlPresentation === null
           ? null

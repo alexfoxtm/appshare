@@ -218,11 +218,18 @@ test("folds keyboard and zoom into the single toolbar", async () => {
     const toolbar = toolbars[0] as HTMLElement;
     const keyboard = toolbar.querySelector<HTMLButtonElement>('button[role="switch"]');
     if (!keyboard) throw new Error("Keyboard switch was not folded into the toolbar");
-    expect(keyboard.getAttribute("aria-label")).toBe("Keyboard");
+    expect(keyboard.getAttribute("aria-label")).toBe("Show keyboard");
     expect(toolbar.querySelector('button[aria-label="Zoom"]')).not.toBeNull();
     expect(toolbar.querySelector('button[aria-label="Fit screen"]')).toBeNull();
     act(() => keyboard.click());
     expect(onToggle).toHaveBeenCalledTimes(1);
+    // The same drawn visibility names the action that will happen next.
+    await screen.mount({
+      keyboard: { checked: true, disabled: false, onToggle },
+      zoomSlot: <button aria-label="Zoom">Zoom</button>,
+    });
+    const hide = screen.toolbar().querySelector<HTMLButtonElement>('button[role="switch"]');
+    expect(hide?.getAttribute("aria-label")).toBe("Hide keyboard");
   } finally {
     await screen.dispose();
   }

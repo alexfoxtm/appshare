@@ -330,7 +330,7 @@ export function MirrorControlCapsule(props: {
       {props.keyboard ? (
         <Pressable
           accessibilityRole="switch"
-          accessibilityLabel={gt`Keyboard`}
+          accessibilityLabel={props.keyboard.checked ? gt`Hide keyboard` : gt`Show keyboard`}
           accessibilityState={{
             checked: props.keyboard.checked,
             disabled: props.keyboard.disabled,
@@ -362,7 +362,7 @@ export function MirrorControlCapsule(props: {
               props.keyboard.checked ? "text-primary-foreground" : "text-secondary-foreground",
             ].join(" ")}
           >
-            {gt`Keyboard`}
+            {props.keyboard.checked ? gt`Hide keyboard` : gt`Show keyboard`}
           </AppText>
         </Pressable>
       ) : null}

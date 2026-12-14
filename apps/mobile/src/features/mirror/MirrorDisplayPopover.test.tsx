@@ -377,7 +377,7 @@ vi.mock("./MirrorControlCapsule", async () => {
           {props.keyboard ? (
             <button
               role="switch"
-              aria-label="Keyboard"
+              aria-label={props.keyboard.checked ? "Hide keyboard" : "Show keyboard"}
               disabled={props.keyboard.disabled}
               onClick={props.keyboard.onToggle}
             />
@@ -1054,7 +1054,7 @@ it("yields Keyboard and the one zoom switch to the Display card and tucks them t
 
     // Active control: one capsule toolbar carries Keyboard and the Fit/Fill switch.
     expect(ui.toolbars()).toHaveLength(1);
-    expect(ui.button("Keyboard")).not.toBeNull();
+    expect(ui.button("Show keyboard")).not.toBeNull();
     expect(ui.button("Fit screen")).not.toBeNull();
     expect(ui.button("Fill")).not.toBeNull();
     // Exactly one option is selected: this viewport is at cover.
@@ -1065,14 +1065,14 @@ it("yields Keyboard and the one zoom switch to the Display card and tucks them t
     await ui.press("Open display options");
     expect(ui.button("Close display options")).not.toBeNull();
     expect(ui.button("Studio, selected")).not.toBeNull();
-    expect(ui.button("Keyboard")).toBeNull();
+    expect(ui.button("Show keyboard")).toBeNull();
     expect(ui.button("Fit screen")).toBeNull();
     expect(ui.button("Fill")).toBeNull();
 
     // Close it: both controls return to the capsule, once each.
     await ui.press("Close display options");
     expect(ui.button("Close display options")).toBeNull();
-    expect(ui.button("Keyboard")).not.toBeNull();
+    expect(ui.button("Show keyboard")).not.toBeNull();
     expect(ui.container.querySelectorAll('[aria-label="Fit screen"]')).toHaveLength(1);
     expect(ui.container.querySelectorAll('[aria-label="Fill"]')).toHaveLength(1);
 
@@ -1080,13 +1080,13 @@ it("yields Keyboard and the one zoom switch to the Display card and tucks them t
     await act(async () => vi.advanceTimersByTime(5_000));
     expect(ui.button("Show controls")).not.toBeNull();
     expect(ui.toolbars()).toHaveLength(0);
-    expect(ui.button("Keyboard")).toBeNull();
+    expect(ui.button("Show keyboard")).toBeNull();
     expect(ui.button("Fit screen")).toBeNull();
 
     // The grip brings the whole capsule back together.
     await ui.press("Show controls");
     expect(ui.toolbars()).toHaveLength(1);
-    expect(ui.button("Keyboard")).not.toBeNull();
+    expect(ui.button("Show keyboard")).not.toBeNull();
     expect(ui.button("Fit screen")).not.toBeNull();
   } finally {
     environment.screenReader = true;
@@ -1239,7 +1239,7 @@ it("keeps the handle in a compact landscape pane where the IME leaves no chip of
     });
     expect(ui.button("Show controls")).not.toBeNull();
     expect(ui.button("Open display options")).toBeNull();
-    expect(ui.button("Keyboard")).toBeNull();
+    expect(ui.button("Show keyboard")).toBeNull();
     const controls = ui.controls();
     expect(controls).not.toBeNull();
     const rect = {
@@ -1470,7 +1470,7 @@ it("keeps the switch, Keyboard and Disconnect above an open keyboard", async () 
     // The visible rail, not its keyboard-free animation origin.
     expect(top + ride + height).toBeLessThanOrEqual(841 - 300);
     expect(ui.button("Fit screen")).not.toBeNull();
-    expect(ui.button("Keyboard")).not.toBeNull();
+    expect(ui.button("Show keyboard")).not.toBeNull();
     expect(ui.button("Disconnect")?.disabled).toBe(false);
   } finally {
     keyboard.visible = false;
@@ -1600,7 +1600,7 @@ it("draws the real capsule in the 84 pt compact sheet with Keyboard and Stop rea
     const toolbar = ui.toolbars()[0]!;
     const buttons = [...toolbar.querySelectorAll<HTMLButtonElement>("button")];
     const keyboardButton = toolbar.querySelector<HTMLButtonElement>(
-      '[role="switch"][aria-label="Keyboard"]',
+      '[role="switch"][aria-label="Show keyboard"]',
     );
     expect(keyboardButton).not.toBeNull();
     // Focus order: Display first, then Keyboard/Hide, the one zoom switch and
@@ -1615,7 +1615,7 @@ it("draws the real capsule in the 84 pt compact sheet with Keyboard and Stop rea
     expect(buttons.at(-1)?.hasAttribute("disabled")).toBe(false);
     // The real switch's role, name and state.
     expect(keyboardButton!.getAttribute("role")).toBe("switch");
-    expect(keyboardButton!.getAttribute("aria-label")).toBe("Keyboard");
+    expect(keyboardButton!.getAttribute("aria-label")).toBe("Show keyboard");
     expect(keyboardButton!.getAttribute("aria-checked")).toBe("false");
     expect(keyboardButton!.hasAttribute("disabled")).toBe(false);
 
@@ -1626,7 +1626,7 @@ it("draws the real capsule in the 84 pt compact sheet with Keyboard and Stop rea
         screen: { ...activeControl.screen, controlKeyboard: true },
       }),
     );
-    expect(ui.button("Keyboard")?.getAttribute("aria-checked")).toBe("true");
+    expect(ui.button("Hide keyboard")?.getAttribute("aria-checked")).toBe("true");
   } finally {
     keyboard.visible = false;
     keyboard.height = 0;
@@ -1653,7 +1653,7 @@ it("keeps the 39 pt case explicit: the handle stays the surface and no chip is i
     await ui.rerender();
     await ui.press("Show controls");
     expect(ui.toolbars()).toHaveLength(0);
-    expect(ui.button("Keyboard")).toBeNull();
+    expect(ui.button("Show keyboard")).toBeNull();
     expect(ui.button("Show controls")).not.toBeNull();
     const controls = ui.controls()!;
     expect({
