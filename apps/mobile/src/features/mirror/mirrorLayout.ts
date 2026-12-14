@@ -461,12 +461,17 @@ const RAIL_GAP = 8;
 const RAIL_COLUMN_WIDTH = 148;
 /** The tucked handle's target: Android's 48 dp minimum, a comfortable iOS target. */
 const RAIL_TUCK_SIZE = 48;
+/**
+ * The status pill row (T3, time, Wi-Fi) the Duo rail sits under. The safe top
+ * may already include part of the system bar; the rail starts below the whole
+ * row so it never draws on the pill.
+ */
+const MIRROR_STATUS_PILL_ROW = 32;
 
 /**
- * Where the compact controls sit: one anchor for every posture, never a
- * second pill over the remote Dock. The bottom safe row when it clears the
- * picture, the Dock and the IME; else the fixed 148 pt right column; else
- * the 48 dp handle. The hinge is never read: a fold must not move the panel.
+ * Where the compact controls sit, as one docked rail: the right-screen column
+ * under the status pill on a vertical crease, else the horizontal row on the
+ * native edge (iPad top, Android bottom), else the fixed column or handle.
  */
 export type MirrorControlRail =
   | {
@@ -487,9 +492,8 @@ export type MirrorControlRailInput = {
     readonly right: number;
   };
   /**
-   * The fold, kept for callers that describe the device. The anchored rail
-   * never reads it: the same window must place the panel the same way in
-   * every fold state.
+   * The fold. A vertical crease selects the right-screen column; otherwise the
+   * rail is the same horizontal row in every fold state.
    */
   readonly hinge: MirrorHinge | null;
   readonly keyboardHeight: number;
@@ -516,6 +520,11 @@ export type MirrorControlRailInput = {
    * what lets the handle fit a strip that 48 would overrun.
    */
   readonly tuckSize?: number;
+  /**
+   * The native edge of a horizontal rail: top for iPad, bottom for Android.
+   * A vertical crease ignores it (the column is on the right).
+   */
+  readonly horizontalEdge?: "top" | "bottom";
 };
 
 function intersects(a: MirrorRect, b: MirrorRect): boolean {
@@ -553,47 +562,74 @@ function dockZone(fitted: MirrorRect): MirrorRect {
 }
 
 export function deriveControlRail(input: MirrorControlRailInput): MirrorControlRail {
-  const { window, safeArea, pane, capsule } = input;
+  const { window, safeArea, hinge, pane, capsule } = input;
   const height = Math.max(0, capsule.height);
   const keyboardTop = window.height - Math.max(0, input.keyboardHeight);
   const safeBottom = window.height - safeArea.bottom;
   const safeLeft = safeArea.left;
   const safeRight = window.width - safeArea.right;
+  const deck = input.inputDeck ?? null;
+  const columnNeeds = Math.max(height, capsule.columnHeight ?? height);
   // At Fill or any zoom above 1 the picture covers the pane, so the letterbox
   // bands are gone even while a gesture keeps the viewport transiently null.
   const fitted = (input.zoom ?? 1) > 1 ? pane : fittedPicture(pane, input.picture);
   const dock = dockZone(fitted);
 
-  // The one home anchor: a row centred in the safe width, 12 pt above the
-  // safe bottom (or the IME). Admitted only while it clears the fitted
-  // picture, the Dock, the deck and the IME band. The hinge is never read:
-  // a fold must not move or narrow the panel.
+  // The Duo rail: a vertical crease gives the right screen a column directly
+  // under the status pill. The picture keeps the other screen, so the rail
+  // never draws over it. The bend is not read: the same window places it the
+  // same way in every fold state.
+  if (hinge !== null && hinge.orientation === "vertical") {
+    const creaseRight = hinge.rect.x + hinge.rect.width;
+    const sideWidth = Math.max(0, safeRight - Math.max(safeLeft, creaseRight));
+    const width = Math.max(
+      0,
+      Math.min(RAIL_COLUMN_WIDTH, capsule.width, sideWidth - 2 * RAIL_EDGE),
+    );
+    const x = safeRight - RAIL_EDGE - width;
+    let top = safeArea.top + MIRROR_STATUS_PILL_ROW + RAIL_GAP;
+    let columnBottom = Math.min(safeBottom, keyboardTop) - RAIL_EDGE;
+    // Any overlap with the trackpad deck, partial included, is excluded.
+    const deckOverlapsX = deck !== null && deck.x < x + width && x < deck.x + deck.width;
+    if (deck !== null && deckOverlapsX && deck.y + deck.height > top && deck.y < columnBottom) {
+      if (deck.y + deck.height - top < columnBottom - deck.y) top = deck.y + deck.height + RAIL_GAP;
+      else columnBottom = deck.y - RAIL_GAP;
+    }
+    if (width >= RAIL_TUCK_SIZE && columnBottom - top >= columnNeeds) {
+      return {
+        kind: "rail",
+        slot: "right",
+        column: true,
+        rect: { x, y: top, width, height: columnNeeds },
+      };
+    }
+    return tuck();
+  }
+
+  // The horizontal rail on the native edge: the top on iPad (the home
+  // indicator owns the bottom), the bottom on Android (the IME lift already
+  // exists). It is the same row in every fold state; a laptop/tabletop deck
+  // draws its own capsule instead.
+  const edge = input.horizontalEdge ?? "bottom";
   const rowWidth = Math.max(0, Math.min(capsule.width, safeRight - safeLeft - 2 * RAIL_EDGE));
   const rowX = safeLeft + (safeRight - safeLeft - rowWidth) / 2;
-  const bottomRect: MirrorRect = {
-    x: rowX,
-    y: Math.min(safeBottom, keyboardTop) - 12 - height,
-    width: rowWidth,
-    height,
-  };
-  const bottomFits =
+  const rowY =
+    edge === "top" ? safeArea.top + RAIL_EDGE : Math.min(safeBottom, keyboardTop) - 12 - height;
+  const row: MirrorRect = { x: rowX, y: rowY, width: rowWidth, height };
+  const rowFits =
     height > 0 &&
     rowWidth > 0 &&
-    bottomRect.y >= pane.y + RAIL_GAP &&
-    !intersects(bottomRect, fitted) &&
-    !intersects(bottomRect, dock) &&
-    (input.inputDeck == null || !intersects(bottomRect, input.inputDeck));
-  if (bottomFits) return { kind: "rail", slot: "bottom", column: false, rect: bottomRect };
+    row.y >= safeArea.top &&
+    row.y + height <= keyboardTop &&
+    (deck === null || !intersects(row, deck));
+  if (rowFits) return { kind: "rail", slot: edge, column: false, rect: row };
 
-  // The one fallback: the same fixed 148 pt column at the right safe edge in
-  // every posture, shortened by the keyboard, the Dock and the trackpad deck.
-  // It is only as tall as its measured stack needs: claiming the whole edge
+  // The fixed 148 pt column at the right safe edge, trimmed by the deck and
+  // the Dock, only as tall as its measured stack: claiming the whole edge
   // would leave the Display card no safe side on a portrait window.
   const x = safeRight - RAIL_EDGE - RAIL_COLUMN_WIDTH;
   let top = safeArea.top + RAIL_EDGE;
   let columnBottom = Math.min(safeBottom, keyboardTop) - RAIL_EDGE;
-  // Any overlap with the trackpad deck, partial included, is excluded.
-  const deck = input.inputDeck ?? null;
   const deckOverlapsX = deck !== null && deck.x < x + RAIL_COLUMN_WIDTH && x < deck.x + deck.width;
   if (deck !== null && deckOverlapsX && deck.y + deck.height > top && deck.y < columnBottom) {
     if (deck.y + deck.height - top < columnBottom - deck.y) top = deck.y + deck.height + RAIL_GAP;
@@ -603,7 +639,6 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
     columnBottom = Math.min(columnBottom, dock.y - RAIL_GAP);
   }
   const columnHeight = Math.max(0, columnBottom - top);
-  const columnNeeds = Math.max(height, capsule.columnHeight ?? height);
   if (x >= safeLeft && columnHeight >= columnNeeds + RAIL_EDGE) {
     return {
       kind: "rail",
@@ -613,24 +648,30 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
     };
   }
 
-  // Last resort: the 48 dp handle at the same right edge, kept off the Dock
-  // and the trackpad deck. The caller enforces Android's 48 dp minimum; the
-  // model accepts iOS's 44.
-  const tuckSize = Math.max(1, input.tuckSize ?? RAIL_TUCK_SIZE);
-  const tuckX = Math.max(safeLeft + RAIL_EDGE, safeRight - RAIL_EDGE - tuckSize);
-  let tuckY = Math.max(safeArea.top + RAIL_EDGE, Math.min(keyboardTop, safeBottom) - 12 - tuckSize);
-  const blockedRects: Array<MirrorRect | null> = [dock, input.inputDeck ?? null];
-  for (const blocked of blockedRects) {
-    if (blocked === null) continue;
-    const handle = { x: tuckX, y: tuckY, width: tuckSize, height: tuckSize };
-    if (intersects(handle, blocked)) {
-      tuckY = Math.max(safeArea.top + RAIL_EDGE, blocked.y - RAIL_GAP - tuckSize);
+  return tuck();
+
+  /** Last resort: the 48 dp handle at the right edge, off the Dock and deck. */
+  function tuck(): MirrorControlRail {
+    // The caller enforces Android's 48 dp minimum; the model accepts iOS's 44.
+    const tuckSize = Math.max(1, input.tuckSize ?? RAIL_TUCK_SIZE);
+    const tuckX = Math.max(safeLeft + RAIL_EDGE, safeRight - RAIL_EDGE - tuckSize);
+    let tuckY = Math.max(
+      safeArea.top + RAIL_EDGE,
+      Math.min(keyboardTop, safeBottom) - 12 - tuckSize,
+    );
+    const blockedRects: Array<MirrorRect | null> = [dock, deck];
+    for (const blocked of blockedRects) {
+      if (blocked === null) continue;
+      const handle = { x: tuckX, y: tuckY, width: tuckSize, height: tuckSize };
+      if (intersects(handle, blocked)) {
+        tuckY = Math.max(safeArea.top + RAIL_EDGE, blocked.y - RAIL_GAP - tuckSize);
+      }
     }
+    return {
+      kind: "tuck",
+      rect: { x: tuckX, y: tuckY, width: tuckSize, height: tuckSize },
+    };
   }
-  return {
-    kind: "tuck",
-    rect: { x: tuckX, y: tuckY, width: tuckSize, height: tuckSize },
-  };
 }
 
 /** The smallest card worth opening instead of a zero-height modal. */
