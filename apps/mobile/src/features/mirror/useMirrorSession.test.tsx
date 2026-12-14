@@ -5,7 +5,7 @@
  * Bounded promises only; no timers, no network, no native bridge.
  */
 
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -14,6 +14,13 @@ import type {
   ShareState,
   Sources,
 } from "../../../modules/appshare-mirror/src/index.ts";
+import type { Hinge } from "../../native/AndroidHingeObserver";
+import { useMirrorPosture } from "./useMirrorPosture";
+
+vi.mock("react-native", () => ({
+  Platform: { OS: "android", isPad: false },
+  useWindowDimensions: () => ({ width: 800, height: 1200, fontScale: 1 }),
+}));
 
 // NOTE: no static import of the hook module here. The contract caches the
 // native module in module state, so each test resets the registry and
@@ -106,9 +113,10 @@ function makeApi() {
   const attemptCalls: string[] = [];
   let currentAttempt: string | null = "attempt-a";
   const holdConnect = { value: false };
-  const flags = { active: true };
+  const flags = { active: true, foreground: undefined as boolean | undefined };
   const rejectShare: { value: unknown } = { value: null };
   const live: { connection: ConnectionState | null } = { connection: null };
+  const focus = { current: undefined as string | undefined, starts: 0, ends: [] as string[] };
   const snapshot = {
     connection: deferred<ConnectionState>(),
     sources: deferred<Sources>(),
@@ -122,7 +130,6 @@ function makeApi() {
   };
   let connectionCalls = 0;
   let focusSequence = 0;
-  let currentFocus: string | undefined;
   let onRouteInactive: (() => void) | undefined;
   const api = {
     startDiscovery: async () => {},
@@ -152,9 +159,14 @@ function makeApi() {
       return connectionCalls === 1 ? snapshot.connection.promise : Promise.resolve(live.connection);
     },
     getSources: () => snapshot.sources.promise,
-    beginRouteFocus: () => (currentFocus = `focus-${++focusSequence}`),
-    endRouteFocus: (focus: string) => {
-      if (currentFocus === focus) currentFocus = undefined;
+    beginRouteFocus: () => {
+      focus.starts += 1;
+      focus.current = `focus-${++focusSequence}`;
+      return focus.current;
+    },
+    endRouteFocus: (ended: string) => {
+      focus.ends.push(ended);
+      if (focus.current === ended) focus.current = undefined;
     },
     subscribeToRouteInactive: (retire: () => void) => {
       onRouteInactive = retire;
@@ -163,12 +175,12 @@ function makeApi() {
       };
     },
     blur: () => onRouteInactive?.(),
-    shareRoute: async (owner: string, focus: string) => {
+    shareRoute: async (owner: string, focusId: string) => {
       if (owner !== currentAttempt) throw { code: "superseded" };
       calls.push("shareScreen");
       if (rejectShare.value !== null) throw rejectShare.value;
       await gates.shareScreen.promise;
-      if (currentFocus !== focus) throw { code: "cancelled" };
+      if (focus.current !== focusId) throw { code: "cancelled" };
     },
     requestRouteControl: vi.fn(async (_owner: string, _focus: string, _revision: string) => {}),
     stopRouteControl: vi.fn(async (_owner: string, _focus: string, _revision: string) => {}),
@@ -207,6 +219,7 @@ function makeApi() {
     },
     holdConnect,
     flags,
+    focus,
     rejectShare,
     live,
     snapshot,
@@ -216,7 +229,7 @@ function makeApi() {
   return api;
 }
 
-function setup() {
+function setup(options: { posture?: boolean } = {}) {
   const api = makeApi();
   let useMirrorSession!: UseMirrorSession;
   const document = { nodeType: 9, addEventListener() {}, removeEventListener() {} };
@@ -234,16 +247,32 @@ function setup() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const root = createRoot(container as unknown as HTMLElement);
   let latest: ReturnType<UseMirrorSession> | null = null;
-  function Probe() {
-    latest = useMirrorSession(
+  let setHinge: ((hinge: Hinge | null) => void) | null = null;
+  const open = () =>
+    useMirrorSession(
       MAC_A,
       "revision-a",
       api.flags.active,
       undefined,
       api.subscribeToRouteInactive,
+      false,
+      undefined,
+      undefined,
+      // Undefined keeps the hook's own default (foreground follows active).
+      api.flags.foreground,
     );
+  function PlainProbe() {
+    latest = open();
     return null;
   }
+  function PostureProbe() {
+    const [hinge, updateHinge] = useState<Hinge | null>(null);
+    setHinge = updateHinge;
+    useMirrorPosture(null, hinge);
+    latest = open();
+    return null;
+  }
+  const Probe = options.posture ? PostureProbe : PlainProbe;
   return {
     api,
     latest: () => {
@@ -263,6 +292,9 @@ function setup() {
       await act(async () => {
         root.render(<Probe />);
       });
+    },
+    async fold(next: Hinge | null) {
+      act(() => setHinge?.(next));
     },
     async settle(promise: Promise<unknown>) {
       await act(async () => {
@@ -632,6 +664,7 @@ const controlDisplays = [
 function screenSources(input: {
   controlState?: "available" | "pending" | "active";
   controlRevision?: string;
+  controlKeyboard?: boolean;
   currentDisplayId?: string;
 }): Sources {
   return {
@@ -771,4 +804,129 @@ it("cannot close a newer same-Mac viewer from stale cleanup", async () => {
   expect(harness.api.currentAttempt()).toBe("attempt-newer");
   expect(harness.api.calls).not.toContain("stopSharing");
   expect(harness.api.calls).not.toContain("disconnect");
+});
+
+const sharingDesk: ShareState = {
+  phase: "sharing",
+  target: "screen",
+  displayId: "d1",
+  picture: { width: 1920, height: 1080 },
+};
+
+it("keeps one authorized session across a 1, 5 and 15 s foreground interruption", async () => {
+  vi.useFakeTimers();
+  try {
+    const harness = setup();
+    harness.api.flags.foreground = true;
+    await harness.ready();
+    await harness.render();
+    await resolveSnapshot({ api: harness.api });
+    harness.api.live.connection = connectedA;
+
+    let shareResult: unknown;
+    await act(async () => {
+      void harness
+        .latest()
+        .shareRoute({ target: "screen", displayId: "d1" }, "Desk")
+        .then((result) => {
+          shareResult = result;
+        });
+    });
+    await act(async () => {
+      harness.api.gates.shareScreen.resolve();
+      harness.api.emit("onShareStateChanged", sharingDesk);
+    });
+    expect(shareResult).toEqual({ ok: true });
+    expect(harness.latest().shownScreen?.id).toBe("d1");
+    expect(harness.api.focus.starts).toBe(1);
+
+    for (const ms of [1_000, 5_000, 15_000]) {
+      harness.api.flags.active = false;
+      await harness.rerender();
+      await act(async () => {
+        vi.advanceTimersByTime(ms);
+      });
+      // Nothing ends the session while the app is only interrupted: the
+      // attempt, its focus, the display and the shared picture all survive.
+      expect(harness.api.attemptCalls).toEqual([]);
+      expect(harness.api.focus.ends).toEqual([]);
+      expect(harness.api.calls).toEqual(["connect", "shareScreen"]);
+      expect(harness.latest().connection).toEqual(connectedA);
+      expect(harness.latest().shownScreen?.id).toBe("d1");
+      harness.api.flags.active = true;
+      await harness.rerender();
+    }
+
+    // Back after each leave: still the ONE session, never a second socket.
+    expect(harness.api.prepareHomeRoute).toHaveBeenCalledOnce();
+    expect(harness.api.calls.filter((call) => call === "connect")).toHaveLength(1);
+    expect(harness.api.focus.starts).toBe(1);
+    await harness.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("ends the preserved session when the host revokes it inside the interval", async () => {
+  const harness = setup();
+  harness.api.flags.foreground = true;
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+
+  harness.api.flags.active = false;
+  await harness.rerender();
+  await act(async () =>
+    harness.api.emit("onConnectionStateChanged", {
+      phase: "closed",
+      macId: MAC_A,
+      reason: "removed",
+      willRetry: false,
+    } satisfies ConnectionState),
+  );
+  // The route still observes the native end while it is interrupted.
+  expect(harness.latest().connection?.phase).toBe("closed");
+
+  harness.api.flags.active = true;
+  await harness.rerender();
+  // A return never revives a revoked session or opens a second one.
+  expect(harness.latest().connection?.phase).toBe("closed");
+  expect(harness.api.prepareHomeRoute).toHaveBeenCalledOnce();
+  expect(harness.api.calls.filter((call) => call === "connect")).toHaveLength(1);
+  await harness.dispose();
+});
+
+it("still retires on a real background, exactly as before", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+
+  harness.api.flags.active = false;
+  harness.api.flags.foreground = false;
+  await harness.rerender();
+  expect(harness.api.attemptCalls).toEqual(["release:attempt-a"]);
+  expect(harness.latest().connection).toBeNull();
+  await harness.dispose();
+});
+
+it("keeps the one session across a Fold posture change", async () => {
+  const harness = setup({ posture: true });
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+
+  await harness.fold({ orientation: "horizontal", x: 0, y: 420, width: 800, height: 24 });
+  await harness.fold({ orientation: "vertical", x: 300, y: 0, width: 24, height: 1200 });
+  await harness.fold(null);
+
+  // Posture is layout state: it never releases the attempt or its focus.
+  expect(harness.api.attemptCalls).toEqual([]);
+  expect(harness.api.focus.ends).toEqual([]);
+  expect(harness.latest().connection).toEqual(connectedA);
+  expect(harness.api.calls).toEqual(["connect"]);
+  await harness.dispose();
 });

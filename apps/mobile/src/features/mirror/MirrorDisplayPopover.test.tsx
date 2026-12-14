@@ -19,6 +19,9 @@ import {
 
 const environment = vi.hoisted(() => ({
   screenReader: true,
+  /** The route's interactive and foreground props (AppState is not driven here). */
+  active: true,
+  foreground: true,
   /** The drawn controls' keyboard-ride offset (the real hook's Animated.Value). */
   keyboardLift: 0,
   window: { width: 390, height: 844 },
@@ -410,7 +413,8 @@ async function openPopover(options: PopoverEnvironment = {}) {
     <MirrorStage
       macId="fixture-mac"
       revision="fixture-revision"
-      active
+      active={environment.active}
+      foreground={environment.foreground}
       isRouteActive={isRouteActive}
       subscribeToRouteInactive={subscribeToRouteInactive}
       onClose={onClose}
@@ -619,6 +623,36 @@ it("keeps the accepted screen through overlapping taps and early catalog changes
   expect(picture()).toBe("Mac screen, 1. Desk");
   expect(ui.button("Renamed, selected")?.getAttribute("aria-selected")).toBe("true");
   expect(ui.container.textContent).not.toContain("Switching to");
+});
+
+it("keeps the native picture mounted through a foreground interruption", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emit(screens));
+  await ui.press("Studio");
+  await act(async () => ui.share(sharing));
+  const picture = () => ui.container.querySelector('[role="img"]');
+  expect(picture()).not.toBeNull();
+  try {
+    // Notification panel / app-switcher preview: no chrome may act, but the
+    // view that owns the selected mode and zoom must not be re-bound.
+    environment.active = false;
+    environment.foreground = true;
+    await ui.rerender();
+    expect(picture()).not.toBeNull();
+
+    environment.active = true;
+    await ui.rerender();
+    expect(picture()).not.toBeNull();
+
+    // A real background still ends the share and unmounts the view.
+    environment.active = false;
+    environment.foreground = false;
+    await ui.rerender();
+    expect(picture()).toBeNull();
+  } finally {
+    environment.active = true;
+    environment.foreground = true;
+  }
 });
 
 it("keeps the prior picture on rejection and admits a fresh selection", async () => {

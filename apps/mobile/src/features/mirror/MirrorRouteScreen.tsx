@@ -10,14 +10,15 @@ import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { consumeView, type HomeSelection } from "../connection/savedMacs";
 import { MirrorStage } from "./MirrorStage";
+import { mirrorPresence, retiresMirrorOnAppState } from "./mirrorPresence";
 
 function subscribeToAppState(notify: () => void) {
   const subscription = AppState.addEventListener("change", notify);
   return () => subscription.remove();
 }
 
-function appIsActive() {
-  return AppState.currentState === "active";
+function readAppState() {
+  return AppState.currentState;
 }
 
 export function MirrorRouteScreen(props: {
@@ -26,16 +27,22 @@ export function MirrorRouteScreen(props: {
   const gt = useGT();
   const navigation = useNavigation();
   const isFocused = useIsFocused();
-  const appActive = useSyncExternalStore(subscribeToAppState, appIsActive);
+  const appState = useSyncExternalStore(subscribeToAppState, readAppState);
+  const presence = mirrorPresence(appState, isFocused);
   const selection = props.route.params?.selection;
   const claimed = useRef<HomeSelection | null>(null);
   const [admitted, admit] = useState<HomeSelection | null | undefined>(undefined);
-  const isRouteActive = useCallback(() => navigation.isFocused() && appIsActive(), [navigation]);
+  const isRouteActive = useCallback(
+    () => mirrorPresence(AppState.currentState, navigation.isFocused()).interactive,
+    [navigation],
+  );
   const subscribeToRouteInactive = useCallback(
     (retire: () => void) => {
       const unsubscribe = navigation.addListener("blur", retire);
       const subscription = AppState.addEventListener("change", (state) => {
-        if (state !== "active") retire();
+        // A transient `inactive` keeps the authorized session; only a real
+        // background ends it, exactly as the native admission does.
+        if (retiresMirrorOnAppState(state)) retire();
       });
       return () => {
         unsubscribe();
@@ -51,7 +58,11 @@ export function MirrorRouteScreen(props: {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- consume a live press once and retire it even during the capability read
   useLayoutEffect(() => {
-    if (!selection || (claimed.current !== selection && !consumeView(selection)) || !isRouteActive()) {
+    if (
+      !selection ||
+      (claimed.current !== selection && !consumeView(selection)) ||
+      !isRouteActive()
+    ) {
       claimed.current = null;
       admit(null);
       return;
@@ -104,7 +115,8 @@ export function MirrorRouteScreen(props: {
       macId={selection.macId}
       revision={selection.revision}
       intent={selection.intent}
-      active={isFocused && appActive}
+      active={presence.interactive}
+      foreground={presence.foreground}
       isRouteActive={isRouteActive}
       subscribeToRouteInactive={subscribeToRouteInactive}
       onClose={onClose}

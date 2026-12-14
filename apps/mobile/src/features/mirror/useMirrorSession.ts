@@ -417,6 +417,7 @@ export function useMirrorSession(
   readerEnabled: boolean | null = false,
   announce?: (text: string) => void,
   directStart?: ViewIntent | undefined,
+  foreground: boolean = active,
 ) {
   const [snapshot, setSnapshot] = useState<MirrorSessionSnapshot>({
     connection: null,
@@ -450,7 +451,11 @@ export function useMirrorSession(
   const feedbackRef = useRef<ConnectionFeedback | null>(null);
   const attemptRef = useRef<string | null>(null);
   const routeFocusRef = useRef<string | undefined>(undefined);
-  const activeRef = useRef(active);
+  const activeRef = useRef(true);
+  /** The interactive gate: an inactive app keeps the session but may not act. */
+  const interactiveRef = useRef(active);
+  /** Whether the route may keep observing the native session at all. */
+  const foregroundRef = useRef(foreground);
   const connectAttemptedRef = useRef(false);
   // One saved-Mac press: settle on the first definitive offer, dispatch once.
   const directStartRef = useRef<ViewIntent | null>(directStart ?? null);
@@ -485,7 +490,7 @@ export function useMirrorSession(
   const reconcilePictureRef = useRef<(() => void) | null>(null);
 
   const mayAct = useCallback(
-    () => activeRef.current && (isRouteActive?.() ?? true),
+    () => activeRef.current && interactiveRef.current && (isRouteActive?.() ?? true),
     [isRouteActive],
   );
 
@@ -603,14 +608,23 @@ export function useMirrorSession(
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a new selected revision owns a new native attempt
   useLayoutEffect(() => {
-    activeRef.current = isRouteActive?.() ?? true;
+    // The route is present until its cleanup retires it. Interactivity is a
+    // separate gate, so a foreground interruption neither releases the
+    // attempt nor ends the route focus it keeps using.
+    activeRef.current = true;
     return retireRouteFocus;
-  }, [macId, revision, isRouteActive, retireRouteFocus]);
+  }, [macId, revision, retireRouteFocus]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the event gates read the latest route props without resubscribing the native session
+  useLayoutEffect(() => {
+    interactiveRef.current = active;
+    foregroundRef.current = foreground;
+  }, [active, foreground]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- React can batch a blur and refocus, so also retire at the event
   useLayoutEffect(() => {
-    if (!active) retire();
-  }, [active, retire]);
+    if (!foreground) retire();
+  }, [foreground, retire]);
 
   useLayoutEffect(() => subscribeToRouteInactive?.(retire), [retire, subscribeToRouteInactive]);
 
@@ -866,9 +880,13 @@ export function useMirrorSession(
       }
     };
     reconcilePictureRef.current = reconcilePicture;
+    // Observation outlives interactivity: a notification panel or app-switcher
+    // preview must not lose a host goodbye, a revoke or a source change. A
+    // blur or a real background still retires the route (activeRef).
+    const mayObserve = () => activeRef.current && foregroundRef.current;
     const listeners = [
       api.addListener("onConnectionStateChanged", (connection) => {
-        if (!alive || !mayAct()) return;
+        if (!alive || !mayObserve()) return;
         connectionSeen = true;
         if (foreign(connection)) return rejectForeign();
         if (ownerOf(connection) !== undefined) pendingRetryRef.current = null;
@@ -934,7 +952,7 @@ export function useMirrorSession(
         }
       }),
       api.addListener("onSourcesChanged", (sources) => {
-        if (!alive || !mayAct() || !attemptRef.current) return;
+        if (!alive || !mayObserve() || !attemptRef.current) return;
         if (macWindowRef.current && sources.unavailable) retireShare();
         // A reconnect keeps the route owner but loses the displayed frame.
         // Preserve early screen offers only inside a connected lifetime.
@@ -942,7 +960,7 @@ export function useMirrorSession(
         acceptSources(sources);
       }),
       api.addListener("onShareStateChanged", (share) => {
-        if (!alive || !mayAct() || !attemptRef.current) return;
+        if (!alive || !mayObserve() || !attemptRef.current) return;
         const windowOwner = macWindowRef.current;
         if (windowOwner && share.phase !== "none" && share.phase !== "ended") {
           // Only the owned start can establish the picture. Later title and size events
