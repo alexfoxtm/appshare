@@ -8,7 +8,7 @@
 
 import { useGT } from "gt-react-native";
 import type { ElementRef, ReactNode, Ref } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { Platform, Pressable, ScrollView, View } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -18,7 +18,21 @@ import { MIRROR_KEY_ROW, type MirrorKeyName } from "./mirrorKeys.ts";
 
 const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]";
 
-const ROUND_BUTTON = `${HIT_TARGET} items-center justify-center rounded-full bg-secondary`;
+/** Spec §3.1: the round chrome control is 48 dp on Android, 44 pt on iOS. */
+function roundControl(): { readonly size: number; readonly icon: number } {
+  return Platform.OS === "android" ? { size: 48, icon: 22 } : { size: 44, icon: 18 };
+}
+
+/** Spec §3.2: one reserved rect, drawn absolutely and never centered. */
+function chromeRectStyle(rect: MirrorRect) {
+  return {
+    position: "absolute" as const,
+    left: rect.x,
+    top: rect.y,
+    width: rect.width,
+    height: rect.height,
+  };
+}
 
 export type MirrorChromeActions = {
   readonly displayButtonRef?: Ref<ElementRef<typeof Pressable>>;
@@ -46,6 +60,20 @@ function RoundButton(props: {
   readonly active?: boolean;
   readonly destructive?: boolean;
 }) {
+  const { size, icon } = roundControl();
+  const shape = props.active === true && props.disabled !== true ? "rounded-2xl" : "rounded-full";
+  const fill = props.disabled
+    ? "bg-white/[0.06]"
+    : props.active
+      ? "bg-primary"
+      : props.destructive
+        ? "bg-[#2B1517]"
+        : "bg-[#222326]";
+  const press = props.disabled
+    ? ""
+    : props.destructive
+      ? "active:scale-95 active:rounded-2xl active:bg-[#421B1F]"
+      : "active:scale-95 active:rounded-2xl";
   return (
     <Pressable
       ref={props.buttonRef}
@@ -54,23 +82,25 @@ function RoundButton(props: {
       accessibilityState={{ disabled: props.disabled === true, selected: props.active === true }}
       disabled={props.disabled}
       onPress={props.onPress}
+      style={{ width: size, height: size }}
       className={[
-        ROUND_BUTTON,
-        // M3 Expressive selected shape: the circle morphs to a squircle.
-        props.active ? "rounded-2xl bg-primary" : "",
-        props.destructive ? "bg-danger/15" : "",
-        props.disabled ? "opacity-[0.38]" : "active:opacity-70",
+        "items-center justify-center",
+        shape,
+        fill,
+        props.disabled ? "opacity-[0.38]" : press,
       ].join(" ")}
     >
       <SymbolView
         name={props.icon}
-        size={18}
+        size={icon}
         tintColorClassName={
-          props.destructive
-            ? "accent-danger"
-            : props.active
-              ? "accent-primary-foreground"
-              : "accent-secondary-foreground"
+          props.disabled
+            ? "accent-icon-muted"
+            : props.destructive
+              ? "accent-danger-foreground"
+              : props.active
+                ? "accent-primary-foreground"
+                : "accent-foreground"
         }
       />
     </Pressable>
@@ -88,13 +118,7 @@ export function MirrorTopBar(
   return (
     <View
       testID="mirror-chrome"
-      style={{
-        position: "absolute",
-        left: props.rect.x,
-        top: props.rect.y,
-        width: props.rect.width,
-        height: props.rect.height,
-      }}
+      style={chromeRectStyle(props.rect)}
       className="flex-row items-center gap-1 px-3"
     >
       <RoundButton
@@ -107,18 +131,22 @@ export function MirrorTopBar(
         ref={props.displayButtonRef}
         accessibilityRole="button"
         accessibilityLabel={gt`Open display options`}
+        accessibilityState={{ disabled: props.displayDisabled }}
         disabled={props.displayDisabled}
         onPress={props.onOpenDisplay}
-        className="h-11 shrink flex-row items-center gap-1.5 rounded-full px-2 active:bg-secondary android:h-12"
+        className={[
+          "h-11 shrink flex-row items-center gap-1.5 rounded-full px-2 android:h-12",
+          props.displayDisabled ? "opacity-[0.38]" : "active:bg-[#1F2024]",
+        ].join(" ")}
       >
-        <View className="size-7 items-center justify-center rounded-full bg-secondary">
-          <SymbolView
-            name="desktopcomputer"
-            size={16}
-            tintColorClassName="accent-secondary-foreground"
-          />
+        <View className="size-7 items-center justify-center rounded-full bg-[#282A2E]">
+          <SymbolView name="desktopcomputer" size={16} tintColorClassName="accent-foreground" />
         </View>
-        <AppText numberOfLines={1} className="shrink text-[15px] font-t3-medium text-foreground">
+        <AppText
+          numberOfLines={1}
+          ellipsizeMode="middle"
+          className="max-w-[240px] shrink text-[15px] font-t3-medium text-foreground"
+        >
           {props.displayName}
         </AppText>
         <SymbolView name="chevron.down" size={12} tintColorClassName="accent-foreground-muted" />
@@ -218,53 +246,51 @@ export function MirrorDuoRail(
   );
 }
 
-/** Bottom-right Keyboard; bottom-left Clipboard once the native path exists. */
+/**
+ * Bottom-right Keyboard; bottom-left Clipboard only when a native
+ * clipboard-send capability exists (a rect alone is not a capability).
+ */
 export function MirrorCornerButtons(props: {
   readonly keyboardRect: MirrorRect | null;
   readonly clipboardRect: MirrorRect | null;
   readonly keyboard: MirrorKeyboardControl | null;
+  /** The native clipboard-send action; absent draws no Clipboard button. */
+  readonly onClipboard?: () => void;
 }) {
   const gt = useGT();
-  if (props.keyboardRect === null && props.clipboardRect === null) return null;
+  const clipboardRect = props.clipboardRect;
+  const onClipboard = props.onClipboard;
+  const keyboardRect = props.keyboardRect;
+  const keyboard = props.keyboard;
+  if (
+    (keyboardRect === null || keyboard === null) &&
+    (clipboardRect === null || onClipboard === undefined)
+  ) {
+    return null;
+  }
   return (
     <>
-      {props.clipboardRect !== null ? (
-        <View
-          style={{
-            position: "absolute",
-            left: props.clipboardRect.x,
-            top: props.clipboardRect.y,
-            width: props.clipboardRect.width,
-            height: props.clipboardRect.height,
-          }}
-        >
+      {clipboardRect !== null && onClipboard !== undefined ? (
+        <View style={chromeRectStyle(clipboardRect)}>
           <RoundButton
             label={gt`Send clipboard`}
-            icon={{ ios: "square.on.square", android: "content_paste" }}
-            onPress={() => {}}
+            icon={{ ios: "doc.on.clipboard", android: "content_paste" }}
+            onPress={onClipboard}
           />
         </View>
       ) : null}
-      {props.keyboardRect !== null && props.keyboard !== null ? (
-        <View
-          style={{
-            position: "absolute",
-            left: props.keyboardRect.x,
-            top: props.keyboardRect.y,
-            width: props.keyboardRect.width,
-            height: props.keyboardRect.height,
-          }}
-        >
+      {keyboardRect !== null && keyboard !== null ? (
+        <View style={chromeRectStyle(keyboardRect)}>
           <RoundButton
-            label={props.keyboard.checked ? gt`Hide keyboard` : gt`Show keyboard`}
+            label={keyboard.checked ? gt`Hide keyboard` : gt`Show keyboard`}
             icon={
-              props.keyboard.checked
+              keyboard.checked
                 ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
                 : { ios: "keyboard", android: "keyboard" }
             }
-            onPress={props.keyboard.onToggle}
-            disabled={props.keyboard.disabled}
-            active={props.keyboard.checked}
+            onPress={keyboard.onToggle}
+            disabled={keyboard.disabled}
+            active={keyboard.checked}
           />
         </View>
       ) : null}
