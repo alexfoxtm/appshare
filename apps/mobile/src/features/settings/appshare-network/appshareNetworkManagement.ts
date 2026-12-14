@@ -322,7 +322,9 @@ function parseAppSharePath(value: unknown): AppSharePathStatus {
   const local = kind === "local" && !stale;
   const localAddress = value.localAddress;
   const peerAddress = value.peerAddress;
-  const measured = !stale;
+  // The overlay socket is loopback to the engine: only a local record can
+  // carry a measured round trip to the Mac.
+  const measured = local;
   // The round trip and its age are one sample: neither half alone is ordered
   // evidence, so an invalid half drops the pair instead of showing a guess.
   const rttMs = measured ? optionalMetric(value.rttMs, MAX_RTT_MS) : null;

@@ -172,6 +172,7 @@ function setup() {
     logoutCalls: () => logoutCalls,
     button,
     notice,
+    text: () => container.textContent ?? "",
     hasText: (text: string) => (container.textContent ?? "").includes(text),
     async mount() {
       await act(async () => root.render(<SettingsAppShareNetworkRouteScreen />));
@@ -198,6 +199,19 @@ function setup() {
       await act(async () => root.unmount());
     },
   };
+}
+
+/**
+ * Relay/direct path vocabulary and UDP are not observable by this app: the
+ * overlay is loopback to the engine and the only measured sample is TLS over
+ * TCP. The local footer's prose describes the LAN as direct, so that one
+ * sentence is removed before the whole-text check.
+ */
+function expectNoInferredPathFacts(page: ReturnType<typeof setup>) {
+  const text = page.text().replaceAll("Direct connection to your Mac on the same network.", "");
+  expect(text).not.toMatch(/relay/i);
+  expect(text).not.toMatch(/direct/i);
+  expect(text).not.toMatch(/udp/i);
 }
 
 it("keeps a ticketless pending recovery when a focus refresh begun during logout lands late", async () => {
@@ -461,13 +475,37 @@ it("shows only native-measured latency and clears it when the engine generation 
       },
     };
     await page.focus();
+    expect(page.hasText("Path: Local network")).toBe(true);
+    expect(page.hasText("Interface: Wi-Fi")).toBe(true);
+    expect(page.hasText("This device: 192.168.1.5")).toBe(true);
+    expect(page.hasText("Mac: 192.168.1.20")).toBe(true);
     expect(page.hasText("Round trip: 24 ms")).toBe(true);
     expect(page.hasText("Sample age: 800 ms ago")).toBe(true);
     expect(page.hasText("Transport: TCP")).toBe(true);
     expect(page.hasText("Stale")).toBe(false);
+    expectNoInferredPathFacts(page);
 
-    // The engine generation changed. Native marks the old record stale; even
-    // if it still attaches the old sample, nothing from it may survive.
+    // The same local record on Ethernet names only the observed interface.
+    reply = {
+      path: {
+        kind: "local",
+        interface: "ethernet",
+        localAddress: "10.0.0.5",
+        peerAddress: "10.0.0.20",
+        stale: false,
+        rttMs: 12,
+        sampleAgeMs: 300,
+        transport: "tcp",
+      },
+    };
+    await page.focus();
+    expect(page.hasText("Interface: Ethernet")).toBe(true);
+    expect(page.hasText("Round trip: 12 ms")).toBe(true);
+    expect(page.hasText("Sample age: 300 ms ago")).toBe(true);
+    expect(page.hasText("Transport: TCP")).toBe(true);
+    expectNoInferredPathFacts(page);
+
+    // An old sample is marked stale instead of being passed off as current.
     reply = {
       generation: 5,
       path: {
@@ -475,17 +513,66 @@ it("shows only native-measured latency and clears it when the engine generation 
         interface: "wifi",
         localAddress: "192.168.1.5",
         peerAddress: "192.168.1.20",
-        stale: true,
-        rttMs: 24,
-        sampleAgeMs: 800,
+        stale: false,
+        rttMs: 40,
+        sampleAgeMs: 120_000,
         transport: "tcp",
       },
     };
     await page.focus();
+    expect(page.hasText("Sample age: 2 min ago · Stale")).toBe(true);
+    expect(page.hasText("This sample is old and may not describe the current connection.")).toBe(
+      true,
+    );
+    expectNoInferredPathFacts(page);
+
+    // A regenerated generation is a new record: the old sample is replaced,
+    // never merged into the new one.
+    reply = {
+      generation: 5,
+      path: {
+        kind: "local",
+        interface: "wifi",
+        localAddress: "192.168.1.5",
+        peerAddress: "192.168.1.20",
+        stale: false,
+        rttMs: 9,
+        sampleAgeMs: 100,
+        transport: "tcp",
+      },
+    };
+    await page.focus();
+    expect(page.hasText("Round trip: 9 ms")).toBe(true);
+    expect(page.hasText("Sample age: 100 ms ago")).toBe(true);
     expect(page.hasText("24 ms")).toBe(false);
     expect(page.hasText("800 ms")).toBe(false);
+    expect(page.hasText("2 min ago")).toBe(false);
+    expectNoInferredPathFacts(page);
+
+    // The engine generation changed. Native marks the old record stale; even
+    // if it still attaches the old sample, nothing from it may survive.
+    reply = {
+      generation: 6,
+      path: {
+        kind: "local",
+        interface: "wifi",
+        localAddress: "192.168.1.5",
+        peerAddress: "192.168.1.20",
+        stale: true,
+        rttMs: 9,
+        sampleAgeMs: 100,
+        transport: "tcp",
+      },
+    };
+    await page.focus();
+    expect(page.hasText("This path was observed earlier and may be out of date.")).toBe(true);
+    expect(page.hasText("192.168.1.5")).toBe(false);
+    expect(page.hasText("192.168.1.20")).toBe(false);
+    expect(page.hasText("9 ms")).toBe(false);
+    expect(page.hasText("100 ms")).toBe(false);
     expect(page.hasText("Transport:")).toBe(false);
     expect(page.hasText("Connection quality")).toBe(false);
+    expectNoInferredPathFacts(page);
 
     // A regressed age is not an ordered sample: the pair is dropped whole.
     reply = {
@@ -505,28 +592,24 @@ it("shows only native-measured latency and clears it when the engine generation 
     expect(page.hasText("31 ms")).toBe(false);
     expect(page.hasText("Transport: UDP")).toBe(false);
     expect(page.hasText("Transport:")).toBe(false);
+    expectNoInferredPathFacts(page);
 
-    // A live overlay record: the overlay address is never rendered. A sample,
-    // if native ever measured one, is still shown as reported.
+    // HomePathFacts.OVERLAY: the producer observes no interface, address,
+    // transport or sample, so only the path kind is named.
     reply = {
       generation: 6,
-      path: {
-        kind: "overlay",
-        interface: "cellular",
-        localAddress: "100.64.0.9",
-        peerAddress: "100.64.0.10",
-        stale: false,
-        rttMs: 40,
-        sampleAgeMs: 120_000,
-        transport: "udp",
-      },
+      path: { kind: "overlay", interface: "unknown", stale: false },
     };
     await page.focus();
-    expect(page.hasText("Round trip: 40 ms")).toBe(true);
-    expect(page.hasText("Sample age: 2 min ago · Stale")).toBe(true);
-    expect(page.hasText("Transport: UDP")).toBe(true);
-    expect(page.hasText("100.64.0.9")).toBe(false);
-    expect(page.hasText("100.64.0.10")).toBe(false);
+    expect(page.hasText("Path: AppShare Network")).toBe(true);
+    expect(page.hasText("Interface: Unknown")).toBe(true);
+    expect(page.hasText("This device:")).toBe(false);
+    expect(page.hasText("Mac:")).toBe(false);
+    expect(page.hasText("Round trip")).toBe(false);
+    expect(page.hasText("Sample age")).toBe(false);
+    expect(page.hasText("Transport")).toBe(false);
+    expect(page.hasText("Connection quality")).toBe(false);
+    expectNoInferredPathFacts(page);
 
     // No transport reported: Unknown, never a guessed TCP or UDP.
     reply = {
@@ -547,20 +630,60 @@ it("shows only native-measured latency and clears it when the engine generation 
     expect(page.hasText("Transport: TCP")).toBe(false);
     expect(page.hasText("Transport: UDP")).toBe(false);
 
-    // A native path with no sample at all stays explicitly unavailable.
+    // Even a legacy reply that attaches a sample to the overlay cannot render
+    // it: the overlay socket is loopback to the engine, not the Mac path.
     reply = {
       generation: 7,
       path: {
         kind: "overlay",
-        interface: "cellular",
+        interface: "unknown",
         localAddress: null,
         peerAddress: null,
         stale: false,
+        rttMs: 40,
+        sampleAgeMs: 120_000,
+        transport: "udp",
       },
     };
     await page.focus();
     expect(page.hasText("Connection quality")).toBe(false);
     expect(page.hasText("Round trip")).toBe(false);
+    expect(page.hasText("Sample age")).toBe(false);
+    expect(page.hasText("Transport")).toBe(false);
+    expectNoInferredPathFacts(page);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("shows a half sample as Unavailable instead of inventing the missing age", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    await page.focus();
+    // The projection drops a half sample as one unordered pair, but if a
+    // status carries only the round trip the page must show the half it has
+    // and label the missing half Unavailable, never estimate it.
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        path: {
+          kind: "local",
+          interface: "wifi",
+          localAddress: "192.168.1.5",
+          peerAddress: "192.168.1.20",
+          stale: false,
+          rttMs: 24,
+          sampleAgeMs: null,
+          transport: "unknown",
+        },
+      },
+    });
+    expect(page.hasText("Round trip: 24 ms")).toBe(true);
+    expect(page.hasText("Sample age: Unavailable")).toBe(true);
+    expect(page.hasText("Transport: Unknown")).toBe(true);
+    expectNoInferredPathFacts(page);
   } finally {
     await page.dispose();
   }
