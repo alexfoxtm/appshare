@@ -62,6 +62,11 @@ export type MirrorLayoutInput = {
     readonly height: number;
     readonly pad: number;
   };
+  /**
+   * The gesture lane's trackpad deck once a producer exists. The docked panel
+   * never draws over it; the floating rail and card planners take it directly.
+   */
+  readonly inputDeck?: MirrorRect | null;
 };
 
 export type MirrorPosture = "flat" | "laptop" | "book";
@@ -165,6 +170,20 @@ function clampNonNegative(value: number): number {
   return Number.isFinite(value) ? Math.max(0, value) : 0;
 }
 
+/**
+ * Cuts `rect` at the gesture deck's top edge when the deck crosses it. The
+ * rail and slot planners can choose another slot; a fixed surface (the docked
+ * panel, the revealed tuck column, the compact sheet) can only give up the
+ * covered part. A zero height is what their own minimums already refuse.
+ */
+export function clipToInputDeck(
+  rect: MirrorRect,
+  inputDeck: MirrorRect | null | undefined,
+): MirrorRect {
+  if (inputDeck == null || !intersects(rect, inputDeck)) return rect;
+  return { ...rect, height: Math.max(0, Math.min(rect.height, inputDeck.y - rect.y)) };
+}
+
 /** Centred column of the docked capsule and the inline panel. */
 function deckColumn(deckRect: MirrorRect, maxWidth: number): { x: number; width: number } {
   const width = clampNonNegative(Math.min(maxWidth, deckRect.width - MIRROR_DECK_PANEL_INSET * 2));
@@ -186,6 +205,8 @@ function deriveDeck(args: {
   readonly keyboardHeight: number;
   readonly maxWidth: number;
   readonly capsule: { readonly height: number; readonly pad: number };
+  /** The gesture deck: the panel never draws over it. */
+  readonly inputDeck?: MirrorRect | null;
 }): MirrorDeck {
   const { hinge, deckRect, safeTop, maxWidth } = args;
   const cap = clampNonNegative(args.capsule.height);
@@ -276,7 +297,19 @@ function deriveDeck(args: {
     };
   }
 
-  return { state, controlsRect, panel };
+  // The gesture deck may cover the panel's foot (or all of it): cut the card
+  // at the deck's top edge and refuse it once its head no longer fits.
+  const cleared = clipToInputDeck(panel.rect, args.inputDeck);
+  const reachable = panel.reachable && cleared.height >= MIRROR_DECK_PANEL_HEADER;
+  return {
+    state,
+    controlsRect,
+    panel: {
+      placement: panel.placement,
+      reachable,
+      rect: reachable ? cleared : { ...panel.rect, height: 0 },
+    },
+  };
 }
 
 /** A short deck can host the panel beside the capsule only with real space. */
@@ -392,6 +425,7 @@ export function deriveMirrorLayout(input: MirrorLayoutInput): MirrorLayout {
       keyboardHeight: keyboard,
       maxWidth,
       capsule: input.dockedCapsule ?? MIRROR_DECK_NOMINAL_CAPSULE,
+      inputDeck: input.inputDeck,
     });
     return {
       posture: "laptop",
@@ -473,6 +507,11 @@ export type MirrorControlRailInput = {
   readonly zoom?: number;
   /** The gesture lane's trackpad deck: never covered. */
   readonly inputDeck?: MirrorRect | null;
+  /**
+   * The tucked handle's target. Android needs 48 dp; iOS accepts 44, which is
+   * what lets the handle fit a strip that 48 would overrun.
+   */
+  readonly tuckSize?: number;
   /**
    * The slot chosen when the keyboard appeared. It is kept while it still
    * fits, so intermediate IME heights cannot flip the row between bottom and
@@ -618,26 +657,25 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
     if (bottomFits) return { kind: "rail", slot: "bottom", column: false, rect: bottomRect };
     if (topFits) return { kind: "rail", slot: "top", column: false, rect: topRect };
   }
+  // The caller enforces Android's 48 dp minimum; the model accepts iOS's 44.
+  const tuckSize = Math.max(1, input.tuckSize ?? RAIL_TUCK_SIZE);
   let tuckX = Math.max(
     safeArea.left + RAIL_EDGE,
-    window.width - safeArea.right - RAIL_EDGE - RAIL_TUCK_SIZE,
+    window.width - safeArea.right - RAIL_EDGE - tuckSize,
   );
   if (hinge !== null && hinge.orientation === "vertical") {
     const creaseLeft = hinge.rect.x - RAIL_GAP;
     const creaseRight = hinge.rect.x + hinge.rect.width + RAIL_GAP;
-    if (tuckX < creaseRight && creaseLeft < tuckX + RAIL_TUCK_SIZE) {
+    if (tuckX < creaseRight && creaseLeft < tuckX + tuckSize) {
       const leftRoom = creaseLeft - (safeArea.left + RAIL_EDGE);
       const rightRoom = window.width - safeArea.right - RAIL_EDGE - creaseRight;
       tuckX =
         rightRoom >= leftRoom
           ? creaseRight
-          : Math.max(safeArea.left + RAIL_EDGE, creaseLeft - RAIL_TUCK_SIZE);
+          : Math.max(safeArea.left + RAIL_EDGE, creaseLeft - tuckSize);
     }
   }
-  let tuckY = Math.max(
-    safeArea.top + RAIL_EDGE,
-    Math.min(keyboardTop, safeBottom) - 12 - RAIL_TUCK_SIZE,
-  );
+  let tuckY = Math.max(safeArea.top + RAIL_EDGE, Math.min(keyboardTop, safeBottom) - 12 - tuckSize);
   const blockedRects: Array<MirrorRect | null> = [dock, input.inputDeck ?? null];
   if (hinge !== null && hinge.orientation === "horizontal") {
     blockedRects.push({
@@ -650,14 +688,14 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
   // The handle keeps out of the Dock zone, the trackpad deck and the crease.
   for (const blocked of blockedRects) {
     if (blocked === null) continue;
-    const handle = { x: tuckX, y: tuckY, width: RAIL_TUCK_SIZE, height: RAIL_TUCK_SIZE };
+    const handle = { x: tuckX, y: tuckY, width: tuckSize, height: tuckSize };
     if (intersects(handle, blocked)) {
-      tuckY = Math.max(safeArea.top + RAIL_EDGE, blocked.y - RAIL_GAP - RAIL_TUCK_SIZE);
+      tuckY = Math.max(safeArea.top + RAIL_EDGE, blocked.y - RAIL_GAP - tuckSize);
     }
   }
   return {
     kind: "tuck",
-    rect: { x: tuckX, y: tuckY, width: RAIL_TUCK_SIZE, height: RAIL_TUCK_SIZE },
+    rect: { x: tuckX, y: tuckY, width: tuckSize, height: tuckSize },
   };
 }
 

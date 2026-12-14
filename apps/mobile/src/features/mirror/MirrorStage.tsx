@@ -76,6 +76,7 @@ import {
   type ChromeEnv,
 } from "./mirrorChromePolicy.ts";
 import {
+  clipToInputDeck,
   deriveControlRail,
   deriveMirrorLayout,
   derivePopoverSlot,
@@ -186,6 +187,11 @@ export function MirrorStage(props: {
   readonly rememberedDisplayId?: string;
   /** Persist the last successfully shared display for this Mac. */
   readonly onRememberDisplay?: (macId: string, displayId: string) => void;
+  /**
+   * The gesture lane's trackpad deck, once its producer exists. The controls
+   * rail and the Display card both plan around it; absent means no deck.
+   */
+  readonly inputDeck?: MirrorRect | null;
 }) {
   const { width, height, fontScale } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -274,6 +280,10 @@ export function MirrorStage(props: {
     [props.subscribeToRouteInactive, retireOpening],
   );
 
+  // The gesture lane's trackpad deck: the rail, the card and the docked panel
+  // never cover it. The route passes it once a producer exists; absent is no deck.
+  const trackpadDeck: MirrorRect | null = props.inputDeck ?? null;
+
   const layout = useMemo(
     () =>
       deriveMirrorLayout({
@@ -292,8 +302,19 @@ export function MirrorStage(props: {
         // wrapped capsule at accessibility sizes keeps its controls and the
         // panel clear of the hinge and the keyboard.
         dockedCapsule: { height: capsuleHeight, pad: MIRROR_DOCKED_TOP_PAD },
+        inputDeck: trackpadDeck,
       }),
-    [width, height, insets, hinge, screenReader, keyboardHeight, splitAtFold, capsuleHeight],
+    [
+      width,
+      height,
+      insets,
+      hinge,
+      screenReader,
+      keyboardHeight,
+      splitAtFold,
+      capsuleHeight,
+      trackpadDeck,
+    ],
   );
 
   const actionable =
@@ -443,8 +464,6 @@ export function MirrorStage(props: {
   // One compact controls group, placed by measured space (never by device name):
   // a right column when a vertical crease leaves one in landscape, the bottom
   // letterbox band, the top band only when the bottom is occupied, else a tuck.
-  // The gesture lane's trackpad deck once it exists: the rail never covers it.
-  const trackpadDeck: MirrorRect | null = null;
   const railInput = {
     window: { width, height },
     safeArea: insets,
@@ -456,6 +475,8 @@ export function MirrorStage(props: {
     capsule: { height: capsuleHeight, width: Math.min(360, toolbarMaxWidth), columnHeight },
     inputDeck: trackpadDeck,
     preferred: preferredRail,
+    // iOS accepts 44, which fits strips where Android's 48 dp minimum cannot.
+    tuckSize: Platform.OS === "android" ? 48 : 44,
   };
   const settledRail = deriveControlRail(railInput);
   // One stable fallback per keyboard session: the first settled slot sticks
@@ -502,18 +523,21 @@ export function MirrorStage(props: {
       tuckX = Math.max(insets.left + 8, hinge.rect.x - 8 - tuckWidth);
     }
   }
-  const tuckColumn: MirrorRect = {
-    x: tuckX,
-    y: insets.top + 8,
-    width: tuckWidth,
-    // The column draws only as tall as its measured chips, bounded by the
-    // space above the handle: claiming the whole side would leave the
-    // Display sheet no room anywhere.
-    height: Math.max(
-      0,
-      Math.min(Math.max(columnHeight, capsuleHeight), settledRail.rect.y - (insets.top + 8) - 8),
-    ),
-  };
+  const tuckColumn: MirrorRect = clipToInputDeck(
+    {
+      x: tuckX,
+      y: insets.top + 8,
+      width: tuckWidth,
+      // The column draws only as tall as its measured chips, bounded by the
+      // space above the handle: claiming the whole side would leave the
+      // Display sheet no room anywhere.
+      height: Math.max(
+        0,
+        Math.min(Math.max(columnHeight, capsuleHeight), settledRail.rect.y - (insets.top + 8) - 8),
+      ),
+    },
+    trackpadDeck,
+  );
   // A column too short for one chip would replace the handle with nothing:
   // keep the accessible handle instead of an unusable control surface.
   const tuckUsable = tuckColumn.height >= 48;
@@ -521,15 +545,18 @@ export function MirrorStage(props: {
   // controls as a safe sheet instead of being a button without actions. Below
   // 48 pt the sheet cannot hold one target, so the handle stays the whole
   // surface rather than an invisible button.
-  const compactSheetRect: MirrorRect = {
-    x: insets.left + 8,
-    y: insets.top + 8,
-    width: Math.max(0, width - insets.left - insets.right - 16),
-    height: Math.max(
-      0,
-      Math.min(height - insets.bottom, height - keyboardHeight) - insets.top - 16,
-    ),
-  };
+  const compactSheetRect: MirrorRect = clipToInputDeck(
+    {
+      x: insets.left + 8,
+      y: insets.top + 8,
+      width: Math.max(0, width - insets.left - insets.right - 16),
+      height: Math.max(
+        0,
+        Math.min(height - insets.bottom, height - keyboardHeight) - insets.top - 16,
+      ),
+    },
+    trackpadDeck,
+  );
   const drawCompactSheet =
     !exitOpen && tucked && !tuckUsable && compactOpen && compactSheetRect.height >= 48;
   const backLabel = gt`Back`;
@@ -568,6 +595,10 @@ export function MirrorStage(props: {
   const controlsColumn = tucked
     ? chrome.visible && tuckUsable
     : settledRail.kind === "rail" && settledRail.column;
+  // What the floating renderer actually draws: the revealed sheet is a real
+  // bounded surface, not just a boolean gate over the 48 pt handle.
+  const drawRect: MirrorRect = drawCompactSheet ? compactSheetRect : controlsRect;
+  const drawColumn = drawCompactSheet ? true : controlsColumn;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the compact sheet belongs to one chrome reveal
   useEffect(() => {
@@ -1304,11 +1335,11 @@ export function MirrorStage(props: {
             pointerEvents="box-none"
             style={{
               position: "absolute",
-              alignItems: controlsColumn ? "stretch" : "center",
-              left: controlsRect.x,
-              top: controlsRect.y,
-              width: controlsRect.width,
-              maxHeight: controlsRect.height,
+              alignItems: drawColumn ? "stretch" : "center",
+              left: drawRect.x,
+              top: drawRect.y,
+              width: drawRect.width,
+              maxHeight: drawRect.height,
               transform: [{ translateY: controlsLift ? keyboardLift : 0 }],
             }}
           >
@@ -1317,8 +1348,8 @@ export function MirrorStage(props: {
               style={{
                 flexGrow: 0,
                 alignSelf: "center",
-                maxHeight: controlsRect.height,
-                maxWidth: controlsRect.width,
+                maxHeight: drawRect.height,
+                maxWidth: drawRect.width,
               }}
               contentContainerStyle={{
                 alignItems: controlsColumn ? "stretch" : "center",

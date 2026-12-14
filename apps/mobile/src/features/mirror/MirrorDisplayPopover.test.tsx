@@ -37,6 +37,8 @@ const environment = vi.hoisted(() => ({
   keyboardLift: 0,
   window: { width: 390, height: 844 },
   insets: { top: 0, left: 0, right: 0, bottom: 0 },
+  /** The gesture lane's trackpad deck rect; null is no deck. */
+  inputDeck: null as MirrorRect | null,
   posture: null as {
     orientation: "horizontal" | "vertical";
     bent: boolean | null;
@@ -425,6 +427,8 @@ type PopoverEnvironment = {
   window?: { width: number; height: number };
   insets?: { top: number; bottom: number; left: number; right: number };
   posture?: (typeof environment)["posture"];
+  /** The gesture lane's trackpad deck rect; absent mounts no deck. */
+  inputDeck?: MirrorRect;
   /**
    * Whether the helper presses the Display chip after mount (the default).
    * A pane with no room for a chip draws only the handle, so there is
@@ -450,6 +454,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   environment.keyboardLift = 0;
   environment.window = options.window ?? { width: 390, height: 844 };
   environment.insets = options.insets ?? { top: 0, left: 0, right: 0, bottom: 0 };
+  environment.inputDeck = options.inputDeck ?? null;
   environment.posture = options.posture ?? null;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("expo", { getViewConfig: () => ({}) });
@@ -507,6 +512,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
       isRouteActive={isRouteActive}
       subscribeToRouteInactive={subscribeToRouteInactive}
       onClose={onClose}
+      inputDeck={environment.inputDeck}
     />
   );
   await act(async () => root.render(stage()));
@@ -1389,7 +1395,7 @@ it("keeps the handle in a compact landscape pane where the IME leaves no chip of
       height: Number.parseFloat(controls!.style.maxHeight || controls!.style.height || "0"),
     };
     // The real handle, not a zero-height column, inside the window.
-    expect(rect).toEqual({ x: 788, y: 8, width: 48, height: 48 });
+    expect(rect).toEqual({ x: 792, y: 8, width: 44, height: 44 });
     expect(rect.x + rect.width).toBeLessThanOrEqual(844);
     expect(rect.y + rect.height).toBeLessThanOrEqual(390);
     // Pressing the handle reveals no surface: the strip still holds no chip.
@@ -1624,9 +1630,9 @@ it("clamps a stale rail to the IME-safe rect instead of drawing the card under t
   expect(overlaps(rect, { x: 0, y: keyboardTop, width: 393, height: 200 })).toBe(false);
 });
 
-it("keeps a trackpad deck rect clear of the rail and the card (pure: the stage cannot pass one yet)", () => {
-  // MirrorStage hardcodes `inputDeck = null`, so there is no mounted seam; the
-  // pure planners are the only place a deck rect can be exercised.
+it("keeps a trackpad deck rect clear of the rail and the card (pure planner)", () => {
+  // The planner contract the mounted seam below only samples: a deck under
+  // everything leaves no card at all.
   const inputDeck: MirrorRect = { x: 700, y: 300, width: 60, height: 200 };
   const rail = deriveControlRail({
     window: { width: 1350, height: 900 },
@@ -1648,6 +1654,135 @@ it("keeps a trackpad deck rect clear of the rail and the card (pure: the stage c
       inputDeck: { x: 0, y: 0, width: 393, height: 820 },
     }),
   ).toBeNull();
+});
+
+it("plans the mounted rail and Display card around an input deck", async () => {
+  // The pure case above, now through the stage: a book posture puts the rail
+  // in the right column, and a deck in that column moves the column below it.
+  const inputDeck: MirrorRect = { x: 700, y: 300, width: 60, height: 200 };
+  await using ui = await openPopover({
+    window: { width: 1350, height: 900 },
+    posture: {
+      orientation: "vertical",
+      bent: true,
+      rect: { x: 674, y: 0, width: 8, height: 900 },
+    },
+    inputDeck,
+  });
+  const controlsRect = () => {
+    const controls = ui.controls()!;
+    return {
+      x: Number.parseFloat(controls.style.left || "0"),
+      y: Number.parseFloat(controls.style.top || "0"),
+      width: Number.parseFloat(controls.style.width || "0"),
+      height: Number.parseFloat(controls.style.maxHeight || controls.style.height || "0"),
+    };
+  };
+  const cardRect = () => {
+    const card = ui.card()!;
+    const height = Number.parseFloat(card.style.maxHeight || "0");
+    const bottom = Number.parseFloat(card.style.bottom || "NaN");
+    return {
+      x: Number.parseFloat(card.style.left || "0"),
+      y: Number.isNaN(bottom) ? Number.parseFloat(card.style.top || "0") : 900 - bottom - height,
+      width: Number.parseFloat(card.style.width || "0"),
+      height,
+    };
+  };
+
+  // The deck really moved the rail: its column starts one gap below it, and
+  // neither the rail nor the card covers any part of it.
+  expect(controlsRect()).toEqual({ x: 690, y: 508, width: 148, height: 312 });
+  expect(controlsRect().y).toBe(inputDeck.y + inputDeck.height + 8);
+  expect(overlaps(controlsRect(), inputDeck)).toBe(false);
+  expect(cardRect()).toEqual({ x: 153, y: 0, width: 360, height: 500 });
+  expect(overlaps(cardRect(), inputDeck)).toBe(false);
+
+  // Without a deck the same mount draws today's layout, unchanged.
+  environment.inputDeck = null;
+  await ui.rerender();
+  expect(controlsRect()).toEqual({ x: 690, y: 8, width: 148, height: 812 });
+  expect(cardRect()).toEqual({ x: 16, y: 190, width: 360, height: 520 });
+
+  // A deck inside the card's own slot leaves it no room: the opening retires
+  // instead of drawing the card over the deck.
+  environment.inputDeck = { x: 100, y: 100, width: 200, height: 100 };
+  await ui.rerender();
+  expect(ui.card()).toBeNull();
+});
+
+it("cuts the docked Display card above an input deck", async () => {
+  // Laptop posture docks the card in the lower half; a trackpad deck at the
+  // bottom of it must shorten the card instead of leaving it underneath.
+  const inputDeck: MirrorRect = { x: 0, y: 800, width: 800, height: 200 };
+  await using ui = await openPopover({
+    window: { width: 800, height: 1000 },
+    posture: {
+      orientation: "horizontal",
+      bent: true,
+      rect: { x: 0, y: 600, width: 800, height: 8 },
+    },
+    inputDeck,
+  });
+  const card = ui.card();
+  expect(card).not.toBeNull();
+  const cardRect = {
+    x: Number.parseFloat(card!.style.left || "0"),
+    y: Number.parseFloat(card!.style.top || "0"),
+    width: Number.parseFloat(card!.style.width || "0"),
+    height: Number.parseFloat(card!.style.maxHeight || "0"),
+  };
+  // The planned card starts at y696 with 292 of room; the deck cuts it to 104.
+  expect(cardRect).toEqual({ x: 120, y: 696, width: 560, height: 104 });
+  expect(overlaps(cardRect, inputDeck)).toBe(false);
+
+  // A deck over the card's head leaves nothing to open: the opening retires.
+  environment.inputDeck = { x: 0, y: 700, width: 800, height: 300 };
+  await ui.rerender();
+  expect(ui.card()).toBeNull();
+});
+
+it("clips a usable tuck column to an input deck", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  // A tall measured column, so the deck can cross it mid-height.
+  await act(async () => captured.capsule.onHeight?.(240));
+  const inputDeck: MirrorRect = { x: 0, y: 100, width: 390, height: 100 };
+  environment.inputDeck = inputDeck;
+  await ui.rerender();
+  const controls = ui.controls()!;
+  const rect = {
+    x: Number.parseFloat(controls.style.left || "0"),
+    y: Number.parseFloat(controls.style.top || "0"),
+    width: Number.parseFloat(controls.style.width || "0"),
+    height: Number.parseFloat(controls.style.maxHeight || controls.style.height || "0"),
+  };
+  // 240 of column, cut at the deck's top edge: still one usable chip.
+  expect(rect).toEqual({ x: 234, y: 8, width: 148, height: 92 });
+  expect(overlaps(rect, inputDeck)).toBe(false);
+});
+
+it("keeps the tuck column and the compact sheet from drawing under an input deck", async () => {
+  const inputDeck: MirrorRect = { x: 200, y: 0, width: 190, height: 32 };
+  await using ui = await openPopover({ openDisplay: false, inputDeck });
+  const drawn = () => {
+    const controls = ui.controls()!;
+    return {
+      x: Number.parseFloat(controls.style.left || "0"),
+      y: Number.parseFloat(controls.style.top || "0"),
+      width: Number.parseFloat(controls.style.width || "0"),
+      height: Number.parseFloat(controls.style.maxHeight || controls.style.height || "0"),
+    };
+  };
+  // The deck crosses the column's top: nothing usable is left, so the
+  // accessible handle draws instead of a column over the deck.
+  expect(drawn()).toEqual({ x: 338, y: 788, width: 44, height: 44 });
+  expect(overlaps(drawn(), inputDeck)).toBe(false);
+  expect(ui.button("Show controls")).not.toBeNull();
+  // The compact sheet is bounded by the same deck: it refuses rather than draw.
+  await ui.press("Show controls");
+  expect(ui.button("Disconnect")).toBeNull();
+  expect(ui.sheet()).toBeNull();
+  expect(overlaps(drawn(), inputDeck)).toBe(false);
 });
 
 it("keeps the rail slot and the Display card above the software keyboard", async () => {
@@ -1946,6 +2081,29 @@ it("draws the real capsule in the 84 pt compact sheet with Keyboard and Stop rea
       }),
     );
     expect(ui.button("Hide keyboard")?.getAttribute("aria-checked")).toBe("true");
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it("draws a real bounded sheet when the handle has no column", async () => {
+  keyboard.visible = true;
+  keyboard.height = 290;
+  try {
+    // 844x390, IME 290: the strip above the IME is 100 tall, so the tuck
+    // column is 24 (unusable) while a safe sheet still holds 84.
+    await using ui = await openPopover({
+      openDisplay: false,
+      window: { width: 844, height: 390 },
+      insets: { top: 0, bottom: 20, left: 0, right: 0 },
+    });
+    await ui.press("Show controls");
+    const controls = ui.controls();
+    expect(controls).not.toBeNull();
+    // The renderer uses the sheet rect, not the 48 pt handle.
+    expect(Number.parseFloat(controls!.style.maxHeight || controls!.style.height || "0")).toBe(84);
+    expect(ui.button("Disconnect")).not.toBeNull();
   } finally {
     keyboard.visible = false;
     keyboard.height = 0;
