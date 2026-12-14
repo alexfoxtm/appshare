@@ -8,6 +8,90 @@ enum MirrorBaseScale: Equatable {
   case fill
 }
 
+extension MirrorBaseScale {
+  /// The drawing's floor at this base: gesture zoom 1 for Fit, the cover for
+  /// Fill (1 with no drawable picture). A Fill drawing never drops under the
+  /// cover, so it can never report fit.
+  func floor(pane: MirrorGeometry.Size, picture: MirrorGeometry.Size?) -> Double {
+    guard let picture, MirrorGeometry.isDrawable(pane: pane, picture: picture) else {
+      return MirrorGeometry.minZoom
+    }
+    return self == .fill
+      ? MirrorGeometry.coverZoom(pane: pane, picture: picture)
+      : MirrorGeometry.minZoom
+  }
+
+  /// §5.5 for a new pane, a new picture, or both, with this base as the
+  /// floor. Fit first: a view at zoom 1 stays fitted, even when the shapes
+  /// matched and zoom 1 was also the cover. Cover only from above fit.
+  /// Anything else keeps its value, held to the new range. The pan scales
+  /// with the pane and is held to the new limits. A Fill base retargets
+  /// whatever the zoom reads, even a stale fit, up to the new cover, so a
+  /// Fill drawing never comes back under it.
+  func resolvedGeometry(
+    zoom: Double, pan: MirrorGeometry.Point,
+    pane: MirrorGeometry.Size, picture: MirrorGeometry.Size,
+    oldCover: Double?, oldPane: MirrorGeometry.Size
+  ) -> (zoom: Double, pan: MirrorGeometry.Point) {
+    let cover = MirrorGeometry.coverZoom(pane: pane, picture: picture)
+    let ceiling = MirrorGeometry.maxZoom(coverZoom: cover)
+    let fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
+    let scaleX = oldPane.width > 0 ? pane.width / oldPane.width : 1
+    let scaleY = oldPane.height > 0 ? pane.height / oldPane.height : 1
+    let scaled = MirrorGeometry.Point(x: pan.x * scaleX, y: pan.y * scaleY)
+    let raw: (zoom: Double, pan: MirrorGeometry.Point)
+    if zoom == MirrorGeometry.minZoom {
+      raw = (MirrorGeometry.minZoom, .zero)
+    } else if let oldCover, zoom == oldCover {
+      raw = (cover, MirrorGeometry.clampPan(
+        scaled, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: cover)))
+    } else {
+      let kept = MirrorGeometry.clampZoom(zoom, maxZoom: ceiling)
+      raw = kept == MirrorGeometry.minZoom
+        ? (kept, .zero)
+        : (kept, MirrorGeometry.clampPan(
+          scaled, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: kept)))
+    }
+    if self == .fill, raw.zoom < cover {
+      return (cover, MirrorGeometry.clampPan(
+        raw.pan, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: cover)))
+    }
+    return raw
+  }
+}
+
+/// A command that moves the base, with the drawing it establishes. Fit and
+/// Fill are the switch; a first frame is a new share's start. Pure so the
+/// transitions are tested by value without a UIKit view.
+enum MirrorBaseCommand: Equatable {
+  case fit
+  case fill
+  /// A window share always starts at fit and ignores `startAt`; a screen
+  /// share starts at `startAt`.
+  case firstFrame(isWindowShare: Bool, startAt: String)
+
+  /// The base and zoom this command establishes on a drawable picture. The
+  /// pan is the caller's: the switch keeps its anchored pan, fit and a first
+  /// frame centre. The base is selected absolutely, never toggled.
+  func applied(
+    pane: MirrorGeometry.Size, picture: MirrorGeometry.Size
+  ) -> (base: MirrorBaseScale, zoom: Double) {
+    switch self {
+    case .fit:
+      return (.fit, MirrorGeometry.minZoom)
+    case .fill:
+      return (.fill, MirrorGeometry.coverZoom(pane: pane, picture: picture))
+    case let .firstFrame(isWindowShare, startAt):
+      let base: MirrorBaseScale = isWindowShare || startAt == "fit" ? .fit : .fill
+      return (
+        base,
+        base == .fit
+          ? MirrorGeometry.minZoom
+          : MirrorGeometry.coverZoom(pane: pane, picture: picture))
+    }
+  }
+}
+
 /// One two-finger pinch's arithmetic, kept pure so a sample sequence is
 /// testable without a device. The view owns classification, the picture and
 /// the wire; this type only turns finger samples into zoom and pan.
