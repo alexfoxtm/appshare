@@ -37,7 +37,6 @@ function QualityRow(props: {
   readonly selected: boolean;
   readonly disabled: boolean;
   readonly waiting?: boolean;
-  readonly trailing?: string;
   readonly onPress?: () => void;
 }) {
   const gt = useGT();
@@ -51,14 +50,15 @@ function QualityRow(props: {
       accessibilityState={{
         selected: props.selected,
         disabled: props.disabled,
-        busy: props.waiting === true,
+        ...(props.waiting === true ? { busy: true } : {}),
       }}
       disabled={props.disabled}
       onPress={props.onPress}
+      // The border is always there so a selected row never shifts its neighbours.
       className={
         props.selected
           ? "flex-row items-center gap-3 rounded-2xl border-2 border-primary bg-secondary px-4 py-3"
-          : "flex-row items-center gap-3 rounded-2xl bg-secondary px-4 py-3"
+          : "flex-row items-center gap-3 rounded-2xl border-2 border-transparent bg-secondary px-4 py-3"
       }
     >
       <View className="min-w-0 flex-1">
@@ -69,8 +69,6 @@ function QualityRow(props: {
       </View>
       {props.waiting ? (
         <ActivityIndicator accessibilityLabel={gt`Waiting for the Mac`} size="small" />
-      ) : props.trailing !== undefined ? (
-        <AppText className="text-xs text-foreground-muted">{props.trailing}</AppText>
       ) : null}
       {props.selected ? (
         <SymbolView name="checkmark" size={18} tintColorClassName="accent-primary" />
@@ -105,8 +103,12 @@ export function MirrorQualitySection(props: {
   const selection: QualitySelection = qualitySelection(settings);
   const summary = qualitySummary(settings, resolve);
   const presets = qualityPresets(settings);
-  const locked = props.busy || props.disabled;
   const pending = settings.pendingBitrate;
+  // Native allows one settings change at a time. A pending readback locks the
+  // whole section even after a reconnect cleared the JS busy flag.
+  const waitingAny =
+    pending !== null || settings.pendingMaxFPS !== null || settings.pendingCaptureScale !== null;
+  const locked = props.busy || props.disabled || waitingAny;
   const fields = props.fields === true && props.onChangeField !== undefined;
 
   const fieldRows = (field: "maxFPS" | "captureScale") => {
@@ -115,7 +117,10 @@ export function MirrorQualitySection(props: {
     if (field === "maxFPS" && props.frameRateField === false) return null;
     const current = qualityFieldValue(settings, field);
     const choices = qualityFieldChoices(settings, field);
-    const selected = qualityFieldSelection(settings, field, props.remembered?.[field]);
+    const offered = qualityFieldSelection(settings, field, props.remembered?.[field]);
+    // A pin the Mac no longer advertises has no row; Auto is then the honest
+    // selection, and the running value keeps its own disabled row below.
+    const selected = offered !== "auto" && !choices.includes(offered) ? "auto" : offered;
     const waiting = qualityFieldPending(settings, field);
     const isFrameRate = field === "maxFPS";
     const name = (value: number) =>
@@ -251,14 +256,14 @@ export function MirrorQualitySection(props: {
           {gt`Running: ${{ running: summary.running }}`}
         </AppText>
       ) : null}
-      <AppText className="px-2 text-xs text-[#BFC1C7]">
-        {gt`Sets the quality on the Mac for every device. The stream restarts for a moment.`}
-      </AppText>
       {props.note !== null ? (
         <AppText accessibilityLiveRegion="polite" className="px-2 text-xs text-[#FF8A8D]">
           {props.note}
         </AppText>
       ) : null}
+      <AppText className="px-2 text-xs text-[#BFC1C7]">
+        {gt`Sets the quality on the Mac for every device. The stream restarts for a moment.`}
+      </AppText>
     </View>
   );
 }

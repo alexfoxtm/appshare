@@ -44,13 +44,14 @@ vi.mock("../../components/ui/RowPressable", () => ({
   }: {
     children: ReactNode;
     accessibilityLabel?: string;
-    accessibilityState?: { selected?: boolean; disabled?: boolean };
+    accessibilityState?: { selected?: boolean; disabled?: boolean; busy?: boolean };
     disabled?: boolean;
     onPress?: () => void;
   }) => (
     <button
       aria-label={accessibilityLabel}
       aria-selected={accessibilityState?.selected}
+      aria-busy={accessibilityState?.busy}
       disabled={disabled}
       onClick={onPress}
     >
@@ -330,6 +331,79 @@ it("marks this device's remembered pick until the Mac pins one", async () => {
     });
     expect(ui.button("60 fps")!.getAttribute("aria-selected")).toBe("true");
     expect(ui.button("120 fps")!.getAttribute("aria-selected")).toBe("false");
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("marks a pending frame rate, disables every row and settles on the answer", async () => {
+  const ui = setup();
+  try {
+    await ui.render({
+      fields: true,
+      onChangeField: () => {},
+      settings: { ...settings, pendingMaxFPS: 120 },
+      busy: true,
+    });
+    expect(ui.buttons().every((button) => button.disabled)).toBe(true);
+    expect(
+      [...ui.container.querySelectorAll("[role='progressbar']")].map((node) =>
+        node.getAttribute("aria-label"),
+      ),
+    ).toEqual(["Changing quality", "Waiting for the Mac"]);
+    expect(ui.button("120 fps")!.querySelector("[role='progressbar']")).not.toBeNull();
+    expect(ui.button("60 fps")!.querySelector("[role='progressbar']")).toBeNull();
+    expect(ui.button("120 fps")!.getAttribute("aria-busy")).toBe("true");
+
+    // The Mac's answer pins 120: the wait clears and the row is selected.
+    await ui.render({
+      fields: true,
+      onChangeField: () => {},
+      settings: { ...settings, maxFPS: 120, pinnedMaxFPS: 120 },
+    });
+    expect(ui.button("120 fps")!.getAttribute("aria-selected")).toBe("true");
+    expect(ui.container.querySelectorAll("[role='progressbar']")).toHaveLength(0);
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("locks the rows on a pending readback even before busy arrives", async () => {
+  const ui = setup();
+  try {
+    await ui.render({
+      fields: true,
+      onChangeField: () => {},
+      settings: { ...settings, pendingCaptureScale: 1 },
+      busy: false,
+    });
+    expect(ui.buttons().every((button) => button.disabled)).toBe(true);
+    expect(
+      [...ui.container.querySelectorAll("[role='progressbar']")].map((node) =>
+        node.getAttribute("aria-label"),
+      ),
+    ).toEqual(["Waiting for the Mac"]);
+    expect(ui.button("Standard")!.querySelector("[role='progressbar']")).not.toBeNull();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("never marks a row the Mac stopped offering as selected", async () => {
+  const ui = setup();
+  try {
+    await ui.render({
+      fields: true,
+      onChangeField: () => {},
+      settings: {
+        ...settings,
+        maxFPS: 90,
+        pinnedMaxFPS: 90,
+        maxFPSChoices: [60, 120],
+      },
+    });
+    expect(ui.button("Auto. The Mac's now: 90 fps")!.getAttribute("aria-selected")).toBe("true");
+    expect(ui.button("90 fps, not offered")!.getAttribute("aria-selected")).toBe("false");
   } finally {
     await ui.dispose();
   }
