@@ -5,6 +5,12 @@ Galaxy. No input is injected: `adb shell input` is never used, because the
 question is how the real touch stream is drawn, not how a synthetic one is.
 Nothing here changes the Mac's stream rate.
 
+The scripted version of this protocol is
+[appshare-pinch-acceptance.md](appshare-pinch-acceptance.md)
+(`scripts/pinch-capture.sh` + `scripts/pinch-analyze.py`): it captures
+before/after around the gesture and scores the result, without resetting
+stats or clearing logcat.
+
 ## Before you start
 
 - A build with the live mirror path on (`AppShareMirrorLiveEnabled`), Mac and
