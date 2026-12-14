@@ -2068,6 +2068,27 @@ it("holds the switch through a pinch, from either base", async () => {
   await act(async () => ui.emitViewport({ ...fit, zoom: 1.2, isFit: false, isCover: false }));
   expect(checked(ui, "Fit screen")).toBe("false");
   expect(checked(ui, "Fill")).toBe("true");
+  // The share ends and a new screen share starts at the cover: the old hold
+  // must not keep the switch on Fit.
+  await act(async () =>
+    ui.emitViewport({
+      ...fit,
+      pictureReady: false,
+      picture: { width: 0, height: 0 },
+      isFit: false,
+      gesture: "idle",
+    }),
+  );
+  await act(async () =>
+    ui.emitViewport({
+      ...fit,
+      picture: { width: 1200, height: 800 },
+      zoom: 2.5,
+      isFit: false,
+      isCover: true,
+    }),
+  );
+  expect(checked(ui, "Fill")).toBe("true");
 });
 
 it("reopens the Display card without duplicating the switch or losing its selection", async () => {

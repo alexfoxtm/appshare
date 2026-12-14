@@ -10,7 +10,15 @@ import {
 
 /** One viewport of a sequence; zoom and cover move, the base reading does not. */
 function reading(over: Partial<ZoomSwitchReading> = {}): ZoomSwitchReading {
-  return { zoom: 1, coverZoom: 2, isFit: true, isCover: false, gesture: "idle", ...over };
+  return {
+    zoom: 1,
+    coverZoom: 2,
+    isFit: true,
+    isCover: false,
+    gesture: "idle",
+    picture: { width: 900, height: 600 },
+    ...over,
+  };
 }
 
 function run(
@@ -34,7 +42,7 @@ test("a pinch from Fit never flips the switch, even past the cover", () => {
 });
 
 test("a pinch from Fill stays Fill", () => {
-  const filled = chooseZoomSwitchMode("fill");
+  const filled = chooseZoomSwitchMode(initialZoomSwitchState, "fill");
   const pinch = [
     reading({ zoom: 2, isFit: false, isCover: true }),
     reading({ zoom: 3, isFit: false, isCover: true, gesture: "pinching" }),
@@ -60,21 +68,52 @@ test("a gesture never decides the base, whichever way it moves", () => {
       reading({ zoom: 1.2, isFit: false, isCover: false, gesture: "pinching" }),
       reading({ zoom: 1.2, isFit: false, isCover: false }),
     ],
-    chooseZoomSwitchMode("fill"),
+    chooseZoomSwitchMode(initialZoomSwitchState, "fill"),
   );
   expect(fromFill.mode).toBe("fill");
 });
 
-test("choosing a mode on the switch replaces the held one", () => {
-  const pinched = run([
+test("a mid-pinch cover reading does not select Fill", () => {
+  const state = run([reading({ zoom: 2.4, isFit: false, isCover: true, gesture: "pinching" })]);
+  expect(state.mode).toBe("fit");
+  expect(state.held).toBe(true);
+});
+
+test("choosing a mode replaces a held one", () => {
+  const held = run([
     reading({ zoom: 1, isFit: true }),
     reading({ zoom: 2.6, isFit: false, gesture: "pinching" }),
+    reading({ zoom: 2.6, isFit: false }),
   ]);
-  expect(pinched.mode).toBe("fit");
-  expect(
-    run([reading({ zoom: 2, isFit: false, isCover: true })], chooseZoomSwitchMode("fill")).mode,
-  ).toBe("fill");
-  expect(run([reading({ zoom: 1, isFit: true })], chooseZoomSwitchMode("fit")).mode).toBe("fit");
+  expect(held).toMatchObject({ mode: "fit", held: true });
+  // A broken choose that only returned Fit would pass a mode-only check.
+  expect(chooseZoomSwitchMode(held, "fit")).toMatchObject({ mode: "fit", held: false });
+  expect(chooseZoomSwitchMode(held, "fill")).toMatchObject({ mode: "fill", held: false });
+});
+
+test("a new share drops the hold and reads its own base", () => {
+  const held = run([
+    reading({ zoom: 1, isFit: true }),
+    reading({ zoom: 2.6, isFit: false, gesture: "pinching" }),
+    reading({ zoom: 2.6, isFit: false }),
+  ]);
+  expect(held.held).toBe(true);
+  // The share ends: the viewport goes empty.
+  const empty = run(
+    [reading({ picture: { width: 0, height: 0 }, zoom: 1, isFit: false, isCover: false })],
+    held,
+  );
+  expect(empty.held).toBe(false);
+  // A new screen share starts at the cover: the switch follows it.
+  const cover = run([reading({ zoom: 2, isFit: false, isCover: true })], empty);
+  expect(cover.mode).toBe("fill");
+  // A new picture without an empty reading in between also drops the hold.
+  const next = run(
+    [reading({ picture: { width: 1440, height: 900 }, isFit: false, isCover: false })],
+    held,
+  );
+  expect(next.held).toBe(false);
+  expect(next.mode).toBe("fit");
 });
 
 test("between gestures the native base reading decides", () => {

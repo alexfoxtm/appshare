@@ -234,6 +234,22 @@ describe("behaviour checks (pure)", () => {
     expect(viewportOf(pinchedFromFill).isCover).toBe(true);
     expect(viewportOf(applyPinchEnd(pinchedFromFill)).isCover).toBe(true);
 
+    // The base is the floor: pulling in, a command or a settle never goes
+    // under the cover, so Fill never reports Fit and Fill together.
+    const pulledIn = applyPinchStep(applyPinchBegin(filled),
+      { x: 100, y: 200 }, { x: 100, y: 200 }, 0.25);
+    expect(viewportOf(pulledIn).zoom).toBe(cover);
+    expect(viewportOf(applyPinchEnd(pulledIn)))
+      .toMatchObject({ zoom: cover, isFit: false, isCover: true });
+    expect(viewportOf(applySetZoom(filled, 0.5)).zoom).toBe(cover);
+    expect(viewportOf(applyZoomBy(filled, 0.5)).zoom).toBe(cover);
+
+    // Fill keeps the anchored pan; Fit recentres.
+    const panned = applyPinchStep(applyPinchBegin(fit),
+      { x: 100, y: 200 }, { x: 100, y: 200 }, 3);
+    expect(viewportOf(panned).pan.x).toBeGreaterThan(0);
+    expect(viewportOf(applyFill(panned)).pan.x).toBeGreaterThan(0);
+
     expect(viewportOf(applyFit(filled)).isCover).toBe(false);
   });
 
@@ -250,6 +266,14 @@ describe("behaviour checks (pure)", () => {
     const turnedView = viewportOf(turned);
     expect(turnedView.zoom).toBe(turnedView.coverZoom);
     expect(turnedView.isCover).toBe(true);
+    // A Fit zoom sitting exactly on the old cover also retargets: the port's
+    // order is zoom 1 first, then the old-cover retarget, whatever the base.
+    const fitAtCover = applySetZoom(
+      applyFirstFrame(initialMirrorViewState(pane), picture, "screen"), cover);
+    const fitTurned = viewportOf(
+      applyGeometryChange(fitAtCover, { pane: { width: 760, height: 340 } }));
+    expect(fitTurned.zoom).toBe(fitTurned.coverZoom);
+    expect(fitTurned.isCover).toBe(false);
     // Matching shapes at zoom 1: Fit is the base, so turning to different
     // shapes must not invent a Fill.
     const same = { width: 1376, height: 944 };
