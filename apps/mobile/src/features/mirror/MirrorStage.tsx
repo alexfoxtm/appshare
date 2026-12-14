@@ -63,8 +63,8 @@ import {
   MirrorControlHandle,
 } from "./MirrorControlCapsule";
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
-import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
-import { zoomPanelMinHeight, ZoomControls, type ZoomTrigger } from "./ZoomControls";
+import { MirrorZoomSwitch } from "./MirrorZoomSwitch";
+import type { MirrorZoomMode } from "./mirrorZoomMode.ts";
 import { useMirrorKeyboardLift } from "./useMirrorKeyboardLift";
 import {
   autoTuckAllowed,
@@ -132,9 +132,6 @@ function useScreenReaderEnabled() {
   }, []);
   return enabled;
 }
-
-/** One mount of the local zoom options, from open to close. */
-type ZoomOpening = { readonly id: number; readonly mountKey: string };
 
 export function MirrorStage(props: {
   readonly macId: string;
@@ -210,31 +207,6 @@ export function MirrorStage(props: {
   /** Set synchronously on a successful owned disconnect: the one navigation
       that follows must not re-confirm, even before React updates. */
   const leavingRef = useRef(false);
-  /**
-   * The local zoom options are one opening. Every press is bound to the record
-   * it drew, so a callback from a removed or replaced panel cannot act on its
-   * successor, and the chrome hold is derived from whether that opening is
-   * actually drawable rather than from a flag that can outlive it.
-   */
-  const [zoomOptions, setZoomOptions] = useState<ZoomOpening | null>(null);
-  const zoomOptionsRef = useRef<ZoomOpening | null>(null);
-  const zoomOptionsSeq = useRef(0);
-  /**
-   * The trigger mounted now: its identity fences a press that outlived the
-   * control that drew it, and its enabled flag is read at delivery.
-   */
-  const zoomTriggerRef = useRef<ZoomTrigger | null>(null);
-  const onZoomTrigger = useCallback((trigger: ZoomTrigger | null) => {
-    zoomTriggerRef.current = trigger;
-  }, []);
-  /** Delivery-time mount identity, drawability and space for queued presses. */
-  const zoomGateRef = useRef({ key: "", drawable: false, fits: true });
-  const closeZoomOptions = useCallback((opening?: ZoomOpening) => {
-    const current = zoomOptionsRef.current;
-    if (current === null || (opening !== undefined && current !== opening)) return;
-    zoomOptionsRef.current = null;
-    setZoomOptions(null);
-  }, []);
 
   /**
    * The opening loses authority without a person dismissal: a blur, AppState
@@ -256,9 +228,8 @@ export function MirrorStage(props: {
     () =>
       props.subscribeToRouteInactive(() => {
         retireOpening();
-        closeZoomOptions();
       }),
-    [props.subscribeToRouteInactive, retireOpening, closeZoomOptions],
+    [props.subscribeToRouteInactive, retireOpening],
   );
 
   const layout = useMemo(
@@ -344,23 +315,6 @@ export function MirrorStage(props: {
           },
         }
       : undefined;
-  /**
-   * The floating controls share one bounded column above the bottom anchor.
-   * It never reaches past the safe top, so a 320-high pane with a 230 keyboard
-   * still scrolls to every action.
-   */
-  const floatingControlsMaxHeight = Math.max(
-    0,
-    height - Math.max(insets.top, 0) - layout.capsule.bottom,
-  );
-  // The capsule owns its row now; the zoom panel shares that bounded pane.
-  const zoomSpace =
-    layout.capsule.mode === "floating"
-      ? Math.max(0, floatingControlsMaxHeight - capsuleHeight - 8)
-      : undefined;
-  const footnote = useScaledTextRole("footnote");
-  const zoomFits =
-    zoomSpace === undefined || zoomSpace >= zoomPanelMinHeight(footnote.lineHeight, fontScale);
   const toolbarMaxWidth =
     layout.capsule.mode === "docked" && layout.deck !== null
       ? Math.max(0, Math.min(layout.capsule.maxWidth, layout.deck.controlsRect.width))
@@ -478,17 +432,12 @@ export function MirrorStage(props: {
   // A column too short for one chip would replace the handle with nothing.
   const showCapsule = drawCompactSheet || (chrome.visible && (!tucked || tuckUsable));
   /**
-   * One gate for the pill, the card, the hold and every press: a picture that
-   * can act, no Display card in the same slot, no open window chooser whose
-   * waiting screen already owns the pane, a linked native view, and enough
-   * room for a usable card. No trigger is drawn when the card it advertises
-   * cannot open.
+   * One gate for the switch and every press: a picture that can act, no
+   * Display card in the same slot, no open window chooser whose waiting screen
+   * already owns the pane, and a linked native view.
    */
   const zoomDrawable =
-    showPicture && !popoverOpen && !waitingForWindow && MirrorView !== null && zoomFits;
-  const drawnZoomOptions =
-    zoomOptions !== null && zoomOptions.mountKey === zoom.key && zoomFits ? zoomOptions : null;
-  const zoomOptionsVisible = drawnZoomOptions !== null && zoomDrawable && chrome.visible;
+    showPicture && !popoverOpen && !waitingForWindow && MirrorView !== null && zoom.mounted;
 
   /** The gates the pure tuck policy reads; a ref keeps hold callbacks current. */
   const chromeEnv = useMemo<ChromeEnv>(
@@ -622,7 +571,6 @@ export function MirrorStage(props: {
       openingRef.current = null;
       pendingFocusRef.current = null;
       setPopoverOpen(false);
-      closeZoomOptions();
       return;
     }
     if (
@@ -632,7 +580,7 @@ export function MirrorStage(props: {
     ) {
       retireOpening();
     }
-  }, [actionable, connectionOwner, session.generation, retireOpening, closeZoomOptions]);
+  }, [actionable, connectionOwner, session.generation, retireOpening]);
 
   // The tuck policy is pure; these effects only mirror the hold sources React
   // and native already own. A hold keeps the chrome up, and the last release
@@ -672,32 +620,6 @@ export function MirrorStage(props: {
       now: Date.now(),
     });
   }, [keyboardVisible]);
-
-  // The open zoom options are chrome too: the panel is drawn in the capsule's
-  // slot, so it holds the capsule up only while that opening is actually
-  // drawable. A stale opening releases instead of reappearing on dismissal.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the drawable opening is the hold source
-  useEffect(() => {
-    dispatchChrome({
-      event: { type: "hold", key: "zoom", on: zoomOptionsVisible },
-      env: chromeEnvRef.current,
-      now: Date.now(),
-    });
-  }, [zoomOptionsVisible]);
-
-  // Before paint: an opening that can no longer be drawn is retired, so no
-  // invisible card keeps a hold and no late callback can act for it.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retires the exact opening the render can no longer draw
-  useLayoutEffect(() => {
-    if (zoomOptionsRef.current !== null && !zoomOptionsVisible) closeZoomOptions();
-  }, [zoomOptionsVisible, closeZoomOptions]);
-
-  // Delivery-time gate for queued presses: the mount that drew them, the
-  // drawable slot and the space they need, read after commit.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- queued presses must see the committed gates
-  useLayoutEffect(() => {
-    zoomGateRef.current = { key: zoom.key, drawable: zoomDrawable, fits: zoomFits };
-  }, [zoom.key, zoomDrawable, zoomFits]);
 
   // A newly drawn or advanced consent surface refreshes the tuck wait; focused
   // actions hold it through the capsule's own chrome hold.
@@ -930,8 +852,9 @@ export function MirrorStage(props: {
 
   // The capsule shortcut keeps the conservative R1 policy (labels shown,
   // normal type scale) AND must prove from this pane's own width that the
-  // extra control does not crowd Disconnect, Display or Fit. The model is the
-  // single stage decision, so a test covers the policy, not just arithmetic.
+  // extra control does not crowd Disconnect, Display or the zoom switch. The
+  // model is the single stage decision, so a test covers the policy, not just
+  // arithmetic.
   const spacesOwnership = session.sources.screen.spacesOwnership;
   const canSelectSpaces =
     session.sources.screen.canSelectSpaces === true &&
@@ -946,7 +869,7 @@ export function MirrorStage(props: {
       availableWidth: layout.capsule.maxWidth,
       labels: layout.capsule.labels,
       fontScale,
-      fitAvailable: showFit,
+      zoomSwitch: zoomDrawable,
     }) ?? undefined;
   const capsuleSpacesControl =
     capsuleSpaces === undefined
@@ -955,7 +878,7 @@ export function MirrorStage(props: {
           ...capsuleSpaces,
           onOpen: () => {
             interact();
-            if (openPopover()) closeZoomOptions();
+            openPopover();
           },
         };
 
@@ -996,75 +919,34 @@ export function MirrorStage(props: {
       closePopover(decision.close);
       return;
     }
-    // Only an opening that was actually admitted owns the shared slot. A
-    // stale or unreachable toggle leaves the zoom options exactly as they are.
-    if (decision.open && openPopover()) closeZoomOptions();
+    // Only an opening that was actually admitted owns the shared slot.
+    if (decision.open) openPopover();
   };
 
   /**
-   * The Zoom pill toggles its own opening. The stage's chrome hold keeps it
-   * drawn while open; Display, a remount, a lost picture or a pane that cannot
-   * fit usable targets retires it instead of stacking two surfaces.
-   *
-   * The press acts only as the trigger instance that drew it, in the open
-   * state it was drawn in, still mounted and (to open) enabled; a callback
-   * that outlived its control is a no-op.
+   * One switch press. Fit returns to the whole picture, Fill grows to cover;
+   * the hook re-checks the mount, ownership and route at delivery, so a press
+   * retained past a remount is a no-op rather than a command on its successor.
    */
-  const toggleZoomOptions = (trigger: object, wasOpen: boolean) => {
-    const liveTrigger = zoomTriggerRef.current;
-    if (liveTrigger === null || liveTrigger.token !== trigger) return;
-    if (wasOpen) {
-      // A Close press may only close the opening it was drawn with; a newer
-      // opening has a different record and is left alone.
-      if (drawnZoomOptions !== null) closeZoomOptions(drawnZoomOptions);
-      return;
-    }
-    // A collapsed press cannot act once the card opened, nor while disabled.
-    if (liveTrigger.open || !liveTrigger.enabled) return;
-    if (zoomOptionsRef.current !== null) return;
-    const gate = zoomGateRef.current;
-    // The press belongs to the mount and slot that drew it.
-    if (!gate.drawable || !gate.fits || gate.key !== zoom.key) return;
+  const selectZoomMode = (mode: MirrorZoomMode) => {
+    if (!props.isRouteActive()) return;
     interact();
-    const next = { id: ++zoomOptionsSeq.current, mountKey: zoom.key };
-    zoomOptionsRef.current = next;
-    setZoomOptions(next);
+    void zoom.run(mode);
   };
 
   /**
-   * A command is bound to the opening and mount that drew it. At delivery it
-   * runs only while that exact record is still current and drawable; a late
-   * press from a removed card is a no-op.
+   * One definition for both capsule placements: the Fit/Fill switch folds
+   * into the capsule row, so there is no second zoom surface to place. The
+   * Display card owns the same slot, so it hides the switch while open.
    */
-  const runZoomCommand = (action: "zoomIn" | "zoomOut" | "fit" | "fill") => {
-    const opening = drawnZoomOptions;
-    if (opening === null || zoomOptionsRef.current !== opening) return;
-    const gate = zoomGateRef.current;
-    if (!gate.drawable || gate.key !== opening.mountKey) return;
-    interact();
-    void zoom.run(action);
-  };
-
-  /**
-   * One definition for both capsule placements. Floating draws it above the
-   * capsule; docked draws it after the capsule so Disconnect stays first.
-   * The Display card owns the same slot, so it hides this pill while open.
-   */
-  const zoomControls = zoomDrawable ? (
-    <ZoomControls
-      open={drawnZoomOptions !== null}
-      embedded
-      maxWidth={toolbarMaxWidth}
-      maxHeight={zoomSpace}
-      percent={zoom.percent}
-      value={zoom.text}
-      canZoomIn={zoom.canZoomIn}
-      canZoomOut={zoom.canZoomOut}
-      fitAvailable={zoom.fitAvailable}
+  const zoomSwitch = zoomDrawable ? (
+    <MirrorZoomSwitch
+      mode={zoom.mode}
       fitLabel={zoom.fitLabel}
       fitHint={zoom.fitHint}
-      fillAvailable={zoom.fillAvailable}
+      fillHint={zoom.fillHint}
       disabled={session.acting || session.disconnecting || !zoom.available}
+      fillDisabled={zoom.mode !== "fill" && !zoom.fillAvailable}
       chrome={{
         hold: (key, on, owner) =>
           dispatchChrome({
@@ -1073,12 +955,7 @@ export function MirrorStage(props: {
             now: Date.now(),
           }),
       }}
-      onTrigger={onZoomTrigger}
-      onToggle={toggleZoomOptions}
-      onZoomIn={() => runZoomCommand("zoomIn")}
-      onZoomOut={() => runZoomCommand("zoomOut")}
-      onFit={() => runZoomCommand("fit")}
-      onFill={() => runZoomCommand("fill")}
+      onSelect={selectZoomMode}
     />
   ) : null;
 
@@ -1124,9 +1001,6 @@ export function MirrorStage(props: {
                 <MirrorControlCapsule
                   displayName={displayName}
                   macName={macName}
-                  fitAvailable={showFit}
-                  fitLabel={zoom.fitLabel}
-                  fitHint={zoom.fitHint}
                   fontScale={fontScale}
                   maxWidth={layout.capsule.maxWidth}
                   onHeight={onCapsuleHeight}
@@ -1144,13 +1018,9 @@ export function MirrorStage(props: {
                   spaces={capsuleSpacesControl}
                   keyboard={keyboardControl}
                   column={controlsColumn}
-                  zoomSlot={zoomControls ?? undefined}
+                  zoomSlot={zoomSwitch ?? undefined}
                   captureToken={session.captureToken}
                   onOpenDisplay={onOpenDisplay}
-                  onFit={() => {
-                    interact();
-                    void zoom.run("fit");
-                  }}
                   onDisconnected={exitAfterDisconnect}
                   onDisconnectError={setNotice}
                   disconnect={session.stopAndDisconnect}
@@ -1194,9 +1064,6 @@ export function MirrorStage(props: {
                 <MirrorControlCapsule
                   displayName={displayName}
                   macName={macName}
-                  fitAvailable={showFit}
-                  fitLabel={zoom.fitLabel}
-                  fitHint={zoom.fitHint}
                   fontScale={fontScale}
                   maxWidth={layout.capsule.maxWidth}
                   onHeight={onCapsuleHeight}
@@ -1214,13 +1081,9 @@ export function MirrorStage(props: {
                   spaces={capsuleSpacesControl}
                   keyboard={keyboardControl}
                   column={controlsColumn}
-                  zoomSlot={zoomControls ?? undefined}
+                  zoomSlot={zoomSwitch ?? undefined}
                   captureToken={session.captureToken}
                   onOpenDisplay={onOpenDisplay}
-                  onFit={() => {
-                    interact();
-                    void zoom.run("fit");
-                  }}
                   onDisconnected={exitAfterDisconnect}
                   onDisconnectError={setNotice}
                   disconnect={session.stopAndDisconnect}

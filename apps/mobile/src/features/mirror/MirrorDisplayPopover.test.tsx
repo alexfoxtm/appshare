@@ -68,6 +68,9 @@ const native = vi.hoisted(() => ({
   getConnectionState: vi.fn(),
   getSources: vi.fn<() => Promise<Sources>>(),
   getShareState: vi.fn<() => Promise<ShareState>>(),
+  fit: vi.fn(),
+  fill: vi.fn(),
+  zoomBy: vi.fn(),
   endRouteFocus: vi.fn(),
   stopSharingRoute: vi.fn<(owner: string) => Promise<void>>(),
   disconnectRoute: vi.fn<(owner: string) => Promise<void>>(),
@@ -113,8 +116,9 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
 vi.mock("expo", () => {
   // One stable DOM ref per stage ref: an inline ref would detach/attach every
   // commit and the zoom handle would remount in a loop.
-  const attached = new WeakMap<(node: unknown) => void, (node: unknown) => void>();
+  const attached = new WeakMap<object, (node: unknown) => void>();
   return {
+    Platform: { OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios" },
     requireNativeView:
       () =>
       (props: {
@@ -125,12 +129,21 @@ vi.mock("expo", () => {
         captured.viewport = props.onViewportChange
           ? (viewport) => props.onViewportChange!({ nativeEvent: viewport })
           : null;
-        let setRef: ((node: unknown) => void) | undefined;
         const ref = props.ref;
-        if (typeof ref === "function") {
+        let setRef: ((node: unknown) => void) | undefined;
+        if (ref) {
           setRef = attached.get(ref);
           if (!setRef) {
-            setRef = (node) => ref(node);
+            setRef = (node) => {
+              // The command handle is what the module's imperative ref calls.
+              const handle = node && {
+                fit: native.fit,
+                fill: native.fill,
+                zoomBy: native.zoomBy,
+              };
+              if (typeof ref === "function") ref(handle);
+              else (ref as RefObject<unknown>).current = handle;
+            };
             attached.set(ref, setRef);
           }
         }
@@ -830,7 +843,7 @@ const activeControl: Sources = {
   },
 };
 
-it("yields Keyboard and zoom to the Display card and tucks them together", async () => {
+it("yields Keyboard and the one zoom switch to the Display card and tucks them together", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(1_000);
   environment.screenReader = false;
@@ -843,44 +856,42 @@ it("yields Keyboard and zoom to the Display card and tucks them together", async
     await act(async () => ui.emit(activeControl));
     await act(async () => ui.emitViewport(viewport));
 
-    // Active control: one capsule toolbar carries Keyboard and the zoom trigger.
+    // Active control: one capsule toolbar carries Keyboard and the Fit/Fill switch.
     expect(ui.toolbars()).toHaveLength(1);
     expect(ui.button("Keyboard")).not.toBeNull();
-    expect(ui.button("Zoom")).not.toBeNull();
+    expect(ui.button("Fit screen")).not.toBeNull();
+    expect(ui.button("Fill")).not.toBeNull();
+    // Exactly one option is selected: this viewport is at cover.
+    expect(ui.button("Fill")?.getAttribute("aria-selected")).toBe("true");
+    expect(ui.button("Fit screen")?.getAttribute("aria-selected")).toBe("false");
 
-    // Open zoom: every command joins that same toolbar, no second surface.
-    await ui.press("Zoom");
-    const toolbar = ui.toolbars()[0]!;
-    for (const label of ["Zoom out", "Zoom in", "Fit screen", "Fill"]) {
-      expect(toolbar.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
-    }
-
-    // Open Display: its card takes the slot and retires Keyboard and zoom.
+    // Open Display: its card takes the slot and retires Keyboard and the switch.
     await ui.press("Open display options");
     expect(ui.button("Close display options")).not.toBeNull();
     expect(ui.button("Studio, selected")).not.toBeNull();
     expect(ui.button("Keyboard")).toBeNull();
-    expect(ui.button("Zoom")).toBeNull();
-    expect(ui.button("Close zoom options")).toBeNull();
+    expect(ui.button("Fit screen")).toBeNull();
+    expect(ui.button("Fill")).toBeNull();
 
-    // Close it: both controls return to the capsule.
+    // Close it: both controls return to the capsule, once each.
     await ui.press("Close display options");
     expect(ui.button("Close display options")).toBeNull();
     expect(ui.button("Keyboard")).not.toBeNull();
-    expect(ui.button("Zoom")).not.toBeNull();
+    expect(ui.container.querySelectorAll('[aria-label="Fit screen"]')).toHaveLength(1);
+    expect(ui.container.querySelectorAll('[aria-label="Fill"]')).toHaveLength(1);
 
-    // Idle: the capsule tucks to the grip, taking Keyboard and zoom with it.
+    // Idle: the capsule tucks to the grip, taking Keyboard and the switch with it.
     await act(async () => vi.advanceTimersByTime(5_000));
     expect(ui.button("Show controls")).not.toBeNull();
     expect(ui.toolbars()).toHaveLength(0);
     expect(ui.button("Keyboard")).toBeNull();
-    expect(ui.button("Zoom")).toBeNull();
+    expect(ui.button("Fit screen")).toBeNull();
 
     // The grip brings the whole capsule back together.
     await ui.press("Show controls");
     expect(ui.toolbars()).toHaveLength(1);
     expect(ui.button("Keyboard")).not.toBeNull();
-    expect(ui.button("Zoom")).not.toBeNull();
+    expect(ui.button("Fit screen")).not.toBeNull();
   } finally {
     environment.screenReader = true;
     vi.useRealTimers();
@@ -1181,4 +1192,163 @@ it("keeps the rail slot and the Display card above the software keyboard", async
     keyboard.visible = false;
     keyboard.height = 0;
   }
+});
+
+/** Bring a mounted stage to a live picture and one viewport report. */
+async function showPicture(ui: Awaited<ReturnType<typeof openPopover>>, next: Viewport = viewport) {
+  await act(async () => ui.emit(screens));
+  await act(async () => ui.share(sharing));
+  await act(async () => ui.emitViewport(next));
+}
+
+const selected = (ui: Awaited<ReturnType<typeof openPopover>>, label: string) =>
+  ui.button(label)?.getAttribute("aria-selected");
+
+it("keeps one Fit/Fill switch on the Fold's inner side in book posture", async () => {
+  await using ui = await openPopover({
+    openDisplay: false,
+    window: { width: 673, height: 841 },
+    insets: { top: 32, bottom: 20, left: 0, right: 0 },
+    posture: {
+      orientation: "vertical",
+      bent: true,
+      rect: { x: 336, y: 0, width: 7, height: 841 },
+    },
+  });
+  await showPicture(ui);
+  expect(ui.container.querySelectorAll('[aria-label="Fit screen"]')).toHaveLength(1);
+  expect(ui.container.querySelectorAll('[aria-label="Fill"]')).toHaveLength(1);
+  expect(ui.container.querySelectorAll('[aria-selected="true"]')).toHaveLength(1);
+  const controls = ui.controls()!;
+  const x = Number.parseFloat(controls.style.left || "0");
+  const width = Number.parseFloat(controls.style.width || "0");
+  // The crease is x336-343: the whole group stays on one side of it.
+  expect(x + width <= 336 || x >= 343).toBe(true);
+});
+
+it("keeps the switch, Display and Disconnect together on an external display", async () => {
+  for (const window of [
+    { width: 768, height: 1024 },
+    { width: 1024, height: 768 },
+  ]) {
+    await using ui = await openPopover({
+      openDisplay: false,
+      window,
+      insets: { top: 24, bottom: 20, left: 0, right: 0 },
+    });
+    await showPicture(ui, { ...viewport, pane: { width: window.width, height: 600 } });
+    const toolbar = ui.toolbars()[0]!;
+    // One group: never a wide panel holding only Disconnect.
+    for (const label of ["Open display options", "Fit screen", "Fill", "Disconnect"]) {
+      expect(
+        toolbar.querySelector(`[aria-label="${label}"]`),
+        `${window.width} ${label}`,
+      ).not.toBeNull();
+    }
+    expect(ui.container.querySelectorAll('[aria-selected="true"]')).toHaveLength(1);
+    expect(selected(ui, "Fill")).toBe("true");
+  }
+});
+
+it("keeps the switch, Keyboard and Disconnect above an open keyboard", async () => {
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using ui = await openPopover({
+      window: { width: 673, height: 841 },
+      insets: { top: 32, bottom: 20, left: 0, right: 0 },
+    });
+    // The display start asks for control, so the Keyboard/Hide switch exists.
+    await act(async () => ui.emit(screens));
+    await ui.press("Studio");
+    await ui.press("Close display options");
+    await act(async () => ui.share(sharing));
+    await act(async () => ui.emit(activeControl));
+    await act(async () => ui.emitViewport(viewport));
+    const controls = ui.controls()!;
+    const top = Number.parseFloat(controls.style.top || "0");
+    const height = Number.parseFloat(controls.style.maxHeight || "0");
+    const ride = Number.parseFloat(
+      /translateY\((-?[\d.]+)px\)/.exec(controls.style.transform)?.[1] ?? "0",
+    );
+    // The visible rail, not its keyboard-free animation origin.
+    expect(top + ride + height).toBeLessThanOrEqual(841 - 300);
+    expect(ui.button("Fit screen")).not.toBeNull();
+    expect(ui.button("Keyboard")).not.toBeNull();
+    expect(ui.button("Disconnect")?.disabled).toBe(false);
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
+});
+
+it("moves the one selection when the picture's aspect ratio changes", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  const wide = { ...viewport, zoom: 1.5, coverZoom: 1.923, maxZoom: 9.615 };
+  await showPicture(ui, wide);
+  // Wide picture: the pane is still letterboxed at 1.5, so Fit is selected.
+  expect(selected(ui, "Fit screen")).toBe("true");
+  expect(selected(ui, "Fill")).toBe("false");
+  // A tall picture covers the same pane at the same zoom: Fill takes over.
+  await act(async () =>
+    ui.emitViewport({
+      ...wide,
+      picture: { width: 600, height: 900 },
+      fitted: { width: 333, height: 500 },
+      coverZoom: 1.169,
+      maxZoom: 5.845,
+    }),
+  );
+  expect(selected(ui, "Fit screen")).toBe("false");
+  expect(selected(ui, "Fill")).toBe("true");
+  expect(ui.container.querySelectorAll('[aria-selected="true"]')).toHaveLength(1);
+});
+
+it("reopens the Display card without duplicating the switch or losing its selection", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await showPicture(ui);
+  await ui.press("Open display options");
+  expect(ui.button("Fit screen")).toBeNull();
+  expect(ui.button("Fill")).toBeNull();
+  await ui.press("Close display options");
+  expect(ui.container.querySelectorAll('[aria-label="Fit screen"]')).toHaveLength(1);
+  expect(ui.container.querySelectorAll('[aria-label="Fill"]')).toHaveLength(1);
+  expect(selected(ui, "Fill")).toBe("true");
+});
+
+it("names Fit for the shared window and keeps one selection", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await act(async () => ui.emit(screens));
+  await act(async () => ui.share(approved));
+  await act(async () => ui.emitViewport({ ...viewport, zoom: 1, isFit: true, isCover: false }));
+  expect(ui.button("Fit window")).not.toBeNull();
+  expect(ui.button("Fit screen")).toBeNull();
+  expect(ui.container.querySelectorAll('[aria-selected="true"]')).toHaveLength(1);
+});
+
+it("runs Fit and Fill from the one switch on the mounted picture", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  // Android's view commands take no options object; iOS keeps { animated }.
+  const commandArgs = process.env.T3_MOBILE_TEST_PLATFORM === "android" ? [] : [{ animated: true }];
+  const fitted = {
+    ...viewport,
+    zoom: 1,
+    isFit: true,
+    isCover: false,
+    fitAvailable: false,
+  };
+  await showPicture(ui, fitted);
+  native.fit.mockResolvedValue(fitted);
+  // Already whole: Fit is selected and repeats no native command.
+  expect(selected(ui, "Fit screen")).toBe("true");
+  await ui.press("Fit screen");
+  expect(native.fit).not.toHaveBeenCalled();
+  native.fill.mockResolvedValue({ ...viewport, zoom: 2, isFit: false, isCover: true });
+  await ui.press("Fill");
+  expect(native.fill).toHaveBeenCalledExactlyOnceWith(...commandArgs);
+  expect(selected(ui, "Fill")).toBe("true");
+  native.fit.mockResolvedValue(fitted);
+  await ui.press("Fit screen");
+  expect(native.fit).toHaveBeenCalledExactlyOnceWith(...commandArgs);
+  expect(selected(ui, "Fit screen")).toBe("true");
 });

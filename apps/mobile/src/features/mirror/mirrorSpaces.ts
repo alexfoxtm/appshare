@@ -203,11 +203,10 @@ export const CAPSULE_SIDE_PADDING = 24;
 export const CAPSULE_GAP = 8;
 export const CAPSULE_DISPLAY_CHIP = 72;
 export const CAPSULE_DISPLAY_NAME = 128;
-export const CAPSULE_FIT_CHIP = 56;
 /** Keyboard switch (icon, gap, word, px-4), present only while control is active. */
 export const CAPSULE_KEYBOARD_CHIP = 124;
-/** Collapsed zoom expander chip (icon, gap, word, px-3). */
-export const CAPSULE_ZOOM_CHIP = 84;
+/** The compact Fit/Fill switch: two short segments, their padding and the track. */
+export const CAPSULE_ZOOM_SWITCH = 112;
 export const CAPSULE_DIVIDER = 1;
 export const CAPSULE_DISCONNECT_CHIP = 124;
 export const CAPSULE_DISCONNECT_LEAD = 8;
@@ -216,23 +215,23 @@ export const MIRROR_SPACES_SHORTCUT_WIDTH = 48;
 
 /**
  * Whether the shortcut provably fits the capsule's own pane width beside
- * Display, Fit and Disconnect; a one-desktop offer never qualifies.
+ * Display, the zoom switch and Disconnect; a one-desktop offer never qualifies.
  */
 export function spacesShortcutFits(input: {
   /** The capsule's own pane width: book side, tabletop deck or floating cap. */
   readonly availableWidth: number;
   readonly labels: boolean;
-  readonly fitAvailable: boolean;
+  readonly zoomSwitch: boolean;
   readonly spaceCount: number;
 }): boolean {
   if (input.spaceCount < 2) return false;
-  const controls = input.fitAvailable ? 5 : 4; // display, spaces, [fit], divider, disconnect
+  const controls = input.zoomSwitch ? 5 : 4; // display, spaces, [zoom], divider, disconnect
   const required =
     CAPSULE_SIDE_PADDING +
     CAPSULE_DISPLAY_CHIP +
     (input.labels ? CAPSULE_DISPLAY_NAME : 0) +
     MIRROR_SPACES_SHORTCUT_WIDTH +
-    (input.fitAvailable ? CAPSULE_FIT_CHIP : 0) +
+    (input.zoomSwitch ? CAPSULE_ZOOM_SWITCH : 0) +
     CAPSULE_DIVIDER +
     CAPSULE_DISCONNECT_CHIP +
     CAPSULE_DISCONNECT_LEAD +
@@ -255,7 +254,7 @@ export function capsuleSpacesModel(input: {
   readonly availableWidth: number;
   readonly labels: boolean;
   readonly fontScale: number;
-  readonly fitAvailable: boolean;
+  readonly zoomSwitch: boolean;
 }): { readonly current: number; readonly count: number } | null {
   if (!input.receiver) return null;
   if (!input.labels || input.fontScale >= 1.5) return null;
@@ -266,7 +265,7 @@ export function capsuleSpacesModel(input: {
     !spacesShortcutFits({
       availableWidth: input.availableWidth,
       labels: input.labels,
-      fitAvailable: input.fitAvailable,
+      zoomSwitch: input.zoomSwitch,
       spaceCount: offer.ids.length,
     })
   ) {

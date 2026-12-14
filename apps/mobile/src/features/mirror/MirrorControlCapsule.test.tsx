@@ -101,7 +101,7 @@ vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
 }));
 
 import { MirrorControlCapsule, MirrorControlHandle } from "./MirrorControlCapsule";
-import { ZoomControls } from "./ZoomControls";
+import { MirrorZoomSwitch } from "./MirrorZoomSwitch";
 
 function setup(platform: "ios" | "android", glassAvailable = true) {
   native.platform.OS = platform;
@@ -121,9 +121,6 @@ function setup(platform: "ios" | "android", glassAvailable = true) {
           <MirrorControlCapsule
             displayName="Display 1"
             macName={null}
-            fitAvailable
-            fitLabel="Fit screen"
-            fitHint="Shows the whole picture"
             fontScale={1}
             maxWidth={328}
             acting={false}
@@ -132,7 +129,6 @@ function setup(platform: "ios" | "android", glassAvailable = true) {
               throw new Error("unexpected ownership capture");
             }}
             onOpenDisplay={noop}
-            onFit={noop}
             onDisconnected={noop}
             onDisconnectError={noop}
             disconnect={async () => null}
@@ -210,36 +206,26 @@ test("folds keyboard and zoom into the single toolbar", async () => {
   }
 });
 
-test("keeps the open zoom options inside the same toolbar", async () => {
+test("keeps the one Fit/Fill switch inside the same toolbar", async () => {
   const screen = setup("ios");
   const noop = () => {};
   try {
     await screen.mount({
       zoomSlot: (
-        <ZoomControls
-          open
-          embedded
-          maxWidth={328}
-          percent="100%"
-          canZoomIn
-          canZoomOut
-          fitAvailable
+        <MirrorZoomSwitch
+          mode="fit"
           fitLabel="Fit screen"
           fitHint="Shows the whole picture"
-          fillAvailable
+          fillHint="Fills the view with the picture"
           disabled={false}
-          onToggle={noop}
-          onZoomIn={noop}
-          onZoomOut={noop}
-          onFit={noop}
-          onFill={noop}
+          fillDisabled={false}
+          onSelect={noop}
         />
       ),
     });
     const toolbar = screen.toolbar();
-    for (const label of ["Zoom out", "Zoom in", "Fit screen", "Fill"]) {
-      expect(toolbar.querySelector(`button[aria-label="${label}"]`)).not.toBeNull();
-    }
+    expect(toolbar.querySelector('button[aria-label="Fit screen"]')).not.toBeNull();
+    expect(toolbar.querySelector('button[aria-label="Fill"]')).not.toBeNull();
   } finally {
     await screen.dispose();
   }

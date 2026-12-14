@@ -6,12 +6,12 @@
  * display. A window title is never used here.
  *
  * One width model: the capsule's actual pane width minus the parts the row
- * really shows (Display chip, Spaces when offered, Fit when available, the
- * divider, Disconnect's lead and word), reusing the same `CAPSULE_*`
- * estimates that gate the Spaces shortcut. The Display name takes what is
- * left, capped at the R1 token cap, so the row keeps one line at normal type
- * by shortening the name first and dropping it last. At AX1 type the name
- * drops: the policy the stage used to apply with `fontScale < 1.5`.
+ * really shows (Display chip, Spaces when offered, the Fit/Fill switch when
+ * drawn, the divider, Disconnect's lead and word), reusing the same
+ * `CAPSULE_*` estimates that gate the Spaces shortcut. The Display name takes
+ * what is left, capped at the R1 token cap, so the row keeps one line at
+ * normal type by shortening the name first and dropping it last. At AX1 type
+ * the name drops: the policy the stage used to apply with `fontScale < 1.5`.
  */
 
 import {
@@ -20,11 +20,10 @@ import {
   CAPSULE_DISPLAY_CHIP,
   CAPSULE_DISPLAY_NAME,
   CAPSULE_DIVIDER,
-  CAPSULE_FIT_CHIP,
   CAPSULE_GAP,
   CAPSULE_KEYBOARD_CHIP,
   CAPSULE_SIDE_PADDING,
-  CAPSULE_ZOOM_CHIP,
+  CAPSULE_ZOOM_SWITCH,
   MIRROR_SPACES_SHORTCUT_WIDTH,
 } from "./mirrorSpaces.ts";
 
@@ -42,15 +41,12 @@ const GLYPH_RATIO = 0.58;
 /** px-4 on the Fit and Disconnect chips. */
 const ACTION_PADDING = 16 * 2;
 
-/** Fit text at scale 1: the chip estimate minus its padding. */
-const FIT_TEXT = CAPSULE_FIT_CHIP - ACTION_PADDING;
-
 /** Disconnect word at scale 1: the chip estimate minus its padding. */
 const DISCONNECT_TEXT = CAPSULE_DISCONNECT_CHIP - ACTION_PADDING;
 
 /**
- * AX1. Past this scale the capsule keeps its state words (Fit, Disconnect)
- * and drops the Display name instead of squeezing them.
+ * AX1. Past this scale the capsule keeps its state words (Fit, Fill,
+ * Disconnect) and drops the Display name instead of squeezing them.
  */
 export const MIRROR_CAPSULE_LABEL_MAX_SCALE = 1.5;
 
@@ -62,42 +58,41 @@ function textWidth(text: string, scale: number): number {
 }
 
 /**
- * `capsuleIdentity({width, fontScale, name, fitAvailable, spaces})`: how much
- * of the shared name the Display chip shows in the capsule's actual width.
+ * `capsuleIdentity({width, fontScale, name, spaces, keyboard, zoomSwitch})`:
+ * how much of the shared name the Display chip shows in the capsule's actual
+ * width.
  *
  * - `full`: the whole name fits inside the token cap.
  * - `short`: the name is truncated to `nameMaxWidth`, the residual width.
  * - `icon`: no name; the chip keeps its symbol and chevron.
  *
  * The estimate reserves exactly the chips this row shows, so a phone with
- * Fit keeps a short name where it can and never forces Disconnect onto a
- * second row to do it.
+ * the zoom switch keeps a short name where it can and never forces
+ * Disconnect onto a second row to do it.
  */
 export function capsuleIdentity(input: {
   /** The capsule's own pane width: book side, tabletop deck or floating cap. */
   readonly width: number;
   readonly fontScale: number;
   readonly name: string;
-  readonly fitAvailable: boolean;
   readonly spaces: boolean;
   /** The Keyboard switch is in the row (control active). */
   readonly keyboard?: boolean;
-  /** The zoom expander replaces the direct Fit chip. */
-  readonly zoomToggle?: boolean;
+  /** The Fit/Fill switch is in the row. */
+  readonly zoomSwitch?: boolean;
 }): CapsuleIdentity {
   const scale = Math.max(1, input.fontScale);
   if (scale >= MIRROR_CAPSULE_LABEL_MAX_SCALE) return { mode: "icon", nameMaxWidth: null };
   const keyboard = input.keyboard === true;
-  const zoomToggle = input.zoomToggle === true;
-  const fit = !zoomToggle && input.fitAvailable;
-  const children = 3 + (input.spaces ? 1 : 0) + (keyboard ? 1 : 0) + (fit || zoomToggle ? 1 : 0);
+  const zoomSwitch = input.zoomSwitch === true;
+  const children = 3 + (input.spaces ? 1 : 0) + (keyboard ? 1 : 0) + (zoomSwitch ? 1 : 0);
   const fixed =
     CAPSULE_SIDE_PADDING +
     (children - 1) * CAPSULE_GAP +
     CAPSULE_DISPLAY_CHIP +
     (input.spaces ? MIRROR_SPACES_SHORTCUT_WIDTH : 0) +
     (keyboard ? CAPSULE_KEYBOARD_CHIP : 0) +
-    (zoomToggle ? CAPSULE_ZOOM_CHIP : fit ? ACTION_PADDING + FIT_TEXT * scale : 0) +
+    (zoomSwitch ? CAPSULE_ZOOM_SWITCH : 0) +
     CAPSULE_DIVIDER +
     CAPSULE_DISCONNECT_LEAD +
     ACTION_PADDING +
