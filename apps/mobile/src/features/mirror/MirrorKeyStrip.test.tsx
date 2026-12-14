@@ -17,6 +17,7 @@ import { createRoot } from "react-dom/client";
 import { expect, test, vi } from "vite-plus/test";
 
 vi.mock("react-native", () => ({
+  Platform: { OS: "ios", select: (options: { ios?: unknown }) => options.ios },
   View: ({
     children,
     accessibilityRole,
@@ -159,8 +160,8 @@ test("draws seven named keys in reading order that each send their exact HID usa
       "⏎",
     ]);
     for (const button of buttons) {
-      expect(button.getAttribute("data-target")).toContain("min-h-[44px]");
-      expect(button.getAttribute("data-target")).toContain("android:min-h-[48px]");
+      expect(button.getAttribute("data-target")).toContain("min-h-[36px]");
+      expect(button.getAttribute("data-target")).toContain("android:min-w-[48px]");
       act(() => button.click());
     }
     // One press, one exact usage: the existing HID key path's own numbers.

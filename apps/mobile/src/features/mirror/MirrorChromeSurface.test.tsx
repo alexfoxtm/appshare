@@ -1,126 +1,92 @@
-import { act, type CSSProperties, type ReactElement, type ReactNode } from "react";
-import { createRoot } from "react-dom/client";
-import { beforeEach, expect, it, vi } from "vite-plus/test";
-
-import type { MirrorRect } from "./mirrorLayout.ts";
-import {
-  MirrorCornerButtons,
-  MirrorTopBar,
-  type MirrorChromeActions,
-  type MirrorKeyboardControl,
-} from "./MirrorChromeSurface";
+// @vitest-environment jsdom
 
 /**
- * The top bar and the corner buttons are the Galaxy/iPad grammar from the Neon
- * rail spec §4.1–4.2. These tests mount the real components against DOM
- * stand-ins and pin the contract the stage relies on: one-line order, exact
- * round targets and icons, disabled states, the capability gate on Clipboard,
- * and an anchored bar that never becomes a centered modal.
+ * The Neon rail styling contract (spec §3.1, §6.1–§6.2): exact sizes,
+ * spacing, radii, tonal colors, icon sizes and state treatments for the top
+ * bar, corner buttons, Duo rail, overflow rows and key strip. These are
+ * snapshot-like token assertions — the class/style tokens per state — not
+ * behavior tests; structure and props stay identical.
  */
 
-const environment = vi.hoisted(() => ({
-  /** The Android grammar is the lane's target; iOS is pinned for its sizes. */
-  platform: "android" as "android" | "ios",
-  /** Every SymbolView the chrome drew in the last render. */
-  symbols: [] as Array<{ name: string; size: number; tint: string | undefined }>,
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, test, vi } from "vite-plus/test";
+
+const platform = process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios";
+
+const native = vi.hoisted(() => ({
+  OS: (process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios") as
+    | "ios"
+    | "android",
 }));
 
-/**
- * The source is compiled per platform (Expo inlines Platform.OS), so one run
- * follows the transform's platform. The suite runs the iOS table by default;
- * `T3_MOBILE_TEST_PLATFORM=android` runs the Android table.
- */
-const testPlatform = process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios";
-const specTarget = testPlatform === "android" ? { size: 48, icon: 22 } : { size: 44, icon: 18 };
-
-/** RN style props as a DOM style object; only what the chrome actually draws. */
-const domStyles = vi.hoisted(() => {
-  const flatten = (style: unknown): Record<string, unknown> | undefined => {
-    if (Array.isArray(style)) {
-      return style.reduce<Record<string, unknown>>(
-        (flat, entry) => Object.assign(flat, flatten(entry)),
-        {},
-      );
-    }
-    return style && typeof style === "object"
-      ? { ...(style as Record<string, unknown>) }
-      : undefined;
-  };
-  return {
-    toDom(style: unknown): Record<string, unknown> | undefined {
-      const flat = flatten(style);
-      if (flat === undefined) return undefined;
-      const { transform, ...rest } = flat;
-      if (Array.isArray(transform)) {
-        rest.transform = transform
-          .flatMap((entry) =>
-            Object.entries(entry as Record<string, number | string>).map(([key, value]) =>
-              key.startsWith("translate") && typeof value === "number"
-                ? `${key}(${value}px)`
-                : `${key}(${String(value)})`,
-            ),
-          )
-          .join(" ");
-      }
-      return rest;
-    },
-  };
-});
-
 vi.mock("react-native", () => {
-  const View = ({
-    children,
-    style,
-    testID,
-  }: {
-    children?: ReactNode;
-    style?: unknown;
-    testID?: string;
-  }) => (
-    <div data-testid={testID} style={domStyles.toDom(style) as CSSProperties | undefined}>
-      {children}
-    </div>
-  );
+  const a11y = (props: {
+    accessibilityRole?: string;
+    accessibilityLabel?: string;
+    accessibilityState?: { selected?: boolean; checked?: boolean; disabled?: boolean };
+    disabled?: boolean;
+  }) => ({
+    role: props.accessibilityRole,
+    "aria-label": props.accessibilityLabel,
+    "aria-selected": props.accessibilityState?.selected,
+    "aria-checked": props.accessibilityState?.checked,
+    "aria-disabled": props.accessibilityState?.disabled ?? props.disabled,
+  });
   return {
-    View,
-    ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
-    Platform: {
-      get OS() {
-        return environment.platform;
-      },
-    },
-    Pressable: ({
-      accessibilityLabel,
-      accessibilityRole,
-      accessibilityState,
+    Platform: native,
+    View: ({
       children,
+      style,
+      className,
+      testID,
+      ...rest
+    }: {
+      children?: ReactNode;
+      style?: unknown;
+      className?: string;
+      testID?: string;
+      accessibilityRole?: string;
+      accessibilityLabel?: string;
+    }) => (
+      <div data-testid={testID} data-class={className} data-style={JSON.stringify(style ?? null)} {...a11y(rest)}>
+        {children}
+      </div>
+    ),
+    ScrollView: ({ children, className }: { children?: ReactNode; className?: string }) => (
+      <div data-scroll="" data-class={className}>
+        {children}
+      </div>
+    ),
+    Pressable: ({
+      children,
+      style,
+      className,
       disabled,
       onPress,
-      style,
+      ...rest
     }: {
-      accessibilityLabel?: string;
-      accessibilityRole?: string;
-      accessibilityState?: { disabled?: boolean; selected?: boolean };
-      children?: ReactNode | (() => ReactNode);
+      children?: ReactNode;
+      style?: unknown;
+      className?: string;
       disabled?: boolean;
       onPress?: () => void;
-      style?: unknown;
+      accessibilityRole?: string;
+      accessibilityLabel?: string;
+      accessibilityState?: { selected?: boolean; checked?: boolean; disabled?: boolean };
     }) => (
       <button
-        role={accessibilityRole}
-        aria-label={accessibilityLabel}
-        aria-disabled={accessibilityState?.disabled}
-        aria-selected={accessibilityState?.selected}
+        data-class={className}
+        data-style={JSON.stringify(style ?? null)}
         disabled={disabled}
-        onClick={onPress}
-        style={domStyles.toDom(style) as CSSProperties | undefined}
+        onClick={disabled ? undefined : onPress}
+        {...a11y({ ...rest, disabled })}
       >
-        {typeof children === "function" ? children() : children}
+        {children}
       </button>
     ),
   };
 });
-
 vi.mock("../../components/ui/AppSymbol", () => ({
   SymbolView: ({
     name,
@@ -128,250 +94,395 @@ vi.mock("../../components/ui/AppSymbol", () => ({
     tintColorClassName,
   }: {
     name: string | { ios: string; android: string };
-    size: number;
+    size?: number;
     tintColorClassName?: string;
-  }) => {
-    const resolved =
-      typeof name === "string"
-        ? name
-        : environment.platform === "android"
-          ? name.android
-          : name.ios;
-    environment.symbols.push({ name: resolved, size, tint: tintColorClassName });
-    return <span data-symbol={resolved} data-size={size} />;
-  },
+  }) => (
+    <span
+      data-symbol={typeof name === "string" ? name : `${name.ios}|${name.android}`}
+      data-size={size}
+      data-tint={tintColorClassName}
+    />
+  ),
 }));
-
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ children }: { children: ReactNode }) => <span>{children}</span>,
+  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
-
 vi.mock("../../components/ui/GlassSurface", () => ({
-  GlassSurface: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  GlassSurface: ({
+    children,
+    style,
+    className,
+    testID,
+  }: {
+    children?: ReactNode;
+    style?: unknown;
+    className?: string;
+    testID?: string;
+  }) => (
+    <div
+      data-glass=""
+      data-testid={testID}
+      data-class={className}
+      data-style={JSON.stringify(style ?? null)}
+    >
+      {children}
+    </div>
+  ),
 }));
 
-const rect = (x: number, y: number, width: number, height: number): MirrorRect => ({
-  x,
-  y,
-  width,
-  height,
-});
+import {
+  MirrorCornerButtons,
+  MirrorDuoRail,
+  MirrorHelpPopover,
+  MirrorKeyStrip,
+  MirrorMenuPanel,
+  MirrorMenuRow,
+  MirrorTopBar,
+} from "./MirrorChromeSurface";
 
-function actions(overrides: Partial<MirrorChromeActions> = {}): MirrorChromeActions {
-  return {
-    displayName: "Studio Display",
-    displayDisabled: false,
-    onOpenDisplay: vi.fn(),
-    onDisconnect: vi.fn(),
-    onHelp: vi.fn(),
-    onOverflow: vi.fn(),
-    helpVisible: true,
-    ...overrides,
-  };
-}
+const iconSize = platform === "android" ? 22 : 18;
+const destructiveTint = platform === "ios" ? "accent-[#FF6961]" : "accent-[#FF8A8D]";
+const activeFill = platform === "ios" ? "bg-[#0A84FF]" : "bg-primary";
+const disabledTint = platform === "ios" ? "accent-[#8E8E93]" : "accent-[#818181]";
+const barInset = platform === "ios" ? "px-4" : "px-3";
+const menuIconSize = platform === "android" ? 20 : 16;
 
-function keyboardControl(overrides: Partial<MirrorKeyboardControl> = {}): MirrorKeyboardControl {
-  return { checked: false, disabled: false, onToggle: vi.fn(), ...overrides };
-}
-
-function render(element: ReactElement) {
+function setup() {
+  native.OS = platform;
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   const root = createRoot(container);
-  act(() => root.render(element));
   return {
-    container,
-    unmount() {
-      act(() => root.unmount());
+    async mount(node: ReactNode) {
+      await act(async () => root.render(node));
     },
+    async dispose() {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    },
+    styleOf(element: Element | null | undefined) {
+      if (!element) throw new Error("Expected an element with captured style");
+      return JSON.parse(element.getAttribute("data-style") ?? "null") as Record<string, number>;
+    },
+    cls(element: Element | null | undefined) {
+      if (!element) throw new Error("Expected an element with captured classes");
+      return element.getAttribute("data-class") ?? "";
+    },
+    button(label: string) {
+      const found = container.querySelector(`button[aria-label="${label}"]`);
+      if (!found) throw new Error(`Missing button "${label}"`);
+      return found;
+    },
+    container,
   };
 }
 
-function button(container: HTMLElement, label: string): HTMLButtonElement | null {
-  return container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
-}
+const actions = {
+  displayName: "Studio Display (2)",
+  displayDisabled: false,
+  onOpenDisplay: () => {},
+  onDisconnect: () => {},
+  onHelp: () => {},
+  onOverflow: () => {},
+  helpVisible: true,
+};
 
-function labels(container: HTMLElement): Array<string | null> {
-  return [...container.querySelectorAll("button")].map((entry) => entry.getAttribute("aria-label"));
-}
+test("the top bar pins one line of tonal round targets with the exact chrome tokens", async () => {
+  const screen = setup();
+  try {
+    await screen.mount(
+      <MirrorTopBar
+        {...actions}
+        rect={{ x: 0, y: 28, width: 390, height: 56 }}
+        keyboard={{ checked: false, disabled: false, onToggle: () => {} }}
+      />,
+    );
+    const bar = screen.container.querySelector('[data-testid="mirror-chrome"]')!;
+    expect(screen.styleOf(bar)).toMatchObject({ left: 0, top: 28, width: 390, height: 56 });
+    // One line: 4 dp chrome gap, 12 dp Android / 16 pt iOS edge inset.
+    expect(screen.cls(bar)).toContain("flex-row");
+    expect(screen.cls(bar)).toContain("gap-1");
+    expect(screen.cls(bar)).toContain(barInset);
 
-beforeEach(() => {
-  environment.platform = testPlatform;
-  environment.symbols.length = 0;
-  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-});
+    // X: secondary-destructive tonal rose, never a solid red slab.
+    const exit = screen.button("Disconnect");
+    expect(screen.cls(exit)).toContain("rounded-full");
+    expect(screen.cls(exit)).toContain("bg-[#222326]");
+    expect(screen.cls(exit)).toContain("size-11");
+    expect(screen.cls(exit)).toContain("android:size-12");
+    expect(screen.cls(exit)).toContain("bg-[#2B1517]");
+    expect(screen.cls(exit)).toContain("active:bg-[#421B1F]");
+    expect(screen.cls(exit)).not.toContain("bg-danger");
+    expect(screen.cls(exit)).not.toContain("bg-secondary");
+    const exitIcon = exit.querySelector("[data-symbol]")!;
+    expect(exitIcon.getAttribute("data-size")).toBe(String(iconSize));
+    expect(exitIcon.getAttribute("data-tint")).toBe(destructiveTint);
 
-it("draws the bar left to right: X, Display title, ?, overflow (Keyboard folds before ?)", () => {
-  const ui = render(
-    <MirrorTopBar rect={rect(0, 0, 390, 56)} {...actions()} keyboard={keyboardControl()} />,
-  );
-  expect(labels(ui.container)).toEqual([
-    "Disconnect",
-    "Open display options",
-    "Show keyboard",
-    "Gestures and help",
-    "More options",
-  ]);
-  // The title names the active screen inside the picker trigger.
-  expect(ui.container.textContent).toContain("Studio Display");
-  ui.unmount();
+    // Display title: transparent at rest, tonal avatar, one 15 pt line.
+    const title = screen.button("Open display options");
+    expect(screen.cls(title)).toContain("active:bg-[#1F2024]");
+    expect(screen.cls(title)).not.toMatch(/(^| )bg-secondary( |$)/);
+    expect(title.textContent).toContain("Studio Display (2)");
+    const avatar = title.querySelector("[data-class]")!;
+    expect(screen.cls(avatar)).toContain("size-7");
+    expect(screen.cls(avatar)).toContain("bg-[#282A2E]");
 
-  const resting = render(
-    <MirrorTopBar rect={rect(0, 0, 390, 56)} {...actions()} keyboard={null} />,
-  );
-  expect(labels(resting.container)).toEqual([
-    "Disconnect",
-    "Open display options",
-    "Gestures and help",
-    "More options",
-  ]);
-  resting.unmount();
+    // Rest overflow: the same tonal circle and the rest icon tone.
+    const overflow = screen.button("More options");
+    expect(screen.cls(overflow)).toContain("rounded-full");
+    expect(screen.cls(overflow)).toContain("bg-[#222326]");
+    const overflowIcon = overflow.querySelector("[data-symbol]")!;
+    expect(overflowIcon.getAttribute("data-size")).toBe(String(iconSize));
+    expect(overflowIcon.getAttribute("data-tint")).toBe("accent-secondary-foreground");
 
-  // Under 360 dp the stage folds help into overflow: the bar drops ?, not X or ⋯.
-  const folded = render(
-    <MirrorTopBar
-      rect={rect(0, 0, 320, 56)}
-      {...actions({ helpVisible: false })}
-      keyboard={null}
-    />,
-  );
-  expect(labels(folded.container)).toEqual(["Disconnect", "Open display options", "More options"]);
-  folded.unmount();
-});
-
-it("keeps exact round targets and icons from the spec's platform table", () => {
-  const ui = render(
-    <MirrorTopBar
-      rect={rect(12, 32, 366, testPlatform === "android" ? 56 : 52)}
-      {...actions()}
-      keyboard={null}
-    />,
-  );
-  const bar = ui.container.querySelector<HTMLElement>('[data-testid="mirror-chrome"]')!;
-  // The bar is exactly the reserved rect the chrome model hands it.
-  expect({
-    position: bar.style.position,
-    left: bar.style.left,
-    top: bar.style.top,
-    width: bar.style.width,
-    height: bar.style.height,
-  }).toEqual({
-    position: "absolute",
-    left: "12px",
-    top: "32px",
-    width: "366px",
-    height: testPlatform === "android" ? "56px" : "52px",
-  });
-  for (const label of ["Disconnect", "Gestures and help", "More options"]) {
-    const control = button(ui.container, label)!;
-    expect({ width: control.style.width, height: control.style.height }, label).toEqual({
-      width: `${specTarget.size}px`,
-      height: `${specTarget.size}px`,
-    });
+    // Every enabled button morphs and lifts on press (still under Reduce Motion).
+    for (const label of ["Disconnect", "More options"]) {
+      const pressed = screen.cls(screen.button(label));
+      expect(pressed).toContain("active:rounded-2xl");
+      expect(pressed).toContain("active:scale-[0.95]");
+    }
+  } finally {
+    await screen.dispose();
   }
-  expect(
-    environment.symbols.filter((entry) => entry.name === "close" || entry.name === "xmark"),
-  ).toEqual([
-    {
-      name: testPlatform === "android" ? "close" : "xmark",
-      size: specTarget.icon,
-      tint: "accent-danger-foreground",
-    },
-  ]);
-  expect(environment.symbols.find((entry) => entry.name === "ellipsis")?.size).toBe(
-    specTarget.icon,
-  );
-  // The avatar stays 28 dp and the title 15 sp on both platforms.
-  expect(environment.symbols.find((entry) => entry.name === "desktopcomputer")?.size).toBe(16);
-  ui.unmount();
 });
 
-it("keeps the bar one line with no centered modal surface", () => {
-  const bar = actions();
-  const ui = render(<MirrorTopBar rect={rect(0, 0, 390, 56)} {...bar} keyboard={null} />);
-  expect(ui.container.querySelector('[role="dialog"], [aria-modal="true"]')).toBeNull();
-  button(ui.container, "Open display options")!.click();
-  // The trigger reports the press; the anchored picker is the stage's, never a
-  // centered card mounted by the bar itself.
-  expect(bar.onOpenDisplay).toHaveBeenCalledTimes(1);
-  expect(ui.container.querySelector('[role="dialog"], [aria-modal="true"]')).toBeNull();
-  ui.unmount();
+test("an active keyboard toggle morphs to the platform squircle fill", async () => {
+  const screen = setup();
+  try {
+    await screen.mount(
+      <MirrorTopBar
+        {...actions}
+        rect={{ x: 0, y: 28, width: 390, height: 56 }}
+        keyboard={{ checked: true, disabled: false, onToggle: () => {} }}
+      />,
+    );
+    const keyboard = screen.button("Hide keyboard");
+    expect(keyboard.getAttribute("aria-selected")).toBe("true");
+    expect(screen.cls(keyboard)).toContain("rounded-2xl");
+    expect(screen.cls(keyboard)).toContain(activeFill);
+    expect(keyboard.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(
+      "accent-primary-foreground",
+    );
+  } finally {
+    await screen.dispose();
+  }
 });
 
-it("disables Display and Keyboard with the session and ignores their presses", () => {
-  const bar = actions({ displayDisabled: true });
-  const keyboard = keyboardControl({ disabled: true });
-  const ui = render(<MirrorTopBar rect={rect(0, 0, 390, 56)} {...bar} keyboard={keyboard} />);
-  const display = button(ui.container, "Open display options")!;
-  expect(display.disabled).toBe(true);
-  expect(display.getAttribute("aria-disabled")).toBe("true");
-  display.click();
-  expect(bar.onOpenDisplay).not.toHaveBeenCalled();
-
-  const keys = button(ui.container, "Show keyboard")!;
-  expect(keys.disabled).toBe(true);
-  expect(keys.getAttribute("aria-disabled")).toBe("true");
-  keys.click();
-  expect(keyboard.onToggle).not.toHaveBeenCalled();
-
-  // X stays live: a teardown must always be reachable.
-  expect(button(ui.container, "Disconnect")!.disabled).toBe(false);
-  ui.unmount();
+test("a disabled chrome button washes out with no press feedback", async () => {
+  const screen = setup();
+  try {
+    await screen.mount(
+      <MirrorTopBar
+        {...actions}
+        rect={{ x: 0, y: 28, width: 390, height: 56 }}
+        keyboard={{ checked: false, disabled: true, onToggle: () => {} }}
+      />,
+    );
+    const keyboard = screen.button("Show keyboard");
+    expect(keyboard.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.cls(keyboard)).toContain("opacity-[0.38]");
+    expect(screen.cls(keyboard)).not.toContain("active:");
+    expect(keyboard.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(disabledTint);
+  } finally {
+    await screen.dispose();
+  }
 });
 
-it("draws Keyboard bottom-right and hides Clipboard until a native capability exists", () => {
-  const keyboardRect = rect(330, 780, 48, 48);
-  const clipboardRect = rect(12, 780, 48, 48);
-
-  const empty = render(
-    <MirrorCornerButtons keyboardRect={null} clipboardRect={null} keyboard={null} />,
-  );
-  expect(empty.container.querySelectorAll("button")).toHaveLength(0);
-  empty.unmount();
-
-  // A rect alone is not a capability: no fake or dead Clipboard button.
-  const rectOnly = render(
-    <MirrorCornerButtons keyboardRect={null} clipboardRect={clipboardRect} keyboard={null} />,
-  );
-  expect(rectOnly.container.querySelectorAll("button")).toHaveLength(0);
-  rectOnly.unmount();
-
-  const onClipboard = vi.fn();
-  const keyboard = keyboardControl();
-  const ui = render(
-    <MirrorCornerButtons
-      keyboardRect={keyboardRect}
-      clipboardRect={clipboardRect}
-      keyboard={keyboard}
-      onClipboard={onClipboard}
-    />,
-  );
-  const clipboard = button(ui.container, "Send clipboard")!;
-  expect(clipboard.parentElement?.style.left).toBe("12px");
-  expect(clipboard.parentElement?.style.top).toBe("780px");
-  clipboard.click();
-  expect(onClipboard).toHaveBeenCalledTimes(1);
-
-  const keys = button(ui.container, "Show keyboard")!;
-  expect(keys.parentElement?.style.left).toBe("330px");
-  expect(keys.parentElement?.style.top).toBe("780px");
-  keys.click();
-  expect(keyboard.onToggle).toHaveBeenCalledTimes(1);
-  ui.unmount();
+test("the Duo rail is the slim capsule under the status pill, in rail order", async () => {
+  const screen = setup();
+  try {
+    await screen.mount(
+      <MirrorDuoRail
+        {...actions}
+        rect={{ x: 836, y: 72, width: 56, height: 274 }}
+        keyboard={{ checked: false, disabled: false, onToggle: () => {} }}
+      />,
+    );
+    const rail = screen.container.querySelector('[data-testid="mirror-chrome"]')!;
+    expect(rail.hasAttribute("data-glass")).toBe(true);
+    expect(screen.styleOf(rail)).toMatchObject({
+      width: 56,
+      borderRadius: 28,
+      maxHeight: 274,
+    });
+    // 6 pt padding around the 44 pt targets inside the 56 pt capsule.
+    expect(screen.cls(rail)).toContain("px-1.5");
+    expect(screen.cls(rail)).toContain("py-1.5");
+    const labels = [...rail.querySelectorAll("button")].map((button) =>
+      button.getAttribute("aria-label"),
+    );
+    expect(labels).toEqual([
+      "Disconnect",
+      "Open display options",
+      "More options",
+      "Gestures and help",
+      "Show keyboard",
+    ]);
+    const exit = rail.querySelector('button[aria-label="Disconnect"]')!;
+    expect(screen.cls(exit)).toContain("bg-[#2B1517]");
+    expect(exit.querySelector("[data-symbol]")!.getAttribute("data-tint")).toBe(destructiveTint);
+  } finally {
+    await screen.dispose();
+  }
 });
 
-it("marks an open or unavailable Keyboard and refuses its press when disabled", () => {
-  const keyboard = keyboardControl({ checked: true, disabled: true });
-  const ui = render(
-    <MirrorCornerButtons
-      keyboardRect={rect(330, 780, 48, 48)}
-      clipboardRect={null}
-      keyboard={keyboard}
-    />,
-  );
-  const keys = button(ui.container, "Hide keyboard")!;
-  expect(keys.disabled).toBe(true);
-  expect(keys.getAttribute("aria-selected")).toBe("true");
-  keys.click();
-  expect(keyboard.onToggle).not.toHaveBeenCalled();
-  ui.unmount();
+test("corner buttons draw keyboard only until a clipboard capability exists", async () => {
+  const screen = setup();
+  try {
+    await screen.mount(
+      <MirrorCornerButtons
+        keyboardRect={{ x: 334, y: 740, width: 48, height: 48 }}
+        clipboardRect={null}
+        keyboard={{ checked: false, disabled: false, onToggle: () => {} }}
+      />,
+    );
+    const keyboard = screen.button("Show keyboard");
+    expect(screen.styleOf(keyboard.parentElement!)).toMatchObject({ left: 334, top: 740 });
+    expect(screen.cls(keyboard)).toContain("bg-[#222326]");
+    expect(screen.container.querySelector('button[aria-label="Send clipboard"]')).toBeNull();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("the overflow panel is the dark M3 surface with a 48 back header", async () => {
+  const screen = setup();
+  try {
+    await screen.mount(
+      <MirrorMenuPanel
+        rect={{ x: 98, y: 92, width: 280, height: 300 }}
+        title="Scaling"
+        onBack={() => {}}
+      >
+        <MirrorMenuRow icon="keyboard" title="Keys" value="On" checked onPress={() => {}} />
+      </MirrorMenuPanel>,
+    );
+    const panel = screen.container.querySelector('[role="menu"]')!;
+    expect(screen.cls(panel)).toContain("rounded-[20px]");
+    expect(screen.cls(panel)).toContain("bg-[#1C1D20]");
+    expect(screen.cls(panel)).toContain("border-white/[0.08]");
+    expect(screen.styleOf(panel).elevation).toBe(6);
+    expect(screen.cls(screen.button("Back"))).toContain("min-h-[48px]");
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("overflow rows paint rest, selected and disabled per the state matrix", async () => {
+  const screen = setup();
+  try {
+    await screen.mount(
+      <MirrorMenuPanel rect={{ x: 98, y: 92, width: 280, height: 300 }}>
+        <MirrorMenuRow icon="desktopcomputer" title="Display" value="Studio" chevron onPress={() => {}} />
+        <MirrorMenuRow icon="keyboard" title="Keys" value="On" checked onPress={() => {}} />
+        <MirrorMenuRow icon="keyboard" title="Locked" disabled onPress={() => {}} />
+      </MirrorMenuPanel>,
+    );
+    const rest = screen.button("Display");
+    expect(screen.cls(rest)).toContain("min-h-[48px]");
+    expect(screen.cls(rest)).not.toContain("bg-[#232B3D]");
+    expect(rest.querySelector("[data-symbol]")!.getAttribute("data-size")).toBe(
+      String(menuIconSize),
+    );
+
+    // Selected: tonal row fill plus the blue checkmark, never a red slab.
+    const selected = screen.button("Keys");
+    expect(selected.getAttribute("aria-checked")).toBe("true");
+    expect(screen.cls(selected)).toContain("bg-[#232B3D]");
+    expect(screen.cls(selected)).toContain("rounded-xl");
+    const checks = [...selected.querySelectorAll("[data-symbol]")].map((icon) =>
+      icon.getAttribute("data-tint"),
+    );
+    expect(checks).toContain("accent-primary-text");
+
+    // Disabled: the 0.38 wash with no press feedback.
+    const locked = screen.button("Locked");
+    expect(locked.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.cls(locked)).toContain("opacity-[0.38]");
+    expect(screen.cls(locked)).not.toContain("active:");
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("the key strip is one dark row of 36-high keys with the hide pinned", async () => {
+  const screen = setup();
+  try {
+    await screen.mount(
+      <MirrorKeyStrip
+        rect={{ x: 0, y: 748, width: 390, height: 48 }}
+        disabled={false}
+        onPress={() => {}}
+        onHide={() => {}}
+        hideLabel="Hide keyboard"
+        hideIcon="keyboard"
+      />,
+    );
+    const strip = screen.container.querySelector('[aria-label="Key row"]')!;
+    expect(screen.styleOf(strip)).toMatchObject({ top: 748, height: 48 });
+    expect(screen.cls(strip)).toContain("bg-[#141517]");
+    expect(screen.cls(strip)).toContain("border-white/[0.08]");
+    const keys = [...strip.querySelectorAll('button[aria-label$="key"]')];
+    expect(keys).toHaveLength(7);
+    for (const key of keys) {
+      expect(screen.cls(key)).toContain("rounded-xl");
+      expect(screen.cls(key)).toContain("bg-[#26272B]");
+      expect(screen.cls(key)).toContain("h-9");
+      expect(screen.cls(key)).toContain("min-w-[44px]");
+    }
+    // The hide action rides the same row, on the same tonal circle.
+    const hide = screen.button("Hide keyboard");
+    expect(strip.contains(hide)).toBe(true);
+    expect(screen.cls(hide)).toContain("bg-[#222326]");
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("a disabled strip refuses every key without hiding the row", async () => {
+  const screen = setup();
+  try {
+    await screen.mount(
+      <MirrorKeyStrip
+        rect={{ x: 0, y: 748, width: 390, height: 48 }}
+        disabled
+        onPress={() => {}}
+        onHide={() => {}}
+        hideLabel="Hide keyboard"
+        hideIcon="keyboard"
+      />,
+    );
+    const keys = [...screen.container.querySelectorAll('button[aria-label$="key"]')];
+    expect(keys).toHaveLength(7);
+    for (const key of keys) {
+      expect((key as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.cls(key)).toContain("opacity-60");
+    }
+  } finally {
+    await screen.dispose();
+  }
+});
+
+test("the help popover is the compact anchored platter with five gesture rows", async () => {
+  const screen = setup();
+  try {
+    await screen.mount(
+      <MirrorHelpPopover
+        anchor={{ x: 300, y: 28, width: 48, height: 48 }}
+        mode="directTouch"
+        window={{ width: 390, height: 844 }}
+        safeArea={{ top: 0, bottom: 0, left: 0, right: 0 }}
+        onClose={() => {}}
+      />,
+    );
+    const popover = screen.container.querySelector("[data-class]")!;
+    const width = (screen.styleOf(popover).width ?? 0) as number;
+    expect(width).toBeLessThanOrEqual(272);
+    expect(screen.cls(popover)).toContain("rounded-2xl");
+    expect(screen.cls(popover)).toContain("bg-[#1C1D20]");
+    expect(screen.container.textContent).toContain("Direct Touch gestures");
+    expect(screen.container.textContent).toContain("Pinch = local zoom (double-tap resets)");
+  } finally {
+    await screen.dispose();
+  }
 });

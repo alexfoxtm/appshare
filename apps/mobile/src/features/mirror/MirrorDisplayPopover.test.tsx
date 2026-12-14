@@ -204,12 +204,14 @@ vi.mock("react-native", () => {
   const View = ({
     children,
     style,
+    className,
     accessibilityRole,
     accessibilityLabel,
     testID,
   }: {
     children?: ReactNode;
     style?: unknown;
+    className?: string;
     accessibilityRole?: string;
     accessibilityLabel?: string;
     testID?: string;
@@ -218,6 +220,7 @@ vi.mock("react-native", () => {
       role={accessibilityRole}
       aria-label={accessibilityLabel}
       data-testid={testID}
+      data-class={className}
       style={domStyles.toDom(style) as CSSProperties | undefined}
     >
       {children}
@@ -276,6 +279,7 @@ vi.mock("react-native", () => {
       accessibilityState,
       ref,
       children,
+      className,
       disabled,
       onAccessibilityAction,
       onPress,
@@ -295,6 +299,7 @@ vi.mock("react-native", () => {
       };
       ref?: RefObject<unknown>;
       children?: ReactNode | (() => ReactNode);
+      className?: string;
       disabled?: boolean;
       onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void;
       onPress?: () => void;
@@ -307,6 +312,7 @@ vi.mock("react-native", () => {
         data-accessibility-actions={
           accessibilityActions ? JSON.stringify(accessibilityActions) : undefined
         }
+        data-class={className}
         style={domStyles.toDom(style) as CSSProperties | undefined}
         ref={(node) => {
           if (ref) ref.current = node && { measureInWindow: captured.measure };
@@ -374,6 +380,7 @@ vi.mock("../../components/ui/GlassSurface", () => ({
   GlassSurface: ({
     children,
     style,
+    className,
     role,
     accessibilityLabel,
     onAccessibilityEscape,
@@ -381,6 +388,7 @@ vi.mock("../../components/ui/GlassSurface", () => ({
   }: {
     children: ReactNode;
     style?: unknown;
+    className?: string;
     role?: string;
     accessibilityLabel?: string;
     onAccessibilityEscape?: () => void;
@@ -390,6 +398,7 @@ vi.mock("../../components/ui/GlassSurface", () => ({
       role={role}
       aria-label={accessibilityLabel}
       data-testid={testID}
+      data-class={className}
       style={domStyles.toDom(style) as CSSProperties | undefined}
       onKeyDown={(event) => {
         if (event.key === "Escape") onAccessibilityEscape?.();
@@ -2484,4 +2493,55 @@ it("asks for no control on a window share", async () => {
   await act(async () => ui.share(approved));
   await act(async () => frame.resolve());
   expect(native.requestRouteControl).not.toHaveBeenCalled();
+});
+
+it("pins the Neon chrome tokens on the mounted bar, menu and key strip", async () => {
+  // IME up on a full-height pane: the bar keyboard is the active toggle and
+  // the single-row strip docks above the keyboard.
+  keyboard.visible = true;
+  keyboard.height = 300;
+  const activeFill =
+    process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "bg-primary" : "bg-[#0A84FF]";
+  try {
+    await using ui = await openPopover({ openDisplay: false });
+    // X is the secondary-destructive tonal rose, never a solid red slab.
+    const exit = ui.button("Disconnect")!;
+    expect(exit.getAttribute("data-class")).toContain("rounded-full");
+    expect(exit.getAttribute("data-class")).toContain("bg-[#222326]");
+    expect(exit.getAttribute("data-class")).toContain("bg-[#2B1517]");
+    expect(exit.getAttribute("data-class")).not.toContain("bg-danger");
+    // The resting corner toggle is a tonal circle (the active squircle state
+    // is pinned per platform in MirrorChromeSurface.test.tsx).
+    const toggle = ui.button("Show keyboard")!;
+    expect(toggle.getAttribute("aria-selected")).toBe("false");
+    expect(toggle.getAttribute("data-class")).toContain("rounded-full");
+    expect(toggle.getAttribute("data-class")).toContain("bg-[#222326]");
+    expect(toggle.getAttribute("data-class")).not.toContain(activeFill);
+    // The strip pins its own hide action on the same tonal circle.
+    const hide = ui.button("Hide keyboard")!;
+    expect(hide.getAttribute("data-class")).toContain("bg-[#222326]");
+    // The overflow menu is the dark M3 surface with tonal selected rows.
+    await ui.press("More options");
+    const menu = ui.container.querySelector('[role="menu"]')!;
+    expect(menu.getAttribute("data-class")).toContain("rounded-[20px]");
+    expect(menu.getAttribute("data-class")).toContain("bg-[#1C1D20]");
+    // The IME-open Keys toggle is checked, so its row carries the tonal fill.
+    const keysRow = ui.button("Keys")!;
+    expect(keysRow.getAttribute("aria-checked")).toBe("true");
+    expect(keysRow.getAttribute("data-class")).toContain("bg-[#232B3D]");
+    expect(keysRow.getAttribute("data-class")).toContain("rounded-xl");
+    // The key strip is one dark row of 36-high tonal keys.
+    const strip = ui.container.querySelector('[aria-label="Key row"]')!;
+    expect(strip.getAttribute("data-class")).toContain("bg-[#141517]");
+    const keys = [...strip.querySelectorAll('button[aria-label$="key"]')];
+    expect(keys.length).toBeGreaterThanOrEqual(7);
+    for (const key of keys) {
+      expect(key.getAttribute("data-class")).toContain("rounded-xl");
+      expect(key.getAttribute("data-class")).toContain("bg-[#26272B]");
+      expect(key.getAttribute("data-class")).toContain("h-9");
+    }
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
+  }
 });

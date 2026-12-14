@@ -16,6 +16,7 @@ import type { HostSettings } from "../../../modules/appshare-mirror/src/index.ts
 const backHandlers = vi.hoisted(() => [] as Array<() => boolean>);
 
 vi.mock("react-native", () => ({
+  Platform: { OS: "ios", select: (options: { ios?: unknown }) => options.ios },
   View: ({
     children,
     accessibilityRole,
