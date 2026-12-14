@@ -72,4 +72,11 @@ class HomeTerminalSuspensionTest {
     assertFalse(suspension.isSuspended)
     assertFalse(suspension.expired(10_000))
   }
+
+  @Test
+  fun theProductionBoundIsTwoMinutes() {
+    // The vectors above inject a short bound; the shipped policy is pinned
+    // here so a changed constant cannot pass every test silently.
+    assertEquals(120_000L, HomeTerminalSuspension.BOUND_MILLIS)
+  }
 }

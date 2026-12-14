@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
 import type {
+  HostSettings,
+  QualityChange,
   RouteShareSelection,
   ShareState,
   Sources,
@@ -11,7 +13,14 @@ import type {
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { MirrorStage } from "./MirrorStage";
 
-const environment = vi.hoisted(() => ({ screenReader: true }));
+const environment = vi.hoisted(() => ({
+  screenReader: true,
+  posture: null as {
+    orientation: "horizontal" | "vertical";
+    bent: boolean | null;
+    rect: { x: number; y: number; width: number; height: number };
+  } | null,
+}));
 
 const native = vi.hoisted(() => ({
   getConnectionState: vi.fn(),
@@ -27,6 +36,8 @@ const native = vi.hoisted(() => ({
   setRouteKeyboard:
     vi.fn<(owner: string, focus: string, visible: boolean, revision: string) => Promise<void>>(),
   requestWindowChoices: vi.fn<(options?: { page?: number }) => Promise<WindowOffer>>(),
+  getHostSettings: vi.fn<() => Promise<HostSettings>>(),
+  changeQuality: vi.fn<(bitrate: number | null) => Promise<QualityChange>>(),
   addListener: vi.fn(),
 }));
 
@@ -172,7 +183,34 @@ vi.mock("../../components/ui/Button", () => ({
 }));
 vi.mock("../../components/ui/Dialog", () => ({ confirm: vi.fn() }));
 vi.mock("../../components/ui/GlassSurface", () => ({
-  GlassSurface: ({ children }: { children: ReactNode }) => children,
+  // Keeps the card's geometry: the anchored card's left/width are the only way
+  // to see which side of a fold it lands on.
+  GlassSurface: ({
+    children,
+    style,
+    accessibilityLabel,
+  }: {
+    children: ReactNode;
+    style?: unknown;
+    accessibilityLabel?: string;
+  }) => {
+    const flat = Array.isArray(style)
+      ? Object.assign(
+          {},
+          ...style.map((entry) => (entry && typeof entry === "object" ? entry : {})),
+        )
+      : style;
+    const { position, left, width } = (flat ?? {}) as {
+      position?: "absolute" | "relative" | "fixed" | "static" | "sticky";
+      left?: number;
+      width?: number;
+    };
+    return (
+      <div aria-label={accessibilityLabel} style={{ position, left, width }}>
+        {children}
+      </div>
+    );
+  },
 }));
 vi.mock("../../components/ui/ListToggleRow", () => ({ ListToggleRow: () => null }));
 vi.mock("../../components/ui/OverlayPortal", () => ({
@@ -186,7 +224,7 @@ vi.mock("../../components/ui/Sheet", () => ({
 }));
 vi.mock("./useMirrorKeyboardLift", () => ({ useMirrorKeyboardLift: () => 0 }));
 vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
-vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => null }));
+vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => environment.posture }));
 vi.mock("./MirrorControlCapsule", () => ({
   MIRROR_CAPSULE_HEIGHT: 56,
   MIRROR_CAPSULE_IDLE_MS: 5_000,
@@ -250,13 +288,21 @@ async function openPopover() {
   );
   let emit!: (sources: Sources) => void;
   let share!: (state: ShareState) => void;
+  let hostSettings!: (settings: HostSettings) => void;
   native.addListener.mockImplementation((event, listener) => {
     if (event === "onSourcesChanged") emit = listener;
     if (event === "onShareStateChanged") share = listener;
+    if (event === "onHostSettingsChanged") hostSettings = listener;
     return { remove() {} };
   });
   native.getSources.mockResolvedValue(available);
   native.getShareState.mockResolvedValue({ phase: "none" });
+  native.getHostSettings.mockResolvedValue({ supported: false });
+  native.changeQuality.mockImplementation(async (bitrate) => ({
+    requested: bitrate ?? 15_000_000,
+    applied: true,
+    settings: hostSettingsState(bitrate ?? 15_000_000, { pinnedBitrate: bitrate }),
+  }));
   native.stopSharingRoute.mockResolvedValue(undefined);
   native.disconnectRoute.mockResolvedValue(undefined);
   native.shareRoute.mockResolvedValue(undefined);
@@ -284,6 +330,8 @@ async function openPopover() {
     press,
     emit: (sources: Sources) => emit(sources),
     share: (state: ShareState) => share(state),
+    emitHostSettings: (settings: HostSettings) => hostSettings(settings),
+    card: () => container.querySelector<HTMLElement>('[aria-label="Display options"]'),
     emitViewport(viewport: Viewport) {
       captured.viewport?.(viewport);
     },
@@ -426,6 +474,23 @@ const sharing = {
   target: "screen",
   picture: { width: 900, height: 600 },
 } as const;
+
+/** The Mac's host settings as kind 16 reports them. */
+const hostSettingsState = (
+  bitrate: number,
+  extra: Partial<Extract<HostSettings, { supported: true }>> = {},
+): HostSettings => ({
+  supported: true,
+  bitrate,
+  maxFPS: 60,
+  captureScale: 2,
+  stream: { width: 1512, height: 982, fps: 60, mbps: bitrate / 1_000_000 },
+  away: null,
+  pinnedBitrate: null,
+  pendingBitrate: null,
+  presets: [4_000_000, 8_000_000, 15_000_000, 25_000_000, 40_000_000, 80_000_000, 150_000_000],
+  ...extra,
+});
 
 it("keeps the accepted screen through overlapping taps and early catalog changes", async () => {
   await using ui = await openPopover();
@@ -732,5 +797,75 @@ it("yields Keyboard and zoom to the Display card and tucks them together", async
   } finally {
     environment.screenReader = true;
     vi.useRealTimers();
+  }
+});
+
+it("shows the Mac's quality and sends one preset over the same session", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
+  const auto = ui.button("Auto. The Mac's quality now: Balanced · 15 Mbps");
+  expect(auto).not.toBeNull();
+  expect(auto!.getAttribute("aria-selected")).toBe("true");
+  expect(ui.button("High, 25 Mbps")).not.toBeNull();
+
+  await ui.press("High, 25 Mbps");
+  expect(native.changeQuality).toHaveBeenCalledExactlyOnceWith(25_000_000);
+  expect(ui.button("High, 25 Mbps")!.getAttribute("aria-selected")).toBe("true");
+  // One session: a quality pick never shares, stops or reconnects anything.
+  expect(native.shareRoute).not.toHaveBeenCalled();
+  expect(native.stopSharingRoute).not.toHaveBeenCalled();
+});
+
+it("keeps a refused preset unselected and says which one the Mac kept", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
+  native.changeQuality.mockResolvedValueOnce({
+    requested: 150_000_000,
+    applied: false,
+    settings: hostSettingsState(15_000_000),
+  });
+  await ui.press("Extreme, 150 Mbps");
+  expect(ui.button("Auto. The Mac's quality now: Balanced · 15 Mbps")).not.toBeNull();
+  expect(ui.button("Extreme, 150 Mbps")!.getAttribute("aria-selected")).toBe("false");
+  expect(ui.card()!.textContent).toContain("The Mac kept Balanced; Extreme is not supported.");
+});
+
+it("keeps the quality section across a display change without touching the session", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
+  await act(async () => ui.emit(screens));
+  expect(ui.button("Auto. The Mac's quality now: Balanced · 15 Mbps")).not.toBeNull();
+  expect(native.changeQuality).not.toHaveBeenCalled();
+  expect(native.shareRoute).not.toHaveBeenCalled();
+});
+
+it("lays every quality row out on a book-fold pane, on one side of the crease", async () => {
+  environment.posture = {
+    orientation: "vertical",
+    bent: true,
+    rect: { x: 315, y: 0, width: 8, height: 844 },
+  };
+  try {
+    await using ui = await openPopover();
+    await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
+    for (const label of [
+      "Auto. The Mac's quality now: Balanced · 15 Mbps",
+      "Low, 4 Mbps",
+      "Efficient, 8 Mbps",
+      "Balanced, 15 Mbps",
+      "High, 25 Mbps",
+      "Pro, 40 Mbps",
+      "Ultra, 80 Mbps",
+      "Extreme, 150 Mbps",
+    ]) {
+      expect(ui.button(label), label).not.toBeNull();
+    }
+    const card = ui.card()!;
+    const x = Number.parseFloat(card.style.left || "0");
+    const width = Number.parseFloat(card.style.width || "0");
+    expect(width).toBeGreaterThan(0);
+    expect(x + width <= 315 || x >= 323).toBe(true);
+  } finally {
+    environment.posture = null;
   }
 });

@@ -51,8 +51,14 @@ import { ListToggleRow } from "../../components/ui/ListToggleRow";
 import { OverlayPortal } from "../../components/ui/OverlayPortal";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { Sheet } from "../../components/ui/Sheet";
-import type { Sources, Spaces, WindowOffer } from "../../../modules/appshare-mirror/src/index.ts";
+import type {
+  HostSettings,
+  Sources,
+  Spaces,
+  WindowOffer,
+} from "../../../modules/appshare-mirror/src/index.ts";
 import { flattenOfferPages, isOfferActionable, type WindowOfferPage } from "./mirrorOffers.ts";
+import { MirrorQualitySection } from "./MirrorQualitySection";
 import { MirrorSpacesRow } from "./MirrorSpacesRow";
 import type { MirrorSpaceAdmission, MirrorSpaceRequest } from "./mirrorSpaces.ts";
 import { canRestoreChooserFocus } from "./popoverDismiss.ts";
@@ -89,6 +95,16 @@ export function MirrorDisplayPopover(props: {
   readonly canSelectSpaces?: boolean;
   /** Opaque native ownership identity; never the control grant itself. */
   readonly spacesOwnership?: string;
+  /**
+   * Stream quality, from the Mac's own host settings. Absent on a native
+   * build without them; the section is also absent until the Mac sends one.
+   */
+  readonly quality?: {
+    readonly settings: HostSettings | null;
+    readonly busy: boolean;
+    readonly note: string | null;
+    readonly change: (bitrate: number | null) => Promise<void>;
+  };
   /** Owner-bound handoff for a captured selection; no input is sent here. */
   readonly onSelectSpace?: (
     request: MirrorSpaceRequest,
@@ -418,6 +434,14 @@ export function MirrorDisplayPopover(props: {
                   </RowPressable>
                 </View>
               ) : null}
+
+              <MirrorQualitySection
+                settings={props.quality?.settings ?? null}
+                busy={props.quality?.busy ?? false}
+                disabled={props.disabled}
+                note={props.quality?.note ?? null}
+                onChange={(bitrate) => void props.quality?.change(bitrate)}
+              />
 
               <MirrorSpacesRow
                 spaces={props.spaces}

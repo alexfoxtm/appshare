@@ -1,0 +1,292 @@
+package expo.modules.appsharemirror
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.MainCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.coroutines.CoroutineContext
+
+/**
+ * Quality selection over the real session: the Mac's kind 16 state, one
+ * kind 17 change on the existing link, and its readback. No connection is
+ * real and no share is started.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class MirrorQualitySettingsTest {
+  @Test
+  fun pickIsSentOnTheExistingLinkAndConfirmedByTheAnswer() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      val seen = mutableListOf<MirrorHostSettings>()
+      rig.session.onHostSettings = { seen += it }
+      link.settings(settings(15_000_000))
+
+      assertEquals(15_000_000, rig.session.hostSettings?.bitrate)
+      assertEquals(2.0, rig.session.hostSettings?.captureScale)
+      assertNull(rig.session.qualityPinnedBitrate)
+      assertEquals(1, seen.size)
+
+      val changing = async { rig.session.changeQuality(25_000_000) }
+      runCurrent()
+      val change = link.sent.last()
+      assertEquals(MirrorWireKind.CHANGE_SETTINGS, change.first)
+      val payload = JSONObject(change.second!!.toString(Charsets.UTF_8))
+      assertEquals(25_000_000, payload.getInt("bitrate"))
+      assertEquals(setOf("token", "bitrate"), payload.keys().asSequence().toSet())
+      assertEquals(25_000_000, rig.session.qualityPendingBitrate)
+      assertFalse(changing.isCompleted)
+      // Only the bitrate: no share, display or resolution request rides along.
+      assertEquals(listOf(MirrorWireKind.CHANGE_SETTINGS), link.writes.toList())
+      assertEquals(2.0, rig.session.hostSettings?.captureScale)
+
+      link.settings(settings(25_000_000, answering = payload.getInt("token")))
+      val answer = changing.await()
+      assertTrue(answer.applied)
+      assertEquals(25_000_000, answer.settings.bitrate)
+      assertEquals(25_000_000, rig.session.qualityPinnedBitrate)
+      assertNull(rig.session.qualityPendingBitrate)
+      assertEquals(2.0, rig.session.hostSettings?.captureScale)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun refusedPresetKeepsThePreviousWorkingValue() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      link.settings(settings(15_000_000))
+      val changing = async { rig.session.changeQuality(150_000_000) }
+      runCurrent()
+      val token = JSONObject(link.sent.last().second!!.toString(Charsets.UTF_8)).getInt("token")
+      // An older Mac refuses the newer preset and answers with the value it kept.
+      link.settings(settings(15_000_000, answering = token))
+      val answer = changing.await()
+      assertFalse(answer.applied)
+      assertEquals(15_000_000, answer.settings.bitrate)
+      assertEquals(15_000_000, rig.session.hostSettings?.bitrate)
+      assertNull(rig.session.qualityPinnedBitrate)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun autoReturnsToTheConnectionsBaselineAndLeavesAChangedMacAlone() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      link.settings(settings(15_000_000))
+
+      val pinning = async { rig.session.changeQuality(25_000_000) }
+      runCurrent()
+      val pinToken = JSONObject(link.sent.last().second!!.toString(Charsets.UTF_8)).getInt("token")
+      link.settings(settings(25_000_000, answering = pinToken))
+      pinning.await()
+      assertEquals(25_000_000, rig.session.qualityPinnedBitrate)
+
+      val automatic = async { rig.session.changeQuality(null) }
+      runCurrent()
+      val restore = JSONObject(link.sent.last().second!!.toString(Charsets.UTF_8))
+      assertEquals(15_000_000, restore.getInt("bitrate"))
+      link.settings(settings(15_000_000, answering = restore.getInt("token")))
+      automatic.await()
+      assertNull(rig.session.qualityPinnedBitrate)
+
+      // Pin again, then the Mac's own user changes it: Auto clears the pin
+      // and sends nothing rather than reverting a newer Mac choice.
+      val secondPin = async { rig.session.changeQuality(40_000_000) }
+      runCurrent()
+      val secondToken = JSONObject(link.sent.last().second!!.toString(Charsets.UTF_8)).getInt("token")
+      link.settings(settings(40_000_000, answering = secondToken))
+      secondPin.await()
+      link.settings(settings(80_000_000))
+      val writes = link.attempts.size
+      val noop = rig.session.changeQuality(null)
+      assertTrue(noop.applied)
+      assertEquals(writes, link.attempts.size)
+      assertNull(rig.session.qualityPinnedBitrate)
+      assertEquals(80_000_000, rig.session.hostSettings?.bitrate)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun disconnectRejectsAWaitingChangeAndClearsTheState() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      link.settings(settings(15_000_000))
+      val changing = async { runCatching { rig.session.changeQuality(25_000_000) } }
+      runCurrent()
+      rig.session.disconnect()
+      val failure = changing.await().exceptionOrNull()
+      assertTrue(failure is MirrorModuleError)
+      assertNull(rig.session.hostSettings)
+      assertNull(rig.session.qualityPendingBitrate)
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun unansweredChangeTimesOut() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      link.settings(settings(15_000_000))
+      val changing = async { runCatching { rig.session.changeQuality(25_000_000) } }
+      runCurrent()
+      advanceTimeBy(15_000_000_001)
+      runCurrent()
+      val failure = changing.await().exceptionOrNull()
+      assertEquals("timeout", (failure as MirrorModuleError).code)
+      assertNull(rig.session.qualityPendingBitrate)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun windowListAndOtherKindsDoNotClearOrReplaceTheQuality() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      link.list(offer(1))
+      link.settings(settings(15_000_000))
+      link.list(offer(2))
+      link.message(MirrorWireKind.MAC_INFO, """{"name":"Fixture"}""")
+      assertEquals(15_000_000, rig.session.hostSettings?.bitrate)
+      assertEquals(MirrorSession.Share.None, rig.session.share)
+      assertEquals(emptyList<MirrorWireKind>(), link.writes)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun malformedSettingsAreIgnoredWhole() {
+    for (json in listOf(
+      """{"settings":{"maxFPS":60,"bitrate":"15000000","captureScale":2}}""",
+      """{"settings":{"maxFPS":60,"bitrate":15000000.5,"captureScale":2}}""",
+      """{"settings":{"maxFPS":60,"captureScale":2}}""",
+      """{"settings":{"maxFPS":60,"bitrate":15000000,"captureScale":0}}""",
+      """{"settings":{"maxFPS":60,"bitrate":15000000,"captureScale":2},"answering":"7"}""",
+      """not json""",
+    )) {
+      assertNull(json, parseMirrorHostSettings(json.toByteArray()))
+    }
+    val ok = parseMirrorHostSettings(
+      """{"settings":{"maxFPS":60,"bitrate":15000000,"captureScale":2},"answering":7}""".toByteArray(),
+    )
+    assertEquals(15_000_000, ok?.bitrate)
+    assertEquals(7, ok?.answering)
+  }
+
+  private class Rig(val session: MirrorSession = MirrorSession(UnavailableFrameDecoder())) {
+    private var link: FakeLink? = null
+
+    init {
+      session.transport = object : MirrorTransport {
+        override suspend fun open(
+          macId: String,
+          owner: Int,
+          onMessage: suspend (MirrorInbound) -> Unit,
+          onClose: suspend (MirrorGoodbye) -> Unit,
+        ): MirrorLink = FakeLink(owner, onMessage).also { link = it }
+      }
+    }
+
+    suspend fun connect(): FakeLink {
+      session.connect("fixture", "fixture")
+      return requireNotNull(link)
+    }
+  }
+
+  private class FakeLink(
+    private val owner: Int,
+    private val receive: suspend (MirrorInbound) -> Unit,
+  ) : MirrorLink {
+    val attempts = mutableListOf<MirrorWireKind>()
+    val writes = mutableListOf<MirrorWireKind>()
+    val sent = mutableListOf<Pair<MirrorWireKind, ByteArray?>>()
+
+    override suspend fun send(kind: MirrorWireKind, payload: ByteArray?, authorize: suspend () -> Boolean) {
+      attempts += kind
+      if (!authorize()) return
+      writes += kind
+      sent += kind to payload
+    }
+
+    override suspend fun close() = Unit
+
+    suspend fun list(json: String) = message(MirrorWireKind.WINDOW_LIST, json)
+
+    suspend fun settings(json: String) = message(MirrorWireKind.HOST_SETTINGS, json)
+
+    suspend fun message(kind: MirrorWireKind, json: String) =
+      receive(MirrorInbound(owner, kind, json.toByteArray()))
+  }
+
+  /** Main.immediate runs inline on the fixture thread, while Main queues normal delivery. */
+  private class FixtureMain(private val queued: CoroutineDispatcher) : MainCoroutineDispatcher() {
+    private val mainThread = Thread.currentThread()
+
+    override val immediate: MainCoroutineDispatcher = object : MainCoroutineDispatcher() {
+      override val immediate get() = this
+      override fun isDispatchNeeded(context: CoroutineContext) = Thread.currentThread() !== mainThread
+      override fun dispatch(context: CoroutineContext, block: Runnable) =
+        this@FixtureMain.dispatch(context, block)
+    }
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) = queued.dispatch(context, block)
+  }
+
+  companion object {
+    private fun settings(bitrate: Int, answering: Int? = null, captureScale: Double = 2.0): String = """
+      {"settings":{"maxFPS":60,"bitrate":$bitrate,"captureScale":$captureScale,
+        "prioritizeSpeed":false,"virtualDisplay":false},
+       "persistent":true,"virtualDisplayAvailable":true,"softwareEncoder":false,
+       "stream":{"width":1512,"height":982,"fps":60,"mbps":${bitrate / 1_000_000},"onVirtualDisplay":false}
+       ${answering?.let { ",\"answering\":$it" } ?: ""}}
+    """
+
+    private const val builtInDisplay = "22222222-2222-4222-8222-222222222222"
+
+    private fun offer(revision: Int): String = """
+      {"macName":"Fixture","windows":[],"viewerModes":{
+        "active":"mirror",
+        "mirror":{"displays":[{"id":"$builtInDisplay","name":"Built-in"}],
+          "display":"$builtInDisplay","canControl":true,"pictureScope":"55555555-5555-8555-8555-555555555555"},
+        "generation":"11111111-1111-4111-8111-11111111111$revision","offered":["mirror","windows"]}}
+    """
+  }
+}

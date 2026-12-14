@@ -5,6 +5,7 @@ import "vite-plus/test/config";
 
 const reactTests = [
   "src/features/mirror/MirrorDisplayPopover.test.tsx",
+  "src/features/mirror/MirrorQualitySection.test.tsx",
   "src/features/connection/PairEnvironmentSheet.test.tsx",
   "src/features/terminal/HomeTerminalRouteScreen.test.tsx",
   "src/features/terminal/useTerminalExitNavigation.test.tsx",
