@@ -30,6 +30,7 @@ import {
   AccessibilityInfo,
   ActivityIndicator,
   Animated,
+  AppState,
   BackHandler,
   findNodeHandle,
   Platform,
@@ -55,6 +56,7 @@ import { GlassSurface } from "../../components/ui/GlassSurface";
 import { getOptionalAppShareMirrorView } from "../../../modules/appshare-mirror/src/index.ts";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { ViewIntent } from "../connection/savedMacs";
+import { readLocalNetworkAccess } from "../../connection/homePairing";
 import { isConnectionActionable } from "./mirrorGuards.ts";
 import {
   MIRROR_CAPSULE_HEIGHT,
@@ -94,6 +96,7 @@ import {
   mirrorStatusCopy,
 } from "./mirrorCopy";
 import { mirrorStatusModel, pendingShareStatus } from "./mirrorStatusModel";
+import { classifyMirrorProblem, type MirrorProblem } from "./mirrorDiagnosis";
 import {
   beginOpening,
   canRestoreFocus,
@@ -135,6 +138,22 @@ function useScreenReaderEnabled() {
   return enabled;
 }
 
+/**
+ * The device's Local Network answer, read from the existing native getter and
+ * refreshed only when the app returns (the person may have changed it in
+ * Settings). It never asks for the permission.
+ */
+function useLocalNetworkAccess() {
+  const [access, setAccess] = useState(readLocalNetworkAccess);
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") setAccess(readLocalNetworkAccess());
+    });
+    return () => subscription.remove();
+  }, []);
+  return access;
+}
+
 export function MirrorStage(props: {
   readonly macId: string;
   readonly revision: string;
@@ -167,6 +186,7 @@ export function MirrorStage(props: {
   const keyboardLift = useMirrorKeyboardLift(insets.bottom);
   const readerEnabled = useScreenReaderEnabled();
   const screenReader = readerEnabled === true;
+  const localNetworkAccess = useLocalNetworkAccess();
   const navigation = useNavigation();
 
   const [localMetrics, setLocalMetrics] = useState<NativeLayoutMetrics | null>(null);
@@ -550,6 +570,22 @@ export function MirrorStage(props: {
     closedReason: closedReasonText,
     shareEndedReason,
   });
+
+  // One read of the state already on this route. Saved Macs and discovery are
+  // not mounted here, so they stay null instead of being probed; the Local
+  // Network answer is the existing getter, never a request for access.
+  const problem =
+    session.loading || foreignMac || session.displaced === true
+      ? null
+      : classifyMirrorProblem({
+          connection: session.connection,
+          sources: session.sources,
+          share: session.share,
+          control: session.control.phase,
+          savedMac: null,
+          discovery: null,
+          permissions: { localNetwork: localNetworkAccess },
+        });
 
   // Latest session for the removal guard below (the guard must not go stale).
   const sessionRef = useRef(session);
@@ -1355,6 +1391,9 @@ export function MirrorStage(props: {
             recovery={recovery}
             shareEnded={shareEnded}
             topInset={insets.top}
+            problem={problem}
+            canRetry={!actionable}
+            onOpenDisplay={showChrome && panelReachable ? onOpenDisplay : undefined}
             onRetry={session.reload}
             onExit={props.onClose}
           />
@@ -1470,10 +1509,25 @@ function InactiveMirrorPanel(props: {
   readonly recovery: ReturnType<typeof macRecoveryReason>;
   readonly shareEnded: boolean;
   readonly topInset: number;
+  /** Guided diagnosis for the same state, or null when nothing is provable. */
+  readonly problem: MirrorProblem | null;
+  /** Whether a retry can actually run: no live owner holds the connection. */
+  readonly canRetry: boolean;
+  /** The stage's Display card, when this state can actually open it. */
+  readonly onOpenDisplay?: (() => void) | undefined;
   readonly onRetry: () => void;
   readonly onExit: () => void;
 }) {
   const gt = useGT();
+  const problem = props.problem;
+  // Retry keeps its old gates when there is no diagnosis; a diagnosis offers
+  // it only where it named that affordance and a retry can actually run.
+  const retry =
+    !props.foreignMac &&
+    !props.loading &&
+    (problem !== null
+      ? problem.action === "retry" && props.canRetry
+      : props.error !== null || props.closedReason !== null);
   return (
     <View
       collapsable={false}
@@ -1484,9 +1538,45 @@ function InactiveMirrorPanel(props: {
         <ActivityIndicator accessibilityLabel={gt`Loading the mirror session`} color="#ffffff" />
       ) : null}
       <AppText accessibilityRole="header" className="text-center text-lg text-white">
-        {props.title}
+        {problem?.title ?? props.title}
       </AppText>
-      {props.recovery !== null ? (
+      {problem !== null ? (
+        <>
+          <AppText className="text-center text-sm text-foreground-muted">{problem.detail}</AppText>
+          {problem.steps.length > 0 ? (
+            <View className="w-full max-w-[360px] gap-2">
+              {problem.steps.slice(0, 3).map((step, index) => (
+                <View
+                  key={`${index}:${step.label}`}
+                  accessible
+                  accessibilityLabel={step.label}
+                  accessibilityValue={{ text: step.state === "done" ? gt`Done` : gt`To do` }}
+                  className="flex-row items-start gap-2"
+                >
+                  <AppText
+                    accessibilityElementsHidden
+                    importantForAccessibility="no-hide-descendants"
+                    className={
+                      step.state === "done" ? "text-sm text-foreground-muted" : "text-sm text-white"
+                    }
+                  >
+                    {step.state === "done" ? "✓" : "→"}
+                  </AppText>
+                  <AppText
+                    className={
+                      step.state === "done"
+                        ? "min-w-0 flex-1 text-sm text-foreground-muted"
+                        : "min-w-0 flex-1 text-sm text-white"
+                    }
+                  >
+                    {step.label}
+                  </AppText>
+                </View>
+              ))}
+            </View>
+          ) : null}
+        </>
+      ) : props.recovery !== null ? (
         <AppText className="text-center text-sm text-foreground-muted">
           {props.recovery === "macLocked"
             ? gt`After unlocking on the Mac, try connecting again.`
@@ -1500,12 +1590,19 @@ function InactiveMirrorPanel(props: {
       props.foreignMac ||
       props.error !== null ||
       props.closedReason !== null ||
-      props.shareEnded ? (
+      props.shareEnded ||
+      problem !== null ? (
         <View className="flex-row flex-wrap justify-center gap-3">
-          {!props.foreignMac &&
-          !props.loading &&
-          (props.error !== null || props.closedReason !== null) ? (
+          {retry ? (
             <Button label={gt`Retry`} icon="arrow.clockwise" onPress={props.onRetry} />
+          ) : null}
+          {problem?.action === "openDisplay" && props.onOpenDisplay ? (
+            <Button
+              label={gt`Display`}
+              icon="desktopcomputer"
+              tone="secondary"
+              onPress={props.onOpenDisplay}
+            />
           ) : null}
           <Button
             label={props.recovery === null ? gt`Back` : gt`Cancel`}
