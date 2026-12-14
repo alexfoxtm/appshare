@@ -87,6 +87,33 @@ class MirrorSamplePathSourceTest {
     assertFalse(apply.contains("Matrix()"))
   }
 
+  /**
+   * The runtime allocation bound needs ThreadMXBean and runs in the JVM
+   * harness (tests/run-android.sh, tests/MirrorPinchAllocationTest.kt). Here
+   * the shape is what can be checked: every per-sample write goes into state
+   * created once, never into a fresh object.
+   */
+  @Test
+  fun thePerSamplePathWritesIntoReusedState() {
+    val pinch = source("android/src/main/java/expo/modules/appsharemirror/MirrorPinch.kt")
+    assertTrue(pinch.contains("private val step = MirrorGeometry.ZoomState()"))
+    val sample = body(pinch, "fun sample(spacing: Double, midX: Double, midY: Double)")
+    assertTrue("the sample must write into the reused step", sample.contains("out = step"))
+    for (allocation in listOf(
+      "ZoomState(", "Point(", "Size(", "pinchStep(", "listOf(", "mutableListOf(",
+    )) {
+      assertFalse("a sample must not allocate via $allocation", sample.contains(allocation))
+    }
+
+    val transform = source("android/src/main/java/expo/modules/appsharemirror/MirrorSurfaceTransform.kt")
+    val compute = body(transform, "fun compute(")
+    for (allocation in listOf("Matrix(", "ZoomState(", "Point(", "Size(")) {
+      assertFalse("a transform must not allocate via $allocation", compute.contains(allocation))
+    }
+    assertTrue(compute.contains("scaleX = nextScaleX"))
+    assertTrue(compute.contains("translateY = nextTranslateY"))
+  }
+
   @Test
   fun thePanelRefreshRequestIsLocalAndTheStreamRateIsNot() {
     val surface = source(surfaceOwner)
