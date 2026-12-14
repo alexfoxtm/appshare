@@ -28,6 +28,9 @@ const harness = vi.hoisted(() => ({
   },
   reader: false,
   readerListeners: [] as Array<(enabled: boolean) => void>,
+  headerClose: false,
+  interactiveDismiss: false,
+  savedRenders: 0,
   discovery: {
     listeners: [] as Array<(event: Record<string, unknown>) => void>,
     token: "",
@@ -223,13 +226,52 @@ vi.mock("react-native-safe-area-context", () => ({
 vi.mock("../../native/StackHeader", () => ({ nativeHeaderScrollEdgeEffects: () => undefined }));
 vi.mock("../../native/ThemedScreenStack", () => ({
   NativeScreen: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  NativeHeader: () => <div data-native-header />,
+  NativeHeader: (props: {
+    readonly title?: string;
+    readonly headerRightBarButtonItems?: ReadonlyArray<{
+      readonly identifier?: string;
+      readonly accessibilityLabel?: string;
+      readonly disabled?: boolean;
+      readonly onPress?: () => void;
+    }>;
+  }) => (
+    <div data-native-header>
+      {harness.headerClose
+        ? props.headerRightBarButtonItems?.map((item) => (
+            <button
+              key={item.identifier}
+              aria-label={item.accessibilityLabel}
+              disabled={item.disabled}
+              onClick={item.onPress}
+            >
+              {item.accessibilityLabel}
+            </button>
+          ))
+        : null}
+    </div>
+  ),
 }));
 
 vi.mock("react-native-screens", () => ({
-  FormSheet: (props: { children: ReactNode; isOpen: boolean; preventNativeDismiss?: boolean }) => {
+  FormSheet: (props: {
+    children: ReactNode;
+    isOpen: boolean;
+    preventNativeDismiss?: boolean;
+    onDismiss?: () => void;
+    onNativeDismiss?: () => void;
+  }) => {
     harness.sheetDismissDisabled.push(props.preventNativeDismiss);
-    return <div data-open={props.isOpen}>{props.children}</div>;
+    return (
+      <div data-open={props.isOpen}>
+        {harness.interactiveDismiss ? (
+          <>
+            <button onClick={props.onNativeDismiss}>Dismiss natively</button>
+            <button onClick={props.onDismiss}>Finish dismissal</button>
+          </>
+        ) : null}
+        {props.children}
+      </div>
+    );
   },
   ScreenStack: ({ children }: { children: ReactNode }) => <div data-stack>{children}</div>,
 }));
@@ -277,8 +319,10 @@ vi.mock("../../state/use-atom-command", () => ({
 vi.mock("./SavedMacMirrorSection", async () => {
   const React = await import("react");
   return {
-    SavedMacMirrorSection: () =>
-      React.createElement("div", { "data-saved-macs": true }, "Saved Macs"),
+    SavedMacMirrorSection: () => {
+      harness.savedRenders += 1;
+      return React.createElement("div", { "data-saved-macs": true }, "Saved Macs");
+    },
   };
 });
 vi.mock("./DeviceNavigation", async () => {
@@ -361,6 +405,9 @@ afterEach(() => {
   harness.navigation.blur.length = 0;
   harness.reader = false;
   harness.readerListeners.length = 0;
+  harness.headerClose = false;
+  harness.interactiveDismiss = false;
+  harness.savedRenders = 0;
   harness.discovery.listeners.length = 0;
   harness.discovery.token = "";
   harness.discovery.starts = 0;
@@ -649,6 +696,144 @@ networkTest("drops a late callback from a closed or previous session", () => {
   expect(harness.discovery.starts).toBe(2);
   expect(harness.discovery.listeners).toHaveLength(1);
   second[Symbol.dispose]();
+});
+
+networkTest(
+  "stops the browse when the header close starts, before the dismissal completes",
+  async () => {
+    harness.local = true;
+    harness.reader = true;
+    harness.headerClose = true;
+    harness.interactiveDismiss = true;
+    harness.anchorTag = 42;
+    const closed = vi.fn();
+    const sheet = setup(closed);
+    await act(async () => {});
+    act(() => {
+      for (const listener of [...harness.discovery.listeners]) {
+        listener({
+          token: harness.discovery.token,
+          phase: "ready",
+          names: ["AppShare on Mac Studio"],
+          unnamedCount: 0,
+        });
+      }
+    });
+    expect(harness.announce).toHaveBeenCalledTimes(1);
+    const token = harness.discovery.token;
+    const stale = harness.discovery.listeners[0]!;
+
+    // The header close starts the dismissal: the browse is released now, while
+    // the sheet is still mounted and before its close is reported.
+    await sheet.press("Close Add Mac");
+    expect(harness.discovery.stop).toHaveBeenCalledExactlyOnceWith(token);
+    expect(harness.discovery.listeners).toHaveLength(0);
+    expect(closed).not.toHaveBeenCalled();
+    expect(sheet.container.querySelector('[data-open="false"]')).not.toBeNull();
+
+    // The late native callback only finishes the presentation.
+    await sheet.press("Finish dismissal");
+    expect(closed).toHaveBeenCalledOnce();
+    expect(harness.discovery.stop).toHaveBeenCalledTimes(1);
+
+    // A callback from the closed browse cannot repaint, announce or crash.
+    act(() => {
+      stale({ token, phase: "policyDenied", names: [], unnamedCount: 0 });
+    });
+    expect(sheet.text()).not.toContain("Local Network access is blocked");
+    expect(harness.announce).toHaveBeenCalledTimes(1);
+    sheet[Symbol.dispose]();
+  },
+);
+
+networkTest("stops the browse on an interactive dismiss and drops its late events", async () => {
+  harness.local = true;
+  harness.reader = true;
+  harness.interactiveDismiss = true;
+  harness.anchorTag = 42;
+  const closed = vi.fn();
+  const sheet = setup(closed);
+  await act(async () => {});
+  act(() => {
+    for (const listener of [...harness.discovery.listeners]) {
+      listener({
+        token: harness.discovery.token,
+        phase: "ready",
+        names: ["AppShare on Mac Studio"],
+        unnamedCount: 0,
+      });
+    }
+  });
+  expect(harness.announce).toHaveBeenCalledTimes(1);
+  const token = harness.discovery.token;
+  const stale = harness.discovery.listeners[0]!;
+
+  // The native dismiss callback is the close boundary. The presentation can
+  // still be mounted when it arrives, so the browse must be released here.
+  await sheet.press("Dismiss natively");
+  expect(harness.discovery.stop).toHaveBeenCalledExactlyOnceWith(token);
+  expect(harness.discovery.listeners).toHaveLength(0);
+  expect(closed).toHaveBeenCalledOnce();
+
+  act(() => {
+    stale({ token, phase: "policyDenied", names: [], unnamedCount: 0 });
+  });
+  expect(sheet.text()).not.toContain("Local Network access is blocked");
+  expect(harness.announce).toHaveBeenCalledTimes(1);
+  sheet[Symbol.dispose]();
+});
+
+networkTest("dismisses Add Mac from the header and re-enters with one browse", async () => {
+  harness.local = true;
+  harness.reader = true;
+  harness.headerClose = true;
+  harness.interactiveDismiss = true;
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  act(() => root.render(<ConnectionsRouteScreen />));
+  const button = (label: string) =>
+    [...container.querySelectorAll("button")].find(
+      (candidate) =>
+        candidate.textContent === label || candidate.getAttribute("aria-label") === label,
+    ) ?? null;
+
+  act(() => button("Add Mac")?.click());
+  await act(async () => {});
+  expect(harness.discovery.starts).toBe(1);
+  const firstToken = harness.discovery.token;
+  const stale = harness.discovery.listeners[0]!;
+  act(() => {
+    for (const listener of [...harness.discovery.listeners]) {
+      listener({
+        token: firstToken,
+        phase: "ready",
+        names: ["AppShare on Mac Studio"],
+        unnamedCount: 0,
+      });
+    }
+  });
+  expect(harness.announce).toHaveBeenCalledTimes(1);
+
+  await act(async () => button("Close Add Mac")?.click());
+  expect(harness.discovery.stop).toHaveBeenCalledExactlyOnceWith(firstToken);
+  await act(async () => button("Finish dismissal")?.click());
+  expect(container.querySelector("[data-saved-macs]")).not.toBeNull();
+  const savedAfterClose = harness.savedRenders;
+
+  // Late events cannot repaint the Saved list, announce or crash the screen.
+  act(() => stale({ token: firstToken, phase: "policyDenied", names: [], unnamedCount: 0 }));
+  expect(harness.savedRenders).toBe(savedAfterClose);
+  expect(harness.announce).toHaveBeenCalledTimes(1);
+
+  // Re-entry still owns exactly one browse.
+  act(() => button("Add Mac")?.click());
+  expect(harness.discovery.starts).toBe(2);
+  expect(harness.discovery.listeners).toHaveLength(1);
+  const secondToken = harness.discovery.token;
+  act(() => root.unmount());
+  expect(harness.discovery.stop).toHaveBeenCalledTimes(2);
+  expect(harness.discovery.stop).toHaveBeenLastCalledWith(secondToken);
 });
 
 networkTest(

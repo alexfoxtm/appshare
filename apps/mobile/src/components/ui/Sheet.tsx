@@ -33,6 +33,12 @@ export function Sheet(props: SheetProps) {
   const close = () => {
     if (!props.dismissDisabled) setIsOpen(false);
   };
+  // The native dismissal is the sheet's own close boundary: reflect it in the
+  // open state so the content releases before the parent retires the sheet.
+  const dismissed = () => {
+    setIsOpen(false);
+    props.onClose();
+  };
 
   const content = <SheetOpenContext value={open}>{props.children}</SheetOpenContext>;
 
@@ -45,8 +51,8 @@ export function Sheet(props: SheetProps) {
       // The header holds the close button, so the Duo needs no rail inside this sheet.
       prefersHorizontalBars
       nativeContainerStyle={containerStyle}
-      onDismiss={props.onClose}
-      onNativeDismiss={props.onClose}
+      onDismiss={dismissed}
+      onNativeDismiss={dismissed}
     >
       {/* Flex children are not bounded by the FormSheet host, so pin to its edges. */}
       <View collapsable={false} className="absolute inset-0 bg-sheet">
