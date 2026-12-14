@@ -598,6 +598,54 @@ it("shows fixed local copy instead of a bridge message", async () => {
   await harness.dispose();
 });
 
+it("refuses a window choice the live offer no longer contains", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+  const offerSources = (offerId: string, choiceId: string): Sources => ({
+    screen: { offered: false, displays: [], canControl: false },
+    window: {
+      offered: false,
+      offer: {
+        offerId,
+        phase: "ready",
+        catalog: "running",
+        choices: [{ id: choiceId, app: "Editor", title: "Draft", kind: "window" }],
+        page: 0,
+        pageCount: 1,
+      },
+    },
+    siblings: [],
+  });
+  await act(async () => harness.api.emit("onSourcesChanged", offerSources("offer-a", "choice-a")));
+  let stale: unknown;
+  await act(async () => {
+    stale = await harness.latest().shareRoute({
+      target: "windowChoice",
+      offerId: "offer-a",
+      choiceId: "choice-b",
+    });
+  });
+  expect(stale).toBeNull();
+  expect(harness.api.calls).toEqual(["connect"]);
+  // The exact live choice still reaches native.
+  let accepted: unknown;
+  await act(async () => {
+    void harness
+      .latest()
+      .shareRoute({ target: "windowChoice", offerId: "offer-a", choiceId: "choice-a" })
+      .then((result) => {
+        accepted = result;
+      });
+  });
+  expect(harness.api.calls).toEqual(["connect", "shareScreen"]);
+  await act(async () => harness.api.gates.shareScreen.resolve());
+  expect(accepted).toEqual({ ok: true });
+  await harness.dispose();
+});
+
 it("releases a dispatched connect on blur before any connection event", async () => {
   const harness = setup();
   await harness.ready();

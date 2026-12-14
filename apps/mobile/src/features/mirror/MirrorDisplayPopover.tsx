@@ -472,12 +472,30 @@ function WindowChooserSheet(props: {
   const [pageCount, setPageCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const liveOfferId = props.liveOffer?.offerId;
+  /** The live offer at resolution time, readable from a page continuation. */
+  const liveOfferIdRef = useRef(liveOfferId);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a page continuation resolves after this render and must compare against the live offer
+  useLayoutEffect(() => {
+    liveOfferIdRef.current = liveOfferId;
+  }, [liveOfferId]);
+  /** The newest page request: only it may settle the spinner or the list. */
+  const pageRequestRef = useRef(0);
 
   const fetchPage = (page: number, reset: boolean) => {
     if (!props.isLive()) return;
+    const offerId = liveOfferIdRef.current;
+    const request = ++pageRequestRef.current;
     setLoading(true);
     void props.requestWindowChoices({ page }).then((offer) => {
       if (!props.isLive()) return;
+      // A newer request (the reset for a new offer) owns the spinner and the list.
+      if (request !== pageRequestRef.current) return;
+      setLoading(false);
+      // A page from a superseded offer never appends to or replaces the live
+      // pages: the live offer must be the one this request was drawn from,
+      // and the response must belong to it too.
+      if (liveOfferIdRef.current !== offerId) return;
+      if (offerId !== undefined && offer.offerId !== offerId) return;
       const next: WindowOfferPage = {
         offerId: offer.offerId,
         phase: offer.phase,
@@ -485,7 +503,6 @@ function WindowChooserSheet(props: {
       };
       setPages((prev) => (reset ? [next] : [...prev, next]));
       setPageCount(offer.pageCount);
-      setLoading(false);
     });
   };
 

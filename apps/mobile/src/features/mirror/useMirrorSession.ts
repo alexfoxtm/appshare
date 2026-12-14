@@ -1398,10 +1398,24 @@ export function useMirrorSession(
       if (shareRef.current || teardownRef.current || macWindowRef.current) return null;
       const macWindow = selection.target === "macWindow";
       if (macWindow && (!canRequestWindow || Object.keys(selection).length !== 1)) return null;
+      const choicePick = selection.target === "windowChoice" ? selection : null;
       const token = captureToken();
       const { owner } = token;
       const windowRevoked = () =>
         selection.target !== "screen" && snapshot.windowEpoch !== windowEpochRef.current;
+      // A choice id is valid inside its offer only: the pick must still name a
+      // ready choice of the live offer, not a row retained from a superseded
+      // one. Read the ref (not the render) so every re-check sees the newest.
+      const windowChoiceLive = () => {
+        if (choicePick === null) return true;
+        const offer = sourcesRef.current?.window.offer;
+        return (
+          offer !== undefined &&
+          offer.phase === "ready" &&
+          offer.offerId === choicePick.offerId &&
+          offer.choices.some((choice) => choice.id === choicePick.choiceId)
+        );
+      };
       const staleStart = () =>
         selection.target === "screen" &&
         selection.displayId === undefined &&
@@ -1413,6 +1427,7 @@ export function useMirrorSession(
           (connectionRef.current?.phase === "connected" &&
             attemptRef.current === owner &&
             snapshot.sources === sourcesRef.current)) &&
+        windowChoiceLive() &&
         !staleStart() &&
         !windowRevoked();
       if (owner === undefined || owner !== renderedOwner || !eligible()) return null;

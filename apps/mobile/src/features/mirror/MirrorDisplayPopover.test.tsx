@@ -225,7 +225,8 @@ vi.mock("react-native", () => {
         {children}
       </div>
     ),
-    ActivityIndicator: () => null,
+    ActivityIndicator: ({ accessibilityLabel }: { accessibilityLabel?: string }) =>
+      accessibilityLabel ? <div role="progressbar" aria-label={accessibilityLabel} /> : null,
     Platform: { OS: process.env.T3_MOBILE_TEST_PLATFORM === "android" ? "android" : "ios" },
     findNodeHandle: () => 42,
     AccessibilityInfo: {
@@ -406,6 +407,20 @@ const offeredWindow: WindowOffer = {
   page: 0,
   pageCount: 2,
 };
+
+/** One offer page with a single named window choice, for pager fencing tests. */
+const offerPage = (
+  offerId: string,
+  choice: { id: string; title: string },
+  pageCount = 1,
+): WindowOffer => ({
+  offerId,
+  phase: "ready",
+  catalog: "running",
+  choices: [{ id: choice.id, app: "Editor", title: choice.title, kind: "window" }],
+  page: 0,
+  pageCount,
+});
 
 type PopoverEnvironment = {
   window?: { width: number; height: number };
@@ -635,11 +650,14 @@ it("retires an open chooser at delivery even when React batches the revoke and r
   expect(ui.sheet()).toBeNull();
   expect(ui.button(launch)).not.toBeNull();
 
-  native.requestWindowChoices.mockResolvedValueOnce({
+  const freshOffer: WindowOffer = {
     ...offeredWindow,
     offerId: "fresh",
     choices: [{ ...offeredWindow.choices[0]!, id: "new", title: "New draft" }],
-  });
+  };
+  native.requestWindowChoices.mockResolvedValueOnce(freshOffer);
+  // The pick is validated against the live offer, so the Mac publishes it.
+  await act(async () => ui.emit({ ...available, window: { offered: true, offer: freshOffer } }));
   await ui.press(launch);
   await act(async () => {
     late.resolve({ ...offeredWindow, page: 1 });
@@ -657,6 +675,80 @@ it("retires an open chooser at delivery even when React batches the revoke and r
     offerId: "fresh",
     choiceId: "new",
   });
+});
+
+it("never lands a superseded offer's page, whichever response resolves first", async () => {
+  for (const order of ["old first", "new first"] as const) {
+    await using ui = await openPopover();
+    const oldOffer = offerPage("offer-old", { id: "old-choice", title: "Old draft" });
+    const newOffer = offerPage("offer-new", { id: "new-choice", title: "New draft" }, 2);
+    await act(async () => ui.emit({ ...available, window: { offered: true, offer: oldOffer } }));
+    const oldPage = Promise.withResolvers<WindowOffer>();
+    const newPage = Promise.withResolvers<WindowOffer>();
+    native.requestWindowChoices
+      .mockReturnValueOnce(oldPage.promise)
+      .mockReturnValueOnce(newPage.promise);
+    await ui.press("Share a window");
+    // The Mac replaces the offer while both page requests are in flight.
+    await act(async () => ui.emit({ ...available, window: { offered: true, offer: newOffer } }));
+    const loadingMarker = () => ui.container.querySelector('[aria-label="Loading windows"]');
+    if (order === "old first") {
+      await act(async () => oldPage.resolve({ ...oldOffer, page: 1 }));
+      // The old response neither appears nor clears the reset's spinner.
+      expect(ui.container.textContent).not.toContain("Old draft");
+      expect(loadingMarker()).not.toBeNull();
+      await act(async () => newPage.resolve(newOffer));
+    } else {
+      await act(async () => newPage.resolve(newOffer));
+      await act(async () => oldPage.resolve({ ...oldOffer, page: 1 }));
+    }
+    expect(ui.container.textContent).not.toContain("Old draft");
+    expect(ui.button("Share Editor, New draft")).not.toBeNull();
+    expect(loadingMarker()).toBeNull();
+    // The dropped response did not strand `loading`: the pager still loads.
+    native.requestWindowChoices.mockResolvedValueOnce({ ...newOffer, page: 1, choices: [] });
+    await ui.press("Load more windows");
+    expect(native.requestWindowChoices).toHaveBeenCalledTimes(3);
+    expect(native.requestWindowChoices).toHaveBeenLastCalledWith({ page: 1 });
+  }
+});
+
+it("refuses a retained chooser row once a reoffer replaced its offer", async () => {
+  await using ui = await openPopover();
+  const first = offerPage("offer-first", { id: "kept-choice", title: "Kept" });
+  await act(async () => ui.emit({ ...available, window: { offered: true, offer: first } }));
+  native.requestWindowChoices.mockResolvedValueOnce(first);
+  await ui.press("Share a window");
+  expect(ui.button("Share Editor, Kept")).not.toBeNull();
+  const second = offerPage("offer-second", { id: "other-choice", title: "Other" });
+  const reset = Promise.withResolvers<WindowOffer>();
+  native.requestWindowChoices.mockReturnValueOnce(reset.promise);
+  await act(async () => ui.emit({ ...available, window: { offered: true, offer: second } }));
+  // The first page stays on screen while the reset is in flight: the row is
+  // still pressable, but its offer is no longer the live one.
+  native.getConnectionState.mockClear();
+  await act(async () => ui.callback("Share Editor, Kept")());
+  expect(native.getConnectionState).not.toHaveBeenCalled();
+  expect(native.shareRoute).not.toHaveBeenCalled();
+  await act(async () => reset.resolve(second));
+});
+
+it("re-checks the live offer after the ownership read before sharing a choice", async () => {
+  await using ui = await openPopover();
+  const first = offerPage("offer-first", { id: "kept-choice", title: "Kept" });
+  await act(async () => ui.emit({ ...available, window: { offered: true, offer: first } }));
+  native.requestWindowChoices.mockResolvedValueOnce(first);
+  await ui.press("Share a window");
+  const ownership = Promise.withResolvers<ReturnType<typeof connected>>();
+  native.getConnectionState.mockClear();
+  native.getConnectionState.mockReturnValueOnce(ownership.promise);
+  await act(async () => ui.callback("Share Editor, Kept")());
+  expect(native.getConnectionState).toHaveBeenCalledTimes(1);
+  // The Mac replaces the offer while the ownership read is still pending.
+  const second = offerPage("offer-second", { id: "other-choice", title: "Other" });
+  await act(async () => ui.emit({ ...available, window: { offered: true, offer: second } }));
+  await act(async () => ownership.resolve(connected()));
+  expect(native.shareRoute).not.toHaveBeenCalled();
 });
 
 it("drops queued focus, stale presses and dismissals before the reoffer commits", async () => {
