@@ -163,7 +163,8 @@ const config: ExpoConfig = {
     bundleIdentifier: iosBundleIdentifier,
     // Avoid Personal Team fallback: it cannot sign App Groups, Apple sign-in or push entitlements.
     appleTeamId: "5H4D7574Z4",
-    associatedDomains: [],
+    // No Associated Domains entitlement: the installed profile does not carry it
+    // and the app opens no universal links (empty list used to still emit the key).
     entitlements: {
       "keychain-access-groups": [iosKeychainGroup],
     },
@@ -280,6 +281,9 @@ const config: ExpoConfig = {
         icon: variant.assets.androidNotificationIcon,
         color: variant.assets.androidNotificationColor,
         mode: APP_VARIANT === "development" ? "development" : "production",
+        // The installed Apple profiles carry no aps-environment entitlement;
+        // local notifications keep working and nothing registers for remote push.
+        enableRemoteNotifications: false,
       },
     ],
     "expo-web-browser",
