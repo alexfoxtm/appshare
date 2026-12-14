@@ -405,7 +405,6 @@ export function isMirrorInputModeAvailable(): boolean {
 }
 
 /**
-<<<<<<< HEAD
  * Whether this native build implements the host-settings (quality) calls.
  * False on an older build, so the UI hides the section instead of imitating
  * it; the Mac's own kind 16 is a separate gate.
