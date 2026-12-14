@@ -9,6 +9,7 @@ import {
 } from "../../../modules/appshare-mirror/src/index.ts";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { describeMirrorError } from "./mirrorCopy";
+import { useReduceMotion, zoomAnimated } from "./mirrorReduceMotion.ts";
 import { sameToken } from "./popoverDismiss.ts";
 import { zoomSwitchMode, type MirrorZoomMode } from "./mirrorZoomMode.ts";
 import type { MirrorActionToken } from "./useMirrorSession";
@@ -55,6 +56,9 @@ export function useMirrorZoomAccess({
   setNotice: (message: string) => void;
 }) {
   const resolve = useMessages();
+  const reduceMotion = useReduceMotion();
+  /** An unknown preference stays still: only a known "off" animates. */
+  const animated = zoomAnimated(reduceMotion);
   const [focus, setFocus] = useState(0);
   const [mount, setMount] = useState<Mount | null>(null);
   const live = useRef<Mount | null>(null);
@@ -150,10 +154,10 @@ export function useMirrorZoomAccess({
       // this event and this press can never apply an obsolete ratio.
       const after =
         action === "fit"
-          ? await mount.view.fit({ animated: true })
+          ? await mount.view.fit({ animated })
           : action === "fill"
-            ? await mount.view.fill({ animated: true })
-            : await mount.view.zoomBy(action === "zoomIn" ? 2 : 0.5, { animated: true });
+            ? await mount.view.fill({ animated })
+            : await mount.view.zoomBy(action === "zoomIn" ? 2 : 0.5, { animated });
       if (!pending()) return;
       if (!after.pictureReady || after.gesture !== "idle") {
         record(after);
