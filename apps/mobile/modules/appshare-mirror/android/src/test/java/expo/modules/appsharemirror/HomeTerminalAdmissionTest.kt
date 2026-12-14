@@ -63,6 +63,32 @@ class HomeTerminalAdmissionTest {
   }
 
   @Test
+  fun backgroundKeepsATakenClaimHeldButNeverLive() {
+    val module = Any()
+    HomeTerminalAdmission.bindModule(module, resumed = true)
+    assertTrue(HomeTerminalAdmission.reserve(owner, mac, revision, installed = true, module = module))
+    val claim = checkNotNull(HomeTerminalAdmission.claim(owner, mac, revision, module))
+
+    // A short foreground loss holds the exact claim, but nothing may start,
+    // type or reserve through it.
+    HomeTerminalAdmission.setForeground(module, false)
+    assertTrue(HomeTerminalAdmission.isHeld(claim))
+    assertFalse(HomeTerminalAdmission.isLive(claim))
+    assertFalse(HomeTerminalAdmission.reserve("terminal-test-2", mac, revision, installed = true, module = module))
+
+    // Coming back revalidates the same claim; it is never a new one.
+    HomeTerminalAdmission.setForeground(module, true)
+    assertTrue(HomeTerminalAdmission.isLive(claim))
+
+    // An explicit cancel while backgrounded is final, even after returning.
+    HomeTerminalAdmission.setForeground(module, false)
+    HomeTerminalAdmission.cancel(owner, module)
+    HomeTerminalAdmission.setForeground(module, true)
+    assertFalse(HomeTerminalAdmission.isHeld(claim))
+    assertFalse(HomeTerminalAdmission.isLive(claim))
+  }
+
+  @Test
   fun refusesInvalidUninstalledAndLateOwners() {
     assertFalse(HomeTerminalAdmission.reserve(owner, mac, revision, installed = false))
     assertFalse(HomeTerminalAdmission.reserve("bad owner!", mac, revision, installed = true))
