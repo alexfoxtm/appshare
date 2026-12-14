@@ -73,6 +73,16 @@ accessibility element identifier hashed inside the host). If the host cannot
 produce one, it sends `nil`; the keyboard then stays hidden after a manual Hide
 until blur, re-entry or explicit Show.
 
+## Scope lifecycle
+
+A lease replacement is a scope replacement: the integrator **must**
+`unmount()` the adapter and `mount(scope:)` it again with the new scope. The
+same applies to a session change. Never keep the old lease mounted while
+events for the new lease arrive: `MirrorFocusScope` equality includes the
+lease, so the adapter would reject every new event and an editor identity from
+the old lease would never be compared with the new one. `mount()` is not an
+in-place adopt; `unmount()` first is the contract.
+
 ## Integration flow (for the later lane)
 
 1. **Mount.** When `AppShareMirrorView` attaches to a live picture and control

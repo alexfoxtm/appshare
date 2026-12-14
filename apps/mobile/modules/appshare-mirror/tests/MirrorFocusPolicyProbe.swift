@@ -53,12 +53,23 @@ private final class MountedMirror {
     record(adapter.permissionChanged())
   }
 
+  @discardableResult
+  func permissionChanged() -> MirrorFocusDecision {
+    let decision = adapter.permissionChanged()
+    record(decision)
+    return decision
+  }
+
   func grant() { permission.permitted = true }
 
   func changeScope(_ next: MirrorFocusScope) {
     record(adapter.unmount())
     scope = next
     record(adapter.mount(scope: next))
+  }
+
+  func unmount() {
+    record(adapter.unmount())
   }
 
   private func record(_ decision: MirrorFocusDecision) {
@@ -87,6 +98,7 @@ private final class Probe {
     manualHideBoundToEditor()
     unresolvedHideWithoutIdentity()
     staleAndForeign()
+    staleEventCannotClearBoundHide()
     blurAndReentry()
     scopeLifetime()
     mountedRepeatTapKeepsHide()
@@ -98,6 +110,9 @@ private final class Probe {
     mountedNilIdentityNeverRebindsHide()
     mountedConflictingRepeatIsIgnored()
     mountedDeniedEventKeepsHideAndEditor()
+    mountedUnauthorizedEventCannotClearHide()
+    mountedUnknownNeverClearsHide()
+    mountedUnmountIsolatesEvents()
     noFieldContent()
   }
 
@@ -190,6 +205,21 @@ private final class Probe {
     check(policy.keyboardVisible)
   }
 
+  /// Hide bound to A, then a stale event from B: ordering alone must reject
+  /// it, before its different identity could clear Hide or show.
+  private func staleEventCannotClearBoundHide() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    var policy = MirrorFocusPolicy()
+    policy.connect(scope: s1)
+    check(policy.apply(event(s1, 2, "editor-A")) == .showKeyboard)
+    check(policy.manualHide() == .hideKeyboard)
+    check(policy.hideScope == .editor("editor-A"))
+    check(policy.apply(event(s1, 1, "editor-B")) == .none, "stale event from another editor")
+    check(policy.hideScope == .editor("editor-A"), "stale event cannot clear Hide")
+    check(policy.editor == "editor-A", "stale event cannot replace the editor")
+    check(!policy.keyboardVisible, "stale event cannot show")
+  }
+
   private func blurAndReentry() {
     let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
     let s2 = MirrorFocusScope(session: "session-2", lease: "lease-2")
@@ -266,6 +296,10 @@ private final class Probe {
     mounted.revoke()
     check(mounted.hideScope == .editor("editor-A"), "revoke keeps the editor and Hide")
     mounted.grant()
+    check(
+      mounted.permissionChanged() == .none,
+      "a restored grant opens nothing by itself")
+    check(!mounted.keyboardVisible)
     mounted.focus(4, "editor-A")
     check(!mounted.keyboardVisible, "same editor keeps Hide")
     mounted.show()
@@ -378,6 +412,55 @@ private final class Probe {
     check(!mounted.keyboardVisible)
     mounted.focus(3, "editor-B")
     check(mounted.keyboardVisible, "a newer confirmed identity clears Hide")
+  }
+
+  /// F1: a lapsed grant without `permissionChanged()`, then an event claiming
+  /// B, must not clear the Hide bound to A. When the grant returns, A stays
+  /// hidden.
+  private func mountedUnauthorizedEventCannotClearHide() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    let mounted = MountedMirror(scope: s1)
+    mounted.focus(1, "editor-A")
+    mounted.hide()
+    mounted.permission.permitted = false
+    mounted.focus(2, "editor-B")
+    check(mounted.hideScope == .editor("editor-A"), "an unauthorized event cannot clear Hide")
+    check(mounted.editor == "editor-A", "an unauthorized event cannot replace the editor")
+    mounted.grant()
+    mounted.focus(3, "editor-A")
+    check(!mounted.keyboardVisible, "the hidden editor cannot reopen after the grant returns")
+    check(mounted.hideScope == .editor("editor-A"))
+  }
+
+  /// F5: an unknown editability is not evidence about the editor, so it must
+  /// never clear an active Hide.
+  private func mountedUnknownNeverClearsHide() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    let mounted = MountedMirror(scope: s1)
+    mounted.focus(1, "editor-A")
+    mounted.hide()
+    mounted.focus(2, "editor-A", .unknown)
+    check(mounted.hideScope == .editor("editor-A"))
+    check(!mounted.keyboardVisible)
+    mounted.focus(3, "editor-B", .unknown)
+    check(mounted.hideScope == .editor("editor-A"), "unknown never clears Hide")
+    check(!mounted.keyboardVisible)
+    check(mounted.editor == "editor-A", "unknown never replaces the editor")
+  }
+
+  /// F4: after unmount, no event for the old scope may be processed, even
+  /// without a remount.
+  private func mountedUnmountIsolatesEvents() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    let mounted = MountedMirror(scope: s1)
+    mounted.focus(1, "editor-A")
+    check(mounted.keyboardVisible)
+    mounted.unmount()
+    check(!mounted.keyboardVisible)
+    mounted.focus(2, "editor-A")
+    check(!mounted.keyboardVisible, "events after unmount are isolated")
+    check(mounted.adapter.policy.isMounted == false)
+    check(mounted.adapter.policy.sequence == nil)
   }
 
   private func noFieldContent() {
