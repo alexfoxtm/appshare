@@ -692,6 +692,9 @@ it("adopts an ownerless native retry instead of opening a competing connection",
 
 it("shows a retrying close as reconnecting rather than a terminal reason", async () => {
   await using ui = await openPopover();
+  // A held locked publication is a waiting cause; a native retry owns the
+  // line and must not be renamed by it.
+  await act(async () => ui.emit({ ...available, unavailable: "macLocked" }));
   await act(async () =>
     emitNative("onConnectionStateChanged", {
       phase: "closed",
@@ -701,11 +704,13 @@ it("shows a retrying close as reconnecting rather than a terminal reason", async
     }),
   );
   expect(ui.container.textContent).toContain("Reconnecting…");
+  expect(ui.container.textContent).not.toContain("Can’t reach this Mac");
+  expect(ui.container.textContent).not.toContain("The Mac is locked");
   expect(ui.container.textContent).not.toContain("Lost the connection to the Mac.");
   expect(ui.button("Retry")).toBeNull();
 });
 
-it("keeps a terminal close terminal: its reason and one manual Retry, no retry claim", async () => {
+it("keeps a terminal close terminal: one manual Retry, no retry claim", async () => {
   await using ui = await openPopover();
   await act(async () =>
     emitNative("onConnectionStateChanged", {
@@ -715,7 +720,7 @@ it("keeps a terminal close terminal: its reason and one manual Retry, no retry c
       willRetry: false,
     }),
   );
-  expect(ui.container.textContent).toContain("Lost the connection to the Mac.");
+  expect(ui.container.textContent).toContain("Can’t reach this Mac");
   expect(ui.container.textContent).not.toContain("Reconnecting");
   expect(ui.button("Retry")).not.toBeNull();
 });
@@ -730,7 +735,7 @@ it("treats an old bridge without a retry fact as a plain close", async () => {
       reason: "timeout",
     }),
   );
-  expect(ui.container.textContent).toContain("The Mac did not answer in time.");
+  expect(ui.container.textContent).toContain("Can’t reach this Mac");
   expect(ui.container.textContent).not.toContain("Reconnecting");
   expect(ui.button("Retry")).not.toBeNull();
 });
