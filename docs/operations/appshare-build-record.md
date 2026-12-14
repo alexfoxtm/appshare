@@ -18,8 +18,13 @@ machine configs live in Git; rebuild from the source commits below.
 Rollback notes: no uninstall and no `adb -d` downgrade. The non-destructive path
 is a higher-numbered build of the 332 source (`1008c6cf`) with the same bundle
 id and signing key; schema version 2 and all storage keys are shared between
-`1008c6cf` and `73b64a23` (source-level check). Installing 334 on the Galaxy is
-still pending a confirmed safe update path.
+`1008c6cf` and `73b64a23` (source-level check).
+
+Deployment: installed on the physical Galaxy (SM-F976U) on 2026-12-14 00:00Z over
+332 by Dot, with Alex's exact confirmation. Verified package name, matching
+certificate, installed APK SHA-256 `502590a0…`, and the new AppShare process in
+the foreground. Data and settings were not reset. AppShare over Tailscale on the
+Galaxy is **not** verified end to end.
 
 ## iPhone/iPad
 
