@@ -79,6 +79,8 @@ export function useMirrorZoomAccess({
       latest.current = null;
       setMount(next);
       setViewport(null);
+      // A new native view is a new base: nothing is held from the old one.
+      setZoomSwitch(initialZoomSwitchState);
     },
     [captureToken],
   );
@@ -171,7 +173,9 @@ export function useMirrorZoomAccess({
       }
       record(after);
       // Fit and Fill are the switch's own base choices: the answer decides it.
-      if (action === "fit" || action === "fill") setZoomSwitch(chooseZoomSwitchMode(action));
+      if (action === "fit" || action === "fill") {
+        setZoomSwitch((state) => chooseZoomSwitchMode(state, action));
+      }
       const outcome = zoomResult(before, after, action);
       if (outcome) AccessibilityInfo.announceForAccessibility(outcome);
     } catch (error) {
