@@ -58,7 +58,11 @@ built with the production sources it exercises in a disposable directory,
 runs with a fresh `TMPDIR`, and passes only on exit 0 with a PASS line. It
 prints `PASS <name>`, or `SKIP <name> (<reason>)` when a probe needs a
 dependency that cannot build offline (`ExpoModulesCore`/`UIKit`,
-`AppShareNetwork`).
+`AppShareNetwork`). The skip classifier parses every compiler error, with one
+known limit: once `AppShareMirrorView` is missing anywhere in the log, a
+closure-parameter inference error is attributed to it, so an unrelated
+`{ x in x }` in a RouteOwner-style probe is indistinguishable from the real
+skip.
 
 ```sh
 tests/run-probes.sh                    # every probe

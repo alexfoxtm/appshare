@@ -285,6 +285,7 @@ MirrorSession.swift:71:49: error: cannot find type 'AppShareMirrorView' in scope
 MirrorSession.swift:999:20: error: argument type '_' expected to be an instance of a class or class-constrained type
 EOF
   cat >"$dir/inference-orphan.log" <<'EOF'
+MirrorSession.swift:146:51: error: cannot find type 'HomeRouteGate' in scope
 MirrorRouteOwnerProbe.swift:414:44: error: cannot infer type of closure parameter '_' without a type annotation
 EOF
   if compile_log_is_offline_skip "$dir/skip.log"; then
