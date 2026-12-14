@@ -6,12 +6,13 @@ import UIKit
 /// the gesture loop, it hears the result in `onViewportChange`.
 ///
 /// Touches: one finger is the Mac's (tap, hold, drag). Two fingers are a
-/// pinch when their spacing changes more than their midpoint moves, and the
-/// Mac's scroll otherwise — decided once per stroke, and the stroke stays
-/// classified until the last finger lifts. Three fingers cancel the pinch,
-/// put the zoom back where the stroke found it, and stay latched until every
-/// finger lifts. Every touch that goes to the Mac is mapped back through the
-/// zoom and pan first.
+/// pinch when their spacing changes, and the Mac's scroll when their midpoint
+/// moves — decided once per stroke, and a sample that does not clearly say
+/// which waits instead of locking the wrong one. The stroke stays classified
+/// until the last finger lifts. Three fingers cancel the pinch, put the zoom
+/// back where the stroke found it, and stay latched until every finger lifts.
+/// Every touch that goes to the Mac is mapped back through the zoom and pan
+/// first.
 final class AppShareMirrorView: ExpoView {
   enum ShareTarget: String {
     case screen, window
@@ -59,6 +60,8 @@ final class AppShareMirrorView: ExpoView {
   private var lastSpacing: Double = 0
   /// The classified pinch's arithmetic; nil outside one.
   private var pinch: MirrorPinchStroke?
+  /// The two-finger classification of the current stroke; nil outside one.
+  private var twoFinger: MirrorTwoFingerGesture?
   /// The JS event cadence only: the native transform is never behind it.
   private let emitCadence = MirrorEmitCadence()
   private var holdTimer: Timer?
@@ -90,6 +93,10 @@ final class AppShareMirrorView: ExpoView {
   private var keyboardGeneration: UInt64 = 0
 
   private enum StrokeMode { case none, pointer, pinch, scroll, cancelled }
+
+  /// UIKit exposes no scaled touch slop. 8 pt is what the pointer path already
+  /// used for its drag test, and it matches Android's one slop (8 dp).
+  private static let touchSlop = 8.0
 
   private weak var liveSurface: MirrorPictureSurface?
   private weak var liveSession: MirrorSession?
@@ -632,6 +639,24 @@ final class AppShareMirrorView: ExpoView {
     return MirrorGeometry.Point(x: Double(at.x), y: Double(at.y))
   }
 
+  /// UIKit's counterpart of Android's requestDisallowInterceptTouchEvent:
+  /// when an ancestor's gesture recognizer (a parent scroll view's pan, say)
+  /// is about to begin and would cancel the touches hit-tested to this view,
+  /// UIKit asks this view first. A two-finger stream is the mirror's, so the
+  /// ancestor fails instead of sending touchesCancelled mid-pinch; a
+  /// one-finger stream keeps the system's edge gestures alive.
+  ///
+  /// A UIScrollView ancestor also has its own documented switches
+  /// (`canCancelContentTouches`, `delaysContentTouches`) that its owner can
+  /// set. UIKit has no per-child request like Android's, so this hook is the
+  /// supported per-view part.
+  override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    guard activeTouches.count >= 2 else { return true }
+    guard let owner = gestureRecognizer.view, owner !== self, !owner.isDescendant(of: self)
+    else { return true }
+    return false
+  }
+
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
     // The first contact owns the gesture. A later grant or a replacement
     // finger cannot convert an ongoing local stroke into remote input.
@@ -654,6 +679,7 @@ final class AppShareMirrorView: ExpoView {
     case 1:
       strokeMode = .pointer
       pinch = nil
+      twoFinger = nil
       strokeStart = Stroke(zoom: zoom, pan: pan)
       if let touch = touches.first {
         beginPointer(at: point(touch))
@@ -678,8 +704,9 @@ final class AppShareMirrorView: ExpoView {
       twoFingerLease?.end()
       twoFingerLease = firstFingerLocal ? nil : session.beginControlStroke(from: self, registration: callbackRegistration)
       scrollRemote = false
-      strokeMode = .none // decided on the first move
+      strokeMode = .none // decided on the first decisive move
       strokeStart = Stroke(zoom: zoom, pan: pan)
+      twoFinger = MirrorTwoFingerGesture(slop: Self.touchSlop, pinchEnabled: pinchEnabled)
       rebaselineTwoFinger()
       twoFingerTap = (wasCommitted || twoFingerLease == nil) ? nil : strokeMidpoint
     default:
@@ -699,19 +726,23 @@ final class AppShareMirrorView: ExpoView {
     switch (activeTouches.count, strokeMode) {
     case (2, .none):
       // Classify, then apply the first step from the landing baseline so the
-      // classifying move already zooms or scrolls.
+      // classifying move already zooms or scrolls. An ambiguous sample
+      // changes nothing and waits for a decisive one.
       let pts = activeTouches.values.map { MirrorGeometry.Point(x: Double($0.x), y: Double($0.y)) }
       let spacingNow = spacing(pts)
       let midNow = midpoint(pts)
-      if classifyTwoFinger() == .pinch {
+      switch classifyTwoFinger() {
+      case .pinch:
         if strokeSpacing > 0 {
           startPinch()
           applyPinchSample(spacing: spacingNow, mid: midNow)
         }
-      } else {
+      case .scroll:
         // The first scroll displacement is measured from the landing
         // midpoint, never lost when classification resets the baseline.
         sendTwoFingerScroll(from: strokeMidpoint, to: midNow)
+      default:
+        break
       }
       lastSpacing = spacingNow
       lastMidpoint = midNow
@@ -783,19 +814,21 @@ final class AppShareMirrorView: ExpoView {
     lastSpacing = strokeSpacing
     lastMidpoint = strokeMidpoint
     pinch?.rebaseline(spacing: strokeSpacing, mid: strokeMidpoint)
+    twoFinger?.rebaseline(spacing: strokeSpacing, mid: strokeMidpoint)
   }
 
   private func classifyTwoFinger() -> StrokeMode {
     let pts = activeTouches.values.map { MirrorGeometry.Point(x: Double($0.x), y: Double($0.y)) }
     let spacingNow = spacing(pts)
     let midNow = midpoint(pts)
-    let moved = hypot(midNow.x - strokeMidpoint.x, midNow.y - strokeMidpoint.y)
-    let spread = abs(spacingNow - strokeSpacing)
-    // Two fingers are a pinch when their spacing changes more than their
-    // midpoint moves, and the Mac's scroll otherwise — decided once per
-    // stroke (§4.4). A pinch stays local and gives its captured lease back.
+    // Two fingers are a pinch when their spacing changes and the Mac's scroll
+    // when their midpoint moves. One stroke is classified once: an ambiguous
+    // sample leaves it undecided, and a decided one never changes (§4.4). A
+    // pinch stays local and gives its captured lease back.
     twoFingerTap = nil
-    if spread > moved && pinchEnabled {
+    let decision = twoFinger?.sample(spacing: spacingNow, mid: midNow) ?? .undecided
+    if decision == .undecided { return .none }
+    if decision == .pinch {
       strokeMode = .pinch
       twoFingerLease?.end()
       twoFingerLease = nil
@@ -905,6 +938,7 @@ final class AppShareMirrorView: ExpoView {
     gesture = "idle"
     strokeMode = .cancelled
     pinch = nil
+    twoFinger = nil
     scrollInFrame = false
     cancelHoldTimer()
     cancelTrailingDelivery()
@@ -918,6 +952,7 @@ final class AppShareMirrorView: ExpoView {
     cancelHoldTimer()
     cancelTrailingDelivery()
     pinch = nil
+    twoFinger = nil
     discardTrackpad()
     pendingFraction = nil
     twoFingerTap = nil
@@ -941,6 +976,7 @@ final class AppShareMirrorView: ExpoView {
     let mode = strokeMode
     strokeMode = .none
     pinch = nil
+    twoFinger = nil
     scrollInFrame = false
     twoFingerLease?.end()
     twoFingerLease = nil
@@ -1063,7 +1099,7 @@ final class AppShareMirrorView: ExpoView {
       // Every move updates the cache, before the slop test: a nil conversion
       // sends nothing and keeps the cache.
       guard let frac = press.move(raw, picture: picture) else { return }
-      guard hypot(point.x - downPoint.x, point.y - downPoint.y) > 8 || holdFired else { return }
+      guard hypot(point.x - downPoint.x, point.y - downPoint.y) > Self.touchSlop || holdFired else { return }
       cancelHoldTimer()
       strokeLease?.send(MirrorInput.pointer(action: "move", x: frac.x, y: frac.y))
       return
@@ -1071,7 +1107,7 @@ final class AppShareMirrorView: ExpoView {
     guard pendingFraction != nil else { return }
     let raw = frameFraction(at: point, picture: picture)
     guard let frac = raw else { return }
-    guard hypot(point.x - downPoint.x, point.y - downPoint.y) > 8 else { return }
+    guard hypot(point.x - downPoint.x, point.y - downPoint.y) > Self.touchSlop else { return }
     // Commit the delayed press at its buffered start, then move here once.
     commitPointer()
     guard press.isDown, let moved = press.move(frac, picture: picture) else { return }
