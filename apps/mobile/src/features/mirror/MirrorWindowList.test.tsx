@@ -202,6 +202,25 @@ it("lists a ready offer inline and validates the pick at delivery", async () => 
   });
 });
 
+it("lists a ready offer even when the legacy offered flag is off", async () => {
+  const onShareWindowChoice = vi.fn();
+  // Both native publishers send offered:false beside a ready window.offer.
+  const sources: Sources = {
+    screen: { offered: true, canControl: false, displays: [] },
+    window: { offered: false, offer: offerA },
+    siblings: [],
+  };
+  await using ui = await renderCard({ sources, liveOffer: offerA, onShareWindowChoice });
+  expect(ui.button("Share Fixture, Draft")).not.toBeNull();
+  expect(ui.button("Share Other, Notes")).not.toBeNull();
+  expect(ui.button("Share a window")).toBeNull();
+  await ui.press("Share Fixture, Draft");
+  expect(onShareWindowChoice).toHaveBeenCalledExactlyOnceWith({
+    offerId: "offer-a",
+    choiceId: "choice-1",
+  });
+});
+
 it("refuses a pick when its opening is already dead", async () => {
   const onShareWindowChoice = vi.fn();
   await using ui = await renderCard({

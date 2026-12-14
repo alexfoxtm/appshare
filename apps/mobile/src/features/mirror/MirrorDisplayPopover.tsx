@@ -21,12 +21,14 @@
  * so a pick, a late native callback or a reopened chooser cannot steal focus.
  *
  * Round 4: a ready window offer lists its choices right in the card (no
- * extra chooser step while the Mac's offer is already shareable). Inline
- * rows carry the same pick-time validation — live offer id, ready phase,
- * live opening and current window epoch — and a superseded offer refuses
- * with an honest notice. The card also names its window states (loading,
- * empty, refused) instead of an empty list. Displays preselect the Mac's
- * remembered pick without ever sharing it automatically.
+ * extra chooser step while the Mac's offer is already shareable), keyed off
+ * the live offer itself — both native publishers send offered:false beside
+ * a ready window.offer. Inline rows carry the same pick-time validation —
+ * live offer id, ready phase, live opening and current window epoch — and a
+ * superseded offer refuses with an honest notice. The card also names its
+ * window states (loading, empty, refused) instead of an empty list.
+ * Displays preselect the Mac's remembered pick without ever sharing it
+ * automatically.
  */
 
 import { useGT } from "gt-react-native";
@@ -310,9 +312,13 @@ export function MirrorDisplayPopover(props: {
   const effectiveCurrentDisplayId = props.currentDisplayId ?? props.rememberedDisplayId;
   /**
    * A ready offer lists its choices right in the card: no extra
-   * "Share a window" step while the Mac's offer is already shareable.
+   * "Share a window" step while the Mac's offer is already shareable. Both
+   * native publishers send offered:false beside a ready window.offer, so
+   * the list keys off the live offer itself, never the legacy flag.
    */
-  const liveWindowOffer = windowOffered ? props.liveOffer : undefined;
+  const liveWindowOffer = props.liveOffer;
+  const showWindowSection =
+    windowOffered || props.currentWindowLabel !== null || liveWindowOffer !== undefined;
   const inlineOffer =
     liveWindowOffer !== undefined &&
     liveWindowOffer.phase === "ready" &&
@@ -468,7 +474,7 @@ export function MirrorDisplayPopover(props: {
                 </RowPressable>
               ) : null}
 
-              {windowOffered || props.currentWindowLabel ? (
+              {showWindowSection ? (
                 <View className="gap-2">
                   <AppText className="px-2 text-xs font-t3-bold uppercase text-foreground-muted">
                     {gt`Window`}
@@ -485,7 +491,7 @@ export function MirrorDisplayPopover(props: {
                   ) : null}
                 </View>
               ) : null}
-              {windowOffered ? (
+              {windowOffered || liveWindowOffer !== undefined ? (
                 <View className="gap-2">
                   {windowNotice ? (
                     <AppText className="px-2 py-1 text-xs text-foreground-muted">
