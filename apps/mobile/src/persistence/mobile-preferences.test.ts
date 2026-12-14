@@ -10,6 +10,7 @@ import {
   layer,
   MobilePreferencesStore,
   rememberMirrorDisplay,
+  rememberMirrorQuality,
 } from "./mobile-preferences";
 import { MobileSecureStorage, MobileSecureStorageError } from "./mobile-secure-storage";
 
@@ -163,6 +164,64 @@ it.effect("persists a remembered display and forgets it when the Mac is removed"
     expect(yield* store.load).toEqual({ mirrorLastDisplayByMac: { "mac-a": "d1" } });
     // The pairing is removed: the remembered display goes with it.
     yield* store.update((current) => forgetMirrorMacDisplay(current, "mac-a"));
+    expect(yield* store.load).toEqual({});
+  }).pipe(Effect.provide(layer), Effect.provide([database, secure]));
+});
+
+it("remembers one quality row per Mac and forgets it on Auto", () => {
+  expect(rememberMirrorQuality({}, "mac-a", "maxFPS", 120)).toEqual({
+    mirrorQualityByMac: { "mac-a": { maxFPS: 120 } },
+  });
+  expect(
+    rememberMirrorQuality(
+      { mirrorQualityByMac: { "mac-a": { maxFPS: 120 } } },
+      "mac-a",
+      "captureScale",
+      1,
+    ),
+  ).toEqual({ mirrorQualityByMac: { "mac-a": { maxFPS: 120, captureScale: 1 } } });
+  // Auto drops only its row; a refused or unchanged pick saves nothing.
+  expect(
+    rememberMirrorQuality(
+      { mirrorQualityByMac: { "mac-a": { maxFPS: 120 } } },
+      "mac-a",
+      "maxFPS",
+      null,
+    ),
+  ).toEqual({ mirrorQualityByMac: {} });
+  expect(
+    rememberMirrorQuality(
+      { mirrorQualityByMac: { "mac-a": { maxFPS: 120 } } },
+      "mac-a",
+      "maxFPS",
+      120,
+    ),
+  ).toEqual({});
+});
+
+it.effect("persists a remembered quality row across a reload", () => {
+  let stored: { payload: string; updatedAt: number } | null = null;
+  const database = Layer.mock(MobileDatabase, {
+    loadPreferencesJson: Effect.suspend(() =>
+      stored === null ? Effect.succeedNone : Effect.succeedSome(stored),
+    ),
+    savePreferencesJson: (payload: string, updatedAt: number) =>
+      Effect.sync(() => {
+        stored = { payload, updatedAt };
+      }),
+  });
+  const secure = Layer.mock(MobileSecureStorage, {
+    getItem: () => Effect.succeed(null),
+    removeItem: () => Effect.void,
+  });
+
+  return Effect.gen(function* () {
+    const store = yield* MobilePreferencesStore;
+    expect(yield* store.load).toEqual({});
+    yield* store.update((current) => rememberMirrorQuality(current, "mac-a", "maxFPS", 120));
+    // A later load reads it back: the round trip keeps the row.
+    expect(yield* store.load).toEqual({ mirrorQualityByMac: { "mac-a": { maxFPS: 120 } } });
+    yield* store.update((current) => rememberMirrorQuality(current, "mac-a", "maxFPS", null));
     expect(yield* store.load).toEqual({});
   }).pipe(Effect.provide(layer), Effect.provide([database, secure]));
 });

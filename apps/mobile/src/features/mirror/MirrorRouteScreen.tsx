@@ -9,6 +9,7 @@ import type { RootStackParamList } from "../../Stack";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { consumeView, type HomeSelection } from "../connection/savedMacs";
+import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
 import { MirrorStage } from "./MirrorStage";
 import { mirrorPresence, retiresMirrorOnAppState } from "./mirrorPresence";
 
@@ -30,6 +31,14 @@ export function MirrorRouteScreen(props: {
   readonly rememberedDisplayId?: string;
   /** Persist the last successfully shared display for this Mac. */
   readonly onRememberDisplay?: (macId: string, displayId: string) => void;
+  /** This device's remembered quality pick per row, shown until the Mac pins one. */
+  readonly rememberedQuality?: MirrorQualityMemory;
+  /** Persist a confirmed quality pick, or forget it with null (Auto). */
+  readonly onRememberQuality?: (
+    macId: string,
+    row: "maxFPS" | "captureScale",
+    value: number | null,
+  ) => void;
 }) {
   const gt = useGT();
   const navigation = useNavigation();
@@ -124,6 +133,8 @@ export function MirrorRouteScreen(props: {
       intent={selection.intent}
       rememberedDisplayId={props.rememberedDisplayId}
       onRememberDisplay={props.onRememberDisplay}
+      rememberedQuality={props.rememberedQuality}
+      onRememberQuality={props.onRememberQuality}
       active={presence.interactive}
       foreground={presence.foreground}
       isRouteActive={isRouteActive}

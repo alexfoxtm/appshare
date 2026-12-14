@@ -63,6 +63,7 @@ import { RowPressable } from "../../components/ui/RowPressable";
 import { Sheet } from "../../components/ui/Sheet";
 import type {
   HostSettings,
+  QualityField,
   Sources,
   Spaces,
   WindowOffer,
@@ -70,6 +71,7 @@ import type {
 import { flattenOfferPages, isOfferActionable, type WindowOfferPage } from "./mirrorOffers.ts";
 import { MirrorKeyRow } from "./MirrorKeyRow";
 import { MirrorQualitySection } from "./MirrorQualitySection";
+import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
 import { MirrorSpacesRow } from "./MirrorSpacesRow";
 import type { MirrorSpaceAdmission, MirrorSpaceRequest } from "./mirrorSpaces.ts";
 import { canRestoreChooserFocus } from "./popoverDismiss.ts";
@@ -120,7 +122,13 @@ export function MirrorDisplayPopover(props: {
     readonly settings: HostSettings | null;
     readonly busy: boolean;
     readonly note: string | null;
-    readonly change: (bitrate: number | null) => Promise<void>;
+    readonly change: (bitrate: number | null) => Promise<unknown>;
+    /** Whether this build can change one field at a time (frame rate, resolution). */
+    readonly fields?: boolean;
+    /** One row's change; null returns that field to Auto. */
+    readonly changeField?: (field: QualityField, value: number | null) => Promise<unknown>;
+    /** This device's remembered pick per row, a preselection only. */
+    readonly remembered?: MirrorQualityMemory;
   };
   /** Owner-bound handoff for a captured selection; no input is sent here. */
   readonly onSelectSpace?: (
@@ -564,6 +572,13 @@ export function MirrorDisplayPopover(props: {
                 disabled={props.disabled}
                 note={props.quality?.note ?? null}
                 onChange={(bitrate) => void props.quality?.change(bitrate)}
+                fields={props.quality?.fields}
+                onChangeField={
+                  props.quality?.changeField
+                    ? (field, value) => void props.quality?.changeField?.(field, value)
+                    : undefined
+                }
+                remembered={props.quality?.remembered}
               />
 
               <MirrorSpacesRow

@@ -14,6 +14,7 @@ import {
   getAppShareMirror,
   getOptionalAppShareMirrorView,
   isHostQualityAvailable,
+  isHostQualityFieldAvailable,
   isMirrorError,
   isMirrorInputModeAvailable,
   isMirrorKeyRowAvailable,
@@ -23,6 +24,8 @@ import {
   type MirrorInputMode,
   type HostSettings,
   type MirrorStartOutcome,
+  type QualityChange,
+  type QualityField,
   type RouteShareSelection,
   type ShareState,
   type Sources,
@@ -126,8 +129,15 @@ export type MirrorQualitySnapshot = {
   readonly settings: HostSettings | null;
   readonly busy: boolean;
   readonly note: string | null;
+  /** Whether this build can change one field at a time (frame rate, resolution). */
+  readonly fields: boolean;
   /** A preset, or null for Auto. */
-  readonly change: (bitrate: number | null) => Promise<void>;
+  readonly change: (bitrate: number | null) => Promise<QualityChange | null>;
+  /** One row's change; null returns that field to Auto. */
+  readonly changeField: (
+    field: QualityField,
+    value: number | null,
+  ) => Promise<QualityChange | null>;
 };
 
 /** One press settled at offer intake: fixed before React can batch updates. */
@@ -617,34 +627,47 @@ export function useMirrorSession(
    * readback. A refusal keeps the previous preset and says which the Mac
    * kept; a connection change retires the change instead of settling it.
    */
-  const changeQuality = useCallback(async (bitrate: number | null) => {
-    if (!isHostQualityAvailable() || qualityInFlightRef.current) return;
-    if (connectionRef.current?.phase !== "connected") return;
-    const change = getAppShareMirror().changeQuality;
-    if (change === undefined) return;
-    const op = ++qualityOpRef.current;
-    qualityInFlightRef.current = true;
-    setQualityBusy(true);
-    setQualityNote(null);
-    try {
-      const answer = await change(bitrate);
-      if (op !== qualityOpRef.current) return;
-      setSnapshot((prev) => ({ ...prev, hostSettings: answer.settings }));
-      setQualityNote(qualityChangeNote(answer));
-    } catch (failure) {
-      if (op !== qualityOpRef.current) return;
-      setQualityNote(
-        isMirrorError(failure)
-          ? describeMirrorError(failure.code)
-          : m(msg("The quality did not change.")),
-      );
-    } finally {
-      if (op === qualityOpRef.current) {
-        qualityInFlightRef.current = false;
-        setQualityBusy(false);
+  const changeQuality = useCallback(
+    async (field: QualityField, value: number | null): Promise<QualityChange | null> => {
+      if (!isHostQualityAvailable() && !isHostQualityFieldAvailable()) return null;
+      if (field !== "bitrate" && !isHostQualityFieldAvailable()) return null;
+      if (qualityInFlightRef.current) return null;
+      if (connectionRef.current?.phase !== "connected") return null;
+      const api = getAppShareMirror();
+      const change =
+        isHostQualityFieldAvailable() && api.changeQualityField !== undefined
+          ? api.changeQualityField
+          : field === "bitrate" && api.changeQuality !== undefined
+            ? (_field: QualityField, exact: number | null) => api.changeQuality!(exact)
+            : undefined;
+      if (change === undefined) return null;
+      const op = ++qualityOpRef.current;
+      qualityInFlightRef.current = true;
+      setQualityBusy(true);
+      setQualityNote(null);
+      try {
+        const answer = await change(field, value);
+        if (op !== qualityOpRef.current) return null;
+        setSnapshot((prev) => ({ ...prev, hostSettings: answer.settings }));
+        setQualityNote(qualityChangeNote(answer));
+        return answer;
+      } catch (failure) {
+        if (op !== qualityOpRef.current) return null;
+        setQualityNote(
+          isMirrorError(failure)
+            ? describeMirrorError(failure.code)
+            : m(msg("The quality did not change.")),
+        );
+        return null;
+      } finally {
+        if (op === qualityOpRef.current) {
+          qualityInFlightRef.current = false;
+          setQualityBusy(false);
+        }
       }
-    }
-  }, []);
+    },
+    [],
+  );
 
   const homeFailure = useSyncExternalStore(diagnosis.subscribe, () =>
     active ? diagnosis.snapshot(macId, mayAct) : null,
@@ -1192,7 +1215,7 @@ export function useMirrorSession(
         setSnapshot((prev) => ({ ...prev, share }));
       }),
     ];
-    if (isHostQualityAvailable()) {
+    if (isHostQualityAvailable() || isHostQualityFieldAvailable()) {
       listeners.push(
         api.addListener("onHostSettingsChanged", (settings) => {
           if (!alive || !mayAct()) return;
@@ -1297,7 +1320,7 @@ export function useMirrorSession(
         api.getConnectionState().catch(() => null),
         api.getSources().catch(() => null),
         api.getShareState().catch(() => null),
-        isHostQualityAvailable()
+        isHostQualityAvailable() || isHostQualityFieldAvailable()
           ? (api.getHostSettings?.().catch(() => null) ?? Promise.resolve(null))
           : Promise.resolve(null),
       ]);
@@ -2363,7 +2386,9 @@ export function useMirrorSession(
       settings: snapshot.hostSettings,
       busy: qualityBusy,
       note: qualityNote,
-      change: changeQuality,
+      fields: isHostQualityFieldAvailable(),
+      change: (bitrate) => changeQuality("bitrate", bitrate),
+      changeField: changeQuality,
     } satisfies MirrorQualitySnapshot,
   };
 }

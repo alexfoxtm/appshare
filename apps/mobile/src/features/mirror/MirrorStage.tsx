@@ -71,6 +71,7 @@ import { MirrorControlRail } from "./MirrorControlRail";
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
 import { MirrorZoomSwitch } from "./MirrorZoomSwitch";
 import type { MirrorZoomMode } from "./mirrorZoomMode.ts";
+import type { MirrorQualityMemory } from "../../lib/mirrorQualityMemory";
 import { useMirrorKeyboard } from "./useMirrorKeyboard";
 import {
   autoTuckAllowed,
@@ -192,6 +193,17 @@ export function MirrorStage(props: {
   readonly rememberedDisplayId?: string;
   /** Persist the last successfully shared display for this Mac. */
   readonly onRememberDisplay?: (macId: string, displayId: string) => void;
+  /**
+   * This device's remembered quality pick per row for this Mac, and how to
+   * keep it. Selection only: nothing is sent when the card opens, and a pick
+   * is remembered only after the Mac confirms it.
+   */
+  readonly rememberedQuality?: MirrorQualityMemory;
+  readonly onRememberQuality?: (
+    macId: string,
+    field: "maxFPS" | "captureScale",
+    value: number | null,
+  ) => void;
   /**
    * The gesture lane's trackpad deck, once its producer exists. The controls
    * rail and the Display card both plan around it; absent means no deck.
@@ -1558,7 +1570,17 @@ export function MirrorStage(props: {
               spacesOwnership={spacesOwnership}
               onSelectSpace={props.onSelectSpace}
               keys={keyRow}
-              quality={session.quality}
+              quality={{
+                ...session.quality,
+                remembered: props.rememberedQuality,
+                changeField: async (field, value) => {
+                  const answer = await session.quality.changeField(field, value);
+                  if (answer?.applied && field !== "bitrate") {
+                    props.onRememberQuality?.(props.macId, field, value);
+                  }
+                  return answer;
+                },
+              }}
               onShareScreen={(displayId, label) => {
                 if (session.acting || session.disconnecting) return;
                 if (!canDispatch()) return;

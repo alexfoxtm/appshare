@@ -9,7 +9,7 @@ import { ConnectionsRouteScreen } from "./features/connection/ConnectionsRouteSc
 import type { HomeSelection } from "./features/connection/savedMacs";
 import type { TerminalSelection } from "./features/connection/terminalSelection";
 import { MirrorRouteScreen } from "./features/mirror/MirrorRouteScreen";
-import { rememberMirrorDisplay } from "./persistence/mobile-preferences";
+import { rememberMirrorDisplay, rememberMirrorQuality } from "./persistence/mobile-preferences";
 import { mobilePreferencesAtom, saveMobilePreferences } from "./state/preferences";
 import { useAtomCommand } from "./state/use-atom-command";
 import { HomeTerminalRouteScreen } from "./features/terminal/HomeTerminalRouteScreen";
@@ -54,10 +54,21 @@ function MirrorScreenWithRememberedDisplay(props: {
   const rememberedDisplayId = AsyncResult.isSuccess(preferencesResult)
     ? preferencesResult.value.mirrorLastDisplayByMac?.[macId]
     : undefined;
+  const rememberedQuality = AsyncResult.isSuccess(preferencesResult)
+    ? preferencesResult.value.mirrorQualityByMac?.[macId]
+    : undefined;
   const handleRememberDisplay = useCallback(
     (rememberedMacId: string, displayId: string) => {
       void savePreferences({
         transform: (current) => rememberMirrorDisplay(current, rememberedMacId, displayId),
+      });
+    },
+    [savePreferences],
+  );
+  const handleRememberQuality = useCallback(
+    (rememberedMacId: string, row: "maxFPS" | "captureScale", value: number | null) => {
+      void savePreferences({
+        transform: (current) => rememberMirrorQuality(current, rememberedMacId, row, value),
       });
     },
     [savePreferences],
@@ -67,6 +78,8 @@ function MirrorScreenWithRememberedDisplay(props: {
       route={props.route}
       rememberedDisplayId={rememberedDisplayId}
       onRememberDisplay={handleRememberDisplay}
+      rememberedQuality={rememberedQuality}
+      onRememberQuality={handleRememberQuality}
     />
   );
 }

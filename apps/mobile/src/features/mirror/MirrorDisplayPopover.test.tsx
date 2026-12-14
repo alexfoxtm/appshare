@@ -105,6 +105,10 @@ const native = vi.hoisted(() => ({
   requestWindowChoices: vi.fn<(options?: { page?: number }) => Promise<WindowOffer>>(),
   getHostSettings: vi.fn<() => Promise<HostSettings>>(),
   changeQuality: vi.fn<(bitrate: number | null) => Promise<QualityChange>>(),
+  changeQualityField:
+    vi.fn<
+      (field: "maxFPS" | "bitrate" | "captureScale", value: number | null) => Promise<QualityChange>
+    >(),
   connectRoute: vi.fn<() => Promise<void>>(),
   addListener: vi.fn(),
 }));
@@ -513,10 +517,39 @@ async function openPopover(options: PopoverEnvironment = {}) {
   native.getShareState.mockResolvedValue({ phase: "none" });
   native.getHostSettings.mockResolvedValue({ supported: false });
   native.changeQuality.mockImplementation(async (bitrate) => ({
-    requested: bitrate ?? 15_000_000,
+    field: "bitrate",
+    requested: bitrate,
     applied: true,
     settings: hostSettingsState(bitrate ?? 15_000_000, { pinnedBitrate: bitrate }),
   }));
+  native.changeQualityField.mockImplementation(async (field, value) => {
+    const base = hostSettingsState(15_000_000);
+    if (field === "maxFPS") {
+      const maxFPS = value ?? base.maxFPS;
+      return {
+        field,
+        requested: value,
+        applied: true,
+        settings: { ...base, maxFPS, pinnedMaxFPS: value },
+      };
+    }
+    if (field === "captureScale") {
+      const captureScale = value ?? base.captureScale;
+      return {
+        field,
+        requested: value,
+        applied: true,
+        settings: { ...base, captureScale, pinnedCaptureScale: value },
+      };
+    }
+    const bitrate = value ?? base.bitrate;
+    return {
+      field,
+      requested: value,
+      applied: true,
+      settings: { ...base, bitrate, pinnedBitrate: value },
+    };
+  });
   native.stopSharingRoute.mockResolvedValue(undefined);
   native.disconnectRoute.mockResolvedValue(undefined);
   native.shareRoute.mockResolvedValue(undefined);
@@ -930,7 +963,7 @@ const sharing = {
 const hostSettingsState = (
   bitrate: number,
   extra: Partial<Extract<HostSettings, { supported: true }>> = {},
-): HostSettings => ({
+): Extract<HostSettings, { supported: true }> => ({
   supported: true,
   bitrate,
   maxFPS: 60,
@@ -940,6 +973,12 @@ const hostSettingsState = (
   pinnedBitrate: null,
   pendingBitrate: null,
   presets: [4_000_000, 8_000_000, 15_000_000, 25_000_000, 40_000_000, 80_000_000, 150_000_000],
+  pinnedMaxFPS: null,
+  pinnedCaptureScale: null,
+  pendingMaxFPS: null,
+  pendingCaptureScale: null,
+  maxFPSChoices: [60, 120],
+  captureScaleChoices: [2, 1],
   ...extra,
 });
 
@@ -2866,7 +2905,7 @@ it("shows the Mac's quality and sends one preset over the same session", async (
   expect(ui.button("High, 25 Mbps")).not.toBeNull();
 
   await ui.press("High, 25 Mbps");
-  expect(native.changeQuality).toHaveBeenCalledExactlyOnceWith(25_000_000);
+  expect(native.changeQualityField).toHaveBeenCalledExactlyOnceWith("bitrate", 25_000_000);
   expect(ui.button("High, 25 Mbps")!.getAttribute("aria-selected")).toBe("true");
   // One session: a quality pick never shares, stops or reconnects anything.
   expect(native.shareRoute).not.toHaveBeenCalled();
@@ -2876,7 +2915,8 @@ it("shows the Mac's quality and sends one preset over the same session", async (
 it("keeps a refused preset unselected and says which one the Mac kept", async () => {
   await using ui = await openPopover();
   await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
-  native.changeQuality.mockResolvedValueOnce({
+  native.changeQualityField.mockResolvedValueOnce({
+    field: "bitrate",
     requested: 150_000_000,
     applied: false,
     settings: hostSettingsState(15_000_000),
@@ -2885,6 +2925,33 @@ it("keeps a refused preset unselected and says which one the Mac kept", async ()
   expect(ui.button("Auto. The Mac's quality now: Balanced · 15 Mbps")).not.toBeNull();
   expect(ui.button("Extreme, 150 Mbps")!.getAttribute("aria-selected")).toBe("false");
   expect(ui.card()!.textContent).toContain("The Mac kept Balanced; Extreme is not supported.");
+});
+
+it("changes the frame rate and the resolution as separate host fields", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
+  await ui.press("120 fps");
+  expect(native.changeQualityField).toHaveBeenCalledExactlyOnceWith("maxFPS", 120);
+  expect(native.changeQuality).not.toHaveBeenCalled();
+  // The answer readback now shows 120 as this device's pin.
+  expect(ui.button("120 fps")!.getAttribute("aria-selected")).toBe("true");
+  await ui.press("Standard");
+  expect(native.changeQualityField).toHaveBeenLastCalledWith("captureScale", 1);
+});
+
+it("keeps a refused frame rate unselected and says which one the Mac kept", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
+  native.changeQualityField.mockResolvedValueOnce({
+    field: "maxFPS",
+    requested: 120,
+    applied: false,
+    settings: hostSettingsState(15_000_000),
+  });
+  await ui.press("120 fps");
+  expect(ui.button("Auto. The Mac's now: 60 fps")!.getAttribute("aria-selected")).toBe("true");
+  expect(ui.button("120 fps")!.getAttribute("aria-selected")).toBe("false");
+  expect(ui.card()!.textContent).toContain("The Mac kept 60 fps; 120 fps is not supported.");
 });
 
 it("keeps the quality section across a display change without touching the session", async () => {

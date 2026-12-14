@@ -69,6 +69,12 @@ const settings: HostSettings = {
   pinnedBitrate: null,
   pendingBitrate: null,
   presets: [4_000_000, 15_000_000, 25_000_000],
+  pinnedMaxFPS: null,
+  pinnedCaptureScale: null,
+  pendingMaxFPS: null,
+  pendingCaptureScale: null,
+  maxFPSChoices: [60, 120],
+  captureScaleChoices: [2, 1],
 };
 
 function setup() {
@@ -196,6 +202,110 @@ it("keeps the running stream and the away note as read-only lines", async () => 
     expect(text).toContain("Away from home: this sets the away quality (Low · 4 Mbps).");
     expect(text).toContain("Running: 1512×982 at 60 fps · 15 Mbps");
     expect(text).toContain("Sets the quality on the Mac for every device.");
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("offers frame rate and resolution as separate rows, each Auto by default", async () => {
+  const ui = setup();
+  try {
+    await ui.render({ fields: true, onChangeField: () => {} });
+    expect(ui.buttons().map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Auto. The Mac's quality now: Balanced · 15 Mbps",
+      "Low, 4 Mbps",
+      "Balanced, 15 Mbps",
+      "High, 25 Mbps",
+      "Auto. The Mac's now: 60 fps",
+      "60 fps",
+      "120 fps",
+      "Auto. The Mac's now: Retina",
+      "Retina",
+      "Standard",
+    ]);
+    expect(ui.button("Auto. The Mac's now: 60 fps")!.getAttribute("aria-selected")).toBe("true");
+    expect(ui.button("120 fps")!.getAttribute("aria-selected")).toBe("false");
+    expect(ui.button("Auto. The Mac's now: Retina")!.getAttribute("aria-selected")).toBe("true");
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("sends one field per pick and shows the Mac's answer", async () => {
+  const ui = setup();
+  const picks: Array<[string, number | null]> = [];
+  try {
+    await ui.render({
+      fields: true,
+      onChangeField: (field, value) => picks.push([field, value]),
+    });
+    await act(async () => ui.button("120 fps")!.click());
+    await act(async () => ui.button("Standard")!.click());
+    await act(async () => ui.button("Auto. The Mac's now: 60 fps")!.click());
+    expect(picks).toEqual([
+      ["maxFPS", 120],
+      ["captureScale", 1],
+      ["maxFPS", null],
+    ]);
+
+    // The Mac's answer: 120 fps kept, capture scale refused at Retina.
+    await ui.render({
+      fields: true,
+      onChangeField: () => {},
+      settings: { ...settings, maxFPS: 120, pinnedMaxFPS: 120, captureScale: 2 },
+      note: "The Mac kept Retina; Standard is not supported.",
+    });
+    expect(ui.button("120 fps")!.getAttribute("aria-selected")).toBe("true");
+    expect(ui.button("Auto. The Mac's now: 120 fps")!.getAttribute("aria-selected")).toBe("false");
+    expect(ui.button("Standard")!.getAttribute("aria-selected")).toBe("false");
+    expect(ui.button("Auto. The Mac's now: Retina")!.getAttribute("aria-selected")).toBe("true");
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("shows a running value the Mac does not offer as a disabled row with the reason", async () => {
+  const ui = setup();
+  try {
+    await ui.render({
+      fields: true,
+      onChangeField: () => {},
+      settings: { ...settings, maxFPS: 90, maxFPSChoices: [60, 120] },
+    });
+    const row = ui.button("90 fps, not offered");
+    expect(row).not.toBeNull();
+    expect(row!.disabled).toBe(true);
+    expect(ui.container.textContent).toContain(
+      "The Mac runs 90 fps, which is not one of its choices.",
+    );
+    // 30 is not advertised: it has no row at all.
+    expect(ui.button("30 fps")).toBeNull();
+
+    // A Mac that advertises it gets the row.
+    await ui.render({
+      fields: true,
+      onChangeField: () => {},
+      settings: { ...settings, maxFPSChoices: [30, 60, 120] },
+    });
+    expect(ui.button("30 fps")).not.toBeNull();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("marks this device's remembered pick until the Mac pins one", async () => {
+  const ui = setup();
+  try {
+    await ui.render({ fields: true, onChangeField: () => {}, remembered: { maxFPS: 120 } });
+    expect(ui.button("120 fps")!.getAttribute("aria-selected")).toBe("true");
+    await ui.render({
+      fields: true,
+      onChangeField: () => {},
+      remembered: { maxFPS: 120 },
+      settings: { ...settings, maxFPS: 60, pinnedMaxFPS: 60 },
+    });
+    expect(ui.button("60 fps")!.getAttribute("aria-selected")).toBe("true");
+    expect(ui.button("120 fps")!.getAttribute("aria-selected")).toBe("false");
   } finally {
     await ui.dispose();
   }

@@ -39,6 +39,12 @@ import {
   type MirrorDisplayMap,
 } from "../lib/mirrorDisplayMemory";
 import { isMirrorFrameRate, type MirrorFrameRate } from "../lib/mirrorFrameRate";
+import {
+  rememberMirrorQuality as rememberMirrorQualityInMap,
+  sanitizeMirrorQualityMap,
+  type MirrorQualityMap,
+  type MirrorQualityRow,
+} from "../lib/mirrorQualityMemory";
 import * as MobileDatabase from "./mobile-database";
 import * as MobileSecureStorage from "./mobile-secure-storage";
 import { MobileStorageDecodeError, MobileStorageEncodeError } from "./mobile-storage";
@@ -182,6 +188,12 @@ export interface Preferences {
    * Mac pairing.
    */
   readonly mirrorLastDisplayByMac?: MirrorDisplayMap;
+  /**
+   * This device's last confirmed frame rate limit or capture scale per Mac.
+   * Preselection only: the Quality rows mark it, nothing sends it on its own.
+   * Auto removes the row's entry.
+   */
+  readonly mirrorQualityByMac?: MirrorQualityMap;
   /** The client `language` setting: a locale code or "system". Unset means English. */
   readonly language?: string;
   readonly microphones?: ReadonlyArray<MicrophoneEntry>;
@@ -292,6 +304,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     followUpBehavior?: FollowUpBehavior;
     streamingHapticsEnabled?: boolean;
     mirrorLastDisplayByMac?: MirrorDisplayMap;
+    mirrorQualityByMac?: MirrorQualityMap;
     language?: string;
     microphones?: ReadonlyArray<MicrophoneEntry>;
     projectGroupingEnabled?: boolean;
@@ -450,6 +463,10 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   const sanitizedDisplayMap = sanitizeMirrorDisplayMap(parsed.mirrorLastDisplayByMac);
   if (sanitizedDisplayMap !== undefined) {
     preferences.mirrorLastDisplayByMac = sanitizedDisplayMap;
+  }
+  const sanitizedQualityMap = sanitizeMirrorQualityMap(parsed.mirrorQualityByMac);
+  if (sanitizedQualityMap !== undefined) {
+    preferences.mirrorQualityByMac = sanitizedQualityMap;
   }
   if (typeof parsed.language === "string") preferences.language = parsed.language;
   if (Array.isArray(parsed.microphones)) {
@@ -776,6 +793,22 @@ export function forgetMirrorMacDisplay(
 ): Partial<Preferences> {
   const next = forgetMirrorMacFromMap(preferences.mirrorLastDisplayByMac, macId);
   return next === preferences.mirrorLastDisplayByMac ? {} : { mirrorLastDisplayByMac: next };
+}
+
+/**
+ * Remember this device's confirmed pick for one Mac quality row, or forget it
+ * with null (Auto). Returns a store patch: empty when there is nothing new to
+ * save. Selection only - callers must never send the remembered pick on their
+ * own; the Mac's kind 16 stays the only quality state.
+ */
+export function rememberMirrorQuality(
+  preferences: Preferences,
+  macId: string,
+  row: MirrorQualityRow,
+  value: number | null,
+): Partial<Preferences> {
+  const next = rememberMirrorQualityInMap(preferences.mirrorQualityByMac, macId, row, value);
+  return next === preferences.mirrorQualityByMac ? {} : { mirrorQualityByMac: next };
 }
 
 export const layer = Layer.effect(MobilePreferencesStore, make());
