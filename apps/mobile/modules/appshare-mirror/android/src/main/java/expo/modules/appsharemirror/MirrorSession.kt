@@ -1707,7 +1707,8 @@ class MirrorSession internal constructor(
    */
   private fun mountFocusKeyboard(lease: MirrorControlLease) {
     val owner = ownerToken ?: return
-    val bridge = focusKeyboard ?: MirrorFocusKeyboard(
+    retireFocusKeyboard()
+    val bridge = MirrorFocusKeyboard(
       permits = { focusKeyboardPermits() },
       perform = { decision -> performFocusDecision(decision) },
     )
@@ -1738,7 +1739,7 @@ class MirrorSession internal constructor(
   /** The host advertised focus metadata for this control lifetime. */
   internal fun engageHostFocus() {
     scope.launch(Dispatchers.Main) {
-      shareMutex.withLock { focusKeyboard?.isEngaged = true }
+      shareMutex.withLock { focusKeyboard?.engage() }
     }
   }
 

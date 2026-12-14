@@ -20,7 +20,7 @@ class MirrorFocusKeyboardTest {
     val keyboard = MirrorFocusKeyboard(permits = { permitted }, perform = { intents += it })
 
     init {
-      keyboard.isEngaged = engaged
+      if (engaged) keyboard.engage()
       keyboard.mount(scope)
       intents.clear()
     }
@@ -143,7 +143,7 @@ class MirrorFocusKeyboardTest {
     assertEquals(MirrorFocusDecision.SHOW_KEYBOARD, harness.send(1, 1))
     assertEquals(MirrorFocusDecision.HIDE_KEYBOARD, harness.send(2, 1, "notEditable"))
     assertFalse(harness.keyboard.keyboardVisible)
-    assertEquals("the next editor is a re-entry", MirrorFocusDecision.SHOW_KEYBOARD, harness.send(3, 1))
+    assertEquals("the next epoch is a re-entry", MirrorFocusDecision.SHOW_KEYBOARD, harness.send(3, 2))
   }
 
   @Test
@@ -181,7 +181,7 @@ class MirrorFocusKeyboardTest {
     assertFalse(harness.keyboard.suppressed)
     harness.keyboard.recordExplicitShow()
     assertFalse(harness.keyboard.suppressed)
-    harness.keyboard.isEngaged = true
+    harness.keyboard.engage()
     assertEquals(MirrorFocusDecision.SHOW_KEYBOARD, harness.send(1, 1))
   }
 
@@ -284,10 +284,157 @@ class MirrorFocusKeyboardTest {
     assertEquals(MirrorFocusDecision.NONE, harness.send(2, 1, "notEditable"))
     assertEquals(MirrorFocusDecision.NONE, harness.send(3, 1, "unknown"))
     assertFalse(harness.keyboard.keyboardVisible)
-    assertEquals(MirrorFocusDecision.SHOW_KEYBOARD, harness.send(4, 1))
+    assertEquals(MirrorFocusDecision.SHOW_KEYBOARD, harness.send(4, 2))
     harness.keyboard.recordManualHide()
-    assertEquals("a secure report never clears Hide", MirrorFocusDecision.NONE, harness.send(5, 1, "secure"))
+    assertEquals("a secure report never clears Hide", MirrorFocusDecision.NONE, harness.send(5, 2, "secure"))
     assertTrue(harness.keyboard.suppressed)
+    assertFalse(harness.keyboard.keyboardVisible)
+  }
+
+  /**
+   * Retirement is final per connection: a delayed matching subscription (the
+   * host's 224 control role, modelled as mount) after retire/reconnect must
+   * never re-subscribe or publish an IME intent.
+   */
+  @Test
+  fun retirementIsFinalPerConnection() {
+    val harness = Harness()
+    assertEquals(MirrorFocusDecision.SHOW_KEYBOARD, harness.send(1, 1))
+    harness.keyboard.unmount()
+    assertFalse(harness.keyboard.keyboardVisible)
+    val published = harness.intents.toList()
+    harness.keyboard.mount(harness.scope)
+    harness.keyboard.engage()
+    assertEquals(MirrorFocusDecision.NONE, harness.send(2, 1))
+    assertFalse(harness.keyboard.keyboardVisible)
+    harness.keyboard.recordExplicitShow()
+    harness.keyboard.recordManualHide()
+    assertEquals("nothing publishes after retirement", published, harness.intents)
+    // A reconnect is a new connection, so a fresh bridge subscribes normally.
+    val reconnected = Harness()
+    assertEquals(MirrorFocusDecision.SHOW_KEYBOARD, reconnected.send(1, 1))
+  }
+
+  /** Unknown preserves the hidden epoch; only a confirmed distinct epoch clears Hide. */
+  @Test
+  fun unknownPreservesHiddenEpoch() {
+    val harness = Harness()
+    assertEquals(MirrorFocusDecision.SHOW_KEYBOARD, harness.send(1, 1))
+    harness.keyboard.recordManualHide()
+    assertTrue(harness.keyboard.suppressed)
+    assertEquals(MirrorFocusDecision.NONE, harness.send(2, 1, "unknown"))
+    assertTrue("a bound Hide survives unknown", harness.keyboard.suppressed)
+    assertEquals(MirrorFocusDecision.NONE, harness.send(3, 1))
+    assertTrue("the same epoch never clears Hide", harness.keyboard.suppressed)
+    assertEquals(
+      "a confirmed distinct epoch clears Hide",
+      MirrorFocusDecision.SHOW_KEYBOARD,
+      harness.send(4, 2),
+    )
+    assertFalse(harness.keyboard.suppressed)
+  }
+
+  /** An epoch the host confirmed ended can never be reused to reopen. */
+  @Test
+  fun endedEpochNeverReopens() {
+    val harness = Harness()
+    assertEquals(MirrorFocusDecision.SHOW_KEYBOARD, harness.send(1, 7))
+    assertEquals(MirrorFocusDecision.HIDE_KEYBOARD, harness.send(2, 7, "notEditable"))
+    assertFalse(harness.keyboard.keyboardVisible)
+    assertEquals("a reused epoch is not a re-entry", MirrorFocusDecision.NONE, harness.send(3, 7))
+    assertFalse(harness.keyboard.keyboardVisible)
+    assertEquals("a new epoch is a new lifetime", MirrorFocusDecision.SHOW_KEYBOARD, harness.send(4, 8))
+    assertTrue(harness.keyboard.keyboardVisible)
+    // A no-identity end still ends the last confirmed epoch.
+    val anonymous = Harness()
+    assertEquals(MirrorFocusDecision.SHOW_KEYBOARD, anonymous.send(1, 9))
+    assertEquals(MirrorFocusDecision.HIDE_KEYBOARD, anonymous.send(2, 0, "notEditable"))
+    assertEquals(MirrorFocusDecision.NONE, anonymous.send(3, 9))
+    assertEquals(MirrorFocusDecision.SHOW_KEYBOARD, anonymous.send(4, 10))
+  }
+
+  /** A boolean in any field is not a number or a name, so the report is dropped. */
+  @Test
+  fun booleanValuesRejected() {
+    val harness = Harness()
+    assertEquals(
+      MirrorFocusDecision.NONE,
+      harness.keyboard.receive(
+        mapOf("scope" to true, "seq" to 1, "generation" to 1, "state" to "editable"),
+      ),
+    )
+    assertEquals(
+      MirrorFocusDecision.NONE,
+      harness.keyboard.receive(
+        mapOf("scope" to "session-1", "seq" to 1, "generation" to true, "state" to "editable"),
+      ),
+    )
+    assertEquals(
+      MirrorFocusDecision.NONE,
+      harness.keyboard.receive(
+        mapOf("scope" to "session-1", "seq" to 1, "generation" to 1, "state" to true),
+      ),
+    )
+    assertNull(
+      MirrorFocusMessageDecoder.decode(
+        """{"scope":"session-1","seq":true,"generation":1,"state":"editable"}""",
+      ),
+    )
+    assertNull(
+      MirrorFocusMessageDecoder.decode(
+        """{"scope":"session-1","seq":1,"generation":1,"state":true}""",
+      ),
+    )
+    assertFalse(harness.keyboard.keyboardVisible)
+  }
+
+  /** org.json keeps the last duplicate; the decoder rejects the ambiguity instead. */
+  @Test
+  fun duplicateJsonKeysRejected() {
+    assertNull(
+      MirrorFocusMessageDecoder.decode(
+        """{"scope":"session-1","scope":"session-2","seq":1,"generation":1,"state":"editable"}""",
+      ),
+    )
+    assertNull(
+      MirrorFocusMessageDecoder.decode(
+        """{"scope":"session-1","seq":1,"seq":2,"generation":1,"state":"editable"}""",
+      ),
+    )
+    assertNull(
+      MirrorFocusMessageDecoder.decode(
+        """{"scope":"session-1","seq":1,"generation":1,"state":"editable","state":"unknown"}""",
+      ),
+    )
+    // Escaped spellings of one key are the same key.
+    assertNull(
+      MirrorFocusMessageDecoder.decode(
+        """{"scope":"session-1","\u0073eq":1,"seq":2,"generation":1,"state":"editable"}""",
+      ),
+    )
+    // A nested extra field is not ours to interpret; the four fields decide.
+    assertEquals(
+      MirrorFocusMessage("session-1", 1uL, 1uL, MirrorFocusKind.EDITABLE),
+      MirrorFocusMessageDecoder.decode(
+        """{"scope":"session-1","seq":1,"generation":1,"state":"editable","extra":{"a":1,"b":2}}""",
+      ),
+    )
+  }
+
+  /**
+   * Marker/subscription controls are host-lane wire roles. This lane binds no
+   * kind for them, so a control-shaped payload is never a focus report and can
+   * never activate, alone or ambiguous.
+   */
+  @Test
+  fun controlPayloadsStayInert() {
+    val harness = Harness()
+    assertEquals(MirrorFocusDecision.NONE, harness.keyboard.receive(mapOf("marker" to true)))
+    assertEquals(MirrorFocusDecision.NONE, harness.keyboard.receive(mapOf("subscription" to true)))
+    assertEquals(
+      MirrorFocusDecision.NONE,
+      harness.keyboard.receive(mapOf("marker" to true, "subscription" to true)),
+    )
     assertFalse(harness.keyboard.keyboardVisible)
   }
 }

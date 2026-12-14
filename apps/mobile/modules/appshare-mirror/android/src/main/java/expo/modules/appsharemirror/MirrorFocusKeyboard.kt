@@ -54,12 +54,85 @@ internal object MirrorFocusMessageDecoder {
 
   fun decode(json: JSONObject): MirrorFocusMessage? = decode(json.toPayload())
 
-  fun decode(text: String): MirrorFocusMessage? =
-    try {
-      decode(JSONObject(text))
+  fun decode(text: String): MirrorFocusMessage? {
+    val json = try {
+      JSONObject(text)
     } catch (_: Exception) {
-      null
+      return null
     }
+    // org.json keeps the last of a repeated key silently. An ambiguous payload
+    // is rejected instead of activating whichever value happened to win.
+    if (hasDuplicateKeys(text)) return null
+    return decode(json)
+  }
+
+  /**
+   * True when the top-level JSON object repeats a key. Keys are compared after
+   * unescaping, the way JSONObject would collapse them.
+   */
+  private fun hasDuplicateKeys(text: String): Boolean {
+    var depth = 0
+    var index = 0
+    var expectKey = false
+    val keys = mutableSetOf<String>()
+    while (index < text.length) {
+      val c = text[index]
+      when {
+        c == '"' -> {
+          val (value, next) = readString(text, index) ?: return false
+          index = next
+          if (depth == 1 && expectKey) {
+            if (!keys.add(value)) return true
+            expectKey = false
+          }
+          continue
+        }
+        c == '{' || c == '[' -> {
+          depth += 1
+          if (depth == 1) expectKey = true
+        }
+        c == '}' || c == ']' -> depth -= 1
+        c == ',' && depth == 1 -> expectKey = true
+        c == ':' && depth == 1 -> expectKey = false
+      }
+      index += 1
+    }
+    return false
+  }
+
+  /** Reads one JSON string, decoding its escapes; null when malformed. */
+  private fun readString(text: String, start: Int): Pair<String, Int>? {
+    val out = StringBuilder()
+    var index = start + 1
+    while (index < text.length) {
+      val c = text[index]
+      when {
+        c == '"' -> return out.toString() to index + 1
+        c == '\\' -> {
+          index += 1
+          if (index >= text.length) return null
+          when (val escape = text[index]) {
+            '"', '\\', '/' -> out.append(escape)
+            'b' -> out.append('\b')
+            'f' -> out.append('\u000C')
+            'n' -> out.append('\n')
+            'r' -> out.append('\r')
+            't' -> out.append('\t')
+            'u' -> {
+              if (index + 4 >= text.length) return null
+              val code = text.substring(index + 1, index + 5).toIntOrNull(16) ?: return null
+              out.append(code.toChar())
+              index += 4
+            }
+            else -> return null
+          }
+        }
+        else -> out.append(c)
+      }
+      index += 1
+    }
+    return null
+  }
 
   private fun JSONObject.toPayload(): Map<String, Any?> =
     keys().asSequence().associateWith { key -> opt(key) }
@@ -110,21 +183,37 @@ internal class MirrorFocusKeyboard(
   private val permission = MirrorFocusPermission { permits() }
   private var adapter = MirrorFocusEventAdapter(permission)
 
-  /** Whether the host advertised focus metadata for this session. */
-  var isEngaged = false
+  /** Whether the host advertised focus metadata for this connection. */
+  var isEngaged: Boolean = false
+    private set
+
+  /**
+   * Retirement is final for one connection: a late message, manual action or
+   * re-subscription from it must never revive the reducer or publish an IME
+   * intent. A reconnect is a new connection with a new bridge.
+   */
+  private var retired = false
 
   val keyboardVisible: Boolean get() = adapter.keyboardVisible
   val suppressed: Boolean get() = adapter.policy.suppressed
+
+  /** The host advertised focus metadata. A retired connection cannot re-engage. */
+  fun engage() {
+    if (!retired) isEngaged = true
+  }
 
   /**
    * Mount one authorized scope. A lease replacement is an unmount followed
    * by a mount, never an in-place adopt.
    */
   fun mount(scope: MirrorFocusScope) {
+    if (retired) return
     apply(adapter.mount(scope))
   }
 
   fun unmount() {
+    if (retired) return
+    retired = true
     apply(adapter.unmount())
   }
 
@@ -136,7 +225,7 @@ internal class MirrorFocusKeyboard(
     deliver(MirrorFocusMessageDecoder.decode(json))
 
   private fun deliver(decoded: MirrorFocusMessage?): MirrorFocusDecision {
-    if (!isEngaged || decoded == null) return MirrorFocusDecision.NONE
+    if (retired || !isEngaged || decoded == null) return MirrorFocusDecision.NONE
     val mounted = adapter.policy.scope ?: return MirrorFocusDecision.NONE
     val event = decoded.event(mounted) ?: return MirrorFocusDecision.NONE
     return apply(adapter.receive(event))
@@ -148,7 +237,7 @@ internal class MirrorFocusKeyboard(
    * not executed here.
    */
   fun recordManualHide() {
-    if (!isEngaged) return
+    if (retired || !isEngaged) return
     adapter.manualHide()
   }
 
@@ -157,7 +246,7 @@ internal class MirrorFocusKeyboard(
    * keyboard; the policy records only the visibility it can confirm.
    */
   fun recordExplicitShow() {
-    if (!isEngaged) return
+    if (retired || !isEngaged) return
     adapter.explicitShow()
   }
 
@@ -166,7 +255,7 @@ internal class MirrorFocusKeyboard(
    * keyboard is already gone, so this clears the lifetime without acting.
    */
   fun recordBlur() {
-    if (!isEngaged) return
+    if (retired || !isEngaged) return
     adapter.blur()
   }
 
@@ -175,7 +264,7 @@ internal class MirrorFocusKeyboard(
    * opens nothing by itself. A new lease is a new scope instead.
    */
   fun permissionChanged(): MirrorFocusDecision {
-    if (!isEngaged) return MirrorFocusDecision.NONE
+    if (retired || !isEngaged) return MirrorFocusDecision.NONE
     return apply(adapter.permissionChanged())
   }
 

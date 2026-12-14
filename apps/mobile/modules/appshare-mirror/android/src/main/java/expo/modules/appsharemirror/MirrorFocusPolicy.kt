@@ -90,6 +90,14 @@ internal class MirrorFocusPolicy {
   var keyboardVisible: Boolean = false
     private set
 
+  /**
+   * Editor epochs the host confirmed ended. A confirmed end is final for this
+   * scope: a late editable report claiming the same epoch is dropped instead
+   * of reopening the keyboard. Only a host-confirmed end records an epoch; a
+   * local blur is a re-entry and records nothing.
+   */
+  private val endedEditors = mutableSetOf<String>()
+
   val suppressed: Boolean get() = hideScope != MirrorHideScope.None
   val isMounted: Boolean get() = scope != null
 
@@ -104,6 +112,7 @@ internal class MirrorFocusPolicy {
     editor = null
     kind = null
     hideScope = MirrorHideScope.None
+    endedEditors.clear()
     return decision
   }
 
@@ -119,8 +128,10 @@ internal class MirrorFocusPolicy {
 
     when (event.kind) {
       MirrorFocusKind.NOT_EDITABLE -> {
-        // A definite non-editor focus ends the editing lifetime: a later
-        // editor is a re-entry and may open again.
+        // A definite non-editor focus ends the editing lifetime. The epoch it
+        // names, or the last confirmed one when it names none, is final: a
+        // later report reusing it is not a re-entry. A genuinely new epoch is.
+        (event.editor ?: editor)?.let { endedEditors += it }
         editor = null
         kind = MirrorFocusKind.NOT_EDITABLE
         hideScope = MirrorHideScope.None
@@ -133,7 +144,16 @@ internal class MirrorFocusPolicy {
         editor = null
         return MirrorFocusDecision.NONE
       }
-      MirrorFocusKind.EDITABLE -> kind = MirrorFocusKind.EDITABLE
+      MirrorFocusKind.EDITABLE -> {
+        val identity = event.editor
+        if (identity != null && identity in endedEditors) {
+          // The host already confirmed this epoch ended. Reusing it is not a
+          // re-entry, so it can never reopen the keyboard.
+          editor = null
+          return MirrorFocusDecision.NONE
+        }
+        kind = MirrorFocusKind.EDITABLE
+      }
     }
 
     val identity = event.editor
@@ -222,6 +242,7 @@ internal class MirrorFocusPolicy {
     editor = null
     kind = null
     hideScope = MirrorHideScope.None
+    endedEditors.clear()
     return decision
   }
 
