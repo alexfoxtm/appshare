@@ -24,6 +24,7 @@ def sources = files(
   },
   fileTree("${moduleRoot}/android/src/test/java/expo/modules/appsharemirror") {
     include 'MirrorGeometryTest.kt',
+      'MirrorLiftAskTest.kt',
       'MirrorPinchTransformTest.kt',
       'MirrorSurfaceTransformTest.kt',
       'MirrorPinchSmoothnessTest.kt',
