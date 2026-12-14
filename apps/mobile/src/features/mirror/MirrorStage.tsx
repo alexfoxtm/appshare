@@ -155,6 +155,11 @@ export function MirrorStage(props: {
   readonly onSelectSpace?: (
     request: MirrorSpaceRequest,
   ) => MirrorSpaceAdmission | Promise<MirrorSpaceAdmission>;
+  /**
+   * The gesture lane's trackpad deck, once its producer exists. The controls
+   * rail and the Display card both plan around it; absent means no deck.
+   */
+  readonly inputDeck?: MirrorRect | null;
 }) {
   const { width, height, fontScale } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -369,8 +374,9 @@ export function MirrorStage(props: {
   // One compact controls group, placed by measured space (never by device name):
   // a right column when a vertical crease leaves one in landscape, the bottom
   // letterbox band, the top band only when the bottom is occupied, else a tuck.
-  // The gesture lane's trackpad deck once it exists: the rail never covers it.
-  const trackpadDeck: MirrorRect | null = null;
+  // The gesture lane's trackpad deck: the rail and the card never cover it.
+  // The route passes it once a producer exists; absent is no deck.
+  const trackpadDeck: MirrorRect | null = props.inputDeck ?? null;
   const railInput = {
     window: { width, height },
     safeArea: insets,

@@ -23,6 +23,8 @@ const environment = vi.hoisted(() => ({
   keyboardLift: 0,
   window: { width: 390, height: 844 },
   insets: { top: 0, left: 0, right: 0, bottom: 0 },
+  /** The gesture lane's trackpad deck rect; null is no deck. */
+  inputDeck: null as MirrorRect | null,
   posture: null as {
     orientation: "horizontal" | "vertical";
     bent: boolean | null;
@@ -357,6 +359,8 @@ type PopoverEnvironment = {
   window?: { width: number; height: number };
   insets?: { top: number; bottom: number; left: number; right: number };
   posture?: (typeof environment)["posture"];
+  /** The gesture lane's trackpad deck rect; absent mounts no deck. */
+  inputDeck?: MirrorRect;
   /**
    * Whether the helper presses the Display chip after mount (the default).
    * A pane with no room for a chip draws only the handle, so there is
@@ -374,6 +378,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   environment.keyboardLift = 0;
   environment.window = options.window ?? { width: 390, height: 844 };
   environment.insets = options.insets ?? { top: 0, left: 0, right: 0, bottom: 0 };
+  environment.inputDeck = options.inputDeck ?? null;
   environment.posture = options.posture ?? null;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("expo", { getViewConfig: () => ({}) });
@@ -414,6 +419,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
       isRouteActive={isRouteActive}
       subscribeToRouteInactive={subscribeToRouteInactive}
       onClose={onClose}
+      inputDeck={environment.inputDeck}
     />
   );
   await act(async () => root.render(stage()));
@@ -1133,9 +1139,9 @@ it("clamps a stale rail to the IME-safe rect instead of drawing the card under t
   expect(overlaps(rect, { x: 0, y: keyboardTop, width: 393, height: 200 })).toBe(false);
 });
 
-it("keeps a trackpad deck rect clear of the rail and the card (pure: the stage cannot pass one yet)", () => {
-  // MirrorStage hardcodes `inputDeck = null`, so there is no mounted seam; the
-  // pure planners are the only place a deck rect can be exercised.
+it("keeps a trackpad deck rect clear of the rail and the card (pure planner)", () => {
+  // The planner contract the mounted seam below only samples: a deck under
+  // everything leaves no card at all.
   const inputDeck: MirrorRect = { x: 700, y: 300, width: 60, height: 200 };
   const rail = deriveControlRail({
     window: { width: 1350, height: 900 },
@@ -1157,6 +1163,55 @@ it("keeps a trackpad deck rect clear of the rail and the card (pure: the stage c
       inputDeck: { x: 0, y: 0, width: 393, height: 820 },
     }),
   ).toBeNull();
+});
+
+it("plans the mounted rail and Display card around an input deck", async () => {
+  // The pure case above, now through the stage: a book posture puts the rail
+  // in the right column, and a deck in that column moves the column below it.
+  const inputDeck: MirrorRect = { x: 700, y: 300, width: 60, height: 200 };
+  await using ui = await openPopover({
+    window: { width: 1350, height: 900 },
+    posture: {
+      orientation: "vertical",
+      bent: true,
+      rect: { x: 674, y: 0, width: 8, height: 900 },
+    },
+    inputDeck,
+  });
+  const controlsRect = () => {
+    const controls = ui.controls()!;
+    return {
+      x: Number.parseFloat(controls.style.left || "0"),
+      y: Number.parseFloat(controls.style.top || "0"),
+      width: Number.parseFloat(controls.style.width || "0"),
+      height: Number.parseFloat(controls.style.maxHeight || controls.style.height || "0"),
+    };
+  };
+  const cardRect = () => {
+    const card = ui.card()!;
+    const height = Number.parseFloat(card.style.maxHeight || "0");
+    const bottom = Number.parseFloat(card.style.bottom || "NaN");
+    return {
+      x: Number.parseFloat(card.style.left || "0"),
+      y: Number.isNaN(bottom) ? Number.parseFloat(card.style.top || "0") : 900 - bottom - height,
+      width: Number.parseFloat(card.style.width || "0"),
+      height,
+    };
+  };
+
+  // The deck really moved the rail: its column starts one gap below it, and
+  // neither the rail nor the card covers any part of it.
+  expect(controlsRect()).toEqual({ x: 690, y: 508, width: 148, height: 312 });
+  expect(controlsRect().y).toBe(inputDeck.y + inputDeck.height + 8);
+  expect(overlaps(controlsRect(), inputDeck)).toBe(false);
+  expect(cardRect()).toEqual({ x: 153, y: 0, width: 360, height: 500 });
+  expect(overlaps(cardRect(), inputDeck)).toBe(false);
+
+  // Without a deck the same mount draws today's layout, unchanged.
+  environment.inputDeck = null;
+  await ui.rerender();
+  expect(controlsRect()).toEqual({ x: 690, y: 8, width: 148, height: 812 });
+  expect(cardRect()).toEqual({ x: 16, y: 190, width: 360, height: 520 });
 });
 
 it("keeps the rail slot and the Display card above the software keyboard", async () => {
