@@ -60,14 +60,15 @@ internal object HomeTerminalAdmission {
   }
 
   /**
-   * The activity's foreground state for this exact module. Losing it is
-   * final for the current owner, and runs before any view cleanup.
+   * The activity's foreground state for this exact module. A taken claim is
+   * kept across a short foreground loss (it is held, never live for start or
+   * input), so the opened attachment can resume. Nothing new can reserve,
+   * take or start while backgrounded, and a retired claim never revives.
    */
   fun setForeground(owner: Any, value: Boolean) {
     synchronized(lock) {
       if (module !== owner) return
       foreground = value
-      if (!value) retireLocked()
     }
   }
 
@@ -191,11 +192,21 @@ internal object HomeTerminalAdmission {
       true
     }
 
-  /** Whether this exact claim still owns the live reservation. */
+  /**
+   * Whether this exact claim still owns the reservation, regardless of the
+   * activity's foreground state. Output and attachment ownership use this;
+   * start, input and key delivery use [isLive].
+   */
+  fun isHeld(claim: Reservation?): Boolean = synchronized(lock) { isHeldLocked(claim) }
+
+  /** [isHeld] and the activity is foregrounded: the only state that may start or type. */
   fun isLive(claim: Reservation?): Boolean = synchronized(lock) {
-    if (!foreground || claim == null) return false
-    claim === reservation && claim.module === module && !claim.cancelled && !claim.retired
+    foreground && isHeldLocked(claim)
   }
+
+  private fun isHeldLocked(claim: Reservation?): Boolean =
+    claim != null && claim === reservation && claim.module === module &&
+      !claim.cancelled && !claim.retired
 
   fun isLive(owner: String): Boolean = synchronized(lock) {
     if (!foreground) return false

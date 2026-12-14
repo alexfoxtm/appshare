@@ -39,6 +39,9 @@ internal class HomeTerminalSession(
   private sealed interface Outbound {
     class Input(val bytes: ByteArray) : Outbound
 
+    /** A renderer-generated VT reply, never user input and never suspended. */
+    class Reply(val bytes: ByteArray) : Outbound
+
     class Resize(val columns: Int, val rows: Int) : Outbound
   }
 
@@ -53,6 +56,7 @@ internal class HomeTerminalSession(
   private val opened = CompletableDeferred<Unit>()
 
   @Volatile private var ready = false
+  @Volatile private var inputSuspended = false
   @Volatile private var attachmentOpened = false
   @Volatile private var link: MirrorLink? = null
   @Volatile private var attachment: String? = null
@@ -96,8 +100,27 @@ internal class HomeTerminalSession(
 
   /** Bytes from the native renderer, already bounded and transient. */
   fun input(bytes: ByteArray) {
-    if (bytes.isEmpty() || ended.get() || !ready) return
+    if (bytes.isEmpty() || ended.get() || !ready || inputSuspended) return
     if (outbound.trySend(Outbound.Input(bytes)).isFailure) finish("failed")
+  }
+
+  /** A VT reply: terminal-generated state, kept while user input is suspended. */
+  fun reply(bytes: ByteArray) {
+    if (bytes.isEmpty() || ended.get() || !ready) return
+    if (outbound.trySend(Outbound.Reply(bytes)).isFailure) finish("failed")
+  }
+
+  /**
+   * Stops user input for a short foreground loss. Queued user input is dropped
+   * by the writer, never replayed after resume; nothing typed in the
+   * background is ever buffered.
+   */
+  fun suspendInput() {
+    inputSuspended = true
+  }
+
+  fun resumeInput() {
+    if (!ended.get()) inputSuspended = false
   }
 
   fun resize(columns: Int, rows: Int) {
@@ -434,15 +457,20 @@ internal class HomeTerminalSession(
       if (ended.get() || link !== owned) return
       when (item) {
         is Outbound.Input -> {
-          var offset = 0
-          while (offset < item.bytes.size) {
-            val count = minOf(HomeTerminalProtocol.MAX_DATA_BYTES, item.bytes.size - offset)
-            writeFenced(
-              owned, token, HomeTerminalProtocol.input(token, item.bytes.copyOfRange(offset, offset + count)),
-            )
-            offset += count
+          // A suspended owner drops queued user input: it is never sent later.
+          if (!inputSuspended) {
+            var offset = 0
+            while (offset < item.bytes.size) {
+              val count = minOf(HomeTerminalProtocol.MAX_DATA_BYTES, item.bytes.size - offset)
+              writeFenced(
+                owned, token, HomeTerminalProtocol.input(token, item.bytes.copyOfRange(offset, offset + count)),
+              )
+              offset += count
+            }
           }
         }
+        is Outbound.Reply ->
+          writeFenced(owned, token, HomeTerminalProtocol.input(token, item.bytes))
         is Outbound.Resize ->
           writeFenced(
             owned, token,
