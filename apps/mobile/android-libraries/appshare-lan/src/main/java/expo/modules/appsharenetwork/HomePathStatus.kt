@@ -1,6 +1,22 @@
 package expo.modules.appsharenetwork
 
 /**
+ * One measured sample of the path to the paired Mac.
+ *
+ * [rttMs] is the round trip the session open actually measured, and
+ * [sampledAtNanos] is on the monotonic clock so the age never depends on wall
+ * time. [transport] is present only when native truly knows it.
+ */
+internal data class HomePathSample(
+  val rttMs: Long,
+  val transport: String?,
+  val sampledAtNanos: Long,
+) {
+  override fun toString(): String =
+    "HomePathSample(rttMs=$rttMs, transport=${transport ?: "unknown"})"
+}
+
+/**
  * One observed Home Mirror path, recorded at the route decision.
  *
  * Only facts the decision really observed are carried. Addresses are numeric
@@ -13,9 +29,10 @@ internal data class HomePathFacts(
   val interfaceKind: String,
   val localAddress: String?,
   val peerAddress: String?,
+  val sample: HomePathSample? = null,
 ) {
   override fun toString(): String =
-    "HomePathFacts(kind=$kind, interface=$interfaceKind, addresses=${if (localAddress == null && peerAddress == null) "none" else "present"})"
+    "HomePathFacts(kind=$kind, interface=$interfaceKind, addresses=${if (localAddress == null && peerAddress == null) "none" else "present"}, sample=${if (sample == null) "none" else "present"})"
 
   companion object {
     val UNKNOWN = HomePathFacts("unknown", "unknown", null, null)
@@ -36,9 +53,19 @@ internal data class HomePathFacts(
 /**
  * Process-wide record of the path in use. A token makes close clear only its
  * own record, so a late close cannot erase a newer connection's path.
+ *
+ * Measured samples are owned by the same token and accepted only when they are
+ * newer than the last one: a late sample from an old route can never feed the
+ * new one, and the reported age is clamped so it never regresses.
  */
 object HomePathStatus {
-  private data class Record(val token: Long, val facts: HomePathFacts, val generation: Long)
+  private data class Record(
+    val token: Long,
+    val facts: HomePathFacts,
+    val generation: Long,
+    val lastSampleAtNanos: Long = Long.MIN_VALUE,
+    val lastAgeMs: Long = 0L,
+  )
 
   private val lock = Any()
   private var sequence = 0L
@@ -46,8 +73,38 @@ object HomePathStatus {
 
   internal fun begin(facts: HomePathFacts, generation: Long): Long = synchronized(lock) {
     sequence += 1
-    active = Record(sequence, facts, generation)
+    active = Record(
+      sequence,
+      facts,
+      generation,
+      lastSampleAtNanos = facts.sample?.sampledAtNanos ?: Long.MIN_VALUE,
+    )
     sequence
+  }
+
+  /**
+   * Attach one measured sample to exactly [token]. A sample from another
+   * route, or one measured before the accepted sample, is dropped.
+   */
+  internal fun noteSample(
+    token: Long,
+    rttMs: Long,
+    transport: String?,
+    sampledAtNanos: Long = System.nanoTime(),
+  ) {
+    if (rttMs < 0) return
+    synchronized(lock) {
+      val record = active ?: return
+      if (record.token != token) return
+      if (sampledAtNanos < record.lastSampleAtNanos) return
+      active = record.copy(
+        facts = record.facts.copy(
+          sample = HomePathSample(rttMs, transport?.takeIf { it == "tcp" || it == "udp" }, sampledAtNanos),
+        ),
+        lastSampleAtNanos = sampledAtNanos,
+        lastAgeMs = 0,
+      )
+    }
   }
 
   internal fun clear(token: Long) {
@@ -58,24 +115,34 @@ object HomePathStatus {
 
   /**
    * The safe status projection. A record from a retired engine generation is
-   * stale and carries no address; otherwise addresses survive only for the
-   * local path actually in use. Null when nothing is connected.
+   * stale and carries no address or measured sample; otherwise addresses
+   * survive only for the local path actually in use, and the sample age is
+   * monotonic. Null when nothing is connected.
    */
-  fun payload(currentGeneration: Long): Map<String, Any?>? {
-    val record = synchronized(lock) { active } ?: return null
-    val facts = record.facts
-    val stale = record.generation != currentGeneration
-    return linkedMapOf<String, Any?>(
-      "kind" to facts.kind,
-      "interface" to facts.interfaceKind,
-      "stale" to stale,
-    ).apply {
-      if (facts.kind == "local" && !stale) {
-        facts.localAddress?.let { put("localAddress", it) }
-        facts.peerAddress?.let { put("peerAddress", it) }
+  fun payload(currentGeneration: Long, nowNanos: Long = System.nanoTime()): Map<String, Any?>? =
+    synchronized(lock) {
+      val record = active ?: return null
+      val stale = record.generation != currentGeneration
+      val output = linkedMapOf<String, Any?>(
+        "kind" to record.facts.kind,
+        "interface" to record.facts.interfaceKind,
+        "stale" to stale,
+      )
+      if (record.facts.kind == "local" && !stale) {
+        record.facts.localAddress?.let { output.put("localAddress", it) }
+        record.facts.peerAddress?.let { output.put("peerAddress", it) }
       }
+      val sample = record.facts.sample
+      if (!stale && sample != null) {
+        val age = ((nowNanos - sample.sampledAtNanos).coerceAtLeast(0) / 1_000_000)
+          .coerceAtLeast(record.lastAgeMs)
+        if (age != record.lastAgeMs) active = record.copy(lastAgeMs = age)
+        output.put("rttMs", sample.rttMs)
+        output.put("sampleAgeMs", age)
+        sample.transport?.let { output.put("transport", it) }
+      }
+      output
     }
-  }
 
   /** Proof-only reset between synthetic cases. */
   internal fun resetForProof() {

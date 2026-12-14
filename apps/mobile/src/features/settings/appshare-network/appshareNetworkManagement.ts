@@ -323,15 +323,20 @@ function parseAppSharePath(value: unknown): AppSharePathStatus {
   const localAddress = value.localAddress;
   const peerAddress = value.peerAddress;
   const measured = !stale;
+  // The round trip and its age are one sample: neither half alone is ordered
+  // evidence, so an invalid half drops the pair instead of showing a guess.
+  const rttMs = measured ? optionalMetric(value.rttMs, MAX_RTT_MS) : null;
+  const sampleAgeMs = measured ? optionalMetric(value.sampleAgeMs, MAX_SAMPLE_AGE_MS) : null;
+  const hasSample = rttMs !== null && sampleAgeMs !== null;
   return {
     kind,
     interface: parsePathInterface(value.interface),
     localAddress: local && isNumericAddress(localAddress) ? localAddress : null,
     peerAddress: local && isNumericAddress(peerAddress) ? peerAddress : null,
     stale,
-    rttMs: measured ? optionalMetric(value.rttMs, MAX_RTT_MS) : null,
-    sampleAgeMs: measured ? optionalMetric(value.sampleAgeMs, MAX_SAMPLE_AGE_MS) : null,
-    transport: measured ? parsePathTransport(value.transport) : "unknown",
+    rttMs: hasSample ? rttMs : null,
+    sampleAgeMs: hasSample ? sampleAgeMs : null,
+    transport: hasSample ? parsePathTransport(value.transport) : "unknown",
   };
 }
 

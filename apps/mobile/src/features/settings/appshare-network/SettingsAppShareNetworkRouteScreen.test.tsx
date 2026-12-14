@@ -423,18 +423,32 @@ it("states the path as unknown when native reports no observation", async () => 
 
 it("shows only native-measured latency and clears it when the engine generation changes", async () => {
   const page = setup();
-  // A real management model over a scripted native reply: the UI is asserted
-  // on what native actually reported, projection included.
+  // A real management model over native-shaped bridge replies: the UI is
+  // asserted on what the native status actually reported, projection included.
   let reply: Record<string, unknown> = {};
   mocks.management = createAppShareNetworkManagement(() => ({
-    call: async () => JSON.stringify({ ok: true, state: "running", peers: [], ...reply }),
+    call: async () =>
+      JSON.stringify({
+        ok: true,
+        state: "running",
+        peers: [],
+        name: null,
+        account: null,
+        remoteRevoked: false,
+        accountSaved: null,
+        autoStartConsent: null,
+        canSignOut: null,
+        failure: null,
+        generation: 4,
+        lastLogout: null,
+        ...reply,
+      }),
   }));
   try {
     await page.mount();
 
-    // Fresh sample: every value is exactly what native reported.
+    // Fresh sample from the measured local session open.
     reply = {
-      generation: 4,
       path: {
         kind: "local",
         interface: "wifi",
@@ -473,23 +487,42 @@ it("shows only native-measured latency and clears it when the engine generation 
     expect(page.hasText("Transport:")).toBe(false);
     expect(page.hasText("Connection quality")).toBe(false);
 
-    // An old sample is still an honest native value: shown, marked stale.
-    // The overlay path never renders an address, even one injected here.
+    // A regressed age is not an ordered sample: the pair is dropped whole.
     reply = {
-      generation: 5,
+      generation: 6,
+      path: {
+        kind: "local",
+        interface: "wifi",
+        localAddress: "192.168.1.5",
+        peerAddress: "192.168.1.20",
+        stale: false,
+        rttMs: 31,
+        sampleAgeMs: -1,
+        transport: "udp",
+      },
+    };
+    await page.focus();
+    expect(page.hasText("31 ms")).toBe(false);
+    expect(page.hasText("Transport: UDP")).toBe(false);
+    expect(page.hasText("Transport:")).toBe(false);
+
+    // A live overlay record: the overlay address is never rendered. A sample,
+    // if native ever measured one, is still shown as reported.
+    reply = {
+      generation: 6,
       path: {
         kind: "overlay",
         interface: "cellular",
         localAddress: "100.64.0.9",
         peerAddress: "100.64.0.10",
         stale: false,
-        rttMs: 31,
+        rttMs: 40,
         sampleAgeMs: 120_000,
         transport: "udp",
       },
     };
     await page.focus();
-    expect(page.hasText("Round trip: 31 ms")).toBe(true);
+    expect(page.hasText("Round trip: 40 ms")).toBe(true);
     expect(page.hasText("Sample age: 2 min ago · Stale")).toBe(true);
     expect(page.hasText("Transport: UDP")).toBe(true);
     expect(page.hasText("100.64.0.9")).toBe(false);
@@ -497,7 +530,7 @@ it("shows only native-measured latency and clears it when the engine generation 
 
     // No transport reported: Unknown, never a guessed TCP or UDP.
     reply = {
-      generation: 6,
+      generation: 7,
       path: {
         kind: "local",
         interface: "wifi",
@@ -513,6 +546,21 @@ it("shows only native-measured latency and clears it when the engine generation 
     expect(page.hasText("Transport: Unknown")).toBe(true);
     expect(page.hasText("Transport: TCP")).toBe(false);
     expect(page.hasText("Transport: UDP")).toBe(false);
+
+    // A native path with no sample at all stays explicitly unavailable.
+    reply = {
+      generation: 7,
+      path: {
+        kind: "overlay",
+        interface: "cellular",
+        localAddress: null,
+        peerAddress: null,
+        stale: false,
+      },
+    };
+    await page.focus();
+    expect(page.hasText("Connection quality")).toBe(false);
+    expect(page.hasText("Round trip")).toBe(false);
   } finally {
     await page.dispose();
   }

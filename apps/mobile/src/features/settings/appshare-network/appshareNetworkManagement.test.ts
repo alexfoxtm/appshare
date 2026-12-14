@@ -565,6 +565,31 @@ it("projects only observed path facts and keeps addresses for the local path alo
     expect(read.status.path.transport).toBe("unknown");
   }
 
+  // A round trip and its age are one sample: a half is never shown.
+  const halfSample = await managementFor({
+    kind: "local",
+    interface: "wifi",
+    rttMs: 24,
+    transport: "tcp",
+  }).readStatus();
+  if (halfSample.kind !== "status") throw new Error("expected status");
+  expect(halfSample.status.path.rttMs).toBeNull();
+  expect(halfSample.status.path.sampleAgeMs).toBeNull();
+  expect(halfSample.status.path.transport).toBe("unknown");
+
+  // A named transport survives only with a complete sample; no name is
+  // bounded to Unknown instead of a guessed TCP or UDP.
+  const noTransport = await managementFor({
+    kind: "local",
+    interface: "wifi",
+    rttMs: 24,
+    sampleAgeMs: 800,
+  }).readStatus();
+  if (noTransport.kind !== "status") throw new Error("expected status");
+  expect(noTransport.status.path.rttMs).toBe(24);
+  expect(noTransport.status.path.sampleAgeMs).toBe(800);
+  expect(noTransport.status.path.transport).toBe("unknown");
+
   // A record from a retired engine generation carries no sample, even when
   // native still attaches the numbers measured before the generation change.
   const stale = await managementFor({

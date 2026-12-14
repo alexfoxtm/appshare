@@ -277,7 +277,11 @@ internal class HomeMirrorRoute internal constructor(
 
     private fun finish(selected: Attempt, verify: (LanAuthenticatedSession) -> Unit): Link {
       checkOpening()
+      val openStarted = nowNanos()
       val authenticated = selected.open()
+      // The session open is the measured round trip to the Mac: TCP connect
+      // plus the pinned TLS handshake. It is not a ping and is not resampled.
+      val openedMs = ((nowNanos() - openStarted) / 1_000_000).coerceAtLeast(0)
       val sessionAttached = synchronized(lock) {
         if (phase != Phase.OPENING) false else {
           session = authenticated
@@ -299,6 +303,11 @@ internal class HomeMirrorRoute internal constructor(
       }
       // The decision is final: publish exactly this path until its owner closes.
       val pathToken = HomePathStatus.begin(selected.path, fallback?.generation ?: 0L)
+      // Only the local path dials the Mac itself over TLS/TCP; the overlay
+      // socket is loopback to the engine, so its open time is not a Mac round trip.
+      if (selected.path.kind == "local") {
+        HomePathStatus.noteSample(pathToken, openedMs, "tcp", nowNanos())
+      }
       return Link(authenticated, this, pathToken)
     }
 
