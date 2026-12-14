@@ -1,5 +1,13 @@
 import Foundation
 
+/// Fit/Fill as a frozen base scale: Fit draws at the whole frame (gesture zoom
+/// 1), Fill at the cover. A stroke freezes one of them; the gesture magnifies
+/// on top and never changes it.
+enum MirrorBaseScale: Equatable {
+  case fit
+  case fill
+}
+
 /// One two-finger pinch's arithmetic, kept pure so a sample sequence is
 /// testable without a device. The view owns classification, the picture and
 /// the wire; this type only turns finger samples into zoom and pan.
@@ -10,11 +18,23 @@ import Foundation
 /// limits. While nothing is clamped the steps compose to the same state as one
 /// step from the first sample, so the sequence never drifts.
 ///
-/// The pane, picture and ceiling are fixed for the stroke: the view cancels a
-/// stroke whenever any of them changes.
+/// Fit and fill are only the base scale frozen for this stroke: gesture zoom 1
+/// for a Fit stroke, the cover for a Fill one. The gesture multiplies the
+/// gesture zoom and pans the offset, it never toggles the base, and a Fill
+/// stroke floors at the cover, so it can never report fit. The pane, picture,
+/// base and ceiling are fixed for the stroke: the view cancels a stroke
+/// whenever any of them changes, and a mid-idle base change (fit/fill/setZoom
+/// or a resize) re-derives the limits instead of touching a live stroke.
 final class MirrorPinchStroke {
   private(set) var zoom: Double
   private(set) var pan: MirrorGeometry.Point
+  /// The base frozen for this stroke; the gesture never toggles it.
+  let base: MirrorBaseScale
+  /// The frozen floor: gesture zoom 1 is the whole picture fitted for a Fit
+  /// stroke, the cover for a Fill one. A Fill stroke floors at the cover, so
+  /// it can never report fit; a Fit stroke floors at 1, so it can always come
+  /// back. Computed from the frozen pane and picture, never re-derived.
+  let floor: Double
 
   private let pane: MirrorGeometry.Size
   private let fitted: MirrorGeometry.Size
@@ -25,11 +45,16 @@ final class MirrorPinchStroke {
   init(
     pane: MirrorGeometry.Size, picture: MirrorGeometry.Size, ceiling: Double,
     startZoom: Double, startPan: MirrorGeometry.Point,
-    spacing: Double, mid: MirrorGeometry.Point
+    spacing: Double, mid: MirrorGeometry.Point,
+    base: MirrorBaseScale = .fit
   ) {
     self.pane = pane
     self.fitted = MirrorGeometry.fittedSize(pane: pane, picture: picture)
     self.ceiling = ceiling
+    self.base = base
+    self.floor = base == .fill
+      ? MirrorGeometry.coverZoom(pane: pane, picture: picture)
+      : MirrorGeometry.minZoom
     zoom = startZoom
     pan = startPan
     lastSpacing = spacing
@@ -46,10 +71,17 @@ final class MirrorPinchStroke {
   @discardableResult
   func sample(spacing: Double, mid: MirrorGeometry.Point) -> Bool {
     guard lastSpacing > 0, spacing > 0, spacing.isFinite else { return false }
+    // The base is the floor: clamp the gesture factor before the anchor math,
+    // so a Fill sample never commits the pan of a rejected zoom (§5.4). A
+    // stale fit zoom on a Fill stroke clamps up to the cover on the first
+    // sample instead of reporting fit.
+    let start = zoom.isFinite && zoom > 0 ? zoom : MirrorGeometry.minZoom
+    let accepted = max(spacing / lastSpacing, floor / start)
     let step = MirrorGeometry.pinchStep(
       zoom: zoom, pan: pan, pane: pane, fitted: fitted, maxZoom: ceiling,
-      from: lastMid, to: mid, factor: spacing / lastSpacing)
-    zoom = step.zoom
+      from: lastMid, to: mid, factor: accepted)
+    // The factor clamp can land one ulp under the floor; the base is exact.
+    zoom = max(step.zoom, floor)
     pan = step.pan
     lastSpacing = spacing
     lastMid = mid
