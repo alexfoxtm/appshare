@@ -46,6 +46,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AndroidHingeObserver, type Hinge } from "../../native/AndroidHingeObserver";
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
+import { MOBILE_SHAPE } from "../../lib/designTokens";
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -62,7 +63,6 @@ import {
   MIRROR_CAPSULE_IDLE_MS,
   MIRROR_DOCKED_TOP_PAD,
   MirrorControlCapsule,
-  MirrorControlHandle,
 } from "./MirrorControlCapsule";
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
 import { MirrorZoomSwitch } from "./MirrorZoomSwitch";
@@ -72,6 +72,7 @@ import {
   autoTuckAllowed,
   chromeReducer,
   INITIAL_CHROME_STATE,
+  newCapsuleHoldOwner,
   type ChromeEnv,
 } from "./mirrorChromePolicy.ts";
 import {
@@ -217,6 +218,10 @@ export function MirrorStage(props: {
   const [preferredRail, setPreferredRail] = useState<"bottom" | "top" | null>(null);
   /** The compact sheet opened from a handle that has no room for a column. */
   const [compactOpen, setCompactOpen] = useState(false);
+  /** The compact exit surface opened by a long press on the tucked handle. */
+  const [exitOpen, setExitOpen] = useState(false);
+  const exitActionRef = useRef<ElementRef<typeof Pressable> | null>(null);
+  const gt = useGT();
   const resolve = useMessages();
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -524,7 +529,16 @@ export function MirrorStage(props: {
       Math.min(height - insets.bottom, height - keyboardHeight) - insets.top - 16,
     ),
   };
-  const drawCompactSheet = tucked && !tuckUsable && compactOpen && compactSheetRect.height >= 48;
+  const drawCompactSheet =
+    !exitOpen && tucked && !tuckUsable && compactOpen && compactSheetRect.height >= 48;
+  const backLabel = gt`Back`;
+  const disconnectLabel = resolve(msg("Disconnect"));
+  // The exit surface draws in the same visible strip, never in the capsule's
+  // column: a long press must reach Disconnect and Back even when no chip
+  // fits. Its row sits at the end nearest the handle that summoned it.
+  const exitRect = compactSheetRect;
+  const exitAtEnd =
+    settledRail.rect.y + settledRail.rect.height / 2 > exitRect.y + exitRect.height / 2;
   // The sheet is the revealed section: it owns the controls rect while it
   // draws, so the capsule is never squeezed into the 48 pt handle box.
   const controlsRect: MirrorRect = drawCompactSheet
@@ -544,6 +558,12 @@ export function MirrorStage(props: {
   useEffect(() => {
     if (!chrome.visible || !tucked || tuckUsable) setCompactOpen(false);
   }, [chrome.visible, tucked, tuckUsable]);
+  // The exit surface belongs to a floating stage: a docked plan or a route
+  // that stopped drawing chrome closes it rather than leaving a stray menu.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the surface is only valid while the stage draws floating chrome
+  useEffect(() => {
+    if (!showChrome || layout.capsule.mode !== "floating") setExitOpen(false);
+  }, [showChrome, layout.capsule.mode]);
   // What the person actually sees at rest: the settled rail, the revealed
   // column or the compact sheet. The keyboard ride only changes the animation
   // origin, never this - the Display card must anchor to the visual position,
@@ -555,7 +575,8 @@ export function MirrorStage(props: {
       : settledRail.rect;
   const controlsLift = ridesKeyboard;
   // A column too short for one chip would replace the handle with nothing.
-  const showCapsule = drawCompactSheet || (chrome.visible && (!tucked || tuckUsable));
+  const showCapsule =
+    !exitOpen && (drawCompactSheet || (chrome.visible && (!tucked || tuckUsable)));
   /**
    * One gate for the switch and every press: a picture that can act, no
    * Display card in the same slot, no open window chooser whose waiting screen
@@ -727,11 +748,11 @@ export function MirrorStage(props: {
   // The tuck policy is pure; these effects only mirror the hold sources React
   // and native already own. A hold keeps the chrome up, and the last release
   // starts a full fresh wait rather than resuming a partly used one.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors popover, screen reader and teardown state into the pure tuck policy
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors popover, exit, screen reader and teardown state into the pure tuck policy
   useEffect(() => {
     const env = chromeEnvRef.current;
     dispatchChrome({
-      event: { type: "hold", key: "popover", on: popoverOpen || waitingForWindow },
+      event: { type: "hold", key: "popover", on: popoverOpen || waitingForWindow || exitOpen },
       env,
       now: Date.now(),
     });
@@ -745,7 +766,7 @@ export function MirrorStage(props: {
       env,
       now: Date.now(),
     });
-  }, [popoverOpen, waitingForWindow, screenReader, session.disconnecting]);
+  }, [popoverOpen, waitingForWindow, exitOpen, screenReader, session.disconnecting]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a new share or Fit availability restarts the wait, as it did before
   useEffect(() => {
@@ -918,6 +939,66 @@ export function MirrorStage(props: {
     leavingRef.current = true;
     props.onClose();
   };
+
+  /** One close path for the surface's Back, its scrim and hardware Back. */
+  const closeExit = useCallback(() => setExitOpen(false), []);
+
+  /**
+   * The exit's Disconnect keeps the capsule's one confirmation: the token is
+   * captured at open and re-checked at confirm, so a replacement fails closed.
+   */
+  const disconnectFromExit = () => {
+    const token = session.captureToken();
+    const owner = newCapsuleHoldOwner();
+    const hold = (on: boolean) =>
+      dispatchChrome({
+        event: { type: "hold", key: "confirm", on, owner },
+        env: chromeEnvRef.current,
+        now: Date.now(),
+      });
+    hold(true);
+    Dialog.confirm({
+      ...disconnectConfirmation(macName, token.owner),
+      destructive: true,
+      onCancel: () => hold(false),
+      onConfirm: () => {
+        void session
+          .stopAndDisconnect(token)
+          .then((message) => {
+            if (message !== null) {
+              setNotice(message);
+              return;
+            }
+            exitAfterDisconnect();
+          })
+          .finally(() => hold(false));
+      },
+    });
+  };
+
+  // A long press removes the focused handle from the tree: move focus to the
+  // surface's first action so assistive users are not dropped on the picture.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focus follows the surface opening, an external accessibility system
+  useEffect(() => {
+    if (!exitOpen) return;
+    const frame = requestAnimationFrame(() => {
+      const tag = findNodeHandle(exitActionRef.current);
+      if (tag != null) AccessibilityInfo.setAccessibilityFocus(tag);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [exitOpen]);
+
+  // Android hardware Back closes the exit surface first; the route itself is
+  // guarded by beforeRemove, exactly as it is behind the Display card.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the hardware Back listener dismisses the surface while it owns the screen
+  useEffect(() => {
+    if (!exitOpen || !showChrome) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      closeExit();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [exitOpen, showChrome, closeExit]);
 
   const showSplitToggle =
     Platform.OS === "ios" && hinge?.orientation === "horizontal" && hinge.bent === null;
@@ -1233,16 +1314,91 @@ export function MirrorStage(props: {
                   onDisconnectError={setNotice}
                   disconnect={session.stopAndDisconnect}
                 />
-              ) : (
-                <MirrorControlHandle
+              ) : exitOpen ? null : (
+                <ExitHandle
                   onShow={() => {
                     interact();
                     if (tucked && !tuckUsable) setCompactOpen(true);
+                  }}
+                  onExit={() => {
+                    setCompactOpen(false);
+                    setExitOpen(true);
                   }}
                 />
               )}
             </ScrollView>
           </Animated.View>
+        ) : null}
+
+        {exitOpen && showChrome ? (
+          <>
+            {/* Sighted taps dismiss; Back owns the one close in the reading
+                order, so the scrim leaves the accessibility tree. */}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              onPress={closeExit}
+              style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
+            />
+            <View
+              accessibilityRole="menu"
+              accessibilityViewIsModal
+              style={{
+                position: "absolute",
+                left: exitRect.x,
+                top: exitRect.y,
+                width: exitRect.width,
+                height: exitRect.height,
+              }}
+            >
+              {/* One row of the two actions, placed toward the handle that
+                  opened it. The surface scrolls rather than clips when the
+                  visible strip is shorter than one target: a long press must
+                  always reach both actions. */}
+              <ScrollView
+                style={{ flex: 1 }}
+                contentContainerStyle={{
+                  flexGrow: 1,
+                  justifyContent: exitAtEnd ? "flex-end" : "flex-start",
+                  alignItems: "center",
+                  paddingVertical: 4,
+                }}
+                bounces={false}
+                showsVerticalScrollIndicator={false}
+              >
+                <View className="flex-row items-center gap-2 rounded-2xl bg-black/80 p-1.5">
+                  <Pressable
+                    ref={exitActionRef}
+                    accessibilityRole="button"
+                    accessibilityLabel={disconnectLabel}
+                    onPress={disconnectFromExit}
+                    disabled={session.disconnecting}
+                    className={`items-center justify-center rounded-full bg-danger px-4 min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]`}
+                  >
+                    <AppText className="text-sm font-t3-bold text-danger-foreground">
+                      {disconnectLabel}
+                    </AppText>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={backLabel}
+                    onPress={closeExit}
+                    className={`flex-row items-center justify-center gap-1.5 rounded-full bg-secondary px-4 min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]`}
+                  >
+                    <SymbolView
+                      name="chevron.left"
+                      size={14}
+                      tintColorClassName="accent-secondary-foreground"
+                    />
+                    <AppText className="text-sm font-t3-medium text-secondary-foreground">
+                      {backLabel}
+                    </AppText>
+                  </Pressable>
+                </View>
+              </ScrollView>
+            </View>
+          </>
         ) : null}
 
         {notice !== null || bannerError ? (
@@ -1684,5 +1840,47 @@ function InactiveMirrorPanel(props: {
         </View>
       ) : null}
     </View>
+  );
+}
+
+/**
+ * The tucked handle: the capsule handle's look plus the exit long-press, so a
+ * collapsed stage can always reach Disconnect. The press is also an
+ * accessibility action for assistive users.
+ */
+function ExitHandle(props: { readonly onShow: () => void; readonly onExit: () => void }) {
+  const gt = useGT();
+  const label = gt`Show controls`;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityHint={gt`More actions`}
+      accessibilityActions={[{ name: "longpress", label: gt`More actions` }]}
+      onAccessibilityAction={(event) => {
+        if (event.nativeEvent.actionName === "longpress") props.onExit();
+      }}
+      onPress={props.onShow}
+      onLongPress={props.onExit}
+      delayLongPress={500}
+      className="min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px] items-center justify-center"
+    >
+      <GlassSurface
+        glassEffectStyle="regular"
+        style={{ borderRadius: MOBILE_SHAPE.glass }}
+        className="max-w-56 flex-row items-center p-1"
+      >
+        <View className="shrink flex-row items-center gap-2 rounded-full bg-secondary px-3 py-1.5">
+          <View className="h-1 w-5 shrink-0 rounded-full bg-secondary-foreground/80" />
+          <AppText
+            numberOfLines={1}
+            ellipsizeMode="middle"
+            className="shrink text-sm font-t3-medium text-secondary-foreground"
+          >
+            {label}
+          </AppText>
+        </View>
+      </GlassSurface>
+    </Pressable>
   );
 }
