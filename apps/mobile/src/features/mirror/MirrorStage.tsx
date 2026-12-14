@@ -476,6 +476,9 @@ export function MirrorStage(props: {
     capsule: { height: capsuleHeight, width: Math.min(360, toolbarMaxWidth), columnHeight },
     inputDeck: trackpadDeck,
     preferred: preferredRail,
+    // The rail's laptop tuck must agree with the layout's laptop deck: a
+    // null crease with the split off is flat, so the bands decide.
+    splitAtFold,
     // iOS accepts 44, which fits strips where Android's 48 dp minimum cannot.
     tuckSize: Platform.OS === "android" ? 48 : 44,
   };
