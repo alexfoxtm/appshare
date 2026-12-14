@@ -57,7 +57,6 @@ import type {
   Spaces,
   WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
-import { describeControlLabel } from "./mirrorCopy";
 import type { MirrorControlLabel } from "./mirrorControlLabel";
 import { flattenOfferPages, isOfferActionable, type WindowOfferPage } from "./mirrorOffers.ts";
 import type { MirrorSpaceAdmission, MirrorSpaceRequest } from "./mirrorSpaces.ts";
@@ -68,8 +67,9 @@ export function MirrorDisplayPopover(props: {
   readonly sources: Sources;
   /**
    * The session's honest input label for the shared picture, or null before
-   * one is shared. It only restates the Mac's grant and readiness; the card
-   * offers no control action of its own.
+   * one is shared. The compact picker keeps only screen/window selection
+   * (Neon §5.1-5.3), so it no longer draws this badge; the prop stays in the
+   * stage's one props object.
    */
   readonly controlLabel: MirrorControlLabel | null;
   readonly windowEpoch: number;
@@ -388,6 +388,7 @@ export function MirrorDisplayPopover(props: {
                   icon="macwindow"
                   text={props.currentWindowLabel}
                   label={props.currentWindowLabel}
+                  checked
                 />,
               ]
             : []),
@@ -457,16 +458,21 @@ export function MirrorDisplayPopover(props: {
                                 {gt`No windows are available.`}
                               </AppText>,
                             ]),
-                      <PickerRow
-                        key="open-chooser"
-                        ref={shareWindowRowRef}
-                        icon="macwindow"
-                        text={gt`Share a window…`}
-                        label="Share a window"
-                        hint="Opens the window chooser"
-                        disabled={props.disabled}
-                        onPress={openChooser}
-                      />,
+                      ...(windowOffered
+                        ? [
+                            <PickerRow
+                              key="open-chooser"
+                              ref={shareWindowRowRef}
+                              icon="macwindow"
+                              text={gt`Share a window…`}
+                              label="Share a window"
+                              hint="Opens the window chooser"
+                              chevron
+                              disabled={props.disabled}
+                              onPress={openChooser}
+                            />,
+                          ]
+                        : []),
                     ]),
               ]
             : []),
@@ -539,11 +545,6 @@ export function MirrorDisplayPopover(props: {
             </AppText>
           )}
         </ScrollView>
-        {props.controlLabel !== null ? (
-          <View className="border-t border-border px-3 py-1.5">
-            <ControlAccessLabel label={props.controlLabel} />
-          </View>
-        ) : null}
       </GlassSurface>
       {windowOffered && chooserOpen ? (
         <WindowChooserSheet
@@ -566,8 +567,9 @@ export function MirrorDisplayPopover(props: {
 
 /**
  * One compact dropdown row: a leading icon, one line (plus an optional muted
- * detail), and a trailing checkmark for the active choice. Without a press it
- * is plain text, so a status can never read as an action.
+ * detail), and a trailing checkmark for the active choice or a chevron for a
+ * row that discloses another surface. Without a press it is plain text, so a
+ * status can never read as an action.
  */
 function PickerRow(props: {
   readonly icon: AppSymbolName;
@@ -576,6 +578,7 @@ function PickerRow(props: {
   readonly label?: string;
   readonly selected?: boolean;
   readonly checked?: boolean;
+  readonly chevron?: boolean;
   readonly disabled?: boolean;
   readonly hint?: string;
   readonly onPress?: () => void;
@@ -601,6 +604,9 @@ function PickerRow(props: {
       </View>
       {props.checked ? (
         <SymbolView name="checkmark" size={16} tintColorClassName="accent-primary" />
+      ) : null}
+      {props.chevron ? (
+        <SymbolView name="chevron.right" size={14} tintColorClassName="accent-foreground-muted" />
       ) : null}
     </>
   );
@@ -629,37 +635,6 @@ function PickerRow(props: {
     >
       {body}
     </Pressable>
-  );
-}
-
-/**
- * The input label: one short line, filled only for an active grant. It is
- * plain text for assistive tech too - no button role and no press handler,
- * so it can never read as something that grants or asks for control.
- */
-function ControlAccessLabel(props: { readonly label: MirrorControlLabel }) {
-  const text = describeControlLabel(props.label);
-  const active = props.label.mode === "control";
-  return (
-    <View
-      accessible
-      accessibilityRole="text"
-      accessibilityLabel={text}
-      className="flex-row items-center gap-2"
-    >
-      <View
-        className={["size-2 rounded-full", active ? "bg-primary" : "bg-foreground-muted"].join(" ")}
-      />
-      <AppText
-        numberOfLines={1}
-        className={[
-          "shrink text-xs font-t3-bold",
-          active ? "text-primary" : "text-foreground-muted",
-        ].join(" ")}
-      >
-        {text}
-      </AppText>
-    </View>
   );
 }
 

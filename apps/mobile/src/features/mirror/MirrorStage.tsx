@@ -1047,11 +1047,16 @@ export function MirrorStage(props: {
         maxHeight: sheet.height,
       };
     }
-    // The card is anchored to the same rail rect the controls draw in, so it
-    // cannot drift from its trigger, and it never grows past the safe top.
+    // The card hangs from the Display trigger, not the middle of its slot: its
+    // left edge follows the trigger and is clamped inside the slot's 16 pt
+    // margins. The docked deck above keeps its own wider plan.
     const slot = popoverSlot.rect;
-    const slotWidth = Math.min(360, Math.max(0, slot.width - 32));
-    const left = Math.max(slot.x + 16, slot.x + (slot.width - slotWidth) / 2);
+    const cap = Platform.OS === "android" ? 280 : 260;
+    const slotWidth = Math.min(cap, Math.max(0, slot.width - 32));
+    const left = Math.min(
+      Math.max(displayAnchor.x, slot.x + 16),
+      Math.max(slot.x + 16, slot.x + slot.width - 16 - slotWidth),
+    );
     if (popoverSlot.placement === "above") {
       return {
         position: "absolute",
@@ -1067,12 +1072,12 @@ export function MirrorStage(props: {
     const columnHeight = Math.min(slot.height, 520);
     return {
       position: "absolute",
-      left: slot.x + 16,
+      left,
       width: slotWidth,
       top: slot.y + Math.max(0, (slot.height - columnHeight) / 2),
       maxHeight: columnHeight,
     };
-  }, [layout, height, insets, popoverSlot, trackpadDeck]);
+  }, [layout, height, insets, popoverSlot, trackpadDeck, displayAnchor.x]);
 
   // The capsule shortcut keeps the conservative R1 policy (labels shown,
   // normal type scale) AND must prove from this pane's own width that the

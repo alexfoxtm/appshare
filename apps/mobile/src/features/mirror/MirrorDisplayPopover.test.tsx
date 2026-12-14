@@ -6,6 +6,7 @@ import {
   type RefObject,
 } from "react";
 import { createRoot } from "react-dom/client";
+import { Platform } from "react-native";
 import { expect, it, vi } from "vite-plus/test";
 
 import type {
@@ -1159,6 +1160,10 @@ it("chooses one exact window on the paired device and waits for its own visible 
   expect(native.stopSharingRoute).not.toHaveBeenCalled();
   await ui.press("Open display options");
   expect(ui.container.textContent).toContain("Fixture — Approved sample");
+  // The active window is marked, exactly like the active screen.
+  const activeWindow = ui.container.querySelector('[aria-label="Fixture — Approved sample"]');
+  expect(activeWindow).not.toBeNull();
+  expect(activeWindow!.querySelector('[data-symbol="checkmark"]')).not.toBeNull();
   expect(ui.button(requestWindow)).toBeNull();
   expect(ui.button("Start screen mirror")).toBeNull();
   await act(async () => ui.share({ phase: "ended", reason: "windowClosed" }));
@@ -1420,6 +1425,12 @@ it("anchors the Display picker under the top bar, not the old rail origin", asyn
     expect(cardRect.y).toBe(barRect.y + barRect.height + 8);
     expect(overlaps(cardRect, barRect)).toBe(false);
     expect(cardRect.y + cardRect.height).toBeLessThanOrEqual(852 - 200);
+    // Compact and left-aligned to the Display trigger, not centered in the slot.
+    const cap = Platform.OS === "android" ? 280 : 260;
+    expect(cardRect.width).toBe(cap);
+    const triggerX = barRect.x + (Platform.OS === "android" ? 12 : 16) + 48;
+    const maxLeft = barRect.x + barRect.width - 16 - cap;
+    expect(cardRect.x).toBe(Math.min(Math.max(triggerX, barRect.x + 16), maxLeft));
   } finally {
     keyboard.visible = false;
     keyboard.height = 0;
@@ -1466,6 +1477,21 @@ it("lists window rows only when the Mac offers windows", async () => {
   expect(ui.card()!.textContent).toContain("Window");
   expect(ui.button("Share Editor, Stale entry")).not.toBeNull();
   expect(ui.button("Share a window")).not.toBeNull();
+  // The chooser action discloses the sheet it opens.
+  expect(
+    ui.button("Share a window")!.querySelector('[data-symbol="chevron.right"]'),
+  ).not.toBeNull();
+  // A live offer alone never offers the action: the sheet mounts only while
+  // the Mac offers windows, so the row follows the same gate.
+  await act(async () =>
+    ui.emit({
+      ...screens,
+      window: { offered: false, offer: { ...offeredWindow, phase: "pending", choices: [] } },
+      siblings: [],
+    }),
+  );
+  expect(ui.container.textContent).toContain("Loading windows…");
+  expect(ui.button("Share a window")).toBeNull();
   // A ready offer lists its choices inline and drops the chooser step.
   await act(async () =>
     ui.emit({
@@ -2200,34 +2226,7 @@ it("lays the Display picker out on a book-fold pane, on one side of the crease",
   }
 });
 
-/** A valid control revision per presentation, as the native side mints them. */
-const controlRevision = (digit: number) =>
-  `${String(digit).repeat(8)}-${String(digit).repeat(4)}-4${String(digit).repeat(3)}-8${String(digit).repeat(3)}-${String(digit).repeat(12)}`;
-
-const sharingStartedDisplay = { ...sharing, displayId: "a" } as const;
-
-const controlled = (consent: "available" | "active", revision: string): Sources => ({
-  ...screens,
-  window: { offered: false },
-  siblings: [],
-  screen: {
-    ...screens.screen,
-    canControl: true,
-    controlState: consent,
-    controlRevision: revision,
-    ...(consent === "active" ? { controlKeyboard: false } : {}),
-  },
-});
-
-/** The one input label drawn in the Display card, by its accessibility name. */
-const controlBadge = (ui: Awaited<ReturnType<typeof openPopover>>) => {
-  // The picker can carry other text rows (the active window); the input label
-  // is the card's footer, so it is the last one.
-  const labels = [...(ui.card()?.querySelectorAll('[role="text"]') ?? [])];
-  return labels.at(-1)?.getAttribute("aria-label") ?? null;
-};
-
-it("labels a view-only picture with the known reason and never asks for control", async () => {
+it("keeps the picker to screen and window selection, with no input-status badge", async () => {
   await using ui = await openPopover();
   await act(async () => ui.emit(screens));
   await ui.press("Studio");
@@ -2235,57 +2234,10 @@ it("labels a view-only picture with the known reason and never asks for control"
   await act(async () => ui.share(sharing));
   await act(async () => ui.emit(screens));
   await ui.press("Open display options");
-  expect(controlBadge(ui)).toBe("View only · The Mac isn’t allowing control");
-  expect(native.requestRouteControl).not.toHaveBeenCalled();
-});
-
-it("labels Control on an active grant and keeps the one ask", async () => {
-  await using ui = await openPopover();
-  await act(async () => ui.emit(screens));
-  await ui.press("Studio");
-  await ui.press("Close display options");
-  await act(async () => ui.share(sharingStartedDisplay));
-  const revision = controlRevision(1);
-  // The Mac offers input: the explicit open asks exactly once.
-  await act(async () => ui.emit(controlled("available", revision)));
-  expect(native.requestRouteControl).toHaveBeenCalledTimes(1);
-  await act(async () => ui.emit(controlled("active", revision)));
-  await ui.press("Open display options");
-  expect(controlBadge(ui)).toBe("Control");
-  expect(native.requestRouteControl).toHaveBeenCalledTimes(1);
-});
-
-it("drops Control to View only when the grant is revoked, without a second ask", async () => {
-  await using ui = await openPopover();
-  await act(async () => ui.emit(screens));
-  await ui.press("Studio");
-  await ui.press("Close display options");
-  await act(async () => ui.share(sharingStartedDisplay));
-  await act(async () => ui.emit(controlled("available", controlRevision(1))));
-  await act(async () => ui.emit(controlled("active", controlRevision(1))));
-  // The Mac revokes the grant and offers input again under a new revision.
-  await act(async () => ui.emit(controlled("available", controlRevision(2))));
-  await ui.press("Open display options");
-  expect(controlBadge(ui)).toBe("View only");
-  expect(native.requestRouteControl).toHaveBeenCalledTimes(1);
-});
-
-it("labels a window share View only and asks for no control", async () => {
-  await using ui = await openPopover();
-  await act(async () => ui.emit(macOffer));
-  const frame = Promise.withResolvers<void>();
-  native.shareRoute.mockReturnValueOnce(frame.promise);
-  await ui.press(requestWindow);
-  await act(async () => {
-    ui.emit(pending);
-    ui.share({ phase: "starting", target: "window" });
-  });
-  await act(async () => ui.emit(choiceOffer));
-  await ui.press("Fixture, Draft");
-  native.getShareState.mockResolvedValue(approved);
-  await act(async () => ui.share(approved));
-  await act(async () => frame.resolve());
-  await ui.press("Open display options");
-  expect(controlBadge(ui)).toBe("View only · Window share");
+  const card = ui.card()!;
+  // Neon §5.1-5.3: the compact picker retains only screen/window selection.
+  expect(card.textContent).not.toContain("View only");
+  expect(card.textContent).not.toContain("Control");
+  expect(ui.button("Studio, selected")).not.toBeNull();
   expect(native.requestRouteControl).not.toHaveBeenCalled();
 });
