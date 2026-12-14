@@ -803,13 +803,13 @@ describe("compact control rail", () => {
     });
     const rail = deriveControlRail(input);
     // The docked rail reserves its edge; the picture keeps the rest.
+    // The picture's Dock reaches the bottom row, so the right column takes it.
     expect(rail).toEqual({
       kind: "rail",
-      slot: "bottom",
-      column: false,
-      rect: { x: 146, y: 304, width: 560, height: 56 },
+      slot: "right",
+      column: true,
+      rect: { x: 637, y: 8, width: 148, height: 64 },
     });
-    expect(rail.rect.y + rail.rect.height).toBe(393 - 21 - 12);
   });
 
   test("Duo landscape: the right rail under the status pill", () => {
@@ -923,13 +923,12 @@ describe("compact control rail", () => {
     });
   });
 
-  test("at Fill the rail does not move with zoom", () => {
-    // The rail is docked; the picture keeps the rest of the pane.
+  test("at Fill the Dock vetoes the row for the right column", () => {
     expect(deriveControlRail(base({ zoom: 2 }))).toEqual({
       kind: "rail",
-      slot: "bottom",
-      column: false,
-      rect: { x: 16, y: 750, width: 361, height: 56 },
+      slot: "right",
+      column: true,
+      rect: { x: 237, y: 67, width: 148, height: 64 },
     });
   });
 
@@ -979,12 +978,13 @@ describe("compact control rail", () => {
       pane: { x: 0, y: 20, width: 320, height: 548 },
       capsule: { height: 168, width: 288 },
     });
-    // The horizontal rail is docked: the wrapped capsule still holds the row.
+    // The picture's Dock reaches the row, so the fixed column holds the
+    // wrapped capsule instead.
     expect(deriveControlRail(input)).toEqual({
       kind: "rail",
-      slot: "bottom",
-      column: false,
-      rect: { x: 16, y: 388, width: 288, height: 168 },
+      slot: "right",
+      column: true,
+      rect: { x: 164, y: 28, width: 148, height: 176 },
     });
   });
 });

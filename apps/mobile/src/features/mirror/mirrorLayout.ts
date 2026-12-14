@@ -595,6 +595,11 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
       if (deck.y + deck.height - top < columnBottom - deck.y) top = deck.y + deck.height + RAIL_GAP;
       else columnBottom = deck.y - RAIL_GAP;
     }
+    // The Dock is part of the picture, never under the rail: trim it exactly
+    // like the fallback column instead of cropping the Dock out of the picture.
+    if (intersects({ x, y: top, width, height: columnBottom - top }, dock)) {
+      columnBottom = Math.min(columnBottom, dock.y - RAIL_GAP);
+    }
     if (width >= RAIL_TUCK_SIZE && columnBottom - top >= columnNeeds) {
       return {
         kind: "rail",
@@ -616,11 +621,14 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
   const rowY =
     edge === "top" ? safeArea.top + RAIL_EDGE : Math.min(safeBottom, keyboardTop) - 12 - height;
   const row: MirrorRect = { x: rowX, y: rowY, width: rowWidth, height };
+  // The Dock is part of the picture: a row that would sit on it is rejected
+  // here and the fallback column trims it, exactly like the fallback path.
   const rowFits =
     height > 0 &&
     rowWidth > 0 &&
     row.y >= safeArea.top &&
     row.y + height <= keyboardTop &&
+    !intersects(row, dock) &&
     (deck === null || !intersects(row, deck));
   if (rowFits) return { kind: "rail", slot: edge, column: false, rect: row };
 
@@ -672,6 +680,31 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
       rect: { x: tuckX, y: tuckY, width: tuckSize, height: tuckSize },
     };
   }
+}
+
+/**
+ * The picture slot after the docked rail reserves its edge: the far screen on
+ * a vertical crease, the band above a bottom rail, the band below a top rail.
+ * A tuck reserves nothing: the handle is an overlay by design.
+ */
+export function deriveRailContent(
+  pane: MirrorRect,
+  rail: MirrorControlRail,
+  creaseX?: number | null,
+): MirrorRect {
+  if (rail.kind !== "rail") return pane;
+  const rect = rail.rect;
+  if (rail.slot === "right") {
+    const stop = creaseX == null ? rect.x : Math.min(rect.x, creaseX);
+    const right = Math.min(pane.x + pane.width, Math.max(pane.x, stop - RAIL_GAP));
+    return { ...pane, width: Math.max(0, right - pane.x) };
+  }
+  if (rail.slot === "top") {
+    const top = Math.max(pane.y, Math.min(pane.y + pane.height, rect.y + rect.height + RAIL_GAP));
+    return { ...pane, y: top, height: Math.max(0, pane.y + pane.height - top) };
+  }
+  const bottom = Math.min(pane.y + pane.height, Math.max(pane.y, rect.y - RAIL_GAP));
+  return { ...pane, height: Math.max(0, bottom - pane.y) };
 }
 
 /** The smallest card worth opening instead of a zero-height modal. */
