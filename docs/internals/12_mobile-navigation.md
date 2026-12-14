@@ -35,6 +35,33 @@ behavior that is easy to break:
   `NativeScrollView` (lint enforces this): shifting via bounds origin rather than content offset
   avoids React Native layout passes resetting scroll position under the side bar.
 
+### Terminal touch-through (fork change, not a pnpm patch)
+
+A transparent route card with `box-none` content is not enough to let taps reach a native view
+hoisted below the navigator (the paired-Mac Terminal persistence lane needs this). The screen's
+own content wrapper never receives `pointerEvents` — `ScreenStackItem` forwards only
+style/contentStyle to `DebugContainer`/`ScreenContentWrapper` — and the native containers around
+it are hit-testable by default: `RNSStackHostComponentView`, the `UINavigationController` view,
+and `RNSStackScreenComponentView` on iOS; the screen view and its fragment container
+(`ScreensFrameLayout` in legacy `ScreenFragment`, `StackHeaderCoordinatorLayout` in
+`StackScreenFragment`) on Android. The new-arch `StackHost`/`StackContainer` views also always
+hit-test. So the card still eats every touch even when its JS subtree opts out.
+
+The pass-through therefore belongs in the
+[react-native-screens fork](../../apps/mobile/deps/README.md#react-native-screens), versioned as
+a new `5.0.0-t3.N` tarball (current pin: `5.0.0-t3.63`): a per-screen opt-in that propagates
+`pointerEvents="box-none"`/`"none"` from the screen item to the screen content wrapper natively —
+iOS `RNSScreenContentWrapper` plus the screen view, navigation-controller view and stack host;
+Android the screen view plus its fragment container — while interactive children keep their own
+hit-testing. Do not implement this as a pnpm patch: `.pnpmfile.cjs` fails the install when
+`patchedDependencies` names a `file:deps/` fork, since the next tarball would drop the patch
+without a trace.
+
+There is no JS seam to unit-test here (`@react-navigation/native-stack` renders
+`ScreenStackItem` internally and `contentStyle` carries style only), so verification is
+device-only: with the rebuilt tarball, taps in the transparent terminal area must reach the
+hoisted native view on iOS and Android while header buttons and in-card controls still respond.
+
 ## Native media presentations
 
 - iOS uses AVKit for full-screen video, Quick Look for documents, and our own
