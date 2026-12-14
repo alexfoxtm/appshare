@@ -5,7 +5,11 @@
  * retry simply close. The stage keeps Retry/Back ownership.
  */
 
-import type { ConnectionState, ShareState } from "../../../modules/appshare-mirror/src/index.ts";
+import type {
+  ConnectionState,
+  ShareState,
+  Sources,
+} from "../../../modules/appshare-mirror/src/index.ts";
 import { mirrorStatusCopy } from "./mirrorCopy";
 
 export type MirrorStatusKind =
@@ -42,19 +46,43 @@ export type MirrorStatusInput = {
   readonly closedReason: string | null;
   /** Localized share-end reason; null when no share ended. */
   readonly shareEndedReason: string | null;
-  /** Known reason a live route still waits; null or omitted waits generically. */
-  readonly waitingCause?: MirrorWaitingCause | null;
+  /**
+   * The sources publication the session holds, or null when it holds none.
+   * After the first getters, or when a connected link leaves connected, the
+   * session clears its publication and the hook substitutes an empty one for
+   * rendering — but no publication means no reason, so only a non-null value
+   * here may qualify a waiting line.
+   */
+  readonly sources: Sources | null;
 };
+
+/**
+ * Names the qualified waiting line from a publication the session holds.
+ * Null — no publication held — never names a reason: a connect or a
+ * reconnect that still waits on its sources stays on the generic line.
+ * A held but empty catalog does name it: the Mac published nothing to
+ * watch, which is a fact, not a guess.
+ */
+function waitingCauseForSources(sources: Sources | null): MirrorWaitingCause | null {
+  if (sources === null) return null;
+  if (sources.unavailable === "macLocked") return "macLocked";
+  if (sources.unavailable === "otherUserOnScreen") return "otherUser";
+  if (
+    !sources.screen.offered &&
+    !sources.window.offered &&
+    sources.window.devicePicker !== true
+  ) {
+    return "notOffered";
+  }
+  return null;
+}
 
 /**
  * Names the qualified waiting line. A start already admitted keeps its
  * generic line: the start, not the wait, is in flight.
  */
-function waitingTitle(
-  cause: MirrorWaitingCause | null | undefined,
-  fallback: () => string,
-): string {
-  switch (cause) {
+function waitingTitle(sources: Sources | null, fallback: () => string): string {
+  switch (waitingCauseForSources(sources)) {
     case "macLocked":
       return mirrorStatusCopy.waitingLocked();
     case "otherUser":
@@ -108,14 +136,14 @@ export function mirrorStatusModel(input: MirrorStatusInput): MirrorStatusModel {
     };
   }
   if (input.connection?.phase === "connecting") {
-    return { kind: "connecting", title: waitingTitle(input.waitingCause, mirrorStatusCopy.connecting) };
+    return { kind: "connecting", title: waitingTitle(input.sources, mirrorStatusCopy.connecting) };
   }
   if (input.share?.phase === "starting") {
     return { kind: "startingShare", title: mirrorStatusCopy.startingShare() };
   }
   return {
     kind: "waitingForShare",
-    title: waitingTitle(input.waitingCause, mirrorStatusCopy.waitingForShare),
+    title: waitingTitle(input.sources, mirrorStatusCopy.waitingForShare),
   };
 }
 
