@@ -1,0 +1,55 @@
+{
+  "platforms": ["macos", "ios", "android"],
+  "publicVersion": "3.2.0",
+  "previousCounters": {
+    "macos": 11,
+    "ios": 411,
+    "android": 86
+  },
+  "targets": [
+    {
+      "platform": "macos",
+      "target": "mac",
+      "publicVersion": "3.2.0",
+      "nativeCounter": 12,
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "artifactDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expectedArtifactDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "signingIdentity": "Developer ID Application: AppShare Inc. (5H4D7574Z4)",
+      "expectedSigningIdentity": "Developer ID Application: AppShare Inc. (5H4D7574Z4)"
+    },
+    {
+      "platform": "ios",
+      "target": "ipad",
+      "publicVersion": "3.2.0",
+      "nativeCounter": 412,
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "artifactDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expectedArtifactDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "signingIdentity": "Apple Distribution: AppShare Inc. (5H4D7574Z4)",
+      "expectedSigningIdentity": "Apple Distribution: AppShare Inc. (5H4D7574Z4)"
+    },
+    {
+      "platform": "ios",
+      "target": "iphone",
+      "publicVersion": "3.2.0",
+      "nativeCounter": 413,
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "artifactDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "expectedArtifactDigest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "signingIdentity": "Apple Distribution: AppShare Inc. (5H4D7574Z4)",
+      "expectedSigningIdentity": "Apple Distribution: AppShare Inc. (5H4D7574Z4)"
+    },
+    {
+      "platform": "android",
+      "target": "galaxy",
+      "publicVersion": "3.2.0",
+      "nativeCounter": 87,
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "artifactDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "expectedArtifactDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "signingIdentity": "CN=AppShare, O=AppShare Inc., C=US",
+      "expectedSigningIdentity": "CN=AppShare, O=AppShare Inc., C=US"
+    }
+  ]
+}

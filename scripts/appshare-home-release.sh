@@ -7,6 +7,7 @@ die() { printf 'AppShare Home: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf 'Usage: %s {ios|android} {--plan|--preflight|--build} FULL_REVIEWED_COMMIT RESERVED_BUILD\n' "${0##*/}"
     printf 'Set APPSHARE_ENGINE to the verified dependency directory outside scratch. Run --preflight first.\n'
+    printf 'Optionally set APPSHARE_VERSION_MATRIX to a release metadata JSON to gate --preflight on the dry-run version matrix.\n'
 }
 if [[ "${1:-}" == --help ]]; then usage; exit 0; fi
 if [[ "$#" != 4 ]]; then usage >&2; exit 2; fi
@@ -26,6 +27,20 @@ printf 'Toolchain inputs: Node %s, pnpm %s, platform-specific pinned native depe
 if [[ "$action" == --plan ]]; then
     printf 'Plan only: no compilation, export, installation, signing or publication.\n'
     exit 0
+fi
+# Optional dry-run version matrix: metadata only, and only for --preflight.
+# The checker never reserves a version or touches an artifact.
+if [[ "$action" == --preflight && -n "${APPSHARE_VERSION_MATRIX:-}" ]]; then
+    matrix_checker="$root/scripts/check-release-version-matrix.py"
+    if [[ "$APPSHARE_VERSION_MATRIX" != /* || ! -f "$APPSHARE_VERSION_MATRIX" ]]; then
+        die "APPSHARE_VERSION_MATRIX must be an absolute path to a metadata JSON file"
+    fi
+    if [[ ! -f "$matrix_checker" || -L "$matrix_checker" ]]; then
+        die "version matrix checker is missing: scripts/check-release-version-matrix.py"
+    fi
+    if ! python3 "$matrix_checker" "$APPSHARE_VERSION_MATRIX"; then
+        die "version matrix gate failed; no export or build started"
+    fi
 fi
 bad=0
 actual_node="$(node --version 2>/dev/null || true)"
