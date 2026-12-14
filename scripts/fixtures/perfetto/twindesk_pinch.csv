@@ -1,0 +1,9 @@
+layer_name,ts,dur,jank_type,present_type
+io.github.alexfoxtm.twindesk.android/com.twindesk.android.MainActivity,2000000000,8300000,None,Present
+io.github.alexfoxtm.twindesk.android/com.twindesk.android.MainActivity,2008333000,8400000,None,Present
+io.github.alexfoxtm.twindesk.android/com.twindesk.android.MainActivity,2016666000,8300000,None,Present
+io.github.alexfoxtm.twindesk.android/com.twindesk.android.MainActivity,2024999000,8500000,None,Present
+io.github.alexfoxtm.twindesk.android/com.twindesk.android.MainActivity,2033332000,8400000,None,Present
+io.github.alexfoxtm.twindesk.android/com.twindesk.android.MainActivity,2041665000,50000000,SurfaceFlinger Deadline Missed,Present
+io.github.alexfoxtm.twindesk.android/com.twindesk.android.MainActivity,2049998000,8300000,None,Present
+io.github.alexfoxtm.twindesk.android/com.twindesk.android.MainActivity,2058331000,8400000,None,Present
