@@ -138,8 +138,7 @@ order is always boundary → coordinator, never the reverse; task cancellation
 never runs under a lock (a diagnostic build once deadlocked there — see the
 round-3 receipt).
 
-Swift-only cross-pod API (verified from a distinct importing module — see
-`network-apple/proof/consumer.swift`):
+Swift-only cross-pod API (verified from a distinct importing module):
 
 - `SessionDialer.dial(peer:in:queue:)` — pinned TLS `appshare/1` to the
   saved fingerprint with the existing device identity (never mints a key).
@@ -235,24 +234,32 @@ and report `bridge-unavailable` until it is present.
 ## Proof
 
 Bounded and offline: no real peers, no Keychain, no host contact, no device,
-no signing. Eleven logic files compile with the real iPhone Simulator SDK
-(including the Expo adapter via Astra's Pods-overlay command and the
-provisioned-simulator-slice import check), the public API compiles from a
-distinct importing module (`proof/consumer.swift`), and the harness executes
-production code: strict-ABI verdicts (duplicates, case-variants, injected
-fields, never-reaches-engine counters), canonical-request construction
-against a fake engine, reply projection/redaction, framing round-trips and
-the 4097 B bound, HMAC proofs and comparison digits, the full exchange
-(host-first refusals/legacy grants/declines, send-failure fallback, busy
-retry bound, pre-TLS-start cancellation, never-answer deadline,
-cancel/reset races, safe late results), in-memory key→certificate identity,
-and coordinator lifecycle (atomic install+publish, cancellable decision,
-single-use prompt ID with stale-answer rejection, atomic start, atomic
-card+ID read with attempt-bound dismissal, peer retirement on terminal
-outcome, generation fence). Expo/Security/Network-backed live paths (live bridge
-dial, TLS handshake, Keychain I/O) are structured but unexecuted offline.
-See `~/orca/tmp/appshare-mobile-070/network-apple/proof/` (`harness.swift`,
-`consumer.swift`, `fixtures/`, `output.log`) and `round-3-receipt.md`. The
-T1 lifecycle proof (consumptive non-cooperative loopback, stale
-attempt/reset fencing) lives under
-`~/orca/tmp/appshare-mobile-070/apple-pairing-activation/lifecycle/proof/`.
+no signing. `ios/run-proofs.sh` builds the shared macOS source closure (every
+top-level `ios/*.swift` except the four with unguarded UIKit/Expo imports:
+`AppShareNetworkModule.swift`, `AppSharePairingScanner.swift`,
+`HomePairingPresentation.swift`, `NetworkSignIn.swift`) plus one proof main at
+a time in a disposable directory, and runs each proof with a fresh `TMPDIR`.
+A proof passes only on exit status 0 with zero `FAIL` lines; the runner then
+prints `PASS <name> (<n> checks)`. Check counts are reported, never gated.
+
+```sh
+ios/run-proofs.sh                 # all four proofs
+ios/run-proofs.sh --list
+ios/run-proofs.sh --proof LAN -v  # one proof, streamed checks
+ios/run-proofs.sh --sources       # resolved swiftc and source closure
+```
+
+The four mains execute production code: LAN discovery selection (synthetic
+interfaces, TXT parsing, wrong-proof rejection, duplicate advertisements
+against the 16-slot cap, literal forms, link-local zones) in `LANProof`; the
+browse/resolve seam (per-service/interface keys, tombstoned late resolves,
+generation fencing, network-loss cancel, raw-TXT provenance, dotted IPv6
+tails, canonical dedup, match-before-cap) in `LANBrowseProof`; the pairing
+presenter, anchor and scanner model over the AppShare pairing sources with
+disposable `TMPDIR` fixture bundles in `PresenterProof`; and the scanner
+model's state/render contract (pre-camera guards, first-scan intake,
+immutable prompt snapshots, stale answers, attempt-scoped dismissal,
+push-driven refresh, terminal outcomes) in `ScannerProof`.
+
+Expo/Security/Network-backed live paths (live bridge dial, TLS handshake,
+Keychain I/O) are structured but unexecuted offline.
