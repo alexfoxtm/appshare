@@ -134,6 +134,8 @@ session_sources() {
     MirrorGeometry.swift \
     HomeTerminalWire.swift \
     MirrorLiveTransport.swift \
+    MirrorHostSettings.swift \
+    MirrorQualityLane.swift \
     MirrorSession.swift \
     MirrorInputMode.swift \
     MirrorFocusPolicy.swift \
@@ -171,6 +173,13 @@ probe_sources() {
       ;;
     MirrorLiveTransportProbe|MirrorOwnedLinkProbe|MirrorRouteOwnerProbe)
       session_sources
+      ;;
+    MirrorQualitySettingsProbe)
+      printf '%s\n' MirrorHostSettings.swift MirrorQualityLane.swift \
+        MirrorTransport.swift MirrorControlConsent.swift MirrorPicturePolicy.swift \
+        MirrorGeometry.swift HomeTerminalWire.swift MirrorLiveTransport.swift MirrorSession.swift \
+        MirrorInputMode.swift MirrorFocusPolicy.swift MirrorFocusKeyboard.swift \
+        MirrorReconnectPolicy.swift MirrorModuleLifecycle.swift
       ;;
     *)
       return 1

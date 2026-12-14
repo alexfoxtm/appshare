@@ -68,6 +68,8 @@ final class MirrorSession {
   var onConnection: ((Connection) -> Void)?
   var onShare: ((Share) -> Void)?
   var onSources: ((Sources) -> Void)?
+  /// The Mac's kind 16 state arrived: a plain update, an answer or a refusal.
+  var onHostSettings: ((MirrorHostSettings) -> Void)?
   var onFirstFrame: ((Int, MirrorGeometry.Size, AppShareMirrorView.ShareTarget) -> Void)?
   var onPictureSizeChanged: ((Int, MirrorGeometry.Size) -> Void)?
   var onShareEnded: (() -> Void)?
@@ -188,6 +190,26 @@ final class MirrorSession {
   private var desiredViewport: MirrorViewportMessage?
   private var committedViewport: MirrorViewportMessage?
   private var updatePictureBinding: (@MainActor (PictureGrant?) -> Bool)?
+
+  // MARK: - Stream quality (host settings, kinds 16/17)
+
+  /// The Mac's settings and this device's quality state: pins, the one waiting
+  /// change and the writer gate. No call here shares, resizes or reopens.
+  let quality = MirrorQualityLane()
+  private var qualityTimeout: Task<Void, Never>?
+  var hostSettings: MirrorHostSettings? { quality.settings }
+  /// The bitrate this device last set and the Mac confirmed; nil while Auto.
+  var qualityPinnedBitrate: Int? { quality.pinned(.bitrate).map(Int.init) }
+  /// The frame rate limit this device last set and the Mac confirmed; nil while Auto.
+  var qualityPinnedMaxFPS: Int? { quality.pinned(.maxFPS).map(Int.init) }
+  /// The capture scale this device last set and the Mac confirmed; nil while Auto.
+  var qualityPinnedCaptureScale: Double? { quality.pinned(.captureScale) }
+  /// The bitrate of the change waiting for its readback; nil when none waits.
+  var qualityPendingBitrate: Int? { quality.pending(.bitrate).map(Int.init) }
+  /// The frame rate limit of the change waiting for its readback.
+  var qualityPendingMaxFPS: Int? { quality.pending(.maxFPS).map(Int.init) }
+  /// The capture scale of the change waiting for its readback.
+  var qualityPendingCaptureScale: Double? { quality.pending(.captureScale) }
 
   init(
     decoder: MirrorFrameDecoder = UnavailableFrameDecoder(), viewOnly: Bool = false,
@@ -656,6 +678,9 @@ final class MirrorSession {
     sources = Sources()
     settleShare(error)
     settleRegrant(error)
+    qualityTimeout?.cancel()
+    qualityTimeout = nil
+    quality.clear(error: .cancelled)
     _ = onCapturePointerRelease?()
     if hadPicture { onShareEnded?() }
     return owned.map { owned in Task { @MainActor in await owned.close() } }
@@ -823,6 +848,10 @@ final class MirrorSession {
   }
 
   private func receive(_ inbound: MirrorInbound) {
+    if inbound.kind == .hostSettings {
+      receiveHostSettings(inbound)
+      return
+    }
     guard inbound.kind == .windowList, isCurrent(owner: inbound.owner) else { return }
     let list = try? JSONDecoder().decode(MirrorWindowList.self, from: inbound.payload)
     // The deadline also fences a late offer queued ahead of the timeout on MainActor.
@@ -904,6 +933,17 @@ final class MirrorSession {
     applyControlHostState(owner: inbound.owner)
     guard isCurrent(owner: inbound.owner) else { return }
     publishSources()
+  }
+
+  /// Kind 16: the Mac's settings, or its answer to this device's change
+  /// (`answering` carries the change's token). Nothing here touches the share,
+  /// the display or the link: a quality pick restarts the Mac's encoder, not
+  /// this connection.
+  private func receiveHostSettings(_ inbound: MirrorInbound) {
+    guard let settings = parseMirrorHostSettings(inbound.payload), isCurrent(owner: inbound.owner)
+    else { return }
+    quality.receive(settings)
+    onHostSettings?(settings)
   }
 
   /// A route admitted from a saved Mac: one attempt owns the connection.
@@ -2879,6 +2919,113 @@ final class MirrorSession {
     liveViewHost?.inputModeChanged()
   }
 
+  // MARK: - Stream quality changes (kind 17)
+
+  /// The bitrate row's change; see `changeQualityField`.
+  func changeQuality(_ bitrate: Int?) async throws -> MirrorQualityAnswer {
+    try await changeQualityField(.bitrate, bitrate.map(Double.init))
+  }
+
+  /// Sets one stream field to one of the Mac's choices, or returns it to Auto
+  /// with nil.
+  ///
+  /// Only the named field is sent, on this connection's own link: the
+  /// picture's size, the display, the share and the session stay as they are.
+  /// The Mac answers every decodable change with a kind 16 carrying the token,
+  /// so a resolved answer proves the value it reports; `applied` is false when
+  /// the Mac kept another one (an older Mac refusing a newer value), and the
+  /// previous working value stays pinned.
+  ///
+  /// Auto means the Mac's choice. It undoes this device's last acknowledged
+  /// change of that field, and only while the Mac still runs that value in the
+  /// same Home or away domain: a value the Mac's user or another device
+  /// changed since is left alone. A selection that changed nothing records
+  /// nothing to undo.
+  func changeQualityField(_ field: MirrorQualityField, _ value: Double?) async throws
+    -> MirrorQualityAnswer
+  {
+    guard case .connected = connection, link != nil, ownerToken != nil else {
+      throw MirrorModuleError.notConnected
+    }
+    let begin: MirrorQualityLane.Begin
+    do {
+      begin = try quality.beginChange(field: field, value: value)
+    } catch let failure as MirrorQualityFailure {
+      throw MirrorModuleError(failure)
+    }
+    switch begin {
+    case let .settled(answer):
+      return answer
+    case let .pending(pending):
+      do {
+        return try await sendQuality(pending)
+      } catch let failure as MirrorQualityFailure {
+        throw MirrorModuleError(failure)
+      }
+    }
+  }
+
+  /// Queues the one kind 17 write and waits for its answer, refusal, timeout,
+  /// cancellation or retirement. The writer gate runs again just before the
+  /// bytes; after that the legacy protocol has no compare-and-set, so the
+  /// Mac's kind 16 answer is the only truth.
+  private func sendQuality(_ pending: MirrorQualityLane.Pending) async throws
+    -> MirrorQualityAnswer
+  {
+    let payload: Data
+    do {
+      payload = try mirrorSettingsChange(token: pending.token, change: pending.change)
+    } catch {
+      quality.failWaiter(token: pending.token, error: .notOffered)
+      throw MirrorModuleError.notOffered
+    }
+    let deadline = ContinuousClock.now + .seconds(15)
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        quality.attach(token: pending.token) { [weak self] result in
+          self?.qualityTimeout?.cancel()
+          self?.qualityTimeout = nil
+          continuation.resume(with: result)
+        }
+        qualityTimeout = Task { @MainActor [weak self] in
+          do { try await ContinuousClock().sleep(until: deadline) } catch { return }
+          self?.qualityTimedOut(token: pending.token)
+        }
+        enqueueWrite(
+          .changeSettings, payload: payload,
+          authorize: { session, _ in
+            guard ContinuousClock.now < deadline else {
+              session.quality.failWaiter(token: pending.token, error: .timeout)
+              return false
+            }
+            guard session.quality.writerGate(token: pending.token) else {
+              session.quality.failWaiter(token: pending.token, error: .cancelled)
+              return false
+            }
+            return true
+          },
+          onRejected: { session in
+            session.quality.failWaiter(token: pending.token, error: .notConnected)
+          },
+          onFailure: { session in
+            session.quality.failWaiter(token: pending.token, error: .notConnected)
+          })
+        // Shows the pending value; the answer's own kind 16 replaces it.
+        if let settings = quality.settings { onHostSettings?(settings) }
+      }
+    } onCancel: {
+      Task { @MainActor [weak self] in
+        self?.quality.failWaiter(token: pending.token, error: .cancelled)
+      }
+    }
+  }
+
+  private func qualityTimedOut(token: Int) {
+    guard quality.failWaiter(token: token, error: .timeout) else { return }
+    // The shown state stays the Mac's: only the pending row goes away.
+    if let settings = quality.settings { onHostSettings?(settings) }
+  }
+
   // Input remains disabled until the authenticated control and surface scopes are wired.
   func sendInput(_ payload: Data?) {}
 }
@@ -2898,6 +3045,7 @@ enum MirrorModuleError: Error {
   case moduleReplaced
   case moduleDestroyed
   case notOffered
+  case busy
   case offerExpired
   case noPicture
   case superseded
@@ -2941,6 +3089,7 @@ enum MirrorModuleError: Error {
     case .moduleReplaced: return "moduleReplaced"
     case .moduleDestroyed: return "moduleDestroyed"
     case .notOffered: return "notOffered"
+    case .busy: return "busy"
     case .offerExpired: return "offerExpired"
     case .noPicture: return "noPicture"
     case .superseded: return "superseded"
@@ -2965,11 +3114,26 @@ enum MirrorModuleError: Error {
     case .moduleReplaced: return "Mirror restarted in the app."
     case .moduleDestroyed: return "This app session ended."
     case .notOffered: return "This Mac is not offering that."
+    case .busy: return "Another quality change is already in flight."
     case .offerExpired: return "That list is no longer live."
     case .noPicture: return "There is no picture to zoom."
     case .superseded: return "A newer connect took its place."
     case .cancelled: return "Cancelled."
     case .timeout: return "The Mac did not answer in time."
+    }
+  }
+}
+
+extension MirrorModuleError {
+  /// The module error for a quality failure, so JavaScript narrows on the
+  /// same codes as every other mirror call.
+  init(_ failure: MirrorQualityFailure) {
+    switch failure {
+    case .notConnected: self = .notConnected
+    case .busy: self = .busy
+    case .notOffered: self = .notOffered
+    case .cancelled: self = .cancelled
+    case .timeout: self = .timeout
     }
   }
 }

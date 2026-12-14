@@ -36,7 +36,8 @@ public final class AppShareMirrorModule: Module {
       "onMacsChanged",
       "onConnectionStateChanged",
       "onSourcesChanged",
-      "onShareStateChanged"
+      "onShareStateChanged",
+      "onHostSettingsChanged"
     )
 
     // MARK: - Choose a Mac (§4.1)
@@ -302,6 +303,49 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
+    // MARK: - Stream quality (host settings, kinds 16/17)
+    //
+    // The Mac's own settings are the only quality state: these read them and
+    // change one field. No call here shares, resizes or reopens anything.
+
+    AsyncFunction("getHostSettings") { (promise: Promise) in
+      Task { @MainActor in
+        promise.resolve(self.hostSettingsPayload())
+      }
+    }
+
+    AsyncFunction("changeQuality") { (bitrate: Double?, promise: Promise) in
+      Task { @MainActor in
+        do {
+          let answer = try await self.session.changeQualityField(.bitrate, bitrate)
+          promise.resolve(self.qualityAnswerPayload(answer))
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
+    // One row's change: maxFPS, bitrate or captureScale; a nil value returns
+    // it to Auto. The session checks the value against the Mac's own choices.
+    AsyncFunction("changeQualityField") { (field: String, value: Double?, promise: Promise) in
+      Task { @MainActor in
+        guard let field = MirrorQualityField(rawValue: field) else {
+          promise.reject("notOffered", MirrorModuleError.notOffered.message)
+          return
+        }
+        do {
+          let answer = try await self.session.changeQualityField(field, value)
+          promise.resolve(self.qualityAnswerPayload(answer))
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
     // MARK: - Mac-approved control (331 control; merge block)
 
     AsyncFunction("requestRouteControl") {
@@ -545,6 +589,7 @@ public final class AppShareMirrorModule: Module {
         store.session.onConnection = { [weak self] state in self?.sendConnection(state) }
         store.session.onShare = { [weak self] state in self?.sendShare(state) }
         store.session.onSources = { [weak self] state in self?.sendSources(state) }
+        store.session.onHostSettings = { [weak self] _ in self?.sendHostSettings() }
       }
     }
 
@@ -700,6 +745,47 @@ public final class AppShareMirrorModule: Module {
     ]
   }
 
+  /// The §3 host-settings shape: the Mac's state plus this device's pins and
+  /// pending change. `supported: false` before the Mac sends one.
+  @MainActor
+  private func hostSettingsPayload() -> [String: Any] {
+    guard let settings = session.hostSettings else { return ["supported": false] }
+    return [
+      "supported": true,
+      "bitrate": settings.bitrate,
+      "maxFPS": settings.maxFPS,
+      "captureScale": settings.captureScale,
+      "stream": settings.stream.map {
+        ["width": $0.width, "height": $0.height, "fps": $0.fps, "mbps": $0.mbps] as [String: Any]
+      } ?? NSNull(),
+      "away": settings.away.map {
+        [
+          "homeBitrate": $0.homeBitrate, "awayBitrate": $0.awayBitrate,
+          "thisConnectionAway": $0.thisConnectionAway, "awayRunning": $0.awayRunning,
+        ] as [String: Any]
+      } ?? NSNull(),
+      "pinnedBitrate": session.qualityPinnedBitrate ?? NSNull(),
+      "pinnedMaxFPS": session.qualityPinnedMaxFPS ?? NSNull(),
+      "pinnedCaptureScale": session.qualityPinnedCaptureScale ?? NSNull(),
+      "pendingBitrate": session.qualityPendingBitrate ?? NSNull(),
+      "pendingMaxFPS": session.qualityPendingMaxFPS ?? NSNull(),
+      "pendingCaptureScale": session.qualityPendingCaptureScale ?? NSNull(),
+      "presets": settings.bitrateChoices(),
+      "maxFPSChoices": settings.maxFPSChoices(),
+      "captureScaleChoices": settings.captureScaleChoices(),
+    ]
+  }
+
+  @MainActor
+  private func qualityAnswerPayload(_ answer: MirrorQualityAnswer) -> [String: Any] {
+    [
+      "field": answer.field.rawValue,
+      "requested": answer.requested ?? NSNull(),
+      "applied": answer.applied,
+      "settings": hostSettingsPayload(),
+    ]
+  }
+
   @MainActor
   private func sendConnection(_ state: MirrorSession.Connection) {
     sendEvent("onConnectionStateChanged", connectionPayload(state))
@@ -711,5 +797,10 @@ public final class AppShareMirrorModule: Module {
 
   private func sendSources(_ state: MirrorSession.Sources) {
     sendEvent("onSourcesChanged", sourcesPayload(state))
+  }
+
+  @MainActor
+  private func sendHostSettings() {
+    sendEvent("onHostSettingsChanged", hostSettingsPayload())
   }
 }
