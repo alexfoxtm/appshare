@@ -47,6 +47,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AndroidHingeObserver, type Hinge } from "../../native/AndroidHingeObserver";
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import { MOBILE_SHAPE } from "../../lib/designTokens";
+import { mirrorFrameRateCap } from "../../lib/mirrorFrameRate";
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -57,6 +58,7 @@ import { getOptionalAppShareMirrorView } from "../../../modules/appshare-mirror/
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { ViewIntent } from "../connection/savedMacs";
 import { readLocalNetworkAccess } from "../../connection/homePairing";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { isConnectionActionable } from "./mirrorGuards.ts";
 import {
   MIRROR_CAPSULE_HEIGHT,
@@ -194,6 +196,7 @@ export function MirrorStage(props: {
   readonly inputDeck?: MirrorRect | null;
 }) {
   const { width, height, fontScale } = useWindowDimensions();
+  const { mirrorFrameRate } = useAppearancePreferences();
   const insets = useSafeAreaInsets();
   // One accepted keyboard state feeds the layout and the drawn lift together.
   const { height: keyboardHeight, lift: keyboardLift } = useMirrorKeyboard(insets.bottom);
@@ -1643,6 +1646,7 @@ export function MirrorStage(props: {
             ref={zoom.ref}
             startAt="fit"
             pinchEnabled
+            maxFrameRate={mirrorFrameRateCap(mirrorFrameRate)}
             accessible={!waitingForWindow}
             accessibilityElementsHidden={waitingForWindow}
             importantForAccessibility={waitingForWindow ? "no-hide-descendants" : "auto"}

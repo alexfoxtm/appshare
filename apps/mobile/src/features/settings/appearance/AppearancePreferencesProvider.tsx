@@ -26,6 +26,10 @@ import {
   type MobileFontId,
   type MobileMonoFontId,
 } from "../../../lib/fontFamilies";
+import {
+  normalizeMirrorFrameRate,
+  type MirrorFrameRate,
+} from "../../../lib/mirrorFrameRate";
 import { appAtomRegistry } from "../../../state/atom-registry";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../../state/preferences";
 import { useAtomCommand } from "../../../state/use-atom-command";
@@ -61,6 +65,8 @@ interface AppearancePreferencesContextValue {
   readonly themeMode: MobileThemeMode;
   readonly androidNavigationStyle: AndroidNavigationStyle;
   readonly setAndroidNavigationStyle: (value: AndroidNavigationStyle) => void;
+  readonly mirrorFrameRate: MirrorFrameRate;
+  readonly setMirrorFrameRate: (value: MirrorFrameRate) => void;
   readonly themeAppearance: MobileThemeAppearance;
   readonly systemColorsAvailable: boolean;
   readonly systemColorsActive: boolean;
@@ -294,6 +300,10 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   const setAndroidNavigationStyle = (value: AndroidNavigationStyle) =>
     updatePreferences({ androidNavigationStyle: value });
 
+  const mirrorFrameRate = normalizeMirrorFrameRate(storedPreferences?.mirrorFrameRate);
+  const setMirrorFrameRate = (value: MirrorFrameRate) =>
+    updatePreferences({ mirrorFrameRate: value });
+
   const setBaseFontSize = (value: number) => {
     applyThemeRuntime({ ...currentRuntimeState(), baseFontSize: value });
     updatePreferences({ baseFontSize: value });
@@ -335,6 +345,8 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       themeMode,
       androidNavigationStyle,
       setAndroidNavigationStyle,
+      mirrorFrameRate,
+      setMirrorFrameRate,
       themeAppearance,
       systemColorsAvailable: isSystemColorsAvailable,
       systemColorsActive,
@@ -365,6 +377,8 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
       themeMode,
       androidNavigationStyle,
       setAndroidNavigationStyle,
+      mirrorFrameRate,
+      setMirrorFrameRate,
       themeAppearance,
       systemColorsActive,
       themeVariables,

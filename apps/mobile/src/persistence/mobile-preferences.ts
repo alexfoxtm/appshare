@@ -38,6 +38,7 @@ import {
   sanitizeMirrorDisplayMap,
   type MirrorDisplayMap,
 } from "../lib/mirrorDisplayMemory";
+import { isMirrorFrameRate, type MirrorFrameRate } from "../lib/mirrorFrameRate";
 import * as MobileDatabase from "./mobile-database";
 import * as MobileSecureStorage from "./mobile-secure-storage";
 import { MobileStorageDecodeError, MobileStorageEncodeError } from "./mobile-storage";
@@ -149,6 +150,8 @@ export interface Preferences {
   readonly darkThemeId?: MobileThemeId;
   readonly themeMode?: MobileThemeMode;
   readonly androidNavigationStyle?: AndroidNavigationStyle;
+  /** Mirror stream cap; unset means Auto, which follows the display. */
+  readonly mirrorFrameRate?: MirrorFrameRate;
   readonly baseFontSize?: number;
   readonly fontId?: MobileFontId;
   readonly monoFontId?: MobileMonoFontId;
@@ -268,6 +271,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     darkThemeId?: MobileThemeId;
     themeMode?: MobileThemeMode;
     androidNavigationStyle?: AndroidNavigationStyle;
+    mirrorFrameRate?: MirrorFrameRate;
     baseFontSize?: number;
     fontId?: MobileFontId;
     monoFontId?: MobileMonoFontId;
@@ -376,6 +380,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (parsed.androidNavigationStyle === "one-ui" || parsed.androidNavigationStyle === "material") {
     preferences.androidNavigationStyle = parsed.androidNavigationStyle;
+  }
+  if (isMirrorFrameRate(parsed.mirrorFrameRate)) {
+    preferences.mirrorFrameRate = parsed.mirrorFrameRate;
   }
   if (typeof parsed.baseFontSize === "number") preferences.baseFontSize = parsed.baseFontSize;
   if (parsed.fontId === "system" || parsed.fontId === "dm-sans") preferences.fontId = parsed.fontId;

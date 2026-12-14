@@ -442,6 +442,12 @@ export type AppShareMirrorViewProps = ViewProps & {
    */
   startAt?: StartAt;
   pinchEnabled?: boolean;
+  /**
+   * The frame rate to ask the Mac for, 24–120. Zero or absent means Auto:
+   * follow the display. Only a screen share sends a viewport; a window
+   * share ignores it.
+   */
+  maxFrameRate?: number;
   onViewportChange?: (event: NativeSyntheticEvent<Viewport>) => void;
   /** First frame drawn; `nativeEvent: { picture: Size }`. */
   onPictureReady?: (event: NativeSyntheticEvent<{ picture: Size }>) => void;
