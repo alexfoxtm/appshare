@@ -250,6 +250,19 @@ describe("behaviour checks (pure)", () => {
     expect(viewportOf(panned).pan.x).toBeGreaterThan(0);
     expect(viewportOf(applyFill(panned)).pan.x).toBeGreaterThan(0);
 
+    // An inward pinch at the Fill floor is a no-op: the factor is clamped at
+    // the base before the anchor math, so the pan is not the rejected zoom's.
+    const pannedFill = applyPinchStep(applyPinchBegin(filled),
+      { x: 100, y: 200 }, { x: 150, y: 200 }, 1);
+    const before = viewportOf(pannedFill).pan.x;
+    expect(before).toBeGreaterThan(0);
+    const atFloor = applyPinchStep(applyPinchBegin(pannedFill),
+      { x: pane.width / 2, y: pane.height / 2 },
+      { x: pane.width / 2, y: pane.height / 2 }, 0.9);
+    expect(viewportOf(atFloor).zoom).toBe(cover);
+    expect(viewportOf(atFloor).pan.x).toBeCloseTo(before, 6);
+    expect(viewportOf(applyPinchEnd(atFloor)).pan.x).toBeCloseTo(before, 6);
+
     expect(viewportOf(applyFit(filled)).isCover).toBe(false);
   });
 
