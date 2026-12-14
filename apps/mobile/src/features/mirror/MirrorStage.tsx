@@ -65,7 +65,6 @@ import {
   MIRROR_CAPSULE_IDLE_MS,
   MIRROR_DOCKED_TOP_PAD,
 } from "./MirrorControlCapsule";
-import { MirrorControlRail } from "./MirrorControlRail";
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
 import { MirrorZoomSwitch } from "./MirrorZoomSwitch";
 import type { MirrorZoomMode } from "./mirrorZoomMode.ts";
@@ -78,14 +77,21 @@ import {
   type ChromeEnv,
 } from "./mirrorChromePolicy.ts";
 import {
-  clipToInputDeck,
-  deriveControlRail,
   deriveMirrorLayout,
   derivePopoverSlot,
-  deriveRailContent,
   isDeckPanelReachable,
   type MirrorRect,
 } from "./mirrorLayout.ts";
+import { deriveMirrorChrome } from "./mirrorChrome.ts";
+import {
+  MirrorCornerButtons,
+  MirrorDuoRail,
+  MirrorHelpPopover,
+  MirrorKeyStrip,
+  MirrorTopBar,
+} from "./MirrorChromeSurface";
+import { MirrorOverflowMenu } from "./MirrorOverflowMenu";
+import { MirrorSpacesRow } from "./MirrorSpacesRow";
 import {
   capsuleSpacesModel,
   isSpaceOwnership,
@@ -197,7 +203,7 @@ export function MirrorStage(props: {
   readonly inputDeck?: MirrorRect | null;
 }) {
   const { width, height, fontScale } = useWindowDimensions();
-  const { mirrorFrameRate } = useAppearancePreferences();
+  const { mirrorFrameRate, setMirrorFrameRate } = useAppearancePreferences();
   const insets = useSafeAreaInsets();
   // One accepted keyboard state feeds the layout and the drawn lift together;
   // the reserved height holds the lifted slot until the hide settles.
@@ -237,6 +243,13 @@ export function MirrorStage(props: {
   const gt = useGT();
   const resolve = useMessages();
   const [notice, setNotice] = useState<string | null>(null);
+  /** Last measured banner height, tied to the text it was measured for. */
+  const [noticeBox, setNoticeBox] = useState<{ text: string; height: number } | null>(null);
+  /** The anchored help sheet and overflow menu; never centered. */
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [overflowOpen, setOverflowOpen] = useState(false);
+  /** The standalone keys strip, toggled from the overflow menu. */
+  const [keysOpen, setKeysOpen] = useState(false);
 
   const session = useMirrorSession(
     props.macId,
@@ -372,6 +385,27 @@ export function MirrorStage(props: {
   // Keep errors dismissible while an owned connection still has controls.
   const showChrome = props.active && actionable && !session.loading && !foreignMac;
   const bannerError = showChrome && session.error !== null && !errorDismissed;
+  /** What the notice banner draws, if anything; its band is reserved. */
+  const bannerText = notice ?? (bannerError ? session.error : null);
+  const bannerHeight =
+    bannerText === null
+      ? 0
+      : noticeBox !== null && noticeBox.text === bannerText
+        ? noticeBox.height
+        : Platform.OS === "android"
+          ? 52
+          : 48;
+  // One chrome model for the whole route: reserved bands first, the mirror
+  // picture strictly inside the remainder (rail spec §3).
+  const railChrome = deriveMirrorChrome({
+    window: { width, height },
+    safeArea: insets,
+    platform: Platform.OS === "android" ? "android" : "ios",
+    hinge,
+    keyboardReservedHeight: keyboardReservedHeight,
+    bannerHeight,
+    keysOpen,
+  });
   const showPicture = showChrome && shareActive && session.sources.unavailable === undefined;
   // A foreground interruption keeps the picture mounted: the view owns the
   // selected mode and zoom, and rebinding would reset both. A real background
@@ -399,11 +433,11 @@ export function MirrorStage(props: {
   const waitingForWindow = !!session.pendingWindow;
   const MirrorView = useMemo(getOptionalAppShareMirrorView, []);
   /**
-   * The capsule slot is free: no Display card and no window chooser owns it.
-   * Outside that, every item stays in the row - the set never changes with
-   * the grant or the fold - and only its disabled state changes.
+   * The bar owns its controls whenever chrome shows: opening a picker or menu
+   * never hides or collapses them (rail spec §4). The set never changes with
+   * the grant or the fold; only the disabled state does.
    */
-  const capsuleSlotFree = showChrome && !popoverOpen && !waitingForWindow;
+  const capsuleSlotFree = showChrome;
   // The Keyboard switch folds into the capsule. It draws whenever the slot is
   // free and is disabled - never removed - while no live grant can act.
   const keyboardControl = capsuleSlotFree
@@ -463,177 +497,85 @@ export function MirrorStage(props: {
             });
           },
         };
-  const toolbarMaxWidth =
-    layout.capsule.mode === "docked" && layout.deck !== null
-      ? Math.max(0, Math.min(layout.capsule.maxWidth, layout.deck.controlsRect.width))
-      : layout.capsule.maxWidth;
-
-  // One docked controls rail, placed by measured geometry (never by device
-  // name): a vertical crease gives the right screen a column under the status
-  // pill; otherwise the row sits on the native edge (iPad top, Android
-  // bottom); the fixed column and the handle remain the fallbacks.
-  const railInput = {
-    window: { width, height },
-    safeArea: insets,
-    hinge,
-    keyboardHeight,
-    pane: layout.pictureRect,
-    picture: zoom.picture,
-    zoom: zoom.scale,
-    capsule: { height: capsuleHeight, width: Math.min(360, toolbarMaxWidth), columnHeight },
-    inputDeck: trackpadDeck,
-    // A tablet keeps 600 pt on its short side in both orientations, so the
-    // edge never flips on rotation: iPad takes the top (the home indicator
-    // owns the bottom), while phone panes keep the thumb row. Android keeps
-    // the bottom its IME lift already handles.
-    horizontalEdge:
-      Platform.OS === "ios" && Math.min(width, height) >= 600
-        ? ("top" as const)
-        : ("bottom" as const),
-    // iOS accepts 44, which fits strips where Android's 48 dp minimum cannot.
-    tuckSize: Platform.OS === "android" ? 48 : 44,
+  const displayAnchor: MirrorRect =
+    railChrome.vertical && railChrome.duoRail !== null
+      ? {
+          x: railChrome.duoRail.x,
+          y: railChrome.duoRail.y + 58,
+          width: railChrome.duoRail.width,
+          height: 44,
+        }
+      : railChrome.topBar !== null
+        ? {
+            x: railChrome.topBar.x + (Platform.OS === "android" ? 12 : 16) + 48,
+            y: railChrome.topBar.y,
+            width: Math.min(240, Math.max(0, railChrome.topBar.width - 200)),
+            height: railChrome.topBar.height,
+          }
+        : { x: insets.left, y: insets.top, width: 0, height: 0 };
+  const helpAnchor: MirrorRect =
+    railChrome.vertical && railChrome.duoRail !== null
+      ? {
+          x: railChrome.duoRail.x,
+          y: railChrome.duoRail.y + 44 * 3 + 16,
+          width: railChrome.duoRail.width,
+          height: 44,
+        }
+      : railChrome.topBar !== null
+        ? {
+            x:
+              railChrome.topBar.x +
+              railChrome.topBar.width -
+              (Platform.OS === "android" ? 12 : 16) -
+              96,
+            y: railChrome.topBar.y,
+            width: 44,
+            height: railChrome.topBar.height,
+          }
+        : { x: insets.left, y: insets.top, width: 0, height: 0 };
+  const overflowAnchor: MirrorRect =
+    railChrome.vertical && railChrome.duoRail !== null
+      ? {
+          x: railChrome.duoRail.x,
+          y: railChrome.duoRail.y + 44 * 2 + 12,
+          width: railChrome.duoRail.width,
+          height: 44,
+        }
+      : railChrome.topBar !== null
+        ? {
+            x:
+              railChrome.topBar.x +
+              railChrome.topBar.width -
+              (Platform.OS === "android" ? 12 : 16) -
+              48,
+            y: railChrome.topBar.y,
+            width: 48,
+            height: railChrome.topBar.height,
+          }
+        : { x: insets.left, y: insets.top, width: 0, height: 0 };
+  const menuWidth = Math.min(280, Math.max(0, width - insets.left - insets.right - 24));
+  const overflowRect: MirrorRect = {
+    x: Math.max(
+      insets.left + 12,
+      Math.min(
+        overflowAnchor.x + overflowAnchor.width - menuWidth,
+        width - insets.right - 12 - menuWidth,
+      ),
+    ),
+    y: overflowAnchor.y + overflowAnchor.height + 8,
+    width: menuWidth,
+    height: Math.max(
+      0,
+      Math.min(440, height - overflowAnchor.y - overflowAnchor.height - 8 - insets.bottom - 16),
+    ),
   };
-  const settledRail = deriveControlRail(railInput);
-  const baseRail = deriveControlRail({ ...railInput, keyboardHeight: 0 });
-  // A bottom rail rides the keyboard's own animation: its keyboard-free rect
-  // plus the animated lift equals the settled rect exactly.
-  const ridesKeyboard =
-    settledRail.kind === "rail" &&
-    settledRail.slot === "bottom" &&
-    baseRail.kind === "rail" &&
-    baseRail.slot === "bottom";
-  // While the bottom row rides the IME the painted rail is `base + lift`. A
-  // hide drops the height to 0 at once, so the picture keeps the lifted
-  // reservation (the lift the hide started from) until its did settles: it must
-  // never extend under a rail that is still on its way down.
-  const reservedLift =
-    keyboardReservedHeight > 0
-      ? Math.min(0, -(keyboardReservedHeight - Math.max(0, insets.bottom)))
-      : 0;
-  const reservationRail =
-    ridesKeyboard && reservedLift < 0
-      ? { ...baseRail, rect: { ...baseRail.rect, y: baseRail.rect.y + reservedLift } }
-      : settledRail;
-  // In a tuck only the handle draws at rest; the full row is an explicit press.
-  const tucked = settledRail.kind === "tuck";
-  // A tuck never draws a bottom row over the Dock: the full controls open as a
-  // safe column above the handle, or the person gets only the reachable handle.
-  // The revealed column keeps the rail's one right edge: a fold never moves it.
-  const tuckMaxWidth = Math.min(148, Math.max(48, width - insets.left - insets.right - 16));
-  const tuckX = Math.max(insets.left + 8, width - insets.right - 8 - tuckMaxWidth);
-  const tuckWidth = tuckMaxWidth;
-  const tuckColumn: MirrorRect = clipToInputDeck(
-    {
-      x: tuckX,
-      y: insets.top + 8,
-      width: tuckWidth,
-      // The column draws only as tall as its measured chips, bounded by the
-      // space above the handle: claiming the whole side would leave the
-      // Display sheet no room anywhere.
-      height: Math.max(
-        0,
-        Math.min(Math.max(columnHeight, capsuleHeight), settledRail.rect.y - (insets.top + 8) - 8),
-      ),
-    },
-    trackpadDeck,
-  );
-  // A column too short for one chip would replace the handle with nothing:
-  // keep the accessible handle instead of an unusable control surface.
-  const tuckUsable = tuckColumn.height >= 48;
-  // When even one chip does not fit above the handle, the handle opens the
-  // controls as a safe sheet instead of being a button without actions. Below
-  // 48 pt the sheet cannot hold one target, so the handle stays the whole
-  // surface rather than an invisible button.
-  const compactSheetRect: MirrorRect = clipToInputDeck(
-    {
-      x: insets.left + 8,
-      y: insets.top + 8,
-      width: Math.max(0, width - insets.left - insets.right - 16),
-      height: Math.max(
-        0,
-        Math.min(height - insets.bottom, height - keyboardHeight) - insets.top - 16,
-      ),
-    },
-    trackpadDeck,
-  );
-  const drawCompactSheet =
-    !exitOpen && tucked && !tuckUsable && compactOpen && compactSheetRect.height >= 48;
+  // The picture slot: the chrome reserved its bands first, the picture is the
+  // rest (rail spec §3.2/§3.3). No control can overlap it.
+  const pictureRect: MirrorRect = railChrome.content;
+  const controlsColumn = railChrome.vertical;
   const backLabel = gt`Back`;
   const disconnectLabel = resolve(msg("Disconnect"));
-  // The exit surface draws in the same visible strip, never in the capsule's
-  // column: a long press must reach Disconnect and Back even when no chip
-  // fits. Its row sits at the end nearest the handle that summoned it.
-  const exitRect = compactSheetRect;
-  const exitAtEnd =
-    settledRail.rect.y + settledRail.rect.height / 2 > exitRect.y + exitRect.height / 2;
-  // One row of two targets plus its padding. When it fits, the menu hugs it and
-  // an empty-picture tap falls through to the scrim that closes the surface;
-  // only a strip too short or too narrow becomes the scroll surface.
-  const EXIT_ROW_HEIGHT = 56;
-  const EXIT_ROW_MIN_WIDTH = 220;
-  const EXIT_ROW_MAX_WIDTH = 320;
-  const exitRowWidth = Math.min(exitRect.width, EXIT_ROW_MAX_WIDTH);
-  const exitHugs = exitRect.height >= EXIT_ROW_HEIGHT && exitRect.width >= EXIT_ROW_MIN_WIDTH;
-  const handleCenterX = settledRail.rect.x + settledRail.rect.width / 2;
-  const exitRowX =
-    handleCenterX < exitRect.x + exitRect.width / 2
-      ? exitRect.x
-      : exitRect.x + exitRect.width - exitRowWidth;
-  const exitRowY = exitAtEnd ? exitRect.y + exitRect.height - EXIT_ROW_HEIGHT : exitRect.y;
-  // The sheet is the revealed section: it owns the controls rect while it
-  // draws, so the capsule is never squeezed into the 48 pt handle box.
-  const controlsRect: MirrorRect = drawCompactSheet
-    ? compactSheetRect
-    : tucked
-      ? chrome.visible && tuckUsable
-        ? tuckColumn
-        : settledRail.rect
-      : ridesKeyboard
-        ? baseRail.rect
-        : settledRail.rect;
-  const controlsColumn = tucked
-    ? chrome.visible && tuckUsable
-    : settledRail.kind === "rail" && settledRail.column;
-  // What the floating renderer actually draws: the revealed sheet is a real
-  // bounded surface, not just a boolean gate over the 48 pt handle.
-  const drawRect: MirrorRect = drawCompactSheet ? compactSheetRect : controlsRect;
-  const drawColumn = drawCompactSheet ? true : controlsColumn;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the compact sheet belongs to one chrome reveal
-  useEffect(() => {
-    if (!chrome.visible || !tucked || tuckUsable) setCompactOpen(false);
-  }, [chrome.visible, tucked, tuckUsable]);
-  // The exit surface belongs to a floating stage: a docked plan or a route
-  // that stopped drawing chrome closes it rather than leaving a stray menu.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the surface is only valid while the stage draws floating chrome
-  useEffect(() => {
-    if (!showChrome || layout.capsule.mode !== "floating") setExitOpen(false);
-  }, [showChrome, layout.capsule.mode]);
-  // What the person actually sees at rest: the settled rail, the revealed
-  // column or the compact sheet. The keyboard ride only changes the animation
-  // origin, never this - the Display card must anchor to the visual position,
-  // not the origin.
-  const visualRail: MirrorRect = drawCompactSheet
-    ? compactSheetRect
-    : tucked && chrome.visible
-      ? tuckColumn
-      : settledRail.rect;
-  const controlsLift = ridesKeyboard;
-  // A column too short for one chip would replace the handle with nothing.
-  const showCapsule =
-    !exitOpen && (drawCompactSheet || (chrome.visible && (!tucked || tuckUsable)));
-  // The docked rail reserves its edge, so the picture keeps the rest of the
-  // pane and the two can never overlap. On a vertical crease the picture stays
-  // on the far screen from the rail. The laptop/tabletop deck owns its own
-  // layout and a tucked handle is not a rail, so both are left alone.
-  const railContent: MirrorRect = (() => {
-    if (!showCapsule || layout.capsule.mode !== "floating") return layout.pictureRect;
-    return deriveRailContent(
-      layout.pictureRect,
-      reservationRail,
-      hinge !== null && hinge.orientation === "vertical" ? hinge.rect.x : null,
-    );
-  })();
   /**
    * One gate for the switch's enabled state and every press: a picture that
    * can act and a linked native view. The switch itself stays drawn while the
@@ -887,7 +829,7 @@ export function MirrorStage(props: {
   const popoverSlot = derivePopoverSlot({
     window: { width, height },
     safeArea: insets,
-    rail: visualRail,
+    rail: displayAnchor,
     bounds: layout.popoverBounds,
     inputDeck: trackpadDeck,
     keyboardHeight,
@@ -1130,7 +1072,7 @@ export function MirrorStage(props: {
       top: slot.y + Math.max(0, (slot.height - columnHeight) / 2),
       maxHeight: columnHeight,
     };
-  }, [layout, height, insets, controlsRect, popoverSlot, trackpadDeck]);
+  }, [layout, height, insets, popoverSlot, trackpadDeck]);
 
   // The capsule shortcut keeps the conservative R1 policy (labels shown,
   // normal type scale) AND must prove from this pane's own width that the
@@ -1281,223 +1223,167 @@ export function MirrorStage(props: {
         style={{ zIndex: 10 }}
         className="absolute inset-0"
       >
-        {showChrome && layout.capsule.mode === "docked" && layout.deck !== null ? (
-          <View
-            pointerEvents="box-none"
-            style={{
-              position: "absolute",
-              alignItems: "center",
-              left: layout.deck.controlsRect.x,
-              top: layout.deck.controlsRect.y,
-              width: layout.deck.controlsRect.width,
-              maxHeight: layout.deck.controlsRect.height,
-            }}
-          >
-            <ScrollView
-              collapsable={false}
-              style={{
-                flexGrow: 0,
-                alignSelf: "center",
-                maxHeight: layout.deck.controlsRect.height,
-                maxWidth: layout.deck.controlsRect.width,
-              }}
-              contentContainerStyle={{
-                alignItems: "center",
-                gap: 8,
-                paddingTop: MIRROR_DOCKED_TOP_PAD,
-              }}
-              bounces={false}
-              showsVerticalScrollIndicator={false}
-              keyboardShouldPersistTaps="always"
-            >
-              {showCapsule ? (
-                <MirrorControlRail
-                  displayName={displayName}
-                  macName={macName}
-                  fontScale={fontScale}
-                  maxWidth={layout.capsule.maxWidth}
-                  onHeight={onCapsuleHeight}
-                  acting={session.acting}
-                  disconnecting={session.disconnecting}
-                  chrome={{
-                    hold: (key, on, owner) =>
-                      dispatchChrome({
-                        event: { type: "hold", key, on, owner },
-                        env: chromeEnvRef.current,
-                        now: Date.now(),
-                      }),
-                  }}
-                  displayButtonRef={displayRef}
-                  spaces={capsuleSpacesControl}
-                  keyboard={keyboardControl}
-                  inputMode={inputModeControl}
-                  orientation={controlsColumn ? "vertical" : "horizontal"}
-                  zoomSlot={zoomSwitch ?? undefined}
-                  captureToken={session.captureToken}
-                  onOpenDisplay={onOpenDisplay}
-                  onDisconnected={exitAfterDisconnect}
-                  onDisconnectError={setNotice}
-                  disconnect={session.stopAndDisconnect}
-                />
-              ) : null}
-            </ScrollView>
-          </View>
-        ) : null}
-
-        {showChrome && layout.capsule.mode === "floating" ? (
-          <Animated.View
-            pointerEvents="box-none"
-            style={{
-              position: "absolute",
-              alignItems: drawColumn ? "stretch" : "center",
-              left: drawRect.x,
-              top: drawRect.y,
-              width: drawRect.width,
-              maxHeight: drawRect.height,
-              transform: [{ translateY: controlsLift ? keyboardLift : 0 }],
-            }}
-          >
-            <ScrollView
-              collapsable={false}
-              style={{
-                flexGrow: 0,
-                alignSelf: "center",
-                maxHeight: drawRect.height,
-                maxWidth: drawRect.width,
-              }}
-              contentContainerStyle={{
-                alignItems: controlsColumn ? "stretch" : "center",
-                justifyContent: controlsColumn ? "flex-start" : "flex-end",
-                gap: 8,
-              }}
-              bounces={false}
-              showsVerticalScrollIndicator={false}
-              keyboardShouldPersistTaps="always"
-            >
-              {showCapsule ? (
-                <MirrorControlRail
-                  displayName={displayName}
-                  macName={macName}
-                  fontScale={fontScale}
-                  maxWidth={layout.capsule.maxWidth}
-                  onHeight={onCapsuleHeight}
-                  acting={session.acting}
-                  disconnecting={session.disconnecting}
-                  chrome={{
-                    hold: (key, on, owner) =>
-                      dispatchChrome({
-                        event: { type: "hold", key, on, owner },
-                        env: chromeEnvRef.current,
-                        now: Date.now(),
-                      }),
-                  }}
-                  displayButtonRef={displayRef}
-                  spaces={capsuleSpacesControl}
-                  keyboard={keyboardControl}
-                  inputMode={inputModeControl}
-                  orientation={controlsColumn ? "vertical" : "horizontal"}
-                  zoomSlot={zoomSwitch ?? undefined}
-                  captureToken={session.captureToken}
-                  onOpenDisplay={onOpenDisplay}
-                  onDisconnected={exitAfterDisconnect}
-                  onDisconnectError={setNotice}
-                  disconnect={session.stopAndDisconnect}
-                />
-              ) : exitOpen ? null : (
-                <ExitHandle
-                  onShow={() => {
-                    interact();
-                    if (tucked && !tuckUsable) setCompactOpen(true);
-                  }}
-                  onExit={() => {
-                    setCompactOpen(false);
-                    setExitOpen(true);
-                  }}
-                />
-              )}
-            </ScrollView>
-          </Animated.View>
-        ) : null}
-
-        {exitOpen && showChrome ? (
-          <>
-            {/* Sighted taps dismiss; Back owns the one close in the reading
-                order, so the scrim leaves the accessibility tree. */}
-            <Pressable
-              testID="mirror-exit-scrim"
-              accessibilityRole="button"
-              accessibilityElementsHidden
-              importantForAccessibility="no-hide-descendants"
-              onPress={closeExit}
-              style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
+        {showChrome ? (
+          railChrome.vertical && railChrome.duoRail !== null ? (
+            <MirrorDuoRail
+              rect={railChrome.duoRail}
+              displayButtonRef={displayRef}
+              displayName={displayName}
+              displayDisabled={session.acting || session.disconnecting}
+              onOpenDisplay={onOpenDisplay}
+              onDisconnect={disconnectFromExit}
+              onHelp={() => setHelpOpen(true)}
+              onOverflow={() => setOverflowOpen(true)}
+              helpVisible={railChrome.duoRail.height >= 280}
+              keyboard={keyboardControl ?? null}
             />
-            {exitHugs ? (
-              // The menu hugs its row: everything outside the row falls
-              // through to the scrim above instead of an empty strip taking
-              // the tap.
-              <View
-                accessibilityRole="menu"
-                accessibilityViewIsModal
-                style={{
-                  position: "absolute",
-                  left: exitRowX,
-                  top: exitRowY,
-                  width: exitRowWidth,
-                  height: EXIT_ROW_HEIGHT,
-                }}
-                className="flex-row items-center justify-center gap-2 rounded-2xl bg-black/80 p-1.5"
-              >
-                {exitActions}
-              </View>
-            ) : (
-              // The strip cannot hold one row: it becomes the scroll surface
-              // so both actions stay reachable at any height.
-              <View
-                accessibilityRole="menu"
-                accessibilityViewIsModal
-                style={{
-                  position: "absolute",
-                  left: exitRect.x,
-                  top: exitRect.y,
-                  width: exitRect.width,
-                  height: exitRect.height,
-                }}
-              >
-                <ScrollView
-                  style={{ flex: 1 }}
-                  contentContainerStyle={{
-                    flexGrow: 1,
-                    justifyContent: exitAtEnd ? "flex-end" : "flex-start",
-                    alignItems: "center",
-                    paddingVertical: 4,
-                  }}
-                  bounces={false}
-                  showsVerticalScrollIndicator={false}
-                >
-                  <View className="flex-row flex-wrap items-center justify-center gap-2 rounded-2xl bg-black/80 p-1.5">
-                    {exitActions}
-                  </View>
-                </ScrollView>
-              </View>
-            )}
-          </>
+          ) : railChrome.topBar !== null ? (
+            <MirrorTopBar
+              rect={railChrome.topBar}
+              displayButtonRef={displayRef}
+              displayName={displayName}
+              displayDisabled={session.acting || session.disconnecting}
+              onOpenDisplay={onOpenDisplay}
+              onDisconnect={disconnectFromExit}
+              onHelp={() => setHelpOpen(true)}
+              onOverflow={() => setOverflowOpen(true)}
+              helpVisible={width >= 360}
+              keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
+            />
+          ) : null
         ) : null}
 
-        {notice !== null || bannerError ? (
+        {showChrome ? (
+          <MirrorCornerButtons
+            keyboardRect={
+              railChrome.vertical || railChrome.keyboardInTopBar ? null : railChrome.keyboardButton
+            }
+            clipboardRect={railChrome.clipboardButton}
+            keyboard={keyboardControl ?? null}
+          />
+        ) : null}
+
+        {railChrome.keysStrip !== null ? (
+          <MirrorKeyStrip
+            rect={railChrome.keysStrip}
+            disabled={keyRow?.disabled ?? true}
+            onPress={keyRow?.onPress ?? (() => {})}
+            onHide={() => {
+              if (keyboardVisible) keyboardControl?.onToggle();
+              setKeysOpen(false);
+            }}
+            hideLabel={keyboardVisible ? gt`Hide keyboard` : gt`Close keys`}
+            hideIcon={
+              keyboardVisible
+                ? { ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }
+                : { ios: "xmark", android: "close" }
+            }
+          />
+        ) : null}
+
+        {helpOpen ? (
+          <MirrorHelpPopover
+            anchor={helpAnchor}
+            mode={inputModeControl?.mode ?? "directTouch"}
+            window={{ width, height }}
+            safeArea={insets}
+            onClose={() => setHelpOpen(false)}
+          />
+        ) : null}
+
+        {overflowOpen ? (
+          <MirrorOverflowMenu
+            rect={overflowRect}
+            onClose={() => setOverflowOpen(false)}
+            display={{ name: displayName, onOpen: onOpenDisplay }}
+            input={
+              inputModeControl
+                ? {
+                    mode: inputModeControl.mode,
+                    enabled: !inputModeControl.disabled,
+                    onChange: inputModeControl.onSelect,
+                  }
+                : undefined
+            }
+            scaling={{
+              mode: zoom.mode,
+              fitLabel: zoom.fitLabel,
+              fillDisabled: !zoom.fillAvailable,
+              enabled: zoom.available,
+              onSelect: selectZoomMode,
+              onReset: zoom.scale > 1 ? () => void zoom.run("fit") : undefined,
+            }}
+            quality={{
+              settings: session.quality.settings,
+              busy: session.quality.busy,
+              disabled: session.acting || session.disconnecting,
+              note: session.quality.note,
+              onChange: session.quality.change,
+            }}
+            frameRate={{
+              value: mirrorFrameRate,
+              disabled: session.share?.phase === "sharing" && session.share.target === "window",
+              onChange: setMirrorFrameRate,
+            }}
+            keys={{
+              open: keysOpen || keyboardVisible,
+              available: keyControl !== null,
+              onToggle: () => setKeysOpen((open) => !open),
+            }}
+            spaces={
+              capsuleSpacesControl
+                ? {
+                    value: `${capsuleSpacesControl.current} / ${capsuleSpacesControl.count}`,
+                    row: (
+                      <MirrorSpacesRow
+                        spaces={session.sources.screen.spaces}
+                        canSelect={session.sources.screen.canSelectSpaces}
+                        ownership={spacesOwnership}
+                        onSelect={props.onSelectSpace}
+                        availableWidth={Math.max(0, menuWidth - 24)}
+                      />
+                    ),
+                  }
+                : null
+            }
+            split={showSplitToggle ? { value: splitAtFold, onChange: setSplitAtFold } : null}
+            help={() => setHelpOpen(true)}
+          />
+        ) : null}
+
+        {bannerText !== null && railChrome.banner !== null ? (
           <View
             collapsable={false}
             pointerEvents="box-none"
-            style={{ position: "absolute", left: 16, right: 16, top: insets.top + 8 }}
+            style={{
+              position: "absolute",
+              left: railChrome.banner.x,
+              top: railChrome.banner.y,
+              width: railChrome.banner.width,
+              maxHeight: railChrome.banner.height,
+            }}
           >
             <View
               pointerEvents="box-none"
+              onLayout={(event) => {
+                if (bannerText === null) return;
+                const measured = event.nativeEvent.layout.height;
+                if (!(measured > 0)) return;
+                setNoticeBox((current) =>
+                  current !== null &&
+                  current.text === bannerText &&
+                  Math.abs(current.height - measured) < 0.5
+                    ? current
+                    : { text: bannerText, height: measured },
+                );
+              }}
               className="flex-row items-center gap-2 rounded-2xl bg-danger px-3 py-2"
             >
               <AppText
                 pointerEvents="none"
                 className="min-w-0 flex-1 text-sm font-t3-medium text-danger-foreground"
               >
-                {notice ?? session.error}
+                {bannerText}
               </AppText>
               <Pressable
                 accessibilityRole="button"
@@ -1642,12 +1528,13 @@ export function MirrorStage(props: {
 
       <View
         collapsable={false}
+        testID="mirror-picture"
         style={{
           position: "absolute",
-          left: railContent.x,
-          top: railContent.y,
-          width: railContent.width,
-          height: railContent.height,
+          left: pictureRect.x,
+          top: pictureRect.y,
+          width: pictureRect.width,
+          height: pictureRect.height,
         }}
       >
         {mountPicture && MirrorView ? (

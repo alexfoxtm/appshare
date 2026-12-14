@@ -46,6 +46,8 @@ export type MirrorChrome = {
   readonly bottomBand: MirrorRect;
   /** The round keyboard button: bottom-right, in the top bar when short, or the Duo rail's own bottom item (null: the rail owns it). */
   readonly keyboardButton: MirrorRect | null;
+  /** True when the ultra-short landscape folded Keyboard into the top bar. */
+  readonly keyboardInTopBar: boolean;
   /**
    * The round clipboard button in the bottom-left corner. Null until the
    * native clipboard-send capability exists: no fake or dead button.
@@ -119,6 +121,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
       banner,
       bottomBand: { x: safe.left, y: h - safe.bottom, width: 0, height: 0 },
       keyboardButton: null,
+      keyboardInTopBar: false,
       clipboardButton: null,
       keysStrip: null,
       duoRail: { x: railX, y: railTop, width: DUO_RAIL_WIDTH, height: railHeight },
@@ -178,21 +181,32 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
   let keyboardButton: MirrorRect;
   if (keyboard > 0) {
     // The single-row accessory strip docks immediately above the IME; the
-    // resting corner button moves into it (never duplicates).
+    // resting corner button moves into it (never duplicates). When the IME
+    // leaves no room below the bar, no strip is invented.
     const stripY = Math.max(hingeBottom, keyboardTop - keyStripHeight);
-    keysStrip = {
-      x: safe.left,
-      y: stripY,
-      width: Math.max(0, w - safe.left - safe.right),
-      height: keyStripHeight,
-    };
-    bottomCeiling = stripY - CHROME_GAP;
-    keyboardButton = {
-      x: w - safe.right - edgeInset - round,
-      y: stripY + (keyStripHeight - round) / 2,
-      width: round,
-      height: round,
-    };
+    if (stripY >= topFloor) {
+      keysStrip = {
+        x: safe.left,
+        y: stripY,
+        width: Math.max(0, w - safe.left - safe.right),
+        height: keyStripHeight,
+      };
+      bottomCeiling = stripY - CHROME_GAP;
+      keyboardButton = {
+        x: w - safe.right - edgeInset - round,
+        y: stripY + (keyStripHeight - round) / 2,
+        width: round,
+        height: round,
+      };
+    } else {
+      bottomCeiling = Math.max(topFloor, keyboardTop);
+      keyboardButton = {
+        x: w - safe.right - edgeInset - round * 3 - CHROME_GAP * 2,
+        y: topBar.y + (topBarHeight - round) / 2,
+        width: round,
+        height: round,
+      };
+    }
   } else if (input.keysOpen === true) {
     keysStrip = bottomBand;
     bottomCeiling = bottomBand.y - CHROME_GAP;
@@ -232,6 +246,7 @@ export function deriveMirrorChrome(input: MirrorChromeInput): MirrorChrome {
     banner,
     bottomBand,
     keyboardButton,
+    keyboardInTopBar: cornerBand === 0,
     clipboardButton: null,
     keysStrip,
     duoRail: null,
