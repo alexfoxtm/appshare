@@ -1,5 +1,6 @@
 package expo.modules.appsharemirror
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -104,16 +105,27 @@ class MirrorSamplePathSourceTest {
   fun theLiftAskIsOneKind44AndOnlyAfterAPinchAboveFit() {
     val view = source(androidView)
     val end = body(view, "private fun endStroke(")
+    val guard = end.indexOf("if (mode != StrokeMode.PINCH)")
     val settle = end.indexOf("scheduleLiftAsk(settled)")
-    assertTrue("endStroke must offer the settled zoom to the lift ask", settle >= 0)
-    // Only the pinch branch reaches it: every other mode returns before.
-    val pinchOnly = end.indexOf("if (mode != StrokeMode.PINCH)")
-    assertTrue("the lift ask must sit after the pinch-only early return", pinchOnly >= 0 && pinchOnly < settle)
+    assertTrue("endStroke must guard the lift ask on the pinch mode", guard >= 0)
+    assertTrue("endStroke must offer the settled zoom to the lift ask", settle > guard)
+    // A tap or scroll returns before the ask: without that return the settle
+    // below runs for every stroke mode, not only a pinch.
+    assertTrue(
+      "the non-pinch branch must return before the lift ask",
+      blockAt(end, guard).trimEnd().endsWith("return"),
+    )
 
-    // The ask is the existing kind-44 write and nothing else.
+    // Exactly one kind-44 write, and only after the throttled decision.
     val run = body(view, "private fun runLiftAsk(")
-    assertTrue(run.contains("session.requestPictureKeyframe(grant, presentation)"))
-    for (forbidden in listOf("paneDidChange", "changeQuality", "sendViewportChange", "sendInput")) {
+    assertEquals(1, Regex("\\bsession\\.requestPictureKeyframe\\(").findAll(run).count())
+    assertTrue("the ask must go through the throttle", run.contains("liftAsk.take("))
+    assertTrue("an active stroke must stop the ask", run.contains("strokeMode != StrokeMode.NONE"))
+    assertTrue("a fit picture must stop the ask", run.contains("zoom <= MirrorGeometry.MIN_ZOOM"))
+    assertTrue("a hidden picture must stop the ask", run.contains("presentationCurrent()"))
+    for (forbidden in listOf(
+      "paneDidChange", "changeQuality", "sendViewportChange", "sendInput", "MirrorWireKind",
+    )) {
       assertFalse("the lift ask must not send $forbidden", run.contains(forbidden))
     }
 
@@ -122,18 +134,52 @@ class MirrorSamplePathSourceTest {
       "private fun cancelStroke(",
       "private fun markPictureHidden(",
       "private fun clearPicture(",
+      "private fun setFirstPicture(",
+      "private fun applyInputMode(",
       "fun detach(",
     )) {
       assertTrue("$owner must cancel the pending lift ask", body(view, owner).contains("cancelLiftAsk()"))
     }
-    val down = view.indexOf(
-      "if (strokeMode == StrokeMode.CANCELLED) return true // latched until every finger lifts",
+    // Each early-returning contact path cancels in place: the direct-touch
+    // down, the system cancel, and the Touchpad down and cancel.
+    assertFollows(view, "MotionEvent.ACTION_DOWN -> {", "cancelLiftAsk()")
+    assertFollows(
+      view, "liftTransition(remaining = 0, liftedX = null, liftedY = null)", "cancelLiftAsk()",
     )
-    assertTrue(down >= 0)
-    assertTrue(
-      "a new contact must cancel the pending lift ask",
-      view.substring(down, view.indexOf("strokeMode = StrokeMode.POINTER", down))
-        .contains("cancelLiftAsk()"),
-    )
+    val trackpad = view.indexOf("private fun handleTrackpad(")
+    assertTrue("missing handleTrackpad", trackpad >= 0)
+    assertFollows(view, "MotionEvent.ACTION_DOWN ->", "cancelLiftAsk()", from = trackpad)
+    assertFollows(view, "MotionEvent.ACTION_CANCEL ->", "cancelLiftAsk()", from = trackpad)
+  }
+
+  /** The braced block starting at the first `{` at or after [from]. */
+  private fun blockAt(source: String, from: Int): String {
+    val open = source.indexOf('{', from)
+    assertTrue("missing block at $from", open >= 0)
+    var depth = 0
+    for (index in open until source.length) {
+      when (source[index]) {
+        '{' -> depth += 1
+        '}' -> {
+          depth -= 1
+          if (depth == 0) return source.substring(open + 1, index)
+        }
+      }
+    }
+    throw AssertionError("unbalanced block at $from")
+  }
+
+  /** Asserts [needle] appears in [source] within [window] characters after [anchor]. */
+  private fun assertFollows(
+    source: String,
+    anchor: String,
+    needle: String,
+    from: Int = 0,
+    window: Int = 300,
+  ) {
+    val start = source.indexOf(anchor, from)
+    assertTrue("missing anchor: $anchor", start >= 0)
+    val slice = source.substring(start, minOf(source.length, start + window))
+    assertTrue("'$needle' must follow '$anchor'", slice.contains(needle))
   }
 }
