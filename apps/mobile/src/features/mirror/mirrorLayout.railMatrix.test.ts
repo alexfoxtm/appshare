@@ -19,6 +19,7 @@ import {
   deriveControlRail,
   deriveMirrorLayout,
   derivePopoverSlot,
+  deriveRailContent,
   type MirrorControlRailInput,
   type MirrorLayoutInput,
   type MirrorRect,
@@ -89,6 +90,8 @@ const expectAnchored = (input: MirrorControlRailInput): ReturnType<typeof derive
     input.window.height - input.keyboardHeight + 0.001,
   );
   if (input.inputDeck != null) expect(overlap(rail.rect, input.inputDeck)).toBe(false);
+  // Every slot now promises Dock clearance, primary rows included.
+  expect(overlap(rail.rect, dock(fitted(input.pane)))).toBe(false);
   if (rail.kind === "rail" && rail.column) {
     const hinge = input.hinge;
     if (hinge !== null) {
@@ -98,7 +101,6 @@ const expectAnchored = (input: MirrorControlRailInput): ReturnType<typeof derive
       expect(overlap(rail.rect, hinge.rect)).toBe(false);
       expect(rail.rect.y).toBeGreaterThanOrEqual(input.safeArea.top + 32);
     }
-    expect(overlap(rail.rect, dock(fitted(input.pane)))).toBe(false);
   }
   // The bend never moves the panel: a fold state is not a placement input.
   if (input.hinge !== null) {
@@ -107,6 +109,24 @@ const expectAnchored = (input: MirrorControlRailInput): ReturnType<typeof derive
     ).toEqual(rail);
   }
   return rail;
+};
+
+/**
+ * The picture slot the stage reserves around a docked rail: the picture (and
+ * its Dock) fitted inside it must never meet the rail. If the rail were drawn
+ * over the picture, this intersection would be non-empty.
+ */
+const expectContentClear = (
+  input: MirrorControlRailInput,
+  rail: ReturnType<typeof deriveControlRail>,
+  creaseX?: number | null,
+) => {
+  if (rail.kind !== "rail") return null;
+  const content = deriveRailContent(input.pane, rail, creaseX);
+  expect(overlap(rail.rect, content)).toBe(false);
+  expect(overlap(rail.rect, fitted(content))).toBe(false);
+  expect(overlap(rail.rect, dock(fitted(content)))).toBe(false);
+  return content;
 };
 
 const duoBookLandscape: MirrorControlRailInput = base({
@@ -275,7 +295,7 @@ describe("control rail matrix", () => {
     expectAnchored(input);
   });
 
-  test("R9 Fill: the cover yields the row to the fixed column", () => {
+  test("R9 Fill: the Dock vetoes the row, so the fixed column takes over", () => {
     // At full cover the Dock zone moves under the bottom band with the
     // picture, so the fixed right column takes over instead of drawing over
     // the Dock; at fit the bottom row stands.
@@ -488,7 +508,12 @@ describe("fold/duo/ipad posture parity", () => {
     // Anchored doctrine: the laptop posture no longer tucks the rail — the
     // same centered bottom row as the flat posture on this window, provided
     // it clears the fitted picture and the Dock.
-    expect(rail).toEqual({ kind: "rail", slot: "bottom", column: false, rect: { x: 726, y: 2108, width: 360, height: 56 } });
+    expect(rail).toEqual({
+      kind: "rail",
+      slot: "bottom",
+      column: false,
+      rect: { x: 726, y: 2108, width: 360, height: 56 },
+    });
     const hinge = input.hinge;
     if (rail.kind !== "tuck" || hinge === null) return;
     expect(overlap(rail.rect, hinge.rect)).toBe(false);
@@ -500,7 +525,11 @@ describe("fold/duo/ipad posture parity", () => {
     const input = layoutInput({
       window: { width: 1812, height: 2176 },
       safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
-      hinge: { orientation: "vertical", bent: true, rect: { x: 900, y: 0, width: 12, height: 2176 } },
+      hinge: {
+        orientation: "vertical",
+        bent: true,
+        rect: { x: 900, y: 0, width: 12, height: 2176 },
+      },
     });
     const layout = deriveMirrorLayout(input);
     expect(layout.posture).toBe("book");
@@ -537,9 +566,7 @@ describe("fold/duo/ipad posture parity", () => {
     expect(slot?.kind).toBe("card");
     if (slot?.kind === "card") {
       expect(overlap(slot.rect, rail.rect)).toBe(false);
-      expect(slot.rect.x + slot.rect.width).toBeLessThanOrEqual(
-        hinge.rect.x - 8 + 0.001,
-      );
+      expect(slot.rect.x + slot.rect.width).toBeLessThanOrEqual(hinge.rect.x - 8 + 0.001);
     }
   });
 
@@ -587,9 +614,7 @@ describe("fold/duo/ipad posture parity", () => {
     expect(slot).toMatchObject({ kind: "card", placement: "below" });
     if (slot?.kind === "card") {
       expect(overlap(slot.rect, rail.rect)).toBe(false);
-      expect(slot.rect.x + slot.rect.width).toBeLessThanOrEqual(
-        hinge.rect.x - 8 + 0.001,
-      );
+      expect(slot.rect.x + slot.rect.width).toBeLessThanOrEqual(hinge.rect.x - 8 + 0.001);
     }
   });
 
@@ -604,9 +629,7 @@ describe("fold/duo/ipad posture parity", () => {
         hinge: { orientation: "vertical", bent, rect: { x: 674, y: 0, width: 8, height: 900 } },
       });
       const layout = deriveMirrorLayout(input);
-      const rail = deriveControlRail(
-        railFromLayout(layout, input, { height: 44, width: 400 }),
-      );
+      const rail = deriveControlRail(railFromLayout(layout, input, { height: 44, width: 400 }));
       // Same anchored column as the R1 vector on this geometry.
       expect(rail).toEqual({
         kind: "rail",
@@ -678,7 +701,9 @@ describe("fold/duo/ipad posture parity", () => {
     const on = deriveMirrorLayout({ ...input, splitAtFold: true });
     expect(on.posture).toBe("laptop");
     expect(
-      deriveControlRail(railFromLayout(on, { ...input, splitAtFold: true }, { height: 56, width: 361 })),
+      deriveControlRail(
+        railFromLayout(on, { ...input, splitAtFold: true }, { height: 56, width: 361 }),
+      ),
     ).toEqual(rail);
   });
 
@@ -785,6 +810,9 @@ describe("anchored control panel", () => {
     expect(a.rect.height).toBe(b.rect.height);
     expect(a.rect.x + a.rect.width).toBe(900 - 8);
     expect(b.rect.x + b.rect.width).toBe(1350 - 8);
+    // The picture keeps the far screen: 446 - 8 gap = 438 wide.
+    expect(expectContentClear(portrait, a, 446)?.width).toBe(438);
+    expect(expectContentClear(landscape, b, 671)?.width).toBe(671 - 8);
   });
 
   test("iPad: the top rail in portrait and landscape, unmoved by any crease", () => {
@@ -796,12 +824,23 @@ describe("anchored control panel", () => {
         capsule: { height: 56, width: 560 },
         horizontalEdge: "top",
       });
-    expect(deriveControlRail(vector({ width: 820, height: 1180 }))).toEqual({
+    const portraitRail = deriveControlRail(vector({ width: 820, height: 1180 }));
+    expect(portraitRail).toEqual({
       kind: "rail",
       slot: "top",
       column: false,
       rect: { x: 130, y: 32, width: 560, height: 56 },
     });
+    // The picture starts one gap below the rail, never under it.
+    expect(expectContentClear(vector({ width: 820, height: 1180 }), portraitRail)?.y).toBe(
+      32 + 56 + 8,
+    );
+    expect(
+      expectContentClear(
+        vector({ width: 1180, height: 820 }),
+        deriveControlRail(vector({ width: 1180, height: 820 })),
+      )?.y,
+    ).toBe(32 + 56 + 8);
     expect(deriveControlRail(vector({ width: 1180, height: 820 }))).toEqual({
       kind: "rail",
       slot: "top",
@@ -831,12 +870,18 @@ describe("anchored control panel", () => {
         capsule: { height: 56, width: 361 },
         horizontalEdge: "bottom",
       });
-    expect(deriveControlRail(vector({ width: 673, height: 841 }))).toEqual({
+    const portraitRail = deriveControlRail(vector({ width: 673, height: 841 }));
+    expect(portraitRail).toEqual({
       kind: "rail",
       slot: "bottom",
       column: false,
       rect: { x: 156, y: 753, width: 361, height: 56 },
     });
+    // The picture ends one gap above the rail, never under it.
+    const content = expectContentClear(vector({ width: 673, height: 841 }), portraitRail);
+    expect(content === null ? 0 : content.y + content.height).toBe(753 - 8);
+    // In landscape the picture's Dock reaches the bottom row: the Dock
+    // exclusion steps the rail to the right column instead.
     expect(deriveControlRail(vector({ width: 841, height: 673 }))).toEqual({
       // Landscape: the Dock zone covers the bottom band, so the fixed right
       // column takes over instead of drawing over it.
@@ -869,12 +914,14 @@ describe("anchored control panel", () => {
       pane: { x: 0, y: 32, width: 673, height: 789 },
       capsule: { height: 56, width: 361 },
     });
-    expect(deriveControlRail(input)).toEqual({
+    const rail = deriveControlRail(input);
+    expect(rail).toEqual({
       kind: "rail",
       slot: "right",
       column: true,
       rect: { x: 517, y: 72, width: 148, height: 56 },
     });
+    expect(expectContentClear(input, rail, 332)).not.toBeNull();
   });
 
   test("a horizontal crease leaves the bottom rail where a flat window puts it", () => {
@@ -996,9 +1043,11 @@ describe("A3 keyboard and size-switch matrix", () => {
       input.window.width - input.safeArea.right + 0.001,
     );
     expect(rail.rect.y + rail.rect.height).toBeLessThanOrEqual(keyboardTop(input) + 0.001);
+    // Every slot promises Dock clearance; the crease is only checked for the
+    // small column and the handle (the Duo row lives past it by construction).
+    expect(overlap(rail.rect, dock(fitted(input.pane)))).toBe(false);
     if (input.hinge !== null && (rail.kind === "tuck" || (rail.kind === "rail" && rail.column))) {
       expect(overlap(rail.rect, input.hinge.rect)).toBe(false);
-      expect(overlap(rail.rect, dock(fitted(input.pane)))).toBe(false);
     }
     // The bend never moves or reshapes the panel.
     if (input.hinge !== null) {

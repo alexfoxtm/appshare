@@ -35,6 +35,8 @@ const environment = vi.hoisted(() => ({
   foreground: true,
   /** The drawn controls' keyboard-ride offset (the real hook's Animated.Value). */
   keyboardLift: 0,
+  /** The lifted slot held during a hide; null follows the visible height. */
+  keyboardReserved: null as number | null,
   window: { width: 390, height: 844 },
   insets: { top: 0, left: 0, right: 0, bottom: 0 },
   /** The gesture lane's trackpad deck rect; null is no deck. */
@@ -382,6 +384,7 @@ vi.mock("./useMirrorKeyboard", () => ({
   useMirrorKeyboard: () => ({
     height: keyboard.visible ? keyboard.height : 0,
     lift: environment.keyboardLift,
+    reservedHeight: environment.keyboardReserved ?? (keyboard.visible ? keyboard.height : 0),
   }),
 }));
 vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
@@ -479,6 +482,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   captured.capsule.onHeight = null;
   environment.realCapsule = false;
   environment.keyboardLift = 0;
+  environment.keyboardReserved = null;
   environment.window = options.window ?? { width: 390, height: 844 };
   environment.insets = options.insets ?? { top: 0, left: 0, right: 0, bottom: 0 };
   environment.inputDeck = options.inputDeck ?? null;
@@ -1951,7 +1955,7 @@ it("cuts the fallback column above an input deck", async () => {
   expect(overlaps(rect, inputDeck)).toBe(false);
 });
 
-it("keeps the anchored row off an input deck", async () => {
+it("keeps the fallback column below an input deck", async () => {
   const inputDeck: MirrorRect = { x: 200, y: 0, width: 190, height: 32 };
   await using ui = await openPopover({ openDisplay: false, inputDeck });
   const drawn = () => {
@@ -1963,9 +1967,9 @@ it("keeps the anchored row off an input deck", async () => {
       height: Number.parseFloat(controls.style.maxHeight || controls.style.height || "0"),
     };
   };
-  // A deck at the top is not in the row's band, but the Dock owns the bottom
-  // band here — so the fixed right column draws instead, still clear of the
-  // deck.
+  // A deck at the top is not in the row's band, and with no fitted picture
+  // the Dock vetoes the bottom row outright: the fixed right column draws
+  // below the deck instead of drawing under it, still clear of the deck.
   expect(drawn()).toEqual({ x: 234, y: 40, width: 148, height: 64 });
   expect(overlaps(drawn(), inputDeck)).toBe(false);
 });
@@ -2108,6 +2112,65 @@ it("keeps the base across a picture aspect change and moves it only on a choice"
   expect(checked(ui, "Fit screen")).toBe("false");
   expect(checked(ui, "Fill")).toBe("true");
   expect(ui.container.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
+});
+
+it("holds the picture above the rail through the keyboard-hide animation", async () => {
+  await using ui = await openPopover();
+  await act(async () => ui.emit(screens));
+  await ui.press("Studio");
+  await ui.press("Close display options");
+  await act(async () => ui.share(sharing));
+  // A wide, short picture leaves the bottom row clear of the Dock.
+  await act(async () =>
+    ui.emitViewport({
+      ...viewport,
+      picture: { width: 900, height: 200 },
+      fitted: { width: 390, height: 87 },
+      zoom: 1,
+      isFit: true,
+    }),
+  );
+  const pictureBottom = () => {
+    const picture = ui.container.querySelector('[role="img"]')!.parentElement!;
+    return (
+      Number.parseFloat(picture.style.top || "0") + Number.parseFloat(picture.style.height || "0")
+    );
+  };
+  const paintedBottom = () => {
+    const controls = ui.controls()!;
+    const ride = Number.parseFloat(
+      /translateY\((-?[\d.]+)px\)/.exec(controls.style.transform)?.[1] ?? "0",
+    );
+    return (
+      Number.parseFloat(controls.style.top || "0") +
+      ride +
+      Number.parseFloat(controls.style.maxHeight || "0")
+    );
+  };
+
+  // The IME is up: the row rides it and the picture ends above the row.
+  keyboard.visible = true;
+  keyboard.height = 300;
+  environment.keyboardLift = -300;
+  await ui.rerender();
+  const raised = pictureBottom();
+  expect(raised).toBeLessThanOrEqual(paintedBottom() - 8 + 0.001);
+
+  // Hide starts: the height is already 0 while the rail is still lifted. The
+  // picture keeps the lifted reservation instead of extending under it.
+  keyboard.visible = false;
+  keyboard.height = 0;
+  environment.keyboardReserved = 300;
+  await ui.rerender();
+  expect(pictureBottom()).toBe(raised);
+  expect(pictureBottom()).toBeLessThanOrEqual(paintedBottom() - 8 + 0.001);
+
+  // The hide settles: the lift and the reservation reach the resting row.
+  environment.keyboardReserved = null;
+  environment.keyboardLift = 0;
+  await ui.rerender();
+  expect(pictureBottom()).toBeGreaterThan(raised);
+  expect(pictureBottom()).toBeLessThanOrEqual(paintedBottom() - 8 + 0.001);
 });
 
 it("holds the switch through a pinch, from either base", async () => {
@@ -2340,7 +2403,7 @@ it("sends each key row usage through the HID key path and never asks for control
   expect(native.requestRouteControl).not.toHaveBeenCalled();
 });
 
-it("draws the real capsule in the anchored column with Keyboard, Input mode and Stop reachable", async () => {
+it("draws the real capsule in the anchored rail with Keyboard, Input mode and Stop reachable", async () => {
   await using ui = await openPopover({
     window: { width: 844, height: 390 },
     insets: { top: 0, bottom: 0, left: 0, right: 0 },
@@ -2356,13 +2419,13 @@ it("draws the real capsule in the anchored column with Keyboard, Input mode and 
     await ui.rerender();
 
     const controls = ui.controls()!;
-    // The horizontal rail on the native top edge (iPad-width pane on iOS),
-    // clear of the IME below.
+    // The horizontal rail on the native bottom edge (an iPhone-width pane on
+    // iOS keeps the thumb row), clear of the IME below.
     expect({
       x: controls.style.left,
       y: controls.style.top,
       width: controls.style.width,
-    }).toEqual({ x: "242px", y: "8px", width: "360px" });
+    }).toEqual({ x: "242px", y: "32px", width: "360px" });
     expect(
       Number.parseFloat(controls.style.top) + Number.parseFloat(controls.style.maxHeight),
     ).toBeLessThanOrEqual(390 - 290);

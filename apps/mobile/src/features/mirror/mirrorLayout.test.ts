@@ -803,7 +803,8 @@ describe("compact control rail", () => {
     });
     const rail = deriveControlRail(input);
     // The bottom band sits on the Dock zone here, so the fixed right column
-    // takes over instead of drawing over it.
+    // takes over instead of drawing over it. The docked rail reserves its
+    // edge; the picture keeps the rest.
     expect(rail).toEqual({
       kind: "rail",
       slot: "right",
@@ -924,7 +925,7 @@ describe("compact control rail", () => {
     });
   });
 
-  test("at Fill the rail yields to the fixed column when the Dock moves under it", () => {
+  test("at Fill the Dock vetoes the row for the right column; at fit the bottom row stands", () => {
     // At full cover the Dock zone moves under the bottom band with the
     // picture, so the fixed right column takes over instead of drawing over
     // it; at fit the bottom row stands.
@@ -989,7 +990,8 @@ describe("compact control rail", () => {
       pane: { x: 0, y: 20, width: 320, height: 548 },
       capsule: { height: 168, width: 288 },
     });
-    // The horizontal rail is docked: the wrapped capsule still holds the row.
+    // The picture's Dock reaches the row, so the fixed column holds the
+    // wrapped capsule instead.
     expect(deriveControlRail(input)).toEqual({
       kind: "rail",
       slot: "right",

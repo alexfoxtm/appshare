@@ -30,6 +30,12 @@ export function useMirrorKeyboard(safeBottom = 0) {
   const [height, setHeight] = useState(() =>
     KeyboardController.isVisible() ? Math.max(0, KeyboardController.state().height) : 0,
   );
+  /**
+   * The height the chrome keeps reserved while the lift animates home. A hide
+   * drops `height` to 0 at once, but the native-driven lift is still up until
+   * its did event, so only a settle (or a new show) releases the reservation.
+   */
+  const [reservedHeight, setReservedHeight] = useState(height);
   const lift = useRef(
     new Animated.Value(
       keyboardLiftFor(
@@ -67,6 +73,11 @@ export function useMirrorKeyboard(safeBottom = 0) {
         lift.setValue(toValue);
       }
       setHeight(result.state.height);
+      // A hide keeps the old reservation until its did settles; a show (or a
+      // settle) is already at its final height.
+      setReservedHeight((current) =>
+        decision.type === "settle" || decision.height > 0 ? decision.height : current,
+      );
     };
     const subscriptions = [
       KeyboardEvents.addListener("keyboardWillShow", ({ height, duration }) =>
@@ -87,5 +98,5 @@ export function useMirrorKeyboard(safeBottom = 0) {
     };
   }, [lift]);
 
-  return { height, lift };
+  return { height, lift, reservedHeight };
 }

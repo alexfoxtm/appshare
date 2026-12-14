@@ -82,6 +82,7 @@ import {
   deriveControlRail,
   deriveMirrorLayout,
   derivePopoverSlot,
+  deriveRailContent,
   isDeckPanelReachable,
   type MirrorRect,
 } from "./mirrorLayout.ts";
@@ -198,8 +199,13 @@ export function MirrorStage(props: {
   const { width, height, fontScale } = useWindowDimensions();
   const { mirrorFrameRate } = useAppearancePreferences();
   const insets = useSafeAreaInsets();
-  // One accepted keyboard state feeds the layout and the drawn lift together.
-  const { height: keyboardHeight, lift: keyboardLift } = useMirrorKeyboard(insets.bottom);
+  // One accepted keyboard state feeds the layout and the drawn lift together;
+  // the reserved height holds the lifted slot until the hide settles.
+  const {
+    height: keyboardHeight,
+    lift: keyboardLift,
+    reservedHeight: keyboardReservedHeight,
+  } = useMirrorKeyboard(insets.bottom);
   // A zero-height keyboard (hardware keyboard, empty accessory bar) needs no
   // rail pinned and blocks no tuck, so the accepted height is the visibility.
   const keyboardVisible = keyboardHeight > 0;
@@ -476,9 +482,14 @@ export function MirrorStage(props: {
     zoom: zoom.scale,
     capsule: { height: capsuleHeight, width: Math.min(360, toolbarMaxWidth), columnHeight },
     inputDeck: trackpadDeck,
-    // The iPad's home indicator owns the bottom; phone panes keep the thumb
-    // row, and Android keeps the bottom its IME lift already handles.
-    horizontalEdge: Platform.OS === "ios" && width >= 600 ? ("top" as const) : ("bottom" as const),
+    // A tablet keeps 600 pt on its short side in both orientations, so the
+    // edge never flips on rotation: iPad takes the top (the home indicator
+    // owns the bottom), while phone panes keep the thumb row. Android keeps
+    // the bottom its IME lift already handles.
+    horizontalEdge:
+      Platform.OS === "ios" && Math.min(width, height) >= 600
+        ? ("top" as const)
+        : ("bottom" as const),
     // iOS accepts 44, which fits strips where Android's 48 dp minimum cannot.
     tuckSize: Platform.OS === "android" ? 48 : 44,
   };
@@ -491,6 +502,18 @@ export function MirrorStage(props: {
     settledRail.slot === "bottom" &&
     baseRail.kind === "rail" &&
     baseRail.slot === "bottom";
+  // While the bottom row rides the IME the painted rail is `base + lift`. A
+  // hide drops the height to 0 at once, so the picture keeps the lifted
+  // reservation (the lift the hide started from) until its did settles: it must
+  // never extend under a rail that is still on its way down.
+  const reservedLift =
+    keyboardReservedHeight > 0
+      ? Math.min(0, -(keyboardReservedHeight - Math.max(0, insets.bottom)))
+      : 0;
+  const reservationRail =
+    ridesKeyboard && reservedLift < 0
+      ? { ...baseRail, rect: { ...baseRail.rect, y: baseRail.rect.y + reservedLift } }
+      : settledRail;
   // In a tuck only the handle draws at rest; the full row is an explicit press.
   const tucked = settledRail.kind === "tuck";
   // A tuck never draws a bottom row over the Dock: the full controls open as a
@@ -604,22 +627,12 @@ export function MirrorStage(props: {
   // on the far screen from the rail. The laptop/tabletop deck owns its own
   // layout and a tucked handle is not a rail, so both are left alone.
   const railContent: MirrorRect = (() => {
-    const p = layout.pictureRect;
-    if (!showCapsule || layout.capsule.mode !== "floating" || settledRail.kind !== "rail") {
-      return p;
-    }
-    const r = settledRail.rect;
-    if (settledRail.slot === "right") {
-      const crease = hinge !== null && hinge.orientation === "vertical" ? hinge.rect.x : r.x;
-      const right = Math.min(p.x + p.width, Math.max(p.x, Math.min(r.x, crease) - 8));
-      return { ...p, width: Math.max(0, right - p.x) };
-    }
-    if (settledRail.slot === "top") {
-      const top = Math.max(p.y, Math.min(p.y + p.height, r.y + r.height + 8));
-      return { ...p, y: top, height: Math.max(0, p.y + p.height - top) };
-    }
-    const bottom = Math.min(p.y + p.height, Math.max(p.y, r.y - 8));
-    return { ...p, height: Math.max(0, bottom - p.y) };
+    if (!showCapsule || layout.capsule.mode !== "floating") return layout.pictureRect;
+    return deriveRailContent(
+      layout.pictureRect,
+      reservationRail,
+      hinge !== null && hinge.orientation === "vertical" ? hinge.rect.x : null,
+    );
   })();
   /**
    * One gate for the switch's enabled state and every press: a picture that
