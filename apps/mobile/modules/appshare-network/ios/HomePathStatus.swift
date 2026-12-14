@@ -153,7 +153,10 @@ enum HomePathStatus {
                 if let peer = observation.peerAddress { out["peerAddress"] = peer }
             }
             if !stale, let sample = observation.sample {
-                let age = max((nowNanos &- sample.sampledAtNanos) / 1_000_000, record.lastAgeMs)
+                // Clamp like Kotlin: a sample timestamped after the read
+                // clock is age 0, never a wrapped huge value that sticks.
+                let elapsed = nowNanos >= sample.sampledAtNanos ? nowNanos - sample.sampledAtNanos : 0
+                let age = max(elapsed / 1_000_000, record.lastAgeMs)
                 record.lastAgeMs = age
                 active = record
                 out["rttMs"] = sample.rttMs
