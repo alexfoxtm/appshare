@@ -1,5 +1,8 @@
 package expo.modules.appsharemirror
 
+import kotlin.math.abs
+import kotlin.math.hypot
+
 /**
  * One two-finger pinch's arithmetic, kept pure so a sample sequence is
  * testable without a device. The view owns classification, the picture and
@@ -57,6 +60,65 @@ internal class MirrorPinchStroke(
     lastSpacing = spacing
     lastMid = mid
     return true
+  }
+}
+
+/**
+ * The two-finger classification of one stroke (§4.4): the fingers are a pinch
+ * when their spacing changes, and the Mac's scroll when their midpoint moves.
+ *
+ * The first sample past the slop is the noisiest one there is - both deltas
+ * are barely over the threshold - so a sample where neither signal clearly
+ * dominates leaves the stroke undecided instead of locking the wrong way for
+ * the rest of it (the stroke is decided once, and a wrongly classified pinch
+ * can never zoom again). An ambiguous stroke still decides after
+ * [AMBIGUITY_TRAVEL] slops of travel, on the larger signal, so it can never
+ * stay dead. Once decided, [mode] never changes.
+ */
+internal class MirrorTwoFingerGesture(private val slop: Double, private val pinchEnabled: Boolean) {
+  enum class Mode { UNDECIDED, PINCH, SCROLL }
+
+  private var baselineSpacing = 0.0
+  private var baselineMid = MirrorGeometry.Point.ZERO
+
+  var mode = Mode.UNDECIDED
+    private set
+
+  /** Fingers landed or re-landed: the next decision is measured from here. */
+  fun rebaseline(spacing: Double, mid: MirrorGeometry.Point) {
+    baselineSpacing = spacing
+    baselineMid = mid
+  }
+
+  /** One move sample; the mode is final once it leaves [Mode.UNDECIDED]. */
+  fun sample(spacing: Double, mid: MirrorGeometry.Point): Mode {
+    if (mode != Mode.UNDECIDED) return mode
+    val moved = hypot(mid.x - baselineMid.x, mid.y - baselineMid.y)
+    val spread = abs(spacing - baselineSpacing)
+    // Wait for deliberate movement: a zero-motion first move must not lock
+    // the stroke into scroll and let a later pinch send input.
+    if (moved <= slop && spread <= slop) return mode
+    if (!pinchEnabled) {
+      mode = Mode.SCROLL
+      return mode
+    }
+    mode = when {
+      spread > moved * DOMINANCE -> Mode.PINCH
+      moved > spread * DOMINANCE -> Mode.SCROLL
+      // Ambiguous: give the gesture a few more samples to declare itself.
+      maxOf(moved, spread) < slop * AMBIGUITY_TRAVEL -> Mode.UNDECIDED
+      // Ties stay the Mac's scroll, as before.
+      spread > moved -> Mode.PINCH
+      else -> Mode.SCROLL
+    }
+    return mode
+  }
+
+  companion object {
+    /** How far one signal must lead the other before one sample decides. */
+    const val DOMINANCE = 1.25
+    /** Slops of travel after which an ambiguous stroke must decide anyway. */
+    const val AMBIGUITY_TRAVEL = 3.0
   }
 }
 
