@@ -341,14 +341,12 @@ export function MirrorStage(props: {
     session.connection?.phase === "closed" && !retrying
       ? (session.connection.reason ?? "closed")
       : null;
-  const shareReason =
-    session.share?.phase === "ended" ? (session.share.reason ?? "ended") : null;
+  const shareReason = session.share?.phase === "ended" ? (session.share.reason ?? "ended") : null;
   // A share that ended on the lock screen recovers the same way a closed one
   // does: the Mac holds no session for Retry to join until it is unlocked.
   const recovery =
     !foreignMac && !session.displaced
-      ? (macRecoveryReason(closedReason) ??
-        (shareReason === "macLocked" ? "macLocked" : null))
+      ? (macRecoveryReason(closedReason) ?? (shareReason === "macLocked" ? "macLocked" : null))
       : null;
   // One next step under the title for closes that name one; foreign routes
   // get their own action line instead, and recovery keeps its own hint.
@@ -691,9 +689,12 @@ export function MirrorStage(props: {
 
   // One read of the state already on this route. Saved Macs and discovery are
   // not mounted here, so they stay null instead of being probed; the Local
-  // Network answer is the existing getter, never a request for access.
+  // Network answer is the existing getter, never a request for access. A
+  // native retry in flight is not a terminal problem: its own Reconnecting
+  // line is the honest state, and a diagnosis would replace it with a cause
+  // the retry is already handling.
   const problem =
-    session.loading || foreignMac || session.displaced === true
+    session.loading || retrying || foreignMac || session.displaced === true
       ? null
       : classifyMirrorProblem({
           connection: session.connection,
@@ -1682,6 +1683,7 @@ export function MirrorStage(props: {
             recovery={recovery}
             topInset={insets.top}
             problem={problem}
+            retrying={retrying}
             canRetry={!actionable}
             onOpenDisplay={showChrome && panelReachable ? onOpenDisplay : undefined}
             onRetry={session.reload}
@@ -1802,6 +1804,8 @@ function InactiveMirrorPanel(props: {
   readonly topInset: number;
   /** Guided diagnosis for the same state, or null when nothing is provable. */
   readonly problem: MirrorProblem | null;
+  /** Native owns the retry: its Reconnecting line admits no competing action. */
+  readonly retrying: boolean;
   /** Whether a retry can actually run: no live owner holds the connection. */
   readonly canRetry: boolean;
   /** The stage's Display card, when this state can actually open it. */
@@ -1816,6 +1820,7 @@ function InactiveMirrorPanel(props: {
   const retry =
     !props.foreignMac &&
     !props.loading &&
+    !props.retrying &&
     (problem !== null
       ? problem.action === "retry" && props.canRetry
       : props.error !== null || props.closedReason !== null);
@@ -1874,9 +1879,7 @@ function InactiveMirrorPanel(props: {
             : gt`Sign in to your account on the Mac, then try connecting again.`}
         </AppText>
       ) : props.guidance !== null ? (
-        <AppText className="text-center text-sm text-foreground-muted">
-          {props.guidance}
-        </AppText>
+        <AppText className="text-center text-sm text-foreground-muted">{props.guidance}</AppText>
       ) : null}
       {/* Loading always offers an exit: leaving never waits on hung getters,
           and the removal guard confirms owned sessions while letting foreign,

@@ -6,10 +6,7 @@
 
 import { describe, expect, test } from "vite-plus/test";
 
-import type {
-  ConnectionState,
-  Sources,
-} from "../../../modules/appshare-mirror/src/index.ts";
+import type { ConnectionState, Sources } from "../../../modules/appshare-mirror/src/index.ts";
 import { describeCloseReason } from "./mirrorCopy.ts";
 import {
   mirrorStatusModel,
@@ -114,13 +111,29 @@ describe("mirrorStatusModel", () => {
         sources: null,
       }).title,
     ).toBe("Connecting to the Mac…");
-    expect(
-      mirrorStatusModel({
-        ...base,
-        connection: { phase: "reconnecting", macId: MAC, attempt: 2 },
-        sources: null,
-      }).title,
-    ).toBe("Waiting for the Mac to share…");
+    // A native retry owns the line: neither a missing publication nor a held
+    // one (empty or locked) may turn it into a Mac-side waiting cause.
+    for (const sources of [
+      null,
+      emptyCatalog,
+      { ...emptyCatalog, unavailable: "macLocked" as const },
+    ]) {
+      expect(
+        mirrorStatusModel({
+          ...base,
+          connection: { phase: "reconnecting", macId: MAC, attempt: 2 },
+          sources,
+        }).title,
+      ).toBe("Reconnecting… (attempt 2)");
+      expect(
+        mirrorStatusModel({
+          ...base,
+          connection: { phase: "closed", macId: MAC, reason: "networkLost", willRetry: true },
+          closedReason: "Lost the connection to the Mac.",
+          sources,
+        }).title,
+      ).toBe("Reconnecting…");
+    }
     expect(mirrorStatusModel(base).title).toBe("Waiting for the Mac to share…");
     // An admitted start is in flight, not a wait, so it never takes the cause.
     expect(
