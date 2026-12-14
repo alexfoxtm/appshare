@@ -206,6 +206,21 @@ enum LANBrowseSeam {
         isWifiOrWired(typeName) ? typeName : nil
     }
 
+    /// Whether a Home LAN browse is terminally exhausted: the platform can
+    /// never yield a lease until the browse is restarted (Android's
+    /// Browse.exhausted()). An empty-but-live browse is not exhausted and
+    /// still deserves its window. `pathChecked` is false before the first
+    /// NWPath update; `hasWifi`/`hasEthernet` are that path's available
+    /// interface kinds, so Wi-Fi off with cellular active is exhausted while
+    /// wired-only stays live. A denied or failed browse is terminal even when
+    /// the path still looks usable.
+    static func browseExhausted(browserFailed: Bool, policyDenied: Bool,
+                                pathChecked: Bool, hasWifi: Bool, hasEthernet: Bool) -> Bool {
+        if policyDenied || browserFailed { return true }
+        guard pathChecked else { return false }
+        return !hasWifi && !hasEthernet
+    }
+
     /// Door over a raw entry list: preserves occurrence counts, so a
     /// case-variant p/P pair rejects even when a Map would keep both keys
     /// visible. NUL in any key/value rejects. An empty list is an
