@@ -57,6 +57,9 @@ const mocks = vi.hoisted(() => {
     keepAwakeDeactivate: vi.fn(async (_tag: string) => {}),
     surface: undefined as undefined | { onStatus: (event: { nativeEvent: unknown }) => void },
     surfaceProps: undefined as undefined | Record<string, unknown>,
+    measure: undefined as
+      | undefined
+      | ((callback: (x: number, y: number, width: number, height: number) => void) => void),
   };
 });
 
@@ -66,7 +69,7 @@ vi.mock("expo-keep-awake", () => ({
 }));
 
 vi.mock("react-native", async () => {
-  const { createElement } = await import("react");
+  const { createElement, forwardRef, useImperativeHandle } = await import("react");
   // React Native style props are arrays of objects; react-dom needs one plain
   // CSS object.
   const css = (style: unknown) =>
@@ -107,19 +110,31 @@ vi.mock("react-native", async () => {
         typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
       ),
     StyleSheet: { absoluteFill: {}, create: (styles: unknown) => styles },
-    View: (props: {
-      children?: unknown;
-      style?: unknown;
-      onStartShouldSetResponder?: () => boolean;
-    }) =>
-      createElement(
-        "div",
-        {
-          "data-cover": props.onStartShouldSetResponder ? "true" : undefined,
-          style: css(props.style) as never,
+    View: forwardRef(
+      (
+        props: {
+          children?: unknown;
+          style?: unknown;
+          onStartShouldSetResponder?: () => boolean;
         },
-        props.children as never,
-      ),
+        ref,
+      ) => {
+        // The route measures its content rect; the host only renders there.
+        useImperativeHandle(ref, () => ({
+          measureInWindow: (
+            callback: (x: number, y: number, width: number, height: number) => void,
+          ) => mocks.measure?.(callback),
+        }));
+        return createElement(
+          "div",
+          {
+            "data-cover": props.onStartShouldSetResponder ? "true" : undefined,
+            style: css(props.style) as never,
+          },
+          props.children as never,
+        );
+      },
+    ),
   };
 });
 
@@ -241,6 +256,7 @@ vi.mock("../connection/terminalSelection", () => ({
 }));
 
 import { TERMINAL_KEEP_AWAKE_TAG } from "./terminalKeepAwake";
+import { HomeTerminalHost } from "./HomeTerminalHost";
 import { HomeTerminalRouteScreen } from "./HomeTerminalRouteScreen";
 
 /** The owner the mounted native surface was last rendered with. */
@@ -263,8 +279,16 @@ function setup() {
     name: "HomeTerminal",
     params: { selection: mocks.selection },
   };
+  // The app root: the native Terminal host below the navigator, the route above.
   const render = (next = route) =>
-    act(() => root.render(<HomeTerminalRouteScreen route={next as never} />));
+    act(() =>
+      root.render(
+        <>
+          <HomeTerminalHost />
+          <HomeTerminalRouteScreen route={next as never} />
+        </>,
+      ),
+    );
   render();
   return {
     container,
@@ -318,8 +342,9 @@ function setup() {
       render(next as never);
       await settle();
     },
-    async press(label: string) {
-      const button = container.querySelector(`[aria-label="${label}"]`);
+    async press(label: string, options: { readonly last?: boolean } = {}) {
+      const buttons = container.querySelectorAll(`[aria-label="${label}"]`);
+      const button = options.last ? buttons[buttons.length - 1] : buttons[0];
       if (!(button instanceof HTMLElement)) throw new Error(`missing ${label}`);
       act(() => button.click());
       await settle();
@@ -348,6 +373,7 @@ function reset() {
   mocks.keepAwakeDeactivate.mockClear();
   mocks.surface = undefined;
   mocks.surfaceProps = undefined;
+  mocks.measure = (callback) => callback(6, 100, 320, 480);
 }
 
 it("keeps the same owner across a short background and only covers it", async () => {
@@ -594,20 +620,29 @@ it("a reopen acquires once more for its own owner", async () => {
   }
 });
 
-it("keeps the owner and the native surface mounted across a navigation blur", async () => {
+it("keeps the same native attachment mounted while another screen covers the route", async () => {
   reset();
   const screen = setup();
   try {
     await screen.start();
     await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const surface = screen.container.querySelector(
+      `[data-terminal-surface="${mocks.selection.owner}"]`,
+    );
+    expect(surface).not.toBeNull();
     await screen.blur();
-    // Another screen covering the route is not an exit: no cancel, no
-    // navigation, and the native attachment stays mounted.
+    // A cover is not an exit: no cancel, no navigation, and the exact same
+    // native surface node survives (a remount is what would wipe it).
     expect(mocks.cancel).not.toHaveBeenCalled();
     expect(mocks.goBack).not.toHaveBeenCalled();
     expect(
       screen.container.querySelector(`[data-terminal-surface="${mocks.selection.owner}"]`),
-    ).not.toBeNull();
+    ).toBe(surface);
+    expect(mocks.surfaceProps?.viewerActive).toBe(false);
+    expect(mocks.surfaceProps?.selection).toBe(mocks.selection);
+    // No key path is exposed while the viewer is gated.
+    expect(screen.container.querySelector('[aria-label="Show keyboard"]')).toBeNull();
+    expect(mocks.sendKey).not.toHaveBeenCalled();
   } finally {
     await screen.dispose();
   }
@@ -680,6 +715,13 @@ it("refuses a different Mac while the first Terminal is hidden", async () => {
     expect(
       screen.container.querySelector(`[data-terminal-surface="${mocks.selection.owner}"]`),
     ).not.toBeNull();
+    // Back on the refusal restores the owner this route holds instead of
+    // popping the one running Terminal.
+    await screen.press("Back", { last: true });
+    expect(mocks.goBack).not.toHaveBeenCalled();
+    expect(mocks.cancel).not.toHaveBeenCalled();
+    expect(screen.container.textContent).not.toContain("Another Terminal is still running.");
+    expect(surfaceOwner()).toBe(mocks.selection.owner);
   } finally {
     await screen.dispose();
   }
