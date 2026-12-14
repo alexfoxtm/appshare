@@ -98,6 +98,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var strokeLease: MirrorControlLease? = null
   private var rightDown: Pair<MirrorGeometry.Point, MirrorControlLease>? = null
   private var installedKeyboard: ((Boolean) -> Unit)? = null
+  private var installedControlKey: ((Int) -> Unit)? = null
   /** The live IME editor and the keys it holds down, each bound to its lease. */
   private var editor: MirrorControlInputConnection? = null
   /** Bumped whenever the live editor retires: queued work of an older one is dropped. */
@@ -182,6 +183,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val keyboard: (Boolean) -> Unit = { visible -> if (visible) showKeyboard() else hideKeyboard() }
     installedKeyboard = keyboard
     session.onControlKeyboard = keyboard
+    val controlKey: (Int) -> Unit = { usage -> sendHIDKey(usage) }
+    installedControlKey = controlKey
+    session.onControlKey = controlKey
     val inputMode: (String) -> Unit = { mode -> applyInputMode(mode) }
     installedInputMode = inputMode
     session.onControlInputMode = inputMode
@@ -210,12 +214,14 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     // before this view drops its callback, and only when it is still ours.
     hideKeyboard()
     if (session.onControlKeyboard === installedKeyboard) session.onControlKeyboard = null
+    if (session.onControlKey === installedControlKey) session.onControlKey = null
     if (session.onControlInputMode === installedInputMode) session.onControlInputMode = null
     installedFirstFrame = null
     installedSizeChanged = null
     installedShareEnded = null
     installedPointerRelease = null
     installedKeyboard = null
+    installedControlKey = null
     installedInputMode = null
   }
 
@@ -1588,6 +1594,19 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val active = lease ?: currentLease() ?: return
     if (!current() || !presentationCurrent()) return
     session.sendControlKeyTap(usage, active, current)
+  }
+
+  /**
+   * One HID key tap through the control key path: the same lease, presentation
+   * check and wire event a hardware key uses. False when no live lease owns
+   * this view or the usage is outside the key row's fixed set. It never asks
+   * the Mac for control.
+   */
+  internal fun sendHIDKey(usage: Int): Boolean {
+    if (!MirrorHid.isKeyRowUsage(usage)) return false
+    val lease = currentLease() ?: return false
+    tapControlKey(usage, lease)
+    return true
   }
 
   internal fun tapControlKeys(

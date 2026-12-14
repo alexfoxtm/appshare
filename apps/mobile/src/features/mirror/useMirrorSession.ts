@@ -15,6 +15,7 @@ import {
   getOptionalAppShareMirrorView,
   isMirrorError,
   isMirrorInputModeAvailable,
+  isMirrorKeyRowAvailable,
   isRouteControlAvailable,
   type ConnectionState,
   type ControlState,
@@ -28,6 +29,7 @@ import {
 import type { ViewIntent } from "../connection/savedMacs";
 import { isConnectionActionable, shouldInvalidatePending } from "./mirrorGuards.ts";
 import { describeCloseReason, describeMirrorError, macRecoveryReason } from "./mirrorCopy.ts";
+import { isMirrorKeyUsage, mirrorKeyRowState } from "./mirrorKeys.ts";
 import {
   INITIAL_INPUT_MODE_STATE,
   beginInputModeChange,
@@ -96,6 +98,15 @@ export type MirrorControlSnapshot = {
     readonly pending: boolean;
     readonly canSelect: boolean;
     readonly select: (mode: MirrorInputMode) => Promise<string | null>;
+  } | null;
+  /**
+   * The compact key row's send path, or null when it must not exist: no
+   * active control grant, no native HID tap path, or no presentation to bind
+   * a tap to. A tap never asks the Mac for control.
+   */
+  readonly keys: {
+    readonly disabled: boolean;
+    readonly send: (usage: number) => Promise<string | null>;
   } | null;
 };
 
@@ -1958,6 +1969,34 @@ export function useMirrorSession(
     [commitInputModeState, isControlTargetCurrent],
   );
 
+  /**
+   * Send one HID key tap for the exact active grant. The guards are the
+   * keyboard's: the drawn presentation must still be current, the usage must
+   * be one of the row's fixed set, and nothing is sent while a stop owns the
+   * surface. This never asks the Mac for control.
+   */
+  const sendControlKey = useCallback(
+    async (presentation: ControlPresentation, usage: number): Promise<string | null> => {
+      if (controlAttemptRef.current?.kind === "stop") return null;
+      if (presentation.consent !== "active") return null;
+      if (!isControlRevision(presentation.revision)) return null;
+      if (!isMirrorKeyUsage(usage)) return null;
+      if (!isControlTargetCurrent(presentation, false)) return null;
+      try {
+        await getAppShareMirror().sendRouteKey?.(
+          presentation.owner,
+          presentation.focus,
+          usage,
+          presentation.revision,
+        );
+        return null;
+      } catch (value) {
+        return toMessage(value);
+      }
+    },
+    [isControlTargetCurrent],
+  );
+
   const renderedFocus = routeFocusRef.current;
   const shownSources = snapshot.sources;
   const controlConsent = shownSources?.screen.controlState;
@@ -2051,6 +2090,14 @@ export function useMirrorSession(
       controlPhase === "active" &&
       snapshot.share?.phase === "sharing" &&
       snapshot.share.target === "screen",
+  });
+
+  const keyRow = mirrorKeyRowState({
+    consent: controlConsent,
+    nativePath: isMirrorKeyRowAvailable(),
+    acting,
+    disconnecting,
+    controlStopping: controlAttemptRef.current?.kind === "stop",
   });
 
   const selectDisplay = async (
@@ -2182,6 +2229,13 @@ export function useMirrorSession(
               pending: inputMode.pending,
               canSelect: inputMode.canSelect,
               select: (mode) => selectControlInputMode(controlPresentation, mode),
+            },
+      keys:
+        keyRow === null || controlPresentation === null
+          ? null
+          : {
+              disabled: keyRow.disabled,
+              send: (usage) => sendControlKey(controlPresentation, usage),
             },
     } satisfies MirrorControlSnapshot,
   };

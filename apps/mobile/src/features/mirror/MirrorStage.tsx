@@ -359,6 +359,22 @@ export function MirrorStage(props: {
           },
         }
       : undefined;
+  // The compact key row lives in the Display card: it exists only on a live
+  // control grant with the native HID tap path, and each press is fenced
+  // again by the session's send path before anything reaches the Mac.
+  const keyControl = session.control.keys;
+  const keyRow =
+    keyControl === null
+      ? undefined
+      : {
+          disabled: keyControl.disabled,
+          onPress: (usage: number) => {
+            if (!props.isRouteActive()) return;
+            void keyControl.send(usage).then((message) => {
+              if (message !== null) setNotice(message);
+            });
+          },
+        };
   const toolbarMaxWidth =
     layout.capsule.mode === "docked" && layout.deck !== null
       ? Math.max(0, Math.min(layout.capsule.maxWidth, layout.deck.controlsRect.width))
@@ -1227,6 +1243,7 @@ export function MirrorStage(props: {
               canSelectSpaces={canSelectSpaces && !session.acting && !session.disconnecting}
               spacesOwnership={spacesOwnership}
               onSelectSpace={props.onSelectSpace}
+              keys={keyRow}
               onShareScreen={(displayId, label) => {
                 if (session.acting || session.disconnecting) return;
                 if (!canDispatch()) return;

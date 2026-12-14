@@ -2,6 +2,7 @@ package expo.modules.appsharemirror
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -95,6 +96,19 @@ class MirrorControlProtocolTest {
 
     val text = json(MirrorControlEvent.Text("Aé🙂").payload(scope))
     assertEquals("Aé🙂", text.getJSONObject("text").getString("_0"))
+  }
+
+  @Test
+  fun theKeyRowAdmitsOnlyItsFixedUsages() {
+    val row = listOf(
+      MirrorHid.RETURN, MirrorHid.ESCAPE, MirrorHid.TAB,
+      MirrorHid.RIGHT, MirrorHid.LEFT, MirrorHid.DOWN, MirrorHid.UP,
+    )
+    for (usage in row) assertTrue(MirrorHid.isKeyRowUsage(usage))
+    // Nothing outside the row rides the HID path: no arbitrary usages.
+    for (usage in listOf(0, 4, MirrorHid.BACKSPACE, MirrorHid.DELETE_FORWARD, 78, 83, 255)) {
+      assertFalse(MirrorHid.isKeyRowUsage(usage))
+    }
   }
 
   @Test

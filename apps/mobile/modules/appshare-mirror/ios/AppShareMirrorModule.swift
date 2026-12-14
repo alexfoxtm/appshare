@@ -364,6 +364,30 @@ public final class AppShareMirrorModule: Module {
       }
     }
 
+    AsyncFunction("sendRouteKey") {
+      (owner: String, focusId: String, hidUsage: Double, revision: String, promise: Promise) in
+      let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }
+      let requested = Self.lifecycle.admission(for: self.ownerID)
+      Task { @MainActor in
+        do {
+          _ = try self.routeAdmission(requested)
+          guard let focus, focus.isActive else { throw MirrorModuleError.cancelled }
+          // The wire carries a USB HID usage; only a whole number in the
+          // row's fixed set reaches the stroke (checked again natively).
+          guard hidUsage > 0, hidUsage <= 255, hidUsage.rounded() == hidUsage else {
+            throw MirrorModuleError.notOffered
+          }
+          try self.session.sendKey(
+            owner: owner, focus: focus, hidUsage: UInt32(hidUsage), revision: revision)
+          promise.resolve()
+        } catch let error as MirrorModuleError {
+          promise.reject(error.code, error.message)
+        } catch {
+          promise.reject("timeout", MirrorModuleError.timeout.message)
+        }
+      }
+    }
+
     AsyncFunction("setRouteInputMode") {
       (owner: String, focusId: String, mode: String, revision: String, promise: Promise) in
       let focus = self.routeFocus.withLock { $0?.id == focusId ? $0 : nil }

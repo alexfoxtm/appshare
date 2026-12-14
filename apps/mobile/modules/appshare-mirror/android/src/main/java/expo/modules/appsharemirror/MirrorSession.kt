@@ -322,6 +322,8 @@ class MirrorSession internal constructor(
   /** The lease that editor claimed under: a replacement grant never inherits it. */
   private var controlKeyboardResponderLease: MirrorControlLease? = null
   var onControlKeyboard: ((Boolean) -> Unit)? = null
+  /** One HID key tap admitted for the live grant; the view resolves its lease. */
+  var onControlKey: ((Int) -> Unit)? = null
   /**
    * The effective input mode changed (selection, grant loss, window swap).
    * The view applies it on the main thread and cancels any stroke it owns.
@@ -1647,6 +1649,27 @@ class MirrorSession internal constructor(
       onControlKeyboard?.invoke(visible)
       publishControlSourcesLocked()
     }
+  }
+
+  /**
+   * Send one HID key tap for this exact owner, focus and revision. The guards
+   * are the keyboard's, and the view resolves the current lease again before
+   * writing the pair. This never asks the Mac for control.
+   */
+  internal suspend fun sendControlKeyRoute(
+    owner: String, focus: MirrorModuleLifetime.RouteFocus, usage: Int, revision: String,
+  ) {
+    val send = shareMutex.withLock {
+      requireRouteShareLocked(RouteShare(owner, focus))
+      requireSelectedHomeLocked()
+      requireControlRevisionLocked(revision)
+      requireControlFocusLocked(focus)
+      val lease = publishedLease ?: throw error("notOffered")
+      if (!leaseCurrentLocked(lease)) throw error("notOffered")
+      if (!MirrorHid.isKeyRowUsage(usage)) throw error("notOffered")
+      onControlKey ?: throw error("notOffered")
+    }
+    send(usage)
   }
 
   /**

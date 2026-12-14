@@ -140,6 +140,17 @@ export type AppShareMirrorModule = {
     revision: string,
   ) => Promise<void>;
   /**
+   * Send one HID key tap (down then up) on the exact active grant. The usage
+   * is one of the compact key row's fixed set; the Mac translates it. Never
+   * asks for control. Absent from native builds without the key row.
+   */
+  sendRouteKey?: (
+    owner: string,
+    focus: string,
+    hidUsage: number,
+    revision: string,
+  ) => Promise<void>;
+  /**
    * Select the input mode for this exact owner, focus and revision. Never
    * grants control: the resolved snapshot says what is effective. Absent
    * from native builds without the capability.
@@ -281,6 +292,8 @@ export function getAppShareMirror(): AppShareMirrorModule {
       invoke("stopRouteControl", [owner, focus, revision]),
     setRouteKeyboard: (owner, focus, visible, revision) =>
       invoke("setRouteKeyboard", [owner, focus, visible, revision]),
+    sendRouteKey: (owner, focus, hidUsage, revision) =>
+      invoke("sendRouteKey", [owner, focus, hidUsage, revision]),
     setRouteInputMode: (owner, focus, mode, revision) =>
       invoke("setRouteInputMode", [owner, focus, mode, revision]),
     getConnectionState: () => invoke("getConnectionState"),
@@ -361,6 +374,18 @@ export function isRouteControlAvailable(): boolean {
 export function isMirrorInputModeAvailable(): boolean {
   try {
     return typeof optionalNativeModule()?.setRouteInputMode === "function";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether this native build implements the compact key row's HID taps; false
+ * hides the row entirely. The live control grant is a separate gate.
+ */
+export function isMirrorKeyRowAvailable(): boolean {
+  try {
+    return typeof optionalNativeModule()?.sendRouteKey === "function";
   } catch {
     return false;
   }
