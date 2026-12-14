@@ -155,7 +155,11 @@ final class HomeTerminalView: ExpoView {
     let mode = T3TerminalView.NativeMode(
       // Viewport gesture bytes (a swipe's cursor keys or wheel report) stay
       // protocol-exact; they are not key input and never consume a modifier.
-      onInput: { [weak self] data in self?.session?.sendInput(data) },
+      // A covered viewer shows no terminal, so it forwards no gesture bytes.
+      onInput: { [weak self] data in
+        guard let self, self.viewerActive else { return }
+        self.session?.sendInput(data)
+      },
       // VT replies are terminal-generated, not user input, and never consume a
       // one-shot modifier either.
       onReply: { [weak self] data in self?.session?.sendInput(data) },
@@ -436,12 +440,16 @@ final class HomeTerminalView: ExpoView {
   private func applyViewerActive() {
     guard !ended else { return }
     terminal.accessibilityElementsHidden = !viewerActive
+    terminal.isUserInteractionEnabled = viewerActive
     if viewerActive {
       inputResponder.acceptsInput = ready && started
       if ready && started { focusInput() }
     } else {
       inputResponder.acceptsInput = false
       _ = inputResponder.resignFirstResponder()
+      // A selection sheet belongs to the viewer; close it without touching the
+      // session or its scrollback.
+      terminal.dismissNativeSelection()
     }
   }
 

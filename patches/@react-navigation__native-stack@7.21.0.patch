@@ -1,5 +1,5 @@
 diff --git a/lib/module/views/NativeStackView.native.js b/lib/module/views/NativeStackView.native.js
-index 6882090..f1e14e1 100644
+index 6882090685db2e0d74a72865a1657443c26144cd..6d2f8b3061cc2480053a059de581df4e22e91d5b 100644
 --- a/lib/module/views/NativeStackView.native.js
 +++ b/lib/module/views/NativeStackView.native.js
 @@ -17,8 +17,12 @@ const ANDROID_DEFAULT_HEADER_HEIGHT = 56;
@@ -49,8 +49,11 @@ index 6882090..f1e14e1 100644
    state,
    navigation,
    descriptors,
-@@ -444,6 +452,17 @@ export function NativeStackView({
+@@ -442,8 +450,20 @@ export function NativeStackView({
+     return acc;
+   }, {});
    return /*#__PURE__*/_jsx(SafeAreaProviderCompat, {
++    style: styles.pointerTransparent,
      children: /*#__PURE__*/_jsx(ScreenStack, {
        style: styles.container,
 +      onFinishTransitioning: () => {
@@ -67,7 +70,7 @@ index 6882090..f1e14e1 100644
        children: state.routes.concat(state.preloadedRoutes).map((route, index) => {
          const descriptor = descriptors[route.key] ?? preloadedDescriptors[route.key];
          const isFocused = state.index === index;
-@@ -460,6 +479,7 @@ export function NativeStackView({
+@@ -460,6 +480,7 @@ export function NativeStackView({
          // due to component being unmounted. To avoid this, we don't freeze the previous screen there
          const shouldFreeze = isFabric() ? !isPreloaded && !isFocused && !isBelowFocused && !isModalOnIos : !isPreloaded && !isFocused && !isModalOnIos;
          return /*#__PURE__*/_jsx(SceneView, {
@@ -75,8 +78,20 @@ index 6882090..f1e14e1 100644
            index: index,
            focused: isFocused,
            shouldFreeze: shouldFreeze,
+@@ -482,6 +503,11 @@ const styles = StyleSheet.create({
+   container: {
+     flex: 1
+   },
++  // The Terminal host sits below the navigator; the navigator container must
++  // not swallow the touches meant for it.
++  pointerTransparent: {
++    pointerEvents: "box-none"
++  },
+   header: {
+     zIndex: 1
+   },
 diff --git a/lib/module/views/useHeaderConfigProps.js b/lib/module/views/useHeaderConfigProps.js
-index 08055b2..ccf1fde 100644
+index 08055b25568228a1d262648b361ae2dd97244ae4..ccf1fde466e4ae8eb67e47c684ae8ceb82c6cb12 100644
 --- a/lib/module/views/useHeaderConfigProps.js
 +++ b/lib/module/views/useHeaderConfigProps.js
 @@ -18,6 +18,12 @@ const processBarButtonItems = (items, colors, fonts) => {
@@ -190,7 +205,7 @@ index 08055b2..ccf1fde 100644
      headerRightBarButtonItems: processBarButtonItems(rightItems, colors, fonts),
      experimental_userInterfaceStyle: dark ? 'dark' : 'light'
 diff --git a/lib/typescript/src/types.d.ts b/lib/typescript/src/types.d.ts
-index 27a3d8e..7312e4e 100644
+index 27a3d8eb19f99c986ba143aceddb5d7f06277fc1..7312e4e92fbc7a4448210df22b38a29b58a7dab0 100644
 --- a/lib/typescript/src/types.d.ts
 +++ b/lib/typescript/src/types.d.ts
 @@ -694,6 +694,8 @@ export type NativeStackNavigationOptions = {
@@ -226,7 +241,7 @@ index 27a3d8e..7312e4e 100644
       * A React Element to display as the item.
       */
 diff --git a/lib/typescript/src/views/NativeStackView.d.ts b/lib/typescript/src/views/NativeStackView.d.ts
-index cc688e2..0ec33c8 100644
+index cc688e241100955c8fe2b0e158b23b9d2b187f37..0ec33c81f579acab6d3a6d6ba112920df8af6b83 100644
 --- a/lib/typescript/src/views/NativeStackView.d.ts
 +++ b/lib/typescript/src/views/NativeStackView.d.ts
 @@ -2,6 +2,7 @@ import { type ParamListBase, type RouteProp, type StackNavigationState } from '@
@@ -238,7 +253,7 @@ index cc688e2..0ec33c8 100644
      navigation: NativeStackNavigationHelpers;
      descriptors: NativeStackDescriptorMap;
 diff --git a/lib/typescript/src/views/NativeStackView.native.d.ts b/lib/typescript/src/views/NativeStackView.native.d.ts
-index d533cd9..857b7ad 100644
+index d533cd9e6e158dc354b13bbc720f3a25fbdbc2d0..857b7ad08295ac049e70223d9793a077585cb4ad 100644
 --- a/lib/typescript/src/views/NativeStackView.native.d.ts
 +++ b/lib/typescript/src/views/NativeStackView.native.d.ts
 @@ -2,11 +2,12 @@ import { type ParamListBase, type RouteProp, type StackNavigationState } from '@
@@ -257,7 +272,7 @@ index d533cd9..857b7ad 100644
  //# sourceMappingURL=NativeStackView.native.d.ts.map
 \ No newline at end of file
 diff --git a/src/types.tsx b/src/types.tsx
-index 5d63f41..f949a11 100644
+index 5d63f4112acf503f639d8f8103917e179786c4ae..f949a11550c0912cda59f7814c5b4dfe23e39d25 100644
 --- a/src/types.tsx
 +++ b/src/types.tsx
 @@ -746,6 +746,8 @@ export type NativeStackNavigationOptions = {
@@ -293,7 +308,7 @@ index 5d63f41..f949a11 100644
     * A React Element to display as the item.
     */
 diff --git a/src/views/NativeStackView.native.tsx b/src/views/NativeStackView.native.tsx
-index aa13bc7..225daf9 100644
+index aa13bc75b494b4bb5fc574bd37001de563abea43..225daf954f2a022d016458bdf3977d94880e3a70 100644
 --- a/src/views/NativeStackView.native.tsx
 +++ b/src/views/NativeStackView.native.tsx
 @@ -52,7 +52,14 @@ function isFabric() {
@@ -375,7 +390,7 @@ index aa13bc7..225daf9 100644
                index={index}
                focused={isFocused}
 diff --git a/src/views/NativeStackView.tsx b/src/views/NativeStackView.tsx
-index c50a3fa..6305ed5 100644
+index c50a3fa6c0f74c4cd6f7ff00f920ed4026153ac7..6305ed5c05c62b91352829fa4672ceff0c3ef7cf 100644
 --- a/src/views/NativeStackView.tsx
 +++ b/src/views/NativeStackView.tsx
 @@ -25,6 +25,7 @@ import type {
@@ -387,7 +402,7 @@ index c50a3fa..6305ed5 100644
    // This is used for the native implementation of the stack.
    navigation: NativeStackNavigationHelpers;
 diff --git a/src/views/useHeaderConfigProps.tsx b/src/views/useHeaderConfigProps.tsx
-index 739134e..9bb056e 100644
+index 739134e9dba03731ae4d69952f335ea5f4b382f4..9bb056e07fb1b292381551aa7704de5bed60ad0c 100644
 --- a/src/views/useHeaderConfigProps.tsx
 +++ b/src/views/useHeaderConfigProps.tsx
 @@ -412,6 +412,7 @@ export function useHeaderConfigProps({

@@ -16,6 +16,7 @@ import {
   Pressable,
   Platform,
   StyleSheet,
+  useWindowDimensions,
   View,
   type NativeSyntheticEvent,
 } from "react-native";
@@ -175,7 +176,9 @@ export function HomeTerminalRouteScreen({
   // One stable tree shape: the refusal is an overlay, never a replacement.
   // Replacing the session element would unmount the live native attachment.
   return (
-    <View style={{ flex: 1 }}>
+    // With a live owner the container is transparent to touches; every child
+    // (header, copy, cover, refusal) keeps its own hit area.
+    <View pointerEvents={live === null ? "auto" : "box-none"} style={{ flex: 1 }}>
       {!refused || holdsLive ? (
         <View
           style={{ flex: 1 }}
@@ -375,6 +378,9 @@ function HomeTerminalSession({
   const navigation = useNavigation<NavigationProp<RootStackParamList>>();
   const isFocused = useIsFocused();
   const insets = useSafeAreaInsets();
+  // A 180° rotation swaps the insets without resizing the content area, so the
+  // origin must be re-measured on a dimension change too.
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const [activity] = useState(createTerminalActivity);
   const appActive = useSyncExternalStore(activity.subscribe, activity.current);
   const active = isFocused && appActive;
@@ -404,13 +410,24 @@ function HomeTerminalSession({
   const [state, setState] = useState<SessionState>({ kind: "idle" });
   const claim = useRef<TerminalSelection | null>(null);
   const actions = useRef<TerminalActions | null>(null);
-  // The native view lives above the navigator (HomeTerminalHost); this route
+  // The native view lives below the navigator (HomeTerminalHost); this route
   // measures the exact content rect it must occupy.
   const areaRef = useRef<ComponentRef<typeof View>>(null);
   const [frame, setFrame] = useState<HomeTerminalFrame | null>(null);
   const measureArea = useCallback(() => {
     areaRef.current?.measureInWindow((x, y, width, height) => {
-      if (width > 0 && height > 0) setFrame({ x, y, width, height });
+      if (width <= 0 || height <= 0) return;
+      // A parent-only origin shift (a 180° rotation swaps the insets without
+      // resizing this view) keeps the numbers equal; never republish them.
+      setFrame((current) =>
+        current !== null &&
+        current.x === x &&
+        current.y === y &&
+        current.width === width &&
+        current.height === height
+          ? current
+          : { x, y, width, height },
+      );
     });
   }, []);
 
@@ -433,17 +450,12 @@ function HomeTerminalSession({
       const stack = navigation.getState();
       const top = stack.routes[stack.index];
       if (top?.key !== routeKey || top.name !== "HomeTerminal") return false;
+      // The reservation is the truth. Params can already point at a refused or
+      // resumed press while this route still holds the live owner, and a copied
+      // route can never match: the exact owner is the one we reserved.
+      if (selection !== undefined && liveTerminal?.owner === selection.owner) return true;
       const selected = top.params && "selection" in top.params ? top.params.selection : undefined;
-      if (selected === selection) return true;
-      // A resumed press for the same Mac replaces the params object but not the
-      // live owner; this route still owns it. A copied route cannot match: the
-      // owner string alone is not enough, the live reservation must be ours.
-      return (
-        selected !== undefined &&
-        selection !== undefined &&
-        terminalOwnerKey(selected) === terminalOwnerKey(selection) &&
-        liveTerminal?.owner === selection.owner
-      );
+      return selected === selection;
     }
 
     function maySend() {
@@ -469,6 +481,18 @@ function HomeTerminalSession({
       stopped = true;
       claim.current = null;
       discardInput();
+      // A press that arrived while this owner was live must not start after
+      // it: its handoff dies with the owner it was refused or resumed against.
+      // Another route's press is left alone.
+      const stack = navigation.getState();
+      const top = stack.routes[stack.index];
+      if (top?.key === routeKey && top.name === "HomeTerminal" && selection) {
+        const pressed = top.params && "selection" in top.params ? top.params.selection : undefined;
+        // Only a Terminal press has an owner; a Mirror selection is not ours.
+        if (pressed !== undefined && pressed !== selection && "owner" in pressed) {
+          consumeTerminal(pressed, routeKey);
+        }
+      }
       if (reserved && selection) {
         reserved = false;
         if (liveTerminal?.owner === selection.owner) publishLiveTerminal(null);
@@ -486,7 +510,17 @@ function HomeTerminalSession({
       closing = true;
       try {
         finish();
-        if (!ownsRoute()) return;
+        // finish just retired our own live entry, so only the route's place is
+        // checked here, not the params it may already have replaced.
+        const stack = navigation.getState();
+        const top = stack.routes[stack.index];
+        if (
+          !mounted ||
+          !navigation.isFocused() ||
+          top?.key !== routeKey ||
+          top.name !== "HomeTerminal"
+        )
+          return;
         if (navigation.canGoBack()) navigation.goBack();
         else navigation.navigate("Connections");
       } finally {
@@ -672,6 +706,10 @@ function HomeTerminalSession({
         setState({ kind: "live", selection, phase: "connecting" });
       });
     }
+    // A pop retires here, at unmount, after the pop animation. There is no
+    // beforeRemove listener: that event also fires for a dismissal another
+    // listener can still prevent, and a prevented dismissal must never end
+    // the owner. An explicit end retires synchronously before navigating.
     return () => {
       mounted = false;
       actions.current = null;
@@ -723,16 +761,29 @@ function HomeTerminalSession({
   // covering screen may be resizing this one from under it.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the hoisted native view on the route's real measured rect
   useLayoutEffect(() => {
-    if (!viewer) return;
+    if (!viewer || windowWidth <= 0 || windowHeight <= 0) return;
     measureArea();
-  }, [measureArea, viewer]);
+  }, [measureArea, viewer, windowHeight, windowWidth]);
 
-  // The one native view is rendered by HomeTerminalHost above the navigator.
+  // The host clears only when this session retires or the route unmounts. A
+  // phase or frame update must never pulse it to null: that would remount the
+  // native view and wipe the shell.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds the native host entry for this owner until the session unmounts
+  useLayoutEffect(() => {
+    if (!selection) return;
+    const owner = selection.owner;
+    return () => clearHomeTerminalHost(owner);
+  }, [selection]);
+
+  // The one native view is rendered by HomeTerminalHost below the navigator.
   // The machine stays here: this only mirrors its admitted selection, viewer
-  // gate, theme and measured rect to the host, and clears them on retire.
+  // gate, theme and measured rect to the host.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the native host's view in step with this route's admitted session until it retires
   useLayoutEffect(() => {
-    if (!showNative || admitted === null || frame === null) return;
+    if (!showNative || admitted === null || frame === null) {
+      if (selection) clearHomeTerminalHost(selection.owner);
+      return;
+    }
     publishHomeTerminalHost({
       selection: admitted.selection,
       viewerActive: viewer,
@@ -741,8 +792,7 @@ function HomeTerminalSession({
       frame,
       onStatus: handleStatus,
     });
-    return () => clearHomeTerminalHost(admitted.selection.owner);
-  }, [admitted, frame, fontSize, handleStatus, showNative, theme, viewer]);
+  }, [admitted, frame, fontSize, handleStatus, selection, showNative, theme, viewer]);
 
   const actionAccessibilityLabel = ready
     ? gt`End terminal`
@@ -848,7 +898,7 @@ function HomeTerminalSession({
         >
           <View
             ref={areaRef}
-            onLayout={measureArea}
+            onLayout={viewer ? measureArea : undefined}
             pointerEvents={hole ? "box-none" : "auto"}
             style={{ flex: 1 }}
           >

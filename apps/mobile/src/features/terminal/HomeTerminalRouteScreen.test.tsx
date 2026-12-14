@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => {
   const navigate = vi.fn();
   // What the top route currently carries, as navigate() replaces it.
   const top = { selection } as { selection: unknown };
+  // The one-use press handoffs, modeled exactly: consume removes.
+  const pendingSelections = new Set<unknown>();
   // One stable navigation: a new object per render would restart the screen's
   // layout effect on every render.
   const navigation = {
@@ -42,6 +44,7 @@ const mocks = vi.hoisted(() => {
     selection,
     flags,
     top,
+    pendingSelections,
     focusListeners,
     appStateListeners,
     navListeners,
@@ -92,6 +95,7 @@ vi.mock("react-native", async () => {
       },
     },
     Platform: { OS: "android" },
+    useWindowDimensions: () => ({ width: 390, height: 844 }),
     Pressable: (props: {
       children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
       onPress?: () => void;
@@ -115,6 +119,7 @@ vi.mock("react-native", async () => {
         props: {
           children?: unknown;
           style?: unknown;
+          pointerEvents?: string;
           onStartShouldSetResponder?: () => boolean;
         },
         ref,
@@ -129,6 +134,7 @@ vi.mock("react-native", async () => {
           "div",
           {
             "data-cover": props.onStartShouldSetResponder ? "true" : undefined,
+            "data-pointer-events": props.pointerEvents,
             style: css(props.style) as never,
           },
           props.children as never,
@@ -252,7 +258,7 @@ vi.mock("./homeTerminalView", async (importOriginal) => ({
 }));
 
 vi.mock("../connection/terminalSelection", () => ({
-  consumeTerminal: () => true,
+  consumeTerminal: (selection: unknown) => mocks.pendingSelections.delete(selection),
 }));
 
 import { TERMINAL_KEEP_AWAKE_TAG } from "./terminalKeepAwake";
@@ -289,6 +295,8 @@ function setup() {
         </>,
       ),
     );
+  // A press mints one pending handoff for its exact selection object.
+  mocks.pendingSelections.add(mocks.selection);
   render();
   return {
     container,
@@ -338,7 +346,10 @@ function setup() {
     },
     /** Replaces the route params, as navigate() does for an existing route. */
     async rerender(next: { key: string; name: string; params?: { selection: unknown } }) {
-      if (next.params) mocks.top.selection = next.params.selection;
+      if (next.params) {
+        mocks.top.selection = next.params.selection;
+        mocks.pendingSelections.add(next.params.selection);
+      }
       render(next as never);
       await settle();
     },
@@ -360,6 +371,7 @@ function reset() {
   mocks.flags.appState = "active";
   mocks.flags.focused = true;
   mocks.top.selection = mocks.selection;
+  mocks.pendingSelections.clear();
   mocks.flags.scopedInput = false;
   mocks.flags.focusRead = false;
   mocks.reserve.mockClear();
@@ -808,6 +820,96 @@ it("viewerActive false gates input without ending or wiping the attachment", asy
     await screen.focus();
     expect(mocks.surfaceProps?.viewerActive).toBe(true);
     expect(mocks.cancel).not.toHaveBeenCalled();
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("lets touches through every route container over the interactive Terminal", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const button = screen.container.querySelector('[aria-label="Show keyboard"]');
+    expect(button).not.toBeNull();
+    const chain: string[] = [];
+    for (let node = button?.parentElement; node; node = node.parentElement) {
+      const value = node.dataset.pointerEvents;
+      if (value !== undefined) chain.push(value);
+    }
+    // A transparent background is not enough: every container between the
+    // press and the root must be touch-transparent for the host below.
+    expect(chain.length).toBeGreaterThan(0);
+    expect(chain).not.toContain("auto");
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("still ends the session from the trash after a refusal is dismissed", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    await screen.rerender({
+      key: "route-1",
+      name: "HomeTerminal",
+      params: {
+        selection: { macId: "FEDCBA9876543210", revision: "rev_2", owner: "terminal-owner-2" },
+      },
+    });
+    await screen.press("Back", { last: true });
+    // The params name another Mac now, but this route still holds the live
+    // owner: the trash must end it instead of going dead.
+    await screen.press("End terminal");
+    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith(mocks.selection.owner);
+    expect(mocks.goBack).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("never starts a refused press after the live owner ends", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    await screen.rerender({
+      key: "route-1",
+      name: "HomeTerminal",
+      params: {
+        selection: { macId: "FEDCBA9876543210", revision: "rev_2", owner: "terminal-owner-2" },
+      },
+    });
+    await screen.press("Back", { last: true });
+    // The refused press's handoff dies with the owner it was refused against,
+    // so the remount is rejected instead of starting a new session.
+    await screen.emit({ owner: mocks.selection.owner, phase: "closed" });
+    expect(mocks.reserve).toHaveBeenCalledTimes(1);
+    expect(screen.container.querySelector("[data-terminal-surface]")).toBeNull();
+    expect(screen.container.textContent).toContain("This Terminal session is no longer available.");
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("never restarts a resumed press after the live owner ends", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    await screen.rerender({
+      key: "route-1",
+      name: "HomeTerminal",
+      params: { selection: { ...mocks.selection, owner: "terminal-owner-2" } },
+    });
+    await screen.emit({ owner: mocks.selection.owner, phase: "closed" });
+    expect(mocks.reserve).toHaveBeenCalledTimes(1);
+    expect(screen.container.querySelector("[data-terminal-surface]")).toBeNull();
   } finally {
     await screen.dispose();
   }
