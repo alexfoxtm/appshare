@@ -304,22 +304,28 @@ class MirrorSession internal constructor(
    * The bitrate this device last set and the Mac confirmed; null while Auto.
    * Auto is "the Mac's choice": it is selected when no preset is pinned.
    */
-  var qualityPinnedBitrate: Int? = null
-    private set
+  val qualityPinnedBitrate: Int? get() = qualityPin?.bitrate
   /** The bitrate of the change waiting for its readback; null when none waits. */
   val qualityPendingBitrate: Int? get() = settingsWaiter?.target
   /**
-   * The Mac's bitrate when this connection first reported settings: what
-   * Auto returns to. Only the pin above makes Auto a real choice; without
-   * one nothing was overridden.
+   * This device's last acknowledged change: the bitrate it set, the bitrate
+   * right before it (what Auto restores), and the Home/away domain it set it
+   * in. Only a real, answered change records one; a host update that moves
+   * the bitrate or the domain retires it, so Auto never reverts a choice this
+   * device did not make.
    */
-  private var qualityAtConnect: Int? = null
+  private class QualityPin(val bitrate: Int, val restore: Int?, val away: Boolean)
+  private var qualityPin: QualityPin? = null
   /** Strictly increasing for this process, never reset (the Mac's token rule). */
   private var settingsToken = 0
   private class SettingsWaiter(
     val token: Int,
     val target: Int,
     val automatic: Boolean,
+    /** The bitrate just before the change; null once a host update makes it unreliable. */
+    var restore: Int?,
+    /** The domain the change was sent in; a different answer domain invalidates [restore]. */
+    val away: Boolean,
     val deferred: CompletableDeferred<MirrorQualityAnswer>,
     val timeout: Job,
   )
@@ -691,8 +697,7 @@ class MirrorSession internal constructor(
       it.deferred.completeExceptionally(failure)
     }
     hostSettings = null
-    qualityAtConnect = null
-    qualityPinnedBitrate = null
+    qualityPin = null
     clearReadyLocked()
     publishPictureLocked()
     lastFrame = null
@@ -846,15 +851,30 @@ class MirrorSession internal constructor(
       // The same admission as the window list: the Mac sends settings right
       // after it, possibly while open() is still completing.
       if (connectEpoch != inbound.owner || foreground?.isCurrent == false || revokedEpoch == inbound.owner) return
-      if (qualityAtConnect == null) qualityAtConnect = settings.bitrate
       hostSettings = settings
+      val away = settings.away?.thisConnectionAway == true
       val waiter = settingsWaiter
       if (waiter != null && settings.answering == waiter.token) {
         settingsWaiter = null
         waiter.timeout.cancel()
         val applied = settings.bitrate == waiter.target
-        if (applied) qualityPinnedBitrate = if (waiter.automatic) null else waiter.target
+        when {
+          applied && waiter.automatic -> qualityPin = null
+          applied -> qualityPin = QualityPin(waiter.target, waiter.restore?.takeIf { waiter.away == away }, away)
+          // A refusal keeps the Mac's own value: a pin survives only while it
+          // still names what the Mac runs, in the same domain.
+          else -> qualityPin?.let { if (it.bitrate != settings.bitrate || it.away != away) qualityPin = null }
+        }
         waiter.deferred.complete(MirrorQualityAnswer(waiter.target, applied, settings))
+      } else {
+        // A plain host update, or an answer to a request that is no longer
+        // waiting: either can move the value or the domain under a pin.
+        qualityPin?.let { pin ->
+          if (pin.bitrate != settings.bitrate || pin.away != away) qualityPin = null
+        }
+        if (waiter != null && (waiter.restore != settings.bitrate || waiter.away != away)) {
+          waiter.restore = null
+        }
       }
       onHostSettings?.invoke(settings)
     }
@@ -2785,9 +2805,10 @@ class MirrorSession internal constructor(
    * false when the Mac kept another one (an older Mac refusing a newer
    * preset), and the previous working preset stays pinned.
    *
-   * Auto means the Mac's choice. It returns to the bitrate this connection
-   * found, and only while the Mac still runs the value this device pinned: a
-   * value the Mac's user or another device changed since is left alone.
+   * Auto means the Mac's choice. It undoes this device's last acknowledged
+   * change, and only while the Mac still runs that value in the same Home or
+   * away domain: a value the Mac's user or another device changed since is
+   * left alone. A selection that changed nothing records nothing to undo.
    */
   internal suspend fun changeQuality(bitrate: Int?): MirrorQualityAnswer {
     if (bitrate != null && bitrate !in MIRROR_QUALITY_PRESETS) throw error("notOffered")
@@ -2797,24 +2818,29 @@ class MirrorSession internal constructor(
       if (connection !is Connection.Connected || link == null || ownerToken == null) throw error("notConnected")
       val state = hostSettings ?: throw error("notConnected")
       if (settingsWaiter != null) throw error("busy")
+      val away = state.away?.thisConnectionAway == true
+      val pin = qualityPin
       val target = when {
         bitrate == null -> {
-          val pinned = qualityPinnedBitrate
-          val baseline = qualityAtConnect
           when {
-            pinned == null -> null
-            // The Mac's value moved on, or there is nothing to restore: clear
-            // the pin and leave the Mac's own choice alone.
-            state.bitrate != pinned || baseline == null || baseline == pinned ||
-              baseline !in MIRROR_QUALITY_PRESETS -> {
-              qualityPinnedBitrate = null
+            pin == null -> null
+            // The Mac's value or domain moved on, or there is nothing safe to
+            // restore: drop the pin and leave the Mac's own choice alone.
+            state.bitrate != pin.bitrate || away != pin.away -> {
+              qualityPin = null
               null
             }
-            else -> baseline
+            pin.restore == null || pin.restore == pin.bitrate || pin.restore !in MIRROR_QUALITY_PRESETS -> {
+              qualityPin = null
+              null
+            }
+            else -> pin.restore
           }
         }
+        // A no-op is not ownership: selecting the running value records
+        // nothing, so Auto has nothing of its own to undo.
         state.bitrate == bitrate -> {
-          qualityPinnedBitrate = bitrate
+          if (pin != null && (pin.bitrate != bitrate || pin.away != away)) qualityPin = null
           null
         }
         else -> bitrate
@@ -2836,7 +2862,15 @@ class MirrorSession internal constructor(
             }
           }
         }
-        val next = SettingsWaiter(token, target, bitrate == null, deferred, timeout)
+        val next = SettingsWaiter(
+          token,
+          target,
+          automatic = bitrate == null,
+          restore = if (bitrate == null) null else state.bitrate,
+          away = away,
+          deferred = deferred,
+          timeout = timeout,
+        )
         settingsWaiter = next
         val sent = enqueueWriteLocked(
           MirrorWireKind.CHANGE_SETTINGS,

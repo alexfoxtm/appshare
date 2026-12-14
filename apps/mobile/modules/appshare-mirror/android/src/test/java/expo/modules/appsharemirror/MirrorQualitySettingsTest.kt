@@ -92,7 +92,161 @@ class MirrorQualitySettingsTest {
   }
 
   @Test
-  fun autoReturnsToTheConnectionsBaselineAndLeavesAChangedMacAlone() = runTest {
+  fun selectingTheAlreadyRunningValuePinsNothingSoAutoLeavesTheMacsNewerChoice() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      link.settings(settings(8_000_000))
+      // The Mac's own user moved it after this connection started.
+      link.settings(settings(25_000_000))
+
+      val noop = rig.session.changeQuality(25_000_000)
+      assertTrue(noop.applied)
+      assertEquals(25_000_000, noop.settings.bitrate)
+      assertEquals(emptyList<MirrorWireKind>(), link.attempts)
+      assertNull(rig.session.qualityPinnedBitrate)
+
+      // Nothing was overridden, so Auto has nothing of its own to undo and
+      // must not send the stale 8 this connection found.
+      val automatic = rig.session.changeQuality(null)
+      assertTrue(automatic.applied)
+      assertEquals(emptyList<MirrorWireKind>(), link.attempts)
+      assertNull(rig.session.qualityPinnedBitrate)
+      assertEquals(25_000_000, rig.session.hostSettings?.bitrate)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun autoRestoresTheValueBeforeTheChangeAndWaitsForItsOwnAnswer() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      link.settings(settings(8_000_000))
+      val pinning = async { rig.session.changeQuality(25_000_000) }
+      runCurrent()
+      link.settings(settings(25_000_000, answering = token(link)))
+      pinning.await()
+      assertEquals(25_000_000, rig.session.qualityPinnedBitrate)
+
+      val automatic = async { rig.session.changeQuality(null) }
+      runCurrent()
+      val restore = JSONObject(link.sent.last().second!!.toString(Charsets.UTF_8))
+      assertEquals(8_000_000, restore.getInt("bitrate"))
+      assertEquals(8_000_000, rig.session.qualityPendingBitrate)
+      assertFalse(automatic.isCompleted)
+      // The pin stands until the Mac answers the restore itself.
+      assertEquals(25_000_000, rig.session.qualityPinnedBitrate)
+
+      link.settings(settings(8_000_000, answering = restore.getInt("token")))
+      val answer = automatic.await()
+      assertTrue(answer.applied)
+      assertEquals(8_000_000, answer.settings.bitrate)
+      assertNull(rig.session.qualityPinnedBitrate)
+      assertNull(rig.session.qualityPendingBitrate)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun aHostUpdateAfterTheChangeRetiresThePinSoAutoWritesNothing() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      link.settings(settings(8_000_000))
+      val pinning = async { rig.session.changeQuality(25_000_000) }
+      runCurrent()
+      link.settings(settings(25_000_000, answering = token(link)))
+      pinning.await()
+      assertEquals(25_000_000, rig.session.qualityPinnedBitrate)
+
+      // The Mac's user picks another value: the pin no longer names what runs.
+      link.settings(settings(40_000_000))
+      assertNull(rig.session.qualityPinnedBitrate)
+      val writes = link.attempts.size
+      val automatic = rig.session.changeQuality(null)
+      assertTrue(automatic.applied)
+      assertEquals(writes, link.attempts.size)
+      assertNull(rig.session.qualityPinnedBitrate)
+      assertEquals(40_000_000, rig.session.hostSettings?.bitrate)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun aHomeOrAwayDomainChangeRetiresThePin() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      link.settings(settings(8_000_000))
+      val pinning = async { rig.session.changeQuality(25_000_000) }
+      runCurrent()
+      link.settings(settings(25_000_000, answering = token(link)))
+      pinning.await()
+      assertEquals(25_000_000, rig.session.qualityPinnedBitrate)
+
+      // Same bitrate, but the connection now sets the away quality.
+      link.settings(settings(25_000_000, away = true))
+      assertNull(rig.session.qualityPinnedBitrate)
+      val writes = link.attempts.size
+      val automatic = rig.session.changeQuality(null)
+      assertTrue(automatic.applied)
+      assertEquals(writes, link.attempts.size)
+      assertNull(rig.session.qualityPinnedBitrate)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun aRefusalKeepsThePreviousPreset() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      link.settings(settings(8_000_000))
+      val pinning = async { rig.session.changeQuality(25_000_000) }
+      runCurrent()
+      link.settings(settings(25_000_000, answering = token(link)))
+      pinning.await()
+      assertEquals(25_000_000, rig.session.qualityPinnedBitrate)
+
+      val changing = async { rig.session.changeQuality(40_000_000) }
+      runCurrent()
+      val refusal = JSONObject(link.sent.last().second!!.toString(Charsets.UTF_8)).getInt("token")
+      link.settings(settings(25_000_000, answering = refusal))
+      val answer = changing.await()
+      assertFalse(answer.applied)
+      assertEquals(25_000_000, answer.settings.bitrate)
+      assertEquals(25_000_000, rig.session.qualityPinnedBitrate)
+
+      // The kept preset is still the one Auto can undo.
+      val automatic = async { rig.session.changeQuality(null) }
+      runCurrent()
+      val restore = JSONObject(link.sent.last().second!!.toString(Charsets.UTF_8))
+      assertEquals(8_000_000, restore.getInt("bitrate"))
+      link.settings(settings(8_000_000, answering = restore.getInt("token")))
+      automatic.await()
+      assertNull(rig.session.qualityPinnedBitrate)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun autoUndoesTheChangeAndLeavesAChangedMacAlone() = runTest {
     Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
     try {
       val rig = Rig()
@@ -271,13 +425,28 @@ class MirrorQualitySettingsTest {
   }
 
   companion object {
-    private fun settings(bitrate: Int, answering: Int? = null, captureScale: Double = 2.0): String = """
-      {"settings":{"maxFPS":60,"bitrate":$bitrate,"captureScale":$captureScale,
-        "prioritizeSpeed":false,"virtualDisplay":false},
-       "persistent":true,"virtualDisplayAvailable":true,"softwareEncoder":false,
-       "stream":{"width":1512,"height":982,"fps":60,"mbps":${bitrate / 1_000_000},"onVirtualDisplay":false}
-       ${answering?.let { ",\"answering\":$it" } ?: ""}}
-    """
+    private fun token(link: FakeLink): Int =
+      JSONObject(link.sent.last().second!!.toString(Charsets.UTF_8)).getInt("token")
+
+    private fun settings(
+      bitrate: Int,
+      answering: Int? = null,
+      captureScale: Double = 2.0,
+      away: Boolean? = null,
+    ): String {
+      val awayJson = away?.let {
+        ",\"away\":{\"homeBitrate\":15000000,\"awayBitrate\":4000000," +
+          "\"thisConnectionAway\":$it,\"awayRunning\":false}"
+      } ?: ""
+      return """
+        {"settings":{"maxFPS":60,"bitrate":$bitrate,"captureScale":$captureScale,
+          "prioritizeSpeed":false,"virtualDisplay":false},
+         "persistent":true,"virtualDisplayAvailable":true,"softwareEncoder":false,
+         "stream":{"width":1512,"height":982,"fps":60,"mbps":${bitrate / 1_000_000},"onVirtualDisplay":false}
+         $awayJson
+         ${answering?.let { ",\"answering\":$it" } ?: ""}}
+      """
+    }
 
     private const val builtInDisplay = "22222222-2222-4222-8222-222222222222"
 
