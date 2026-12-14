@@ -9,13 +9,23 @@ import kotlin.math.hypot
  * the wire; this class only turns finger samples into zoom and pan.
  *
  * Every sample is a step from the previous one: the fingers' midpoint moves
- * and their spacing changes by a factor. [MirrorGeometry.pinchStep] keeps the
- * picture point under the fingers and holds the result to the zoom and pan
- * limits. While nothing is clamped the steps compose to the same state as one
- * step from the first sample, so the sequence never drifts.
+ * and their spacing changes by a factor. [MirrorFocalZoom.stepInto] keeps
+ * the picture point under the fingers and holds the result to the zoom and
+ * pan limits. While nothing is clamped the steps compose to the same state
+ * as one step from the first sample, so the sequence never drifts.
  *
- * The pane, picture and ceiling are fixed for the stroke: the view cancels a
- * stroke whenever any of them changes.
+ * Fit and fill are only the base scale the stroke starts from
+ * ([MirrorGeometry.fitScale] of the frozen pane and picture): the gesture
+ * multiplies the gesture zoom and pans the offset, it never toggles the
+ * base. The pane, picture and ceiling are fixed for the stroke: the view
+ * cancels a stroke whenever any of them changes.
+ *
+ * Taps and clicks keep their existing mapping ([MirrorGeometry.frameFraction]):
+ * its math is the same focal inverse ([MirrorFocalZoom.inverse] with the
+ * stroke's base scale), pinned equal by MirrorFocalPortTest, and only the
+ * frameFraction spelling carries the edge-tolerance and interior-pixel
+ * contract the press cache relies on. Rewiring the seven input call sites
+ * across the Point types would change no fraction.
  */
 internal class MirrorPinchStroke(
   pane: MirrorGeometry.Size,
@@ -26,21 +36,25 @@ internal class MirrorPinchStroke(
   spacing: Double,
   mid: MirrorGeometry.Point,
 ) {
-  val zoom: Double get() = step.zoom
-  val panX: Double get() = step.panX
-  val panY: Double get() = step.panY
-  val pan: MirrorGeometry.Point get() = MirrorGeometry.Point(step.panX, step.panY)
+  val zoom: Double get() = cursor.gestureZoom
+  val panX: Double get() = cursor.offsetX
+  val panY: Double get() = cursor.offsetY
+  val pan: MirrorGeometry.Point get() = MirrorGeometry.Point(cursor.offsetX, cursor.offsetY)
 
-  private val paneSize = pane
-  private val fitted = MirrorGeometry.fittedSize(pane, picture)
+  private val viewWidth = pane.width
+  private val viewHeight = pane.height
+  private val contentWidth = picture.width
+  private val contentHeight = picture.height
+  /** The frozen fit base: gesture zoom 1 is the whole picture fitted. */
+  private val baseScale = MirrorGeometry.fitScale(pane, picture)
   private var lastSpacing = spacing
   private var lastMidX = mid.x
   private var lastMidY = mid.y
   /** Reused by every sample: the per-sample path allocates nothing. */
-  private val step = MirrorGeometry.ZoomState().apply {
-    zoom = startZoom
-    panX = startPan.x
-    panY = startPan.y
+  private val cursor = MirrorFocalZoom.Cursor().apply {
+    gestureZoom = startZoom
+    offsetX = startPan.x
+    offsetY = startPan.y
   }
 
   /** A finger re-landed: the next step starts from where the fingers are now. */
@@ -57,19 +71,23 @@ internal class MirrorPinchStroke(
 
   fun sample(spacing: Double, midX: Double, midY: Double): Boolean {
     if (!(lastSpacing > 0) || !(spacing > 0) || !spacing.isFinite()) return false
-    MirrorGeometry.pinchStepInto(
-      zoom = step.zoom,
-      panX = step.panX,
-      panY = step.panY,
-      pane = paneSize,
-      fitted = fitted,
-      maxZoom = ceiling,
-      fromX = lastMidX,
-      fromY = lastMidY,
-      toX = midX,
-      toY = midY,
+    MirrorFocalZoom.stepInto(
+      zoom = cursor.gestureZoom,
+      offsetX = cursor.offsetX,
+      offsetY = cursor.offsetY,
+      focalX = lastMidX,
+      focalY = lastMidY,
       factor = spacing / lastSpacing,
-      out = step,
+      panX = midX - lastMidX,
+      panY = midY - lastMidY,
+      viewWidth = viewWidth,
+      viewHeight = viewHeight,
+      contentWidth = contentWidth,
+      contentHeight = contentHeight,
+      baseScale = baseScale,
+      minScale = MirrorGeometry.MIN_ZOOM,
+      maxScale = ceiling,
+      out = cursor,
     )
     lastSpacing = spacing
     lastMidX = midX
