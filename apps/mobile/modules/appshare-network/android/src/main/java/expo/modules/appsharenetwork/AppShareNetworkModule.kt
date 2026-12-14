@@ -19,7 +19,8 @@ import sill.protocol.Json
  * - `cancelSignIn(requestId)`: synchronous, exactly that request.
  * - `getMacs()`: JSON `[{peer, macId, name}]`, safe IDs and labels only.
  * - `pairingState()`: JSON `{phase, error?}`.
- * - `isPairingAvailable()`, `scanAndPair(options)`: dormant native presentation.
+ * - `isPairingAvailable()`, `scanAndPair(options)`: native pairing presentation;
+ *   `scanAndPair` runs on the main queue and resolves once with a safe envelope.
  * - `forgetPairing(peer)`, `resetPairings()`.
  *
  * No Expo function takes a pairing URL or answers the comparison. The

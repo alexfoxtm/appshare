@@ -93,6 +93,13 @@ Expo surface (all safe; no raw secrets, tokens or URLs cross):
   canonically built native request with the fixed app-private dir and
   `role: "ipad"`; replies are projected per operation. `dial`/`close`/`serve`/
   `claimIngress`/`unserve` return `not-allowed` without touching the engine.
+- `signIn(requestId: String) -> Promise<String>`,
+  `cancelSignIn(requestId: String)`: native-owned interactive sign-in. JS
+  names one opaque request ID, never a URL; the login URL stays native and
+  only a safe phase (`connected`, `opened`, `waiting`, `cancelled`,
+  `backgrounded`) or safe error returns. Cancel is synchronous and ends
+  exactly that request; the browser opens only for the exact live request
+  while the app is active.
 - `getMacs() -> String`: JSON array of `{peer, macId, name}`. Labels and
   stable IDs only.
 - `pairingState() -> String`: `{phase, error?}` for the native compare
@@ -135,11 +142,9 @@ save, forget, reset, load) and every UI-success publication runs on one
 serial queue, fenced by the coordinator generation. A cancel/reset/forget
 that lands first drops the stale outcome: no save, no success card. Lock
 order is always boundary → coordinator, never the reverse; task cancellation
-never runs under a lock (a diagnostic build once deadlocked there — see the
-round-3 receipt).
+never runs under a lock (a diagnostic build once deadlocked there).
 
-Swift-only cross-pod API (verified from a distinct importing module — see
-`network-apple/proof/consumer.swift`):
+Swift-only cross-pod API (not part of the Expo surface):
 
 - `SessionDialer.dial(peer:in:queue:)` — pinned TLS `appshare/1` to the
   saved fingerprint with the existing device identity (never mints a key).
@@ -182,27 +187,32 @@ Availability says nothing about host reachability.
   Key creation is gated on the attempt still being current, and a same-peer
   forget cancels the live attempt.
 
-## Keychain continuity (exact inputs; no root config change in this lane)
+## Keychain continuity (exact inputs)
 
 The device key resolves to the Mac-trusted key only when all of these match
 the native app; a mismatch fails closed (`unavailable` group, no key found):
 
 - iOS bundle ID: `dev.appshare.ipad` (production variant;
-  `apps/mobile/app.config.ts` `variant.iosBundleIdentifier`).
+  `apps/mobile/app.config.ts` `variant.iosBundleIdentifier`), or the
+  Personal Team bundle ID when `T3CODE_IOS_PERSONAL_TEAM=1`.
 - Team ID: `5H4D7574Z4` (`appleTeamId` in `app.config.ts`).
-- Keychain access group entitlement: `$(AppIdentifierPrefix)dev.appshare.ipad`
-  (already in `app.config.ts` `ios.entitlements["keychain-access-groups"]`).
-- Info.plist `AppShareDefaultKeychainGroup` =
-  `$(AppIdentifierPrefix)dev.appshare.ipad` (native
-  `vendor/sill/iOSClient/Info.plist:6`). The fork's `app.config.ts` does not
-  set this key yet, so `DeviceIdentity.keyGroup` currently resolves
-  `unavailable` and fails closed by design.
+- Keychain access group entitlement: `$(AppIdentifierPrefix)<bundle ID>`
+  (`ios.entitlements["keychain-access-groups"]` in `app.config.ts`).
+- Info.plist `AppShareDefaultKeychainGroup`: the same
+  `$(AppIdentifierPrefix)<bundle ID>` value, read by `DeviceIdentity.keyGroup`
+  (`ios.infoPlist` in `app.config.ts`). The native AppShare app uses
+  `$(AppIdentifierPrefix)dev.appshare.ipad`
+  (`vendor/sill/iOSClient/Info.plist:6`).
 
-Minimal integration handoff (for the integration owner; not applied here):
+Applied in `apps/mobile/app.config.ts` (one group shared by the entitlement
+and Info.plist):
 
 ```ts
-// apps/mobile/app.config.ts, ios.infoPlist:
-AppShareDefaultKeychainGroup: "$(AppIdentifierPrefix)dev.appshare.ipad",
+const iosKeychainGroup = `$(AppIdentifierPrefix)${iosBundleIdentifier}`;
+// ios.entitlements:
+"keychain-access-groups": [iosKeychainGroup],
+// ios.infoPlist:
+AppShareDefaultKeychainGroup: iosKeychainGroup,
 ```
 
 Dev/preview variants (`dev.appshare.ipad.dev`, `.preview`) keep their own
@@ -238,9 +248,9 @@ Bounded and offline: no real peers, no Keychain, no host contact, no device,
 no signing. Eleven logic files compile with the real iPhone Simulator SDK
 (including the Expo adapter via Astra's Pods-overlay command and the
 provisioned-simulator-slice import check), the public API compiles from a
-distinct importing module (`proof/consumer.swift`), and the harness executes
-production code: strict-ABI verdicts (duplicates, case-variants, injected
-fields, never-reaches-engine counters), canonical-request construction
+distinct importing module, and the harness executes production code:
+strict-ABI verdicts (duplicates, case-variants, injected fields,
+never-reaches-engine counters), canonical-request construction
 against a fake engine, reply projection/redaction, framing round-trips and
 the 4097 B bound, HMAC proofs and comparison digits, the full exchange
 (host-first refusals/legacy grants/declines, send-failure fallback, busy
@@ -251,8 +261,6 @@ single-use prompt ID with stale-answer rejection, atomic start, atomic
 card+ID read with attempt-bound dismissal, peer retirement on terminal
 outcome, generation fence). Expo/Security/Network-backed live paths (live bridge
 dial, TLS handshake, Keychain I/O) are structured but unexecuted offline.
-See `~/orca/tmp/appshare-mobile-070/network-apple/proof/` (`harness.swift`,
-`consumer.swift`, `fixtures/`, `output.log`) and `round-3-receipt.md`. The
-T1 lifecycle proof (consumptive non-cooperative loopback, stale
-attempt/reset fencing) lives under
-`~/orca/tmp/appshare-mobile-070/apple-pairing-activation/lifecycle/proof/`.
+The checked-in offline fixtures live under `ios/ScannerProof/`,
+`ios/PresenterProof/`, `ios/LANProof/` and `ios/LANBrowseProof/`; each
+header carries its `swiftc` build+run command.
