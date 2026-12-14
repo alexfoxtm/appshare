@@ -26,6 +26,16 @@ certificate, installed APK SHA-256 `502590a0…`, and the new AppShare process i
 the foreground. Data and settings were not reset. AppShare over Tailscale on the
 Galaxy is **not** verified end to end.
 
+## Terminal foreground preservation (A15) - local candidate
+
+| Field                 | Value                                                                                                                                                                              |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Integration candidate | `9792edc2` on local branch `t3/a15-integration`                                                                                                                                    |
+| Source chain          | `5c69bf71` (prerequisite) + `414baf75`, `58f4925a`, `534bc30c`, `fb6ff7a3` (oldest first), then the RN SAM adaptation                                                              |
+| Scope                 | Local source candidate only: source-level and compiled JVM/JS tests, ordinary staging. Not a device and not a release.                                                             |
+| Adaptation            | `WindowFocusChangeListener` is a plain Kotlin interface in RN 0.88.1; the lambda was replaced by an equivalent `object :` in a separate reviewed commit (independent review PASS). |
+| Unqualified           | Physical Galaxy behavior and the exact release.                                                                                                                                    |
+
 ## iPhone/iPad
 
 | Field              | Value                                                                        |
