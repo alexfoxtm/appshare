@@ -52,6 +52,21 @@ properties a JVM cannot run: the sample path never requests layout, reaches
 stays local while kind 9 keeps the stream rate. Device evidence is captured
 with [the pinch protocol](../../../../docs/operations/appshare-pinch-capture.md).
 
+`tests/run-probes.sh` compiles and runs the Swift probe mains offline (macOS
+with the Xcode command line tools, no simulator or device): each probe is
+built with the production sources it exercises in a disposable directory,
+runs with a fresh `TMPDIR`, and passes only on exit 0 with a PASS line. It
+prints `PASS <name>`, or `SKIP <name> (<reason>)` when a probe needs a
+dependency that cannot build offline (`ExpoModulesCore`/`UIKit`,
+`AppShareNetwork`).
+
+```sh
+tests/run-probes.sh                    # every probe
+tests/run-probes.sh --list
+tests/run-probes.sh --probe MirrorGeometry -v
+tests/run-probes.sh --sources
+```
+
 ## Seams (round 3 state)
 
 - **Transport** (`MirrorTransport`): the socket, hello-first, pairing store,
