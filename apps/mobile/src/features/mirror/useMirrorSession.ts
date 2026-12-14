@@ -68,6 +68,27 @@ export type MirrorActionToken = {
   readonly owner: string | undefined;
 };
 
+/** One window-choice dispatch, fenced so a stale answer cannot clear a newer one. */
+type WindowChoiceAttempt = {
+  readonly token: MirrorActionToken;
+  readonly offerId: string;
+  readonly choiceId: string;
+};
+
+/** The one synchronous teardown slot: a same-owner press joins its promise. */
+type TeardownSlot = {
+  readonly owner: string;
+  promise: Promise<string | null>;
+};
+
+/** The picture a display switch started from, kept only while it still matches. */
+type SwitchingPicture = {
+  readonly owner: string;
+  readonly gen: number;
+  readonly fromDisplay: string;
+  readonly label: string;
+};
+
 /**
  * A paired display is interactive only after the native view acknowledges
  * the new frame. The stage exposes the keyboard when that happens.
@@ -455,11 +476,13 @@ export function useMirrorSession(
   const [directError, setDirectError] = useState<string | null>(null);
   const [acting, setActing] = useState(false);
   const [confirmed, setConfirmed] = useState<ScreenPicture | null>(null);
-  const [switchingTo, setSwitchingTo] = useState<string | null>(null);
+  const [switchingTo, setSwitchingTo] = useState<SwitchingPicture | null>(null);
   const shareRef = useRef<{ dispatched: boolean; silent: boolean } | null>(null);
   const macWindowRef = useRef<MirrorActionToken | null>(null);
   const resultRef = useRef<MirrorActionResult | null>(null);
-  const teardownRef = useRef(false);
+  // One synchronous slot: it is taken before any ownership read, joined by a
+  // same-owner press, and released on every exit path.
+  const teardownRef = useRef<TeardownSlot | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
   const [retry, setRetry] = useState<symbol | null>(null);
   const pendingRetryRef = useRef<symbol | null>(null);
@@ -508,6 +531,8 @@ export function useMirrorSession(
     displayId?: string;
   } | null>(null);
   const windowChoice = useRef<MirrorActionToken | null>(null);
+  // The one choice in flight. windowChoice is only set once it is accepted.
+  const choiceRef = useRef<WindowChoiceAttempt | null>(null);
   const [choosing, setChoosing] = useState(false);
   const controlOpSeq = useRef(0);
   /** Fences keyboard settlements: only the newest operation may change state. */
@@ -591,6 +616,7 @@ export function useMirrorSession(
     if (!macWindowRef.current) return;
     macWindowRef.current = null;
     windowChoice.current = null;
+    choiceRef.current = null;
     rawSourcesRef.current = null;
     setChoosing(false);
     sourcesRef.current = null;
@@ -1079,9 +1105,9 @@ export function useMirrorSession(
           ) {
             // The terminal event can beat the start's rejection. Keep this
             // request so that rejection owns the one failure line; stale,
-            // cancelled or replaced attempts still retire silently.
+            // cancelled or replaced attempts still retire silently. The
+            // accepted picture's identity survives a failed dispatch.
             retireWindow();
-            setConfirmed(null);
           } else {
             retireShare();
           }
@@ -1361,10 +1387,13 @@ export function useMirrorSession(
   );
 
   const shownScreen =
-    confirmed?.owner === renderedOwner &&
+    confirmed !== null &&
+    confirmed.owner === renderedOwner &&
     isConnectionActionable(snapshot.connection, macId) &&
     snapshot.share?.phase === "sharing" &&
-    snapshot.share.target === "screen"
+    snapshot.share.target === "screen" &&
+    // A live picture on another display is not this confirmed one.
+    (snapshot.share.displayId === undefined || snapshot.share.displayId === confirmed.id)
       ? confirmed
       : null;
 
@@ -1430,7 +1459,9 @@ export function useMirrorSession(
       };
       try {
         const blocked = await checkOwnership(token, macWindow);
-        if (shareRef.current !== request || !eligible()) return null;
+        // The teardown slot is taken synchronously: a stop that began while
+        // this read was pending owns the surface, so no native call follows.
+        if (shareRef.current !== request || teardownRef.current || !eligible()) return null;
         if (blocked !== null) return finish({ ok: false, message: blocked });
         const api = getAppShareMirror();
         const focus = routeFocusRef.current ?? api.beginRouteFocus(token.macId);
@@ -1451,7 +1482,18 @@ export function useMirrorSession(
             : null;
         request.dispatched = true;
         displayStart.current = null;
-        if (picture && shownScreen && picture.id !== shownScreen.id) setSwitchingTo(picture.label);
+        // One record per dispatch: a switch to the shown display clears any
+        // older label instead of letting it describe a new picture.
+        setSwitchingTo(
+          picture && shownScreen && picture.id !== shownScreen.id
+            ? {
+                owner,
+                gen: genRef.current,
+                fromDisplay: shownScreen.id,
+                label: picture.label,
+              }
+            : null,
+        );
         if (macWindow) {
           macWindowRef.current = token;
           windowChoice.current = null;
@@ -1487,7 +1529,9 @@ export function useMirrorSession(
             ...(selection.displayId !== undefined ? { displayId: selection.displayId } : {}),
           };
         }
-        setConfirmed(picture);
+        // A superseded or tearing-down dispatch never overwrites the accepted
+        // picture's identity; only a current answer may.
+        if (!teardownRef.current && isActionCurrent(token)) setConfirmed(picture);
         return finish({ ok: true });
       } catch (value) {
         if (macWindowRef.current === token) {
@@ -1657,6 +1701,8 @@ export function useMirrorSession(
       pendingOffer.phase !== "ready" ||
       !pendingOffer.choices.some((choice) => choice.kind === "window" && choice.id === choiceId) ||
       sourcesRef.current?.window.offer !== pendingOffer ||
+      // One choice at a time: a second press is refused, not queued.
+      choiceRef.current ||
       windowChoice.current ||
       macWindowRef.current !== token ||
       !shareRef.current?.dispatched ||
@@ -1664,52 +1710,88 @@ export function useMirrorSession(
       !isActionCurrent(token)
     )
       return;
-    windowChoice.current = token;
+    const choice: WindowChoiceAttempt = {
+      token,
+      offerId: pendingOffer.offerId,
+      choiceId,
+    };
+    choiceRef.current = choice;
     setChoosing(true);
     try {
       await getAppShareMirror().shareRoute(token.owner, focus, {
         target: "windowChoice",
-        offerId: pendingOffer.offerId,
+        offerId: choice.offerId,
         choiceId,
       });
-    } catch (error) {
+      if (choiceRef.current !== choice) return;
+      choiceRef.current = null;
+      // The accepted start is only marked once the choice really landed:
+      // a rejection leaves the pending offer retryable.
       if (macWindowRef.current !== token || !isActionCurrent(token)) return;
-      cancelWindow();
+      windowChoice.current = token;
+      setDirectError(null);
+    } catch (error) {
+      if (choiceRef.current !== choice) return;
+      choiceRef.current = null;
+      setChoosing(false);
+      // Never cancel: the Mac may have accepted the start already, and a
+      // failed choice must leave the pending window alive for a retry.
       setDirectError(toMessage(error));
     }
   };
 
   const stopAndDisconnect = useCallback(
-    async (token = captureToken()): Promise<string | null> => {
-      if (token.macId !== macId) return "The connection changed. Nothing was sent.";
-      const blocked = await checkOwnership(token);
-      if (blocked !== null) return blocked;
+    (token = captureToken()): Promise<string | null> => {
+      if (token.macId !== macId)
+        return Promise.resolve("The connection changed. Nothing was sent.");
       const { owner } = token;
-      if (owner === undefined) return "This Mac is no longer connected. Nothing was sent.";
-      if (!isActionCurrent(token) || teardownRef.current) {
-        return "The connection changed. Nothing was sent.";
+      const inFlight = teardownRef.current;
+      if (inFlight !== null) {
+        // One native stop/disconnect per owner: a second press shares its result.
+        return inFlight.owner === owner
+          ? inFlight.promise
+          : Promise.resolve("The connection changed. Nothing was sent.");
       }
-      teardownRef.current = true;
-      retireDirect();
-      // A teardown owns no consent: drop the ask, stop and keyboard intent
-      // before the native disconnect can race their settlements.
-      retireControl();
-      clearControlConsent();
-      if (macWindowRef.current) retireShare();
-      else silenceShare();
-      setDisconnecting(true);
-      try {
-        const api = getAppShareMirror();
-        await api.stopSharingRoute(owner);
-        // Stop may retire this connection. The same token fences the second call.
-        await api.disconnectRoute(owner);
-        return null;
-      } catch (value) {
-        return toMessage(value);
-      } finally {
-        teardownRef.current = false;
-        setDisconnecting(false);
+      if (owner === undefined) {
+        return Promise.resolve("This Mac is no longer connected. Nothing was sent.");
       }
+      const slot: TeardownSlot = { owner, promise: Promise.resolve(null) };
+      // Claim the slot before any ownership read: a share settling from that
+      // same read must already see the teardown owns the surface.
+      teardownRef.current = slot;
+      slot.promise = (async (): Promise<string | null> => {
+        try {
+          const blocked = await checkOwnership(token);
+          if (blocked !== null) return blocked;
+          // Re-check the fence after the read before touching UI or native.
+          if (teardownRef.current !== slot || !isActionCurrent(token)) {
+            return "The connection changed. Nothing was sent.";
+          }
+          retireDirect();
+          // A teardown owns no consent: drop the ask, stop and keyboard intent
+          // before the native disconnect can race their settlements.
+          retireControl();
+          clearControlConsent();
+          if (macWindowRef.current) retireShare();
+          else silenceShare();
+          setDisconnecting(true);
+          try {
+            const api = getAppShareMirror();
+            await api.stopSharingRoute(owner);
+            // Stop may retire this connection. The same token still fences the
+            // second call; a newer teardown never reuses this one's owner.
+            if (teardownRef.current !== slot) return "The connection changed. Nothing was sent.";
+            await api.disconnectRoute(owner);
+            return null;
+          } catch (value) {
+            return toMessage(value);
+          }
+        } finally {
+          if (teardownRef.current === slot) teardownRef.current = null;
+          setDisconnecting(false);
+        }
+      })();
+      return slot.promise;
     },
     [
       captureToken,
@@ -2134,6 +2216,16 @@ export function useMirrorSession(
   // keyboard intent and fences any settlement still in flight; the native
   // side owns the actual keyboard.
   const sources = snapshot.sources ?? emptySources;
+  // A switch label only describes the picture it was drawn over: a replaced
+  // picture, owner or generation retires it instead of reusing the old name.
+  const switching =
+    switchingTo !== null &&
+    shownScreen !== null &&
+    switchingTo.owner === renderedOwner &&
+    switchingTo.gen === genRef.current &&
+    switchingTo.fromDisplay === shownScreen.id
+      ? switchingTo.label
+      : null;
   return {
     ...snapshot,
     error:
@@ -2149,7 +2241,7 @@ export function useMirrorSession(
     pendingOffer,
     chooseWindow,
     choosing,
-    switchingTo: shownScreen ? switchingTo : null,
+    switchingTo: switching,
     isCurrentShareResult,
     disconnecting,
     reload,
