@@ -139,7 +139,7 @@ function ConnectionQualitySection({ path }: { path: AppSharePathStatus }) {
   const sampleStale = path.sampleAgeMs !== null && path.sampleAgeMs > APP_SHARE_SAMPLE_FRESH_MS;
   const footer = sampleStale
     ? gt`This sample is old and may not describe the current connection.`
-    : gt`Measured by the network engine for the path in use.`;
+    : gt`Measured while opening the connection to your Mac.`;
   return (
     <SettingsSection title={gt`Connection quality`} footer={footer}>
       <ListRowLayout

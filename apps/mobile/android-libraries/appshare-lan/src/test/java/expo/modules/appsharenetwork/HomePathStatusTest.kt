@@ -109,4 +109,98 @@ class HomePathStatusTest {
     assertFalse(text.contains("192.168"))
     assertTrue(text.contains("present"))
   }
+
+  @Test
+  fun measuredSampleIsProjectedWithItsAge() {
+    HomePathStatus.resetForProof()
+    val token = HomePathStatus.begin(
+      HomePathFacts.local("wifi", "192.168.1.5", "192.168.1.20"),
+      generation = 7,
+    )
+    HomePathStatus.noteSample(token, rttMs = 24, transport = "tcp", sampledAtNanos = 1_000_000_000)
+    val payload = HomePathStatus.payload(currentGeneration = 7, nowNanos = 1_800_000_000)
+    assertEquals(24L, payload?.get("rttMs"))
+    assertEquals(800L, payload?.get("sampleAgeMs"))
+    assertEquals("tcp", payload?.get("transport"))
+  }
+
+  @Test
+  fun sampleAgeNeverRegresses() {
+    HomePathStatus.resetForProof()
+    val token = HomePathStatus.begin(HomePathFacts.OVERLAY, generation = 7)
+    HomePathStatus.noteSample(token, rttMs = 31, transport = "udp", sampledAtNanos = 1_000_000_000)
+    assertEquals(1_000L, HomePathStatus.payload(7, nowNanos = 2_000_000_000)?.get("sampleAgeMs"))
+    // A later read with an earlier clock can never make the sample look newer.
+    assertEquals(1_000L, HomePathStatus.payload(7, nowNanos = 1_500_000_000)?.get("sampleAgeMs"))
+  }
+
+  @Test
+  fun aNewSampleRestartsTheAge() {
+    HomePathStatus.resetForProof()
+    val token = HomePathStatus.begin(HomePathFacts.OVERLAY, generation = 7)
+    HomePathStatus.noteSample(token, rttMs = 31, transport = null, sampledAtNanos = 1_000_000_000)
+    assertEquals(5_000L, HomePathStatus.payload(7, nowNanos = 6_000_000_000)?.get("sampleAgeMs"))
+    // A newer measurement is a new sample, not a regression.
+    HomePathStatus.noteSample(token, rttMs = 22, transport = null, sampledAtNanos = 6_500_000_000)
+    assertEquals(500L, HomePathStatus.payload(7, nowNanos = 7_000_000_000)?.get("sampleAgeMs"))
+    assertEquals(22L, HomePathStatus.payload(7, nowNanos = 7_000_000_000)?.get("rttMs"))
+  }
+
+  @Test
+  fun retiredGenerationDropsTheMeasuredSample() {
+    HomePathStatus.resetForProof()
+    val token = HomePathStatus.begin(
+      HomePathFacts.local("wifi", "192.168.1.5", "192.168.1.20"),
+      generation = 7,
+    )
+    HomePathStatus.noteSample(token, rttMs = 24, transport = "tcp", sampledAtNanos = 1_000_000_000)
+    val payload = HomePathStatus.payload(currentGeneration = 8, nowNanos = 2_000_000_000)
+    assertEquals(true, payload?.get("stale"))
+    assertFalse(payload?.containsKey("rttMs") == true)
+    assertFalse(payload?.containsKey("sampleAgeMs") == true)
+    assertFalse(payload?.containsKey("transport") == true)
+  }
+
+  @Test
+  fun aLateSampleFromAnOldRouteNeverFeedsTheNewOne() {
+    HomePathStatus.resetForProof()
+    val old = HomePathStatus.begin(HomePathFacts.OVERLAY, generation = 7)
+    HomePathStatus.begin(HomePathFacts.OVERLAY, generation = 8)
+    HomePathStatus.noteSample(old, rttMs = 99, transport = "tcp", sampledAtNanos = 1_000_000_000)
+    val payload = HomePathStatus.payload(currentGeneration = 8, nowNanos = 2_000_000_000)
+    assertFalse(payload?.containsKey("rttMs") == true)
+  }
+
+  @Test
+  fun anOlderSampleTimestampIsDropped() {
+    HomePathStatus.resetForProof()
+    val token = HomePathStatus.begin(HomePathFacts.OVERLAY, generation = 7)
+    HomePathStatus.noteSample(token, rttMs = 10, transport = "udp", sampledAtNanos = 2_000_000_000)
+    HomePathStatus.noteSample(token, rttMs = 99, transport = "tcp", sampledAtNanos = 1_000_000_000)
+    val payload = HomePathStatus.payload(7, nowNanos = 3_000_000_000)
+    assertEquals(10L, payload?.get("rttMs"))
+    assertEquals("udp", payload?.get("transport"))
+  }
+
+  @Test
+  fun transportVocabularyIsBounded() {
+    HomePathStatus.resetForProof()
+    val token = HomePathStatus.begin(HomePathFacts.OVERLAY, generation = 7)
+    HomePathStatus.noteSample(token, rttMs = 10, transport = "quic", sampledAtNanos = 1_000_000_000)
+    assertFalse(HomePathStatus.payload(7, nowNanos = 2_000_000_000)?.containsKey("transport") == true)
+    HomePathStatus.noteSample(token, rttMs = 10, transport = "UDP", sampledAtNanos = 2_000_000_000)
+    assertFalse(HomePathStatus.payload(7, nowNanos = 3_000_000_000)?.containsKey("transport") == true)
+    HomePathStatus.noteSample(token, rttMs = 10, transport = "udp", sampledAtNanos = 3_000_000_000)
+    assertEquals("udp", HomePathStatus.payload(7, nowNanos = 4_000_000_000)?.get("transport"))
+  }
+
+  @Test
+  fun aMalformedMeasurementIsDropped() {
+    HomePathStatus.resetForProof()
+    val token = HomePathStatus.begin(HomePathFacts.OVERLAY, generation = 7)
+    HomePathStatus.noteSample(token, rttMs = -1, transport = "tcp", sampledAtNanos = 1_000_000_000)
+    val payload = HomePathStatus.payload(7, nowNanos = 2_000_000_000)
+    assertFalse(payload?.containsKey("rttMs") == true)
+    assertFalse(payload?.containsKey("sampleAgeMs") == true)
+  }
 }

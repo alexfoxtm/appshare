@@ -122,8 +122,12 @@ public final class HomeMirrorRoute: @unchecked Sendable {
                 try Task.checkCancellation()
                 guard keep(), ContinuousClock.now < browseDeadline else { break }
                 if let lease = try Self.exactLease(observations, for: saved) {
+                    let openStarted = DispatchTime.now().uptimeNanoseconds
                     let session = try await LANSessionOpener.open(
                         lease: lease, isCurrent: keep, identityIfPresent: { saved.identity() })
+                    // The session open is the measured round trip to the Mac:
+                    // TCP connect plus the pinned TLS handshake. Not a ping.
+                    let openedMs = Int((DispatchTime.now().uptimeNanoseconds &- openStarted) / 1_000_000)
                     do {
                         guard try await HomePairingStore.shared.capture(macId, revision) === saved else {
                             throw HomeMirrorRouteError.unavailable
@@ -141,6 +145,8 @@ public final class HomeMirrorRoute: @unchecked Sendable {
                             localAddress: session.localAddress,
                             peerAddress: session.peerAddress,
                             generation: generation))
+                        // The local LAN session dials the Mac directly over TLS/TCP.
+                        HomePathStatus.noteSample(token: pathToken, rttMs: openedMs, transport: "tcp")
                         return HomeMirrorConnection(
                             session: session, pathToken: pathToken,
                             releaseBrowser: { self.release(use) })

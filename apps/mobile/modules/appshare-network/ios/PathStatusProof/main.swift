@@ -67,6 +67,47 @@ check("lan-wired", HomePathObservation.interfaceKind("wiredEthernet") == "ethern
 check("lan-ethernet", HomePathObservation.interfaceKind("ethernet") == "ethernet")
 check("lan-other", HomePathObservation.interfaceKind("cellular") == "unknown")
 
+// A measured sample is projected with its age; the age never regresses.
+HomePathStatus.resetForProof()
+let sampleToken = HomePathStatus.begin(HomePathObservation(
+    kind: .local, interface: "wifi", localAddress: "192.168.1.5",
+    peerAddress: "192.168.1.20", generation: 11))
+HomePathStatus.noteSample(token: sampleToken, rttMs: 24, transport: "tcp", sampledAtNanos: 1_000_000_000)
+let measured = HomePathStatus.payload(currentGeneration: 11, nowNanos: 1_800_000_000)
+check("sample-rtt", measured?["rttMs"] as? Int == 24)
+check("sample-age", measured?["sampleAgeMs"] as? UInt64 == 800)
+check("sample-transport", measured?["transport"] as? String == "tcp")
+check("sample-age-monotonic",
+      HomePathStatus.payload(currentGeneration: 11, nowNanos: 1_500_000_000)?["sampleAgeMs"] as? UInt64 == 800)
+let retiredSample = HomePathStatus.payload(currentGeneration: 12, nowNanos: 2_000_000_000)
+check("retired-sample-stale", retiredSample?["stale"] as? Bool == true)
+check("retired-sample-dropped",
+      retiredSample?["rttMs"] == nil && retiredSample?["sampleAgeMs"] == nil && retiredSample?["transport"] == nil)
+
+// A late sample from an old route, or an older timestamp, never wins.
+HomePathStatus.resetForProof()
+let oldRoute = HomePathStatus.begin(HomePathObservation(
+    kind: .overlay, interface: "unknown", localAddress: nil, peerAddress: nil, generation: 13))
+let newRoute = HomePathStatus.begin(HomePathObservation(
+    kind: .overlay, interface: "unknown", localAddress: nil, peerAddress: nil, generation: 14))
+HomePathStatus.noteSample(token: oldRoute, rttMs: 99, transport: "tcp", sampledAtNanos: 2_000_000_000)
+check("old-route-sample-dropped",
+      HomePathStatus.payload(currentGeneration: 14, nowNanos: 3_000_000_000)?["rttMs"] == nil)
+HomePathStatus.noteSample(token: newRoute, rttMs: 10, transport: "udp", sampledAtNanos: 2_000_000_000)
+HomePathStatus.noteSample(token: newRoute, rttMs: 99, transport: "tcp", sampledAtNanos: 1_000_000_000)
+let kept = HomePathStatus.payload(currentGeneration: 14, nowNanos: 3_000_000_000)
+check("regressed-sample-dropped", kept?["rttMs"] as? Int == 10 && kept?["transport"] as? String == "udp")
+// A genuinely newer measurement restarts the age instead of inheriting it.
+HomePathStatus.noteSample(token: newRoute, rttMs: 8, transport: nil, sampledAtNanos: 2_500_000_000)
+check("new-sample-restarts-age",
+      HomePathStatus.payload(currentGeneration: 14, nowNanos: 3_000_000_000)?["sampleAgeMs"] as? UInt64 == 500)
+check("unnamed-transport-absent",
+      HomePathStatus.payload(currentGeneration: 14, nowNanos: 3_000_000_000)?["transport"] == nil)
+HomePathStatus.noteSample(token: newRoute, rttMs: -1, transport: "tcp", sampledAtNanos: 4_000_000_000)
+check("malformed-measurement-dropped",
+      HomePathStatus.payload(currentGeneration: 14, nowNanos: 5_000_000_000)?["rttMs"] as? Int == 8)
+HomePathStatus.resetForProof()
+
 if failures > 0 {
     print("\(failures) FAILED")
     exit(1)
