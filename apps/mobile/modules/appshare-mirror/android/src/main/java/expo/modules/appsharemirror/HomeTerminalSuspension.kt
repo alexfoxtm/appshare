@@ -12,7 +12,7 @@ package expo.modules.appsharemirror
 internal class HomeTerminalSuspension(private val boundMillis: Long) {
   enum class Resume { RESUMED, EXPIRED }
 
-  private var sinceMillis: Long? = null
+  @Volatile private var sinceMillis: Long? = null
 
   val isSuspended: Boolean get() = sinceMillis != null
 

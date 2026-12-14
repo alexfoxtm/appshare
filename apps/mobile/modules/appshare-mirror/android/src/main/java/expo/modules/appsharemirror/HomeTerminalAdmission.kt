@@ -10,9 +10,9 @@ package expo.modules.appsharemirror
  * render immediately, before the posted native cleanup runs.
  *
  * The reservation belongs to one exact live module instance and to the
- * activity's foreground lifetime. Losing either retires it synchronously,
- * even when no view was ever attached, and a late lifecycle callback from a
- * replaced module never clears the current one. Cancelling is final: the same
+ * activity's foreground lifetime. Losing the activity before take retires
+ * admission synchronously, even when no view was attached. An opened view can
+ * suspend its exact claim; a replaced module can never revive it. Cancelling is final: the same
  * claiming owner never revives, even across intervening reservations, so a
  * delayed JavaScript cleanup cannot re-arm an exited Terminal.
  */
@@ -69,6 +69,7 @@ internal object HomeTerminalAdmission {
     synchronized(lock) {
       if (module !== owner) return
       foreground = value
+      if (!value && reservation?.taken == false) retireLocked()
     }
   }
 

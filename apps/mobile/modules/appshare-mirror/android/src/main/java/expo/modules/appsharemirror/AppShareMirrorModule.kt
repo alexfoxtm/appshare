@@ -43,8 +43,7 @@ class AppShareMirrorModule : Module() {
     }
     OnActivityEntersBackground {
       if (lifetime.isModule(owner)) {
-        // A real background is an exit, not a pause: the reservation retires
-        // synchronously even when no view was ever attached, before the views.
+        // Fence unopened admissions, then let an opened Terminal suspend its exact owner.
         HomeTerminalAdmission.setForeground(owner, false)
         lifetime.pause(owner)
         HomeTerminalRegistry.onBackground()
@@ -329,6 +328,14 @@ class AppShareMirrorModule : Module() {
     AsyncFunction("sendHomeTerminalKey").Coroutine { owner: String, sequence: Double, key: String ->
       val exact = exactSequence(sequence)
       exact != null && HomeTerminalRegistry.sendKey(this@AppShareMirrorModule.owner, owner, exact, key)
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("sendHomeTerminalKeyForPresentation").Coroutine {
+        owner: String, sequence: Double, key: String, generation: Double ->
+      val exact = exactSequence(sequence)
+      val observed = exactSequence(generation)
+      exact != null && observed != null &&
+        HomeTerminalRegistry.sendKey(this@AppShareMirrorModule.owner, owner, exact, key, observed)
     }.runOnQueue(Queues.MAIN)
 
     // MARK: - Dedicated Terminal (§ terminal)

@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => {
     revision: "rev_1",
     owner: "terminal-owner-1",
   });
-  const flags = { appState: "active", focused: true };
+  const flags = { appState: "active", focused: true, scopedInput: false };
   const goBack = vi.fn();
   const navigate = vi.fn();
   // One stable navigation: a new object per render would restart the screen's
@@ -43,6 +43,7 @@ const mocks = vi.hoisted(() => {
     reserve: vi.fn(() => true),
     cancel: vi.fn(),
     sendKey: vi.fn(async () => true),
+    sendScopedKey: vi.fn(async () => true),
     keepAwakeActivate: vi.fn(async (_tag: string) => {}),
     keepAwakeDeactivate: vi.fn(async (_tag: string) => {}),
     surface: undefined as undefined | { onStatus: (event: { nativeEvent: unknown }) => void },
@@ -145,7 +146,11 @@ vi.mock("../../components/ui/menuActionItems", () => ({
 vi.mock("../../components/ui/ScreenContent", () => ({
   ScreenContent: (props: { children?: unknown }) => props.children,
 }));
-vi.mock("../../components/ui/IconButton", () => ({ IconButton: () => null }));
+vi.mock("../../components/ui/IconButton", () => ({
+  IconButton: (props: { accessibilityLabel: string; onPress: () => void }) => (
+    <button aria-label={props.accessibilityLabel} onClick={props.onPress} />
+  ),
+}));
 
 vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
@@ -181,16 +186,24 @@ vi.mock("./terminalTheme", () => ({
   }),
 }));
 
-vi.mock("./homeTerminalView", () => ({
+vi.mock("expo", () => ({
+  requireNativeView: () => null,
+  requireOptionalNativeModule: () => null,
+}));
+
+vi.mock("./homeTerminalView", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./homeTerminalView")>()),
   resolveHomeTerminal: () => ({
     module: {
       reserveHomeTerminal: mocks.reserve,
       cancelHomeTerminal: mocks.cancel,
       sendHomeTerminalKey: mocks.sendKey,
+      ...(mocks.flags.scopedInput
+        ? { sendHomeTerminalKeyForPresentation: mocks.sendScopedKey }
+        : {}),
     },
     View: () => null,
   }),
-  readTerminalStatus: (value: { owner: string; phase: string } | null) => value ?? null,
 }));
 
 vi.mock("../connection/terminalSelection", () => ({
@@ -221,14 +234,28 @@ function setup() {
     async start() {
       await settle();
     },
-    async emit(status: { owner: string; phase: string }) {
+    async emit(status: {
+      owner: string;
+      phase: string;
+      input?: { state: "active" | "suspended"; generation: number };
+    }) {
       act(() => mocks.surface?.onStatus({ nativeEvent: status }));
       await settle();
     },
     async appState(next: string) {
       mocks.flags.appState = next;
       act(() => {
-        for (const entry of mocks.appStateListeners) entry.handler(next);
+        for (const entry of mocks.appStateListeners) {
+          if (entry.type === "change") entry.handler(next);
+        }
+      });
+      await settle();
+    },
+    async windowFocus(focused: boolean) {
+      act(() => {
+        for (const entry of mocks.appStateListeners) {
+          if (entry.type === (focused ? "focus" : "blur")) entry.handler(mocks.flags.appState);
+        }
       });
       await settle();
     },
@@ -254,10 +281,13 @@ function setup() {
 function reset() {
   mocks.flags.appState = "active";
   mocks.flags.focused = true;
+  mocks.flags.scopedInput = false;
   mocks.reserve.mockClear();
   mocks.cancel.mockClear();
   mocks.goBack.mockClear();
   mocks.navigate.mockClear();
+  mocks.sendKey.mockReset().mockResolvedValue(true);
+  mocks.sendScopedKey.mockReset().mockResolvedValue(true);
   mocks.keepAwakeActivate.mockClear();
   mocks.keepAwakeDeactivate.mockClear();
   mocks.surface = undefined;
@@ -308,25 +338,94 @@ it("still retires a backgrounded session that has not opened yet", async () => {
   }
 });
 
-it("does not retire on a window blur that leaves the app active", async () => {
+it.skipIf(process.env.T3_MOBILE_TEST_PLATFORM !== "android")(
+  "covers and releases on Android window blur without retiring the ready owner",
+  async () => {
+    reset();
+    const screen = setup();
+    try {
+      await screen.start();
+      await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+      // Android's notification shade blurs the window without changing AppState.
+      await screen.windowFocus(false);
+      expect(mocks.cancel).not.toHaveBeenCalled();
+      expect(mocks.goBack).not.toHaveBeenCalled();
+      expect(mocks.keepAwakeDeactivate).toHaveBeenCalledOnce();
+      expect(screen.container.querySelector("[data-cover]")).not.toBeNull();
+      expect(screen.container.querySelector('[aria-label="Show keyboard"]')).toBeNull();
+      await screen.windowFocus(true);
+      expect(mocks.keepAwakeActivate).toHaveBeenCalledTimes(2);
+      expect(mocks.reserve).toHaveBeenCalledOnce();
+      expect(screen.container.querySelector("[data-cover]")).toBeNull();
+    } finally {
+      await screen.dispose();
+    }
+  },
+);
+
+it("ignores a late key refusal and ready event across an inactive episode", async () => {
   reset();
   const screen = setup();
   try {
     await screen.start();
     await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
-    // Android's notification shade blurs the window without changing AppState.
-    act(() => {
-      for (const entry of mocks.appStateListeners) {
-        if (entry.type === "blur") entry.handler("active");
-      }
-    });
-    await settle();
+    const old = Promise.withResolvers<boolean>();
+    mocks.sendKey.mockReturnValueOnce(old.promise);
+    await screen.press("Show keyboard");
+    expect(mocks.sendKey).toHaveBeenCalledOnce();
+    await screen.appState("background");
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    await screen.appState("active");
+    await act(async () => old.resolve(false));
     expect(mocks.cancel).not.toHaveBeenCalled();
-    expect(mocks.goBack).not.toHaveBeenCalled();
+    expect(mocks.reserve).toHaveBeenCalledOnce();
+    expect(screen.container.querySelector("[data-terminal-surface]")).not.toBeNull();
   } finally {
     await screen.dispose();
   }
 });
+
+it.skipIf(process.env.T3_MOBILE_TEST_PLATFORM !== "android")(
+  "waits for native resume, fences a late key, and ignores old Android input presentations",
+  async () => {
+    reset();
+    mocks.flags.scopedInput = true;
+    const screen = setup();
+    try {
+      await screen.start();
+      const status = { owner: mocks.selection.owner, phase: "ready" };
+      const ready = { state: "active", generation: 1 } as const;
+      await screen.emit({ ...status, input: { state: "active", generation: 0 } });
+      expect(mocks.keepAwakeActivate).not.toHaveBeenCalled();
+      expect(screen.container.querySelector('[aria-label="Show keyboard"]')).toBeNull();
+      await screen.emit({ ...status, input: ready });
+      const old = Promise.withResolvers<boolean>();
+      mocks.sendScopedKey.mockReturnValueOnce(old.promise);
+      await screen.press("Show keyboard");
+      expect(mocks.sendScopedKey).toHaveBeenLastCalledWith(status.owner, 1, "keyboard", 1);
+
+      await screen.windowFocus(false);
+      await screen.windowFocus(true);
+      expect(screen.container.querySelector("[data-cover]")).not.toBeNull();
+      await screen.emit({ ...status, input: { state: "suspended", generation: 2 } });
+      await screen.emit({ ...status, input: ready });
+      expect(screen.container.querySelector("[data-cover]")).not.toBeNull();
+      expect(mocks.keepAwakeActivate).toHaveBeenCalledOnce();
+      expect(mocks.cancel).not.toHaveBeenCalled();
+
+      await screen.emit({ ...status, input: { state: "active", generation: 3 } });
+      await screen.press("Show keyboard");
+      expect(mocks.sendScopedKey).toHaveBeenLastCalledWith(status.owner, 2, "keyboard", 3);
+      await act(async () => old.resolve(false));
+      expect(mocks.sendKey).not.toHaveBeenCalled();
+      expect(mocks.cancel).not.toHaveBeenCalled();
+      expect(mocks.reserve).toHaveBeenCalledOnce();
+      expect(mocks.keepAwakeActivate).toHaveBeenCalledTimes(2);
+    } finally {
+      await screen.dispose();
+    }
+  },
+);
 
 it("ends honestly when native ends the kept owner and never reopens it", async () => {
   reset();
