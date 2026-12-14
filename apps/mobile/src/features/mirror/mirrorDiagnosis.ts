@@ -1,0 +1,316 @@
+/**
+ * The Mirror stage's guided diagnosis: one compact problem model over state
+ * the route already holds.
+ *
+ * It is pure and never probes: no permission check, no discovery, no network
+ * request, no retry. A fact the caller does not have stays null or unknown,
+ * and a problem is named only when the supplied state proves it. Precedence
+ * is permission, engine, reachability, window, control: a root cause the
+ * person can fix outranks the symptom it produces.
+ */
+
+import { msg } from "gt-react-native";
+
+import { m } from "../../i18n/messages";
+import type {
+  CloseReason,
+  ConnectionState,
+  ControlState,
+  ShareState,
+  Sources,
+} from "../../../modules/appshare-mirror/src/index.ts";
+import type { HomeDiscoverySnapshot } from "../../connection/homeDiscovery";
+import type { Row } from "../../connection/homePairing";
+
+/** What the caller already knows about one permission; unknown is honest. */
+export type MirrorPermissionState = "granted" | "denied" | "unknown";
+
+/**
+ * Permission facts, each optional: a surface passes only what it can read
+ * without asking the system for anything.
+ */
+export type MirrorPermissions = {
+  readonly screenRecording?: MirrorPermissionState | undefined;
+  readonly accessibility?: MirrorPermissionState | undefined;
+  readonly localNetwork?: MirrorPermissionState | undefined;
+};
+
+/** The saved pairing this route was opened from, when the caller has it. */
+export type MirrorSavedMac = Pick<Row, "state" | "source">;
+
+/** The session's control phase, plus the local ask/stop lanes. */
+export type MirrorControlState = ControlState | "requesting" | "stopping" | "unavailable";
+
+export type MirrorProblemInput = {
+  readonly connection: ConnectionState | null;
+  readonly sources: Sources | null;
+  readonly share: ShareState | null;
+  readonly control: MirrorControlState | undefined;
+  readonly savedMac: MirrorSavedMac | null;
+  readonly discovery: HomeDiscoverySnapshot | null;
+  readonly permissions: MirrorPermissions | null;
+};
+
+export type MirrorProblemStep = {
+  readonly label: string;
+  readonly state: "done" | "blocked";
+};
+
+/** Ids of affordances a host may already have; never a new one. */
+export type MirrorProblemAction = "retry" | "openPermissions" | "openDisplay";
+
+export type MirrorProblemKind =
+  | "permissionDenied"
+  | "engineStopped"
+  | "macUnreachable"
+  | "windowNotOffered"
+  | "controlNotGranted";
+
+export type MirrorProblem = {
+  readonly kind: MirrorProblemKind;
+  readonly title: string;
+  readonly detail: string;
+  readonly steps: readonly MirrorProblemStep[];
+  readonly action?: MirrorProblemAction | undefined;
+};
+
+const ENGINE_STOP_REASONS: ReadonlySet<CloseReason> = new Set([
+  "appBackgrounded",
+  "moduleInactive",
+  "moduleReplaced",
+  "moduleDestroyed",
+]);
+
+const UNREACHABLE_REASONS: ReadonlySet<CloseReason> = new Set([
+  "networkLost",
+  "timeout",
+  "refused",
+  "busy",
+  "macSleeping",
+  "macRestarting",
+  "macQuit",
+  "macLocked",
+  "macSessionUnavailable",
+  "pairingRequired",
+  "removed",
+]);
+
+type PermissionName = "screenRecording" | "accessibility" | "localNetwork";
+
+const PERMISSION_ORDER: readonly PermissionName[] = [
+  "screenRecording",
+  "accessibility",
+  "localNetwork",
+];
+
+function permissionStepLabel(name: PermissionName): string {
+  switch (name) {
+    case "screenRecording":
+      return m(msg("Allow Screen Recording"));
+    case "accessibility":
+      return m(msg("Allow Accessibility"));
+    case "localNetwork":
+      return m(msg("Allow Local Network"));
+  }
+}
+
+/**
+ * Denied permissions in a fixed order. Local Network also follows discovery's
+ * own policy denial, which is the platform's answer, not a guess.
+ */
+function deniedPermissions(input: MirrorProblemInput): PermissionName[] {
+  const permissions = input.permissions;
+  return PERMISSION_ORDER.filter((name) =>
+    name === "localNetwork"
+      ? permissions?.localNetwork === "denied" || input.discovery?.phase === "policyDenied"
+      : permissions?.[name] === "denied",
+  );
+}
+
+function permissionProblem(denied: readonly PermissionName[]): MirrorProblem {
+  return {
+    kind: "permissionDenied",
+    title: m(msg("Allow access to continue")),
+    detail: m(msg("Turn on the missing permission for AppShare, then try again.")),
+    // One step per denied permission, capped so the card stays compact.
+    steps: denied.slice(0, 3).map((name) => ({
+      label: permissionStepLabel(name),
+      state: "blocked" as const,
+    })),
+    action: "openPermissions",
+  };
+}
+
+function engineProblem(closed: Extract<ConnectionState, { phase: "closed" }>): MirrorProblem {
+  return {
+    kind: "engineStopped",
+    title: m(msg("Mirroring stopped")),
+    detail: m(msg("Open this Mac again to start a new mirror session.")),
+    steps: [
+      {
+        label: m(msg("AppShare is in the foreground")),
+        state: closed.reason === "appBackgrounded" ? "blocked" : "done",
+      },
+      { label: m(msg("The mirror engine is running")), state: "blocked" },
+    ],
+  };
+}
+
+function unreachableProblem(
+  input: MirrorProblemInput,
+  closed: Extract<ConnectionState, { phase: "closed" }> | null,
+): MirrorProblem {
+  const unavailable = input.sources?.unavailable;
+  if (unavailable === "macLocked" || closed?.reason === "macLocked") {
+    return {
+      kind: "macUnreachable",
+      title: m(msg("The Mac is locked")),
+      detail: m(msg("Unlock the Mac, then try again.")),
+      steps: [{ label: m(msg("The Mac is unlocked")), state: "blocked" }],
+      action: "retry",
+    };
+  }
+  if (unavailable === "otherUserOnScreen") {
+    return {
+      kind: "macUnreachable",
+      title: m(msg("Someone else is using the Mac")),
+      detail: m(msg("Sign in to your account on the Mac, then try again.")),
+      steps: [{ label: m(msg("Your account is active on the Mac")), state: "blocked" }],
+      action: "retry",
+    };
+  }
+  if (closed?.reason === "macSessionUnavailable") {
+    return {
+      kind: "macUnreachable",
+      title: m(msg("The Mac isn’t signed in")),
+      detail: m(msg("Sign in to your account on the Mac, then try again.")),
+      steps: [{ label: m(msg("Your account is active on the Mac")), state: "blocked" }],
+      action: "retry",
+    };
+  }
+  if (
+    closed?.reason === "pairingRequired" ||
+    closed?.reason === "removed" ||
+    input.savedMac?.state === "re-pair-required"
+  ) {
+    return {
+      kind: "macUnreachable",
+      title: m(msg("Pair with this Mac again")),
+      detail: m(msg("Remove the old pairing on this device, then pair again.")),
+      steps: [{ label: m(msg("The saved pairing is current")), state: "blocked" }],
+      action: "retry",
+    };
+  }
+  const detail =
+    closed?.reason === "macSleeping"
+      ? m(msg("Wake the Mac, then try again."))
+      : closed?.reason === "macRestarting" || closed?.reason === "macQuit"
+        ? m(msg("Open AppShare on the Mac, then try again."))
+        : closed?.reason === "busy"
+          ? m(msg("Close the other Mirror connection, then try again."))
+          : input.discovery?.phase === "ready" &&
+              input.discovery.names.length + input.discovery.unnamedCount === 0
+            ? m(msg("No Mac was found on this network. Check that the Mac is awake."))
+            : input.savedMac?.source === "network"
+              ? m(msg("Check that both devices are online in AppShare Network."))
+              : m(msg("Check that both devices are on the same network."));
+  const steps: MirrorProblemStep[] = [];
+  if (input.savedMac !== null) {
+    steps.push({
+      label: m(msg("This Mac is saved on this device")),
+      state: input.savedMac.state === "saved" ? "done" : "blocked",
+    });
+  }
+  if (input.discovery !== null) {
+    steps.push({
+      label: m(msg("Both devices are on one network")),
+      state: input.discovery.phase === "ready" ? "done" : "blocked",
+    });
+  }
+  steps.push({ label: m(msg("The Mac is awake and unlocked")), state: "blocked" });
+  return {
+    kind: "macUnreachable",
+    title: m(msg("Can’t reach this Mac")),
+    detail,
+    steps: steps.slice(0, 3),
+    action: "retry",
+  };
+}
+
+function isWindowBlocked(input: MirrorProblemInput): boolean {
+  if (input.share?.phase === "ended" && input.share.reason === "windowClosed") return true;
+  const offer = input.sources?.window.offer;
+  if (!offer || input.share === null || !("target" in input.share)) return false;
+  if (input.share.target !== "window") return false;
+  if (offer.phase === "denied" || offer.phase === "pending") return true;
+  return offer.phase === "ready" && offer.choices.length === 0;
+}
+
+function windowProblem(input: MirrorProblemInput): MirrorProblem {
+  return {
+    kind: "windowNotOffered",
+    title: m(msg("No window to share")),
+    detail: m(msg("The Mac isn’t offering a window right now.")),
+    steps: [
+      {
+        label: m(msg("The Mac shares a picture")),
+        state: input.share?.phase === "sharing" ? "done" : "blocked",
+      },
+      { label: m(msg("The Mac offers a window")), state: "blocked" },
+    ],
+    action: "openDisplay",
+  };
+}
+
+function isControlBlocked(input: MirrorProblemInput): boolean {
+  if (input.share?.phase !== "sharing") return false;
+  if (input.control === "pending" || input.control === "requesting") return true;
+  if (input.control === "active" || input.control === "available" || input.control === "stopping")
+    return false;
+  return input.sources?.screen.offered === true && input.sources.screen.canControl === false;
+}
+
+function controlProblem(input: MirrorProblemInput): MirrorProblem {
+  const pending = input.control === "pending" || input.control === "requesting";
+  return {
+    kind: "controlNotGranted",
+    title: m(msg("Control isn’t allowed")),
+    detail: pending
+      ? m(msg("Waiting for the Mac to allow control."))
+      : m(msg("The Mac isn’t allowing control of this display.")),
+    steps: [
+      {
+        label: m(msg("The picture is live")),
+        state: input.share?.phase === "sharing" ? "done" : "blocked",
+      },
+      { label: m(msg("The Mac allows control")), state: "blocked" },
+    ],
+    action: pending ? undefined : "openDisplay",
+  };
+}
+
+/**
+ * One problem for the state on screen, or null when nothing is provably wrong.
+ * The caller supplies only facts it already holds; this function never reads a
+ * permission, starts discovery or contacts the Mac.
+ */
+export function classifyMirrorProblem(input: MirrorProblemInput): MirrorProblem | null {
+  const denied = deniedPermissions(input);
+  if (denied.length > 0) return permissionProblem(denied);
+
+  const connection = input.connection;
+  const closed = connection?.phase === "closed" ? connection : null;
+  if (closed !== null && ENGINE_STOP_REASONS.has(closed.reason)) return engineProblem(closed);
+
+  if (
+    input.sources?.unavailable !== undefined ||
+    (closed !== null && UNREACHABLE_REASONS.has(closed.reason)) ||
+    (input.share?.phase === "ended" && input.share.reason === "connectionClosed")
+  ) {
+    return unreachableProblem(input, closed);
+  }
+
+  if (isWindowBlocked(input)) return windowProblem(input);
+  if (isControlBlocked(input)) return controlProblem(input);
+  return null;
+}

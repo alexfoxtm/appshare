@@ -1,0 +1,287 @@
+/**
+ * Vectors for `classifyMirrorProblem`: one per failure class, the precedence
+ * between them, and the action each maps to. Every input is plain state the
+ * route already holds; the classifier never probes.
+ */
+
+import { describe, expect, test } from "vite-plus/test";
+
+import type { CloseReason, ConnectionState } from "../../../modules/appshare-mirror/src/index.ts";
+import {
+  classifyMirrorProblem,
+  type MirrorProblem,
+  type MirrorProblemInput,
+  type MirrorProblemKind,
+} from "./mirrorDiagnosis";
+
+const MAC = "mac-a";
+
+const connected: ConnectionState = {
+  phase: "connected",
+  macId: MAC,
+  macName: "Studio",
+  route: "network",
+};
+
+function closed(reason: CloseReason): ConnectionState {
+  return { phase: "closed", macId: MAC, reason, willRetry: false };
+}
+
+const base: MirrorProblemInput = {
+  connection: connected,
+  sources: {
+    screen: {
+      offered: true,
+      displays: [{ id: "d1", name: "Studio Display" }],
+      canControl: true,
+    },
+    window: { offered: true },
+    siblings: [],
+  },
+  share: { phase: "sharing", target: "screen", picture: { width: 100, height: 100 } },
+  control: "active",
+  savedMac: { state: "saved", source: "wifi" },
+  discovery: { phase: "ready", names: ["AppShare on Studio"], unnamedCount: 0 },
+  permissions: {
+    screenRecording: "granted",
+    accessibility: "granted",
+    localNetwork: "granted",
+  },
+};
+
+function classify(patch: Partial<MirrorProblemInput>): MirrorProblem | null {
+  return classifyMirrorProblem({ ...base, ...patch });
+}
+
+function problem(patch: Partial<MirrorProblemInput>): MirrorProblem {
+  const result = classify(patch);
+  if (result === null) throw new Error("expected a problem");
+  expect(result.steps.length).toBeLessThanOrEqual(3);
+  return result;
+}
+
+describe("a healthy session has nothing to diagnose", () => {
+  test("quiet when everything is live and known", () => {
+    expect(classify({})).toBeNull();
+  });
+
+  test("unknown facts are never turned into a problem", () => {
+    expect(
+      classify({
+        savedMac: null,
+        discovery: null,
+        permissions: null,
+        connection: null,
+        control: undefined,
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("one vector per failure class", () => {
+  test("Mac unreachable: the link closed on the network", () => {
+    const result = problem({ connection: closed("networkLost") });
+    expect(result.kind).toBe("macUnreachable");
+    expect(result.title).toBe("Can’t reach this Mac");
+    expect(result.action).toBe("retry");
+  });
+
+  test("Mac unreachable: the Mac is locked", () => {
+    const result = problem({ connection: closed("macLocked") });
+    expect(result.kind).toBe("macUnreachable");
+    expect(result.title).toBe("The Mac is locked");
+    expect(result.detail).toBe("Unlock the Mac, then try again.");
+    expect(result.steps).toEqual([{ label: "The Mac is unlocked", state: "blocked" }]);
+  });
+
+  test("Mac unreachable: the Mac has no signed-in session", () => {
+    const result = problem({ connection: closed("macSessionUnavailable") });
+    expect(result.kind).toBe("macUnreachable");
+    expect(result.title).toBe("The Mac isn’t signed in");
+    expect(result.steps).toEqual([
+      { label: "Your account is active on the Mac", state: "blocked" },
+    ]);
+  });
+
+  test.each([
+    ["screenRecording", "Allow Screen Recording"],
+    ["accessibility", "Allow Accessibility"],
+    ["localNetwork", "Allow Local Network"],
+  ] as const)("permission denied: %s", (name, label) => {
+    const result = problem({ permissions: { [name]: "denied" } });
+    expect(result.kind).toBe("permissionDenied");
+    expect(result.title).toBe("Allow access to continue");
+    expect(result.steps).toEqual([{ label, state: "blocked" }]);
+    expect(result.action).toBe("openPermissions");
+  });
+
+  test("permission denied: discovery's own policy denial names Local Network", () => {
+    const result = problem({
+      discovery: { phase: "policyDenied", names: [], unnamedCount: 0 },
+    });
+    expect(result.kind).toBe("permissionDenied");
+    expect(result.steps).toEqual([{ label: "Allow Local Network", state: "blocked" }]);
+  });
+
+  test("window not offered: the shared window closed", () => {
+    const result = problem({ share: { phase: "ended", reason: "windowClosed" } });
+    expect(result.kind).toBe("windowNotOffered");
+    expect(result.title).toBe("No window to share");
+    expect(result.action).toBe("openDisplay");
+  });
+
+  test("control not granted: the Mac has not answered the ask", () => {
+    const result = problem({ control: "pending" });
+    expect(result.kind).toBe("controlNotGranted");
+    expect(result.title).toBe("Control isn’t allowed");
+    expect(result.detail).toBe("Waiting for the Mac to allow control.");
+    expect(result.action).toBeUndefined();
+  });
+
+  test("control not granted: the Mac does not offer control", () => {
+    const result = problem({
+      control: "unavailable",
+      sources: {
+        screen: {
+          offered: true,
+          displays: [{ id: "d1", name: "Studio Display" }],
+          canControl: false,
+        },
+        window: { offered: false },
+        siblings: [],
+      },
+    });
+    expect(result.kind).toBe("controlNotGranted");
+    expect(result.action).toBe("openDisplay");
+  });
+
+  test("engine stopped: the native module was replaced", () => {
+    const result = problem({ connection: closed("moduleInactive") });
+    expect(result.kind).toBe("engineStopped");
+    expect(result.title).toBe("Mirroring stopped");
+    expect(result.action).toBeUndefined();
+  });
+
+  test("engine stopped: backgrounding marks the foreground step blocked", () => {
+    const result = problem({ connection: closed("appBackgrounded") });
+    expect(result.kind).toBe("engineStopped");
+    expect(result.steps[0]).toEqual({
+      label: "AppShare is in the foreground",
+      state: "blocked",
+    });
+  });
+});
+
+describe("precedence when several apply", () => {
+  const everythingWrong: Partial<MirrorProblemInput> = {
+    connection: closed("moduleInactive"),
+    share: { phase: "ended", reason: "windowClosed" },
+    control: "pending",
+    permissions: { screenRecording: "denied" },
+  };
+
+  test("a denied permission outranks an engine stop and every symptom", () => {
+    expect(problem(everythingWrong).kind).toBe("permissionDenied");
+  });
+
+  test("a stopped engine outranks an unreachable Mac and its symptoms", () => {
+    const result = problem({ ...everythingWrong, permissions: {} });
+    expect(result.kind).toBe("engineStopped");
+  });
+
+  test("an unreachable Mac outranks window and control", () => {
+    const result = problem({
+      sources: {
+        screen: { offered: false, displays: [], canControl: false },
+        window: { offered: false },
+        siblings: [],
+        unavailable: "macLocked",
+      },
+      share: { phase: "ended", reason: "windowClosed" },
+      control: "pending",
+    });
+    expect(result.kind).toBe("macUnreachable");
+  });
+
+  test("a window problem outranks a control problem", () => {
+    const result = problem({
+      share: { phase: "ended", reason: "windowClosed" },
+      control: "pending",
+    });
+    expect(result.kind).toBe("windowNotOffered");
+  });
+});
+
+describe("the action always names an affordance that can exist", () => {
+  const fixtures: ReadonlyArray<readonly [MirrorProblemKind, Partial<MirrorProblemInput>]> = [
+    ["permissionDenied", { permissions: { accessibility: "denied" } }],
+    ["macUnreachable", { connection: closed("timeout") }],
+    ["windowNotOffered", { share: { phase: "ended", reason: "windowClosed" } }],
+    ["controlNotGranted", { control: "pending" }],
+    ["engineStopped", { connection: closed("moduleDestroyed") }],
+  ];
+
+  test("maps each class to retry, openPermissions, openDisplay or nothing", () => {
+    const actions = Object.fromEntries(
+      fixtures.map(([kind, patch]) => [kind, problem(patch).action ?? null]),
+    );
+    expect(actions).toEqual({
+      permissionDenied: "openPermissions",
+      macUnreachable: "retry",
+      windowNotOffered: "openDisplay",
+      controlNotGranted: null,
+      engineStopped: null,
+    });
+  });
+});
+
+describe("steps stay compact and honest", () => {
+  test("three denied permissions are exactly three steps", () => {
+    const result = problem({
+      permissions: {
+        screenRecording: "denied",
+        accessibility: "denied",
+        localNetwork: "denied",
+      },
+    });
+    expect(result.steps.map((step) => step.label)).toEqual([
+      "Allow Screen Recording",
+      "Allow Accessibility",
+      "Allow Local Network",
+    ]);
+  });
+
+  test("known saved-Mac and discovery facts become done steps", () => {
+    const result = problem({ connection: closed("timeout") });
+    expect(result.steps).toEqual([
+      { label: "This Mac is saved on this device", state: "done" },
+      { label: "Both devices are on one network", state: "done" },
+      { label: "The Mac is awake and unlocked", state: "blocked" },
+    ]);
+  });
+
+  test("an empty discovery names the network, not a wrong Mac state", () => {
+    const result = problem({
+      connection: closed("networkLost"),
+      discovery: { phase: "ready", names: [], unnamedCount: 0 },
+    });
+    expect(result.detail).toBe("No Mac was found on this network. Check that the Mac is awake.");
+  });
+
+  test("a network-saved Mac points at AppShare Network", () => {
+    const result = problem({
+      connection: closed("timeout"),
+      savedMac: { state: "saved", source: "network" },
+    });
+    expect(result.detail).toBe("Check that both devices are online in AppShare Network.");
+  });
+
+  test("a re-pair-required row names pairing before the network", () => {
+    const result = problem({
+      connection: closed("pairingRequired"),
+      savedMac: { state: "re-pair-required", source: "wifi" },
+    });
+    expect(result.title).toBe("Pair with this Mac again");
+    expect(result.steps).toEqual([{ label: "The saved pairing is current", state: "blocked" }]);
+  });
+});
