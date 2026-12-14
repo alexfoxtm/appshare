@@ -78,7 +78,6 @@ struct MirrorTrackpadInterpreter {
   static let tapWindow: Double = 0.35
   /// Floor for a delta time, so a coalesced timestamp cannot spike the boost.
   static let minInterval: Double = 1.0 / 240.0
-  private static let edge = 1e-9
 
   private(set) var cursor: MirrorGeometry.Point?
 
@@ -306,8 +305,8 @@ struct MirrorTrackpadInterpreter {
 
   /// The last interior pixel's fraction; the host indexes pixels by fraction.
   private func limit(_ pixels: Double?) -> Double {
-    guard let pixels, pixels.isFinite, pixels > 0 else { return 1 - Self.edge }
-    return Swift.min(1 - Self.edge, (pixels - 0.5) / pixels)
+    guard let pixels else { return MirrorGeometry.lastInterior }
+    return MirrorGeometry.interiorLimit(pixels: pixels)
   }
 }
 

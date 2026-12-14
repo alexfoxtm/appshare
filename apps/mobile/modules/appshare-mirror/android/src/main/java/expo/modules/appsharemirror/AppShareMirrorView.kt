@@ -1217,15 +1217,11 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   /** The last interior pixel on one axis: the host's `CGRect.contains` excludes 1.0. */
-  private fun interior(fraction: Double, size: Double): Double {
-    if (!(size > 0)) return 0.0
-    return fraction.coerceIn(0.0, ((size - 0.5) / size).coerceIn(0.0, 1.0 - 1e-9))
-  }
+  private fun interior(fraction: Double, size: Double): Double =
+    fraction.coerceIn(0.0, MirrorGeometry.interiorLimit(size))
 
-  private fun interior(point: MirrorGeometry.Point): MirrorGeometry.Point {
-    val picture = picture ?: return point
-    return MirrorGeometry.Point(interior(point.x, picture.width), interior(point.y, picture.height))
-  }
+  private fun interior(point: MirrorGeometry.Point): MirrorGeometry.Point =
+    MirrorGeometry.clampToFrame(point, picture)
 
   /**
    * Both fingers as spacing and midpoint. Inline with primitives so the
@@ -1336,7 +1332,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val raw = MirrorGeometry.frameFraction(
       MirrorGeometry.Point(x, y), pane, picture, zoom, pan,
     )
-    val frac = press.begin(raw) ?: return
+    val frac = press.begin(raw, picture) ?: return
     val lease = strokeLease?.takeIf { currentLease() === it }
     if (lease != null) {
       // Controlled: hold the possible click until lift, slop or hold.
@@ -1372,7 +1368,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     )
     // Every move updates the cache, before the slop test: a nil conversion
     // sends nothing and keeps the cache.
-    val frac = press.move(raw) ?: return
+    val frac = press.move(raw, picture) ?: return
     val stroke = controlStroke
     if (stroke != null) {
       if (!stroke.committed) {
@@ -1401,7 +1397,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     } else {
       null
     }
-    val frac = press.release(raw) ?: return
+    val frac = press.release(raw, picture) ?: return
     val stroke = controlStroke
     controlStroke = null
     if (stroke != null) {
@@ -1421,7 +1417,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private fun cancelControlStroke() {
     cancelHold()
     controlStroke = null
-    press.release(null)
+    press.release(null, picture)
   }
 
   /**
@@ -1435,10 +1431,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (controlStroke != null) {
       // The link is retiring: the host's revocation releases the Mac's input.
       controlStroke = null
-      press.release(null)
+      press.release(null, picture)
       return null
     }
-    val frac = press.release(null) ?: return null
+    val frac = press.release(null, picture) ?: return null
     return MirrorInput.Pointer("leftUp", frac.x, frac.y).payload()
   }
 

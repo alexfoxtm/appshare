@@ -6,6 +6,13 @@ package expo.modules.appsharemirror
  * iPhone, iPad and Galaxy alike. Sizes in layout units (dp); `picture` in
  * stream pixels — only its shape matters. Zoom is a ratio against the
  * aspect fit: zoom 1 is the whole picture fitted in the pane.
+ *
+ * Pointer fractions name a pixel inside the picture, on both platforms and
+ * on every pointer path: the far edge is the last pixel's centre,
+ * `(pixels - 0.5) / pixels`, capped at `1 - EDGE_TOLERANCE`. A fraction
+ * within `EDGE_TOLERANCE` of the frame edge counts as on the frame: fitting
+ * a 1440-wide picture into a 393 dp pane leaves the fitted edge at
+ * 392.99999999999994, so an exactly-on-edge tap can land at -7.23e-17.
  */
 object MirrorGeometry {
   /** Zoom 1 is the aspect fit and the floor. A pinch never goes below it. */
@@ -19,6 +26,9 @@ object MirrorGeometry {
    * it, and starts, commands and resizes never settle.
    */
   const val PINCH_SETTLE = 1.02
+
+  /** Fractions this close to a frame edge are the edge, not the letterbox. */
+  const val EDGE_TOLERANCE = 1e-9
 
   data class Size(val width: Double, val height: Double) {
     companion object {
@@ -180,22 +190,49 @@ object MirrorGeometry {
     return Point(x, y)
   }
 
-  /** Both edges count as inside. */
+  /**
+   * Both edges count as inside, with [EDGE_TOLERANCE] of slack so a fitted
+   * edge's rounding is not mistaken for a letterbox touch.
+   */
   fun isInsideFrame(fraction: Point): Boolean =
-    fraction.x in 0.0..1.0 && fraction.y in 0.0..1.0
+    fraction.x >= -EDGE_TOLERANCE && fraction.x <= 1.0 + EDGE_TOLERANCE &&
+      fraction.y >= -EDGE_TOLERANCE && fraction.y <= 1.0 + EDGE_TOLERANCE
 
-  /** Each axis held to `0...1`. */
-  fun clampToFrame(fraction: Point): Point = Point(
-    x = fraction.x.coerceIn(0.0, 1.0),
-    y = fraction.y.coerceIn(0.0, 1.0),
-  )
+  /**
+   * The largest fraction that still names a source pixel. The host indexes
+   * pixels by the fraction, so the far edge is the last pixel's centre; the
+   * cap keeps the value strictly below 1 for the host's exclusive bounds.
+   */
+  const val LAST_INTERIOR = 1.0 - EDGE_TOLERANCE
+
+  /**
+   * The same limit for a known source dimension: the centre of the last
+   * pixel, `(pixels - 0.5) / pixels`, capped at [LAST_INTERIOR].
+   */
+  fun interiorLimit(pixels: Double): Double {
+    if (!pixels.isFinite() || pixels <= 0.0) return LAST_INTERIOR
+    return minOf(LAST_INTERIOR, maxOf(0.0, (pixels - 0.5) / pixels))
+  }
+
+  /**
+   * Each axis held to the frame, the far edge kept inside the last source
+   * pixel when the picture's pixel dimensions are known.
+   */
+  fun clampToFrame(fraction: Point, picture: Size? = null): Point {
+    val limitX = picture?.let { interiorLimit(it.width) } ?: LAST_INTERIOR
+    val limitY = picture?.let { interiorLimit(it.height) } ?: LAST_INTERIOR
+    return Point(
+      x = fraction.x.coerceIn(0.0, limitX),
+      y = fraction.y.coerceIn(0.0, limitY),
+    )
+  }
 
   /**
    * A scroll event from two frame fractions: `x, y` is the clamped
    * midpoint, `dx, dy` is `to - from`, signed and not clamped.
    */
-  fun frameScroll(from: Point, to: Point): ScrollDelta {
-    val mid = clampToFrame(Point((from.x + to.x) / 2, (from.y + to.y) / 2))
+  fun frameScroll(from: Point, to: Point, picture: Size? = null): ScrollDelta {
+    val mid = clampToFrame(Point((from.x + to.x) / 2, (from.y + to.y) / 2), picture)
     return ScrollDelta(mid.x, mid.y, to.x - from.x, to.y - from.y)
   }
 
@@ -207,7 +244,8 @@ object MirrorGeometry {
  * [fraction] is the last valid in-frame point and is non-null exactly while
  * a down is unreleased. The release rule is the only place the press is
  * cleared, so a down is never left without its up — including across a
- * collapsed pane.
+ * collapsed pane. Every stored fraction is clamped by [MirrorGeometry.clampToFrame],
+ * so the far edge always names an interior pixel.
  */
 class MirrorPress {
   var fraction: MirrorGeometry.Point? = null
@@ -216,16 +254,17 @@ class MirrorPress {
   val isDown: Boolean get() = fraction != null
 
   /** Already down, null, or outside the frame: return null, change nothing. */
-  fun begin(raw: MirrorGeometry.Point?): MirrorGeometry.Point? {
+  fun begin(raw: MirrorGeometry.Point?, picture: MirrorGeometry.Size? = null): MirrorGeometry.Point? {
     if (fraction != null || raw == null || !MirrorGeometry.isInsideFrame(raw)) return null
-    fraction = raw
-    return raw
+    val clamped = MirrorGeometry.clampToFrame(raw, picture)
+    fraction = clamped
+    return clamped
   }
 
   /** Not down or null: return null, keep the cache. Else store and return the clamp. */
-  fun move(raw: MirrorGeometry.Point?): MirrorGeometry.Point? {
+  fun move(raw: MirrorGeometry.Point?, picture: MirrorGeometry.Size? = null): MirrorGeometry.Point? {
     if (fraction == null || raw == null) return null
-    val clamped = MirrorGeometry.clampToFrame(raw)
+    val clamped = MirrorGeometry.clampToFrame(raw, picture)
     fraction = clamped
     return clamped
   }
@@ -234,9 +273,9 @@ class MirrorPress {
    * Not down: return null. Else the clamped raw point, or the cached
    * fraction when raw is null. Clears.
    */
-  fun release(raw: MirrorGeometry.Point?): MirrorGeometry.Point? {
+  fun release(raw: MirrorGeometry.Point?, picture: MirrorGeometry.Size? = null): MirrorGeometry.Point? {
     if (fraction == null) return null
-    val result = if (raw == null) fraction else MirrorGeometry.clampToFrame(raw)
+    val result = if (raw == null) fraction else MirrorGeometry.clampToFrame(raw, picture)
     fraction = null
     return result
   }

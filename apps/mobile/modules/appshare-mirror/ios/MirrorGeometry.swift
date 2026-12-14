@@ -5,6 +5,13 @@ import Foundation
 /// iPhone, iPad and Galaxy alike. Sizes in layout units (points); `picture`
 /// in stream pixels — only its shape matters. Zoom is a ratio against the
 /// aspect fit: zoom 1 is the whole picture fitted in the pane.
+///
+/// Pointer fractions name a pixel inside the picture, on both platforms and
+/// on every pointer path: the far edge is the last pixel's centre,
+/// `(pixels - 0.5) / pixels`, capped at `1 - edgeTolerance`. A fraction
+/// within `edgeTolerance` of the frame edge counts as on the frame: fitting
+/// a 1440-wide picture into a 393 pt pane leaves the fitted edge at
+/// 392.99999999999994, so an exactly-on-edge tap can land at -7.23e-17.
 enum MirrorGeometry {
   /// Zoom 1 is the aspect fit and the floor. A pinch never goes below it.
   static let minZoom = 1.0
@@ -13,6 +20,8 @@ enum MirrorGeometry {
   /// Pinch settle band (§5.4). Ends a pinch only; `fitAvailable` never uses
   /// it, and starts, commands and resizes never settle.
   static let pinchSettle = 1.02
+  /// Fractions this close to a frame edge are the edge, not the letterbox.
+  static let edgeTolerance = 1e-9
 
   struct Size: Equatable {
     var width: Double
@@ -137,21 +146,23 @@ enum MirrorGeometry {
   }
 
   /// Both edges count as inside for deciding whether a touch landed on the
-  /// frame; what is sent is clamped by `clampToFrame`.
+  /// frame, with `edgeTolerance` of slack so a fitted edge's rounding is not
+  /// mistaken for a letterbox touch; what is sent is clamped by `clampToFrame`.
   static func isInsideFrame(_ fraction: Point) -> Bool {
-    fraction.x >= 0 && fraction.x <= 1 && fraction.y >= 0 && fraction.y <= 1
+    fraction.x >= -edgeTolerance && fraction.x <= 1 + edgeTolerance &&
+      fraction.y >= -edgeTolerance && fraction.y <= 1 + edgeTolerance
   }
 
-  /// The largest fraction that still names a source pixel: the host indexes
-  /// pixels by the fraction, so exactly 1 is one past the last column or row.
-  static let lastInterior = 1.0.nextDown
+  /// The largest fraction that still names a source pixel. The host indexes
+  /// pixels by the fraction, so the far edge is the last pixel's centre; the
+  /// cap keeps the value strictly below 1 for the host's exclusive bounds.
+  static let lastInterior = 1 - edgeTolerance
 
-  /// The same limit for a known source dimension. `1.nextDown` can round back
-  /// to the far edge once it is scaled by the pixel count and offset by a
-  /// display origin, so clamp to the last pixel's own coordinate instead.
+  /// The same limit for a known source dimension: the centre of the last
+  /// pixel, `(pixels - 0.5) / pixels`, capped at `lastInterior`.
   static func interiorLimit(pixels: Double) -> Double {
-    guard pixels.isFinite, pixels > 1 else { return lastInterior }
-    return min(lastInterior, (pixels - 1) / pixels)
+    guard pixels.isFinite, pixels > 0 else { return lastInterior }
+    return min(lastInterior, max(0, (pixels - 0.5) / pixels))
   }
 
   /// Each axis held to the frame, the far edge kept inside the last source
