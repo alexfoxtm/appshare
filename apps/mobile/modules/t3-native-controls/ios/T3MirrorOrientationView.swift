@@ -17,6 +17,8 @@ final class T3MirrorOrientationView: ExpoView {
   private weak var boundWindow: UIWindow?
   private var revision = -1
   private var mirror = false
+  private var restore = MirrorRestoreRetry()
+  private var retryToken = 0
 
   required init(appContext: AppContext? = nil) {
     Self.nextGeneration += 1
@@ -60,6 +62,8 @@ final class T3MirrorOrientationView: ExpoView {
 
   @objc private func activated(_ notification: Notification) {
     guard let scene = notification.object as? UIWindowScene, scene === window?.windowScene else { return }
+    // A restore interrupted by backgrounding reconciles from a fresh budget.
+    restore.activated()
     reconcile()
   }
 
@@ -72,10 +76,18 @@ final class T3MirrorOrientationView: ExpoView {
   private func apply(_ focused: Bool, to window: UIWindow, binding: Binding) {
     guard UIDevice.current.userInterfaceIdiom == .phone else { return }
     let exiting = binding.mirror && !focused
-    if exiting { binding.needsRestore = true }
+    if exiting {
+      binding.needsRestore = true
+      restore.begin()
+    }
     binding.mirror = focused
-    if focused { binding.needsRestore = false }
+    if focused {
+      binding.needsRestore = false
+      finishRestore()
+    }
     guard focused || binding.needsRestore, let root = window.rootViewController else { return }
+    // The binding outlives view generations, so a fresh owner may inherit the restore.
+    if !focused && !restore.isRestoring { restore.begin() }
     root.setNeedsUpdateOfSupportedInterfaceOrientations()
     var top = root
     while let presented = top.presentedViewController { top = presented }
@@ -88,13 +100,29 @@ final class T3MirrorOrientationView: ExpoView {
     let current = scene.effectiveGeometry.interfaceOrientation
     guard current != .unknown, mask.contains(.portrait) else { return }
     if mask.contains(UIInterfaceOrientationMask(rawValue: 1 << current.rawValue)) {
-      // A pop can still be animating. Recheck after the route transition settles.
-      binding.needsRestore = exiting
+      // Already in an allowed orientation: no restore is owed.
+      binding.needsRestore = false
+      finishRestore()
       return
     }
+    if !focused {
+      guard restore.attempt() else { return }
+    }
+    retryToken += 1
+    let token = retryToken
     scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
-      // A later transition or scene activation will reread the current owner and mask.
+      // The handler only runs on failure; the scheduled check confirms success.
       NSLog("Mirror orientation update declined (%ld)", (error as NSError).code)
     }
+    guard !focused else { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + MirrorRestoreRetry.interval) { [weak self, weak window] in
+      guard let self, let window, self.window === window, token == self.retryToken else { return }
+      self.reconcile()
+    }
+  }
+
+  private func finishRestore() {
+    restore.finish()
+    retryToken += 1
   }
 }
