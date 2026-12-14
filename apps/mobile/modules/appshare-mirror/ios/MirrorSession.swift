@@ -610,6 +610,15 @@ final class MirrorSession {
     let list = try? JSONDecoder().decode(MirrorWindowList.self, from: inbound.payload)
     // The deadline also fences a late offer queued ahead of the timeout on MainActor.
     if expireOfferWait(owner: inbound.owner) { return }
+    if viewOnly, isSelectedHomeRoute, let list, list.locked == true || list.offConsole == true {
+      // The pinned Home link delivered this catalog for the current epoch.
+      // Close through the existing picture/input retirement, not a resumable grant.
+      closeConnection(
+        expectedEpoch: inbound.owner,
+        reason: list.offConsole == true ? "macSessionUnavailable" : "macLocked",
+        error: .notOffered)
+      return
+    }
     if windowFocus != nil {
       if applyWindowState(list, owner: inbound.owner) {
         if let windowList { publishWindowSources(windowList) }

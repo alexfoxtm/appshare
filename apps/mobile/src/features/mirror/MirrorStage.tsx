@@ -83,6 +83,7 @@ import {
   disconnectConfirmation,
   describeCloseReason,
   describeShareEndReason,
+  macRecoveryReason,
   mirrorStatusCopy,
 } from "./mirrorCopy";
 import { mirrorStatusModel, pendingShareStatus } from "./mirrorStatusModel";
@@ -285,6 +286,7 @@ export function MirrorStage(props: {
     session.connection.macId !== props.macId;
   const closedReason =
     session.connection?.phase === "closed" ? (session.connection.reason ?? "closed") : null;
+  const recovery = !foreignMac && !session.displaced ? macRecoveryReason(closedReason) : null;
   const shareActive =
     session.share?.phase === "starting" ||
     session.share?.phase === "sharing" ||
@@ -293,7 +295,7 @@ export function MirrorStage(props: {
   // Keep errors dismissible while an owned connection still has controls.
   const showChrome = props.active && actionable && !session.loading && !foreignMac;
   const bannerError = showChrome && session.error !== null && !errorDismissed;
-  const showPicture = showChrome && shareActive;
+  const showPicture = showChrome && shareActive && session.sources.unavailable === undefined;
   const zoom = useMirrorZoomAccess({
     macId: props.macId,
     owner: connectionOwner,
@@ -415,7 +417,7 @@ export function MirrorStage(props: {
     loading: session.loading,
     connection: session.connection,
     share: session.share,
-    error: showChrome ? null : session.error,
+    error: showChrome || recovery !== null ? null : session.error,
     foreignMac,
     closedReason: closedReasonText,
     shareEndedReason,
@@ -1251,6 +1253,7 @@ export function MirrorStage(props: {
             error={showChrome ? null : session.error}
             foreignMac={foreignMac || session.displaced === true}
             closedReason={closedReasonText}
+            recovery={recovery}
             shareEnded={shareEnded}
             topInset={insets.top}
             onRetry={session.reload}
@@ -1365,6 +1368,7 @@ function InactiveMirrorPanel(props: {
   readonly error: string | null;
   readonly foreignMac: boolean;
   readonly closedReason: string | null;
+  readonly recovery: ReturnType<typeof macRecoveryReason>;
   readonly shareEnded: boolean;
   readonly topInset: number;
   readonly onRetry: () => void;
@@ -1380,7 +1384,16 @@ function InactiveMirrorPanel(props: {
       {props.loading ? (
         <ActivityIndicator accessibilityLabel={gt`Loading the mirror session`} color="#ffffff" />
       ) : null}
-      <AppText className="text-center text-lg text-white">{props.title}</AppText>
+      <AppText accessibilityRole="header" className="text-center text-lg text-white">
+        {props.title}
+      </AppText>
+      {props.recovery !== null ? (
+        <AppText className="text-center text-sm text-foreground-muted">
+          {props.recovery === "macLocked"
+            ? gt`After unlocking on the Mac, try connecting again.`
+            : gt`Sign in to your account on the Mac, then try connecting again.`}
+        </AppText>
+      ) : null}
       {/* Loading always offers an exit: leaving never waits on hung getters,
           and the removal guard confirms owned sessions while letting foreign,
           idle or failed ones go without teardown. */}
@@ -1389,13 +1402,18 @@ function InactiveMirrorPanel(props: {
       props.error !== null ||
       props.closedReason !== null ||
       props.shareEnded ? (
-        <View className="flex-row gap-3">
+        <View className="flex-row flex-wrap justify-center gap-3">
           {!props.foreignMac &&
           !props.loading &&
           (props.error !== null || props.closedReason !== null) ? (
             <Button label={gt`Retry`} icon="arrow.clockwise" onPress={props.onRetry} />
           ) : null}
-          <Button label={gt`Back`} icon="chevron.left" tone="secondary" onPress={props.onExit} />
+          <Button
+            label={props.recovery === null ? gt`Back` : gt`Cancel`}
+            icon={props.recovery === null ? "chevron.left" : "xmark"}
+            tone="secondary"
+            onPress={props.onExit}
+          />
         </View>
       ) : null}
     </View>

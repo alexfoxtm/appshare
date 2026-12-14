@@ -25,7 +25,7 @@ import {
 } from "../../../modules/appshare-mirror/src/index.ts";
 import type { ViewIntent } from "../connection/savedMacs";
 import { isConnectionActionable, shouldInvalidatePending } from "./mirrorGuards.ts";
-import { describeMirrorError } from "./mirrorCopy.ts";
+import { describeCloseReason, describeMirrorError, macRecoveryReason } from "./mirrorCopy.ts";
 
 export type MirrorSessionSnapshot = {
   readonly connection: ConnectionState | null;
@@ -131,6 +131,7 @@ type ControlPresentation = {
 type ConnectionFeedback = {
   owner?: string;
   phase: "preparing" | "connecting" | "connected" | "failed" | "closed";
+  recovery?: NonNullable<ReturnType<typeof macRecoveryReason>>;
   announced?: boolean;
 };
 
@@ -869,6 +870,14 @@ export function useMirrorSession(
     const listeners = [
       api.addListener("onConnectionStateChanged", (connection) => {
         if (!alive || !mayAct()) return;
+        // The new recovery reasons require a close for this Mac; leave generic
+        // close handling as it was for older bridges without those reasons.
+        if (
+          connection.phase === "closed" &&
+          macRecoveryReason(connection.reason) !== null &&
+          connection.macId !== macId
+        )
+          return;
         connectionSeen = true;
         if (foreign(connection)) return rejectForeign();
         if (ownerOf(connection) !== undefined) pendingRetryRef.current = null;
@@ -914,7 +923,10 @@ export function useMirrorSession(
                 connection.reason !== "userDisconnected" &&
                 connection.reason !== "cancelled";
               feedbackRef.current = failed
-                ? { phase: feedback.phase === "connected" ? "closed" : "failed" }
+                ? {
+                    phase: feedback.phase === "connected" ? "closed" : "failed",
+                    recovery: macRecoveryReason(connection.reason) ?? undefined,
+                  }
                 : null;
             }
           } else if (!feedback.owner || connection.owner !== feedback.owner) {
@@ -943,6 +955,14 @@ export function useMirrorSession(
       }),
       api.addListener("onShareStateChanged", (share) => {
         if (!alive || !mayAct() || !attemptRef.current) return;
+        if (
+          share.phase !== "none" &&
+          share.phase !== "ended" &&
+          (connectionRef.current?.phase !== "connected" ||
+            ownerOf(connectionRef.current) !== attemptRef.current ||
+            sourcesRef.current?.unavailable !== undefined)
+        )
+          return;
         const windowOwner = macWindowRef.current;
         if (windowOwner && share.phase !== "none" && share.phase !== "ended") {
           // Only the owned start can establish the picture. Later title and size events
@@ -1169,7 +1189,9 @@ export function useMirrorSession(
     if (feedback.phase !== "connected") {
       feedback.announced = true;
       if (!readerEnabled) return;
-      if (feedback.phase === "connecting") announce(m(msg("Connecting…")));
+      const recovery = describeCloseReason(feedback.recovery ?? null);
+      if (recovery !== null) announce(recovery);
+      else if (feedback.phase === "connecting") announce(m(msg("Connecting…")));
       else if (feedback.phase === "failed") announce(m(msg("Connection failed")));
       else announce(m(msg("The mirror connection closed.")));
       return;

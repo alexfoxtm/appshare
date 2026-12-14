@@ -51,6 +51,8 @@ export type CloseReason =
   | "networkLost"
   | "refused"
   | "timeout"
+  | "macLocked"
+  | "macSessionUnavailable"
   // The Apple Home lifecycle reasons (`MirrorModuleError.connectionReason`).
   | "appBackgrounded"
   | "moduleInactive"
