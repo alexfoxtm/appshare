@@ -321,6 +321,11 @@ class MirrorSession internal constructor(
   private var controlKeyboardResponderOwner: Any? = null
   /** The lease that editor claimed under: a replacement grant never inherits it. */
   private var controlKeyboardResponderLease: MirrorControlLease? = null
+  /**
+   * The focus reducer for this control lifetime. It exists only with an armed
+   * lease and stays inert until the host negotiates focus metadata.
+   */
+  private var focusKeyboard: MirrorFocusKeyboard? = null
   var onControlKeyboard: ((Boolean) -> Unit)? = null
   /**
    * The effective input mode changed (selection, grant loss, window swap).
@@ -1000,7 +1005,7 @@ class MirrorSession internal constructor(
       existing.readiness == readiness && existing.focus === focus
     ) return
     controlRevision += 1
-    publishedLease = MirrorControlLease(
+    val armed = MirrorControlLease(
       owner = grant.owner,
       scope = window.pictureScope,
       revision = controlRevision,
@@ -1012,6 +1017,8 @@ class MirrorSession internal constructor(
       presentation = presentation,
       readiness = readiness,
     )
+    publishedLease = armed
+    mountFocusKeyboard(armed)
   }
 
   /**
@@ -1341,6 +1348,7 @@ class MirrorSession internal constructor(
     controlAckRevision = Long.MAX_VALUE
     controlRevision += 1
     publishedLease = null
+    retireFocusKeyboard()
     hideControlKeyboardLocked()
     if (rotateRevision) {
       controlPresentationRevision = null
@@ -1608,6 +1616,7 @@ class MirrorSession internal constructor(
         val lease = publishedLease
         if (lease != null && lease.picture.window != null && leaseCurrentLocked(lease)) {
           publishedLease = null
+          retireFocusKeyboard()
           hideControlKeyboardLocked()
           closeConnectionLocked(connectEpoch, "userDisconnected")
         }
@@ -1637,6 +1646,11 @@ class MirrorSession internal constructor(
       } else if (lease.picture.window == null) {
         throw error("notOffered")
       }
+      if (!visible) {
+        // Bind the manual Hide before the view drops the keyboard lifetime, so
+        // it names the editor that was focused when the person hid it.
+        focusKeyboard?.recordManualHide()
+      }
       if (controlKeyboardVisible == visible) {
         // A wanted keyboard with no live responder is a failed show, not a
         // settled state: ask again instead of ignoring the toggle.
@@ -1645,7 +1659,86 @@ class MirrorSession internal constructor(
         controlKeyboardVisible = visible
       }
       onControlKeyboard?.invoke(visible)
+      if (visible) {
+        // Explicit Show clears a manual Hide. It cannot open on its own here:
+        // the native path above already owns the keyboard action.
+        focusKeyboard?.recordExplicitShow()
+      }
       publishControlSourcesLocked()
+    }
+  }
+
+  /**
+   * The focus reducer's permission is the one the keyboard claim enforces: an
+   * armed, still-current lease. Read live for every event, never cached.
+   */
+  private fun focusKeyboardPermits(): Boolean = publishedLease?.let(::leaseCurrentLocked) == true
+
+  /**
+   * Execute a reducer decision through the same keyboard path JavaScript
+   * uses. The reducer never touches the IME itself. Runs under [shareMutex].
+   */
+  private fun performFocusDecision(decision: MirrorFocusDecision) {
+    when (decision) {
+      MirrorFocusDecision.SHOW_KEYBOARD -> {
+        if (!controlKeyboardVisible && onControlKeyboard != null) {
+          controlKeyboardVisible = true
+          onControlKeyboard?.invoke(true)
+        }
+        if (!controlKeyboardVisible) {
+          // The view refused: the policy must not believe the keyboard is up,
+          // or it would suppress the next real attempt.
+          focusKeyboard?.recordBlur()
+        }
+        publishControlSourcesLocked()
+      }
+      MirrorFocusDecision.HIDE_KEYBOARD -> {
+        hideControlKeyboardLocked()
+        publishControlSourcesLocked()
+      }
+      MirrorFocusDecision.NONE -> Unit
+    }
+  }
+
+  /**
+   * Mount the reducer for the lease that just armed. The scope includes the
+   * lease, so a lease replacement is an unmount followed by a mount, never an
+   * in-place adopt.
+   */
+  private fun mountFocusKeyboard(lease: MirrorControlLease) {
+    val owner = ownerToken ?: return
+    val bridge = focusKeyboard ?: MirrorFocusKeyboard(
+      permits = { focusKeyboardPermits() },
+      perform = { decision -> performFocusDecision(decision) },
+    )
+    focusKeyboard = bridge
+    bridge.mount(MirrorFocusScope(session = owner, lease = "${lease.scope}:${lease.generation}"))
+  }
+
+  private fun retireFocusKeyboard() {
+    val bridge = focusKeyboard ?: return
+    // Drop the reference first: executing its hide decision must not reenter a
+    // reducer that is already unmounting.
+    focusKeyboard = null
+    bridge.unmount()
+  }
+
+  /**
+   * One host focus report. The host capability is negotiated by the network
+   * lane that owns the wire format; until it calls [engageHostFocus], this is
+   * inert. The message is `{scope, seq, generation, state}` and carries no
+   * field text.
+   */
+  internal fun receiveHostFocus(message: Map<String, Any?>) {
+    scope.launch(Dispatchers.Main) {
+      shareMutex.withLock { focusKeyboard?.receive(message) }
+    }
+  }
+
+  /** The host advertised focus metadata for this control lifetime. */
+  internal fun engageHostFocus() {
+    scope.launch(Dispatchers.Main) {
+      shareMutex.withLock { focusKeyboard?.isEngaged = true }
     }
   }
 
@@ -1738,11 +1831,19 @@ class MirrorSession internal constructor(
     }
   }
 
-  /** The IME hid itself (back or a lost window): the sources event reports it. */
+  /**
+   * The IME hid itself (back or a lost window): the sources event reports it.
+   * A wanted keyboard that went away on its own is a responder resignation;
+   * manual and policy hides clear the wanted state first, so they are not.
+   */
   internal fun controlKeyboardHidden() {
+    val resigned = controlKeyboardVisible
     controlKeyboardVisible = false
     scope.launch(Dispatchers.Main) {
-      shareMutex.withLock { publishControlSourcesLocked() }
+      shareMutex.withLock {
+        if (resigned) focusKeyboard?.recordBlur()
+        publishControlSourcesLocked()
+      }
     }
   }
 
@@ -1784,6 +1885,7 @@ class MirrorSession internal constructor(
         if (lease != null && lease.picture.window != null && lease.presentation !== presentation) {
           // A window lease is bound to one shown mount; a rehost retires it.
           publishedLease = null
+          retireFocusKeyboard()
           hideControlKeyboardLocked()
         }
         val bound = controlGrant?.presentation ?: controlAsk?.presentation
@@ -1816,6 +1918,7 @@ class MirrorSession internal constructor(
         val lease = publishedLease
         if (readyDisplaced && lease != null && lease.picture.window != null && lease.presentation === presentation) {
           publishedLease = null
+          retireFocusKeyboard()
           hideControlKeyboardLocked()
         }
         val bound = controlGrant?.presentation ?: controlAsk?.presentation
@@ -1853,6 +1956,7 @@ class MirrorSession internal constructor(
           lease.readiness == displaced
         ) {
           publishedLease = null
+          retireFocusKeyboard()
           hideControlKeyboardLocked()
         }
         val askLost = controlAsk?.let { it.presentation === presentation && it.readiness == displaced }
@@ -2761,10 +2865,12 @@ class MirrorSession internal constructor(
         controlAckRevision = Long.MAX_VALUE
         ask.timeout.cancel()
         controlAsk = null
-        publishedLease = MirrorControlLease(
+        val armedLease = MirrorControlLease(
           grant.owner, armed.scope, armed.revision, armed.request, armed.generation,
           armed.display, armed.picture, armed.focus, armed.presentation, armed.readiness,
         )
+        publishedLease = armedLease
+        mountFocusKeyboard(armedLease)
         publishControlSourcesLocked()
       }
       if (pendingShare != null) {
