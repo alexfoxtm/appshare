@@ -182,13 +182,16 @@ async function mountRail(safeBottom = 0) {
   /** The layout height and the lift value on every render. */
   const heights: number[] = [];
   const lifts: unknown[] = [];
+  /** The lifted reservation the stage crops with, on every render. */
+  const reserved: number[] = [];
   let renders = 0;
 
   function Rail({ bottom }: { bottom: number }) {
-    const { height, lift } = useMirrorKeyboard(bottom);
+    const { height, lift, reservedHeight } = useMirrorKeyboard(bottom);
     renders += 1;
     heights.push(height);
     lifts.push(lift);
+    reserved.push(reservedHeight);
     return <Animated.View style={{ bottom, height, transform: [{ translateY: lift }] }} />;
   }
 
@@ -196,6 +199,7 @@ async function mountRail(safeBottom = 0) {
   return {
     heights,
     lifts,
+    reserved,
     renders: () => renders,
     async setSafeAreaBottom(bottom: number) {
       await act(async () => root.render(<Rail bottom={bottom} />));
@@ -254,6 +258,36 @@ test("will-only streams drive layout and lift in both directions, retargeting fr
   await rail.emit("keyboardWillShow", { height: 320, duration: 180 });
   expect(rail.heights.at(-1)).toBe(320);
   expect(native.animations[2]!.to).toBe(-320);
+});
+
+test("a downward resize keeps the old reservation until its did settles", async () => {
+  vi.useFakeTimers();
+  const rail = await mountRail();
+
+  await rail.emit("keyboardWillShow", { height: 336, duration: 250 });
+  await rail.emit("keyboardDidShow", { height: 336 });
+  expect(rail.reserved.at(-1)).toBe(336);
+
+  // Emoji -> text is still a show, but shorter: the lift animates down from
+  // -336 while the picture must keep its old reservation, or the rail paints
+  // over it for the animation's length.
+  await rail.emit("keyboardWillShow", { height: 292, duration: 250 });
+  expect(rail.heights.at(-1)).toBe(292);
+  expect(rail.reserved.at(-1)).toBe(336);
+  expect(native.timing).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({ toValue: -292 }),
+  );
+
+  // The matching did settles the reservation to the new height.
+  await rail.emit("keyboardDidShow", { height: 292 });
+  expect(rail.reserved.at(-1)).toBe(292);
+
+  // A hide keeps it until didHide.
+  await rail.emit("keyboardWillHide", { duration: 200 });
+  expect(rail.reserved.at(-1)).toBe(292);
+  await rail.emit("keyboardDidHide", {});
+  expect(rail.reserved.at(-1)).toBe(0);
 });
 
 test("did-only streams settle layout and lift in both orders without animating", async () => {

@@ -881,15 +881,17 @@ describe("anchored control panel", () => {
     const content = expectContentClear(vector({ width: 673, height: 841 }), portraitRail);
     expect(content === null ? 0 : content.y + content.height).toBe(753 - 8);
     // In landscape the picture's Dock reaches the bottom row: the Dock
-    // exclusion steps the rail to the right column instead.
-    expect(deriveControlRail(vector({ width: 841, height: 673 }))).toEqual({
-      // Landscape: the Dock zone covers the bottom band, so the fixed right
-      // column takes over instead of drawing over it.
+    // exclusion steps the rail to the right column instead of drawing over
+    // it — and the picture still keeps the far side of the column.
+    const landscape = vector({ width: 841, height: 673 });
+    const landscapeRail = deriveControlRail(landscape);
+    expect(landscapeRail).toEqual({
       kind: "rail",
       slot: "right",
       column: true,
       rect: { x: 685, y: 40, width: 148, height: 64 },
     });
+    expect(expectContentClear(landscape, landscapeRail)?.width).toBe(685 - 8);
     // Tabletop keeps the deck in the stage; the planner's rail does not move.
     const portrait = vector({ width: 673, height: 841 });
     expect(
@@ -921,7 +923,8 @@ describe("anchored control panel", () => {
       column: true,
       rect: { x: 517, y: 72, width: 148, height: 56 },
     });
-    expect(expectContentClear(input, rail, 332)).not.toBeNull();
+    // The picture's slot ends one gap left of the crease: 332 - 8 = 324.
+    expect(expectContentClear(input, rail, 332)?.width).toBe(324);
   });
 
   test("a horizontal crease leaves the bottom rail where a flat window puts it", () => {
