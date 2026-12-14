@@ -90,11 +90,26 @@ class MirrorSamplePathSourceTest {
   @Test
   fun thePanelRefreshRequestIsLocalAndTheStreamRateIsNot() {
     val surface = source(surfaceOwner)
+    val view = source(androidView)
     val request = body(surface, "fun requestHighRefresh(")
     assertTrue(request.contains("texture.setRequestedFrameRate("))
     assertTrue(request.contains("VANILLA_ICE_CREAM"))
-    // The Mac's stream rate stays the kind-9 value the viewport sends.
-    assertTrue(source(androidView).contains("session.paneDidChange(next, fps = 60, localCursor = true)"))
+    // The panel hint is a local compositor vote: it never sends a viewport.
+    assertFalse(request.contains("paneDidChange"))
+
+    // The frame-rate-preference lane moved the view from `fps = 60` to
+    // `fps = frameRate`: the Mac's stream rate is the preference, so every
+    // send must pass it and no literal or refresh category may appear.
+    assertTrue(view.contains("session.paneDidChange(next, fps = frameRate, localCursor = true)"))
+    val sentRates = Regex("""fps\s*=\s*([A-Za-z0-9_.]+)""")
+      .findAll(view)
+      .map { it.groupValues[1] }
+      .toList()
+    assertTrue("the view must send a frame rate", sentRates.isNotEmpty())
+    assertTrue("only frameRate may be sent, got $sentRates", sentRates.all { it == "frameRate" })
+    // The stream rate never reads the panel refresh: that would tie them.
+    assertFalse(view.contains("REQUESTED_FRAME_RATE"))
+    assertFalse(view.contains("setRequestedFrameRate"))
     // Nothing asks the decoder's Surface for a rate: that would change the stream.
     assertFalse(surface.contains(".setFrameRate("))
   }
