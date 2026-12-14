@@ -20,7 +20,6 @@ import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.viewevent.EventDispatcher
 import expo.modules.kotlin.views.ExpoView
 import java.lang.ref.WeakReference
-import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
@@ -29,12 +28,13 @@ import kotlin.math.hypot
  * the gesture loop, it hears the result in `onViewportChange`.
  *
  * Touches: one finger is the Mac's (tap, hold, drag). Two fingers are a
- * pinch when their spacing changes more than their midpoint moves, and the
- * Mac's scroll otherwise — decided once per stroke, and the stroke stays
- * classified until the last finger lifts. Three fingers cancel the pinch,
- * put the zoom back where the stroke found it, and stay latched until every
- * finger lifts. Every touch that goes to the Mac is mapped back through the
- * zoom and pan first.
+ * pinch when their spacing changes, and the Mac's scroll when their midpoint
+ * moves — decided once per stroke, and a sample that does not clearly say
+ * which waits instead of locking the wrong one. The stroke stays classified
+ * until the last finger lifts. Three fingers cancel the pinch, put the zoom
+ * back where the stroke found it, and stay latched until every finger lifts.
+ * Every touch that goes to the Mac is mapped back through the zoom and pan
+ * first.
  */
 class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   private val onViewportChange by EventDispatcher()
@@ -85,6 +85,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var lastSpacing = 0.0
   private var lastMidX = 0.0
   private var lastMidY = 0.0
+  /** The two-finger classification of the current stroke; null outside one. */
+  private var twoFinger: MirrorTwoFingerGesture? = null
   /** The classified pinch's arithmetic; null outside one. */
   private var pinch: MirrorPinchStroke? = null
   /** The JS event cadence only: the native transform is never behind it. */
@@ -196,6 +198,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   fun detach() {
     pendingFrame = null
+    parent?.requestDisallowInterceptTouchEvent(false)
     readiness.clear()
     pictureShown = false
     // A stale view teardown must not clear a newer view's callbacks.
@@ -211,6 +214,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     // target a detached view. The next attach starts clean.
     cancelTrailingDelivery()
     pinch = null
+    twoFinger = null
     strokeMode = StrokeMode.NONE
     scrollLease = null
     strokeLease = null
@@ -406,6 +410,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     releasePointer(null, null, tap = false)
     cancelTrailingDelivery()
     pinch = null
+    twoFinger = null
     scrollLease = null
     strokeLease = null
     scrollInFrame = false
@@ -474,6 +479,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     gesture = "idle"
     strokeMode = StrokeMode.NONE
     pinch = null
+    twoFinger = null
     scrollInFrame = false
     strokeMidX = 0.0
     strokeMidY = 0.0
@@ -790,6 +796,13 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   // MARK: - Touches
 
   override fun onTouchEvent(event: MotionEvent): Boolean {
+    when (event.actionMasked) {
+      // This view owns the whole stream, multi-touch included: an ancestor
+      // must not steal a pinch halfway (its ACTION_CANCEL would end it).
+      MotionEvent.ACTION_DOWN -> parent?.requestDisallowInterceptTouchEvent(true)
+      MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+        parent?.requestDisallowInterceptTouchEvent(false)
+    }
     val trackpadTime = event.eventTime / 1000.0
     if (trackpadActive ||
       (event.actionMasked == MotionEvent.ACTION_DOWN && canStartTrackpad)
@@ -801,6 +814,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         if (strokeMode == StrokeMode.CANCELLED) return true // latched until every finger lifts
         strokeMode = StrokeMode.POINTER
         pinch = null
+        twoFinger = null
         strokeZoom = zoom
         strokePan = pan
         // Captured at first contact, even when null: a grant acquired
@@ -824,6 +838,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
             strokeMode = StrokeMode.UNDECIDED
             strokeZoom = zoom
             strokePan = pan
+            twoFinger = MirrorTwoFingerGesture(touchSlop(), pinchEnabled)
             // The lease from first contact stays: a second finger never
             // upgrades a view-only stroke into a remote one.
           }
@@ -887,20 +902,25 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     lastMidX = midX
     lastMidY = midY
     pinch?.rebaseline(spacing, MirrorGeometry.Point(midX, midY))
+    twoFinger?.rebaseline(spacing, MirrorGeometry.Point(midX, midY))
   }
+
+  private fun touchSlop(): Double =
+    ViewConfiguration.get(context).scaledTouchSlop.toDouble() / density
 
   private fun classifyTwoFinger(event: MotionEvent): StrokeMode {
     val (spacingNow, midX, midY) = twoFinger(event)
-    val moved = hypot(midX - strokeMidX, midY - strokeMidY)
-    val spread = abs(spacingNow - strokeSpacing)
-    // Wait for deliberate movement: a zero-motion first move must not lock
-    // the stroke into scroll and let a later pinch send input.
-    val slop = ViewConfiguration.get(context).scaledTouchSlop / density
-    if (moved <= slop && spread <= slop) return StrokeMode.UNDECIDED
-    // Two fingers are a pinch when their spacing changes more than their
-    // midpoint moves, and the Mac's scroll otherwise — decided once per
-    // stroke (§4.4).
-    strokeMode = if (spread > moved && pinchEnabled) StrokeMode.PINCH else StrokeMode.SCROLL
+    val mid = MirrorGeometry.Point(midX, midY)
+    // One two-finger stroke is classified once: an ambiguous sample leaves it
+    // undecided, and a decided one never changes (§4.4).
+    val decision = twoFinger?.sample(spacingNow, mid)
+      ?: MirrorTwoFingerGesture.Mode.UNDECIDED
+    if (decision == MirrorTwoFingerGesture.Mode.UNDECIDED) return StrokeMode.UNDECIDED
+    strokeMode = if (decision == MirrorTwoFingerGesture.Mode.PINCH) {
+      StrokeMode.PINCH
+    } else {
+      StrokeMode.SCROLL
+    }
     lastSpacing = spacingNow
     lastMidX = midX
     lastMidY = midY
@@ -1178,6 +1198,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     gesture = "idle"
     strokeMode = StrokeMode.CANCELLED
     pinch = null
+    twoFinger = null
     scrollInFrame = false
     strokeMidX = 0.0
     strokeMidY = 0.0
@@ -1190,6 +1211,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val mode = strokeMode
     strokeMode = StrokeMode.NONE
     pinch = null
+    twoFinger = null
     scrollInFrame = false
     scrollLease = null
     strokeLease = null
