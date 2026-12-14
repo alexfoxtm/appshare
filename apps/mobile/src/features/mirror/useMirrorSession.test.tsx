@@ -1042,3 +1042,29 @@ it("keeps the one session across a Fold posture change", async () => {
   expect(harness.api.calls).toEqual(["connect"]);
   await harness.dispose();
 });
+
+it("explains a locked or borrowed Mac instead of naming the state", async () => {
+  const harness = setup();
+  await harness.ready();
+  await harness.render();
+  await resolveSnapshot({ api: harness.api });
+  harness.api.live.connection = connectedA;
+
+  await act(async () =>
+    harness.api.emit("onSourcesChanged", { ...emptySources, unavailable: "macLocked" }),
+  );
+  expect(harness.latest().unavailableNotice).toBe(
+    "Mac is locked. Unlock it on the Mac, then try again.",
+  );
+
+  await act(async () =>
+    harness.api.emit("onSourcesChanged", { ...emptySources, unavailable: "otherUserOnScreen" }),
+  );
+  expect(harness.latest().unavailableNotice).toBe(
+    "Another user is on screen. Try again when the Mac is free.",
+  );
+
+  await act(async () => harness.api.emit("onSourcesChanged", emptySources));
+  expect(harness.latest().unavailableNotice).toBeNull();
+  await harness.dispose();
+});

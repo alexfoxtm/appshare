@@ -310,8 +310,13 @@ function toMessage(value: unknown): string {
 }
 
 function unavailableLine(sources: Sources): string | null {
-  if (sources.unavailable === "macLocked") return m(msg("Mac is locked"));
-  if (sources.unavailable === "otherUserOnScreen") return m(msg("Another user is on screen"));
+  // Lock states read as bare errors in the Display card; each names what to
+  // do with facts the publication already holds. No privacy is claimed: the
+  // lines describe the Mac, not this app's guarantees.
+  if (sources.unavailable === "macLocked")
+    return m(msg("Mac is locked. Unlock it on the Mac, then try again."));
+  if (sources.unavailable === "otherUserOnScreen")
+    return m(msg("Another user is on screen. Try again when the Mac is free."));
   return null;
 }
 

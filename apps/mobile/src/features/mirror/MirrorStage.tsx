@@ -87,6 +87,7 @@ import {
   type MirrorSpaceRequest,
 } from "./mirrorSpaces.ts";
 import {
+  describeCloseGuidance,
   disconnectConfirmation,
   describeCloseReason,
   describeShareEndReason,
@@ -278,12 +279,36 @@ export function MirrorStage(props: {
     session.connection.macId !== props.macId;
   const closedReason =
     session.connection?.phase === "closed" ? (session.connection.reason ?? "closed") : null;
-  const recovery = !foreignMac && !session.displaced ? macRecoveryReason(closedReason) : null;
+  const shareReason =
+    session.share?.phase === "ended" ? (session.share.reason ?? "ended") : null;
+  // A share that ended on the lock screen recovers the same way a closed one
+  // does: the Mac holds no session for Retry to join until it is unlocked.
+  const recovery =
+    !foreignMac && !session.displaced
+      ? (macRecoveryReason(closedReason) ??
+        (shareReason === "macLocked" ? "macLocked" : null))
+      : null;
+  // One next step under the title for closes that name one; foreign routes
+  // get their own action line instead, and recovery keeps its own hint.
+  const closeGuidance =
+    !foreignMac && !session.displaced ? describeCloseGuidance(closedReason) : null;
+  // A live route that still waits names the reason the sources already hold:
+  // a locked or borrowed Mac, or a Mac offering nothing to watch. A start
+  // already admitted keeps its generic line in the model.
+  const waitingCause =
+    session.sources.unavailable === "macLocked"
+      ? ("macLocked" as const)
+      : session.sources.unavailable === "otherUserOnScreen"
+        ? ("otherUser" as const)
+        : !session.sources.screen.offered &&
+            !session.sources.window.offered &&
+            session.sources.window.devicePicker !== true
+          ? ("notOffered" as const)
+          : null;
   const shareActive =
     session.share?.phase === "starting" ||
     session.share?.phase === "sharing" ||
     session.share?.phase === "switching";
-  const shareEnded = session.share?.phase === "ended";
   // Keep errors dismissible while an owned connection still has controls.
   const showChrome = props.active && actionable && !session.loading && !foreignMac;
   const bannerError = showChrome && session.error !== null && !errorDismissed;
@@ -549,6 +574,7 @@ export function MirrorStage(props: {
     foreignMac,
     closedReason: closedReasonText,
     shareEndedReason,
+    waitingCause,
   });
 
   // Latest session for the removal guard below (the guard must not go stale).
@@ -1346,14 +1372,20 @@ export function MirrorStage(props: {
             title={
               showPicture && MirrorView === null
                 ? mirrorStatusCopy.pictureUnavailable()
-                : status.title
+                : foreignMac || session.displaced === true
+                  ? mirrorStatusCopy.foreignMac()
+                  : status.title
+            }
+            guidance={
+              foreignMac || session.displaced === true
+                ? mirrorStatusCopy.foreignMacGuidance()
+                : closeGuidance
             }
             loading={session.loading}
             error={showChrome ? null : session.error}
             foreignMac={foreignMac || session.displaced === true}
             closedReason={closedReasonText}
             recovery={recovery}
-            shareEnded={shareEnded}
             topInset={insets.top}
             onRetry={session.reload}
             onExit={props.onClose}
@@ -1463,12 +1495,13 @@ export function MirrorStage(props: {
 
 function InactiveMirrorPanel(props: {
   readonly title: string;
+  /** Action line under the title for foreign routes and guided closes. */
+  readonly guidance: string | null;
   readonly loading: boolean;
   readonly error: string | null;
   readonly foreignMac: boolean;
   readonly closedReason: string | null;
   readonly recovery: ReturnType<typeof macRecoveryReason>;
-  readonly shareEnded: boolean;
   readonly topInset: number;
   readonly onRetry: () => void;
   readonly onExit: () => void;
@@ -1492,29 +1525,28 @@ function InactiveMirrorPanel(props: {
             ? gt`After unlocking on the Mac, try connecting again.`
             : gt`Sign in to your account on the Mac, then try connecting again.`}
         </AppText>
+      ) : props.guidance !== null ? (
+        <AppText className="text-center text-sm text-foreground-muted">
+          {props.guidance}
+        </AppText>
       ) : null}
-      {/* Loading always offers an exit: leaving never waits on hung getters,
-          and the removal guard confirms owned sessions while letting foreign,
-          idle or failed ones go without teardown. */}
-      {props.loading ||
-      props.foreignMac ||
-      props.error !== null ||
-      props.closedReason !== null ||
-      props.shareEnded ? (
-        <View className="flex-row flex-wrap justify-center gap-3">
-          {!props.foreignMac &&
-          !props.loading &&
-          (props.error !== null || props.closedReason !== null) ? (
-            <Button label={gt`Retry`} icon="arrow.clockwise" onPress={props.onRetry} />
-          ) : null}
-          <Button
-            label={props.recovery === null ? gt`Back` : gt`Cancel`}
-            icon={props.recovery === null ? "chevron.left" : "xmark"}
-            tone="secondary"
-            onPress={props.onExit}
-          />
-        </View>
-      ) : null}
+      {/* Every inactive state offers an exit: leaving never waits on hung
+          getters, a live wait, or a finished share, and the removal guard
+          confirms owned sessions while letting foreign, idle or failed ones
+          go without teardown. */}
+      <View className="flex-row flex-wrap justify-center gap-3">
+        {!props.foreignMac &&
+        !props.loading &&
+        (props.error !== null || props.closedReason !== null || props.recovery !== null) ? (
+          <Button label={gt`Retry`} icon="arrow.clockwise" onPress={props.onRetry} />
+        ) : null}
+        <Button
+          label={props.recovery === null ? gt`Back` : gt`Cancel`}
+          icon={props.recovery === null ? "chevron.left" : "xmark"}
+          tone="secondary"
+          onPress={props.onExit}
+        />
+      </View>
     </View>
   );
 }
