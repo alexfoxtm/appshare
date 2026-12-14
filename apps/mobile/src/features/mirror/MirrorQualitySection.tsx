@@ -1,8 +1,9 @@
 /**
- * The Display card's Quality section: Auto and the supported presets, the
- * Mac's current quality and what runs, then one row each for the frame rate
- * limit and the resolution. It sends one field per press (kind 17) and never
- * touches the picture's size, the display or the connection.
+ * The Quality section, shared by the Display card and the overflow menu's
+ * Quality submenu: Auto and the supported presets, the Mac's current quality
+ * and what runs, then one row each for the frame rate limit and the
+ * resolution. It sends one field per press (kind 17) and never touches the
+ * picture's size, the display or the connection.
  */
 
 import { ActivityIndicator, View } from "react-native";
@@ -34,7 +35,6 @@ function QualityRow(props: {
   readonly selected: boolean;
   readonly disabled: boolean;
   readonly waiting?: boolean;
-  readonly trailing?: string;
   readonly onPress?: () => void;
 }) {
   return (
@@ -42,13 +42,18 @@ function QualityRow(props: {
       accessibilityRole="button"
       accessibilityLabel={props.label}
       accessibilityHint={props.hint}
-      accessibilityState={{ selected: props.selected, disabled: props.disabled }}
+      accessibilityState={{
+        selected: props.selected,
+        disabled: props.disabled,
+        ...(props.waiting === true ? { busy: true } : {}),
+      }}
       disabled={props.disabled}
       onPress={props.onPress}
+      // The border is always there so a selected row never shifts its neighbours.
       className={
         props.selected
           ? "flex-row items-center gap-3 rounded-2xl border-2 border-primary bg-secondary px-4 py-3"
-          : "flex-row items-center gap-3 rounded-2xl bg-secondary px-4 py-3"
+          : "flex-row items-center gap-3 rounded-2xl border-2 border-transparent bg-secondary px-4 py-3"
       }
     >
       <View className="min-w-0 flex-1">
@@ -59,8 +64,6 @@ function QualityRow(props: {
       </View>
       {props.waiting ? (
         <ActivityIndicator accessibilityLabel="Waiting for the Mac" size="small" />
-      ) : props.trailing !== undefined ? (
-        <AppText className="text-xs text-foreground-muted">{props.trailing}</AppText>
       ) : null}
       {props.selected ? (
         <SymbolView name="checkmark" size={18} tintColorClassName="accent-primary" />
@@ -90,8 +93,12 @@ export function MirrorQualitySection(props: {
   const selection: QualitySelection = qualitySelection(settings);
   const summary = qualitySummary(settings);
   const presets = qualityPresets(settings);
-  const locked = props.busy || props.disabled;
   const pending = settings.pendingBitrate;
+  // Native allows one settings change at a time. A pending readback locks the
+  // whole section even after a reconnect cleared the JS busy flag.
+  const waitingAny =
+    pending !== null || settings.pendingMaxFPS !== null || settings.pendingCaptureScale !== null;
+  const locked = props.busy || props.disabled || waitingAny;
   const fields = props.fields === true && props.onChangeField !== undefined;
 
   const fieldRows = (field: "maxFPS" | "captureScale") => {
@@ -99,7 +106,10 @@ export function MirrorQualitySection(props: {
     if (!fields || onChangeField === undefined) return null;
     const current = qualityFieldValue(settings, field);
     const choices = qualityFieldChoices(settings, field);
-    const selected = qualityFieldSelection(settings, field, props.remembered?.[field]);
+    const offered = qualityFieldSelection(settings, field, props.remembered?.[field]);
+    // A pin the Mac no longer advertises has no row; Auto is then the honest
+    // selection, and the running value keeps its own disabled row below.
+    const selected = offered !== "auto" && !choices.includes(offered) ? "auto" : offered;
     const waiting = qualityFieldPending(settings, field);
     const name = field === "maxFPS" ? maxFPSName : captureScaleName;
     const title = field === "maxFPS" ? "Frame rate" : "Resolution";
@@ -196,14 +206,14 @@ export function MirrorQualitySection(props: {
           {`Running: ${summary.running}`}
         </AppText>
       ) : null}
-      <AppText className="px-2 text-xs text-foreground-muted">
-        Sets the quality on the Mac for every device. The stream restarts for a moment.
-      </AppText>
       {props.note !== null ? (
         <AppText accessibilityLiveRegion="polite" className="px-2 text-xs text-danger">
           {props.note}
         </AppText>
       ) : null}
+      <AppText className="px-2 text-xs text-foreground-muted">
+        Sets the quality on the Mac for every device. The stream restarts for a moment.
+      </AppText>
     </View>
   );
 }
