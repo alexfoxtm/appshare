@@ -100,7 +100,11 @@ final class HomeTerminalSession {
   private var waitTimeout: Task<Void, Never>?
   private var openExpiry: Task<Void, Never>?
   private var writer: Task<Void, Never>?
-  private var pendingInput: [Data] = []
+  // User input is fenced by an epoch: a suspension bumps it, so a chunk still
+  // queued in the link can never commit after resume.
+  private var inputEpoch: UInt64 = 0
+  private var inputActive = true
+  private var pendingInput: [(data: Data, epoch: UInt64)] = []
   private var pendingInputBytes = 0
   private var pendingResize: HomeTerminalGrid?
   private var lastSentGrid: HomeTerminalGrid?
@@ -170,21 +174,41 @@ final class HomeTerminalSession {
 
   /// Native keyboard and VT replies only. Nothing here reaches JavaScript.
   func sendInput(_ data: Data) {
-    guard !finished, opened, attachment != nil, owner.isCurrent(epoch),
+    guard !finished, opened, inputActive, attachment != nil, owner.isCurrent(epoch),
       isAttached(), UIApplication.shared.applicationState == .active, !data.isEmpty
     else { return }
     guard pendingInputBytes + data.count <= HomeTerminalLimits.maxPendingInputBytes else {
       end(.failed)
       return
     }
+    let generation = inputEpoch
     var remaining = data
     while !remaining.isEmpty {
       let chunk = Data(remaining.prefix(HomeTerminalLimits.maxChunkBytes))
-      pendingInput.append(chunk)
+      pendingInput.append((data: chunk, epoch: generation))
       pendingInputBytes += chunk.count
       remaining = remaining.dropFirst(chunk.count)
     }
     pumpWrites()
+  }
+
+  /// Stops input for a short foreground loss. Queued user input is dropped,
+  /// never replayed after resume; output stays live under the cover.
+  func suspendInput() {
+    inputActive = false
+    inputEpoch &+= 1
+    pendingInput.removeAll()
+    pendingInputBytes = 0
+  }
+
+  /// Re-enables input only for the exact kept attachment, still current.
+  func resumeInput() -> Bool {
+    guard !finished, opened, attachment != nil, owner.isCurrent(epoch), isAttached(),
+      UIApplication.shared.applicationState == .active
+    else { return false }
+    inputActive = true
+    pumpWrites()
+    return true
   }
 
   /// Closes the exact link, wipes the grant and publishes one final phase.
@@ -463,9 +487,9 @@ final class HomeTerminalSession {
     // A stale socket owner is dropped; a lost owner closes instead of silently
     // discarding output or an ended frame and resuming with stale state.
     guard !finished, inbound.owner == epoch else { return }
-    guard owner.isCurrent(epoch), isAttached(),
-      UIApplication.shared.applicationState == .active
-    else {
+    // A bounded suspension keeps the attachment, so output is still received
+    // under the cover; a real background or retirement fails `isAttached`.
+    guard owner.isCurrent(epoch), isAttached() else {
       end(.closed)
       return
     }
@@ -643,18 +667,30 @@ final class HomeTerminalSession {
   }
 
   private func drainWrites() async {
-    defer { writer = nil }
+    defer {
+      writer = nil
+      if !finished, opened, inputActive, link != nil, attachment != nil,
+        pendingResize != nil || !pendingInput.isEmpty
+      {
+        pumpWrites()
+      }
+    }
     while !finished, opened, let link = link, let attachment = attachment {
+      // A suspension pauses the writer; the resumed one drains what is left.
+      guard inputActive else { return }
       let frame: HomeTerminalFrame
       let resize: HomeTerminalGrid?
+      let inputEpochAtSend: UInt64?
       if !pendingInput.isEmpty {
         let chunk = pendingInput.removeFirst()
-        pendingInputBytes -= chunk.count
-        frame = HomeTerminalFrame(id: attachment, command: .input(chunk))
+        pendingInputBytes -= chunk.data.count
+        inputEpochAtSend = chunk.epoch
+        frame = HomeTerminalFrame(id: attachment, command: .input(chunk.data))
         resize = nil
       } else if let next = pendingResize {
         pendingResize = nil
         inFlightResize = next
+        inputEpochAtSend = nil
         frame = HomeTerminalFrame(id: attachment, command: .resize(columns: next.cols, rows: next.rows))
         resize = next
       } else {
@@ -668,7 +704,11 @@ final class HomeTerminalSession {
           return self.handoff(
             epoch: epoch,
             recheck: {
-              self.link === link && self.opened && self.attachment == attachment
+              guard self.link === link, self.opened, self.attachment == attachment else {
+                return false
+              }
+              guard let inputEpochAtSend else { return true }
+              return self.inputActive && inputEpochAtSend == self.inputEpoch
             },
             write: {
               write()
@@ -679,6 +719,17 @@ final class HomeTerminalSession {
             })
         })
       } catch {
+        if let inputEpochAtSend, !inputActive || inputEpochAtSend != inputEpoch {
+          // A foreground-loss fence refused this user input: drop it, never
+          // replay it, and keep the attachment.
+          continue
+        }
+        if !inputActive, let resize, inFlightResize == resize {
+          // Nothing was committed; the resize waits for the resumed writer.
+          pendingResize = resize
+          inFlightResize = nil
+          return
+        }
         end(.failed)
         return
       }
