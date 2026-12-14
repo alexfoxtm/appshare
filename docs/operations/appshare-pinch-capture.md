@@ -71,7 +71,7 @@ not averages:
   same picture for stretches of two or more frames, `FrameCompleted -
   IntendedVsync` sits near 16 ms at p95, and the display's active mode in
   `display.txt` is 60 Hz while the fingers move. The latency dump is 60 Hz.
-- **After (per-sample matrix, panel at max refresh):** while the fingers
+- **After (matrix applied once per display frame, panel at max refresh):** while the fingers
   move, the draw interval histogram peaks at one panel frame (8.33 ms on a
   120 Hz panel), p95 of `FrameCompleted - IntendedVsync` stays under 8.4 ms,
   fewer than 5% of frames carry `Flags == 1`, and no frame exceeds 16.7 ms.

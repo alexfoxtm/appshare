@@ -57,7 +57,7 @@ class MirrorSamplePathSourceTest {
   }
 
   @Test
-  fun theSamplePathAppliesTheMatrixAndNeverRequestsLayout() {
+  fun theSamplePathUpdatesTheModelAndNeverRequestsLayout() {
     val view = source(androidView)
     for (signature in listOf(
       "private fun applyPinchSample(",
@@ -68,10 +68,34 @@ class MirrorSamplePathSourceTest {
       assertFalse("$signature must not request layout", body.contains("requestLayout"))
     }
     val sample = body(view, "private fun applyPinchSample(")
-    assertTrue("the sample must apply the native matrix", sample.contains("applyTransform()"))
+    // The sample only updates the model; the coalesced frame applies it.
+    assertFalse("the sample must not apply the matrix itself", sample.contains("applyTransform()"))
+    assertTrue("the sample must schedule the native matrix", sample.contains("scheduleTransform()"))
     // The JS event keeps its cadence; the sample never emits directly.
     assertTrue(sample.contains("emitViewportThrottled()"))
     assertFalse(sample.contains("emitViewportChange()"))
+  }
+
+  @Test
+  fun oneChoreographerFrameAppliesTheNewestSampleAndReleaseCancelsIt() {
+    val view = source(androidView)
+    val schedule = body(view, "private fun scheduleTransform(")
+    assertTrue(schedule.contains("transformFrames.offer("))
+    assertTrue(schedule.contains("postFrameCallback("))
+    val cancel = body(view, "private fun cancelScheduledTransform(")
+    assertTrue(cancel.contains("transformFrames.cancel()"))
+    assertTrue(cancel.contains("removeFrameCallback("))
+    val frame = body(view, "private val applyTransformFrame = Choreographer.FrameCallback ")
+    assertTrue("the frame applies the coalescer's newest action", frame.contains("transformFrames.frame("))
+    assertTrue(frame.contains("apply.run()"))
+    // Release flushes the newest state once, then cancels; teardown cancels.
+    val flush = body(view, "private fun flushScheduledTransform(")
+    assertTrue(flush.contains("cancelScheduledTransform()"))
+    assertTrue(flush.contains("applyTransform()"))
+    assertTrue(body(view, "private fun endStroke()").contains("flushScheduledTransform()"))
+    assertTrue(body(view, "private fun cancelStroke()").contains("cancelScheduledTransform()"))
+    assertTrue(body(view, "fun detach()").contains("cancelScheduledTransform()"))
+    assertTrue(body(view, "private fun clearPicture()").contains("cancelScheduledTransform()"))
   }
 
   @Test

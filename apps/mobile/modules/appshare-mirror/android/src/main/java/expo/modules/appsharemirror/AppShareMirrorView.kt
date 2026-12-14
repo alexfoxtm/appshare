@@ -8,6 +8,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
+import android.view.Choreographer
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -101,6 +102,26 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     emitCadence.delivered(SystemClock.uptimeMillis())
     frameStats.emitted()
     emitViewportChange()
+  }
+  /**
+   * The native transform's one frame: samples update zoom and pan, this
+   * applies the newest state once per display frame. One action instance is
+   * reused, so a sample allocates nothing.
+   */
+  private val transformFrames = MirrorFrameCoalescer<Runnable>()
+  private var transformFrameToken = 0L
+  private val applyTransformAction = Runnable { applyTransform() }
+  private val applyTransformFrame = Choreographer.FrameCallback {
+    val token = transformFrameToken
+    transformFrameToken = 0L
+    val apply = transformFrames.frame(token)
+    if (apply != null) {
+      val startedAt = SystemClock.elapsedRealtimeNanos()
+      apply.run()
+      if (strokeMode == StrokeMode.PINCH) {
+        frameStats.applied(SystemClock.elapsedRealtimeNanos() - startedAt)
+      }
+    }
   }
   private var holdRunnable: Runnable? = null
   private var holdFired = false
@@ -227,6 +248,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     // and ceiling are frozen to the old surface, and the queued delivery would
     // target a detached view. The next attach starts clean.
     cancelTrailingDelivery()
+    cancelScheduledTransform()
     pinch = null
     twoFinger = null
     strokeMode = StrokeMode.NONE
@@ -426,6 +448,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     // until they lift, as iOS discardGesture does.
     releasePointer(null, null, tap = false)
     cancelTrailingDelivery()
+    cancelScheduledTransform()
     pinch = null
     twoFinger = null
     scrollLease = null
@@ -502,6 +525,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     strokeMidY = 0.0
     cancelHold()
     cancelTrailingDelivery()
+    cancelScheduledTransform()
     surfaceController?.requestHighRefresh(false)
     post { sendViewportChange() }
   }
@@ -567,28 +591,59 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     surfaceController?.applyTransform(pane, picture, zoom, pan, density)
   }
 
+  /**
+   * A sample updated zoom or pan: the matrix follows once this display frame.
+   * The first sample of a burst posts the callback; the rest are folded in,
+   * and the frame reads the model as it stands then, so the newest sample wins.
+   */
+  private fun scheduleTransform() {
+    val token = transformFrames.offer(applyTransformAction) ?: return
+    transformFrameToken = token
+    Choreographer.getInstance().postFrameCallback(applyTransformFrame)
+  }
+
+  /** Ends the burst: a queued frame must not apply after the stroke is over. */
+  private fun cancelScheduledTransform() {
+    transformFrames.cancel()
+    transformFrameToken = 0L
+    Choreographer.getInstance().removeFrameCallback(applyTransformFrame)
+  }
+
+  /**
+   * The stroke ended before its last frame ran: apply the newest model once
+   * now, then drop the callback. Release loses neither the final state nor
+   * the guarantee that nothing applies after it.
+   */
+  private fun flushScheduledTransform() {
+    if (!transformFrames.isPending) return
+    cancelScheduledTransform()
+    applyTransform()
+  }
+
   private fun emitViewportChange() {
     onViewportChange(currentViewport())
   }
 
   private fun sendViewportChange() {
+    cancelScheduledTransform()
     applyTransform()
     emitViewportChange()
   }
 
   /**
-   * Intermediate pinch and pan moves: the native transform applies on every
-   * sample, so the surface shows the newest one on the next frame. Only the
-   * JavaScript viewport event goes out at most 30 times a second (§4.4), with
-   * one trailing delivery of the latest state so the newest move is never
-   * dropped. Classification and settle events stay immediate.
+   * Intermediate pinch and pan moves: the model takes every sample and the
+   * native matrix follows once per display frame, so the surface shows the
+   * newest state on that frame. Only the JavaScript viewport event goes out
+   * at most 30 times a second (§4.4), with one trailing delivery of the latest
+   * state so the newest move is never dropped. Classification and settle
+   * events stay immediate.
    */
   private fun sendViewportChangeThrottled() {
-    applyTransform()
+    scheduleTransform()
     emitViewportThrottled()
   }
 
-  /** The JS cadence alone: the caller already applied the native transform. */
+  /** The JS cadence alone: the caller already scheduled the native transform. */
   private fun emitViewportThrottled() {
     when (val decision = emitCadence.offer(SystemClock.uptimeMillis())) {
       MirrorEmitCadence.Decision.EmitNow -> {
@@ -1009,13 +1064,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private fun applyPinchSample(spacing: Double, midX: Double, midY: Double) {
     frameStats.sample()
     val pinch = pinch ?: return
-    val startedAt = SystemClock.elapsedRealtimeNanos()
     if (!pinch.sample(spacing, midX, midY)) return
     zoom = pinch.zoom
     pan = MirrorGeometry.Point(pinch.panX, pinch.panY)
-    frameStats.applied(SystemClock.elapsedRealtimeNanos() - startedAt)
-    // The matrix goes out per sample; the JS event alone keeps the cadence.
-    applyTransform()
+    // The model is newest; the matrix follows once this display frame. The
+    // JS event alone keeps its cadence.
+    scheduleTransform()
     emitViewportThrottled()
   }
 
@@ -1261,6 +1315,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     strokeMidY = 0.0
     cancelHold()
     cancelTrailingDelivery()
+    cancelScheduledTransform()
     surfaceController?.requestHighRefresh(false)
     frameStats.emitted()
     sendViewportChange()
@@ -1269,6 +1324,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
 
   private fun endStroke() {
     val mode = strokeMode
+    // Release ends the burst: apply its last state once, then nothing more.
+    flushScheduledTransform()
     strokeMode = StrokeMode.NONE
     pinch = null
     twoFinger = null
