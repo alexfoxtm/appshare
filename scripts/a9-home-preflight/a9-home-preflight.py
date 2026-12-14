@@ -63,6 +63,8 @@ def main():
     cli.add_argument("--platform", choices=("ios", "android"), default="ios")
     cli.add_argument("--build", required=True, help="reserved build number")
     cli.add_argument("--pod-lock", default=None)
+    cli.add_argument("--candidate", default=None,
+                     help="candidate worktree; defaults to expected-inputs candidate.repo")
     cli.add_argument("--expected", default=str(Path(__file__).with_name("expected-inputs.json")))
     cli.add_argument("--json", action="store_true", help="print only the receipt")
     args = cli.parse_args()
@@ -107,14 +109,18 @@ def main():
 
         pod_lock = Path(args.pod_lock or os.environ.get("APPSHARE_POD_LOCK")
                         or need(expected, "podLockPath", args.expected))
+        saved_pod_sha = None
         if not pod_lock.is_absolute() or pod_lock.is_symlink() or not pod_lock.is_file():
             check("pod.lock.file", "absolute regular non-symlink file",
                   str(pod_lock), ok=False)
         else:
             check("pod.lock.file", "absolute regular non-symlink file", str(pod_lock), ok=True)
             pod_bytes = pod_lock.read_bytes()
-            check("pod.lock.sha256", need(expected, "podLockSha256", args.expected),
-                  hashlib.sha256(pod_bytes).hexdigest())
+            saved_pod_sha = hashlib.sha256(pod_bytes).hexdigest()
+            check("pod.lock.sha256", need(expected, "podLockSha256", args.expected), saved_pod_sha)
+            sidecar = Path(str(pod_lock) + ".sha256")
+            sidecar_text = sidecar.read_text().strip() if sidecar.is_file() else "absent"
+            check("podlock.sidecar", saved_pod_sha, sidecar_text)
             declared = re.search(rb"^COCOAPODS: (\S+)$", pod_bytes, re.M)
             code, pod_out, _ = run(["pod", "--version"])
             installed = pod_out.strip().splitlines()[-1] if code == 0 and pod_out.strip() else "none"
@@ -152,6 +158,35 @@ def main():
             sdk = sdk_out.strip()
             check("xcode.iphoneos.sdk", "existing SDK path", sdk,
                   ok=code == 0 and bool(sdk) and Path(sdk).is_dir())
+
+        candidate = expected.get("candidate")
+        if candidate:
+            candidate_repo = Path(args.candidate or need(candidate, "repo", args.expected)).resolve(strict=True)
+            candidate_commit = git(candidate_repo, "rev-parse", "HEAD").strip()
+            check("candidate.commit", need(candidate, "commit", args.expected), candidate_commit)
+            status = git(candidate_repo, "status", "--porcelain", "--untracked-files=normal")
+            dirty = [line for line in status.splitlines() if line.strip()]
+            check("candidate.clean", "clean" if candidate.get("clean", True) else "dirty",
+                  "clean" if not dirty else "dirty (%d paths)" % len(dirty))
+            candidate_pnpm = (candidate_repo / "pnpm-lock.yaml").read_bytes()
+            check("candidate.pnpm", need(candidate, "pnpmLockSha256", args.expected),
+                  hashlib.sha256(candidate_pnpm).hexdigest())
+            candidate_head_pnpm = subprocess.run(
+                ["/usr/bin/git", "--no-optional-locks", "-C", str(candidate_repo), "show",
+                 candidate_commit + ":pnpm-lock.yaml"],
+                env=dict(os.environ, **GIT_ENV), capture_output=True, check=True,
+            ).stdout
+            check("candidate.pnpm.head", need(candidate, "pnpmLockSha256", args.expected),
+                  hashlib.sha256(candidate_head_pnpm).hexdigest())
+            candidate_pod = candidate_repo / need(candidate, "podLockPath", args.expected)
+            if candidate_pod.is_symlink() or not candidate_pod.is_file():
+                check("candidate.podlock", "regular generated lock", str(candidate_pod), ok=False)
+            else:
+                candidate_sha = hashlib.sha256(candidate_pod.read_bytes()).hexdigest()
+                check("candidate.podlock", need(expected, "podLockSha256", args.expected),
+                      candidate_sha)
+                if saved_pod_sha is not None:
+                    check("podlock.candidate", saved_pod_sha, candidate_sha)
     except (Refused, OSError, ValueError) as exc:
         checks.append({"name": "preflight.input", "ok": False,
                        "expected": "readable pinned inputs", "actual": str(exc),

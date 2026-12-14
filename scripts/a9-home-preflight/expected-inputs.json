@@ -12,5 +12,12 @@
     "ios": 999999999,
     "android": 2100000000
   },
-  "xcodeVersion": "27.1"
+  "xcodeVersion": "27.1",
+  "candidate": {
+    "repo": "/Users/AleksandrSlobodanyuk/orca/workspaces/appshare-iphone-candidate",
+    "commit": "7e134cde626e1ebfaf905648d9dc5f0e4ecba7c8",
+    "podLockPath": "apps/mobile/ios/Podfile.lock",
+    "pnpmLockSha256": "c7a78506d81df32ee532be83ae79bab3686e5b62e83cf2795985975bcdb004f8",
+    "clean": true
+  }
 }
