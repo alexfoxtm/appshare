@@ -99,11 +99,13 @@ private final class Probe {
     unresolvedHideWithoutIdentity()
     staleAndForeign()
     staleEventCannotClearBoundHide()
+    unknownPreservesOrderingWatermark()
     blurAndReentry()
     scopeLifetime()
     mountedRepeatTapKeepsHide()
     mountedDifferentFieldClearsHide()
     mountedRevokeDismisses()
+    mountedRestoredGrantNeverOpensWithoutHide()
     mountedSessionChangeResets()
     mountedNoIdentityKeepsHide()
     mountedExplicitShow()
@@ -221,6 +223,30 @@ private final class Probe {
     check(!policy.keyboardVisible, "stale event cannot show")
   }
 
+  /// An unknown report is an accepted event: it advances the ordering
+  /// watermark, so an older event after it is still stale.
+  private func unknownPreservesOrderingWatermark() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    var policy = MirrorFocusPolicy()
+    policy.connect(scope: s1)
+    check(policy.apply(event(s1, 5, "editor-A", .unknown)) == .none)
+    check(policy.sequence == 5, "unknown keeps the watermark")
+    check(
+      policy.apply(event(s1, 1, "editor-B")) == .none,
+      "an older event after unknown is stale")
+    check(!policy.keyboardVisible)
+    check(policy.editor == nil)
+
+    check(policy.apply(event(s1, 6, "editor-B")) == .showKeyboard)
+    check(policy.manualHide() == .hideKeyboard)
+    check(policy.apply(event(s1, 7, "editor-B", .unknown)) == .none)
+    check(
+      policy.apply(event(s1, 2, "editor-C")) == .none,
+      "a stale event after unknown cannot clear Hide")
+    check(policy.hideScope == .editor("editor-B"))
+    check(!policy.keyboardVisible)
+  }
+
   private func blurAndReentry() {
     let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
     let s2 = MirrorFocusScope(session: "session-2", lease: "lease-2")
@@ -305,6 +331,23 @@ private final class Probe {
     check(!mounted.keyboardVisible, "same editor keeps Hide")
     mounted.show()
     check(mounted.keyboardVisible, "explicit Show clears Hide")
+  }
+
+  /// A restored grant is not a focus report: with no Hide it must not open
+  /// either.
+  private func mountedRestoredGrantNeverOpensWithoutHide() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    let mounted = MountedMirror(scope: s1)
+    mounted.focus(1, "editor-A")
+    check(mounted.keyboardVisible)
+    mounted.revoke()
+    check(!mounted.keyboardVisible)
+    check(mounted.hideScope == .none)
+    mounted.grant()
+    check(
+      mounted.permissionChanged() == .none,
+      "a restored grant opens nothing by itself without a Hide")
+    check(!mounted.keyboardVisible)
   }
 
   private func mountedSessionChangeResets() {
