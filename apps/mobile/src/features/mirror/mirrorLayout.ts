@@ -474,6 +474,11 @@ export type MirrorControlRailInput = {
   /** The gesture lane's trackpad deck: never covered. */
   readonly inputDeck?: MirrorRect | null;
   /**
+   * The tucked handle's target. Android needs 48 dp; iOS accepts 44, which is
+   * what lets the handle fit a strip that 48 would overrun.
+   */
+  readonly tuckSize?: number;
+  /**
    * The slot chosen when the keyboard appeared. It is kept while it still
    * fits, so intermediate IME heights cannot flip the row between bottom and
    * top; the normal priority decides when it no longer fits.
@@ -618,26 +623,25 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
     if (bottomFits) return { kind: "rail", slot: "bottom", column: false, rect: bottomRect };
     if (topFits) return { kind: "rail", slot: "top", column: false, rect: topRect };
   }
+  // The caller enforces Android's 48 dp minimum; the model accepts iOS's 44.
+  const tuckSize = Math.max(1, input.tuckSize ?? RAIL_TUCK_SIZE);
   let tuckX = Math.max(
     safeArea.left + RAIL_EDGE,
-    window.width - safeArea.right - RAIL_EDGE - RAIL_TUCK_SIZE,
+    window.width - safeArea.right - RAIL_EDGE - tuckSize,
   );
   if (hinge !== null && hinge.orientation === "vertical") {
     const creaseLeft = hinge.rect.x - RAIL_GAP;
     const creaseRight = hinge.rect.x + hinge.rect.width + RAIL_GAP;
-    if (tuckX < creaseRight && creaseLeft < tuckX + RAIL_TUCK_SIZE) {
+    if (tuckX < creaseRight && creaseLeft < tuckX + tuckSize) {
       const leftRoom = creaseLeft - (safeArea.left + RAIL_EDGE);
       const rightRoom = window.width - safeArea.right - RAIL_EDGE - creaseRight;
       tuckX =
         rightRoom >= leftRoom
           ? creaseRight
-          : Math.max(safeArea.left + RAIL_EDGE, creaseLeft - RAIL_TUCK_SIZE);
+          : Math.max(safeArea.left + RAIL_EDGE, creaseLeft - tuckSize);
     }
   }
-  let tuckY = Math.max(
-    safeArea.top + RAIL_EDGE,
-    Math.min(keyboardTop, safeBottom) - 12 - RAIL_TUCK_SIZE,
-  );
+  let tuckY = Math.max(safeArea.top + RAIL_EDGE, Math.min(keyboardTop, safeBottom) - 12 - tuckSize);
   const blockedRects: Array<MirrorRect | null> = [dock, input.inputDeck ?? null];
   if (hinge !== null && hinge.orientation === "horizontal") {
     blockedRects.push({
@@ -650,14 +654,14 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
   // The handle keeps out of the Dock zone, the trackpad deck and the crease.
   for (const blocked of blockedRects) {
     if (blocked === null) continue;
-    const handle = { x: tuckX, y: tuckY, width: RAIL_TUCK_SIZE, height: RAIL_TUCK_SIZE };
+    const handle = { x: tuckX, y: tuckY, width: tuckSize, height: tuckSize };
     if (intersects(handle, blocked)) {
-      tuckY = Math.max(safeArea.top + RAIL_EDGE, blocked.y - RAIL_GAP - RAIL_TUCK_SIZE);
+      tuckY = Math.max(safeArea.top + RAIL_EDGE, blocked.y - RAIL_GAP - tuckSize);
     }
   }
   return {
     kind: "tuck",
-    rect: { x: tuckX, y: tuckY, width: RAIL_TUCK_SIZE, height: RAIL_TUCK_SIZE },
+    rect: { x: tuckX, y: tuckY, width: tuckSize, height: tuckSize },
   };
 }
 

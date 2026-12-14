@@ -382,6 +382,8 @@ export function MirrorStage(props: {
     capsule: { height: capsuleHeight, width: Math.min(360, toolbarMaxWidth), columnHeight },
     inputDeck: trackpadDeck,
     preferred: preferredRail,
+    // iOS accepts 44, which fits strips where Android's 48 dp minimum cannot.
+    tuckSize: Platform.OS === "android" ? 48 : 44,
   };
   const settledRail = deriveControlRail(railInput);
   // One stable fallback per keyboard session: the first settled slot sticks

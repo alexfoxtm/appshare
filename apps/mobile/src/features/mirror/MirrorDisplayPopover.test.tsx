@@ -1042,7 +1042,7 @@ it("keeps the handle in a compact landscape pane where the IME leaves no chip of
       height: Number.parseFloat(controls!.style.maxHeight || controls!.style.height || "0"),
     };
     // The real handle, not a zero-height column, inside the window.
-    expect(rect).toEqual({ x: 788, y: 8, width: 48, height: 48 });
+    expect(rect).toEqual({ x: 792, y: 8, width: 44, height: 44 });
     expect(rect.x + rect.width).toBeLessThanOrEqual(844);
     expect(rect.y + rect.height).toBeLessThanOrEqual(390);
     // Pressing the handle reveals no surface: the strip still holds no chip.
