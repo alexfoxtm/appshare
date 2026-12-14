@@ -10,6 +10,39 @@ import { MobileSecureStorage, MobileSecureStorageError } from "./mobile-secure-s
 
 vi.mock("expo-secure-store", () => ({}));
 
+it.effect("keeps a valid Mirror frame rate and drops one the app no longer offers", () => {
+  let stored: Option.Option<{ payload: string; updatedAt: number }> = Option.some({
+    payload: '{"mirrorFrameRate":60}',
+    updatedAt: 1,
+  });
+  const database = Layer.mock(MobileDatabase, {
+    loadPreferencesJson: Effect.suspend(() =>
+      Option.isSome(stored) ? Effect.succeedSome(stored.value) : Effect.succeedNone,
+    ),
+    savePreferencesJson: (payload: string, updatedAt: number) =>
+      Effect.sync(() => {
+        stored = Option.some({ payload, updatedAt });
+      }),
+  });
+  const secure = Layer.mock(MobileSecureStorage, {
+    getItem: () => Effect.succeed(null),
+    setItem: () => Effect.void,
+    removeItem: () => Effect.void,
+  });
+
+  return Effect.gen(function* () {
+    const store = yield* MobilePreferencesStore;
+    expect(yield* store.load).toEqual({ mirrorFrameRate: 60 });
+
+    yield* store.savePatch({ mirrorFrameRate: 30 });
+    expect(JSON.parse(Option.getOrThrow(stored).payload)).toMatchObject({ mirrorFrameRate: 30 });
+    expect(yield* store.load).toEqual({ mirrorFrameRate: 30 });
+
+    yield* store.savePatch({ mirrorFrameRate: "90" as never });
+    expect(yield* store.load).toEqual({});
+  }).pipe(Effect.provide(layer), Effect.provide([database, secure]));
+});
+
 it.effect("rejects preference updates before transforming an incomplete snapshot", () => {
   const row = { payload: '{"baseFontSize":21}', updatedAt: 1 };
   const fallback = JSON.stringify({ payload: '{"themeMode":"dark"}', updatedAt: 2 });

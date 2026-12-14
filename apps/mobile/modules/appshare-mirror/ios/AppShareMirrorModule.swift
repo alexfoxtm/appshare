@@ -394,6 +394,9 @@ public final class AppShareMirrorModule: Module {
       Prop("pinchEnabled") { (view: AppShareMirrorView, value: Bool?) in
         view.pinchEnabled = value ?? true
       }
+      Prop("maxFrameRate") { (view: AppShareMirrorView, value: Int?) in
+        view.maxFrameRate = value ?? 0
+      }
       AsyncFunction("getViewport") { (view: AppShareMirrorView) -> [String: Any] in
         view.currentViewport()
       }

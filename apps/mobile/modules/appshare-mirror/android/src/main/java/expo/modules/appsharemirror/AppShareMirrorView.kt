@@ -46,6 +46,23 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     }
   var pinchEnabled: Boolean = true
 
+  /**
+   * The wanted frame-rate cap; zero follows the display. A new value re-sends
+   * the viewport so the Mac learns the rate without waiting for a resize.
+   */
+  var maxFrameRate: Int = 0
+    set(value) {
+      val next = value.coerceAtLeast(0)
+      if (field == next) return
+      field = next
+      if (pane.width > 0 && pane.height > 0) {
+        session.paneDidChange(pane, fps = frameRate, localCursor = true)
+      }
+    }
+
+  /** The rate asked of the Mac: the cap, or the 60 this module always asked for. */
+  private val frameRate: Int get() = if (maxFrameRate > 0) maxFrameRate else 60
+
   private val session: MirrorSession get() = MirrorSessionStore.get(context)
   private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -639,7 +656,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     deliverForLayout(paneChanged = paneChanged)
     if (paneChanged) {
       // A pane change sends the Mac its new size and nothing else (§6).
-      session.paneDidChange(next, fps = 60, localCursor = true)
+      session.paneDidChange(next, fps = frameRate, localCursor = true)
     }
   }
 

@@ -29,6 +29,8 @@ final class AppShareMirrorView: ExpoView {
     didSet { if startAt != "fit" && startAt != "cover" { startAt = "fit" } }
   }
   var pinchEnabled = true
+  /// The wanted frame-rate cap; zero follows the display.
+  var maxFrameRate = 0
 
   private var pane = MirrorGeometry.Size.zero
   private var picture: MirrorGeometry.Size?
@@ -596,11 +598,15 @@ final class AppShareMirrorView: ExpoView {
       scaled, limits: MirrorGeometry.panLimits(pane: pane, fitted: fitted, zoom: kept)))
   }
 
+  /// The display's own maximum, capped by the person's choice when they set one.
   private var preferredFPS: Int {
+    let displayMaximum: Int
     if #available(iOS 15.0, *) {
-      return (window?.screen.maximumFramesPerSecond ?? 60) > 60 ? 120 : 60
+      displayMaximum = window?.screen.maximumFramesPerSecond ?? 60
+    } else {
+      displayMaximum = 60
     }
-    return 60
+    return maxFrameRate > 0 ? min(displayMaximum, maxFrameRate) : displayMaximum
   }
 
   // MARK: - Touches

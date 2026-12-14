@@ -46,6 +46,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AndroidHingeObserver, type Hinge } from "../../native/AndroidHingeObserver";
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
+import { mirrorFrameRateCap } from "../../lib/mirrorFrameRate";
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 import { AppText } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -55,6 +56,7 @@ import { GlassSurface } from "../../components/ui/GlassSurface";
 import { getOptionalAppShareMirrorView } from "../../../modules/appshare-mirror/src/index.ts";
 import type { MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import type { ViewIntent } from "../connection/savedMacs";
+import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { isConnectionActionable } from "./mirrorGuards.ts";
 import {
   MIRROR_CAPSULE_HEIGHT,
@@ -161,6 +163,7 @@ export function MirrorStage(props: {
   ) => MirrorSpaceAdmission | Promise<MirrorSpaceAdmission>;
 }) {
   const { width, height, fontScale } = useWindowDimensions();
+  const { mirrorFrameRate } = useAppearancePreferences();
   const insets = useSafeAreaInsets();
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
@@ -1322,6 +1325,7 @@ export function MirrorStage(props: {
             ref={zoom.ref}
             startAt="fit"
             pinchEnabled
+            maxFrameRate={mirrorFrameRateCap(mirrorFrameRate)}
             accessible={!waitingForWindow}
             accessibilityElementsHidden={waitingForWindow}
             importantForAccessibility={waitingForWindow ? "no-hide-descendants" : "auto"}
