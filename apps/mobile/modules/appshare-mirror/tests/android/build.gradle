@@ -35,6 +35,8 @@ def sources = files(
       'MirrorFocalPortTest.kt',
       'FrameTimeHistogram.kt'
   },
+  // Harness-owned: uses ThreadMXBean, which the Android unit-test classpath lacks.
+  file("${moduleRoot}/tests/MirrorPinchAllocationTest.kt"),
 )
 
 tasks.register('compileRegression', JavaExec) {

@@ -2,9 +2,7 @@ package expo.modules.appsharemirror
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
-import java.lang.management.ManagementFactory
 
 /**
  * The per-sample path costs the same at the first sample and after a minute of
@@ -27,61 +25,10 @@ class MirrorPinchSmoothnessTest {
     mid = MirrorGeometry.Point(200.0, 400.0),
   )
 
-  /**
-   * Bytes allocated by this thread so far, or null when the JVM cannot say.
-   * The measurement itself happens outside the measured loop.
-   */
-  private fun allocatedBytes(): Long? {
-    val bean = ManagementFactory.getThreadMXBean() as? com.sun.management.ThreadMXBean
-      ?: return null
-    if (!bean.isThreadAllocatedMemorySupported) return null
-    bean.isThreadAllocatedMemoryEnabled = true
-    return bean.getThreadAllocatedBytes(Thread.currentThread().id)
-  }
-
-  /**
-   * Runs [sample] twice - a warmup and a measured window - and returns the
-   * bytes allocated per call in the measured window. No argument is passed:
-   * a lambda with a primitive parameter would box it and measure the harness
-   * instead of the code under test.
-   */
-  private fun bytesPerSample(count: Int, sample: () -> Unit): Double? {
-    repeat(2_000) { sample() }
-    val start = allocatedBytes() ?: return null
-    repeat(count) { sample() }
-    val end = allocatedBytes() ?: return null
-    return (end - start).toDouble() / count
-  }
-
-  @Test
-  fun aPinchSampleAllocatesNothing() {
-    val stroke = stroke()
-    var spacing = 40.0
-    val perSample = bytesPerSample(20_000) {
-      spacing += 0.01
-      stroke.sample(spacing, 200.0 + spacing, 400.0)
-    }
-    assumeTrue("no thread allocation counter on this JVM", perSample != null)
-    assertTrue(
-      "a pinch sample allocated ${perSample} bytes; it must reuse its state",
-      perSample!! < 8.0,
-    )
-  }
-
-  @Test
-  fun aSurfaceTransformAllocatesNothing() {
-    val transform = MirrorSurfaceTransform()
-    var zoom = 1.0
-    val perSample = bytesPerSample(20_000) {
-      zoom += 0.0001
-      transform.compute(pane, picture, zoom, 3.0, -2.0, 3.0f)
-    }
-    assumeTrue("no thread allocation counter on this JVM", perSample != null)
-    assertTrue(
-      "a transform sample allocated ${perSample} bytes; it must write fields only",
-      perSample!! < 8.0,
-    )
-  }
+  // The byte-level allocation bound is owned by the standalone JVM harness
+  // (tests/run-android.sh, tests/MirrorPinchAllocationTest.kt), which may use
+  // ThreadMXBean. The Android unit-test classpath has no java.lang.management,
+  // so here MirrorSamplePathSourceTest audits the no-allocation source shape.
 
   @Test
   fun theAllocationFreeStepIsTheSameArithmeticAsTheReference() {
