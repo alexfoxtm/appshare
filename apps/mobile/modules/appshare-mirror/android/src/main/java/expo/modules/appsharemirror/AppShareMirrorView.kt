@@ -921,10 +921,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     }
     when (event.actionMasked) {
       MotionEvent.ACTION_DOWN -> {
-        if (strokeMode == StrokeMode.CANCELLED) return true // latched until every finger lifts
-        frameStats.reset()
         // A new contact owns the view: the last pinch's pending ask is stale.
         cancelLiftAsk()
+        if (strokeMode == StrokeMode.CANCELLED) return true // latched until every finger lifts
+        frameStats.reset()
         strokeMode = StrokeMode.POINTER
         pinch = null
         twoFinger = null
@@ -1146,6 +1146,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    * Touchpad seeds from its first valid point.
    */
   private fun applyInputMode(mode: String) {
+    // A mode change owns the gesture: no ask from the last pinch survives it.
+    cancelLiftAsk()
     if (trackpadActive) discardTrackpad()
     if (strokeMode != StrokeMode.NONE && strokeMode != StrokeMode.CANCELLED) cancelStroke()
     if (mode == MirrorInputMode.DIRECT_TOUCH) trackpad.reset()
@@ -1175,6 +1177,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val picture = picture
     when (event.actionMasked) {
       MotionEvent.ACTION_DOWN -> {
+        // A Touchpad contact owns the view: the last pinch's pending ask is stale.
+        cancelLiftAsk()
         if (trackpadActive) discardTrackpad()
         val lease = currentLease() ?: return false
         if (!canStartTrackpad) return false
@@ -1217,6 +1221,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         return true
       }
       MotionEvent.ACTION_CANCEL -> {
+        cancelLiftAsk()
         discardTrackpad()
         if (strokeMode == StrokeMode.CANCELLED) endStroke()
         return true
