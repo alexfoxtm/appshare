@@ -57,6 +57,76 @@ final class MirrorPinchStroke {
   }
 }
 
+/// The two-finger classification of one stroke (§4.4): the fingers are a
+/// pinch when their spacing changes, and the Mac's scroll when their midpoint
+/// moves.
+///
+/// The first sample past the slop is the noisiest one there is - both deltas
+/// are barely over the threshold - so a sample where neither signal clearly
+/// dominates leaves the stroke undecided instead of locking the wrong way for
+/// the rest of it (the stroke is decided once, and a wrongly classified pinch
+/// can never zoom again). An ambiguous stroke still decides after
+/// `ambiguityTravel` slops of travel, on the larger signal, so it can never
+/// stay dead. Once decided, `mode` never changes.
+final class MirrorTwoFingerGesture {
+  enum Mode: Equatable {
+    case undecided
+    case pinch
+    case scroll
+  }
+
+  /// How far one signal must lead the other before one sample decides.
+  static let dominance = 1.25
+  /// Slops of travel after which an ambiguous stroke must decide anyway.
+  static let ambiguityTravel = 3.0
+
+  private let slop: Double
+  private let pinchEnabled: Bool
+  private var baselineSpacing = 0.0
+  private var baselineMid = MirrorGeometry.Point.zero
+
+  private(set) var mode = Mode.undecided
+
+  init(slop: Double, pinchEnabled: Bool) {
+    self.slop = slop
+    self.pinchEnabled = pinchEnabled
+  }
+
+  /// Fingers landed or re-landed: the next decision is measured from here.
+  func rebaseline(spacing: Double, mid: MirrorGeometry.Point) {
+    baselineSpacing = spacing
+    baselineMid = mid
+  }
+
+  /// One move sample; the mode is final once it leaves `.undecided`.
+  func sample(spacing: Double, mid: MirrorGeometry.Point) -> Mode {
+    if mode != .undecided { return mode }
+    let moved = hypot(mid.x - baselineMid.x, mid.y - baselineMid.y)
+    let spread = abs(spacing - baselineSpacing)
+    // Wait for deliberate movement: a zero-motion first move must not lock
+    // the stroke into scroll and let a later pinch send input.
+    if moved <= slop && spread <= slop { return mode }
+    if !pinchEnabled {
+      mode = .scroll
+      return mode
+    }
+    if spread > moved * Self.dominance {
+      mode = .pinch
+    } else if moved > spread * Self.dominance {
+      mode = .scroll
+    } else if max(moved, spread) < slop * Self.ambiguityTravel {
+      // Ambiguous: give the gesture a few more samples to declare itself.
+      mode = .undecided
+    } else if spread > moved {
+      mode = .pinch
+    } else {
+      // Ties stay the Mac's scroll, as before.
+      mode = .scroll
+    }
+    return mode
+  }
+}
+
 /// The 30 Hz cadence of intermediate viewport events to JavaScript (§4.4).
 ///
 /// It never gates the native transform: the view applies that on every sample
