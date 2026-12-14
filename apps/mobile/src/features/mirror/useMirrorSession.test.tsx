@@ -901,6 +901,45 @@ it("drops an input-mode answer once the control presentation changed", async () 
   await harness.dispose();
 });
 
+it("sends the keyboard intent it drew instead of inverting at delivery", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  expect(harness.latest().control.keyboardVisible).toBe(false);
+
+  await act(async () => {
+    void harness.latest().control.setKeyboard(true);
+  });
+  expect(harness.api.setRouteKeyboard).toHaveBeenLastCalledWith(
+    "attempt-a",
+    "focus-1",
+    true,
+    controlRevisionOf(1),
+  );
+
+  // The Mac confirms the responder: the same control now draws Hide.
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({
+        controlState: "active",
+        controlRevision: controlRevisionOf(1),
+        controlKeyboard: true,
+      }),
+    ),
+  );
+  expect(harness.latest().control.keyboardVisible).toBe(true);
+  await act(async () => {
+    void harness.latest().control.setKeyboard(false);
+  });
+  expect(harness.api.setRouteKeyboard).toHaveBeenLastCalledWith(
+    "attempt-a",
+    "focus-1",
+    false,
+    controlRevisionOf(1),
+  );
+  await harness.dispose();
+});
+
 it("cannot close a newer same-Mac viewer from stale cleanup", async () => {
   const harness = setup();
   await harness.ready();

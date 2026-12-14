@@ -329,7 +329,8 @@ export function MirrorStage(props: {
           onToggle: () => {
             if (!mayBeginOpening(openingRef.current) || !props.isRouteActive()) return;
             if (!session.control.canToggleKeyboard) return;
-            void session.control.toggleKeyboard().then((message) => {
+            // The label and this intent come from one drawn visibility.
+            void session.control.setKeyboard(!session.control.keyboardVisible).then((message) => {
               if (message !== null) setNotice(message);
             });
           },
