@@ -1305,49 +1305,96 @@ it("keeps the Display control reachable while typing after the idle timeout and 
     await ui.blur();
     await act(async () => vi.advanceTimersByTime(5_000));
     expect(ui.button("Open display options")).not.toBeNull();
+    // The bottom rail rides the IME: the drawn origin is its keyboard-free
+    // base and the lift is what the person sees (insets.bottom is 0 here).
+    environment.keyboardLift = -300;
+    await ui.rerender();
     const controls = ui.controls()!;
+    const ride = Number.parseFloat(
+      /translateY\((-?[\d.]+)px\)/.exec(controls.style.transform)?.[1] ?? "0",
+    );
     expect(
-      Number.parseFloat(controls.style.top) + Number.parseFloat(controls.style.maxHeight),
+      Number.parseFloat(controls.style.top) + ride + Number.parseFloat(controls.style.maxHeight),
     ).toBeLessThanOrEqual(844 - 300);
   } finally {
     environment.screenReader = true;
+    environment.keyboardLift = 0;
     keyboard.visible = false;
     keyboard.height = 0;
     vi.useRealTimers();
   }
 });
 
-it("keeps the anchored controls still across a book crease, the Display card on its side", async () => {
-  await using ui = await openPopover({ window: { width: 393, height: 852 } });
-  const controlsRect = () => {
-    const controls = ui.controls()!;
-    return {
-      x: Number.parseFloat(controls.style.left || "0"),
-      y: Number.parseFloat(controls.style.top || "0"),
-      width: Number.parseFloat(controls.style.width || "0"),
-      height: Number.parseFloat(controls.style.maxHeight || controls.style.height || "0"),
-    };
+it("keeps the Duo picture on the far screen from the right rail", async () => {
+  await using ui = await openPopover({
+    window: { width: 900, height: 1350 },
+    insets: { top: 32, bottom: 20, left: 0, right: 0 },
+    posture: {
+      orientation: "vertical",
+      bent: true,
+      rect: { x: 446, y: 0, width: 8, height: 1350 },
+    },
+  });
+  await act(async () => ui.emit(screens));
+  await ui.press("Studio");
+  await ui.press("Close display options");
+  await act(async () => ui.share(sharing));
+  await act(async () => ui.emitViewport(viewport));
+  const controls = ui.controls()!;
+  const picture = ui.container.querySelector('[role="img"]')!.parentElement!;
+  const controlsRect = {
+    x: Number.parseFloat(controls.style.left || "0"),
+    y: Number.parseFloat(controls.style.top || "0"),
+    width: Number.parseFloat(controls.style.width || "0"),
+    height: Number.parseFloat(controls.style.maxHeight || controls.style.height || "0"),
   };
-  const before = controlsRect();
+  const pictureRect = {
+    x: Number.parseFloat(picture.style.left || "0"),
+    y: Number.parseFloat(picture.style.top || "0"),
+    width: Number.parseFloat(picture.style.width || "0"),
+    height: Number.parseFloat(picture.style.height || "0"),
+  };
+  // The rail is the right screen's column under the pill (32 + 8).
+  expect(controlsRect).toEqual({ x: 744, y: 72, width: 148, height: 56 });
+  expect(controlsRect.x).toBeGreaterThanOrEqual(454);
+  // The picture keeps the far screen: no overlap with the rail.
+  expect(pictureRect.x + pictureRect.width).toBeLessThanOrEqual(controlsRect.x);
+  expect(overlaps(pictureRect, controlsRect)).toBe(false);
+  expect(pictureRect.width).toBeGreaterThan(0);
+  expect(pictureRect.height).toBeGreaterThan(0);
+});
+
+it("keeps the book rail on the right screen and the Display card on its side", async () => {
+  // A realistic Fold book: 673 wide, the crease at 336-343, 32/20 insets.
+  await using ui = await openPopover({
+    window: { width: 673, height: 841 },
+    insets: { top: 32, bottom: 20, left: 0, right: 0 },
+  });
   environment.posture = {
     orientation: "vertical",
     bent: true,
-    rect: { x: 315, y: 0, width: 8, height: 852 },
+    rect: { x: 336, y: 0, width: 8, height: 841 },
   };
   await ui.rerender();
   const controls = ui.controls();
   const card = ui.card();
   expect(controls).not.toBeNull();
   expect(card).not.toBeNull();
-  // Anchored behaviour: the crease no longer moves or narrows the controls
-  // (the old book-side squeeze was the P0).
-  expect(controlsRect()).toEqual(before);
-  // The card is the surface that still respects the fold: its bounds are the
-  // layout's chosen side, so the crease at x315-323 is never crossed.
+  const controlsRect = {
+    x: Number.parseFloat(controls!.style.left || "0"),
+    y: Number.parseFloat(controls!.style.top || "0"),
+    width: Number.parseFloat(controls!.style.width || "0"),
+    height: Number.parseFloat(controls!.style.maxHeight || controls!.style.height || "0"),
+  };
+  // The rail hugs the right screen's edge, under the pill row (32 + 8).
+  expect(controlsRect).toEqual({ x: 517, y: 72, width: 148, height: 56 });
+  expect(controlsRect.x).toBeGreaterThanOrEqual(343);
+  // The card is the surface that still respects the fold: it stays inside the
+  // layout's chosen side, so the crease is never crossed.
   const x = Number.parseFloat(card!.style.left || "0");
   const width = Number.parseFloat(card!.style.width || "0");
   expect(width).toBeGreaterThan(0);
-  expect(x + width <= 315).toBe(true);
+  expect(x + width <= 336).toBe(true);
 });
 
 it("anchors the mounted Display card to the visible IME rail, not its origin", async () => {
@@ -1799,9 +1846,9 @@ it("keeps a trackpad deck rect clear of the rail and the card (pure planner)", (
 });
 
 it("plans the mounted rail and Display card around an input deck", async () => {
-  // The pure case above, now through the stage: the anchored column keeps the
+  // The pure case above, now through the stage: the right rail keeps the
   // fixed right edge and width, and a deck over its head pushes it down.
-  const inputDeck: MirrorRect = { x: 1100, y: 0, width: 250, height: 40 };
+  const inputDeck: MirrorRect = { x: 1100, y: 0, width: 250, height: 60 };
   await using ui = await openPopover({
     window: { width: 1350, height: 900 },
     posture: {
@@ -1832,20 +1879,20 @@ it("plans the mounted rail and Display card around an input deck", async () => {
     };
   };
 
-  // The deck really moved the panel: the column starts one gap below it, and
+  // The deck really moved the panel: the rail starts one gap below it, and
   // neither the panel nor the card covers any part of it.
-  expect(controlsRect()).toEqual({ x: 1194, y: 48, width: 148, height: 64 });
+  expect(controlsRect()).toEqual({ x: 1194, y: 68, width: 148, height: 56 });
   expect(controlsRect().y).toBe(inputDeck.y + inputDeck.height + 8);
   expect(overlaps(controlsRect(), inputDeck)).toBe(false);
-  expect(cardRect()).toEqual({ x: 153, y: 120, width: 360, height: 780 });
+  expect(cardRect()).toEqual({ x: 153, y: 132, width: 360, height: 768 });
   expect(overlaps(cardRect(), inputDeck)).toBe(false);
 
-  // Without a deck the same mount draws the column at the safe top, and the
+  // Without a deck the same mount draws the rail at the pill row, and the
   // card opens below it.
   environment.inputDeck = null;
   await ui.rerender();
-  expect(controlsRect()).toEqual({ x: 1194, y: 8, width: 148, height: 64 });
-  expect(cardRect()).toEqual({ x: 153, y: 80, width: 360, height: 820 });
+  expect(controlsRect()).toEqual({ x: 1194, y: 40, width: 148, height: 56 });
+  expect(cardRect()).toEqual({ x: 153, y: 104, width: 360, height: 796 });
 
   // A deck across every card side leaves it no room: the opening retires
   // instead of drawing the card over the deck.
@@ -1885,11 +1932,11 @@ it("cuts the docked Display card above an input deck", async () => {
   expect(ui.card()).toBeNull();
 });
 
-it("moves the usable anchored column below an input deck", async () => {
+it("cuts the fallback column above an input deck", async () => {
   await using ui = await openPopover({ openDisplay: false });
-  // A tall measured capsule, so the column below the deck is still usable.
+  // A tall measured capsule, so the column has a real stack to keep.
   await act(async () => captured.capsule.onHeight?.(240));
-  const inputDeck: MirrorRect = { x: 0, y: 100, width: 390, height: 100 };
+  const inputDeck: MirrorRect = { x: 0, y: 700, width: 390, height: 100 };
   environment.inputDeck = inputDeck;
   await ui.rerender();
   const controls = ui.controls()!;
@@ -1899,12 +1946,12 @@ it("moves the usable anchored column below an input deck", async () => {
     width: Number.parseFloat(controls.style.width || "0"),
     height: Number.parseFloat(controls.style.maxHeight || controls.style.height || "0"),
   };
-  // The column starts under the deck and keeps its measured stack height.
-  expect(rect).toEqual({ x: 234, y: 208, width: 148, height: 248 });
+  // The deck vetoes the bottom row; the column keeps its measured stack.
+  expect(rect).toEqual({ x: 234, y: 8, width: 148, height: 248 });
   expect(overlaps(rect, inputDeck)).toBe(false);
 });
 
-it("keeps the anchored column off an input deck", async () => {
+it("keeps the anchored row off an input deck", async () => {
   const inputDeck: MirrorRect = { x: 200, y: 0, width: 190, height: 32 };
   await using ui = await openPopover({ openDisplay: false, inputDeck });
   const drawn = () => {
@@ -1916,11 +1963,11 @@ it("keeps the anchored column off an input deck", async () => {
       height: Number.parseFloat(controls.style.maxHeight || controls.style.height || "0"),
     };
   };
-  // The deck crosses the column's head: it starts one gap below instead of
-  // drawing under it, and the capsule stays reachable.
+  // A deck at the top is not in the row's band, but the Dock owns the bottom
+  // band here — so the fixed right column draws instead, still clear of the
+  // deck.
   expect(drawn()).toEqual({ x: 234, y: 40, width: 148, height: 64 });
   expect(overlaps(drawn(), inputDeck)).toBe(false);
-  expect(ui.toolbars()).toHaveLength(1);
 });
 
 it("keeps the rail slot and the Display card above the software keyboard", async () => {
@@ -2288,13 +2335,13 @@ it("draws the real capsule in the anchored column with Keyboard, Input mode and 
     await ui.rerender();
 
     const controls = ui.controls()!;
-    // The fixed column: 148 pt wide at the right safe edge, above the IME.
+    // The horizontal rail on the native top edge (iPad-width pane on iOS),
+    // clear of the IME below.
     expect({
       x: controls.style.left,
       y: controls.style.top,
       width: controls.style.width,
-      height: controls.style.maxHeight,
-    }).toEqual({ x: "688px", y: "8px", width: "148px", height: "64px" });
+    }).toEqual({ x: "242px", y: "8px", width: "360px" });
     expect(
       Number.parseFloat(controls.style.top) + Number.parseFloat(controls.style.maxHeight),
     ).toBeLessThanOrEqual(390 - 290);
@@ -2346,20 +2393,21 @@ it("draws the real capsule in the anchored column with Keyboard, Input mode and 
 
 it("draws a real bounded sheet when the handle has no column", async () => {
   keyboard.visible = true;
-  keyboard.height = 315;
+  keyboard.height = 290;
   try {
-    // 844x390, IME 315: the strip above the IME is 75 tall, so the anchored
-    // column cannot hold its 56 pt row and the sheet holds 59.
+    // 844x390, IME 290: a wrapped 340 pt capsule cannot hold the rail, and the
+    // safe sheet still holds 84.
     await using ui = await openPopover({
       openDisplay: false,
       window: { width: 844, height: 390 },
       insets: { top: 0, bottom: 20, left: 0, right: 0 },
     });
+    await act(async () => captured.capsule.onHeight?.(340));
     await ui.press("Show controls");
     const controls = ui.controls();
     expect(controls).not.toBeNull();
     // The renderer uses the sheet rect, not the 44 pt handle.
-    expect(Number.parseFloat(controls!.style.maxHeight || controls!.style.height || "0")).toBe(59);
+    expect(Number.parseFloat(controls!.style.maxHeight || controls!.style.height || "0")).toBe(84);
     expect(ui.button("Disconnect")).not.toBeNull();
   } finally {
     keyboard.visible = false;

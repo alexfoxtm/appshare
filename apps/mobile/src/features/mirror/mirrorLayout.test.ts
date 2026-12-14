@@ -794,7 +794,7 @@ describe("compact control rail", () => {
     expect(rail.rect.y + rail.rect.height).toBeLessThanOrEqual(852 - 34 - 8);
   });
 
-  test("landscape letterbox too short: the fixed right column keeps the panel", () => {
+  test("landscape letterbox too short: the Dock vetoes the row, the column holds", () => {
     const input = base({
       window: { width: 852, height: 393 },
       safeArea: { top: 0, bottom: 21, left: 59, right: 59 },
@@ -802,19 +802,18 @@ describe("compact control rail", () => {
       capsule: { height: 56, width: 560 },
     });
     const rail = deriveControlRail(input);
-    // Anchored behaviour: this used to tuck in the safe corner; the same
-    // fixed column as any posture is the one fallback.
+    // The bottom band sits on the Dock zone here, so the fixed right column
+    // takes over instead of drawing over it.
     expect(rail).toEqual({
       kind: "rail",
       slot: "right",
       column: true,
       rect: { x: 637, y: 8, width: 148, height: 64 },
     });
-    expect(overlap(rail.rect, dock(fitted(input.pane)))).toBe(false);
-    expect(rail.rect.x + rail.rect.width).toBeLessThanOrEqual(852 - 59 - 8);
+    expect(rail.rect.y + rail.rect.height).toBeLessThanOrEqual(393 - 21);
   });
 
-  test("Duo landscape keeps the same panel as every other posture", () => {
+  test("Duo landscape: the right rail under the status pill", () => {
     const input = base({
       window: { width: 1350, height: 900 },
       safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
@@ -823,18 +822,19 @@ describe("compact control rail", () => {
       capsule: { height: 44, width: 400 },
     });
     const rail = deriveControlRail(input);
-    // Anchored behaviour: the hinge no longer picks a column beside it.
     expect(rail).toEqual({
       kind: "rail",
       slot: "right",
       column: true,
-      rect: { x: 1194, y: 8, width: 148, height: 52 },
+      rect: { x: 1194, y: 40, width: 148, height: 44 },
     });
-    expect(rail).toEqual(deriveControlRail({ ...input, hinge: null }));
+    // The 32 pt pill row plus the 8 pt gap sit between the safe top and the rail.
+    expect(rail.rect.y).toBe(0 + 32 + 8);
+    expect(rail.rect.x).toBeGreaterThanOrEqual(682);
     expect(overlap(rail.rect, dock(fitted(input.pane)))).toBe(false);
   });
 
-  test("a hinge near the edge no longer moves the row", () => {
+  test("a hinge near the edge narrows the rail but keeps it on its screen", () => {
     const input = base({
       window: { width: 1350, height: 900 },
       safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
@@ -846,9 +846,15 @@ describe("compact control rail", () => {
       pane: { x: 0, y: 0, width: 1350, height: 900 },
       capsule: { height: 44, width: 400 },
     });
-    // Anchored behaviour: the old narrow-hinge-side rule forced a tuck; the
-    // anchored planner does not look at the hinge at all.
-    expect(deriveControlRail(input)).toEqual(deriveControlRail({ ...input, hinge: null }));
+    const rail = deriveControlRail(input);
+    // Right of the crease only 142 pt remain: 126 = 142 - both 8 pt edges.
+    expect(rail).toEqual({
+      kind: "rail",
+      slot: "right",
+      column: true,
+      rect: { x: 1216, y: 40, width: 126, height: 44 },
+    });
+    expect(rail.rect.x).toBeGreaterThanOrEqual(1208);
   });
 
   test("the keyboard never pushes the rail over it", () => {
@@ -894,31 +900,49 @@ describe("compact control rail", () => {
     if (rail.kind === "rail") expect(overlap(rail.rect, input.inputDeck!)).toBe(false);
   });
 
-  test("a portrait book row is the same centred row whatever side the crease is on", () => {
+  test("a portrait book rail takes the right screen whatever side the crease is on", () => {
     const crease = (x: number) =>
       base({
         window: { width: 393, height: 852 },
         hinge: { orientation: "vertical", bent: null, rect: { x, y: 0, width: 8, height: 852 } },
         pane: { x: 0, y: 59, width: 393, height: 759 },
       });
-    const rail = deriveControlRail(crease(150));
-    expect(rail.kind).toBe("rail");
-    if (rail.kind !== "rail") return;
-    // Anchored behaviour: one centred row, deliberately spanning the crease
-    // instead of being squeezed to one side. The crease must not move it.
-    expect(rail.rect).toEqual({ x: 16, y: 750, width: 361, height: 56 });
-    expect(deriveControlRail(crease(250))).toEqual(rail);
+    const left = deriveControlRail(crease(150));
+    const right = deriveControlRail(crease(250));
+    expect(left).toEqual({
+      kind: "rail",
+      slot: "right",
+      column: true,
+      rect: { x: 237, y: 99, width: 148, height: 56 },
+    });
+    // The column narrows to the screen it keeps, never crossing the crease.
+    expect(right).toEqual({
+      kind: "rail",
+      slot: "right",
+      column: true,
+      rect: { x: 266, y: 99, width: 119, height: 56 },
+    });
   });
 
-  test("at Fill the covered picture retires the row for the fixed column", () => {
-    const rail = deriveControlRail(base({ zoom: 2 }));
-    // Anchored behaviour: this used to tuck. The row must clear the picture,
-    // so the cover hands over to the one right column.
-    expect(rail).toMatchObject({ kind: "rail", slot: "right", column: true });
-    expect(rail).toEqual(deriveControlRail(base({ zoom: 1, picture: null })));
+  test("at Fill the rail yields to the fixed column when the Dock moves under it", () => {
+    // At full cover the Dock zone moves under the bottom band with the
+    // picture, so the fixed right column takes over instead of drawing over
+    // it; at fit the bottom row stands.
+    expect(deriveControlRail(base({ zoom: 1 }))).toEqual({
+      kind: "rail",
+      slot: "bottom",
+      column: false,
+      rect: { x: 16, y: 750, width: 361, height: 56 },
+    });
+    expect(deriveControlRail(base({ zoom: 2 }))).toEqual({
+      kind: "rail",
+      slot: "right",
+      column: true,
+      rect: { x: 237, y: 67, width: 148, height: 64 },
+    });
   });
 
-  test("a trackpad deck crossing the right column clips it", () => {
+  test("a trackpad deck moves the fallback column under it", () => {
     const input = base({
       window: { width: 1350, height: 900 },
       safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
@@ -932,9 +956,8 @@ describe("compact control rail", () => {
       kind: "rail",
       slot: "right",
       column: true,
-      rect: { x: 1194, y: 8, width: 148, height: 52 },
+      rect: { x: 1194, y: 40, width: 148, height: 44 },
     });
-    // Whatever free part survives, the column never overlaps the deck.
     if (rail.kind === "rail") expect(overlap(rail.rect, input.inputDeck!)).toBe(false);
   });
 
@@ -957,16 +980,16 @@ describe("compact control rail", () => {
     expect(deriveControlRail(fits).kind).toBe("rail");
   });
 
-  test("an accessibility-sized capsule keeps the anchored column", () => {
-    // A narrow pane whose bands are shorter than three wrapped rows.
+  test("an accessibility-sized capsule yields to the fixed column over the Dock", () => {
+    // A narrow pane whose rows are three wrapped chips tall. The bottom band
+    // sits on the Dock zone here, so the fixed right column takes over.
     const input = base({
       window: { width: 320, height: 568 },
       safeArea: { top: 20, bottom: 0, left: 0, right: 0 },
       pane: { x: 0, y: 20, width: 320, height: 548 },
       capsule: { height: 168, width: 288 },
     });
-    // Anchored behaviour: this used to tuck. The row cannot clear the picture,
-    // so the fixed right column holds the wrapped capsule above the Dock.
+    // The horizontal rail is docked: the wrapped capsule still holds the row.
     expect(deriveControlRail(input)).toEqual({
       kind: "rail",
       slot: "right",

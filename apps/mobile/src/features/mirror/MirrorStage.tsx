@@ -64,8 +64,8 @@ import {
   MIRROR_CAPSULE_HEIGHT,
   MIRROR_CAPSULE_IDLE_MS,
   MIRROR_DOCKED_TOP_PAD,
-  MirrorControlCapsule,
 } from "./MirrorControlCapsule";
+import { MirrorControlRail } from "./MirrorControlRail";
 import { MirrorDisplayPopover } from "./MirrorDisplayPopover";
 import { MirrorZoomSwitch } from "./MirrorZoomSwitch";
 import type { MirrorZoomMode } from "./mirrorZoomMode.ts";
@@ -462,9 +462,10 @@ export function MirrorStage(props: {
       ? Math.max(0, Math.min(layout.capsule.maxWidth, layout.deck.controlsRect.width))
       : layout.capsule.maxWidth;
 
-  // One compact controls group, placed by one anchor (never by device name or
-  // fold state): the bottom safe row when it clears the picture, the Dock and
-  // the IME; else the same fixed right column; else a tuck.
+  // One docked controls rail, placed by measured geometry (never by device
+  // name): a vertical crease gives the right screen a column under the status
+  // pill; otherwise the row sits on the native edge (iPad top, Android
+  // bottom); the fixed column and the handle remain the fallbacks.
   const railInput = {
     window: { width, height },
     safeArea: insets,
@@ -475,6 +476,9 @@ export function MirrorStage(props: {
     zoom: zoom.scale,
     capsule: { height: capsuleHeight, width: Math.min(360, toolbarMaxWidth), columnHeight },
     inputDeck: trackpadDeck,
+    // The iPad's home indicator owns the bottom; phone panes keep the thumb
+    // row, and Android keeps the bottom its IME lift already handles.
+    horizontalEdge: Platform.OS === "ios" && width >= 600 ? ("top" as const) : ("bottom" as const),
     // iOS accepts 44, which fits strips where Android's 48 dp minimum cannot.
     tuckSize: Platform.OS === "android" ? 48 : 44,
   };
@@ -595,6 +599,28 @@ export function MirrorStage(props: {
   // A column too short for one chip would replace the handle with nothing.
   const showCapsule =
     !exitOpen && (drawCompactSheet || (chrome.visible && (!tucked || tuckUsable)));
+  // The docked rail reserves its edge, so the picture keeps the rest of the
+  // pane and the two can never overlap. On a vertical crease the picture stays
+  // on the far screen from the rail. The laptop/tabletop deck owns its own
+  // layout and a tucked handle is not a rail, so both are left alone.
+  const railContent: MirrorRect = (() => {
+    const p = layout.pictureRect;
+    if (!showCapsule || layout.capsule.mode !== "floating" || settledRail.kind !== "rail") {
+      return p;
+    }
+    const r = settledRail.rect;
+    if (settledRail.slot === "right") {
+      const crease = hinge !== null && hinge.orientation === "vertical" ? hinge.rect.x : r.x;
+      const right = Math.min(p.x + p.width, Math.max(p.x, Math.min(r.x, crease) - 8));
+      return { ...p, width: Math.max(0, right - p.x) };
+    }
+    if (settledRail.slot === "top") {
+      const top = Math.max(p.y, Math.min(p.y + p.height, r.y + r.height + 8));
+      return { ...p, y: top, height: Math.max(0, p.y + p.height - top) };
+    }
+    const bottom = Math.min(p.y + p.height, Math.max(p.y, r.y - 8));
+    return { ...p, height: Math.max(0, bottom - p.y) };
+  })();
   /**
    * One gate for the switch's enabled state and every press: a picture that
    * can act and a linked native view. The switch itself stays drawn while the
@@ -1272,7 +1298,7 @@ export function MirrorStage(props: {
               keyboardShouldPersistTaps="always"
             >
               {showCapsule ? (
-                <MirrorControlCapsule
+                <MirrorControlRail
                   displayName={displayName}
                   macName={macName}
                   fontScale={fontScale}
@@ -1292,7 +1318,7 @@ export function MirrorStage(props: {
                   spaces={capsuleSpacesControl}
                   keyboard={keyboardControl}
                   inputMode={inputModeControl}
-                  column={controlsColumn}
+                  orientation={controlsColumn ? "vertical" : "horizontal"}
                   zoomSlot={zoomSwitch ?? undefined}
                   captureToken={session.captureToken}
                   onOpenDisplay={onOpenDisplay}
@@ -1336,7 +1362,7 @@ export function MirrorStage(props: {
               keyboardShouldPersistTaps="always"
             >
               {showCapsule ? (
-                <MirrorControlCapsule
+                <MirrorControlRail
                   displayName={displayName}
                   macName={macName}
                   fontScale={fontScale}
@@ -1356,7 +1382,7 @@ export function MirrorStage(props: {
                   spaces={capsuleSpacesControl}
                   keyboard={keyboardControl}
                   inputMode={inputModeControl}
-                  column={controlsColumn}
+                  orientation={controlsColumn ? "vertical" : "horizontal"}
                   zoomSlot={zoomSwitch ?? undefined}
                   captureToken={session.captureToken}
                   onOpenDisplay={onOpenDisplay}
@@ -1605,10 +1631,10 @@ export function MirrorStage(props: {
         collapsable={false}
         style={{
           position: "absolute",
-          left: layout.pictureRect.x,
-          top: layout.pictureRect.y,
-          width: layout.pictureRect.width,
-          height: layout.pictureRect.height,
+          left: railContent.x,
+          top: railContent.y,
+          width: railContent.width,
+          height: railContent.height,
         }}
       >
         {mountPicture && MirrorView ? (

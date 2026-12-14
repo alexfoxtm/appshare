@@ -131,7 +131,7 @@ function useOpaqueMirrorCapsule() {
   return opaque;
 }
 
-export function MirrorControlCapsule(props: {
+export type MirrorControlCapsuleProps = {
   readonly displayName: string;
   readonly macName: DisconnectName | null;
   /** Window font scale; the capsule model drops the name at AX1. */
@@ -195,7 +195,9 @@ export function MirrorControlCapsule(props: {
   readonly onDisconnected: () => void;
   readonly onDisconnectError: (message: string) => void;
   readonly disconnect: (token: MirrorActionToken) => Promise<string | null>;
-}) {
+};
+
+export function MirrorControlCapsule(props: MirrorControlCapsuleProps) {
   const gt = useGT();
   const sizing = useAndroidControlSizing();
   const opaque = useOpaqueMirrorCapsule();
