@@ -217,3 +217,110 @@ describe("reserved bands and picture slot", () => {
     expect(945 * scale).toBeLessThanOrEqual(chrome.content.height);
   });
 });
+
+describe("iPad grammar (rail spec §3.1–§3.2, §7)", () => {
+  const ipad = (window: { width: number; height: number }, safeArea: MirrorChromeInput["safeArea"]) =>
+    deriveMirrorChrome(base({ platform: "ios", window, safeArea, hinge: null }));
+
+  test.each([
+    {
+      name: "portrait 820x1180",
+      window: { width: 820, height: 1180 },
+      safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
+      topBar: { x: 0, y: 28, width: 820, height: 52 },
+      bottomBand: { x: 0, y: 1108, width: 820, height: 52 },
+      keyboardButton: { x: 760, y: 1112, width: 44, height: 44 },
+      content: { x: 0, y: 84, width: 820, height: 1020 },
+    },
+    {
+      name: "landscape 1180x820",
+      window: { width: 1180, height: 820 },
+      safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
+      topBar: { x: 0, y: 28, width: 1180, height: 52 },
+      bottomBand: { x: 0, y: 748, width: 1180, height: 52 },
+      keyboardButton: { x: 1120, y: 752, width: 44, height: 44 },
+      content: { x: 0, y: 84, width: 1180, height: 660 },
+    },
+    {
+      name: "Split View-ish narrow 507x1024",
+      window: { width: 507, height: 1024 },
+      safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
+      topBar: { x: 0, y: 28, width: 507, height: 52 },
+      bottomBand: { x: 0, y: 952, width: 507, height: 52 },
+      keyboardButton: { x: 447, y: 956, width: 44, height: 44 },
+      content: { x: 0, y: 84, width: 507, height: 864 },
+    },
+    {
+      name: "Stage Manager-ish 900x680 (safeTop 0 still clears the pill)",
+      window: { width: 900, height: 680 },
+      safeArea: { top: 0, bottom: 8, left: 0, right: 0 },
+      topBar: { x: 0, y: 28, width: 900, height: 52 },
+      bottomBand: { x: 0, y: 620, width: 900, height: 52 },
+      keyboardButton: { x: 840, y: 624, width: 44, height: 44 },
+      content: { x: 0, y: 84, width: 900, height: 532 },
+    },
+  ])(
+    "$name: 52 pt bar at max(safeTop, 24) + 4, 44 pt buttons in a 52 pt band, picture strictly between",
+    ({ window, safeArea, topBar, bottomBand, keyboardButton, content }) => {
+      const chrome = ipad(window, safeArea);
+      expect(chrome.device).toBe("ipad");
+      expect(chrome.vertical).toBe(false);
+      expect(chrome.duoRail).toBeNull();
+      // Reserved bands: exact rects, never a right rail on iPad.
+      expect(chrome.topBar).toEqual(topBar);
+      expect(chrome.topBar!.y).toBe(Math.max(safeArea.top, 24) + 4);
+      expect(chrome.bottomBand).toEqual(bottomBand);
+      expect(chrome.bottomBand.y + chrome.bottomBand.height).toBe(
+        window.height - Math.max(safeArea.bottom, 8),
+      );
+      // 44 pt corner button sits inside the 52 pt band and clears the home indicator.
+      expect(chrome.keyboardButton).toEqual(keyboardButton);
+      expect(chrome.keyboardButton!.width).toBe(44);
+      expect(chrome.keyboardButton!.height).toBe(44);
+      expect(chrome.keyboardButton!.y).toBeGreaterThanOrEqual(chrome.bottomBand.y);
+      expect(chrome.keyboardButton!.y + chrome.keyboardButton!.height).toBeLessThanOrEqual(
+        chrome.bottomBand.y + chrome.bottomBand.height,
+      );
+      expect(chrome.keyboardButton!.y + chrome.keyboardButton!.height).toBeLessThanOrEqual(
+        window.height - safeArea.bottom,
+      );
+      // Content strictly between the bar and the band: 4 pt gaps, full safe width.
+      expect(chrome.content).toEqual(content);
+      expect(chrome.content.y).toBe(chrome.topBar!.y + chrome.topBar!.height + 4);
+      expect(chrome.content.y + chrome.content.height).toBe(chrome.bottomBand.y - 4);
+      expect(chrome.content.width).toBe(window.width - safeArea.left - safeArea.right);
+      // Zero overlap between the picture and any reserved chrome.
+      expect(overlap(chrome.content, chrome.topBar!)).toBe(false);
+      expect(overlap(chrome.content, chrome.bottomBand)).toBe(false);
+      expect(overlap(chrome.content, chrome.keyboardButton!)).toBe(false);
+      // Fit fills edge to edge: a 16:10 Mac stream scaled maximally into the
+      // slot touches the slot on its limiting axis without overflowing it.
+      const scale = Math.min(chrome.content.width / 1512, chrome.content.height / 945);
+      const fittedWidth = 1512 * scale;
+      const fittedHeight = 945 * scale;
+      expect(fittedWidth).toBeLessThanOrEqual(chrome.content.width + 0.001);
+      expect(fittedHeight).toBeLessThanOrEqual(chrome.content.height + 0.001);
+      expect(
+        Math.abs(fittedWidth - chrome.content.width) < 0.005 ||
+          Math.abs(fittedHeight - chrome.content.height) < 0.005,
+      ).toBe(true);
+    },
+  );
+
+  test("short Stage Manager window (H < 480): band collapses, Keyboard folds into the bar", () => {
+    const window = { width: 700, height: 430 };
+    const safeArea = { top: 0, bottom: 8, left: 0, right: 0 };
+    const chrome = ipad(window, safeArea);
+    expect(chrome.device).toBe("ipad");
+    expect(chrome.topBar).toEqual({ x: 0, y: 28, width: 700, height: 52 });
+    expect(chrome.bottomBand).toEqual({ x: 0, y: 422, width: 700, height: 0 });
+    expect(chrome.keyboardInTopBar).toBe(true);
+    expect(chrome.keyboardButton).toEqual({ x: 544, y: 32, width: 44, height: 44 });
+    expect(chrome.keyboardButton!.y).toBeGreaterThanOrEqual(chrome.topBar!.y);
+    expect(chrome.keyboardButton!.y + chrome.keyboardButton!.height).toBeLessThanOrEqual(
+      chrome.topBar!.y + chrome.topBar!.height,
+    );
+    expect(chrome.content).toEqual({ x: 0, y: 84, width: 700, height: 338 });
+    expect(overlap(chrome.content, chrome.topBar!)).toBe(false);
+  });
+});
