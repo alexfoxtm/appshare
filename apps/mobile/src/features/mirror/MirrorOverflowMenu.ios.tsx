@@ -1,5 +1,5 @@
 /**
- * The iOS variant of the anchored `⋯` overflow menu (Neon spec §4).
+ * The iOS variant of the anchored `⋯` overflow menu (Neon rail spec §5.2).
  *
  * There is no native SwiftUI `Menu` surface in this app: the iOS mirror
  * chrome is React Native (the `ios/` modules own the picture, keyboard,
@@ -8,20 +8,26 @@
  * Metro `.ios` platform extension — `MirrorStage` keeps importing
  * `./MirrorOverflowMenu` untouched. Android keeps `MirrorOverflowMenu.tsx`.
  *
- * The tree (spec §4) in order: Display, Quality (Resolution + Frame rate),
+ * The tree (spec §5.2) in order: Display, Quality (Resolution + Frame rate),
  * Scaling, Input, Keys, Spaces, Split at fold, Help. Every row carries its
  * current value as a trailing subtitle, submenus replace the panel in place
  * with a back header, direct toggles show the native checkmark, and there
  * are no orphan rows (Scaling offers only Fit/Fill; the zoom reset lives on
  * the zoom switch) and none of the removed view-only items (no control
- * labels, no clipboard row).
+ * labels, no clipboard row). Display drills into its own submenu — the
+ * current display row opens the full Display card — so Back always returns
+ * to the overflow root; Keys dismisses the menu because the strip it toggles
+ * lives at the bottom edge. A row exists only when its page has something to
+ * show, and a panel with no positive area never mounts (the card
+ * reachability rule); the page scrolls inside the available height so every
+ * row stays reachable.
  *
  * The props API is identical to the shared variant.
  */
 
 import { useGT } from "gt-react-native";
 import { useState, type ReactNode } from "react";
-import { View } from "react-native";
+import { ScrollView, View } from "react-native";
 
 import type { HostSettings, MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
 import { AppText } from "../../components/ui/AppText";
@@ -30,7 +36,7 @@ import type { MirrorRect } from "./mirrorLayout.ts";
 import { MirrorQualitySection } from "./MirrorQualitySection";
 import { qualitySummary } from "./mirrorQuality.ts";
 
-export type MirrorMenuPage = "root" | "input" | "scaling" | "quality" | "spaces";
+export type MirrorMenuPage = "root" | "display" | "quality" | "scaling" | "input" | "spaces";
 
 export function MirrorOverflowMenu(props: {
   readonly rect: MirrorRect;
@@ -74,24 +80,30 @@ export function MirrorOverflowMenu(props: {
   const [page, setPage] = useState<MirrorMenuPage>("root");
   const titles: Record<MirrorMenuPage, string> = {
     root: "",
-    input: gt`Input`,
-    scaling: gt`Scaling`,
+    display: gt`Display`,
     quality: gt`Quality`,
+    scaling: gt`Scaling`,
+    input: gt`Input`,
     spaces: gt`Spaces`,
   };
   const frameRates = ["auto", 30, 60, 120] as const;
-  const frameRateLabel =
-    props.frameRate === undefined || props.frameRate === null
-      ? null
-      : props.frameRate.value === "auto"
-        ? gt`Auto`
-        : `${props.frameRate.value} fps`;
-  const qualitySettings = props.quality?.settings ?? null;
+  // A row exists only when its submenu has something to show: no entry point
+  // leads to an empty page.
+  const qualitySection = props.quality?.settings?.supported === true;
+  const frameRatesShown = props.frameRate != null;
   const qualityValue =
-    qualitySettings !== null
-      ? (qualitySummary(qualitySettings)?.current ?? frameRateLabel)
-      : frameRateLabel;
-  const showQuality = props.quality?.settings != null || props.frameRate != null;
+    (props.quality?.settings ? qualitySummary(props.quality.settings)?.current : null) ??
+    (props.frameRate
+      ? props.frameRate.value === "auto"
+        ? gt`Auto`
+        : `${props.frameRate.value} fps`
+      : gt`Auto`);
+  const showQuality = qualitySection || frameRatesShown;
+  const spacesRow = props.spaces?.row ?? null;
+
+  // A panel with no positive area never mounts: the card reachability rule —
+  // a zero-height menu would draw an unreachable box with a menu role.
+  if (props.rect.width <= 0 || props.rect.height <= 0) return null;
 
   return (
     <MirrorMenuPanel
@@ -99,6 +111,7 @@ export function MirrorOverflowMenu(props: {
       title={titles[page]}
       onBack={page === "root" ? undefined : () => setPage("root")}
     >
+      <ScrollView style={{ maxHeight: props.rect.height }}>
       {page === "root" ? (
         <>
           <MirrorMenuRow
@@ -106,16 +119,13 @@ export function MirrorOverflowMenu(props: {
             title={gt`Display`}
             value={props.display.name}
             chevron
-            onPress={() => {
-              props.onClose();
-              props.display.onOpen();
-            }}
+            onPress={() => setPage("display")}
           />
           {showQuality ? (
             <MirrorMenuRow
               icon="slider.horizontal.3"
               title={gt`Quality`}
-              value={qualityValue ?? undefined}
+              value={qualityValue}
               chevron
               onPress={() => setPage("quality")}
             />
@@ -143,10 +153,14 @@ export function MirrorOverflowMenu(props: {
               value={props.keys.open ? gt`On` : gt`Off`}
               checked={props.keys.open}
               disabled={!props.keys.available}
-              onPress={props.keys.onToggle}
+              // The strip it opens lives at the bottom edge: dismiss to see it.
+              onPress={() => {
+                props.keys?.onToggle();
+                props.onClose();
+              }}
             />
           ) : null}
-          {props.spaces ? (
+          {props.spaces && spacesRow !== null ? (
             <MirrorMenuRow
               icon="square.grid.2x2"
               title={gt`Spaces`}
@@ -178,23 +192,35 @@ export function MirrorOverflowMenu(props: {
         </>
       ) : null}
 
+      {page === "display" ? (
+        <MirrorMenuRow
+          icon="desktopcomputer"
+          title={props.display.name}
+          chevron
+          onPress={() => {
+            props.onClose();
+            props.display.onOpen();
+          }}
+        />
+      ) : null}
+
       {page === "quality" ? (
         <View className="px-1 py-2">
-          {props.quality?.settings ? (
+          {qualitySection ? (
             <View className="gap-1">
               <AppText className="px-2 text-xs font-t3-bold uppercase text-foreground-muted">
                 {gt`Resolution`}
               </AppText>
               <MirrorQualitySection
-                settings={props.quality.settings}
-                busy={props.quality.busy}
-                disabled={props.quality.disabled}
-                note={props.quality.note}
-                onChange={props.quality.onChange}
+                settings={props.quality?.settings ?? null}
+                busy={props.quality?.busy ?? false}
+                disabled={props.quality?.disabled ?? false}
+                note={props.quality?.note ?? null}
+                onChange={(bitrate) => props.quality?.onChange(bitrate)}
               />
             </View>
           ) : null}
-          {props.frameRate ? (
+          {frameRatesShown ? (
             <View className="mt-2 gap-1">
               <AppText className="px-2 text-xs font-t3-bold uppercase text-foreground-muted">
                 {gt`Frame rate`}
@@ -256,7 +282,10 @@ export function MirrorOverflowMenu(props: {
         </>
       ) : null}
 
-      {page === "spaces" ? <View className="px-3 py-2">{props.spaces?.row}</View> : null}
+      {page === "spaces" && spacesRow !== null ? (
+        <View className="px-3 py-2">{spacesRow}</View>
+      ) : null}
+      </ScrollView>
     </MirrorMenuPanel>
   );
 }

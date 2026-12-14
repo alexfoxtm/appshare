@@ -1,5 +1,5 @@
 /**
- * The iOS overflow menu: the Neon §4 tree with current values, one nested
+ * The iOS overflow menu: the Neon §5.2 tree with current values, one nested
  * submenu, native checkmarks, and the anchored (never centered-modal)
  * iOS presentation of the shared RN menu component.
  */
@@ -35,7 +35,7 @@ vi.mock("react-native", () => ({
       {children}
     </div>
   ),
-  ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  ScrollView: ({ children }: { children?: ReactNode }) => <div data-scroll="">{children}</div>,
   Pressable: ({
     children,
     accessibilityLabel,
@@ -170,7 +170,7 @@ function setup() {
   };
 }
 
-it("renders the Neon §4 tree with the current value as each row's trailing subtitle", async () => {
+it("renders the Neon §5.2 tree with the current value as each row's trailing subtitle", async () => {
   const ui = setup();
   try {
     await ui.render();
@@ -196,6 +196,43 @@ it("renders the Neon §4 tree with the current value as each row's trailing subt
   }
 });
 
+it("drills Display into a submenu whose Back returns to the overflow root", async () => {
+  const ui = setup();
+  const onClose = vi.fn();
+  const onOpen = vi.fn();
+  try {
+    await ui.render({ onClose, display: { name: "Display 1", onOpen } });
+    // The root row no longer closes the menu: it drills down.
+    await act(async () => ui.row("Display")!.click());
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onOpen).not.toHaveBeenCalled();
+    const back = ui.container.querySelector('button[aria-label="Back"]');
+    expect(back).not.toBeNull();
+    const current = ui.row("Display 1");
+    expect(current).not.toBeNull();
+    // The current display row opens the full Display card.
+    await act(async () => current!.click());
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("pops the Display submenu back to the overflow root", async () => {
+  const ui = setup();
+  try {
+    await ui.render();
+    await act(async () => ui.row("Display")!.click());
+    expect(ui.row("Display")).toBeNull();
+    const back = ui.container.querySelector<HTMLButtonElement>('button[aria-label="Back"]');
+    await act(async () => back!.click());
+    expect(ui.row("Display")).not.toBeNull();
+    expect(ui.row("Quality")).not.toBeNull();
+  } finally {
+    await ui.dispose();
+  }
+});
 it("drills into the nested Quality submenu (Resolution + Frame rate) and back", async () => {
   const ui = setup();
   try {
@@ -220,16 +257,66 @@ it("drills into the nested Quality submenu (Resolution + Frame rate) and back", 
   }
 });
 
+it("hides the Resolution section while the host settings are unsupported", async () => {
+  const ui = setup();
+  try {
+    await ui.render({
+      quality: {
+        settings: { ...settings, supported: false },
+        busy: false,
+        disabled: false,
+        note: null,
+        onChange: () => {},
+      },
+    });
+    // The Quality row stays for the frame-rate options, but the page never
+    // draws an empty Resolution heading.
+    expect(ui.row("Quality")).not.toBeNull();
+    await act(async () => ui.row("Quality")!.click());
+    expect(ui.container.textContent).not.toContain("Resolution");
+    expect(ui.container.textContent).toContain("Frame rate");
+    expect(ui.container.querySelector('button[aria-label="Balanced, 15 Mbps"]')).toBeNull();
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("hides the Quality row when there is nothing to show", async () => {
+  const ui = setup();
+  try {
+    await ui.render({ quality: null, frameRate: null });
+    expect(ui.row("Quality")).toBeNull();
+    await ui.render({
+      quality: {
+        settings: { ...settings, supported: false },
+        busy: false,
+        disabled: false,
+        note: null,
+        onChange: () => {},
+      },
+      frameRate: null,
+    });
+    // Unsupported settings alone are not a page: no entry point leads to an
+    // empty submenu.
+    expect(ui.row("Quality")).toBeNull();
+  } finally {
+    await ui.dispose();
+  }
+});
+
 it("marks direct toggles and submenu picks with the native checkmark state", async () => {
   const ui = setup();
   try {
     const onToggle = vi.fn();
-    await ui.render({ keys: { open: true, available: true, onToggle } });
+    const onClose = vi.fn();
+    await ui.render({ keys: { open: true, available: true, onToggle }, onClose });
     // A direct toggle reads checked and fires its toggle.
     expect(ui.row("Keys")?.getAttribute("aria-checked")).toBe("true");
     expect(ui.row("Split at fold")?.getAttribute("aria-checked")).toBe("true");
     await act(async () => ui.row("Keys")!.click());
     expect(onToggle).toHaveBeenCalledTimes(1);
+    // The strip lives at the bottom edge: toggling dismisses the menu.
+    expect(onClose).toHaveBeenCalledTimes(1);
     // A nested submenu marks the active option.
     await act(async () => ui.row("Input")!.click());
     expect(ui.row("Direct Touch")?.getAttribute("aria-checked")).toBe("false");
@@ -258,6 +345,22 @@ it("presents the menu as an anchored panel, never a centered modal", async () =>
     // No centered-modal surface: no dialog role, no full-screen scrim style.
     expect(ui.container.querySelector('[role="dialog"]')).toBeNull();
     expect(menu!.style.transform).toBe("");
+    // The page scrolls inside the available height: every row stays
+    // reachable even when the panel is shorter than its content.
+    const scroller = menu!.querySelector("[data-scroll]");
+    expect(scroller).not.toBeNull();
+    expect(scroller!.querySelectorAll('button[role="menuitem"]').length).toBeGreaterThan(0);
+  } finally {
+    await ui.dispose();
+  }
+});
+
+it("never mounts a panel with no positive area", async () => {
+  const ui = setup();
+  try {
+    await ui.render({ rect: { x: 98, y: 120, width: 280, height: 0 } });
+    expect(ui.menu()).toBeNull();
+    expect(ui.container.textContent).toBe("");
   } finally {
     await ui.dispose();
   }
