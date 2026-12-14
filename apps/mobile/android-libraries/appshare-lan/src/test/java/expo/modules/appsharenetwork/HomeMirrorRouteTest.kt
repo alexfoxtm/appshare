@@ -26,6 +26,7 @@ import javax.net.ssl.SSLSocket
 class HomeMirrorRouteTest {
   private val fingerprint = ByteArray(32) { 3 }
   private val mac = LanOwner(MacId.make(fingerprint), "Mac", fingerprint, ByteArray(32) { 4 })
+  private val localPath = HomePathFacts.local("wifi", "192.168.1.5", "192.168.1.20")
   private val store = FakeLanOwners(mac) { error("capture must not refresh") }
   private val deadline = SECONDS.toNanos(8)
   private val timer = ManualDeadline()
@@ -396,6 +397,263 @@ class HomeMirrorRouteTest {
     assertEquals(0, begins)
   }
 
+  @Test
+  fun anAvailableLocalRouteWinsWithZeroFallbackTrafficEvenWhenTheOverlayIsConnected() {
+    HomePathStatus.resetForProof()
+    val lanSocket = tlsSocket()
+    val sessionCloses = AtomicInteger()
+    val selected = lease { current ->
+      FakeAttempt({ session(lanSocket, current, sessionCloses) }, path = localPath)
+    }
+    val browser = FakeBrowse { _, deliver ->
+      deliver(listOf(selected))
+    }
+    val fallback = FakeFallback(running = true, generation = 7) {
+      error("the overlay dialed while a local route was available")
+    }
+    val link = route(fallback = fallback) { browser }
+      .captureTicket(mac.macID, deadline) { true }.open()
+    try {
+      assertSame(lanSocket, link.socketIfCurrent())
+      assertEquals(0, fallback.begins)
+      assertEquals(0, fallback.opens)
+      assertEquals("local", HomePathStatus.payload(7)?.get("kind"))
+    } finally {
+      link.close()
+    }
+    assertEquals(1, sessionCloses.get())
+    assertEquals(1, browser.closes.get())
+    assertEquals(0, fallback.begins)
+  }
+
+  @Test
+  fun delayedLocalDiscoveryInsideTheWindowStillTakesTheLocalRoute() {
+    val sessionCloses = AtomicInteger()
+    val selected = lease { current ->
+      FakeAttempt({ session(current, sessionCloses) }, path = localPath)
+    }
+    val browser = FakeBrowse { number, deliver ->
+      if (number == 1) {
+        deliver(emptyList())
+        now = SECONDS.toNanos(1)
+      } else {
+        deliver(listOf(selected))
+      }
+    }
+    val fallback = FakeFallback(running = true) {
+      error("the overlay dialed before the local window ended")
+    }
+    val link = route(fallback = fallback) { browser }
+      .captureTicket(mac.macID, deadline) { true }.open()
+    try {
+      assertEquals(3, browser.snapshots.get())
+      assertEquals(0, fallback.begins)
+      assertNotNull(link.socketIfCurrent())
+    } finally {
+      link.close()
+    }
+    assertEquals(1, sessionCloses.get())
+  }
+
+  @Test
+  fun aLateLocalRouteAtTheWindowBoundaryDoesNotReplaceTheFallbackSession() {
+    HomePathStatus.resetForProof()
+    val pairedSocket = tlsSocket()
+    val pairedCloses = AtomicInteger()
+    val fallback = FakeFallback(running = true, generation = 9) {
+      object : HomePairedFallback.PairedSession {
+        override fun socketIfCurrent() = pairedSocket
+        override fun close() {
+          pairedCloses.incrementAndGet()
+          pairedSocket.close()
+        }
+      }
+    }
+    val lateLanOpens = AtomicInteger()
+    val browser = FakeBrowse { _, deliver ->
+      // A running overlay gives the browse its 3 s window; a route delivered at
+      // the boundary is no usable observation.
+      now = SECONDS.toNanos(3)
+      deliver(listOf(lease { FakeAttempt({
+        lateLanOpens.incrementAndGet()
+        error("late local route was opened")
+      }) }))
+    }
+    val link = route(fallback = fallback) { browser }
+      .captureTicket(mac.macID, deadline) { true }.open()
+    try {
+      assertSame(pairedSocket, link.socketIfCurrent())
+      assertEquals(1, fallback.begins)
+      assertEquals(1, fallback.opens)
+      assertEquals(0, lateLanOpens.get())
+      assertEquals(1, browser.closes.get())
+      assertEquals("overlay", HomePathStatus.payload(9)?.get("kind"))
+    } finally {
+      link.close()
+    }
+    assertEquals(1, pairedCloses.get())
+  }
+
+  @Test
+  fun theSameNetworkWithoutAnAvailablePeerUsesTheFallbackExactlyOnce() {
+    val pairedSocket = tlsSocket()
+    // The Mac's SSID is visible but no local peer answers: the browse yields
+    // nothing and the already-authorized overlay is the only route left.
+    val browser = FakeBrowse { _, deliver ->
+      now = SECONDS.toNanos(3)
+      deliver(emptyList())
+    }
+    val fallback = FakeFallback(running = true) {
+      // The LAN browser is given back before the overlay dials: never both.
+      assertEquals(1, browser.closes.get())
+      object : HomePairedFallback.PairedSession {
+        override fun socketIfCurrent() = pairedSocket
+        override fun close() = pairedSocket.close()
+      }
+    }
+    val link = route(fallback = fallback) { browser }
+      .captureTicket(mac.macID, deadline) { true }.open()
+    try {
+      assertSame(pairedSocket, link.socketIfCurrent())
+      assertEquals(1, fallback.begins)
+      assertEquals(1, fallback.opens)
+      assertEquals(1, browser.closes.get())
+    } finally {
+      link.close()
+    }
+    assertTrue(pairedSocket.isClosed)
+  }
+
+  @Test
+  fun wifiDegradationAndReturnStillTakesTheLocalRoute() {
+    val sessionCloses = AtomicInteger()
+    val stale = lease(current = false) { error("stale local route was opened") }
+    val selected = lease { current ->
+      FakeAttempt({ session(current, sessionCloses) }, path = localPath)
+    }
+    val browser = FakeBrowse { number, deliver ->
+      when (number) {
+        1 -> deliver(listOf(stale))
+        else -> {
+          if (number == 2) now = SECONDS.toNanos(1)
+          deliver(listOf(selected))
+        }
+      }
+    }
+    val fallback = FakeFallback(running = true) {
+      error("the overlay dialed after Wi-Fi returned")
+    }
+    val link = route(fallback = fallback) { browser }
+      .captureTicket(mac.macID, deadline) { true }.open()
+    try {
+      assertEquals(3, browser.snapshots.get())
+      assertEquals(0, fallback.begins)
+      assertNotNull(link.socketIfCurrent())
+    } finally {
+      link.close()
+    }
+    assertEquals(1, sessionCloses.get())
+  }
+
+  @Test
+  fun manualStopDuringTheLocalWindowNeverStartsTheFallback() {
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val browser = FakeBrowse { _, deliver ->
+      entered.countDown()
+      await(release)
+      deliver(emptyList())
+    }
+    val fallback = FakeFallback(running = true) { error("the fallback started after Stop") }
+    val ticket = route(fallback = fallback) { browser }.captureTicket(mac.macID, deadline) { true }
+    val opening = CompletableFuture.supplyAsync(ticket::open)
+    await(entered)
+    ticket.cancel()
+    release.countDown()
+    assertAsyncFailure(Reason.CANCELLED, opening)
+    assertEquals(0, fallback.begins)
+    assertEquals(1, browser.closes.get())
+  }
+
+  @Test
+  fun staleOrForeignLocalRoutesAreNeverOpenedAndDoNotBlockTheFallback() {
+    val pairedSocket = tlsSocket()
+    val fallback = FakeFallback(running = true) {
+      object : HomePairedFallback.PairedSession {
+        override fun socketIfCurrent() = pairedSocket
+        override fun close() = pairedSocket.close()
+      }
+    }
+    val browser = FakeBrowse(terminal = true) { _, deliver ->
+      deliver(listOf(
+        // The same trusted Mac ID, but not the captured saved record.
+        lease(saved = mac.copy(name = "replaced")) { error("a replaced saved record was opened") },
+        // The same record, but the route is no longer current.
+        lease(current = false) { error("a stale local route was opened") },
+      ))
+    }
+    val link = route(fallback = fallback) { browser }
+      .captureTicket(mac.macID, deadline) { true }.open()
+    try {
+      assertEquals(1, fallback.begins)
+      assertEquals(1, fallback.opens)
+      assertSame(pairedSocket, link.socketIfCurrent())
+      assertEquals(1, browser.snapshots.get())
+    } finally {
+      link.close()
+    }
+  }
+
+  @Test
+  fun ambiguousLocalRoutesRefuseWithoutDialingTheFallback() {
+    val fallback = FakeFallback(running = true) { error("the fallback dialed after ambiguity") }
+    val browser = FakeBrowse { _, deliver ->
+      deliver(listOf(
+        lease { error("first ambiguous route was opened") },
+        lease { error("second ambiguous route was opened") },
+      ))
+    }
+    assertFailure(Reason.AMBIGUOUS) {
+      route(fallback = fallback) { browser }.captureTicket(mac.macID, deadline) { true }.open()
+    }
+    assertEquals(0, fallback.begins)
+    assertEquals(1, browser.closes.get())
+  }
+
+  @Test
+  fun noLocalRouteWithoutAnAuthorizedFallbackFailsClosed() {
+    val browser = FakeBrowse { _, deliver ->
+      now = SECONDS.toNanos(5)
+      deliver(emptyList())
+    }
+    assertFailure(Reason.UNAVAILABLE) {
+      route { browser }.captureTicket(mac.macID, deadline) { true }.open()
+    }
+    assertEquals(1, browser.closes.get())
+  }
+
+  @Test
+  fun anUnavailableFallbackAfterNoLocalRouteFailsClosed() {
+    val fallback = object : HomePairedFallback {
+      override fun begin(
+        owner: LanOwner,
+        pin: ByteArray,
+        nodeID: String?,
+        identity: DeviceIdentity,
+        deadlineNanos: Long,
+        isCurrent: () -> Boolean,
+      ): HomePairedFallback.Attempt = error("engine is not running")
+    }
+    val browser = FakeBrowse { _, deliver ->
+      now = SECONDS.toNanos(3)
+      deliver(emptyList())
+    }
+    assertFailure(Reason.UNAVAILABLE) {
+      route(fallback = fallback) { browser }.captureTicket(mac.macID, deadline) { true }.open()
+    }
+    assertEquals(1, browser.closes.get())
+  }
+
   private fun route(supported: Boolean = true, fallback: HomePairedFallback? = null, start: () -> FakeBrowse) =
     HomeMirrorRoute(store, { supported }, start, timer, { now }, fallback) { DeviceIdentity.generate() }
 
@@ -411,15 +669,20 @@ class HomeMirrorRouteTest {
     attempt: (() -> Boolean) -> HomeMirrorRoute.Attempt,
   ) = HomeMirrorRoute.Lease(candidateMacId, saved, { current }, identity, attempt)
 
-  private fun session(current: () -> Boolean, closes: AtomicInteger): LanAuthenticatedSession {
-    val context = SSLContext.getInstance("TLS").apply { init(emptyArray(), emptyArray(), null) }
-    val socket = context.socketFactory.createSocket() as SSLSocket
-    return LanAuthenticatedSession(socket, current) {
+  private fun session(current: () -> Boolean, closes: AtomicInteger): LanAuthenticatedSession =
+    session(tlsSocket(), current, closes)
+
+  private fun session(socket: SSLSocket, current: () -> Boolean, closes: AtomicInteger? = null): LanAuthenticatedSession =
+    LanAuthenticatedSession(socket, current) {
       if (!socket.isClosed) {
         socket.close()
-        closes.incrementAndGet()
+        closes?.incrementAndGet()
       }
     }
+
+  private fun tlsSocket(): SSLSocket {
+    val context = SSLContext.getInstance("TLS").apply { init(emptyArray(), emptyArray(), null) }
+    return context.socketFactory.createSocket() as SSLSocket
   }
 
   private fun assertFailure(reason: Reason, open: () -> HomeMirrorRoute.Link) {
@@ -451,6 +714,7 @@ class HomeMirrorRouteTest {
   private class FakeAttempt(
     private val dial: () -> LanAuthenticatedSession,
     private val abort: () -> Unit = {},
+    override val path: HomePathFacts = HomePathFacts.OVERLAY,
   ) : HomeMirrorRoute.Attempt {
     val closes = AtomicInteger()
     override fun open() = dial()
