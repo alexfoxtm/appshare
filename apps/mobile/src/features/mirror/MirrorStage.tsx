@@ -1863,7 +1863,6 @@ function InactiveMirrorPanel(props: {
       props.foreignMac ||
       props.error !== null ||
       props.closedReason !== null ||
-      props.shareEnded ||
       problem !== null ? (
         <View className="flex-row flex-wrap justify-center gap-3">
           {retry ? (
