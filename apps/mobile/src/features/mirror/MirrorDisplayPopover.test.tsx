@@ -2133,12 +2133,20 @@ it("keeps the 39 pt case explicit: the handle stays the surface and no chip is i
     expect(ui.button("Show keyboard")).toBeNull();
     expect(ui.button("Show controls")).not.toBeNull();
     const controls = ui.controls()!;
+    // The tuck handle is the platform minimum: 44 pt on iOS (the iOS minimum,
+    // which is exactly why it fits the 55 pt strip), 48 dp on Android.
+    const tuck = process.env.T3_MOBILE_TEST_PLATFORM === "android" ? 48 : 44;
     expect({
       x: controls.style.left,
       y: controls.style.top,
       width: controls.style.width,
       height: controls.style.maxHeight,
-    }).toEqual({ x: "788px", y: "8px", width: "48px", height: "48px" });
+    }).toEqual({
+      x: `${844 - 8 - tuck}px`,
+      y: "8px",
+      width: `${tuck}px`,
+      height: `${tuck}px`,
+    });
   } finally {
     keyboard.visible = false;
     keyboard.height = 0;
