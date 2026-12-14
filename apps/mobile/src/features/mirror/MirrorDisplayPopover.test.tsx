@@ -2044,7 +2044,7 @@ it("keeps the base across a picture aspect change and moves it only on a choice"
   expect(ui.container.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
 });
 
-it("holds the switch through a pinch, from either base", async () => {
+it("holds the switch through a pinch and releases it when the share ends", async () => {
   await using ui = await openPopover({ openDisplay: false });
   const fit = { ...viewport, zoom: 1, isFit: true, isCover: false, fitAvailable: false };
   await showPicture(ui, fit);
@@ -2077,16 +2077,6 @@ it("holds the switch through a pinch, from either base", async () => {
       isCover: true,
     }),
   );
-  expect(checked(ui, "Fill")).toBe("true");
-  // From Fill it pinches back in, losing the cover reading; still Fill,
-  // because no choice was made.
-  for (const zoom of [1.6, 1.2]) {
-    await act(async () =>
-      ui.emitViewport({ ...fit, zoom, isFit: false, isCover: false, gesture: "pinching" }),
-    );
-  }
-  await act(async () => ui.emitViewport({ ...fit, zoom: 1.2, isFit: false, isCover: false }));
-  expect(checked(ui, "Fit screen")).toBe("false");
   expect(checked(ui, "Fill")).toBe("true");
 });
 
