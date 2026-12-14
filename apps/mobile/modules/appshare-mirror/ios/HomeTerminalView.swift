@@ -102,6 +102,16 @@ final class HomeTerminalView: ExpoView {
     didSet { applyStyle() }
   }
 
+  /// Whether a route currently shows this session. False gates input, IME and
+  /// accessibility only: the owner stays admitted, the view stays attached and
+  /// the shell keeps running while another route covers it.
+  var viewerActive: Bool = true {
+    didSet {
+      guard viewerActive != oldValue else { return }
+      applyViewerActive()
+    }
+  }
+
   public required init(appContext: AppContext? = nil) {
     terminal = T3TerminalView(appContext: appContext)
     super.init(appContext: appContext)
@@ -152,7 +162,9 @@ final class HomeTerminalView: ExpoView {
       onResize: { [weak self] cols, rows in self?.rendererResized(cols: cols, rows: rows) },
       onFocusRequest: { [weak self] in self?.focusInput() },
       withSelectionOwner: { [weak self] present in
-        guard let self, self.ready, self.isAttachedNow, !self.ended, let owner = self.admitted else { return }
+        guard let self, self.viewerActive, self.ready, self.isAttachedNow, !self.ended,
+          let owner = self.admitted
+        else { return }
         _ = HomeTerminalAdmission.shared.deliver(owner) {
           _ = self.inputResponder.resignFirstResponder()
           if !self.ended, self.admitted == owner { present() }
@@ -284,7 +296,7 @@ final class HomeTerminalView: ExpoView {
           case "ready":
             if !self.ended {
               self.ready = true
-              self.inputResponder.acceptsInput = true
+              self.inputResponder.acceptsInput = self.viewerActive
               // T3 focuses on first availability; never before approval.
               self.focusInput()
             }
@@ -413,13 +425,28 @@ final class HomeTerminalView: ExpoView {
   }
 
   private func focusInput() {
-    guard ready, started, !ended, isAttachedNow, let admitted else { return }
+    guard viewerActive, ready, started, !ended, isAttachedNow, let admitted else { return }
     _ = HomeTerminalAdmission.shared.deliver(admitted) {
       _ = inputResponder.becomeFirstResponder()
     }
   }
 
+  /// Input, IME and accessibility follow the viewer, never the session's life.
+  /// Nothing here hides, wipes, ends or retires the Terminal.
+  private func applyViewerActive() {
+    guard !ended else { return }
+    terminal.accessibilityElementsHidden = !viewerActive
+    if viewerActive {
+      inputResponder.acceptsInput = ready && started
+      if ready && started { focusInput() }
+    } else {
+      inputResponder.acceptsInput = false
+      _ = inputResponder.resignFirstResponder()
+    }
+  }
+
   private func toggleKeyboard() {
+    guard viewerActive else { return }
     if inputResponder.isFirstResponder {
       _ = inputResponder.resignFirstResponder()
     } else {
@@ -510,7 +537,7 @@ final class HomeTerminalView: ExpoView {
   static func sendKey(owner: String, sequence: Double, key: String) -> Bool {
     guard sequence.isFinite, sequence > 0, sequence.rounded() == sequence,
       sequence <= 9_007_199_254_740_992, allowedKeys.contains(key),
-      let view = live[owner]?.view, !view.ended, view.ready, view.isAttachedNow,
+      let view = live[owner]?.view, !view.ended, view.viewerActive, view.ready, view.isAttachedNow,
       let claim = view.admitted, claim.owner == owner,
       HomeTerminalAdmission.shared.isActive(owner: owner, generation: claim.generation),
       var state = keyState[owner], sequence > state.sequence

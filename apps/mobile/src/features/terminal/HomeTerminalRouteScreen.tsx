@@ -96,25 +96,91 @@ type SessionState =
   | { readonly kind: "rejected" }
   | { readonly kind: "retired" };
 
+type LiveTerminal = Readonly<{
+  key: string;
+  owner: string;
+  selection: TerminalSelection;
+}>;
+
+// The one live paired-Mac Terminal, keyed by Mac and revision. The inline
+// session machine stays the only admission authority: this registry only
+// remembers the owner it reserved, so a return for the same Mac never reserves
+// again and a different Mac is refused instead of stealing it.
+let liveTerminal: LiveTerminal | null = null;
+let liveTerminalVersion = 0;
+const liveTerminalListeners = new Set<() => void>();
+
+function terminalOwnerKey(selection: Pick<TerminalSelection, "macId" | "revision">) {
+  return `${selection.macId}:${selection.revision}`;
+}
+
+function publishLiveTerminal(next: LiveTerminal | null) {
+  if (liveTerminal === next) return;
+  liveTerminal = next;
+  liveTerminalVersion += 1;
+  for (const listener of liveTerminalListeners) listener();
+}
+
+function subscribeLiveTerminal(listener: () => void) {
+  liveTerminalListeners.add(listener);
+  return () => {
+    liveTerminalListeners.delete(listener);
+  };
+}
+
+function liveTerminalVersionSnapshot() {
+  return liveTerminalVersion;
+}
+
 export function HomeTerminalRouteScreen({
   route,
 }: {
   readonly route: RouteProp<RootStackParamList, "HomeTerminal">;
 }) {
+  // Re-render when the inline machine reserves or retires its owner: the route
+  // has to resume it, or refuse a second Mac, without a second admission.
+  useSyncExternalStore(subscribeLiveTerminal, liveTerminalVersionSnapshot);
   const selection = route.params?.selection;
   // Native toolbar callbacks are positional. A copied route must not inherit
   // the previous selection's toolbar, even if the owner string is identical.
   const [visit, setVisit] = useState({ selection, index: 0 });
-  if (visit.selection !== selection) {
-    setVisit({ selection, index: visit.index + 1 });
+  const mounted = visit.selection;
+  // Only the route that already holds the live owner may resume it. A second
+  // route instance for the same Mac is refused as well: two native views with
+  // one owner would be a second admission.
+  const holdsLive =
+    liveTerminal !== null && mounted !== undefined && liveTerminal.selection === mounted;
+  const incomingKey = selection ? terminalOwnerKey(selection) : null;
+  const resumes = holdsLive && incomingKey !== null && liveTerminal?.key === incomingKey;
+  const refused = liveTerminal !== null && incomingKey !== null && !resumes;
+  const effective = resumes ? mounted : selection;
+  if (!refused && visit.selection !== effective) {
+    setVisit({ selection: effective, index: visit.index + 1 });
     return null;
   }
+  // One stable tree shape: the refusal is an overlay, never a replacement.
+  // Replacing the session element would unmount the live native attachment.
   return (
-    <HomeTerminalSession
-      key={`${route.key}:${visit.index}`}
-      routeKey={route.key}
-      selection={selection}
-    />
+    <View style={{ flex: 1 }}>
+      {!refused || holdsLive ? (
+        <View
+          style={{ flex: 1 }}
+          accessibilityElementsHidden={refused}
+          importantForAccessibility={refused ? "no-hide-descendants" : "auto"}
+          pointerEvents={refused ? "none" : "auto"}
+        >
+          <HomeTerminalSession
+            key={`${route.key}:${visit.index}`}
+            routeKey={route.key}
+            // The mounted selection, not the raw param: a resumed owner keeps
+            // the exact object its native attachment was opened with.
+            selection={visit.selection}
+            viewerActive={!refused}
+          />
+        </View>
+      ) : null}
+      {refused ? <TerminalRefusal /> : null}
+    </View>
   );
 }
 
@@ -148,8 +214,9 @@ function TerminalBarButton(props: {
 // route old presses by toolbar position after a route's params are replaced.
 function TerminalHeader(props: {
   ready: boolean;
-  label: string;
-  close: () => void;
+  endLabel: string;
+  onBack: () => void;
+  onEnd: () => void;
   fontMenu: ReturnType<typeof useTerminalFontMenu>;
 }) {
   const gt = useGT();
@@ -170,7 +237,7 @@ function TerminalHeader(props: {
       <TerminalBarButton
         label={gt`Back`}
         icon={Platform.OS === "ios" ? "chevron.left" : "arrow.left"}
-        onPress={props.close}
+        onPress={props.onBack}
       />
       <AppText
         accessibilityRole="header"
@@ -213,10 +280,53 @@ function TerminalHeader(props: {
         )
       ) : null}
       <TerminalBarButton
-        label={props.label}
+        label={props.endLabel}
         icon={props.ready ? "trash" : "xmark"}
-        onPress={props.close}
+        onPress={props.onEnd}
       />
+    </View>
+  );
+}
+
+/**
+ * Shown instead of opening a second Mac. The running Terminal is left exactly
+ * as it is: this card only explains the refusal and offers the way out.
+ */
+function TerminalRefusal() {
+  const gt = useGT();
+  const navigation = useNavigation<NavigationProp<RootStackParamList>>();
+  const insets = useSafeAreaInsets();
+  const { themeAppearance, themeId } = useAppearancePreferences();
+  const theme = getMobileTerminalTheme(themeId, themeAppearance);
+  return (
+    <View style={[StyleSheet.absoluteFill, { backgroundColor: theme.background }]}>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          paddingLeft: insets.left + 4,
+          paddingTop: insets.top,
+        }}
+      >
+        <TerminalBarButton
+          label={gt`Back`}
+          icon={Platform.OS === "ios" ? "chevron.left" : "arrow.left"}
+          onPress={() => {
+            if (navigation.canGoBack()) navigation.goBack();
+            else navigation.navigate("Connections");
+          }}
+        />
+      </View>
+      <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
+        <View style={{ maxWidth: 420, alignItems: "center", padding: 20 }}>
+          <AppText className="text-center text-base" style={{ color: theme.foreground }}>
+            {gt`Another Terminal is still running.`}
+          </AppText>
+          <AppText className="mt-2 text-center text-sm" style={{ color: theme.mutedForeground }}>
+            {gt`Open it and end it before starting a new one.`}
+          </AppText>
+        </View>
+      </View>
     </View>
   );
 }
@@ -231,9 +341,12 @@ type TerminalActions = {
 function HomeTerminalSession({
   routeKey,
   selection,
+  viewerActive = true,
 }: {
   readonly routeKey: string;
   readonly selection: TerminalSelection | undefined;
+  /** False while another route covers this one; gates input only, never life. */
+  readonly viewerActive?: boolean;
 }) {
   const gt = useGT();
   const navigation = useNavigation<NavigationProp<RootStackParamList>>();
@@ -242,6 +355,7 @@ function HomeTerminalSession({
   const [activity] = useState(createTerminalActivity);
   const appActive = useSyncExternalStore(activity.subscribe, activity.current);
   const active = isFocused && appActive;
+  const viewer = active && viewerActive;
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
   const keyboardHeight = useKeyboardState((state) => state.height);
   const [requestedKeys, setRequestedKeys] = useState(false);
@@ -287,8 +401,18 @@ function HomeTerminalSession({
       if (!mounted || !navigation.isFocused()) return false;
       const stack = navigation.getState();
       const top = stack.routes[stack.index];
-      const selected = top?.params && "selection" in top.params ? top.params.selection : undefined;
-      return top?.key === routeKey && top.name === "HomeTerminal" && selected === selection;
+      if (top?.key !== routeKey || top.name !== "HomeTerminal") return false;
+      const selected = top.params && "selection" in top.params ? top.params.selection : undefined;
+      if (selected === selection) return true;
+      // A resumed press for the same Mac replaces the params object but not the
+      // live owner; this route still owns it. A copied route cannot match: the
+      // owner string alone is not enough, the live reservation must be ours.
+      return (
+        selected !== undefined &&
+        selection !== undefined &&
+        terminalOwnerKey(selected) === terminalOwnerKey(selection) &&
+        liveTerminal?.owner === selection.owner
+      );
     }
 
     function maySend() {
@@ -316,6 +440,7 @@ function HomeTerminalSession({
       discardInput();
       if (reserved && selection) {
         reserved = false;
+        if (liveTerminal?.owner === selection.owner) publishLiveTerminal(null);
         try {
           bridge?.module.cancelHomeTerminal(selection.owner);
         } catch {
@@ -340,7 +465,8 @@ function HomeTerminalSession({
 
     function status(value: TerminalStatus) {
       if (stopped || !reserved || !selection || value.owner !== selection.owner) return;
-      if (!ownsRoute()) return finish();
+      // A covered route still owns its session: a status while hidden updates
+      // state. Only a native final phase retires it.
       if (value.input !== undefined) {
         if (input !== undefined) {
           if (
@@ -409,13 +535,10 @@ function HomeTerminalSession({
       void drain();
     }
 
-    // Only an explicit exit retires an opened owner: another screen, a back
-    // gesture or a replaced selection. A short foreground loss keeps it and
-    // native suspends and revalidates it. Anything not opened has nothing to
-    // preserve, so a background retires it, exactly as native does.
-    const retire = () => finish();
-    const removeBlur = navigation.addListener("blur", retire);
-    const removeBack = navigation.addListener("beforeRemove", retire);
+    // Navigation blur is not an exit: a covering screen keeps the owner, its
+    // attachment and its shell, and the viewer prop gates input. Only a real
+    // dismiss, the explicit end, a cancellation or a native final phase retires.
+    // A background keeps an opened owner too, but retires an unopened one.
     function loseInput() {
       focusRead = null;
       discardInput();
@@ -425,7 +548,7 @@ function HomeTerminalSession({
         minimumGeneration = Math.max(minimumGeneration, input.generation + 1);
         setMinimumInputGeneration(minimumGeneration);
       }
-      if (phase !== "ready") retire();
+      if (phase !== "ready") finish();
     }
     function reconcileFocus() {
       const read = bridge?.module.currentHomeTerminalInputPresentation;
@@ -510,6 +633,11 @@ function HomeTerminalSession({
         }
         if (!reserved) return finish({ kind: "rejected" });
         if (!ownsRoute() || !activity.current()) return finish();
+        publishLiveTerminal({
+          key: terminalOwnerKey(selection),
+          owner: selection.owner,
+          selection,
+        });
         setState({ kind: "live", selection, phase: "connecting" });
       });
     }
@@ -517,8 +645,6 @@ function HomeTerminalSession({
       mounted = false;
       actions.current = null;
       if (reserved) finish();
-      removeBlur();
-      removeBack();
       change.remove();
       blur?.remove();
       focus?.remove();
@@ -554,10 +680,10 @@ function HomeTerminalSession({
   // Keep the screen on only for a visible, active Terminal whose session is
   // actually opening or open. Blur, lock, close, error and unmount all clear it.
   const interactive =
-    active &&
+    viewer &&
     (!hasInputPresentation ||
       (inputState?.state === "active" && inputState.generation >= minimumInputGeneration));
-  useTerminalKeepAwake(showNative && ((active && phase === "opening") || (interactive && ready)));
+  useTerminalKeepAwake(showNative && ((viewer && phase === "opening") || (interactive && ready)));
 
   const actionAccessibilityLabel = ready
     ? gt`End terminal`
@@ -629,8 +755,14 @@ function HomeTerminalSession({
     <View style={{ flex: 1, backgroundColor: theme.background }}>
       <TerminalHeader
         ready={interactive && ready}
-        label={actionAccessibilityLabel}
-        close={close}
+        endLabel={actionAccessibilityLabel}
+        onBack={() => {
+          // Leaving is not ending: the effect cleanup retires the owner only
+          // when the route is really dismissed.
+          if (navigation.canGoBack()) navigation.goBack();
+          else navigation.navigate("Connections");
+        }}
+        onEnd={close}
         fontMenu={fontMenu}
       />
       <ScreenContent surface="canvas">
@@ -648,6 +780,7 @@ function HomeTerminalSession({
                 <TerminalSurface
                   pairedView={NativeView}
                   selection={admitted.selection}
+                  viewerActive={viewer}
                   onStatus={handleStatus}
                   theme={theme}
                   fontSize={fontSize}

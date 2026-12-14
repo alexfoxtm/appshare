@@ -427,6 +427,9 @@ class AppShareMirrorModule : Module() {
       Prop("terminalStyle") { view: HomeTerminalView, style: Map<String, Any?>? ->
         view.terminalStyle = style
       }
+      Prop("viewerActive") { view: HomeTerminalView, viewerActive: Boolean ->
+        view.viewerActive = viewerActive
+      }
 
       OnViewDestroys { view: HomeTerminalView ->
         view.cleanup()

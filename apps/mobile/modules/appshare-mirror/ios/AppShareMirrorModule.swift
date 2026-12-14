@@ -508,6 +508,9 @@ public final class AppShareMirrorModule: Module {
       Prop("terminalStyle") { (view: HomeTerminalView, value: [String: Any]?) in
         view.terminalStyle = value
       }
+      Prop("viewerActive") { (view: HomeTerminalView, value: Bool) in
+        view.viewerActive = value
+      }
       OnViewDidUpdateProps { (view: HomeTerminalView) in
         view.mountIfPossible()
       }

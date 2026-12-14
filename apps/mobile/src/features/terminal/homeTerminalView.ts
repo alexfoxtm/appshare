@@ -49,6 +49,12 @@ interface HomeTerminalModule {
 export interface HomeTerminalViewProps extends ViewProps {
   /** All three fields travel as one dictionary so they update atomically. */
   readonly selection: TerminalSelection;
+  /**
+   * Whether a route currently shows this session. False gates input, IME and
+   * accessibility only: the attachment stays mounted and the shell keeps
+   * running while another route covers it.
+   */
+  readonly viewerActive?: boolean;
   readonly terminalStyle: {
     readonly appearanceScheme: "light" | "dark";
     readonly backgroundColor: string;
