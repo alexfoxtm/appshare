@@ -182,6 +182,8 @@ export function MirrorStage(props: {
   const [columnHeight, setColumnHeight] = useState(MIRROR_CAPSULE_HEIGHT);
   /** The rail slot pinned for the current keyboard session (see the effect below). */
   const [preferredRail, setPreferredRail] = useState<"bottom" | "top" | null>(null);
+  /** The compact sheet opened from a handle that has no room for a column. */
+  const [compactOpen, setCompactOpen] = useState(false);
   const resolve = useMessages();
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -451,13 +453,30 @@ export function MirrorStage(props: {
   const controlsColumn = tucked
     ? chrome.visible && tuckUsable
     : settledRail.kind === "rail" && settledRail.column;
+  // When even one chip does not fit above the handle, the handle opens the
+  // controls as a safe sheet instead of being a button without actions.
+  const compactSheetRect: MirrorRect = {
+    x: insets.left + 8,
+    y: insets.top + 8,
+    width: Math.max(0, width - insets.left - insets.right - 16),
+    height: Math.max(
+      0,
+      Math.min(height - insets.bottom, height - keyboardHeight) - insets.top - 16,
+    ),
+  };
+  const drawCompactSheet = tucked && !tuckUsable && compactOpen && compactSheetRect.height >= 48;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the compact sheet belongs to one chrome reveal
+  useEffect(() => {
+    if (!chrome.visible || !tucked || tuckUsable) setCompactOpen(false);
+  }, [chrome.visible, tucked, tuckUsable]);
   // What the person actually sees at rest: the settled rail, or the revealed
   // column. The keyboard ride only changes the animation origin, never this -
   // the Display card must anchor to the visual position, not the origin.
   const visualRail: MirrorRect = tucked && chrome.visible ? tuckColumn : settledRail.rect;
   const controlsLift = ridesKeyboard;
   // A column too short for one chip would replace the handle with nothing.
-  const showCapsule = chrome.visible && (!tucked || tuckUsable);
+  const showCapsule = drawCompactSheet || (chrome.visible && (!tucked || tuckUsable));
   /**
    * One gate for the pill, the card, the hold and every press: a picture that
    * can act, no Display card in the same slot, no open window chooser whose
@@ -1207,7 +1226,12 @@ export function MirrorStage(props: {
                   disconnect={session.stopAndDisconnect}
                 />
               ) : (
-                <MirrorControlHandle onShow={() => interact()} />
+                <MirrorControlHandle
+                  onShow={() => {
+                    interact();
+                    if (tucked && !tuckUsable) setCompactOpen(true);
+                  }}
+                />
               )}
             </ScrollView>
           </Animated.View>
