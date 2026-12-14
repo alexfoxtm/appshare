@@ -285,6 +285,37 @@ vi.mock("react-native", () => {
   };
 });
 
+vi.mock("react-native-reanimated", async () => {
+  const { createElement, useMemo } = await import("react");
+  return {
+    default: {
+      View: ({ children, style }: { children?: ReactNode; style?: unknown }) =>
+        createElement(
+          "div",
+          { style: domStyles.toDom(style) as CSSProperties | undefined },
+          children,
+        ),
+    },
+    // Shared values stay per component; a timing mock lands its target at once.
+    useSharedValue: (initial: number) => useMemo(() => ({ value: initial }), []),
+    useAnimatedStyle: (factory: () => object) => factory(),
+    useReducedMotion: () => false,
+    withTiming: (toValue: number) => toValue,
+    Easing: { out: (easing: unknown) => easing, cubic: (t: number) => t },
+  };
+});
+
+// The coalescing window is covered by its own unit test; the stage test reads
+// the published viewport right after a report, so publish synchronously here.
+// One stable publisher per mount: a fresh object would churn the native ref.
+vi.mock("./mirrorViewportPublish.ts", async () => {
+  const { useMemo } = await import("react");
+  return {
+    useViewportPublisher: (publish: (viewport: unknown) => void) =>
+      useMemo(() => ({ push: publish, cancel: () => {} }), []),
+  };
+});
+
 vi.mock("@react-navigation/native", () => {
   const navigation = { addListener: () => () => {} };
   return { useNavigation: () => navigation };
@@ -606,7 +637,11 @@ it("still retires the picture for a generic close from an old bridge without a M
   expect(ui.container.querySelector('[role="img"]')).not.toBeNull();
   live = false;
   await act(async () =>
-    emitNative("onConnectionStateChanged", { phase: "closed", reason: "timeout", willRetry: false }),
+    emitNative("onConnectionStateChanged", {
+      phase: "closed",
+      reason: "timeout",
+      willRetry: false,
+    }),
   );
   expect(ui.container.querySelector('[role="img"]')).toBeNull();
   expect(ui.toolbars()).toHaveLength(0);

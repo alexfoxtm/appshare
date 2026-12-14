@@ -42,6 +42,7 @@ import {
 import type { ElementRef } from "react";
 import { useNavigation } from "@react-navigation/native";
 import { useKeyboardState } from "react-native-keyboard-controller";
+import Reanimated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AndroidHingeObserver, type Hinge } from "../../native/AndroidHingeObserver";
@@ -110,6 +111,7 @@ import {
   type PopoverOpening,
 } from "./popoverDismiss.ts";
 import { useMirrorPosture } from "./useMirrorPosture";
+import { useMirrorPictureRectAnimation } from "./useMirrorPictureRectAnimation.ts";
 import { useMirrorZoomAccess } from "./mirrorZoomAccess.ts";
 import { useMirrorDisconnectName } from "./useMirrorDisconnectName";
 import { useMirrorSession } from "./useMirrorSession";
@@ -261,6 +263,8 @@ export function MirrorStage(props: {
       }),
     [width, height, insets, hinge, screenReader, keyboardHeight, splitAtFold, capsuleHeight],
   );
+  /** The picture slot eases into a new layout instead of jumping between them. */
+  const pictureRectStyle = useMirrorPictureRectAnimation(layout.pictureRect);
 
   const actionable =
     session.connection !== null &&
@@ -1306,16 +1310,7 @@ export function MirrorStage(props: {
         ) : null}
       </View>
 
-      <View
-        collapsable={false}
-        style={{
-          position: "absolute",
-          left: layout.pictureRect.x,
-          top: layout.pictureRect.y,
-          width: layout.pictureRect.width,
-          height: layout.pictureRect.height,
-        }}
-      >
+      <Reanimated.View collapsable={false} style={[{ position: "absolute" }, pictureRectStyle]}>
         {mountPicture && MirrorView ? (
           <MirrorView
             key={zoom.key}
@@ -1445,7 +1440,7 @@ export function MirrorStage(props: {
             </GlassSurface>
           </View>
         ) : null}
-      </View>
+      </Reanimated.View>
 
       {/* Posture observers take no touches. Both mount at the stage root, so
           their view-space coordinates are the stage's: the observers never sit
