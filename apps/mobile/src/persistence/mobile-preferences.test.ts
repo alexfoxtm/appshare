@@ -1,7 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import { vi } from "vite-plus/test";
 
 import { MobileDatabase, MobileDatabaseError } from "./mobile-database";
@@ -18,7 +17,7 @@ it.effect("rejects preference updates before transforming an incomplete snapshot
     loadPreferencesJson: Effect.suspend(() =>
       failedRead === "database"
         ? Effect.fail(new MobileDatabaseError({ operation: "load-preferences", cause: "offline" }))
-        : Effect.succeed(Option.some(row)),
+        : Effect.succeedSome(row),
     ),
   });
   const secure = Layer.mock(MobileSecureStorage, {
