@@ -34,6 +34,9 @@ Options:
   --keep         Keep the disposable build directory (its path is printed).
   --sources      Print the resolved swiftc and each probe's source closure,
                  then exit.
+  --self-check   Exercise the compile-log classifier against fixture logs:
+                 the known offline-missing types must SKIP, the same log with
+                 one unrelated error must FAIL.
   -h, --help     Show this help.
 
 With no --probe, every probe runs. Each probe gets a fresh TMPDIR; a passing
@@ -48,6 +51,7 @@ VERBOSE=0
 KEEP=0
 LIST_ONLY=0
 SOURCES_ONLY=0
+SELF_CHECK=0
 SELECTED=()
 
 while [[ $# -gt 0 ]]; do
@@ -78,6 +82,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --sources)
       SOURCES_ONLY=1
+      shift
+      ;;
+    --self-check)
+      SELF_CHECK=1
       shift
       ;;
     -h|--help)
@@ -132,7 +140,9 @@ session_sources() {
     MirrorFocusKeyboard.swift \
     MirrorReconnectPolicy.swift \
     MirrorModuleLifecycle.swift \
-    MirrorLivePictureIngress.swift
+    MirrorLivePictureIngress.swift \
+    MirrorIngressCore.swift \
+    MirrorRenderDriver.swift
 }
 
 probe_sources() {
@@ -176,9 +186,143 @@ probe_skip_reason() {
   esac
 }
 
+# Succeeds only when every top-level `error:` line in a swiftc log is a
+# consequence of the two types that cannot build offline. A log that merely
+# contains those errors alongside anything else is a real failure, not a skip:
+# an unrelated error must never hide behind the known ones.
+#
+# Known classes:
+# - a reference to AppShareMirrorView or HomeRouteGate, the missing types;
+# - the generic-argument complaint within two lines of a missing type in the
+#   same file (the compiler type-checks bodies later, so it is not adjacent in
+#   the log);
+# - closure-parameter inference failures and the solver's "failed to produce
+#   diagnostic" fallback, but only while AppShareMirrorView is missing: both
+#   come from member lookups on its unresolved ShareTarget type.
+compile_log_is_offline_skip() {
+  local log="$1" line loc file rest lineno msg
+  local missing_view=0 missing_gate=0 deferred=0
+  local anchors=() cascades=()
+  local anchor cascade a_file a_line c_file c_line anchored
+  while IFS= read -r line; do
+    case "$line" in
+      " "*) continue ;; # diagnostic continuation, not a top-level error
+    esac
+    [[ "$line" == *": error: "* ]] || continue
+    loc="${line%%: error: *}"
+    msg="${line#*: error: }"
+    file="${loc%%:*}"
+    rest="${loc#*:}"
+    lineno=0
+    [[ "$rest" == [0-9]* ]] && lineno="${rest%%:*}"
+    case "$msg" in
+      "cannot find type 'AppShareMirrorView' in scope")
+        missing_view=1
+        anchors+=("$file:$lineno")
+        ;;
+      "cannot find type 'HomeRouteGate' in scope"|\
+      "cannot find 'HomeRouteGate' in scope")
+        missing_gate=1
+        anchors+=("$file:$lineno")
+        ;;
+      "argument type '_' expected to be an instance of a class or class-constrained type")
+        cascades+=("$file:$lineno")
+        ;;
+      "cannot infer type of closure parameter "*" without a type annotation"|\
+      "failed to produce diagnostic for expression; please submit a bug report"*)
+        deferred=$((deferred + 1))
+        ;;
+      *)
+        return 1
+        ;;
+    esac
+  done < "$log"
+  [[ $missing_view -eq 1 || $missing_gate -eq 1 ]] || return 1
+  # These only make sense while ShareTarget is unresolved.
+  [[ $deferred -eq 0 || $missing_view -eq 1 ]] || return 1
+  if [[ ${#cascades[@]} -gt 0 ]]; then
+    for cascade in "${cascades[@]}"; do
+      c_file="${cascade%:*}"
+      c_line="${cascade##*:}"
+      anchored=0
+      for anchor in "${anchors[@]}"; do
+        a_file="${anchor%:*}"
+        a_line="${anchor##*:}"
+        if [[ "$a_file" == "$c_file" ]] \
+          && [[ $((c_line - a_line)) -le 2 && $((a_line - c_line)) -le 2 ]]; then
+          anchored=1
+          break
+        fi
+      done
+      [[ $anchored -eq 1 ]] || return 1
+    done
+  fi
+  return 0
+}
+
+# Fixture logs for --self-check: the classifier must accept the real skip
+# shape and reject the same log once one unrelated error is added.
+self_check() {
+  local dir status=0
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/appshare-mirror-probes-check.XXXXXX")" || return 1
+  cat >"$dir/skip.log" <<'EOF'
+MirrorSession.swift:71:49: error: cannot find type 'AppShareMirrorView' in scope
+MirrorSession.swift:146:51: error: cannot find type 'HomeRouteGate' in scope
+MirrorSession.swift:262:5: error: cannot find 'HomeRouteGate' in scope
+MirrorSession.swift:2284:38: error: cannot find type 'AppShareMirrorView' in scope
+MirrorRouteOwnerProbe.swift:414:44: error: cannot infer type of closure parameter '_' without a type annotation
+MirrorSession.swift:1547:17: error: cannot find type 'AppShareMirrorView' in scope
+MirrorSession.swift:2285:20: error: argument type '_' expected to be an instance of a class or class-constrained type
+MirrorOwnedLinkProbe.swift:503:41: error: failed to produce diagnostic for expression; please submit a bug report (https://swift.org/contributing/#reporting-bugs)
+EOF
+  cat >"$dir/extra.log" <<'EOF'
+MirrorSession.swift:71:49: error: cannot find type 'AppShareMirrorView' in scope
+MirrorSession.swift:146:51: error: cannot find type 'HomeRouteGate' in scope
+MirrorSession.swift:777:7: error: cannot convert value of type 'Int' to expected argument type 'String'
+EOF
+  cat >"$dir/orphan.log" <<'EOF'
+MirrorSession.swift:71:49: error: cannot find type 'AppShareMirrorView' in scope
+MirrorSession.swift:999:20: error: argument type '_' expected to be an instance of a class or class-constrained type
+EOF
+  cat >"$dir/inference-orphan.log" <<'EOF'
+MirrorRouteOwnerProbe.swift:414:44: error: cannot infer type of closure parameter '_' without a type annotation
+EOF
+  if compile_log_is_offline_skip "$dir/skip.log"; then
+    echo "PASS self-check offline-missing types skip"
+  else
+    echo "FAIL self-check offline-missing types should skip"
+    status=1
+  fi
+  if compile_log_is_offline_skip "$dir/extra.log"; then
+    echo "FAIL self-check unrelated error must not skip"
+    status=1
+  else
+    echo "PASS self-check unrelated error fails"
+  fi
+  if compile_log_is_offline_skip "$dir/orphan.log"; then
+    echo "FAIL self-check unanchored cascade must not skip"
+    status=1
+  else
+    echo "PASS self-check unanchored cascade fails"
+  fi
+  if compile_log_is_offline_skip "$dir/inference-orphan.log"; then
+    echo "FAIL self-check unattributable inference must not skip"
+    status=1
+  else
+    echo "PASS self-check unattributable inference fails"
+  fi
+  rm -rf "$dir"
+  return $status
+}
+
 if [[ $LIST_ONLY -eq 1 ]]; then
   printf '%s\n' "${PROBES[@]}"
   exit 0
+fi
+
+if [[ $SELF_CHECK -eq 1 ]]; then
+  self_check
+  exit $?
 fi
 
 RUN=()
@@ -254,15 +398,17 @@ for probe in "${RUN[@]}"; do
   run_log="$BUILD_DIR/$probe.run.log"
 
   if [[ $VERBOSE -eq 1 ]]; then
-    printf '+ %s -o %s <%d sources> %s\n' \
-      "$SWIFTC" "$binary" "${#sources[@]}" "$main"
+    printf '+ %s -o %s %s <%d sources>\n' \
+      "$SWIFTC" "$binary" "$main" "${#sources[@]}"
   fi
 
-  if ! "$SWIFTC" -o "$binary" "${sources[@]}" "$main" >"$compile_log" 2>&1; then
+  # The probe main goes first: swiftc stops emitting diagnostics after the
+  # first file with errors, and the session sources are expected to have the
+  # offline-missing ones. This way the probe's own errors are always in the
+  # log the skip classifier reads.
+  if ! "$SWIFTC" -o "$binary" "$main" "${sources[@]}" >"$compile_log" 2>&1; then
     reason="$(probe_skip_reason "$probe" || true)"
-    if [[ -n "$reason" ]] \
-      && grep -q "cannot find type 'AppShareMirrorView'" "$compile_log" \
-      && grep -q "cannot find .*'HomeRouteGate'" "$compile_log"; then
+    if [[ -n "$reason" ]] && compile_log_is_offline_skip "$compile_log"; then
       echo "SKIP $probe ($reason)"
     else
       echo "FAIL $probe (compile)"
