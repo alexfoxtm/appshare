@@ -250,6 +250,7 @@ vi.mock("react-native", () => {
       onPress,
       onLongPress,
       style,
+      testID,
     }: {
       accessibilityHint?: string;
       accessibilityLabel?: string;
@@ -266,8 +267,10 @@ vi.mock("react-native", () => {
       onPress?: () => void;
       onLongPress?: () => void;
       style?: unknown;
+      testID?: string;
     }) => (
       <button
+        data-testid={testID}
         style={domStyles.toDom(style) as CSSProperties | undefined}
         ref={(node) => {
           if (ref) ref.current = node && { measureInWindow: captured.measure };
@@ -1343,6 +1346,42 @@ it("backs out of the exit surface without ending the share", async () => {
     await ui.press("Back");
     // Back returns to the mirror: no confirmation, no teardown.
     expect(ui.button("Back")).toBeNull();
+    expect(captured.confirm).not.toHaveBeenCalled();
+    expect(native.stopSharingRoute).not.toHaveBeenCalled();
+    expect(native.disconnectRoute).not.toHaveBeenCalled();
+  } finally {
+    environment.screenReader = true;
+    vi.useRealTimers();
+  }
+});
+
+it("dismisses the exit surface on a tap outside its row and keeps the share", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  environment.screenReader = false;
+  try {
+    await using ui = await openPopover();
+    await act(async () => ui.emit(screens));
+    await ui.press("Studio");
+    await ui.press("Close display options");
+    await act(async () => ui.share(sharing));
+    await act(async () => ui.emitViewport(viewport));
+    await act(async () => vi.advanceTimersByTime(5_000));
+    expect(ui.button("Show controls")).not.toBeNull();
+
+    await ui.longPress("Show controls");
+    const menu = ui.container.querySelector<HTMLElement>('[role="menu"]')!;
+    // The menu hugs its row instead of covering the strip: the scrim owns
+    // every tap outside the two buttons.
+    expect(Number.parseFloat(menu.style.width)).toBeLessThan(environment.window.width);
+    expect(Number.parseFloat(menu.style.height)).toBe(56);
+
+    await act(async () =>
+      ui.container.querySelector<HTMLButtonElement>('[data-testid="mirror-exit-scrim"]')!.click(),
+    );
+    expect(ui.button("Back")).toBeNull();
+    // Only the surface closed: the share is still mounted and untouched.
+    expect(ui.container.querySelector('[role="img"]')).not.toBeNull();
     expect(captured.confirm).not.toHaveBeenCalled();
     expect(native.stopSharingRoute).not.toHaveBeenCalled();
     expect(native.disconnectRoute).not.toHaveBeenCalled();

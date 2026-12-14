@@ -469,6 +469,20 @@ export function MirrorStage(props: {
   const exitRect = compactSheetRect;
   const exitAtEnd =
     settledRail.rect.y + settledRail.rect.height / 2 > exitRect.y + exitRect.height / 2;
+  // One row of two targets plus its padding. When it fits, the menu hugs it and
+  // an empty-picture tap falls through to the scrim that closes the surface;
+  // only a strip too short or too narrow becomes the scroll surface.
+  const EXIT_ROW_HEIGHT = 56;
+  const EXIT_ROW_MIN_WIDTH = 220;
+  const EXIT_ROW_MAX_WIDTH = 320;
+  const exitRowWidth = Math.min(exitRect.width, EXIT_ROW_MAX_WIDTH);
+  const exitHugs = exitRect.height >= EXIT_ROW_HEIGHT && exitRect.width >= EXIT_ROW_MIN_WIDTH;
+  const handleCenterX = settledRail.rect.x + settledRail.rect.width / 2;
+  const exitRowX =
+    handleCenterX < exitRect.x + exitRect.width / 2
+      ? exitRect.x
+      : exitRect.x + exitRect.width - exitRowWidth;
+  const exitRowY = exitAtEnd ? exitRect.y + exitRect.height - EXIT_ROW_HEIGHT : exitRect.y;
   // The sheet is the revealed section: it owns the controls rect while it
   // draws, so the capsule is never squeezed into the 48 pt handle box.
   const controlsRect: MirrorRect = drawCompactSheet
@@ -1096,6 +1110,35 @@ export function MirrorStage(props: {
     />
   ) : null;
 
+  /** The surface's two actions, drawn by the hugging row or the scroll strip. */
+  const exitActions = (
+    <>
+      <Pressable
+        ref={exitActionRef}
+        accessibilityRole="button"
+        accessibilityLabel={disconnectLabel}
+        onPress={disconnectFromExit}
+        disabled={session.disconnecting}
+        className={`items-center justify-center rounded-full bg-danger px-4 min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]`}
+      >
+        <AppText className="text-sm font-t3-bold text-danger-foreground">{disconnectLabel}</AppText>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={backLabel}
+        onPress={closeExit}
+        className={`flex-row items-center justify-center gap-1.5 rounded-full bg-secondary px-4 min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]`}
+      >
+        <SymbolView
+          name="chevron.left"
+          size={14}
+          tintColorClassName="accent-secondary-foreground"
+        />
+        <AppText className="text-sm font-t3-medium text-secondary-foreground">{backLabel}</AppText>
+      </Pressable>
+    </>
+  );
+
   return (
     <View collapsable={false} pointerEvents="box-none" className="flex-1 bg-black">
       {/* Screen-reader order: capsule first, then the picture. */}
@@ -1248,69 +1291,62 @@ export function MirrorStage(props: {
             {/* Sighted taps dismiss; Back owns the one close in the reading
                 order, so the scrim leaves the accessibility tree. */}
             <Pressable
+              testID="mirror-exit-scrim"
               accessibilityRole="button"
               accessibilityElementsHidden
               importantForAccessibility="no-hide-descendants"
               onPress={closeExit}
               style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
             />
-            <View
-              accessibilityRole="menu"
-              accessibilityViewIsModal
-              style={{
-                position: "absolute",
-                left: exitRect.x,
-                top: exitRect.y,
-                width: exitRect.width,
-                height: exitRect.height,
-              }}
-            >
-              {/* One row of the two actions, placed toward the handle that
-                  opened it. The surface scrolls rather than clips when the
-                  visible strip is shorter than one target: a long press must
-                  always reach both actions. */}
-              <ScrollView
-                style={{ flex: 1 }}
-                contentContainerStyle={{
-                  flexGrow: 1,
-                  justifyContent: exitAtEnd ? "flex-end" : "flex-start",
-                  alignItems: "center",
-                  paddingVertical: 4,
+            {exitHugs ? (
+              // The menu hugs its row: everything outside the row falls
+              // through to the scrim above instead of an empty strip taking
+              // the tap.
+              <View
+                accessibilityRole="menu"
+                accessibilityViewIsModal
+                style={{
+                  position: "absolute",
+                  left: exitRowX,
+                  top: exitRowY,
+                  width: exitRowWidth,
+                  height: EXIT_ROW_HEIGHT,
                 }}
-                bounces={false}
-                showsVerticalScrollIndicator={false}
+                className="flex-row items-center justify-center gap-2 rounded-2xl bg-black/80 p-1.5"
               >
-                <View className="flex-row items-center gap-2 rounded-2xl bg-black/80 p-1.5">
-                  <Pressable
-                    ref={exitActionRef}
-                    accessibilityRole="button"
-                    accessibilityLabel={disconnectLabel}
-                    onPress={disconnectFromExit}
-                    disabled={session.disconnecting}
-                    className={`items-center justify-center rounded-full bg-danger px-4 min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]`}
-                  >
-                    <AppText className="text-sm font-t3-bold text-danger-foreground">
-                      {disconnectLabel}
-                    </AppText>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={backLabel}
-                    onPress={closeExit}
-                    className={`flex-row items-center justify-center gap-1.5 rounded-full bg-secondary px-4 min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]`}
-                  >
-                    <SymbolView
-                      name="chevron.left"
-                      size={14}
-                      tintColorClassName="accent-secondary-foreground"
-                    />
-                    <AppText className="text-sm font-t3-medium text-secondary-foreground">
-                      {backLabel}
-                    </AppText>
-                  </Pressable>
-                </View>
-              </ScrollView>
-            </View>
+                {exitActions}
+              </View>
+            ) : (
+              // The strip cannot hold one row: it becomes the scroll surface
+              // so both actions stay reachable at any height.
+              <View
+                accessibilityRole="menu"
+                accessibilityViewIsModal
+                style={{
+                  position: "absolute",
+                  left: exitRect.x,
+                  top: exitRect.y,
+                  width: exitRect.width,
+                  height: exitRect.height,
+                }}
+              >
+                <ScrollView
+                  style={{ flex: 1 }}
+                  contentContainerStyle={{
+                    flexGrow: 1,
+                    justifyContent: exitAtEnd ? "flex-end" : "flex-start",
+                    alignItems: "center",
+                    paddingVertical: 4,
+                  }}
+                  bounces={false}
+                  showsVerticalScrollIndicator={false}
+                >
+                  <View className="flex-row flex-wrap items-center justify-center gap-2 rounded-2xl bg-black/80 p-1.5">
+                    {exitActions}
+                  </View>
+                </ScrollView>
+              </View>
+            )}
           </>
         ) : null}
 
