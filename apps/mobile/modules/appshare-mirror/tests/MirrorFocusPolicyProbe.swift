@@ -112,6 +112,7 @@ private final class Probe {
     mountedDeniedEventKeepsHideAndEditor()
     mountedUnauthorizedEventCannotClearHide()
     mountedUnknownNeverClearsHide()
+    mountedUnknownNilResetsConfirmedEditor()
     mountedUnmountIsolatesEvents()
     noFieldContent()
   }
@@ -445,7 +446,40 @@ private final class Probe {
     mounted.focus(3, "editor-B", .unknown)
     check(mounted.hideScope == .editor("editor-A"), "unknown never clears Hide")
     check(!mounted.keyboardVisible)
-    check(mounted.editor == "editor-A", "unknown never replaces the editor")
+    check(mounted.editor == nil, "unknown never installs an unconfirmed editor")
+  }
+
+  /// An unknown report with no identity must not keep a confirmed editor for a
+  /// later Hide decision, while the Hide itself survives untouched.
+  private func mountedUnknownNilResetsConfirmedEditor() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    let mounted = MountedMirror(scope: s1)
+    mounted.focus(1, "editor-A")
+    check(mounted.keyboardVisible)
+    mounted.focus(2, nil, .unknown)
+    check(mounted.keyboardVisible, "unknown never closes the keyboard")
+    check(mounted.editor == nil, "unknown + nil must not keep the confirmed editor")
+
+    mounted.hide()
+    check(mounted.hideScope == .unresolved, "a later Hide must not rebind to the stale A")
+    check(!mounted.keyboardVisible)
+
+    mounted.focus(3, "editor-A")
+    check(mounted.hideScope == .unresolved, "B for a previously-undefined editor keeps Hide")
+    check(!mounted.keyboardVisible)
+    mounted.focus(4, nil, .unknown)
+    check(mounted.hideScope == .unresolved, "unknown never removes Hide")
+
+    mounted.show()
+    check(mounted.keyboardVisible)
+    mounted.focus(5, "editor-B")
+    mounted.hide()
+    check(mounted.hideScope == .editor("editor-B"))
+    mounted.focus(6, nil, .unknown)
+    check(mounted.hideScope == .editor("editor-B"), "unknown keeps a bound Hide")
+    check(mounted.editor == nil)
+    mounted.hide()
+    check(mounted.hideScope == .unresolved, "the rebound Hide cannot use the stale B")
   }
 
   /// F4: after unmount, no event for the old scope may be processed, even

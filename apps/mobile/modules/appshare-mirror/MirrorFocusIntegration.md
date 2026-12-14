@@ -49,7 +49,9 @@ Rules the seam enforces:
   bound Hide into an unresolved one, because a later identity cannot be
   confirmed as a different editor. No identity, no clearing: unresolved Hide
   survives re-published focus until blur, re-entry or explicit Show.
-- **Unknown never acts.** It never opens, never closes, never clears Hide.
+- **Unknown never acts.** It never opens, never closes, never clears Hide. It
+  does drop the confirmed editor identity, so a later Hide cannot bind to an
+  editor the host no longer confirms.
 - **Permission gates every show.** No event opens the keyboard without the
   grant; a revoke hides immediately and keeps the editor and Hide (a new lease
   arrives as a new scope).

@@ -55,7 +55,8 @@ enum MirrorHideScope: Equatable {
 /// One authorized scope owns the policy at a time. The rules:
 /// - Only an `editable` focus may open the keyboard.
 /// - `notEditable` ends the editing lifetime and closes the keyboard;
-///   `unknown` never opens, never closes and never clears Hide.
+///   `unknown` never opens, never closes, never clears Hide, and drops the
+///   confirmed editor identity because it is no longer confirmed.
 /// - A sequence orders events only and must strictly increase. An equal
 ///   sequence is a repeat and changes nothing, whatever it carries. A bigger
 ///   sequence from the same editor is still a repeat, never a new focus, so it
@@ -111,7 +112,10 @@ struct MirrorFocusPolicy: Equatable {
       hideScope = .none
       return hide()
     case .unknown:
-      // No claim: never opens, never closes, never clears Hide.
+      // No claim about editability: never opens, never closes, never clears
+      // Hide. It also cannot keep a confirmed editor cached for a later Hide
+      // decision, so the identity is reset while everything else survives.
+      editor = nil
       return .none
     case .editable:
       kind = .editable
