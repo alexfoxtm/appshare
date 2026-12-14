@@ -30,6 +30,7 @@ const harness = vi.hoisted(() => ({
   readerListeners: [] as Array<(enabled: boolean) => void>,
   headerClose: false,
   interactiveDismiss: false,
+  nativeLifecycle: false,
   savedRenders: 0,
   discovery: {
     listeners: [] as Array<(event: Record<string, unknown>) => void>,
@@ -259,10 +260,20 @@ vi.mock("react-native-screens", () => ({
     preventNativeDismiss?: boolean;
     onDismiss?: () => void;
     onNativeDismiss?: () => void;
+    onWillDisappear?: () => void;
+    onDidAppear?: () => void;
+    onDidDisappear?: () => void;
   }) => {
     harness.sheetDismissDisabled.push(props.preventNativeDismiss);
     return (
       <div data-open={props.isOpen}>
+        {harness.nativeLifecycle ? (
+          <>
+            <button onClick={props.onWillDisappear}>Will disappear</button>
+            <button onClick={props.onDidAppear}>Did appear</button>
+            <button onClick={props.onDidDisappear}>Did disappear</button>
+          </>
+        ) : null}
         {harness.interactiveDismiss ? (
           <>
             <button onClick={props.onNativeDismiss}>Dismiss natively</button>
@@ -407,6 +418,7 @@ afterEach(() => {
   harness.readerListeners.length = 0;
   harness.headerClose = false;
   harness.interactiveDismiss = false;
+  harness.nativeLifecycle = false;
   harness.savedRenders = 0;
   harness.discovery.listeners.length = 0;
   harness.discovery.token = "";
@@ -834,6 +846,99 @@ networkTest("dismisses Add Mac from the header and re-enters with one browse", a
   act(() => root.unmount());
   expect(harness.discovery.stop).toHaveBeenCalledTimes(2);
   expect(harness.discovery.stop).toHaveBeenLastCalledWith(secondToken);
+});
+
+networkTest(
+  "suspends at will-disappear and resumes one browse after a cancelled swipe",
+  async () => {
+    harness.local = true;
+    harness.reader = true;
+    harness.nativeLifecycle = true;
+    harness.anchorTag = 42;
+    const closed = vi.fn();
+    const sheet = setup(closed);
+    await act(async () => {});
+    act(() => {
+      for (const listener of [...harness.discovery.listeners]) {
+        listener({
+          token: harness.discovery.token,
+          phase: "ready",
+          names: ["AppShare on Mac Studio"],
+          unnamedCount: 0,
+        });
+      }
+    });
+    expect(harness.announce).toHaveBeenCalledTimes(1);
+    const firstToken = harness.discovery.token;
+    const stale = harness.discovery.listeners[0]!;
+
+    // The swipe starts disappearing: suspend without forcing the close.
+    await sheet.press("Will disappear");
+    expect(harness.discovery.stop).toHaveBeenCalledExactlyOnceWith(firstToken);
+    expect(harness.discovery.listeners).toHaveLength(0);
+    expect(closed).not.toHaveBeenCalled();
+    expect(sheet.container.querySelector('[data-open="true"]')).not.toBeNull();
+
+    // A callback while suspended cannot repaint or announce.
+    act(() => {
+      stale({ token: firstToken, phase: "policyDenied", names: [], unnamedCount: 0 });
+    });
+    expect(sheet.text()).not.toContain("Local Network access is blocked");
+    expect(harness.announce).toHaveBeenCalledTimes(1);
+
+    // The swipe is cancelled: exactly one observer resumes.
+    await sheet.press("Did appear");
+    expect(harness.discovery.starts).toBe(2);
+    expect(harness.discovery.listeners).toHaveLength(1);
+    // A repeated appearance does not open a second one.
+    await sheet.press("Did appear");
+    expect(harness.discovery.starts).toBe(2);
+    expect(harness.discovery.listeners).toHaveLength(1);
+    sheet[Symbol.dispose]();
+  },
+);
+
+networkTest("keeps a final dismissal suspended and never repaints after it", async () => {
+  harness.local = true;
+  harness.reader = true;
+  harness.nativeLifecycle = true;
+  harness.interactiveDismiss = true;
+  harness.anchorTag = 42;
+  const closed = vi.fn();
+  const sheet = setup(closed);
+  await act(async () => {});
+  act(() => {
+    for (const listener of [...harness.discovery.listeners]) {
+      listener({
+        token: harness.discovery.token,
+        phase: "ready",
+        names: ["AppShare on Mac Studio"],
+        unnamedCount: 0,
+      });
+    }
+  });
+  expect(harness.announce).toHaveBeenCalledTimes(1);
+  const token = harness.discovery.token;
+  const stale = harness.discovery.listeners[0]!;
+
+  await sheet.press("Will disappear");
+  expect(harness.discovery.stop).toHaveBeenCalledExactlyOnceWith(token);
+  await sheet.press("Did disappear");
+  // didDismiss is final: even a late appearance cannot restart the browse.
+  await sheet.press("Did appear");
+  expect(harness.discovery.starts).toBe(1);
+  expect(harness.discovery.listeners).toHaveLength(0);
+  await sheet.press("Dismiss natively");
+  expect(closed).toHaveBeenCalledOnce();
+
+  // No callback after the final dismissal may repaint or announce.
+  act(() => {
+    stale({ token, phase: "ready", names: ["AppShare on Ghost"], unnamedCount: 0 });
+  });
+  expect(sheet.text()).not.toContain("Ghost");
+  expect(harness.announce).toHaveBeenCalledTimes(1);
+  expect(harness.discovery.stop).toHaveBeenCalledTimes(1);
+  sheet[Symbol.dispose]();
 });
 
 networkTest(
