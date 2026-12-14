@@ -35,6 +35,7 @@ import {
   useTerminalFontMenu,
 } from "./TerminalAccessory";
 import { getMobileTerminalTheme } from "./terminalTheme";
+import { useTerminalKeepAwake } from "./terminalKeepAwake";
 import type { PendingModifier } from "./terminalInput";
 import { consumeTerminal, type TerminalSelection } from "../connection/terminalSelection";
 import {
@@ -342,13 +343,19 @@ function HomeTerminalSession({
       void drain();
     }
 
+    // Only an explicit exit retires an opened owner: another screen, a back
+    // gesture or a replaced selection. A short foreground loss keeps it and
+    // native suspends and revalidates it. Anything not opened has nothing to
+    // preserve, so a background retires it, exactly as native does.
     const retire = () => finish();
     const removeBlur = navigation.addListener("blur", retire);
     const removeBack = navigation.addListener("beforeRemove", retire);
     const change = AppState.addEventListener("change", (next) => {
-      if (next !== "active") retire();
+      if (next !== "active" && phase !== "ready") retire();
     });
-    const blur = AppState.addEventListener("blur", retire);
+    const blur = AppState.addEventListener("blur", () => {
+      if (phase !== "ready") retire();
+    });
     actions.current = { selection, close, status, sendKey };
 
     // Claim synchronously once per instance. Deferring only the reservation lets
@@ -406,12 +413,16 @@ function HomeTerminalSession({
   const admitted = state.kind === "live" ? state : null;
   const phase: TerminalPhase | null = admitted?.phase ?? null;
   const ready = phase === "ready";
+  // The native surface stays mounted across a short foreground loss. Unmounting
+  // it would destroy the attachment and the shell; a cover hides it instead.
   const showNative =
     admitted !== null &&
     admitted.selection === selection &&
-    active &&
     NativeView !== undefined &&
     isLivePhase(admitted.phase);
+  // Keep the screen on only for a visible, active Terminal whose session is
+  // actually opening or open. Blur, lock, close, error and unmount all clear it.
+  useTerminalKeepAwake(active && showNative && (phase === "opening" || phase === "ready"));
 
   const actionAccessibilityLabel = ready
     ? gt`End terminal`
@@ -474,9 +485,9 @@ function HomeTerminalSession({
     }
   }
 
-  const showAccessory = ready && (keyboardVisible || requestedKeys);
+  const showAccessory = active && ready && (keyboardVisible || requestedKeys);
   const bottom =
-    (keyboardVisible ? keyboardHeight : insets.bottom) +
+    (active && keyboardVisible ? keyboardHeight : insets.bottom) +
     (showAccessory ? TERMINAL_ACCESSORY_HEIGHT : 0);
 
   return (
@@ -498,14 +509,24 @@ function HomeTerminalSession({
             }}
           >
             {showNative && admitted !== null ? (
-              <TerminalSurface
-                pairedView={NativeView}
-                selection={admitted.selection}
-                onStatus={handleStatus}
-                theme={theme}
-                fontSize={fontSize}
-                style={{ flex: 1 }}
-              />
+              <View style={{ flex: 1 }}>
+                <TerminalSurface
+                  pairedView={NativeView}
+                  selection={admitted.selection}
+                  onStatus={handleStatus}
+                  theme={theme}
+                  fontSize={fontSize}
+                  style={{ flex: 1 }}
+                />
+                {!active ? (
+                  // Hidden, not unmounted: the attachment and shell stay, while
+                  // no cell and no touch is exposed. Native also fences input.
+                  <View
+                    onStartShouldSetResponder={() => true}
+                    style={[StyleSheet.absoluteFill, { backgroundColor: theme.background }]}
+                  />
+                ) : null}
+              </View>
             ) : null}
             {copy !== null ? (
               <View
@@ -534,7 +555,7 @@ function HomeTerminalSession({
                 </View>
               </View>
             ) : null}
-            {ready && !showAccessory ? (
+            {active && ready && !showAccessory ? (
               <View
                 style={{
                   minHeight: 48,
