@@ -25,7 +25,7 @@ MirrorFocusScope(session: String, lease: String)
 MirrorFocusEvent(scope: MirrorFocusScope, sequence: UInt64, editor: String?, kind: .editable/.notEditable/.unknown)
 MirrorFocusPolicy
   connect(scope:) / apply(event:) / manualHide() / explicitShow()
-  hide() / revoke() / blur(scope:) / teardown(scope:) / teardown()
+  hide() / reject(scope:sequence:) / blur(scope:) / teardown(scope:) / teardown()
 
 protocol MirrorFocusPermission { func permitsFocusKeyboard(scope:) -> Bool }
 
@@ -37,18 +37,25 @@ MirrorFocusEventAdapter
 
 Rules the seam enforces:
 
-- **Sequence is ordering only.** A bigger sequence for the same editor is a
-  repeat: it never clears a manual Hide. Only an identity change, a definite
-  non-editor focus, a blur/re-entry, a scope reset or explicit Show clears it.
+- **Sequence is ordering only, and must increase.** A bigger sequence for the
+  same editor is a repeat: it never clears a manual Hide. An equal sequence is
+  a repeat too and changes nothing, even when it claims a different editor or
+  kind. Only an identity change, a definite non-editor focus, a blur/re-entry,
+  a scope reset or explicit Show clears Hide.
 - **Editor identity is opaque and scoped.** It is meaningful only inside one
   `MirrorFocusScope` (session + lease). It is never field text, geometry or
-  content. A lease change or revoke drops it.
-- **No identity, no clearing.** A Hide taken without an identity is
-  `unresolved` and survives re-published focus until blur, re-entry or
-  explicit Show.
+  content. A lease change or unmount drops it.
+- **A nil identity is not a change.** It forgets the known editor and turns a
+  bound Hide into an unresolved one, because a later identity cannot be
+  confirmed as a different editor. No identity, no clearing: unresolved Hide
+  survives re-published focus until blur, re-entry or explicit Show.
 - **Unknown never acts.** It never opens, never closes, never clears Hide.
 - **Permission gates every show.** No event opens the keyboard without the
-  grant; a revoke hides immediately.
+  grant; a revoke hides immediately and keeps the editor and Hide (a new lease
+  arrives as a new scope).
+- **A denied event is content-blind.** While the grant is absent, an event
+  only advances the replay watermark: its claimed editor, kind or blur can
+  never change state, and its sequence cannot be replayed to open later.
 
 ## Scope construction from the real identities
 
@@ -86,9 +93,10 @@ until blur, re-entry or explicit Show.
 5. **Resign.** `MirrorKeyboardBridge.onResign` already lands in
    `AppShareMirrorView.keyboardResigned(generation:)`; call `adapter.blur()`
    there so a system dismissal closes the generation.
-6. **Revoke.** Every control stop, denial, pause, blur or authorization loss
-   that retires the lease calls `adapter.permissionChanged()`. It hides now and
-   turns a bound Hide into `unresolved`.
+6. **Revoke.** Every control stop, denial, pause or authorization loss that
+   retires the lease calls `adapter.permissionChanged()`. It hides now; a
+   restored grant resumes the same lifetime. A new lease is a new scope and
+   goes through `unmount()`/`mount()`.
 7. **Session end.** Disconnect, view teardown or a route change calls
    `adapter.unmount()`. A new mount starts a fresh lifetime.
 
@@ -96,10 +104,10 @@ until blur, re-entry or explicit Show.
 
 | Boundary | Call | Result |
 | --- | --- | --- |
-| Control grant revoked / app backgrounded | `permissionChanged()` | Hide; identity dropped; Hide becomes unresolved |
-| Route blur | `blur()` then `permissionChanged()` | Hide; generation closed; next focus is a re-entry |
+| Control grant revoked / app backgrounded | `permissionChanged()` | Hide; editor and Hide kept for the same lease |
+| Route blur | `blur()` | Hide; lifetime cleared; next focus is a re-entry |
 | Disconnect / view unmount / session change | `unmount()` | Hide and reset everything |
-| System keyboard resignation | `blur()` | Hide is already done by UIKit; generation closes |
+| System keyboard resignation | `blur()` | Hide is already done by UIKit; lifetime clears |
 
 ## What must not happen in the integration
 
@@ -125,8 +133,12 @@ until blur, re-entry or explicit Show.
 
 `tests/MirrorFocusPolicyProbe.swift` covers the pure policy and a synthetic
 mounted surface: repeat tap on the same editor keeps Hide, a genuinely
-different field clears it, revoke dismisses, a session change resets and
-foreign events are ignored, and no-identity events keep Hide until re-entry.
+different field clears it, revoke dismisses without changing editor or Hide, a
+session change resets and foreign events are ignored, and no-identity events
+keep Hide until re-entry. Three regressions pin the edges: a nil identity never
+rebinds Hide to the previous editor and a later discovery of B is not a
+confirmed change, an equal conflicting sequence changes nothing, and a denied
+event only advances the replay watermark.
 Run:
 
 ```sh

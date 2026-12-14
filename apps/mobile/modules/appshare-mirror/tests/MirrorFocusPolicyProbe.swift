@@ -29,6 +29,8 @@ private final class MountedMirror {
 
   var keyboardVisible: Bool { adapter.keyboardVisible }
   var hideScope: MirrorHideScope { adapter.policy.hideScope }
+  var editor: String? { adapter.policy.editor }
+  var kind: MirrorFocusKind? { adapter.policy.kind }
 
   func focus(_ sequence: UInt64, _ editor: String?, _ kind: MirrorFocusKind = .editable) {
     record(
@@ -93,6 +95,9 @@ private final class Probe {
     mountedSessionChangeResets()
     mountedNoIdentityKeepsHide()
     mountedExplicitShow()
+    mountedNilIdentityNeverRebindsHide()
+    mountedConflictingRepeatIsIgnored()
+    mountedDeniedEventKeepsHideAndEditor()
     noFieldContent()
   }
 
@@ -106,7 +111,9 @@ private final class Probe {
       policy.apply(event(s1, 2, "editor-A")) == .none,
       "a bigger sequence for the same editor is a repeat")
     check(policy.keyboardVisible)
-    check(policy.apply(event(s1, 2, "editor-A")) == .none)
+    check(policy.apply(event(s1, 2, "editor-A")) == .none, "an equal sequence changes nothing")
+    check(policy.apply(event(s1, 3, "editor-A")) == .none)
+    check(policy.sequence == 3)
   }
 
   private func notEditableAndUnknown() {
@@ -118,14 +125,14 @@ private final class Probe {
     check(policy.apply(event(s1, 2, "editor-A", .unknown)) == .none)
     check(!policy.keyboardVisible)
     check(policy.apply(event(s1, 3, "editor-A")) == .showKeyboard)
-    check(policy.apply(event(s1, 3, "editor-A", .unknown)) == .none, "unknown never closes")
+    check(policy.apply(event(s1, 4, "editor-A", .unknown)) == .none, "unknown never closes")
     check(policy.keyboardVisible)
-    check(policy.apply(event(s1, 3, "editor-A", .notEditable)) == .hideKeyboard)
+    check(policy.apply(event(s1, 5, "editor-A", .notEditable)) == .hideKeyboard)
     check(!policy.keyboardVisible)
     check(
-      policy.apply(event(s1, 3, "editor-A")) == .none,
-      "a replayed event at the closing sequence cannot reopen")
-    check(policy.apply(event(s1, 4, "editor-A")) == .showKeyboard, "re-entry")
+      policy.apply(event(s1, 5, "editor-A")) == .none,
+      "an equal replay cannot reopen")
+    check(policy.apply(event(s1, 6, "editor-A")) == .showKeyboard, "re-entry")
   }
 
   private func manualHideBoundToEditor() {
@@ -174,6 +181,8 @@ private final class Probe {
     check(policy.apply(event(s1, 2, "editor-A")) == .showKeyboard)
     check(policy.apply(event(s1, 1, "editor-A")) == .none, "stale sequence")
     check(policy.apply(event(s1, 1, "editor-B")) == .none, "stale even for another editor")
+    check(policy.apply(event(s1, 2, "editor-B")) == .none, "conflicting equal sequence")
+    check(policy.editor == "editor-A")
     check(policy.keyboardVisible)
     check(policy.apply(event(s2, 3, "editor-B")) == .none, "another session")
     check(policy.apply(event(s1b, 3, "editor-B")) == .none, "another lease")
@@ -191,7 +200,7 @@ private final class Probe {
     check(policy.keyboardVisible)
     check(policy.blur(scope: s1) == .hideKeyboard)
     check(!policy.keyboardVisible)
-    check(policy.apply(event(s1, 1, "editor-A")) == .none, "a replayed event cannot reopen")
+    check(policy.apply(event(s1, 1, "editor-A")) == .none, "an equal replay cannot reopen")
     check(policy.apply(event(s1, 2, "editor-A")) == .showKeyboard, "re-entry")
   }
 
@@ -202,7 +211,7 @@ private final class Probe {
     policy.connect(scope: s1)
     check(policy.apply(event(s1, 1, "editor-A")) == .showKeyboard)
     check(policy.connect(scope: s1b) == .hideKeyboard, "a lease change hides")
-    check(policy.sequence == 0)
+    check(policy.sequence == nil)
     check(policy.apply(event(s1, 2, "editor-A")) == .none, "old scope ignored")
     check(policy.apply(event(s1b, 1, "editor-A")) == .showKeyboard)
     check(policy.teardown(scope: s1) == .none, "another scope's teardown")
@@ -249,16 +258,18 @@ private final class Probe {
     check(!mounted.keyboardVisible, "no keyboard without the grant")
     mounted.grant()
     mounted.focus(2, "editor-A")
+    check(!mounted.keyboardVisible, "the denied sequence is watermarked")
+    mounted.focus(3, "editor-A")
     check(mounted.keyboardVisible)
 
     mounted.hide()
     mounted.revoke()
-    check(mounted.hideScope == .unresolved, "revoke stops trusting the identity")
+    check(mounted.hideScope == .editor("editor-A"), "revoke keeps the editor and Hide")
     mounted.grant()
-    mounted.focus(3, "editor-A")
-    check(!mounted.keyboardVisible, "unresolved Hide survives the restored grant")
+    mounted.focus(4, "editor-A")
+    check(!mounted.keyboardVisible, "same editor keeps Hide")
     mounted.show()
-    check(mounted.keyboardVisible, "explicit Show clears unresolved Hide")
+    check(mounted.keyboardVisible, "explicit Show clears Hide")
   }
 
   private func mountedSessionChangeResets() {
@@ -304,6 +315,71 @@ private final class Probe {
     check(mounted.keyboardVisible)
   }
 
+  /// Known A, then an editable report with no identity: Hide must not bind to
+  /// A, and a later discovery of B is not a confirmed change.
+  private func mountedNilIdentityNeverRebindsHide() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    let mounted = MountedMirror(scope: s1)
+    mounted.focus(1, "editor-A")
+    mounted.hide()
+    check(mounted.hideScope == .editor("editor-A"))
+    mounted.focus(2, nil)
+    check(mounted.hideScope == .unresolved, "a nil identity must not rebind Hide to A")
+    check(mounted.editor == nil)
+    mounted.focus(3, "editor-B")
+    check(!mounted.keyboardVisible, "B for a previously-undefined editor is not a change")
+    check(mounted.hideScope == .unresolved)
+    mounted.show()
+    check(mounted.keyboardVisible)
+
+    // The same edge without an earlier Hide: Hide taken after the nil report
+    // must be unresolved, not bound to the old A.
+    mounted.blur()
+    mounted.focus(4, "editor-A")
+    mounted.focus(5, nil)
+    mounted.hide()
+    check(mounted.hideScope == .unresolved, "Hide after a nil report is unresolved")
+  }
+
+  /// An equal sequence is a repeat: conflicting content changes nothing.
+  private func mountedConflictingRepeatIsIgnored() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    let mounted = MountedMirror(scope: s1)
+    mounted.focus(1, "editor-A")
+    mounted.hide()
+    mounted.focus(1, "editor-B")
+    check(mounted.hideScope == .editor("editor-A"), "the repeat's B is ignored")
+    check(mounted.editor == "editor-A")
+    check(!mounted.keyboardVisible)
+    mounted.focus(2, "editor-B")
+    check(mounted.keyboardVisible)
+
+    mounted.focus(2, "editor-B", .notEditable)
+    check(mounted.keyboardVisible, "a conflicting kind at the same sequence is ignored")
+    check(mounted.kind == .editable)
+  }
+
+  /// A denied event may only advance the replay watermark: its claimed editor
+  /// or kind never changes state, and it cannot be replayed to open later.
+  private func mountedDeniedEventKeepsHideAndEditor() {
+    let s1 = MirrorFocusScope(session: "session-1", lease: "lease-1")
+    let mounted = MountedMirror(scope: s1)
+    mounted.focus(1, "editor-A")
+    mounted.hide()
+    mounted.revoke()
+    mounted.focus(2, "editor-B", .notEditable)
+    check(mounted.hideScope == .editor("editor-A"), "a denied event cannot change Hide")
+    check(mounted.editor == "editor-A", "a denied event cannot change the editor")
+    check(mounted.kind == .editable, "a denied event cannot change the kind")
+    check(!mounted.keyboardVisible)
+    mounted.grant()
+    mounted.focus(2, "editor-B")
+    check(mounted.hideScope == .editor("editor-A"), "the denied sequence is watermarked")
+    check(!mounted.keyboardVisible)
+    mounted.focus(3, "editor-B")
+    check(mounted.keyboardVisible, "a newer confirmed identity clears Hide")
+  }
+
   private func noFieldContent() {
     let event = MirrorFocusEvent(
       scope: MirrorFocusScope(session: "session-1", lease: "lease-1"),
@@ -313,10 +389,7 @@ private final class Probe {
     let policyLabels = Mirror(reflecting: MirrorFocusPolicy()).children.compactMap(\.label)
     check(
       policyLabels
-        == [
-          "scope", "sequence", "closedSequence", "editor", "kind", "hideScope",
-          "keyboardVisible",
-        ],
+        == ["scope", "sequence", "editor", "kind", "hideScope", "keyboardVisible"],
       "policy shape: \(policyLabels)")
     let forbidden = ["content", "text", "geometry", "field"]
     check(!eventLabels.contains { label in

@@ -19,9 +19,10 @@ struct MirrorFocusScope: Equatable {
 }
 
 /// One focus notification from the mirror link. `sequence` orders
-/// notifications only: the host may re-publish the same editor with a bigger
-/// sequence, which is not a new focus. `editor` is an opaque token, stable for
-/// one editor inside one scope; it is never field text, geometry or content.
+/// notifications only and must increase: the host may re-publish the same
+/// editor with a bigger sequence, which is not a new focus. `editor` is an
+/// opaque token, stable for one editor inside one scope; it is never field
+/// text, geometry or content.
 struct MirrorFocusEvent: Equatable {
   let scope: MirrorFocusScope
   let sequence: UInt64
@@ -38,7 +39,7 @@ enum MirrorFocusDecision: Equatable {
 
 /// What a manual Hide is waiting on. Hide is bound to the editor that was
 /// focused when the user hid the keyboard, so re-publishing that editor with a
-/// bigger sequence keeps it hidden. Without an identity the Hide is
+/// bigger sequence keeps it hidden. Without a confirmed identity the Hide is
 /// unresolved: only a reliable blur, re-entry, scope reset or explicit Show
 /// clears it.
 enum MirrorHideScope: Equatable {
@@ -55,20 +56,21 @@ enum MirrorHideScope: Equatable {
 /// - Only an `editable` focus may open the keyboard.
 /// - `notEditable` ends the editing lifetime and closes the keyboard;
 ///   `unknown` never opens, never closes and never clears Hide.
-/// - A sequence orders events only. A bigger sequence from the same editor is
-///   a repeat, never a new focus, so it never clears a manual Hide.
-/// - Manual Hide is bound to the editor identity at hide time. A different
-///   identity clears it; the same identity, or no identity at all, keeps it.
-///   Without an identity, only a blur, re-entry or explicit Show clears it.
-/// - Events outside the scope, or older than the accepted sequence, change
-///   nothing.
+/// - A sequence orders events only and must strictly increase. An equal
+///   sequence is a repeat and changes nothing, whatever it carries. A bigger
+///   sequence from the same editor is still a repeat, never a new focus, so it
+///   never clears a manual Hide.
+/// - Manual Hide is bound to a confirmed editor identity at hide time. A
+///   different confirmed identity clears it; the same identity, or no
+///   identity at all, keeps it. A focus report with no identity forgets the
+///   known editor and turns a bound Hide into an unresolved one, because a
+///   later identity cannot be confirmed as a change.
+/// - Events outside the scope are ignored.
 struct MirrorFocusPolicy: Equatable {
   private(set) var scope: MirrorFocusScope?
-  private(set) var sequence: UInt64 = 0
-  /// The sequence at which the editing lifetime last ended (blur or a
-  /// definite non-editor focus). A replayed event at or below it cannot
-  /// reopen; a bigger sequence is a re-entry.
-  private(set) var closedSequence: UInt64?
+  /// The last accepted sequence. Nil before the first accepted event, so a
+  /// host may start at any number.
+  private(set) var sequence: UInt64?
   private(set) var editor: String?
   private(set) var kind: MirrorFocusKind?
   private(set) var hideScope: MirrorHideScope = .none
@@ -83,21 +85,21 @@ struct MirrorFocusPolicy: Equatable {
   mutating func connect(scope: MirrorFocusScope) -> MirrorFocusDecision {
     let decision = hide()
     self.scope = scope
-    sequence = 0
-    closedSequence = nil
+    sequence = nil
     editor = nil
     kind = nil
     hideScope = .none
     return decision
   }
 
-  /// Apply one focus notification. Events from another scope, older than the
-  /// accepted sequence, or after teardown are ignored.
+  /// Apply one focus notification. Events from another scope, or that do not
+  /// carry a strictly newer sequence, are ignored without any state change.
   @discardableResult
   mutating func apply(_ event: MirrorFocusEvent) -> MirrorFocusDecision {
     guard event.scope == scope else { return .none }
-    guard event.sequence >= sequence else { return .none }
-    if let closed = closedSequence, event.sequence <= closed { return .none }
+    if let current = sequence {
+      guard event.sequence > current else { return .none }
+    }
     sequence = event.sequence
 
     switch event.kind {
@@ -107,14 +109,12 @@ struct MirrorFocusPolicy: Equatable {
       editor = nil
       kind = .notEditable
       hideScope = .none
-      closedSequence = event.sequence
       return hide()
     case .unknown:
       // No claim: never opens, never closes, never clears Hide.
       return .none
     case .editable:
       kind = .editable
-      closedSequence = nil
     }
 
     if let identity = event.editor {
@@ -122,13 +122,29 @@ struct MirrorFocusPolicy: Equatable {
         hideScope = .none
       }
       editor = identity
+    } else {
+      // No identity cannot confirm which editor this is. Forget the known one
+      // and keep a bound Hide conservatively unresolved.
+      editor = nil
+      if case .editor = hideScope { hideScope = .unresolved }
     }
     guard hideScope == .none else { return .none }
     return show()
   }
 
+  /// Record a rejected event without applying its content: advance the
+  /// ordering watermark only. The editor, Hide and visibility cannot change,
+  /// so a denied event can never be replayed to open the keyboard later.
+  mutating func reject(scope: MirrorFocusScope, sequence rejected: UInt64) {
+    guard scope == self.scope else { return }
+    if let current = sequence {
+      guard rejected > current else { return }
+    }
+    sequence = rejected
+  }
+
   /// The user hid the keyboard from the local controls: bind Hide to the
-  /// current editor (or leave it unresolved without one) and hide now.
+  /// confirmed editor (or leave it unresolved without one) and hide now.
   @discardableResult
   mutating func manualHide() -> MirrorFocusDecision {
     hideScope = editor.map { .editor($0) } ?? .unresolved
@@ -153,24 +169,12 @@ struct MirrorFocusPolicy: Equatable {
     return .hideKeyboard
   }
 
-  /// The control authority changed: hide, and stop trusting the editor
-  /// identity from the old lease. A bound Hide becomes unresolved, so the same
-  /// editor cannot reopen it after the grant returns.
-  @discardableResult
-  mutating func revoke() -> MirrorFocusDecision {
-    let decision = hide()
-    editor = nil
-    if case .editor = hideScope { hideScope = .unresolved }
-    return decision
-  }
-
-  /// The remote field lost focus: hide and close the generation so a repeat
-  /// cannot reopen it. The next focus is a re-entry.
+  /// The remote field lost focus: hide and clear the lifetime. The next focus
+  /// is a re-entry that may open again.
   @discardableResult
   mutating func blur(scope: MirrorFocusScope) -> MirrorFocusDecision {
     guard scope == self.scope else { return .none }
     let decision = hide()
-    if kind != nil || editor != nil { closedSequence = sequence }
     editor = nil
     kind = nil
     hideScope = .none
@@ -189,8 +193,7 @@ struct MirrorFocusPolicy: Equatable {
   mutating func teardown() -> MirrorFocusDecision {
     let decision = hide()
     scope = nil
-    sequence = 0
-    closedSequence = nil
+    sequence = nil
     editor = nil
     kind = nil
     hideScope = .none
@@ -215,10 +218,11 @@ protocol MirrorFocusPermission: AnyObject {
 /// Adapts focus notifications from the mirror link to the pure policy under
 /// the live control permission. It owns no field content and no view.
 ///
-/// No event can open the keyboard while the grant is absent, and a revoked
-/// grant hides it immediately. Dropping events while unauthorized would let a
-/// stale repeat reopen later, so the policy still records the event and only
-/// the decision is gated.
+/// The permission is read before an event's content reaches the policy. A
+/// denied event advances only the replay watermark, so its claimed editor or
+/// kind can never change state, and it can never be replayed to open the
+/// keyboard later. A revoked grant hides immediately and leaves the editor
+/// and any manual Hide untouched.
 struct MirrorFocusEventAdapter {
   private let permission: MirrorFocusPermission
   private(set) var policy = MirrorFocusPolicy()
@@ -245,16 +249,11 @@ struct MirrorFocusEventAdapter {
   @discardableResult
   mutating func receive(_ event: MirrorFocusEvent) -> MirrorFocusDecision {
     guard event.scope == policy.scope else { return .none }
-    let wasVisible = policy.keyboardVisible
-    let decision = policy.apply(event)
     guard permission.permitsFocusKeyboard(scope: event.scope) else {
-      // Never show without the grant. If the event itself already hid the
-      // keyboard, keep that decision; otherwise hide anything still up.
-      guard policy.keyboardVisible else { return decision }
-      _ = policy.hide()
-      return wasVisible ? .hideKeyboard : .none
+      policy.reject(scope: event.scope, sequence: event.sequence)
+      return policy.hide()
     }
-    return decision
+    return policy.apply(event)
   }
 
   @discardableResult
@@ -272,15 +271,15 @@ struct MirrorFocusEventAdapter {
     return policy.explicitShow()
   }
 
-  /// The grant changed outside an event. A revoked grant hides now and stops
-  /// trusting the old editor identity; a restored grant waits for the next
-  /// focus report, so it can never open for a field the host no longer owns.
+  /// The grant changed outside an event. A revoked grant hides now and keeps
+  /// the editor and Hide: a restored grant resumes the same lifetime and can
+  /// never open on its own. A new lease arrives as a new scope instead.
   @discardableResult
   mutating func permissionChanged() -> MirrorFocusDecision {
     guard let scope = policy.scope,
       !permission.permitsFocusKeyboard(scope: scope)
     else { return .none }
-    return policy.revoke()
+    return policy.hide()
   }
 
   @discardableResult
