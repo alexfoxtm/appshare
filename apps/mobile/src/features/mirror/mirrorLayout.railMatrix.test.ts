@@ -17,8 +17,10 @@ import { describe, expect, test } from "vite-plus/test";
 
 import {
   deriveControlRail,
+  deriveMirrorLayout,
   derivePopoverSlot,
   type MirrorControlRailInput,
+  type MirrorLayoutInput,
   type MirrorRect,
 } from "./mirrorLayout.ts";
 
@@ -64,7 +66,10 @@ const dock = (fittedRect: MirrorRect): MirrorRect => {
   };
 };
 
-const expectInSafeArea = (rect: MirrorRect, input: MirrorControlRailInput): void => {
+const expectInSafeArea = (
+  rect: MirrorRect,
+  input: Pick<MirrorControlRailInput, "window" | "safeArea">,
+): void => {
   expect(rect.x).toBeGreaterThanOrEqual(input.safeArea.left);
   expect(rect.y).toBeGreaterThanOrEqual(input.safeArea.top);
   expect(rect.x + rect.width).toBeLessThanOrEqual(input.window.width - input.safeArea.right);
@@ -313,6 +318,321 @@ describe("control rail matrix", () => {
       column: true,
       rect: { x: 690, y: 8, width: 148, height: 788.375 },
     });
+  });
+});
+
+describe("fold/duo/ipad posture parity", () => {
+  /**
+   * One consistent panel: every posture draws the same capsule chips
+   * (Display, optional Spaces/Keyboard/InputMode/Zoom, Disconnect) and the
+   * same Display-card sections — the stage gates those on session
+   * offers/capabilities, never on posture. Only the slot changes, and only
+   * for measured reasons (crease geometry, letterbox bands, keyboard).
+   *
+   * Each case derives the layout AND the rail from one shared hinge/window
+   * vector, exactly as MirrorStage does, then states the agreed slot and the
+   * invariants. Cases with an exact literal already covered above (R1/R2/R4
+   * duplicates) assert the agreement and the invariants instead of repeating
+   * the rect.
+   */
+  const layoutInput = (overrides: Partial<MirrorLayoutInput>): MirrorLayoutInput => ({
+    window: { width: 393, height: 852 },
+    safeArea: { top: 59, bottom: 34, left: 0, right: 0 },
+    hinge: null,
+    screenReader: false,
+    keyboardHeight: 0,
+    splitAtFold: true,
+    ...overrides,
+  });
+
+  const railFromLayout = (
+    layout: ReturnType<typeof deriveMirrorLayout>,
+    input: MirrorLayoutInput,
+    capsule: MirrorControlRailInput["capsule"],
+  ): MirrorControlRailInput => ({
+    window: { ...input.window },
+    safeArea: { ...input.safeArea },
+    hinge: input.hinge,
+    keyboardHeight: input.keyboardHeight,
+    picture,
+    pane: layout.pictureRect,
+    capsule,
+    inputDeck: null,
+    splitAtFold: input.splitAtFold,
+  });
+
+  test("F1 Fold inner unfolded portrait, no hinge: flat, bottom row", () => {
+    const input = layoutInput({
+      window: { width: 1812, height: 2176 },
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+    });
+    const layout = deriveMirrorLayout(input);
+    expect(layout.posture).toBe("flat");
+    expect(layout.capsule.mode).toBe("floating");
+    const rail = deriveControlRail(railFromLayout(layout, input, { height: 56, width: 560 }));
+    expect(rail).toEqual({
+      kind: "rail",
+      slot: "bottom",
+      column: false,
+      rect: { x: 626, y: 2108, width: 560, height: 56 },
+    });
+    if (rail.kind !== "rail") return;
+    expect(overlap(rail.rect, fitted(layout.pictureRect))).toBe(false);
+    expect(overlap(rail.rect, dock(fitted(layout.pictureRect)))).toBe(false);
+    expectInSafeArea(rail.rect, input);
+  });
+
+  test("F2 Fold inner unfolded landscape, no hinge: flat, bottom row (R4 literal)", () => {
+    const input = layoutInput({
+      window: { width: 2176, height: 1812 },
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+    });
+    const layout = deriveMirrorLayout(input);
+    expect(layout.posture).toBe("flat");
+    expect(layout.capsule.mode).toBe("floating");
+    const rail = deriveControlRail(railFromLayout(layout, input, { height: 56, width: 560 }));
+    expect(rail).toEqual({
+      kind: "rail",
+      slot: "bottom",
+      column: false,
+      rect: { x: 808, y: 1744, width: 560, height: 56 },
+    });
+    if (rail.kind !== "rail") return;
+    expect(overlap(rail.rect, fitted(layout.pictureRect))).toBe(false);
+    expect(overlap(rail.rect, dock(fitted(layout.pictureRect)))).toBe(false);
+    expectInSafeArea(rail.rect, input);
+  });
+
+  test("F3 Fold tabletop: laptop deck owns the controls, the rail tucks", () => {
+    const input = layoutInput({
+      window: { width: 1812, height: 2176 },
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      hinge: {
+        orientation: "horizontal",
+        bent: true,
+        rect: { x: 0, y: 1084, width: 1812, height: 8 },
+      },
+    });
+    const layout = deriveMirrorLayout(input);
+    expect(layout.posture).toBe("laptop");
+    expect(layout.capsule.mode).toBe("docked");
+    const rail = deriveControlRail(railFromLayout(layout, input, { height: 56, width: 360 }));
+    expect(rail).toEqual({ kind: "tuck", rect: { x: 1756, y: 2116, width: 48, height: 48 } });
+    const hinge = input.hinge;
+    if (rail.kind !== "tuck" || hinge === null) return;
+    expect(overlap(rail.rect, hinge.rect)).toBe(false);
+    expect(overlap(rail.rect, dock(fitted(layout.pictureRect)))).toBe(false);
+    expectInSafeArea(rail.rect, input);
+  });
+
+  test("F4 Fold book portrait: full picture, row and card on opposite sides of the crease", () => {
+    const input = layoutInput({
+      window: { width: 1812, height: 2176 },
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      hinge: { orientation: "vertical", bent: true, rect: { x: 900, y: 0, width: 12, height: 2176 } },
+    });
+    const layout = deriveMirrorLayout(input);
+    expect(layout.posture).toBe("book");
+    expect(layout.deckRect).toBeNull();
+    expect(layout.capsule.mode).toBe("floating");
+    const rail = deriveControlRail(railFromLayout(layout, input, { height: 56, width: 361 }));
+    expect(rail).toEqual({
+      kind: "rail",
+      slot: "bottom",
+      column: false,
+      rect: { x: 1181.5, y: 2108, width: 361, height: 56 },
+    });
+    if (rail.kind !== "rail") return;
+    const hinge = input.hinge;
+    if (hinge === null) return;
+    // The row stays wholly on one side of the crease; the card bounds stay on
+    // the other. The halves are equal here, so either tie-break keeps the
+    // opposite-sides pattern the asymmetric book cases use.
+    expect(rail.rect.x).toBeGreaterThanOrEqual(hinge.rect.x + hinge.rect.width + 8);
+    expect(layout.popoverBounds.x + layout.popoverBounds.width).toBeLessThanOrEqual(
+      hinge.rect.x - 8,
+    );
+    expect(overlap(rail.rect, fitted(layout.pictureRect))).toBe(false);
+    expect(overlap(rail.rect, dock(fitted(layout.pictureRect)))).toBe(false);
+    expectInSafeArea(rail.rect, input);
+    const slot = derivePopoverSlot({
+      window: { ...input.window },
+      safeArea: { ...input.safeArea },
+      rail: rail.rect,
+      bounds: layout.popoverBounds,
+    });
+    expect(slot?.kind).toBe("card");
+    if (slot?.kind === "card") {
+      expect(overlap(slot.rect, rail.rect)).toBe(false);
+      expect(slot.rect.x + slot.rect.width).toBeLessThanOrEqual(
+        hinge.rect.x - 8 + 0.001,
+      );
+    }
+  });
+
+  test("F5 Fold book landscape: right column, card on the other side", () => {
+    const input = layoutInput({
+      window: { width: 2176, height: 1812 },
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      hinge: {
+        orientation: "vertical",
+        bent: true,
+        rect: { x: 1082, y: 0, width: 12, height: 1812 },
+      },
+    });
+    const layout = deriveMirrorLayout(input);
+    expect(layout.posture).toBe("book");
+    expect(layout.capsule.mode).toBe("floating");
+    expect(layout.capsule.labels).toBe(true);
+    const rail = deriveControlRail(
+      railFromLayout(layout, input, { height: 56, width: 560, columnHeight: 56 }),
+    );
+    expect(rail).toEqual({
+      kind: "rail",
+      slot: "right",
+      column: true,
+      rect: { x: 1102, y: 8, width: 148, height: 1461.2 },
+    });
+    if (rail.kind !== "rail") return;
+    const hinge = input.hinge;
+    if (hinge === null) return;
+    // The column starts one 8pt gap right of the crease and stops 8pt above
+    // the Dock zone.
+    expect(rail.rect.x).toBe(hinge.rect.x + hinge.rect.width + 8);
+    expect(overlap(rail.rect, dock(fitted(layout.pictureRect)))).toBe(false);
+    expectInSafeArea(rail.rect, input);
+    const slot = derivePopoverSlot({
+      window: { ...input.window },
+      safeArea: { ...input.safeArea },
+      rail: rail.rect,
+      bounds: layout.popoverBounds,
+    });
+    // Above has no room (the column starts at the safe top), so the card
+    // opens below the column's foot, clamped to the layout's own side.
+    expect(slot).toMatchObject({ kind: "card", placement: "below" });
+    if (slot?.kind === "card") {
+      expect(overlap(slot.rect, rail.rect)).toBe(false);
+      expect(slot.rect.x + slot.rect.width).toBeLessThanOrEqual(
+        hinge.rect.x - 8 + 0.001,
+      );
+    }
+  });
+
+  test("D1 Duo book, bent signal and null crease agree: one right column", () => {
+    // Android reports the crease bent; iOS reports the same division with no
+    // angle yet. The column is pure geometry (vertical crease + landscape +
+    // real width), so both signals land on the R1 rect.
+    for (const bent of [true, null] as const) {
+      const input = layoutInput({
+        window: { width: 1350, height: 900 },
+        safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+        hinge: { orientation: "vertical", bent, rect: { x: 674, y: 0, width: 8, height: 900 } },
+      });
+      const layout = deriveMirrorLayout(input);
+      const rail = deriveControlRail(
+        railFromLayout(layout, input, { height: 44, width: 400 }),
+      );
+      expect(rail).toEqual({
+        kind: "rail",
+        slot: "right",
+        column: true,
+        rect: { x: 690, y: 8, width: 148, height: 788.375 },
+      });
+    }
+  });
+
+  test("D2 Duo tabletop, toggle on: same tuck as a bent hinge (R2 literal)", () => {
+    const hinge = {
+      orientation: "horizontal" as const,
+      bent: null as boolean | null,
+      rect: { x: 0, y: 446, width: 1350, height: 8 },
+    };
+    const input = layoutInput({
+      window: { width: 1350, height: 900 },
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      hinge,
+      splitAtFold: true,
+    });
+    const layout = deriveMirrorLayout(input);
+    expect(layout.posture).toBe("laptop");
+    const rail = deriveControlRail(railFromLayout(layout, input, { height: 44, width: 400 }));
+    expect(rail).toEqual({ kind: "tuck", rect: { x: 1294, y: 840, width: 48, height: 48 } });
+  });
+
+  test("D3 Duo tabletop, toggle off: flat, bottom rail — the rail follows the toggle", () => {
+    // Regression: the rail used to read a null crease as laptop even with the
+    // split off, tucking the controls while the layout drew no deck. The
+    // bottom band here fits a row, so flat must draw it.
+    const hinge = {
+      orientation: "horizontal" as const,
+      bent: null as boolean | null,
+      rect: { x: 0, y: 671, width: 900, height: 8 },
+    };
+    const input = layoutInput({
+      window: { width: 900, height: 1350 },
+      safeArea: { top: 0, bottom: 0, left: 0, right: 0 },
+      hinge,
+      splitAtFold: false,
+    });
+    const layout = deriveMirrorLayout(input);
+    expect(layout.posture).toBe("flat");
+    expect(layout.capsule.mode).toBe("floating");
+    const rail = deriveControlRail(railFromLayout(layout, input, { height: 56, width: 361 }));
+    expect(rail).toEqual({
+      kind: "rail",
+      slot: "bottom",
+      column: false,
+      rect: { x: 269.5, y: 1282, width: 361, height: 56 },
+    });
+    if (rail.kind !== "rail") return;
+    expect(overlap(rail.rect, fitted(layout.pictureRect))).toBe(false);
+    expect(overlap(rail.rect, dock(fitted(layout.pictureRect)))).toBe(false);
+    expectInSafeArea(rail.rect, input);
+    // And the toggle back on restores the laptop tuck on the same geometry.
+    const on = deriveMirrorLayout({ ...input, splitAtFold: true });
+    expect(on.posture).toBe("laptop");
+    expect(
+      deriveControlRail(railFromLayout(on, { ...input, splitAtFold: true }, { height: 56, width: 361 }))
+        .kind,
+    ).toBe("tuck");
+  });
+
+  test("I1/iPad agreement: portrait draws the bottom row, landscape tucks for measured bands", () => {
+    const portrait = layoutInput({
+      window: { width: 820, height: 1180 },
+      safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
+    });
+    const portraitLayout = deriveMirrorLayout(portrait);
+    expect(portraitLayout.posture).toBe("flat");
+    const portraitRail = deriveControlRail(
+      railFromLayout(portraitLayout, portrait, { height: 56, width: 560 }),
+    );
+    expect(portraitRail).toMatchObject({ kind: "rail", slot: "bottom" });
+
+    const landscape = layoutInput({
+      window: { width: 1180, height: 820 },
+      safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
+    });
+    const landscapeLayout = deriveMirrorLayout(landscape);
+    expect(landscapeLayout.posture).toBe("flat");
+    const landscapeRail = deriveControlRail(
+      railFromLayout(landscapeLayout, landscape, { height: 56, width: 560 }),
+    );
+    // No hinge, no deck: the tuck is the letterbox bands measuring too short
+    // for a row (R6), the same rule that tucks a filled phone viewport.
+    expect(landscapeRail.kind).toBe("tuck");
+    for (const pair of [
+      { layout: portraitLayout, rail: portraitRail, input: portrait },
+      { layout: landscapeLayout, rail: landscapeRail, input: landscape },
+    ] as Array<{
+      layout: ReturnType<typeof deriveMirrorLayout>;
+      rail: ReturnType<typeof deriveControlRail>;
+      input: MirrorLayoutInput;
+    }>) {
+      expect(pair.rail.rect.x).toBeGreaterThanOrEqual(pair.input.safeArea.left);
+      expect(pair.rail.rect.y).toBeGreaterThanOrEqual(pair.input.safeArea.top);
+      expect(overlap(pair.rail.rect, dock(fitted(pair.layout.pictureRect)))).toBe(false);
+    }
   });
 });
 

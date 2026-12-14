@@ -508,6 +508,14 @@ export type MirrorControlRailInput = {
   /** The gesture lane's trackpad deck: never covered. */
   readonly inputDeck?: MirrorRect | null;
   /**
+   * The stage's "Split at fold" toggle; mirrors `MirrorLayoutInput.splitAtFold`.
+   * Read only while a horizontal crease reports no angle (`bent` null): the
+   * toggle then decides laptop against flat, exactly as `deriveMirrorLayout`
+   * does. Absent keeps the old default (a null crease reads as laptop), so
+   * existing callers are unchanged.
+   */
+  readonly splitAtFold?: boolean;
+  /**
    * The tucked handle's target. Android needs 48 dp; iOS accepts 44, which is
    * what lets the handle fit a strip that 48 would overrun.
    */
@@ -610,7 +618,13 @@ export function deriveControlRail(input: MirrorControlRailInput): MirrorControlR
     (input.inputDeck == null || !intersects(topRect, input.inputDeck));
 
   // A laptop deck owns the controls; this rail is for flat and book panes.
-  const laptop = hinge !== null && hinge.orientation === "horizontal" && (hinge.bent ?? true);
+  // A null crease follows the same toggle the layout reads: with the split
+  // off the posture is flat, so the bottom/top/tuck bands decide, never the
+  // deck that does not exist.
+  const laptop =
+    hinge !== null &&
+    hinge.orientation === "horizontal" &&
+    (hinge.bent ?? input.splitAtFold ?? true);
   if (!laptop) {
     // Right column: the measured Duo-landscape shape - a vertical crease, a
     // landscape window and real column width right of it. No device name.
