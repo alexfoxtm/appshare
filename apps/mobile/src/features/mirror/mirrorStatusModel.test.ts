@@ -37,6 +37,7 @@ const base: MirrorStatusInput = {
 const fixtures: ReadonlyArray<readonly [MirrorStatusKind, MirrorStatusInput]> = [
   ["checking", { ...base, loading: true }],
   ["connecting", { ...base, connection: { phase: "connecting", macId: MAC } }],
+  ["reconnecting", { ...base, connection: { phase: "reconnecting", macId: MAC, attempt: 2 } }],
   ["waitingForShare", base],
   ["startingShare", { ...base, share: { phase: "starting", target: "screen" } }],
   [
@@ -103,6 +104,25 @@ describe("mirrorStatusModel", () => {
         waitingCause: "macLocked",
       }).title,
     ).toBe("Starting the share…");
+  });
+
+  test("a native retry reads as reconnecting with its attempt, never as a close", () => {
+    const reconnecting = mirrorStatusModel(fixture("reconnecting"));
+    expect(reconnecting.kind).toBe("reconnecting");
+    expect(reconnecting.title).toContain("Reconnecting");
+    expect(reconnecting.title).toContain("2");
+    expect(reconnecting.title).not.toContain("Waiting");
+
+    // A close that carries willRetry is the retry owner speaking, not a
+    // terminal reason: no reason line and no manual-Retry framing.
+    const willRetry = mirrorStatusModel({
+      ...base,
+      connection: { phase: "closed", macId: MAC, reason: "networkLost", willRetry: true },
+      closedReason: describeCloseReason("networkLost"),
+    });
+    expect(willRetry.kind).toBe("reconnecting");
+    expect(willRetry.title).toContain("Reconnecting");
+    expect(willRetry.title).not.toContain("Lost the connection");
   });
 
   test("never surfaces a bridge message and never leaves the pending chip behind", () => {

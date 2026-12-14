@@ -111,6 +111,14 @@ export function describeMirrorError(code: string): string {
 export const mirrorStatusCopy = {
   checking: () => m(msg("Connecting to the mirror…")),
   connecting: () => m(msg("Connecting to the Mac…")),
+  /**
+   * Native owns the retry (A7): this line states its fact, never a promise of
+   * our own. The attempt is shown only when the bridge exposes it.
+   */
+  reconnecting: (attempt?: number) =>
+    attempt === undefined
+      ? m(msg("Reconnecting…"))
+      : m(msg`Reconnecting… (attempt ${{ attempt }})`),
   waitingForShare: () => m(msg("Waiting for the Mac to share…")),
   // Qualified waiting lines restate the fixed error copy the session already
   // holds (same source strings, so no new translation keys): a waiting

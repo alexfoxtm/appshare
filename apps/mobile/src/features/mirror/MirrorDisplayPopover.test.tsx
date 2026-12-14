@@ -99,6 +99,7 @@ const native = vi.hoisted(() => ({
   requestWindowChoices: vi.fn<(options?: { page?: number }) => Promise<WindowOffer>>(),
   getHostSettings: vi.fn<() => Promise<HostSettings>>(),
   changeQuality: vi.fn<(bitrate: number | null) => Promise<QualityChange>>(),
+  connectRoute: vi.fn<() => Promise<void>>(),
   addListener: vi.fn(),
 }));
 
@@ -116,6 +117,7 @@ const captured = vi.hoisted(() => ({
 
 let live = false;
 let owner = "fixture-owner";
+let connectCalls = 0;
 const connected = () => ({
   phase: "connected",
   macId: "fixture-mac",
@@ -173,11 +175,6 @@ vi.mock("expo", () => {
       ...native,
       prepareHomeRoute: async () => owner,
       releaseRoute: async () => {},
-      connectRoute: async () => {
-        live = true;
-        emitNative("onConnectionStateChanged", connected());
-        emitNative("onSourcesChanged", await native.getSources());
-      },
       beginRouteFocus: () => "fixture-focus",
     }),
   };
@@ -431,6 +428,10 @@ type PopoverEnvironment = {
    * nothing to press there.
    */
   openDisplay?: boolean;
+  /** Initial `getConnectionState` answer; the live session when omitted. */
+  connection?: unknown;
+  /** Rejection for `connectRoute`, e.g. a superseded native refusal. */
+  connectError?: unknown;
   /** Called when the route asks to close, e.g. the recovery panel's Cancel. */
   onClose?: () => void;
 };
@@ -438,6 +439,7 @@ type PopoverEnvironment = {
 async function openPopover(options: PopoverEnvironment = {}) {
   vi.resetAllMocks();
   live = false;
+  connectCalls = 0;
   owner = "fixture-owner";
   captured.viewport = null;
   captured.capsule.onHeight = null;
@@ -449,8 +451,15 @@ async function openPopover(options: PopoverEnvironment = {}) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("expo", { getViewConfig: () => ({}) });
   native.getConnectionState.mockImplementation(async () =>
-    live ? connected() : { phase: "idle" },
+    options.connection !== undefined ? options.connection : live ? connected() : { phase: "idle" },
   );
+  native.connectRoute.mockImplementation(async () => {
+    connectCalls += 1;
+    if (options.connectError !== undefined) throw options.connectError;
+    live = true;
+    emitNative("onConnectionStateChanged", connected());
+    emitNative("onSourcesChanged", await native.getSources());
+  });
   let emit!: (sources: Sources) => void;
   let share!: (state: ShareState) => void;
   let hostSettings!: (settings: HostSettings) => void;
@@ -647,6 +656,80 @@ it("still retires the picture for a generic close from an old bridge without a M
   expect(ui.toolbars()).toHaveLength(0);
   expect(ui.button("Back")).not.toBeNull();
   expect(ui.container.textContent).not.toContain("The Mac is locked");
+});
+
+it("shows a native reconnect attempt without starting a retry of its own", async () => {
+  await using ui = await openPopover();
+  expect(connectCalls).toBe(1);
+  // The retry belongs to native; its event may carry no owner at all.
+  await act(async () =>
+    emitNative("onConnectionStateChanged", {
+      phase: "reconnecting",
+      macId: "fixture-mac",
+      attempt: 2,
+    }),
+  );
+  expect(ui.container.textContent).toContain("Reconnecting… (attempt 2)");
+  expect(ui.container.textContent).not.toContain("The Mac is busy.");
+  // No manual Retry while native owns the retry, and no second connect.
+  expect(ui.button("Retry")).toBeNull();
+  expect(connectCalls).toBe(1);
+});
+
+it("adopts an ownerless native retry instead of opening a competing connection", async () => {
+  await using ui = await openPopover({
+    openDisplay: false,
+    connection: { phase: "reconnecting", macId: "fixture-mac", attempt: 2 },
+    connectError: { code: "superseded", message: "A newer connection took its place." },
+  });
+  expect(ui.container.textContent).toContain("Reconnecting… (attempt 2)");
+  expect(ui.container.textContent).not.toContain("A newer connection took its place.");
+  expect(connectCalls).toBe(0);
+});
+
+it("shows a retrying close as reconnecting rather than a terminal reason", async () => {
+  await using ui = await openPopover();
+  await act(async () =>
+    emitNative("onConnectionStateChanged", {
+      phase: "closed",
+      macId: "fixture-mac",
+      reason: "networkLost",
+      willRetry: true,
+    }),
+  );
+  expect(ui.container.textContent).toContain("Reconnecting…");
+  expect(ui.container.textContent).not.toContain("Lost the connection to the Mac.");
+  expect(ui.button("Retry")).toBeNull();
+});
+
+it("keeps a terminal close terminal: its reason and one manual Retry, no retry claim", async () => {
+  await using ui = await openPopover();
+  await act(async () =>
+    emitNative("onConnectionStateChanged", {
+      phase: "closed",
+      macId: "fixture-mac",
+      reason: "networkLost",
+      willRetry: false,
+    }),
+  );
+  expect(ui.container.textContent).toContain("Lost the connection to the Mac.");
+  expect(ui.container.textContent).not.toContain("Reconnecting");
+  expect(ui.button("Retry")).not.toBeNull();
+});
+
+it("treats an old bridge without a retry fact as a plain close", async () => {
+  await using ui = await openPopover();
+  // An old host knows no willRetry field and never emits reconnecting.
+  await act(async () =>
+    emitNative("onConnectionStateChanged", {
+      phase: "closed",
+      macId: "fixture-mac",
+      reason: "timeout",
+    }),
+  );
+  expect(ui.container.textContent).toContain("The Mac did not answer in time.");
+  expect(ui.container.textContent).not.toContain("Reconnecting");
+  expect(ui.button("Retry")).not.toBeNull();
 });
 
 it("retires an open chooser at delivery even when React batches the revoke and reoffer", async () => {
