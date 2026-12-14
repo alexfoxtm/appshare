@@ -397,18 +397,10 @@ export function MirrorStage(props: {
   // A column too short for one chip would replace the handle with nothing:
   // keep the accessible handle instead of an unusable control surface.
   const tuckUsable = tuckColumn.height >= 48;
-  const controlsRect: MirrorRect = tucked
-    ? chrome.visible && tuckUsable
-      ? tuckColumn
-      : settledRail.rect
-    : ridesKeyboard
-      ? baseRail.rect
-      : settledRail.rect;
-  const controlsColumn = tucked
-    ? chrome.visible && tuckUsable
-    : settledRail.kind === "rail" && settledRail.column;
   // When even one chip does not fit above the handle, the handle opens the
-  // controls as a safe sheet instead of being a button without actions.
+  // controls as a safe sheet instead of being a button without actions. Below
+  // 48 pt the sheet cannot hold one target, so the handle stays the whole
+  // surface rather than an invisible button.
   const compactSheetRect: MirrorRect = {
     x: insets.left + 8,
     y: insets.top + 8,
@@ -419,15 +411,34 @@ export function MirrorStage(props: {
     ),
   };
   const drawCompactSheet = tucked && !tuckUsable && compactOpen && compactSheetRect.height >= 48;
+  // The sheet is the revealed section: it owns the controls rect while it
+  // draws, so the capsule is never squeezed into the 48 pt handle box.
+  const controlsRect: MirrorRect = drawCompactSheet
+    ? compactSheetRect
+    : tucked
+      ? chrome.visible && tuckUsable
+        ? tuckColumn
+        : settledRail.rect
+      : ridesKeyboard
+        ? baseRail.rect
+        : settledRail.rect;
+  const controlsColumn = tucked
+    ? chrome.visible && tuckUsable
+    : settledRail.kind === "rail" && settledRail.column;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the compact sheet belongs to one chrome reveal
   useEffect(() => {
     if (!chrome.visible || !tucked || tuckUsable) setCompactOpen(false);
   }, [chrome.visible, tucked, tuckUsable]);
-  // What the person actually sees at rest: the settled rail, or the revealed
-  // column. The keyboard ride only changes the animation origin, never this -
-  // the Display card must anchor to the visual position, not the origin.
-  const visualRail: MirrorRect = tucked && chrome.visible ? tuckColumn : settledRail.rect;
+  // What the person actually sees at rest: the settled rail, the revealed
+  // column or the compact sheet. The keyboard ride only changes the animation
+  // origin, never this - the Display card must anchor to the visual position,
+  // not the origin.
+  const visualRail: MirrorRect = drawCompactSheet
+    ? compactSheetRect
+    : tucked && chrome.visible
+      ? tuckColumn
+      : settledRail.rect;
   const controlsLift = ridesKeyboard;
   // A column too short for one chip would replace the handle with nothing.
   const showCapsule = drawCompactSheet || (chrome.visible && (!tucked || tuckUsable));
