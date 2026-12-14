@@ -17,10 +17,10 @@
  * width proves it fits beside the other controls and a real native
  * capability, a multi-desktop offer, an opaque ownership identity and a
  * receiver exist; the sheet keeps Spaces everywhere. Keyboard and the
- * input-mode switch are optional too: the stage passes Keyboard only while
- * remote control is active, and input mode only while a full-display grant
- * is live and this build implements the native call. The capsule never
- * fakes a control the module or the grant does not offer.
+ * input-mode switch are optional too: when the stage passes them they stay in
+ * the row, disabled while remote control is not active or a full-display grant
+ * is not live. The capsule never fakes an action the module or the grant does
+ * not offer.
  *
  * Round 3 face: the capsule is at least `MIRROR_CAPSULE_HEIGHT` tall and grows
  * with its content, wrapping chips to a second row before any label clips at
