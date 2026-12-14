@@ -57,23 +57,11 @@ import { MOBILE_SHAPE } from "../../lib/designTokens";
 import { AppText } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
-import { ListToggleRow } from "../../components/ui/ListToggleRow";
 import { OverlayPortal } from "../../components/ui/OverlayPortal";
 import { RowPressable } from "../../components/ui/RowPressable";
 import { Sheet } from "../../components/ui/Sheet";
-import type {
-  HostSettings,
-  Sources,
-  Spaces,
-  WindowOffer,
-} from "../../../modules/appshare-mirror/src/index.ts";
-import { describeControlLabel } from "./mirrorCopy";
-import type { MirrorControlLabel } from "./mirrorControlLabel";
+import type { Sources, WindowOffer } from "../../../modules/appshare-mirror/src/index.ts";
 import { flattenOfferPages, isOfferActionable, type WindowOfferPage } from "./mirrorOffers.ts";
-import { MirrorKeyRow } from "./MirrorKeyRow";
-import { MirrorQualitySection } from "./MirrorQualitySection";
-import { MirrorSpacesRow } from "./MirrorSpacesRow";
-import type { MirrorSpaceAdmission, MirrorSpaceRequest } from "./mirrorSpaces.ts";
 import { canRestoreChooserFocus } from "./popoverDismiss.ts";
 
 /** Icon-only controls keep a 44 pt / 48 dp target (the capsule's rule). */
@@ -82,12 +70,6 @@ const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w
 export function MirrorDisplayPopover(props: {
   readonly cardStyle: ViewStyle;
   readonly sources: Sources;
-  /**
-   * The session's honest input label for the shared picture, or null before
-   * one is shared. It only restates the Mac's grant and readiness; the card
-   * offers no control action of its own.
-   */
-  readonly controlLabel: MirrorControlLabel | null;
   readonly windowEpoch: number;
   readonly getWindowEpoch: () => number;
   readonly currentDisplayId?: string;
@@ -99,9 +81,6 @@ export function MirrorDisplayPopover(props: {
   readonly rememberedDisplayId?: string;
   readonly currentWindowLabel: string | null;
   readonly unavailableNotice: string | null;
-  readonly showSplitToggle: boolean;
-  readonly splitAtFold: boolean;
-  readonly onSplitChange: (value: boolean) => void;
   /** While an action is in flight the rows refuse new taps (no stacking). */
   readonly disabled: boolean;
   /**
@@ -111,38 +90,6 @@ export function MirrorDisplayPopover(props: {
    * and a superseded `ready` row must not stay tappable.
    */
   readonly liveOffer?: WindowOffer;
-  /**
-   * The host's Spaces offer for the shown display and the native capability
-   * to select one. Both are optional: an older native build sends neither,
-   * and the row then stays absent rather than disabled or guessed.
-   */
-  readonly spaces?: Spaces;
-  readonly canSelectSpaces?: boolean;
-  /** Opaque native ownership identity; never the control grant itself. */
-  readonly spacesOwnership?: string;
-  /**
-   * Stream quality, from the Mac's own host settings. Absent on a native
-   * build without them; the section is also absent until the Mac sends one.
-   */
-  readonly quality?: {
-    readonly settings: HostSettings | null;
-    readonly busy: boolean;
-    readonly note: string | null;
-    readonly change: (bitrate: number | null) => Promise<void>;
-  };
-  /** Owner-bound handoff for a captured selection; no input is sent here. */
-  readonly onSelectSpace?: (
-    request: MirrorSpaceRequest,
-  ) => MirrorSpaceAdmission | Promise<MirrorSpaceAdmission>;
-  /**
-   * The compact key row, present only while a control grant is active and
-   * this build can send HID taps. Absent hides the whole section; a press
-   * never asks the Mac for control.
-   */
-  readonly keys?: {
-    readonly disabled: boolean;
-    readonly onPress: (usage: number) => void;
-  };
   readonly onShareScreen: (displayId?: string, label?: string) => void;
   readonly onRequestWindow: (() => void) | null;
   readonly onShareWindowId: (windowId: number) => void;
@@ -382,9 +329,6 @@ export function MirrorDisplayPopover(props: {
               <SymbolView name="xmark" size={18} tintColorClassName="accent-foreground" />
             </Pressable>
           </View>
-          {/* A label, not an affordance: it names the Mac's actual grant and
-              the known reason for a view-only picture, and has no press. */}
-          {props.controlLabel !== null ? <ControlAccessLabel label={props.controlLabel} /> : null}
         </View>
         <ScrollView
           ref={scrollRef}
@@ -570,40 +514,6 @@ export function MirrorDisplayPopover(props: {
                   )}
                 </View>
               ) : null}
-
-              <MirrorQualitySection
-                settings={props.quality?.settings ?? null}
-                busy={props.quality?.busy ?? false}
-                disabled={props.disabled}
-                note={props.quality?.note ?? null}
-                onChange={(bitrate) => void props.quality?.change(bitrate)}
-              />
-
-              <MirrorSpacesRow
-                spaces={props.spaces}
-                canSelect={props.canSelectSpaces}
-                ownership={props.spacesOwnership}
-                onSelect={props.onSelectSpace}
-                availableWidth={rowWidth}
-              />
-
-              {props.keys ? (
-                <View className="gap-2">
-                  <AppText className="px-2 text-xs font-t3-bold uppercase text-foreground-muted">
-                    {gt`Keys`}
-                  </AppText>
-                  <MirrorKeyRow disabled={props.keys.disabled} onPress={props.keys.onPress} />
-                </View>
-              ) : null}
-
-              {props.showSplitToggle ? (
-                <ListToggleRow
-                  label="Split at fold"
-                  description="Put the picture above the crease while the hinge reports no angle."
-                  value={props.splitAtFold}
-                  onValueChange={props.onSplitChange}
-                />
-              ) : null}
             </View>
           )}
         </ScrollView>
@@ -624,39 +534,6 @@ export function MirrorDisplayPopover(props: {
         />
       ) : null}
     </OverlayPortal>
-  );
-}
-
-/**
- * The input label: one short line, filled only for an active grant. It is
- * plain text for assistive tech too - no button role and no press handler,
- * so it can never read as something that grants or asks for control.
- */
-function ControlAccessLabel(props: { readonly label: MirrorControlLabel }) {
-  const text = describeControlLabel(props.label);
-  const active = props.label.mode === "control";
-  return (
-    <View className="flex-row pb-1">
-      <View
-        accessible
-        accessibilityRole="text"
-        accessibilityLabel={text}
-        className={[
-          "max-w-full flex-row items-center self-start rounded-full px-2.5 py-1",
-          active ? "bg-primary" : "bg-secondary",
-        ].join(" ")}
-      >
-        <AppText
-          numberOfLines={2}
-          className={[
-            "shrink text-xs font-t3-bold",
-            active ? "text-primary-foreground" : "text-secondary-foreground",
-          ].join(" ")}
-        >
-          {text}
-        </AppText>
-      </View>
-    </View>
   );
 }
 

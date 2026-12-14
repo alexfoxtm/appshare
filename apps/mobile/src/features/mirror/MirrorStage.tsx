@@ -90,7 +90,7 @@ import {
   MirrorKeyStrip,
   MirrorTopBar,
 } from "./MirrorChromeSurface";
-import { MirrorOverflowMenu } from "./MirrorOverflowMenu";
+import { MirrorOverflowMenu, type MirrorMenuPage } from "./MirrorOverflowMenu";
 import { MirrorSpacesRow } from "./MirrorSpacesRow";
 import {
   capsuleSpacesModel,
@@ -248,6 +248,8 @@ export function MirrorStage(props: {
   /** The anchored help sheet and overflow menu; never centered. */
   const [helpOpen, setHelpOpen] = useState(false);
   const [overflowOpen, setOverflowOpen] = useState(false);
+  /** The overflow's open submenu page, owned here so hardware Back pops it. */
+  const [menuPage, setMenuPage] = useState<MirrorMenuPage>("root");
   /** The standalone keys strip, toggled from the overflow menu. */
   const [keysOpen, setKeysOpen] = useState(false);
 
@@ -932,6 +934,25 @@ export function MirrorStage(props: {
     return () => subscription.remove();
   }, [popoverOpen, showChrome, props.isRouteActive, closePopover]);
 
+  // Android hardware Back pops one overflow submenu level before closing the
+  // anchored surface, and closes the help sheet first.
+  useEffect(() => {
+    if (!overflowOpen && !helpOpen) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (helpOpen) {
+        setHelpOpen(false);
+        return true;
+      }
+      if (menuPage !== "root") {
+        setMenuPage("root");
+        return true;
+      }
+      setOverflowOpen(false);
+      return true;
+    });
+    return () => subscription.remove();
+  }, [overflowOpen, helpOpen, menuPage]);
+
   const interact = () => {
     dispatchChrome({ event: { type: "interact" }, env: chromeEnvRef.current, now: Date.now() });
   };
@@ -1233,7 +1254,10 @@ export function MirrorStage(props: {
               onOpenDisplay={onOpenDisplay}
               onDisconnect={disconnectFromExit}
               onHelp={() => setHelpOpen(true)}
-              onOverflow={() => setOverflowOpen(true)}
+              onOverflow={() => {
+                setMenuPage("root");
+                setOverflowOpen(true);
+              }}
               helpVisible={railChrome.duoRail.height >= 280}
               keyboard={keyboardControl ?? null}
             />
@@ -1246,7 +1270,10 @@ export function MirrorStage(props: {
               onOpenDisplay={onOpenDisplay}
               onDisconnect={disconnectFromExit}
               onHelp={() => setHelpOpen(true)}
-              onOverflow={() => setOverflowOpen(true)}
+              onOverflow={() => {
+                setMenuPage("root");
+                setOverflowOpen(true);
+              }}
               helpVisible={width >= 360}
               keyboard={railChrome.keyboardInTopBar ? (keyboardControl ?? null) : null}
             />
@@ -1292,63 +1319,75 @@ export function MirrorStage(props: {
         ) : null}
 
         {overflowOpen ? (
-          <MirrorOverflowMenu
-            rect={overflowRect}
-            onClose={() => setOverflowOpen(false)}
-            display={{ name: displayName, onOpen: onOpenDisplay }}
-            input={
-              inputModeControl
-                ? {
-                    mode: inputModeControl.mode,
-                    enabled: !inputModeControl.disabled,
-                    onChange: inputModeControl.onSelect,
-                  }
-                : undefined
-            }
-            scaling={{
-              mode: zoom.mode,
-              fitLabel: zoom.fitLabel,
-              fillDisabled: !zoom.fillAvailable,
-              enabled: zoom.available,
-              onSelect: selectZoomMode,
-              onReset: zoom.scale > 1 ? () => void zoom.run("fit") : undefined,
-            }}
-            quality={{
-              settings: session.quality.settings,
-              busy: session.quality.busy,
-              disabled: session.acting || session.disconnecting,
-              note: session.quality.note,
-              onChange: session.quality.change,
-            }}
-            frameRate={{
-              value: mirrorFrameRate,
-              disabled: session.share?.phase === "sharing" && session.share.target === "window",
-              onChange: setMirrorFrameRate,
-            }}
-            keys={{
-              open: keysOpen || keyboardVisible,
-              available: keyControl !== null,
-              onToggle: () => setKeysOpen((open) => !open),
-            }}
-            spaces={
-              capsuleSpacesControl
-                ? {
-                    value: `${capsuleSpacesControl.current} / ${capsuleSpacesControl.count}`,
-                    row: (
-                      <MirrorSpacesRow
-                        spaces={session.sources.screen.spaces}
-                        canSelect={session.sources.screen.canSelectSpaces}
-                        ownership={spacesOwnership}
-                        onSelect={props.onSelectSpace}
-                        availableWidth={Math.max(0, menuWidth - 24)}
-                      />
-                    ),
-                  }
-                : null
-            }
-            split={showSplitToggle ? { value: splitAtFold, onChange: setSplitAtFold } : null}
-            help={() => setHelpOpen(true)}
-          />
+          <>
+            {/* Sighted taps dismiss; Back pops one submenu level first. */}
+            <Pressable
+              testID="mirror-menu-scrim"
+              accessibilityRole="button"
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              onPress={() => setOverflowOpen(false)}
+              style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
+            />
+            <MirrorOverflowMenu
+              rect={overflowRect}
+              page={menuPage}
+              onPage={setMenuPage}
+              onClose={() => setOverflowOpen(false)}
+              display={{ name: displayName, onOpen: onOpenDisplay }}
+              input={
+                inputModeControl
+                  ? {
+                      mode: inputModeControl.mode,
+                      enabled: !inputModeControl.disabled,
+                      onChange: inputModeControl.onSelect,
+                    }
+                  : undefined
+              }
+              scaling={{
+                mode: zoom.mode,
+                fitLabel: zoom.fitLabel,
+                fillDisabled: !zoom.fillAvailable,
+                enabled: zoom.available,
+                onSelect: selectZoomMode,
+                onReset: zoom.scale > 1 ? () => void zoom.run("fit") : undefined,
+              }}
+              quality={{
+                settings: session.quality.settings,
+                busy: session.quality.busy,
+                disabled: session.acting || session.disconnecting,
+                note: session.quality.note,
+                onChange: session.quality.change,
+              }}
+              frameRate={{
+                value: mirrorFrameRate,
+                disabled: session.share?.phase === "sharing" && session.share.target === "window",
+                onChange: setMirrorFrameRate,
+              }}
+              keys={{
+                open: keysOpen || keyboardVisible,
+                available: keyControl !== null,
+                onToggle: () => setKeysOpen((open) => !open),
+              }}
+              spaces={
+                capsuleSpacesControl
+                  ? {
+                      value: `${capsuleSpacesControl.current} / ${capsuleSpacesControl.count}`,
+                      row: (
+                        <MirrorSpacesRow
+                          canSelect={session.sources.screen.canSelectSpaces}
+                          ownership={spacesOwnership}
+                          onSelect={props.onSelectSpace}
+                          availableWidth={Math.max(0, menuWidth - 24)}
+                        />
+                      ),
+                    }
+                  : null
+              }
+              split={showSplitToggle ? { value: splitAtFold, onChange: setSplitAtFold } : null}
+              help={() => setHelpOpen(true)}
+            />
+          </>
         ) : null}
 
         {bannerText !== null && railChrome.banner !== null ? (
@@ -1418,16 +1457,12 @@ export function MirrorStage(props: {
               key={opening.id}
               cardStyle={popoverCardStyle}
               sources={session.sources}
-              controlLabel={session.control.label}
               windowEpoch={session.windowEpoch}
               getWindowEpoch={session.getWindowEpoch}
               currentDisplayId={session.shownScreen?.id}
               rememberedDisplayId={props.rememberedDisplayId}
               currentWindowLabel={currentWindowLabel}
               unavailableNotice={session.unavailableNotice}
-              showSplitToggle={showSplitToggle}
-              splitAtFold={splitAtFold}
-              onSplitChange={setSplitAtFold}
               disabled={
                 session.acting ||
                 session.disconnecting ||
@@ -1436,12 +1471,6 @@ export function MirrorStage(props: {
                 session.control.phase === "stopping"
               }
               liveOffer={session.sources.window.offer}
-              spaces={session.sources.screen.spaces}
-              canSelectSpaces={canSelectSpaces && !session.acting && !session.disconnecting}
-              spacesOwnership={spacesOwnership}
-              onSelectSpace={props.onSelectSpace}
-              keys={keyRow}
-              quality={session.quality}
               onShareScreen={(displayId, label) => {
                 if (session.acting || session.disconnecting) return;
                 if (!canDispatch()) return;

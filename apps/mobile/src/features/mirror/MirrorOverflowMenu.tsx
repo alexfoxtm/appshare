@@ -10,7 +10,7 @@
  */
 
 import { useGT } from "gt-react-native";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { View } from "react-native";
 
 import type { HostSettings, MirrorInputMode } from "../../../modules/appshare-mirror/src/index.ts";
@@ -23,6 +23,9 @@ export type MirrorMenuPage = "root" | "input" | "scaling" | "quality" | "spaces"
 
 export function MirrorOverflowMenu(props: {
   readonly rect: MirrorRect;
+  /** The open submenu page; the stage owns it so hardware Back can pop it. */
+  readonly page: MirrorMenuPage;
+  readonly onPage: (page: MirrorMenuPage) => void;
   readonly onClose: () => void;
   readonly display: { readonly name: string; readonly onOpen: () => void };
   readonly input?: {
@@ -60,7 +63,8 @@ export function MirrorOverflowMenu(props: {
   readonly help?: (() => void) | null;
 }) {
   const gt = useGT();
-  const [page, setPage] = useState<MirrorMenuPage>("root");
+  const setPage = props.onPage;
+  const page = props.page;
   const titles: Record<MirrorMenuPage, string> = {
     root: "",
     input: gt`Input`,

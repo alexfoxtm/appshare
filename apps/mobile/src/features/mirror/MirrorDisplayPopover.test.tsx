@@ -44,8 +44,6 @@ const environment = vi.hoisted(() => ({
   insets: { top: 0, left: 0, right: 0, bottom: 0 },
   /** The gesture lane's trackpad deck rect; null is no deck. */
   inputDeck: null as MirrorRect | null,
-  /** The measured device class the chrome resolves from. */
-  deviceType: "phone" as "phone" | "duo-folded" | "duo-unfolded" | "pad",
   posture: null as {
     orientation: "horizontal" | "vertical";
     bent: boolean | null;
@@ -123,6 +121,8 @@ const captured = vi.hoisted(() => ({
   announce: vi.fn(),
   measure: vi.fn<(callback: (x: number, y: number, w: number, h: number) => void) => void>(),
   viewport: null as ((viewport: Viewport) => void) | null,
+  /** Live Android hardware-Back listeners, newest last. */
+  back: [] as Array<() => boolean>,
   capsule: { onHeight: null as ((height: number) => void) | null },
 }));
 
@@ -257,7 +257,17 @@ vi.mock("react-native", () => {
       announceForAccessibility: captured.announce,
     },
     AppState: { addEventListener: () => ({ remove() {} }) },
-    BackHandler: { addEventListener: () => ({ remove() {} }) },
+    BackHandler: {
+      addEventListener: (_event: string, handler: () => boolean) => {
+        captured.back.push(handler);
+        return {
+          remove: () => {
+            const index = captured.back.indexOf(handler);
+            if (index >= 0) captured.back.splice(index, 1);
+          },
+        };
+      },
+    },
     useWindowDimensions: () => ({ ...environment.window, fontScale: 1 }),
     Pressable: ({
       accessibilityHint,
@@ -388,9 +398,6 @@ vi.mock("./useMirrorKeyboard", () => ({
 }));
 vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
 vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => environment.posture }));
-vi.mock("../../native/native-layout-metrics", () => ({
-  useDeviceType: () => environment.deviceType,
-}));
 vi.mock("./MirrorControlCapsule", async () => {
   const actual =
     await vi.importActual<typeof import("./MirrorControlCapsule")>("./MirrorControlCapsule");
@@ -461,8 +468,6 @@ type PopoverEnvironment = {
   posture?: (typeof environment)["posture"];
   /** The gesture lane's trackpad deck rect; absent mounts no deck. */
   inputDeck?: MirrorRect;
-  /** The measured device class; the Duo is the only right-rail class. */
-  deviceType?: "phone" | "duo-folded" | "duo-unfolded" | "pad";
   /**
    * Whether the helper presses the Display chip after mount (the default).
    * A pane with no room for a chip draws only the handle, so there is
@@ -490,7 +495,6 @@ async function openPopover(options: PopoverEnvironment = {}) {
   environment.window = options.window ?? { width: 390, height: 844 };
   environment.insets = options.insets ?? { top: 0, left: 0, right: 0, bottom: 0 };
   environment.inputDeck = options.inputDeck ?? null;
-  environment.deviceType = options.deviceType ?? "phone";
   environment.posture = options.posture ?? null;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("expo", { getViewConfig: () => ({}) });
@@ -1319,7 +1323,6 @@ it("keeps the Duo picture on the far screen from the right rail", async () => {
   await using ui = await openPopover({
     window: { width: 900, height: 1350 },
     insets: { top: 32, bottom: 20, left: 0, right: 0 },
-    deviceType: "duo-unfolded",
     posture: {
       orientation: "vertical",
       bent: true,
@@ -1699,7 +1702,6 @@ it("keeps the key strip and the Display card above the software keyboard", async
 it("keeps one item set on the Duo rail in book posture", async () => {
   await using ui = await openPopover({
     openDisplay: false,
-    deviceType: "duo-unfolded",
     window: { width: 673, height: 841 },
     insets: { top: 32, bottom: 20, left: 0, right: 0 },
     posture: {
@@ -1877,60 +1879,61 @@ it("runs Fit and Fill from the Scaling menu on the mounted picture", async () =>
   expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("true");
 });
 
+it("pops the overflow with Android Back before closing it", async () => {
+  await using ui = await openPopover({ openDisplay: false });
+  await ui.press("More options");
+  await ui.press("Scaling");
+  expect(ui.button("Fill screen")).not.toBeNull();
+  // Back pops the submenu to the root...
+  await act(async () => {
+    captured.back.at(-1)!();
+  });
+  expect(ui.button("Fill screen")).toBeNull();
+  expect(ui.button("Display")).not.toBeNull();
+  // ...then closes the anchored surface.
+  await act(async () => {
+    captured.back.at(-1)!();
+  });
+  expect(ui.container.querySelector('[role="menu"]')).toBeNull();
+});
+
 it("draws one item set in every chrome grammar", async () => {
-  const vectors: Array<{
-    name: string;
-    deviceType: (typeof environment)["deviceType"];
-    posture: (typeof environment)["posture"];
-    window: { width: number; height: number };
-    insets: { top: number; bottom: number; left: number; right: number };
-  }> = [
-    {
-      name: "galaxy",
-      deviceType: "phone",
-      posture: null,
-      window: { width: 673, height: 841 },
-      insets: { top: 32, bottom: 20, left: 0, right: 0 },
-    },
-    {
-      name: "ipad",
-      deviceType: "pad",
-      posture: null,
-      window: { width: 820, height: 1180 },
-      insets: { top: 24, bottom: 20, left: 0, right: 0 },
-    },
-    {
-      name: "duo",
-      deviceType: "duo-unfolded",
-      posture: {
-        orientation: "vertical",
-        bent: true,
-        rect: { x: 446, y: 0, width: 8, height: 1350 },
-      } as (typeof environment)["posture"],
-      window: { width: 900, height: 1350 },
-      insets: { top: 32, bottom: 20, left: 0, right: 0 },
-    },
-  ];
-  for (const vector of vectors) {
-    await using ui = await openPopover({
-      window: vector.window,
-      insets: vector.insets,
-      deviceType: vector.deviceType,
-      posture: vector.posture,
-    });
-    await act(async () => ui.emit(screens));
-    await ui.press("Studio");
-    await ui.press("Close display options");
-    await act(async () => ui.share(sharing));
-    await act(async () => ui.emitViewport(viewport));
-    // Every grammar carries the same actions, whatever their shape.
+  // The grammar is measured from platform + hinge, never passed in. A flat
+  // window is the top bar everywhere; a vertical division is the Duo right
+  // rail on iOS only. Android must never dock the right rail.
+  const insets = { top: 32, bottom: 20, left: 0, right: 0 };
+  let flatRect = { x: 0, y: 0, width: 0, height: 0 };
+  {
+    await using flat = await openPopover({ window: { width: 900, height: 1350 }, insets });
+    flatRect = chromeRect(flat.controls()!);
     for (const label of ["Disconnect", "Open display options", "More options"]) {
-      expect(ui.button(label), `${vector.name} ${label}`).not.toBeNull();
+      expect(flat.button(label), `flat ${label}`).not.toBeNull();
     }
-    expect(ui.button("Show keyboard"), vector.name).not.toBeNull();
-    // The Fit/Fill switch is never a bar chip.
-    expect(ui.button("Fit screen"), vector.name).toBeNull();
   }
+  await using vertical = await openPopover({
+    window: { width: 900, height: 1350 },
+    insets,
+    posture: {
+      orientation: "vertical",
+      bent: true,
+      rect: { x: 446, y: 0, width: 8, height: 1350 },
+    },
+  });
+  const verticalRect = chromeRect(vertical.controls()!);
+  if (isAndroid) {
+    // Android is always the Galaxy grammar: the crease never docks a rail.
+    expect(verticalRect).toEqual(flatRect);
+  } else {
+    // iOS with a vertical division is the Duo: a 56 pt rail on the right.
+    expect(verticalRect).not.toEqual(flatRect);
+    expect(verticalRect.width).toBe(56);
+    expect(verticalRect.x).toBeGreaterThan(flatRect.x);
+  }
+  // The same actions exist in both grammars.
+  for (const label of ["Disconnect", "Open display options", "More options"]) {
+    expect(vertical.button(label), `vertical ${label}`).not.toBeNull();
+  }
+  expect(vertical.button("Fit screen")).toBeNull();
 });
 
 it("draws the key strip disabled until control is active", async () => {
@@ -1950,31 +1953,37 @@ it("draws the key strip disabled until control is active", async () => {
   }
 });
 
-it("sends each key row usage through the HID key path and never asks for control", async () => {
-  await using ui = await openPopover();
-  await startSharedControl(ui);
-  await ui.press("Open display options");
-  const usages: Record<string, number> = {
-    "Escape key": 41,
-    "Tab key": 43,
-    "Arrow left key": 80,
-    "Arrow down key": 81,
-    "Arrow up key": 82,
-    "Arrow right key": 79,
-    "Return key": 40,
-  };
-  for (const [label, usage] of Object.entries(usages)) {
-    await ui.press(label);
-    expect(native.sendRouteKey).toHaveBeenLastCalledWith(
-      "fixture-owner",
-      "fixture-focus",
-      usage,
-      activeControl.screen.controlRevision,
-    );
+it("sends each key strip usage through the HID key path and never asks for control", async () => {
+  keyboard.visible = true;
+  keyboard.height = 300;
+  try {
+    await using ui = await openPopover();
+    await startSharedControl(ui);
+    const usages: Record<string, number> = {
+      "Escape key": 41,
+      "Tab key": 43,
+      "Arrow left key": 80,
+      "Arrow down key": 81,
+      "Arrow up key": 82,
+      "Arrow right key": 79,
+      "Return key": 40,
+    };
+    for (const [label, usage] of Object.entries(usages)) {
+      await ui.press(label);
+      expect(native.sendRouteKey).toHaveBeenLastCalledWith(
+        "fixture-owner",
+        "fixture-focus",
+        usage,
+        activeControl.screen.controlRevision,
+      );
+    }
+    expect(native.sendRouteKey).toHaveBeenCalledTimes(7);
+    // Keys are input only: no control or permission ask rides a press.
+    expect(native.requestRouteControl).not.toHaveBeenCalled();
+  } finally {
+    keyboard.visible = false;
+    keyboard.height = 0;
   }
-  expect(native.sendRouteKey).toHaveBeenCalledTimes(7);
-  // Keys are input only: no control or permission ask rides a press.
-  expect(native.requestRouteControl).not.toHaveBeenCalled();
 });
 
 it("draws the real bar with Keyboard, help and Stop reachable", async () => {
@@ -2060,9 +2069,13 @@ it("keeps the ultra-short case explicit: one Keyboard in the top bar, no strip",
   }
 });
 
-it("shows the Mac's quality and sends one preset over the same session", async () => {
-  await using ui = await openPopover();
+it("shows the Mac's quality in the menu and sends one preset over the same session", async () => {
+  await using ui = await openPopover({ openDisplay: false });
   await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
+  // The Quality section lives in the anchored overflow, not the Display picker.
+  expect(ui.card()).toBeNull();
+  await ui.press("More options");
+  await ui.press("Quality");
   const auto = ui.button("Auto. The Mac's quality now: Balanced · 15 Mbps");
   expect(auto).not.toBeNull();
   expect(auto!.getAttribute("aria-selected")).toBe("true");
@@ -2077,22 +2090,26 @@ it("shows the Mac's quality and sends one preset over the same session", async (
 });
 
 it("keeps a refused preset unselected and says which one the Mac kept", async () => {
-  await using ui = await openPopover();
+  await using ui = await openPopover({ openDisplay: false });
   await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
   native.changeQuality.mockResolvedValueOnce({
     requested: 150_000_000,
     applied: false,
     settings: hostSettingsState(15_000_000),
   });
+  await ui.press("More options");
+  await ui.press("Quality");
   await ui.press("Extreme, 150 Mbps");
   expect(ui.button("Auto. The Mac's quality now: Balanced · 15 Mbps")).not.toBeNull();
   expect(ui.button("Extreme, 150 Mbps")!.getAttribute("aria-selected")).toBe("false");
-  expect(ui.card()!.textContent).toContain("The Mac kept Balanced; Extreme is not supported.");
+  expect(ui.container.textContent).toContain("The Mac kept Balanced; Extreme is not supported.");
 });
 
-it("keeps the quality section across a display change without touching the session", async () => {
-  await using ui = await openPopover();
+it("keeps the quality page across a display change without touching the session", async () => {
+  await using ui = await openPopover({ openDisplay: false });
   await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
+  await ui.press("More options");
+  await ui.press("Quality");
   await act(async () => ui.emit(screens));
   expect(ui.button("Auto. The Mac's quality now: Balanced · 15 Mbps")).not.toBeNull();
   expect(native.changeQuality).not.toHaveBeenCalled();
@@ -2100,17 +2117,21 @@ it("keeps the quality section across a display change without touching the sessi
 });
 
 it("lays every quality row out on a book-fold pane, on one side of the crease", async () => {
-  await using ui = await openPopover();
-  // openPopover starts from a clean environment; the fold is applied like the
-  // candidate's own book-crease test: set it, then rerender.
+  await using ui = await openPopover({
+    openDisplay: false,
+    window: { width: 673, height: 841 },
+    insets: { top: 32, bottom: 20, left: 0, right: 0 },
+  });
   environment.posture = {
     orientation: "vertical",
     bent: true,
-    rect: { x: 315, y: 0, width: 8, height: 844 },
+    rect: { x: 336, y: 0, width: 8, height: 841 },
   };
   await ui.rerender();
   try {
     await act(async () => ui.emitHostSettings(hostSettingsState(15_000_000)));
+    await ui.press("More options");
+    await ui.press("Quality");
     for (const label of [
       "Auto. The Mac's quality now: Balanced · 15 Mbps",
       "Low, 4 Mbps",
@@ -2123,98 +2144,39 @@ it("lays every quality row out on a book-fold pane, on one side of the crease", 
     ]) {
       expect(ui.button(label), label).not.toBeNull();
     }
-    const card = ui.card()!;
-    const x = Number.parseFloat(card.style.left || "0");
-    const width = Number.parseFloat(card.style.width || "0");
+    const menu = ui.container.querySelector<HTMLElement>('[role="menu"]')!;
+    const x = Number.parseFloat(menu.style.left || "0");
+    const width = Number.parseFloat(menu.style.width || "0");
     expect(width).toBeGreaterThan(0);
-    expect(x + width <= 315 || x >= 323).toBe(true);
+    // The Duo menu opens left of the rail, wholly on the right screen.
+    expect(x).toBeGreaterThanOrEqual(343);
   } finally {
     environment.posture = null;
   }
 });
 
-/** A valid control revision per presentation, as the native side mints them. */
-const controlRevision = (digit: number) =>
-  `${String(digit).repeat(8)}-${String(digit).repeat(4)}-4${String(digit).repeat(3)}-8${String(digit).repeat(3)}-${String(digit).repeat(12)}`;
-
-const sharingStartedDisplay = { ...sharing, displayId: "a" } as const;
-
-const controlled = (consent: "available" | "active", revision: string): Sources => ({
-  ...screens,
-  window: { offered: false },
-  siblings: [],
-  screen: {
-    ...screens.screen,
-    canControl: true,
-    controlState: consent,
-    controlRevision: revision,
-    ...(consent === "active" ? { controlKeyboard: false } : {}),
-  },
-});
-
-/** The one input label drawn in the Display card, by its accessibility name. */
-const controlBadge = (ui: Awaited<ReturnType<typeof openPopover>>) =>
-  ui.card()?.querySelector('[role="text"]')?.getAttribute("aria-label") ?? null;
-
-it("labels a view-only picture with the known reason and never asks for control", async () => {
+it("never offers a Control or View choice on the Display picker", async () => {
   await using ui = await openPopover();
-  await act(async () => ui.emit(screens));
-  await ui.press("Studio");
-  await ui.press("Close display options");
-  await act(async () => ui.share(sharing));
-  await act(async () => ui.emit(screens));
-  await ui.press("Open display options");
-  expect(controlBadge(ui)).toBe("View only · The Mac isn’t allowing control");
-  expect(native.requestRouteControl).not.toHaveBeenCalled();
-});
-
-it("labels Control on an active grant and keeps the one ask", async () => {
-  await using ui = await openPopover();
-  await act(async () => ui.emit(screens));
-  await ui.press("Studio");
-  await ui.press("Close display options");
-  await act(async () => ui.share(sharingStartedDisplay));
-  const revision = controlRevision(1);
-  // The Mac offers input: the explicit open asks exactly once.
-  await act(async () => ui.emit(controlled("available", revision)));
-  expect(native.requestRouteControl).toHaveBeenCalledTimes(1);
-  await act(async () => ui.emit(controlled("active", revision)));
-  await ui.press("Open display options");
-  expect(controlBadge(ui)).toBe("Control");
-  expect(native.requestRouteControl).toHaveBeenCalledTimes(1);
-});
-
-it("drops Control to View only when the grant is revoked, without a second ask", async () => {
-  await using ui = await openPopover();
-  await act(async () => ui.emit(screens));
-  await ui.press("Studio");
-  await ui.press("Close display options");
-  await act(async () => ui.share(sharingStartedDisplay));
-  await act(async () => ui.emit(controlled("available", controlRevision(1))));
-  await act(async () => ui.emit(controlled("active", controlRevision(1))));
-  // The Mac revokes the grant and offers input again under a new revision.
-  await act(async () => ui.emit(controlled("available", controlRevision(2))));
-  await ui.press("Open display options");
-  expect(controlBadge(ui)).toBe("View only");
-  expect(native.requestRouteControl).toHaveBeenCalledTimes(1);
-});
-
-it("labels a window share View only and asks for no control", async () => {
-  await using ui = await openPopover();
-  await act(async () => ui.emit(macOffer));
-  const frame = Promise.withResolvers<void>();
-  native.shareRoute.mockReturnValueOnce(frame.promise);
-  await ui.press(requestWindow);
-  await act(async () => {
-    ui.emit(pending);
-    ui.share({ phase: "starting", target: "window" });
-  });
-  await act(async () => ui.emit(choiceOffer));
-  await ui.press("Fixture, Draft");
-  native.getShareState.mockResolvedValue(approved);
-  await act(async () => ui.share(approved));
-  await act(async () => frame.resolve());
-  await ui.press("Open display options");
-  expect(controlBadge(ui)).toBe("View only · Window share");
-  expect(native.requestRouteControl).not.toHaveBeenCalled();
+  // No badge, no toggle, no view-only copy in any grant state (the spec
+  // removed the Control/View UI; the Mac authorizes silently).
+  const badge = () => ui.card()?.querySelector('[role="text"]')?.getAttribute("aria-label") ?? null;
+  expect(badge()).toBeNull();
+  expect(ui.button("Control")).toBeNull();
+  await act(async () =>
+    ui.emit({
+      ...screens,
+      window: { offered: false },
+      siblings: [],
+      screen: {
+        ...screens.screen,
+        canControl: true,
+        controlState: "active",
+        controlRevision: "11111111-1111-4111-8111-111111111111",
+        controlKeyboard: false,
+      },
+    }),
+  );
+  expect(badge()).toBeNull();
+  expect(ui.button("Control")).toBeNull();
+  expect(ui.card()?.textContent ?? "").not.toContain("View only");
 });
