@@ -2,7 +2,7 @@ import { RegistryContext } from "@effect/atom-react";
 import { NavigationContainer, useNavigationContainerRef } from "@react-navigation/native";
 import { requireNativeView } from "expo";
 import * as SplashScreen from "expo-splash-screen";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { StatusBar, type ViewProps } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
@@ -16,6 +16,11 @@ import {
   useAppearancePreferences,
 } from "./features/settings/appearance/AppearancePreferencesProvider";
 import { I18nProvider } from "./i18n/I18nProvider";
+import {
+  INITIAL_ORIENTATION_STATE,
+  encodeOrientationSnapshot,
+  resolveOrientation,
+} from "./lib/orientationPolicy";
 import { useMobileNavigationTheme } from "./lib/useMobileNavigationTheme";
 import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
 import { RootStack, type RootStackParamList } from "./Stack";
@@ -45,17 +50,12 @@ function AppContent() {
   const { themeAppearance } = useAppearancePreferences();
   const navigationTheme = useMobileNavigationTheme();
   const navigation = useNavigationContainerRef<RootStackParamList>();
-  const revision = useRef(0);
-  const mirrorTransition = useRef(false);
-  const [orientation, setOrientation] = useState({ revision: 0, key: "" });
+  const [orientation, setOrientation] = useState(INITIAL_ORIENTATION_STATE);
   const reconcileOrientation = (settled = false) => {
     if (!navigation.isReady()) return;
     const route = navigation.getCurrentRoute();
-    const key = route?.name === "Mirror" || route?.name === "HomeTerminal" ? route.key : "";
-    if (!key && !mirrorTransition.current) return;
-    mirrorTransition.current = !!key || !settled;
-    const next = { revision: ++revision.current, key };
-    setOrientation((current) => (next.revision > current.revision ? next : current));
+    const event = { routeName: route?.name, routeKey: route?.key, settled };
+    setOrientation((current) => resolveOrientation(current, event).state);
   };
 
   return (
@@ -69,7 +69,10 @@ function AppContent() {
               pointerEvents="none"
               accessible={false}
               style={{ position: "absolute", width: 0, height: 0 }}
-              snapshot={`${orientation.revision}:${orientation.key}`}
+              snapshot={encodeOrientationSnapshot({
+                revision: orientation.revision,
+                key: orientation.heldKey,
+              })}
             />
             <NavigationContainer
               ref={navigation}
