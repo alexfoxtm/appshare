@@ -32,24 +32,41 @@ check("local-address", current?["localAddress"] as? String == "192.168.1.5")
 check("local-peer", current?["peerAddress"] as? String == "192.168.1.20")
 check("local-fresh", current?["stale"] as? Bool == false)
 
-// A record from a retired generation is stale and stops carrying addresses.
-let stale = HomePathStatus.payload(currentGeneration: 8)
-check("retired-generation-stale", stale?["stale"] as? Bool == true)
-check("stale-has-no-local-address", stale?["localAddress"] == nil)
-check("stale-has-no-peer-address", stale?["peerAddress"] == nil)
+// A retired generation owns no record anymore: the previous attempt is
+// dropped whole and Settings reads Unknown, never its kind or interface.
+let retired = HomePathStatus.payload(currentGeneration: 8)
+check("retired-generation-is-unknown", retired == nil)
 
-// A late close from an older connection cannot clear a newer record.
-let newer = HomePathStatus.begin(HomePathObservation(
+// A second attempt replaces the first whole: Settings reads the new record,
+// and none of the previous addresses or sample survives into it.
+let first = HomePathStatus.begin(HomePathObservation(
+    kind: .local, interface: "wifi", localAddress: "192.168.1.5",
+    peerAddress: "192.168.1.20", generation: 9))
+HomePathStatus.noteSample(token: first, rttMs: 24, transport: "tcp", sampledAtNanos: 1_000_000_000)
+let second = HomePathStatus.begin(HomePathObservation(
     kind: .overlay, interface: "cellular", localAddress: "10.0.0.9",
     peerAddress: "10.0.0.10", generation: 9))
-HomePathStatus.clear(token)
-check("old-token-cannot-clear", HomePathStatus.payload(currentGeneration: 9) != nil)
-let overlay = HomePathStatus.payload(currentGeneration: 9)
-check("overlay-kind", overlay?["kind"] as? String == "overlay")
-check("overlay-interface", overlay?["interface"] as? String == "cellular")
-// Even if native ever attached addresses to an overlay record, they are dropped.
-check("overlay-has-no-addresses", overlay?["localAddress"] == nil && overlay?["peerAddress"] == nil)
-HomePathStatus.clear(newer)
+let replaced = HomePathStatus.payload(currentGeneration: 9)
+check("replacement-reads-new-kind", replaced?["kind"] as? String == "overlay")
+check("replacement-reads-new-interface", replaced?["interface"] as? String == "cellular")
+check("replacement-drops-old-addresses", replaced?["localAddress"] == nil && replaced?["peerAddress"] == nil)
+check("replacement-drops-old-sample", replaced?["rttMs"] == nil && replaced?["sampleAgeMs"] == nil && replaced?["transport"] == nil)
+check("replacement-fresh", replaced?["stale"] as? Bool == false)
+// The retired attempt's generation reads Unknown too: nothing of the first
+// attempt is visible under any generation once replaced.
+check("replaced-old-generation-unknown", HomePathStatus.payload(currentGeneration: 7) == nil)
+
+// A late close or sample from a retired token can neither clear nor feed
+// the new record; the new owner's own sample still lands.
+HomePathStatus.clear(first)
+check("old-token-cannot-clear-new", HomePathStatus.payload(currentGeneration: 9) != nil)
+HomePathStatus.noteSample(token: first, rttMs: 99, transport: "tcp", sampledAtNanos: 2_000_000_000)
+check("old-token-cannot-feed-new",
+      HomePathStatus.payload(currentGeneration: 9, nowNanos: 3_000_000_000)?["rttMs"] == nil)
+HomePathStatus.noteSample(token: second, rttMs: 31, transport: "udp", sampledAtNanos: 2_500_000_000)
+let fed = HomePathStatus.payload(currentGeneration: 9, nowNanos: 3_000_000_000)
+check("owner-sample-feeds-new", fed?["rttMs"] as? Int == 31 && fed?["transport"] as? String == "udp")
+HomePathStatus.clear(second)
 check("owner-clears", HomePathStatus.payload(currentGeneration: 9) == nil)
 
 // Address formatting is numeric only.
@@ -80,9 +97,7 @@ check("sample-transport", measured?["transport"] as? String == "tcp")
 check("sample-age-monotonic",
       HomePathStatus.payload(currentGeneration: 11, nowNanos: 1_500_000_000)?["sampleAgeMs"] as? UInt64 == 800)
 let retiredSample = HomePathStatus.payload(currentGeneration: 12, nowNanos: 2_000_000_000)
-check("retired-sample-stale", retiredSample?["stale"] as? Bool == true)
-check("retired-sample-dropped",
-      retiredSample?["rttMs"] == nil && retiredSample?["sampleAgeMs"] == nil && retiredSample?["transport"] == nil)
+check("retired-sample-is-unknown", retiredSample == nil)
 
 // A late sample from an old route, or an older timestamp, never wins.
 HomePathStatus.resetForProof()

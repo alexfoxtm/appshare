@@ -51,16 +51,13 @@ class HomePathStatusTest {
   }
 
   @Test
-  fun retiredGenerationIsStaleAndDropsAddresses() {
+  fun retiredGenerationReadsAsUnknown() {
     HomePathStatus.resetForProof()
     HomePathStatus.begin(
       HomePathFacts.local("ethernet", "10.0.0.5", "10.0.0.20"),
       generation = 7,
     )
-    val payload = HomePathStatus.payload(currentGeneration = 8)
-    assertEquals(true, payload?.get("stale"))
-    assertFalse(payload?.containsKey("localAddress") == true)
-    assertFalse(payload?.containsKey("peerAddress") == true)
+    assertNull(HomePathStatus.payload(currentGeneration = 8))
   }
 
   @Test
@@ -147,18 +144,69 @@ class HomePathStatusTest {
   }
 
   @Test
-  fun retiredGenerationDropsTheMeasuredSample() {
+  fun retiredGenerationDropsTheMeasuredSampleWhole() {
     HomePathStatus.resetForProof()
     val token = HomePathStatus.begin(
       HomePathFacts.local("wifi", "192.168.1.5", "192.168.1.20"),
       generation = 7,
     )
     HomePathStatus.noteSample(token, rttMs = 24, transport = "tcp", sampledAtNanos = 1_000_000_000)
-    val payload = HomePathStatus.payload(currentGeneration = 8, nowNanos = 2_000_000_000)
-    assertEquals(true, payload?.get("stale"))
+    assertNull(HomePathStatus.payload(currentGeneration = 8, nowNanos = 2_000_000_000))
+  }
+
+  @Test
+  fun secondAttemptReplacingFirstSettingsReadsTheNewOne() {
+    HomePathStatus.resetForProof()
+    HomePathStatus.begin(
+      HomePathFacts.local("wifi", "192.168.1.5", "192.168.1.20"),
+      generation = 9,
+    ).let { first ->
+      HomePathStatus.noteSample(first, rttMs = 24, transport = "tcp", sampledAtNanos = 1_000_000_000)
+    }
+    HomePathStatus.begin(
+      HomePathFacts("overlay", "cellular", "10.0.0.9", "100.64.0.9"),
+      generation = 9,
+    )
+    val payload = HomePathStatus.payload(currentGeneration = 9)
+    assertEquals("overlay", payload?.get("kind"))
+    assertEquals("cellular", payload?.get("interface"))
+    assertEquals(false, payload?.get("stale"))
+    // The previous attempt is dropped whole: none of its addresses or sample
+    // survives into the new record, and even an overlay record that carried
+    // addresses exposes none.
+    assertNull(payload?.get("localAddress"))
+    assertNull(payload?.get("peerAddress"))
     assertFalse(payload?.containsKey("rttMs") == true)
     assertFalse(payload?.containsKey("sampleAgeMs") == true)
     assertFalse(payload?.containsKey("transport") == true)
+    // The replaced attempt reads as Unknown under every generation.
+    assertNull(HomePathStatus.payload(currentGeneration = 7))
+  }
+
+  @Test
+  fun retiredAttemptReadsAsUnknownWithNoAddressesOrSample() {
+    HomePathStatus.resetForProof()
+    val token = HomePathStatus.begin(
+      HomePathFacts.local("wifi", "192.168.1.5", "192.168.1.20"),
+      generation = 7,
+    )
+    HomePathStatus.noteSample(token, rttMs = 24, transport = "tcp", sampledAtNanos = 1_000_000_000)
+    assertNull(HomePathStatus.payload(currentGeneration = 8, nowNanos = 2_000_000_000))
+  }
+
+  @Test
+  fun tokenMismatchCannotClearOrFeedTheNewRecord() {
+    HomePathStatus.resetForProof()
+    val old = HomePathStatus.begin(HomePathFacts.local("wifi", "10.0.0.5", "10.0.0.20"), 9)
+    val current = HomePathStatus.begin(HomePathFacts.OVERLAY, 9)
+    HomePathStatus.clear(old)
+    assertEquals("overlay", HomePathStatus.payload(currentGeneration = 9)?.get("kind"))
+    HomePathStatus.noteSample(old, rttMs = 99, transport = "tcp", sampledAtNanos = 2_000_000_000)
+    assertFalse(HomePathStatus.payload(9, nowNanos = 3_000_000_000)?.containsKey("rttMs") == true)
+    HomePathStatus.noteSample(current, rttMs = 31, transport = "udp", sampledAtNanos = 2_500_000_000)
+    val payload = HomePathStatus.payload(9, nowNanos = 3_000_000_000)
+    assertEquals(31L, payload?.get("rttMs"))
+    assertEquals("udp", payload?.get("transport"))
   }
 
   @Test

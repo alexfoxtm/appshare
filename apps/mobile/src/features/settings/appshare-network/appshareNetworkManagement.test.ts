@@ -590,8 +590,9 @@ it("projects only observed path facts and keeps addresses for the local path alo
   expect(noTransport.status.path.sampleAgeMs).toBe(800);
   expect(noTransport.status.path.transport).toBe("unknown");
 
-  // A record from a retired engine generation carries no sample, even when
-  // native still attaches the numbers measured before the generation change.
+  // A record from a retired attempt projects whole to unknown: its kind,
+  // interface, addresses and measured sample never reach Settings as if
+  // they described the current path.
   const stale = await managementFor({
     kind: "local",
     interface: "ethernet",
@@ -604,8 +605,8 @@ it("projects only observed path facts and keeps addresses for the local path alo
   }).readStatus();
   if (stale.kind !== "status") throw new Error("expected status");
   expect(stale.status.path).toEqual({
-    kind: "local",
-    interface: "ethernet",
+    kind: "unknown",
+    interface: "unknown",
     localAddress: null,
     peerAddress: null,
     stale: true,

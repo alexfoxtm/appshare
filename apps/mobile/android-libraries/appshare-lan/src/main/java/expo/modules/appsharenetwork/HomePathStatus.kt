@@ -51,8 +51,13 @@ internal data class HomePathFacts(
 }
 
 /**
- * Process-wide record of the path in use. A token makes close clear only its
- * own record, so a late close cannot erase a newer connection's path.
+ * Process-wide record of the path in use. The record is owned by exactly one
+ * connection attempt: its token. [begin] replaces the previous record whole
+ * (addresses, sample and transport never survive into the next attempt), a
+ * token clears or feeds only its own record, and the projection below reads
+ * only the record whose generation is still current. A retired record is
+ * dropped whole and reads as no record, so Settings shows the active session
+ * only, or Unknown — never another attempt's values.
  *
  * Measured samples are owned by the same token and accepted only when they are
  * newer than the last one: a late sample from an old route can never feed the
@@ -114,26 +119,28 @@ object HomePathStatus {
   }
 
   /**
-   * The safe status projection. A record from a retired engine generation is
-   * stale and carries no address or measured sample; otherwise addresses
-   * survive only for the local path actually in use, and the sample age is
-   * monotonic. Null when nothing is connected.
+   * The safe status projection: the record of the active session only. A
+   * record from a retired engine generation is dropped whole — kind,
+   * interface, addresses and measured sample alike — and reads as no record,
+   * so Settings shows Unknown rather than another attempt's values.
+   * Otherwise addresses survive only for the local path actually in use, and
+   * the sample age is monotonic. Null when nothing is connected.
    */
   fun payload(currentGeneration: Long, nowNanos: Long = System.nanoTime()): Map<String, Any?>? =
     synchronized(lock) {
       val record = active ?: return null
-      val stale = record.generation != currentGeneration
+      if (record.generation != currentGeneration) return null
       val output = linkedMapOf<String, Any?>(
         "kind" to record.facts.kind,
         "interface" to record.facts.interfaceKind,
-        "stale" to stale,
+        "stale" to false,
       )
-      if (record.facts.kind == "local" && !stale) {
+      if (record.facts.kind == "local") {
         record.facts.localAddress?.let { output.put("localAddress", it) }
         record.facts.peerAddress?.let { output.put("peerAddress", it) }
       }
       val sample = record.facts.sample
-      if (!stale && sample != null) {
+      if (sample != null) {
         val age = ((nowNanos - sample.sampledAtNanos).coerceAtLeast(0) / 1_000_000)
           .coerceAtLeast(record.lastAgeMs)
         if (age != record.lastAgeMs) active = record.copy(lastAgeMs = age)

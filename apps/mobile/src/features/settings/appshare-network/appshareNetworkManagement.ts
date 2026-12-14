@@ -60,8 +60,8 @@ const MAX_SAMPLE_AGE_MS = 24 * 60 * 60 * 1_000;
  * managed by AppShare Network and exposes no address to the app.
  *
  * Latency facts are carried only when native measured them. A record from a
- * retired engine generation is stale and carries no address, transport or
- * sample: the previous metrics must not survive the generation change.
+ * retired attempt projects whole to unknown: no kind, interface, address,
+ * transport or sample survives the generation change into Settings.
  */
 export interface AppSharePathStatus {
   readonly kind: AppSharePathKind;
@@ -312,21 +312,22 @@ function isNumericAddress(value: unknown): value is string {
 /**
  * The native path projection. Addresses survive only for the local path that
  * is actually in use; anything malformed becomes an explicit unknown. A stale
- * record is from a retired generation, so its addresses and measured sample
- * are dropped rather than shown as if they described the current path.
+ * record is from a retired attempt, so it projects whole to unknown: its
+ * kind, interface, addresses and measured sample must never reach Settings
+ * as if they described the current path.
  */
 function parseAppSharePath(value: unknown): AppSharePathStatus {
   if (!isRecord(value)) return UNKNOWN_APP_SHARE_PATH;
-  const kind = parsePathKind(value.kind);
   const stale = value.stale === true;
-  const local = kind === "local" && !stale;
+  if (stale) return { ...UNKNOWN_APP_SHARE_PATH, stale: true };
+  const kind = parsePathKind(value.kind);
+  const local = kind === "local";
   const localAddress = value.localAddress;
   const peerAddress = value.peerAddress;
-  const measured = !stale;
   // The round trip and its age are one sample: neither half alone is ordered
   // evidence, so an invalid half drops the pair instead of showing a guess.
-  const rttMs = measured ? optionalMetric(value.rttMs, MAX_RTT_MS) : null;
-  const sampleAgeMs = measured ? optionalMetric(value.sampleAgeMs, MAX_SAMPLE_AGE_MS) : null;
+  const rttMs = optionalMetric(value.rttMs, MAX_RTT_MS);
+  const sampleAgeMs = optionalMetric(value.sampleAgeMs, MAX_SAMPLE_AGE_MS);
   const hasSample = rttMs !== null && sampleAgeMs !== null;
   return {
     kind,
