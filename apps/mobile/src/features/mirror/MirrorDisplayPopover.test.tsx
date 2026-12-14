@@ -900,8 +900,8 @@ it("yields Keyboard and the one zoom switch to the Display card and tucks them t
     expect(ui.button("Fit screen")).not.toBeNull();
     expect(ui.button("Fill")).not.toBeNull();
     // Exactly one option is selected: this viewport is at cover.
-    expect(ui.button("Fill")?.getAttribute("aria-selected")).toBe("true");
-    expect(ui.button("Fit screen")?.getAttribute("aria-selected")).toBe("false");
+    expect(ui.button("Fill")?.getAttribute("aria-checked")).toBe("true");
+    expect(ui.button("Fit screen")?.getAttribute("aria-checked")).toBe("false");
 
     // Open Display: its card takes the slot and retires Keyboard and the switch.
     await ui.press("Open display options");
@@ -1239,8 +1239,8 @@ async function showPicture(ui: Awaited<ReturnType<typeof openPopover>>, next: Vi
   await act(async () => ui.emitViewport(next));
 }
 
-const selected = (ui: Awaited<ReturnType<typeof openPopover>>, label: string) =>
-  ui.button(label)?.getAttribute("aria-selected");
+const checked = (ui: Awaited<ReturnType<typeof openPopover>>, label: string) =>
+  ui.button(label)?.getAttribute("aria-checked");
 
 it("keeps one Fit/Fill switch on the Fold's inner side in book posture", async () => {
   await using ui = await openPopover({
@@ -1256,7 +1256,7 @@ it("keeps one Fit/Fill switch on the Fold's inner side in book posture", async (
   await showPicture(ui);
   expect(ui.container.querySelectorAll('[aria-label="Fit screen"]')).toHaveLength(1);
   expect(ui.container.querySelectorAll('[aria-label="Fill"]')).toHaveLength(1);
-  expect(ui.container.querySelectorAll('[aria-selected="true"]')).toHaveLength(1);
+  expect(ui.container.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
   const controls = ui.controls()!;
   const x = Number.parseFloat(controls.style.left || "0");
   const width = Number.parseFloat(controls.style.width || "0");
@@ -1283,8 +1283,8 @@ it("keeps the switch, Display and Disconnect together on an external display", a
         `${window.width} ${label}`,
       ).not.toBeNull();
     }
-    expect(ui.container.querySelectorAll('[aria-selected="true"]')).toHaveLength(1);
-    expect(selected(ui, "Fill")).toBe("true");
+    expect(ui.container.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
+    expect(checked(ui, "Fill")).toBe("true");
   }
 });
 
@@ -1325,8 +1325,8 @@ it("moves the one selection when the picture's aspect ratio changes", async () =
   const wide = { ...viewport, zoom: 1.5, coverZoom: 1.923, maxZoom: 9.615 };
   await showPicture(ui, wide);
   // Wide picture: the pane is still letterboxed at 1.5, so Fit is selected.
-  expect(selected(ui, "Fit screen")).toBe("true");
-  expect(selected(ui, "Fill")).toBe("false");
+  expect(checked(ui, "Fit screen")).toBe("true");
+  expect(checked(ui, "Fill")).toBe("false");
   // A tall picture covers the same pane at the same zoom: Fill takes over.
   await act(async () =>
     ui.emitViewport({
@@ -1337,9 +1337,9 @@ it("moves the one selection when the picture's aspect ratio changes", async () =
       maxZoom: 5.845,
     }),
   );
-  expect(selected(ui, "Fit screen")).toBe("false");
-  expect(selected(ui, "Fill")).toBe("true");
-  expect(ui.container.querySelectorAll('[aria-selected="true"]')).toHaveLength(1);
+  expect(checked(ui, "Fit screen")).toBe("false");
+  expect(checked(ui, "Fill")).toBe("true");
+  expect(ui.container.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
 });
 
 it("reopens the Display card without duplicating the switch or losing its selection", async () => {
@@ -1351,7 +1351,7 @@ it("reopens the Display card without duplicating the switch or losing its select
   await ui.press("Close display options");
   expect(ui.container.querySelectorAll('[aria-label="Fit screen"]')).toHaveLength(1);
   expect(ui.container.querySelectorAll('[aria-label="Fill"]')).toHaveLength(1);
-  expect(selected(ui, "Fill")).toBe("true");
+  expect(checked(ui, "Fill")).toBe("true");
 });
 
 it("names Fit for the shared window and keeps one selection", async () => {
@@ -1361,7 +1361,7 @@ it("names Fit for the shared window and keeps one selection", async () => {
   await act(async () => ui.emitViewport({ ...viewport, zoom: 1, isFit: true, isCover: false }));
   expect(ui.button("Fit window")).not.toBeNull();
   expect(ui.button("Fit screen")).toBeNull();
-  expect(ui.container.querySelectorAll('[aria-selected="true"]')).toHaveLength(1);
+  expect(ui.container.querySelectorAll('[aria-checked="true"]')).toHaveLength(1);
 });
 
 it("runs Fit and Fill from the one switch on the mounted picture", async () => {
@@ -1378,17 +1378,17 @@ it("runs Fit and Fill from the one switch on the mounted picture", async () => {
   await showPicture(ui, fitted);
   native.fit.mockResolvedValue(fitted);
   // Already whole: Fit is selected and repeats no native command.
-  expect(selected(ui, "Fit screen")).toBe("true");
+  expect(checked(ui, "Fit screen")).toBe("true");
   await ui.press("Fit screen");
   expect(native.fit).not.toHaveBeenCalled();
   native.fill.mockResolvedValue({ ...viewport, zoom: 2, isFit: false, isCover: true });
   await ui.press("Fill");
   expect(native.fill).toHaveBeenCalledExactlyOnceWith(...commandArgs);
-  expect(selected(ui, "Fill")).toBe("true");
+  expect(checked(ui, "Fill")).toBe("true");
   native.fit.mockResolvedValue(fitted);
   await ui.press("Fit screen");
   expect(native.fit).toHaveBeenCalledExactlyOnceWith(...commandArgs);
-  expect(selected(ui, "Fit screen")).toBe("true");
+  expect(checked(ui, "Fit screen")).toBe("true");
 });
 
 /**

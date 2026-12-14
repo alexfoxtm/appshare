@@ -25,8 +25,8 @@ import { AppText } from "../../components/ui/AppText";
 import { newCapsuleHoldOwner, type ChromeHoldOwner } from "./mirrorChromePolicy.ts";
 import type { MirrorZoomMode } from "./mirrorZoomMode.ts";
 
-/** The capsule's target rule: 44 pt on iOS, 48 dp on Android. */
-const HIT_TARGET = "min-h-[44px] android:min-h-[48px]";
+/** The capsule's target rule: 44 pt on iOS, 48 dp on Android, in both axes. */
+const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w-[48px]";
 
 /** One option's identity in the focus bookkeeping. */
 type OptionFocus = {
@@ -132,7 +132,7 @@ function ZoomOption(props: {
       accessibilityRole="radio"
       accessibilityLabel={props.label}
       accessibilityHint={props.hint}
-      accessibilityState={{ selected: props.selected, disabled: props.disabled }}
+      accessibilityState={{ checked: props.selected, disabled: props.disabled }}
       disabled={props.disabled}
       onPress={props.onPress}
       onFocus={props.focus.onFocus}
