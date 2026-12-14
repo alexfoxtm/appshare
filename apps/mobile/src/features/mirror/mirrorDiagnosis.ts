@@ -5,8 +5,8 @@
  * It is pure and never probes: no permission check, no discovery, no network
  * request, no retry. A fact the caller does not have stays null or unknown,
  * and a problem is named only when the supplied state proves it. Precedence
- * is permission, engine, reachability, window, control: a root cause the
- * person can fix outranks the symptom it produces.
+ * is permission, outdated host, engine, reachability, window, control: a root
+ * cause the person can fix outranks the symptom it produces.
  */
 
 import { msg } from "gt-react-native";
@@ -49,6 +49,14 @@ export type MirrorProblemInput = {
   readonly savedMac: MirrorSavedMac | null;
   readonly discovery: HomeDiscoverySnapshot | null;
   readonly permissions: MirrorPermissions | null;
+  /**
+   * The Mac's CFBundleShortVersionString, when a surface actually has it.
+   * Native decodes it from the kind 2 catalog's `hostVersion` and currently
+   * drops it, so the Mirror route passes null rather than guessing.
+   */
+  readonly macVersion: string | null;
+  /** This app's own version, for the same comparison; null when unreadable. */
+  readonly clientVersion: string | null;
 };
 
 export type MirrorProblemStep = {
@@ -61,6 +69,7 @@ export type MirrorProblemAction = "retry" | "openPermissions" | "openDisplay";
 
 export type MirrorProblemKind =
   | "permissionDenied"
+  | "macOutdated"
   | "engineStopped"
   | "macUnreachable"
   | "windowNotOffered"
@@ -139,6 +148,66 @@ function permissionProblem(denied: readonly PermissionName[]): MirrorProblem {
     })),
     action: "openPermissions",
   };
+}
+
+/**
+ * A version as tags and bundles write it ("0.7.0", "v0.7", "0.6.2-beta.1"):
+ * the leading digits-and-dots prefix, at most eight parts of at most nine
+ * digits each. Trailing zeros are dropped so 0.7 and 0.7.0 are equal, and
+ * anything else is no version.
+ */
+function parseVersion(text: string | null): number[] | null {
+  if (text === null) return null;
+  let rest = text.trim();
+  if (rest.startsWith("v") || rest.startsWith("V")) rest = rest.slice(1);
+  const prefix = /^\d+(?:\.\d+)*/.exec(rest)?.[0];
+  if (prefix === undefined) return null;
+  const parts = prefix.split(".");
+  if (parts.length > 8 || parts.some((part) => part.length > 9)) return null;
+  const numbers = parts.map(Number);
+  while (numbers.at(-1) === 0) numbers.pop();
+  return numbers;
+}
+
+/** Part by part, a missing part counting as 0: 0.10 > 0.9. */
+function compareVersions(a: readonly number[], b: readonly number[]): number {
+  for (let index = 0; index < Math.max(a.length, b.length); index++) {
+    const left = a[index] ?? 0;
+    const right = b[index] ?? 0;
+    if (left !== right) return left < right ? -1 : 1;
+  }
+  return 0;
+}
+
+/** At least two parts, trailing zeros already dropped: 1 is "1.0", 0.7 is "0.7". */
+function formatVersion(parts: readonly number[]): string {
+  const shown = [...parts];
+  while (shown.length < 2) shown.push(0);
+  return shown.join(".");
+}
+
+function outdatedProblem(mac: string, client: string): MirrorProblem {
+  return {
+    kind: "macOutdated",
+    title: m(msg("Relaunch AppShare on your Mac")),
+    detail: m(msg`Your Mac runs AppShare ${{ mac }}, older than ${{ client }} on this device.`),
+    steps: [
+      { label: m(msg("This device runs the newer AppShare")), state: "done" },
+      { label: m(msg("Relaunch AppShare on the Mac")), state: "blocked" },
+    ],
+    action: "retry",
+  };
+}
+
+/**
+ * The normalized versions only when both sides parse and the Mac is strictly
+ * older. A missing, unparseable or equal/newer version is never a guess.
+ */
+function outdatedVersions(input: MirrorProblemInput): { mac: string; client: string } | null {
+  const mac = parseVersion(input.macVersion);
+  const client = parseVersion(input.clientVersion);
+  if (mac === null || client === null || compareVersions(mac, client) >= 0) return null;
+  return { mac: formatVersion(mac), client: formatVersion(client) };
 }
 
 function engineProblem(closed: Extract<ConnectionState, { phase: "closed" }>): MirrorProblem {
@@ -297,6 +366,17 @@ function controlProblem(input: MirrorProblemInput): MirrorProblem {
 export function classifyMirrorProblem(input: MirrorProblemInput): MirrorProblem | null {
   const denied = deniedPermissions(input);
   if (denied.length > 0) return permissionProblem(denied);
+
+  // A live picture proves the pair works; an old host is a problem only while
+  // the session has nothing to show.
+  const livePicture =
+    input.share?.phase === "sharing" ||
+    input.share?.phase === "starting" ||
+    input.share?.phase === "switching";
+  if (!livePicture) {
+    const outdated = outdatedVersions(input);
+    if (outdated !== null) return outdatedProblem(outdated.mac, outdated.client);
+  }
 
   const connection = input.connection;
   const closed = connection?.phase === "closed" ? connection : null;

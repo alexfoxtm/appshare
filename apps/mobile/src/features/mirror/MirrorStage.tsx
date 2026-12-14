@@ -585,6 +585,10 @@ export function MirrorStage(props: {
           savedMac: null,
           discovery: null,
           permissions: { localNetwork: localNetworkAccess },
+          // Native decodes the kind 2 catalog's hostVersion and drops it
+          // (MirrorTransport.swift:97), so JS has no Mac version to compare.
+          macVersion: null,
+          clientVersion: null,
         });
 
   // Latest session for the removal guard below (the guard must not go stale).
