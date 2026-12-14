@@ -826,7 +826,7 @@ it("asks for control once per explicit open or switch and never again on its own
   await harness.dispose();
 });
 
-it("labels a shared picture view only when the Mac allows no control, and asks nothing", async () => {
+it("sends no input without a control grant, even when a picture is shared", async () => {
   const harness = setup();
   await harness.ready();
   await harness.render();
@@ -846,16 +846,16 @@ it("labels a shared picture view only when the Mac allows no control, and asks n
       screen: { ...noControl.screen, canControl: false },
     }),
   );
-  // The label names what is known (the Mac allows no input) and nothing more.
-  expect(harness.latest().control.label).toEqual({
-    mode: "viewOnly",
-    reason: "hostNotAllowing",
-  });
+  // Without the Mac's grant there is no input surface and nothing is sent.
+  expect(harness.latest().control.phase).not.toBe("active");
+  expect(harness.latest().control.keys).toBeNull();
+  expect(harness.latest().control.inputMode).toBeNull();
+  expect(harness.api.sendRouteKey).not.toHaveBeenCalled();
   expect(harness.api.requestRouteControl).not.toHaveBeenCalled();
   await harness.dispose();
 });
 
-it("labels Control only while the grant is active and never re-asks after a revoke", async () => {
+it("asks once for control and never re-asks after a revoke", async () => {
   const harness = setup();
   await harness.ready();
   await harness.render();
@@ -878,7 +878,7 @@ it("labels Control only while the grant is active and never re-asks after a revo
     ),
   );
   expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
-  // The Mac grants it: the label reads Control.
+  // The Mac grants it: input is live.
   await act(async () =>
     harness.api.emit(
       "onSourcesChanged",
@@ -889,15 +889,14 @@ it("labels Control only while the grant is active and never re-asks after a revo
       }),
     ),
   );
-  expect(harness.latest().control.label).toEqual({ mode: "control", reason: null });
-  // The Mac revokes it and offers input again: view only, and no second ask.
+  expect(harness.latest().control.phase).toBe("active");
+  // The Mac revokes it and offers input again: still no second ask.
   await act(async () =>
     harness.api.emit(
       "onSourcesChanged",
       screenSources({ controlState: "available", controlRevision: revision2 }),
     ),
   );
-  expect(harness.latest().control.label).toEqual({ mode: "viewOnly", reason: null });
   expect(harness.api.requestRouteControl).toHaveBeenCalledTimes(1);
   await harness.dispose();
 });

@@ -6,7 +6,6 @@ import { msg } from "gt-react-native";
 
 import { m } from "../../i18n/messages";
 import type { CloseReason, MirrorError } from "../../../modules/appshare-mirror/src/index.ts";
-import type { MirrorControlLabel } from "./mirrorControlLabel";
 import type { DisconnectName } from "./useMirrorDisconnectName";
 
 export function disconnectConfirmation(identity: DisconnectName | null, owner: string | undefined) {
@@ -145,28 +144,4 @@ const shareEndReasonCopy: Record<string, () => string> = {
 export function describeShareEndReason(reason: string | null): string | null {
   if (reason === null) return null;
   return shareEndReasonCopy[reason]?.() ?? m(msg("Sharing ended."));
-}
-
-/**
- * The input label and its known reasons. The title is the only claim: a
- * reason explains a view-only picture and never offers an action.
- */
-export const mirrorControlCopy = {
-  control: () => m(msg("Control")),
-  viewOnly: () => m(msg("View only")),
-  reason: {
-    windowShare: () => m(msg("Window share")),
-    waitingForMac: () => m(msg("Waiting for the Mac")),
-    askingMac: () => m(msg("Asking the Mac")),
-    stopping: () => m(msg("Stopping control")),
-    hostNotAllowing: () => m(msg("The Mac isn’t allowing control")),
-  } satisfies Record<NonNullable<MirrorControlLabel["reason"]>, () => string>,
-} as const;
-
-/** One compact line: the title, then the reason only when one is known. */
-export function describeControlLabel(label: MirrorControlLabel): string {
-  const title =
-    label.mode === "control" ? mirrorControlCopy.control() : mirrorControlCopy.viewOnly();
-  const reason = label.reason === null ? null : mirrorControlCopy.reason[label.reason]();
-  return reason === null ? title : `${title} · ${reason}`;
 }
