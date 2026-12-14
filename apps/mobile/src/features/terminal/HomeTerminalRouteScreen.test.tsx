@@ -995,6 +995,9 @@ it("keeps the same native attachment mounted while another screen covers the rou
   try {
     await screen.start();
     await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    // A real key press goes out while the viewer is active...
+    await screen.press("Show keyboard");
+    expect(mocks.sendKey).toHaveBeenCalledExactlyOnceWith(mocks.selection.owner, 1, "keyboard");
     const surface = screen.container.querySelector(
       `[data-terminal-surface="${mocks.selection.owner}"]`,
     );
@@ -1009,9 +1012,29 @@ it("keeps the same native attachment mounted while another screen covers the rou
     ).toBe(surface);
     expect(mocks.surfaceProps?.viewerActive).toBe(false);
     expect(mocks.surfaceProps?.selection).toBe(mocks.selection);
-    // No key path is exposed while the viewer is gated.
+    // ...the affordance is gone while gated, and nothing more is sent.
     expect(screen.container.querySelector('[aria-label="Show keyboard"]')).toBeNull();
-    expect(mocks.sendKey).not.toHaveBeenCalled();
+    expect(mocks.sendKey).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("places the hoisted native surface on the route's measured rect", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const surface = screen.container.querySelector(
+      `[data-terminal-surface="${mocks.selection.owner}"]`,
+    );
+    // The host frame is the route's measured content rect, not the screen.
+    const frame = surface?.parentElement;
+    expect(frame?.style.left).toBe("6px");
+    expect(frame?.style.top).toBe("100px");
+    expect(frame?.style.width).toBe("320px");
+    expect(frame?.style.height).toBe("480px");
   } finally {
     await screen.dispose();
   }
@@ -1250,10 +1273,14 @@ it("viewerActive false gates input without ending or wiping the attachment", asy
   try {
     await screen.start();
     await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    // The key path works while the viewer is active...
+    await screen.press("Show keyboard");
+    expect(mocks.sendKey).toHaveBeenCalledExactlyOnceWith(mocks.selection.owner, 1, "keyboard");
     await screen.blur();
     expect(mocks.surfaceProps?.viewerActive).toBe(false);
+    // ...and is closed while it is gated: no affordance, no new key sent.
     expect(screen.container.querySelector('[aria-label="Show keyboard"]')).toBeNull();
-    expect(mocks.sendKey).not.toHaveBeenCalled();
+    expect(mocks.sendKey).toHaveBeenCalledTimes(1);
     // Gating is not a lifecycle event: nothing is cancelled or unmounted.
     expect(mocks.cancel).not.toHaveBeenCalled();
     expect(

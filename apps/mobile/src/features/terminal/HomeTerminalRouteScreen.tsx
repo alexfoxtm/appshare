@@ -234,7 +234,7 @@ export function HomeTerminalRouteScreen({
           style={{ flex: 1 }}
           accessibilityElementsHidden={refused}
           importantForAccessibility={refused ? "no-hide-descendants" : "auto"}
-          pointerEvents={refused ? "none" : "auto"}
+          pointerEvents={refused ? "none" : "box-none"}
         >
           <HomeTerminalSession
             key={`${route.key}:${visit.index}`}
@@ -1217,11 +1217,19 @@ function HomeTerminalSession({
   const accessoryLeft = bookPage !== null && bookPage.x > 0 ? bookPage.x : insets.left;
   const accessoryRight =
     bookPage !== null && bookPage.x === 0 ? windowWidth - bookPage.width : railRight;
+  // The native Terminal lives in the host under this route: while it is the
+  // live, interactive surface, the column over it must not capture touches.
+  // The header band, the copy, the refusal card and the inactive cover keep
+  // their own hit areas.
+  const hole = showNative && interactive;
 
   return (
     // The hoisted native view draws under this route; only the header band and
     // the non-terminal states paint, so the Terminal stays visible through it.
-    <View style={{ flex: 1, backgroundColor: showNative ? "transparent" : theme.background }}>
+    <View
+      pointerEvents={hole ? "box-none" : "auto"}
+      style={{ flex: 1, backgroundColor: showNative ? "transparent" : theme.background }}
+    >
       {/* Posture observer takes no touches and reports window-local bounds, so
           the grid can stay on one pane of a bent display. A cleared fold is a
           flat layout again. */}
@@ -1258,11 +1266,12 @@ function HomeTerminalSession({
           />
         </View>
       )}
-      <View style={{ flex: 1 }}>
+      <View pointerEvents={hole ? "box-none" : "auto"} style={{ flex: 1 }}>
         <View
           // The margins follow the insets, so a 180° rotation moves this view
           // without resizing the area below: only this layout reports it.
           onLayout={viewer ? measureArea : undefined}
+          pointerEvents={hole ? "box-none" : "auto"}
           style={{
             flex: 1,
             paddingBottom: bottom,
@@ -1270,7 +1279,12 @@ function HomeTerminalSession({
             marginRight: railRight + 6,
           }}
         >
-          <View ref={areaRef} onLayout={measureArea} style={{ flex: 1 }}>
+          <View
+            ref={areaRef}
+            onLayout={measureArea}
+            pointerEvents={hole ? "box-none" : "auto"}
+            style={{ flex: 1 }}
+          >
             {copy !== null ? (
               <View
                 style={[
