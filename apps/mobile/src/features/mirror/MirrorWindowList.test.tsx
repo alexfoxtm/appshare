@@ -308,9 +308,18 @@ it("states the one-at-a-time rule only when the Mac offers displays", async () =
   await using fallback = await renderCard({ sources: withoutScreens });
   expect(fallback.container.textContent).not.toContain(note);
 
-  // A window-only Mac offers no displays either.
-  await using windowsOnly = await renderCard({ sources: offeredSources });
+  // A window-only Mac offers no displays: the note and the Screens copy are
+  // absent while its window rows still render.
+  const windowOnly: Sources = {
+    screen: { offered: false, canControl: false, displays: [] },
+    window: { offered: true },
+    siblings: [],
+  };
+  await using windowsOnly = await renderCard({ sources: windowOnly, liveOffer: offerA });
   expect(windowsOnly.container.textContent).not.toContain(note);
+  expect(windowsOnly.container.textContent).not.toContain("Screens");
+  expect(windowsOnly.button("Share Fixture, Draft")).not.toBeNull();
+  expect(windowsOnly.button("Share Other, Notes")).not.toBeNull();
 });
 
 it("switching displays shares the new one: one share replaces the last", async () => {
@@ -332,6 +341,14 @@ it("switching displays shares the new one: one share replaces the last", async (
   await ui.press("Desk");
   // A single share of the new display: the host replaces, never adds.
   expect(onShareScreen).toHaveBeenCalledExactlyOnceWith("b", "Desk");
+  // The device-side switch itself is not observable here; the card is
+  // controlled, so replay the host's post-switch state: exactly one selected
+  // row, and the new current display never reads as remembered.
+  await ui.rerender({ currentDisplayId: "b", rememberedDisplayId: "b" });
+  expect(ui.button("Desk, selected")?.getAttribute("aria-selected")).toBe("true");
+  expect(ui.button("Studio, selected")).toBeNull();
+  expect(ui.button("Desk, remembered")).toBeNull();
+  expect(ui.button("Studio, remembered")).toBeNull();
 });
 
 it("labels the remembered display as remembered, distinct from the current share", async () => {
