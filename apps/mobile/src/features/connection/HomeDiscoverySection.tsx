@@ -1,11 +1,12 @@
 import { useNavigation } from "@react-navigation/native";
 import { T, useGT } from "gt-react-native";
-import { useLayoutEffect, useRef, useState } from "react";
+import { use, useLayoutEffect, useRef, useState } from "react";
 import { AccessibilityInfo, AppState, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
+import { SheetOpenContext } from "../../components/ui/SheetOpenContext";
 import { observeHomeDiscovery, type HomeDiscoverySnapshot } from "../../connection/homeDiscovery";
 
 // A Bonjour instance is arbitrary text. Omit ambiguous labels whole, including
@@ -50,6 +51,8 @@ export function HomeDiscoverySection({
 }) {
   const gt = useGT();
   const navigation = useNavigation();
+  // The sheet flips this at the start of a close, before its dismissal ends.
+  const sheetOpen = use(SheetOpenContext);
   const [snapshot, setSnapshot] = useState<HomeDiscoverySnapshot | null>(null);
   const [initialReaderEnabled, setInitialReaderEnabled] = useState(false);
   const readerOverride = useRef<boolean | null>(null);
@@ -57,6 +60,7 @@ export function HomeDiscoverySection({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stop native browsing at the event boundary, even for batched blur and focus
   useLayoutEffect(() => {
+    if (!sheetOpen) return;
     let mounted = true;
     let current: { dispose?: () => void } | null = null;
     // A reader change supersedes the initial query without replaying the visible status.
@@ -120,7 +124,7 @@ export function HomeDiscoverySection({
       reader.remove();
       stop();
     };
-  }, [navigation, onPolicyDenied]);
+  }, [navigation, onPolicyDenied, sheetOpen]);
 
   const status = snapshot && discoveryStatus(gt, snapshot);
   const announcement = hidden || snapshot?.phase === "searching" ? null : status;
