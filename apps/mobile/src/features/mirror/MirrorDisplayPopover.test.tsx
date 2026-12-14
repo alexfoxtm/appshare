@@ -184,7 +184,7 @@ vi.mock("../../components/ui/Sheet", () => ({
     return <section role="dialog">{children}</section>;
   },
 }));
-vi.mock("./useMirrorKeyboardLift", () => ({ useMirrorKeyboardLift: () => 0 }));
+vi.mock("./useMirrorKeyboard", () => ({ useMirrorKeyboard: () => ({ height: 0, lift: 0 }) }));
 vi.mock("./MirrorSpacesRow", () => ({ MirrorSpacesRow: () => null }));
 vi.mock("./useMirrorPosture", () => ({ useMirrorPosture: () => null }));
 vi.mock("./MirrorControlCapsule", () => ({

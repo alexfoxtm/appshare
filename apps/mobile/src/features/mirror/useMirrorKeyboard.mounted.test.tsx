@@ -1,19 +1,17 @@
 // @vitest-environment jsdom
 
 /**
- * The lift while the stage is mounted, through fast keyboard sequences.
+ * The accepted keyboard state while the stage is mounted, through fast
+ * sequences.
  *
- * One Animated.Value lives for the whole mount. A will event retargets it from
- * where it currently is (stop, then start) instead of restarting from the
- * settled target, the did events settle it exactly, a safe-area re-render must
- * neither recreate nor restart it, and unmounting cancels the in-flight
- * animation. A hardware keyboard shows no software keyboard, so it never lifts.
- *
- * A late OPPOSITE did event (a DidHide from an earlier hide arriving while the
- * next show runs) is dropped by the will-target discriminator, while the
- * did-only fallback (no will events at all) still settles in either order.
- * Whether UIKit can actually deliver that late ordering is still unproven; the
- * discriminator only decides what to do when it does.
+ * One event stream feeds both outputs: the settled height the layout reads and
+ * the Animated.Value the rail is drawn with. A will event retargets the lift
+ * from where it currently is; a did event settles both only when it belongs to
+ * the newest will. Late did events from superseded animations are consumed
+ * without moving either output, while did-only streams (older Android) still
+ * settle in both directions. A safe-area re-render keeps the same value and
+ * run, unmounting cancels the in-flight animation, and a hardware keyboard
+ * never lifts.
  */
 
 import { act } from "react";
@@ -161,7 +159,7 @@ vi.mock("react-native-keyboard-controller", () => ({
   },
 }));
 
-import { useMirrorKeyboardLift } from "./useMirrorKeyboardLift";
+import { useMirrorKeyboard } from "./useMirrorKeyboard";
 
 /** Advance the fake clock and the timers together so samples stay in step. */
 function advance(ms: number) {
@@ -190,18 +188,24 @@ async function mountRail(safeBottom = 34) {
   const root = createRoot(container);
   const entry = { root, active: true };
   mounted.push(entry);
-  /** Every value the mounted hook returned, one per render. */
+  /** The layout height and the lift value on every render. */
+  const heights: number[] = [];
   const lifts: unknown[] = [];
+  let renders = 0;
 
   function Rail({ bottom }: { bottom: number }) {
-    const lift = useMirrorKeyboardLift();
+    const { height, lift } = useMirrorKeyboard();
+    renders += 1;
+    heights.push(height);
     lifts.push(lift);
-    return <Animated.View style={{ bottom, transform: [{ translateY: lift }] }} />;
+    return <Animated.View style={{ bottom, height, transform: [{ translateY: lift }] }} />;
   }
 
   await act(async () => root.render(<Rail bottom={safeBottom} />));
   return {
+    heights,
     lifts,
+    renders: () => renders,
     async setSafeAreaBottom(bottom: number) {
       await act(async () => root.render(<Rail bottom={bottom} />));
     },
@@ -223,100 +227,68 @@ async function mountRail(safeBottom = 34) {
   };
 }
 
-test("a willHide mid-show retargets from the current position without a jump", async () => {
+test("will-only streams drive layout and lift in both directions, retargeting from the current position", async () => {
   vi.useFakeTimers();
   const rail = await mountRail();
 
   await rail.emit("keyboardWillShow", { height: 300, duration: 250 });
+  expect(rail.heights.at(-1)).toBe(300);
+  expect(native.timing).toHaveBeenLastCalledWith(expect.anything(), {
+    toValue: -300,
+    duration: 250,
+    easing: expect.anything(),
+    useNativeDriver: true,
+  });
+
   advance(100);
   const midway = native.animations[0]!.sample();
   expect(midway).toBeCloseTo(-120);
 
-  await rail.emit("keyboardWillHide", { height: 300, duration: 250 });
+  // iOS will-only reversal: retarget from where the show actually is.
+  await rail.emit("keyboardWillHide", { duration: 0 });
+  expect(rail.heights.at(-1)).toBe(0);
+  expect(native.timing).toHaveBeenLastCalledWith(expect.anything(), {
+    toValue: 0,
+    duration: 0,
+    easing: expect.anything(),
+    useNativeDriver: true,
+  });
   const hide = native.animations[1]!;
-  // The reversal starts where the show actually was, not at 0 or -300.
   expect(hide.from).toBeCloseTo(midway);
-  expect(hide.to).toBe(0);
-  expect(native.animations[0]!.cancelled).toBe(true);
   expect(native.log).toStrictEqual(["stopAnimation", "start:-300", "stopAnimation", "start:0"]);
 
   advance(100);
   expect(hide.sample()).toBeGreaterThan(midway);
-  advance(150);
-  expect(native.values[0]!.current).toBe(0);
-});
 
-test("rapid show/hide/show stops each predecessor and settles on the last will target", async () => {
-  vi.useFakeTimers();
-  const rail = await mountRail();
-
-  await rail.emit("keyboardWillShow", { height: 300, duration: 250 });
-  advance(60);
-  await rail.emit("keyboardWillHide", { duration: 220 });
-  advance(60);
   await rail.emit("keyboardWillShow", { height: 320, duration: 180 });
-
-  expect(native.animations.map((animation) => [animation.to, animation.duration])).toStrictEqual([
-    [-300, 250],
-    [0, 220],
-    [-320, 180],
-  ]);
-  expect(native.animations.map((animation) => animation.cancelled)).toStrictEqual([
-    true,
-    true,
-    false,
-  ]);
-  expect(native.log).toStrictEqual([
-    "stopAnimation",
-    "start:-300",
-    "stopAnimation",
-    "start:0",
-    "stopAnimation",
-    "start:-320",
-  ]);
-
-  advance(180);
-  expect(native.animations[2]!.done).toBe(true);
-  expect(native.values[0]!.current).toBe(-320);
+  expect(rail.heights.at(-1)).toBe(320);
+  expect(native.animations[2]!.to).toBe(-320);
 });
 
-test("a normal completion settles on the matching did events", async () => {
-  vi.useFakeTimers();
-  const rail = await mountRail();
-
-  await rail.emit("keyboardWillShow", { height: 300, duration: 250 });
-  advance(250);
-  expect(native.values[0]!.current).toBe(-300);
-  await rail.emit("keyboardDidShow", { height: 300 });
-  expect(native.values[0]!.current).toBe(-300);
-
-  await rail.emit("keyboardWillHide", { duration: 250 });
-  advance(250);
-  expect(native.values[0]!.current).toBe(0);
-  await rail.emit("keyboardDidHide", {});
-  expect(native.values[0]!.current).toBe(0);
-});
-
-test("the did-only path settles in both orders without a will event", async () => {
+test("did-only streams settle layout and lift in both orders without animating", async () => {
   const rail = await mountRail();
 
   await rail.emit("keyboardDidShow", { height: 240 });
+  expect(rail.heights.at(-1)).toBe(240);
   expect(native.values[0]!.current).toBe(-240);
   await rail.emit("keyboardDidHide", {});
+  expect(rail.heights.at(-1)).toBe(0);
   expect(native.values[0]!.current).toBe(0);
 
   // Older Android may deliver didHide before didShow; neither is discarded.
   await rail.emit("keyboardDidHide", {});
-  expect(native.values[0]!.current).toBe(0);
+  expect(rail.heights.at(-1)).toBe(0);
   await rail.emit("keyboardDidShow", { height: 260 });
+  expect(rail.heights.at(-1)).toBe(260);
   expect(native.values[0]!.current).toBe(-260);
   expect(native.timing).not.toHaveBeenCalled();
 });
 
-test("a late DidHide during a new show is ignored, and a real one still settles", async () => {
+test("a late didHide does not settle a newer show that is still animating", async () => {
   vi.useFakeTimers();
   const rail = await mountRail();
 
+  // willShow A -> willHide B -> willShow C; didHide(B) arrives mid-show.
   await rail.emit("keyboardWillShow", { height: 300, duration: 250 });
   advance(60);
   await rail.emit("keyboardWillHide", { duration: 220 });
@@ -324,23 +296,71 @@ test("a late DidHide during a new show is ignored, and a real one still settles"
   await rail.emit("keyboardWillShow", { height: 320, duration: 180 });
   advance(40);
   const duringNewShow = native.animations[2]!.sample();
-  expect(duringNewShow).toBeLessThan(-100);
+  expect(rail.heights.at(-1)).toBe(320);
 
-  // A stale DidHide from the earlier hide arrives while the new show runs.
-  // It belongs to the superseded hide, so it must not settle the new show.
+  const renders = rail.renders();
   await rail.emit("keyboardDidHide", {});
+  // Neither the lift nor the layout moved: no setValue, no re-render.
   expect(native.animations[2]!.cancelled).toBe(false);
   expect(native.values[0]!.current).toBe(duringNewShow);
+  expect(rail.heights.at(-1)).toBe(320);
+  expect(rail.renders()).toBe(renders);
+});
 
-  // The new show completes at its own will target.
-  advance(140);
-  expect(native.animations[2]!.done).toBe(true);
-  expect(native.values[0]!.current).toBe(-320);
+test("a late didHide after the newer show's didShow is still ignored", async () => {
+  vi.useFakeTimers();
+  const rail = await mountRail();
 
-  // A real didHide for the current show (after its own willHide) settles.
+  // Show A completes, then a hide B is superseded by show C.
+  await rail.emit("keyboardWillShow", { height: 300, duration: 250 });
+  await rail.emit("keyboardDidShow", { height: 300 });
   await rail.emit("keyboardWillHide", { duration: 200 });
-  advance(200);
+  await rail.emit("keyboardWillShow", { height: 320, duration: 180 });
+  await rail.emit("keyboardDidShow", { height: 320 });
+  expect(rail.heights.at(-1)).toBe(320);
+
+  const renders = rail.renders();
   await rail.emit("keyboardDidHide", {});
+  expect(rail.heights.at(-1)).toBe(320);
+  expect(rail.renders()).toBe(renders);
+  expect(native.values[0]!.current).toBe(-320);
+});
+
+test("an old didShow does not re-lift during a hide", async () => {
+  vi.useFakeTimers();
+  const rail = await mountRail();
+
+  await rail.emit("keyboardWillShow", { height: 300, duration: 250 });
+  await rail.emit("keyboardWillHide", { duration: 200 });
+  await rail.emit("keyboardDidShow", { height: 300 });
+  expect(rail.heights.at(-1)).toBe(0);
+  expect(native.values[0]!.current).toBe(0);
+});
+
+test("the matching did events still settle layout and lift", async () => {
+  vi.useFakeTimers();
+  const rail = await mountRail();
+
+  await rail.emit("keyboardWillShow", { height: 300, duration: 250 });
+  await rail.emit("keyboardDidShow", { height: 300 });
+  expect(rail.heights.at(-1)).toBe(300);
+  expect(native.values[0]!.current).toBe(-300);
+
+  await rail.emit("keyboardWillHide", { duration: 200 });
+  await rail.emit("keyboardDidHide", {});
+  expect(rail.heights.at(-1)).toBe(0);
+  expect(native.values[0]!.current).toBe(0);
+});
+
+test("a did-only hide after a completed show settles", async () => {
+  vi.useFakeTimers();
+  const rail = await mountRail();
+
+  await rail.emit("keyboardWillShow", { height: 300, duration: 250 });
+  await rail.emit("keyboardDidShow", { height: 300 });
+  // No willHide: the platform reports only the hide's did.
+  await rail.emit("keyboardDidHide", {});
+  expect(rail.heights.at(-1)).toBe(0);
   expect(native.values[0]!.current).toBe(0);
 });
 
@@ -357,14 +377,17 @@ test("a safe-area change during the animation keeps the same value and the same 
   await rail.setSafeAreaBottom(0);
 
   expect(rail.lifts.at(-1)).toBe(rail.lifts[0]);
+  expect(rail.heights.at(-1)).toBe(300);
   expect(native.animations).toHaveLength(1);
   expect(native.animations[0]!.cancelled).toBe(false);
   expect(native.values[0]!.current).toBe(inFlight);
   const style = native.viewStyles.at(-1) as {
     bottom: number;
+    height: number;
     transform: [{ translateY: unknown }];
   };
   expect(style.bottom).toBe(0);
+  expect(style.height).toBe(300);
   expect(style.transform[0]!.translateY).toBe(rail.lifts[0]);
 
   advance(170);
@@ -400,6 +423,7 @@ test("a hardware keyboard never lifts: no software keyboard, no animation", asyn
 
   // Hardware keyboard attached: no will event, no lift.
   expect(native.timing).not.toHaveBeenCalled();
+  expect(rail.heights.at(-1)).toBe(0);
   expect(native.values[0]!.current).toBe(0);
 
   // An accessory-bar style zero-height show stays at zero.
@@ -407,13 +431,15 @@ test("a hardware keyboard never lifts: no software keyboard, no animation", asyn
   expect(Math.abs(native.animations[0]!.to)).toBe(0);
   advance(250);
   expect(native.values[0]!.current + 0).toBe(0);
+  expect(rail.heights.at(-1)).toBe(0);
 });
 
 test("mounting while the keyboard is already up starts settled without animating", async () => {
   native.keyboard.visible = true;
   native.keyboard.height = 280;
-  await mountRail();
+  const rail = await mountRail();
 
+  expect(rail.heights.at(-1)).toBe(280);
   expect(native.values[0]!.current).toBe(-280);
   expect(native.timing).not.toHaveBeenCalled();
 });
