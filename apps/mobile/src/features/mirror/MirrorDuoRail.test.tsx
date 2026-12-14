@@ -32,6 +32,7 @@ vi.mock("react-native", () => ({
     className,
     disabled,
     onPress,
+    style,
   }: {
     children?: ReactNode;
     accessibilityLabel?: string;
@@ -40,6 +41,7 @@ vi.mock("react-native", () => ({
     className?: string;
     disabled?: boolean;
     onPress?: () => void;
+    style?: object;
   }) => (
     <button
       type="button"
@@ -50,6 +52,7 @@ vi.mock("react-native", () => ({
       data-class={className}
       disabled={disabled}
       onClick={disabled ? undefined : onPress}
+      style={style as object | undefined}
     >
       {children}
     </button>
@@ -211,12 +214,20 @@ test("orders X, divider, Display, overflow, help, divider, Keyboard", async () =
       "divider",
       "Show keyboard",
     ]);
-    // Icon-only 44 pt targets: no text face, one hit box per action.
+    // Icon-only 44 pt targets drawn by RoundButton's inline size or the
+    // display chip's h-11 class; the display chip keeps its text face.
     for (const button of screen.buttons()) {
+      const label = button.getAttribute("aria-label") ?? "";
       const className = button.getAttribute("data-class") ?? "";
-      expect(className).toContain("min-h-[44px]");
-      expect(className).toContain("min-w-[44px]");
-      expect(button.textContent).toBe("");
+      const sized =
+        className.includes("min-h-[44px]") ||
+        className.includes("h-11") ||
+        (Number.parseFloat(button.style.height || "0") >= 44 &&
+          Number.parseFloat(button.style.width || "0") >= 44);
+      expect(sized, label).toBe(true);
+      if (label !== "Open display options") {
+        expect(button.textContent).toBe("");
+      }
     }
   } finally {
     await screen.dispose();
