@@ -48,3 +48,23 @@ behavior that is easy to break:
 - Pin the initial signed asset URL for a video preview's lifetime (reacting to token refreshes
   restarts playback), and copy Quick Look inputs into a temporary directory so preview/sharing
   cannot mutate workspace files.
+
+## Hoisted Terminal host
+
+The native Terminal view does not live in its route. It mounts once in a host below the
+navigator (the navigator's first sibling), and each Terminal route screen stays transparent:
+it measures the exact content rect and tells the host where to draw.
+
+`viewerActive` is the only gate — it enables input, IME, and accessibility on the hosted view
+without ending the session or hiding the attachment, so navigating away and back never tears
+the terminal down.
+
+Taps still have to reach the hosted view through every screen above it: keep per-screen
+pointer pass-through enabled on devices. The pnpm patch covers only React Navigation's
+wrapper ([native-stack](../../patches/@react-navigation%2Fnative-stack@7.21.0.patch)), not the
+individual `react-native-screens` screens.
+
+See the [root stack](../../apps/mobile/src/Stack.tsx) and the Terminal route screens
+([home](../../apps/mobile/src/features/terminal/HomeTerminalRouteScreen.tsx),
+[thread](../../apps/mobile/src/features/terminal/ThreadTerminalRouteScreen.tsx)) for the route
+side; the host itself owns the native view.
