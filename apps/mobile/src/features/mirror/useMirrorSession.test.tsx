@@ -632,6 +632,7 @@ const controlDisplays = [
 function screenSources(input: {
   controlState?: "available" | "pending" | "active";
   controlRevision?: string;
+  controlKeyboard?: boolean;
   currentDisplayId?: string;
 }): Sources {
   return {
