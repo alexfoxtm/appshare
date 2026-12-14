@@ -1,7 +1,15 @@
 import { useIsFocused, useNavigation } from "@react-navigation/native";
 import type { NavigationProp, RouteProp } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
-import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentRef,
+} from "react";
 import {
   ActivityIndicator,
   AppState,
@@ -23,11 +31,14 @@ import {
   findAppBarMenuItem,
   menuActionsFromAppBarItems,
 } from "../../components/ui/menuActionItems";
-import { ScreenContent } from "../../components/ui/ScreenContent";
 import { IconButton } from "../../components/ui/IconButton";
 import { stepTerminalFontSize } from "../../lib/appearancePreferences";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-import { TerminalSurface } from "./NativeTerminalSurface";
+import {
+  clearHomeTerminalHost,
+  publishHomeTerminalHost,
+  type HomeTerminalFrame,
+} from "./HomeTerminalHost";
 import {
   TerminalAccessory,
   TERMINAL_ACCESSORY_HEIGHT,
@@ -107,7 +118,6 @@ type LiveTerminal = Readonly<{
 // remembers the owner it reserved, so a return for the same Mac never reserves
 // again and a different Mac is refused instead of stealing it.
 let liveTerminal: LiveTerminal | null = null;
-let liveTerminalVersion = 0;
 const liveTerminalListeners = new Set<() => void>();
 
 function terminalOwnerKey(selection: Pick<TerminalSelection, "macId" | "revision">) {
@@ -117,7 +127,6 @@ function terminalOwnerKey(selection: Pick<TerminalSelection, "macId" | "revision
 function publishLiveTerminal(next: LiveTerminal | null) {
   if (liveTerminal === next) return;
   liveTerminal = next;
-  liveTerminalVersion += 1;
   for (const listener of liveTerminalListeners) listener();
 }
 
@@ -128,8 +137,8 @@ function subscribeLiveTerminal(listener: () => void) {
   };
 }
 
-function liveTerminalVersionSnapshot() {
-  return liveTerminalVersion;
+function liveTerminalSnapshot() {
+  return liveTerminal;
 }
 
 export function HomeTerminalRouteScreen({
@@ -138,22 +147,27 @@ export function HomeTerminalRouteScreen({
   readonly route: RouteProp<RootStackParamList, "HomeTerminal">;
 }) {
   // Re-render when the inline machine reserves or retires its owner: the route
-  // has to resume it, or refuse a second Mac, without a second admission.
-  useSyncExternalStore(subscribeLiveTerminal, liveTerminalVersionSnapshot);
+  // has to resume it, or refuse a second Mac, without a second admission. The
+  // snapshot is the entry itself so the compiler sees a reactive read.
+  const live = useSyncExternalStore(subscribeLiveTerminal, liveTerminalSnapshot);
+  const navigation = useNavigation<NavigationProp<RootStackParamList>>();
   const selection = route.params?.selection;
   // Native toolbar callbacks are positional. A copied route must not inherit
   // the previous selection's toolbar, even if the owner string is identical.
   const [visit, setVisit] = useState({ selection, index: 0 });
+  // Back on a refusal may return to the owner this route already holds; a new
+  // press for another Mac starts the refusal over.
+  const [dismissed, setDismissed] = useState<TerminalSelection | undefined>(undefined);
   const mounted = visit.selection;
   // Only the route that already holds the live owner may resume it. A second
   // route instance for the same Mac is refused as well: two native views with
   // one owner would be a second admission.
-  const holdsLive =
-    liveTerminal !== null && mounted !== undefined && liveTerminal.selection === mounted;
+  const holdsLive = live !== null && mounted !== undefined && live.selection === mounted;
   const incomingKey = selection ? terminalOwnerKey(selection) : null;
-  const resumes = holdsLive && incomingKey !== null && liveTerminal?.key === incomingKey;
-  const refused = liveTerminal !== null && incomingKey !== null && !resumes;
-  const effective = resumes ? mounted : selection;
+  const resumes = holdsLive && incomingKey !== null && live.key === incomingKey;
+  const refusedLive = live !== null && incomingKey !== null && !resumes;
+  const refused = refusedLive && dismissed !== selection;
+  const effective = resumes || (refusedLive && dismissed === selection) ? mounted : selection;
   if (!refused && visit.selection !== effective) {
     setVisit({ selection: effective, index: visit.index + 1 });
     return null;
@@ -179,7 +193,20 @@ export function HomeTerminalRouteScreen({
           />
         </View>
       ) : null}
-      {refused ? <TerminalRefusal /> : null}
+      {refused ? (
+        <TerminalRefusal
+          onLeave={() => {
+            // This route holds the reservation: Back restores it as the viewer
+            // instead of popping the one Terminal that is running.
+            if (holdsLive) {
+              setDismissed(selection);
+              return;
+            }
+            if (navigation.canGoBack()) navigation.goBack();
+            else navigation.navigate("Connections");
+          }}
+        />
+      ) : null}
     </View>
   );
 }
@@ -292,9 +319,8 @@ function TerminalHeader(props: {
  * Shown instead of opening a second Mac. The running Terminal is left exactly
  * as it is: this card only explains the refusal and offers the way out.
  */
-function TerminalRefusal() {
+function TerminalRefusal({ onLeave }: { readonly onLeave: () => void }) {
   const gt = useGT();
-  const navigation = useNavigation<NavigationProp<RootStackParamList>>();
   const insets = useSafeAreaInsets();
   const { themeAppearance, themeId } = useAppearancePreferences();
   const theme = getMobileTerminalTheme(themeId, themeAppearance);
@@ -311,10 +337,7 @@ function TerminalRefusal() {
         <TerminalBarButton
           label={gt`Back`}
           icon={Platform.OS === "ios" ? "chevron.left" : "arrow.left"}
-          onPress={() => {
-            if (navigation.canGoBack()) navigation.goBack();
-            else navigation.navigate("Connections");
-          }}
+          onPress={onLeave}
         />
       </View>
       <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
@@ -373,15 +396,23 @@ function HomeTerminalSession({
     onIncreaseFontSize: () => setTerminalFontSize(stepTerminalFontSize(fontSize, 1)),
   });
   const [modifier, setModifier] = useState<PendingModifier | null>(null);
-  const bridge = useMemo(resolveHomeTerminal, []);
+  const bridge = useMemo(() => resolveHomeTerminal(), []);
   const hasInputPresentation =
     typeof bridge?.module.sendHomeTerminalKeyForPresentation === "function";
   const [inputState, setInputState] = useState<TerminalStatus["input"]>();
   const [minimumInputGeneration, setMinimumInputGeneration] = useState(1);
-  const NativeView = bridge?.View;
   const [state, setState] = useState<SessionState>({ kind: "idle" });
   const claim = useRef<TerminalSelection | null>(null);
   const actions = useRef<TerminalActions | null>(null);
+  // The native view lives above the navigator (HomeTerminalHost); this route
+  // measures the exact content rect it must occupy.
+  const areaRef = useRef<ComponentRef<typeof View>>(null);
+  const [frame, setFrame] = useState<HomeTerminalFrame | null>(null);
+  const measureArea = useCallback(() => {
+    areaRef.current?.measureInWindow((x, y, width, height) => {
+      if (width > 0 && height > 0) setFrame({ x, y, width, height });
+    });
+  }, []);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns the native attachment across navigation and app events
   useLayoutEffect(() => {
@@ -651,11 +682,14 @@ function HomeTerminalSession({
     };
   }, [activity, bridge, hasInputPresentation, navigation, routeKey, selection]);
 
-  function handleStatus(event: NativeSyntheticEvent<TerminalStatus>) {
-    const next = readTerminalStatus(event.nativeEvent);
-    const current = actions.current;
-    if (next && current && current.selection === selection) current.status(next);
-  }
+  const handleStatus = useCallback(
+    (event: NativeSyntheticEvent<TerminalStatus>) => {
+      const next = readTerminalStatus(event.nativeEvent);
+      const current = actions.current;
+      if (next && current && current.selection === selection) current.status(next);
+    },
+    [selection],
+  );
 
   function sendKey(key: TerminalKey) {
     const current = actions.current;
@@ -675,7 +709,7 @@ function HomeTerminalSession({
   const showNative =
     admitted !== null &&
     admitted.selection === selection &&
-    NativeView !== undefined &&
+    bridge !== null &&
     isLivePhase(admitted.phase);
   // Keep the screen on only for a visible, active Terminal whose session is
   // actually opening or open. Blur, lock, close, error and unmount all clear it.
@@ -684,6 +718,31 @@ function HomeTerminalSession({
     (!hasInputPresentation ||
       (inputState?.state === "active" && inputState.generation >= minimumInputGeneration));
   useTerminalKeepAwake(showNative && ((viewer && phase === "opening") || (interactive && ready)));
+
+  // Re-measure when the viewer returns or the layout settles; never while a
+  // covering screen may be resizing this one from under it.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the hoisted native view on the route's real measured rect
+  useLayoutEffect(() => {
+    if (!viewer) return;
+    measureArea();
+  }, [measureArea, viewer]);
+
+  // The one native view is rendered by HomeTerminalHost above the navigator.
+  // The machine stays here: this only mirrors its admitted selection, viewer
+  // gate, theme and measured rect to the host, and clears them on retire.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the native host's view in step with this route's admitted session until it retires
+  useLayoutEffect(() => {
+    if (!showNative || admitted === null || frame === null) return;
+    publishHomeTerminalHost({
+      selection: admitted.selection,
+      viewerActive: viewer,
+      theme,
+      fontSize,
+      frame,
+      onStatus: handleStatus,
+    });
+    return () => clearHomeTerminalHost(admitted.selection.owner);
+  }, [admitted, frame, fontSize, handleStatus, showNative, theme, viewer]);
 
   const actionAccessibilityLabel = ready
     ? gt`End terminal`
@@ -752,50 +811,33 @@ function HomeTerminalSession({
     (showAccessory ? TERMINAL_ACCESSORY_HEIGHT : 0);
 
   return (
-    <View style={{ flex: 1, backgroundColor: theme.background }}>
-      <TerminalHeader
-        ready={interactive && ready}
-        endLabel={actionAccessibilityLabel}
-        onBack={() => {
-          // Leaving is not ending: the effect cleanup retires the owner only
-          // when the route is really dismissed.
-          if (navigation.canGoBack()) navigation.goBack();
-          else navigation.navigate("Connections");
-        }}
-        onEnd={close}
-        fontMenu={fontMenu}
-      />
-      <ScreenContent surface="canvas">
-        <View style={{ flex: 1, backgroundColor: theme.background }}>
-          <View
-            style={{
-              flex: 1,
-              paddingBottom: bottom,
-              marginLeft: insets.left + 6,
-              marginRight: insets.right + 6,
-            }}
-          >
-            {showNative && admitted !== null ? (
-              <View style={{ flex: 1 }}>
-                <TerminalSurface
-                  pairedView={NativeView}
-                  selection={admitted.selection}
-                  viewerActive={viewer}
-                  onStatus={handleStatus}
-                  theme={theme}
-                  fontSize={fontSize}
-                  style={{ flex: 1 }}
-                />
-                {!(ready ? interactive : active) ? (
-                  // Hidden, not unmounted: the attachment and shell stay, while
-                  // no cell and no touch is exposed. Native also fences input.
-                  <View
-                    onStartShouldSetResponder={() => true}
-                    style={[StyleSheet.absoluteFill, { backgroundColor: theme.background }]}
-                  />
-                ) : null}
-              </View>
-            ) : null}
+    // The hoisted native view draws under this route; only the header band and
+    // the non-terminal states paint, so the Terminal stays visible through it.
+    <View style={{ flex: 1, backgroundColor: showNative ? "transparent" : theme.background }}>
+      <View style={{ backgroundColor: theme.background }}>
+        <TerminalHeader
+          ready={interactive && ready}
+          endLabel={actionAccessibilityLabel}
+          onBack={() => {
+            // Leaving is not ending: the effect cleanup retires the owner only
+            // when the route is really dismissed.
+            if (navigation.canGoBack()) navigation.goBack();
+            else navigation.navigate("Connections");
+          }}
+          onEnd={close}
+          fontMenu={fontMenu}
+        />
+      </View>
+      <View style={{ flex: 1 }}>
+        <View
+          style={{
+            flex: 1,
+            paddingBottom: bottom,
+            marginLeft: insets.left + 6,
+            marginRight: insets.right + 6,
+          }}
+        >
+          <View ref={areaRef} onLayout={measureArea} style={{ flex: 1 }}>
             {copy !== null ? (
               <View
                 style={[
@@ -823,49 +865,57 @@ function HomeTerminalSession({
                 </View>
               </View>
             ) : null}
-            {interactive && ready && !showAccessory ? (
+            {showNative && !(ready ? interactive : active) ? (
+              // Covers, never unmounts: the attachment and shell stay in the
+              // host while no cell and no touch is exposed. Native also fences.
               <View
-                style={{
-                  minHeight: 48,
-                  flexDirection: "row",
-                  justifyContent: "flex-end",
-                  alignItems: "center",
-                  paddingHorizontal: 8,
-                }}
-              >
-                <IconButton
-                  accessibilityLabel={gt`Show keyboard`}
-                  icon="keyboard"
-                  onPress={() => {
-                    setRequestedKeys(true);
-                    sendKey("keyboard");
-                  }}
-                />
-              </View>
+                onStartShouldSetResponder={() => true}
+                style={[StyleSheet.absoluteFill, { backgroundColor: theme.background }]}
+              />
             ) : null}
           </View>
-          {showAccessory ? (
-            <TerminalAccessory
-              hostPlatform="mac"
-              terminalTheme={theme}
-              pendingModifier={modifier}
-              onPress={({ key }) => {
-                if (key !== "alt") sendKey(key);
+          {interactive && ready && !showAccessory ? (
+            <View
+              style={{
+                minHeight: 48,
+                flexDirection: "row",
+                justifyContent: "flex-end",
+                alignItems: "center",
+                paddingHorizontal: 8,
               }}
-              keyLabel={keyLabel}
-              insets={{
-                left: insets.left,
-                right: insets.right,
-                bottom: keyboardVisible ? 0 : insets.bottom,
-              }}
-              onDismiss={() => {
-                setRequestedKeys(false);
-                sendKey("keyboard");
-              }}
-            />
+            >
+              <IconButton
+                accessibilityLabel={gt`Show keyboard`}
+                icon="keyboard"
+                onPress={() => {
+                  setRequestedKeys(true);
+                  sendKey("keyboard");
+                }}
+              />
+            </View>
           ) : null}
         </View>
-      </ScreenContent>
+        {showAccessory ? (
+          <TerminalAccessory
+            hostPlatform="mac"
+            terminalTheme={theme}
+            pendingModifier={modifier}
+            onPress={({ key }) => {
+              if (key !== "alt") sendKey(key);
+            }}
+            keyLabel={keyLabel}
+            insets={{
+              left: insets.left,
+              right: insets.right,
+              bottom: keyboardVisible ? 0 : insets.bottom,
+            }}
+            onDismiss={() => {
+              setRequestedKeys(false);
+              sendKey("keyboard");
+            }}
+          />
+        ) : null}
+      </View>
     </View>
   );
 }
