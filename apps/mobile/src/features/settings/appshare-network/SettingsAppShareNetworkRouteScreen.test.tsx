@@ -60,8 +60,21 @@ vi.mock("../../../components/ui/Button", () => ({
   ),
 }));
 vi.mock("../../../components/ui/ListRowLayout", () => ({
-  ListRowLayout: ({ label, detail }: { label: string; detail?: string }) => (
-    <span>{detail ? `${label}: ${detail}` : label}</span>
+  ListRowLayout: ({
+    label,
+    detail,
+    description,
+    icon,
+  }: {
+    label: string;
+    detail?: string;
+    description?: string;
+    icon?: string;
+  }) => (
+    <span data-icon={icon ?? undefined}>
+      {detail ? `${label}: ${detail}` : label}
+      {description ? ` ${description}` : ""}
+    </span>
   ),
 }));
 vi.mock("../../../components/ui/RowPressable", () => ({
@@ -116,6 +129,9 @@ const SIGNED_IN = {
     state: "running",
     account: null,
     name: null,
+    tailnet: null,
+    displayName: null,
+    selfID: null,
     accountSaved: null,
     autoStartConsent: null,
     canSignOut: null,
@@ -127,6 +143,10 @@ const SIGNED_IN = {
       interface: "unknown",
       localAddress: null,
       peerAddress: null,
+      via: "unknown",
+      region: null,
+      peerEndpoint: null,
+      tailnetAddress: null,
       stale: false,
       rttMs: null,
       sampleAgeMs: null,
@@ -173,6 +193,8 @@ function setup() {
     button,
     notice,
     hasText: (text: string) => (container.textContent ?? "").includes(text),
+    rowByIcon: (icon: string) =>
+      container.querySelector(`[data-icon="${icon}"]`)?.textContent ?? null,
     async mount() {
       await act(async () => root.render(<SettingsAppShareNetworkRouteScreen />));
     },
@@ -346,6 +368,10 @@ it("shows the observed path and withholds addresses for overlay or stale observa
           interface: "wifi",
           localAddress: "192.168.1.5",
           peerAddress: "192.168.1.20",
+          via: "unknown",
+          region: null,
+          peerEndpoint: null,
+          tailnetAddress: null,
           stale: false,
           rttMs: null,
           sampleAgeMs: null,
@@ -370,6 +396,10 @@ it("shows the observed path and withholds addresses for overlay or stale observa
           interface: "cellular",
           localAddress: null,
           peerAddress: null,
+          via: "unknown",
+          region: null,
+          peerEndpoint: null,
+          tailnetAddress: null,
           stale: false,
           rttMs: null,
           sampleAgeMs: null,
@@ -392,6 +422,10 @@ it("shows the observed path and withholds addresses for overlay or stale observa
           interface: "ethernet",
           localAddress: "10.0.0.5",
           peerAddress: "10.0.0.20",
+          via: "unknown",
+          region: null,
+          peerEndpoint: null,
+          tailnetAddress: null,
           stale: true,
           rttMs: null,
           sampleAgeMs: null,
@@ -561,6 +595,174 @@ it("shows only native-measured latency and clears it when the engine generation 
     await page.focus();
     expect(page.hasText("Connection quality")).toBe(false);
     expect(page.hasText("Round trip")).toBe(false);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("renders one deterministic account identity on Wi-Fi and on cellular", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    const identified = (pathInterface: "wifi" | "cellular"): AppShareStatusRead => ({
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        state: "running",
+        account: "ada@example.com",
+        name: "iPad",
+        tailnet: "example.ts.net",
+        displayName: "Ada iPad",
+        selfID: "node-abc123",
+        path: { ...SIGNED_IN.status.path, kind: "overlay", interface: pathInterface },
+      },
+    });
+    await page.focus();
+    await page.deliver(page.reads[0]!, identified("wifi"));
+    const onWifi = page.rowByIcon("person.crop.circle");
+    expect(onWifi).toContain("ada@example.com");
+    expect(onWifi).toContain("example.ts.net");
+    expect(onWifi).toContain("Ada iPad");
+    expect(page.hasText("has this device's sign-in")).toBe(false);
+
+    // The handover to cellular reports the same identity under a new
+    // underlay: the account row must read exactly as it did on Wi-Fi.
+    await page.focus();
+    await page.deliver(page.reads[1]!, identified("cellular"));
+    expect(page.hasText("Interface: Cellular")).toBe(true);
+    expect(page.rowByIcon("person.crop.circle")).toBe(onWifi);
+    expect(page.hasText("ada@example.com")).toBe(true);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("rereads on a native status event so a link change replaces the cached path", async () => {
+  const page = setup();
+  const statusBox: { emit: (() => void) | null } = { emit: null };
+  const base = mocks.management as AppShareNetworkManagement;
+  mocks.management = {
+    ...base,
+    subscribeStatus: (listener: () => void) => {
+      statusBox.emit = listener;
+      return () => {
+        statusBox.emit = null;
+      };
+    },
+  };
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        path: { ...SIGNED_IN.status.path, kind: "local", interface: "wifi" },
+      },
+    });
+    expect(page.hasText("Path: Local network")).toBe(true);
+    expect(page.hasText("Interface: Wi-Fi")).toBe(true);
+
+    // The link hands over to cellular: native emits, the screen rereads, and
+    // the cached Wi-Fi path is replaced instead of lingering.
+    const emitStatus = statusBox.emit;
+    if (!emitStatus) throw new Error("expected a status subscription");
+    emitStatus();
+    expect(page.readCalls()).toBe(2);
+    await page.deliver(page.reads[1]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        path: { ...SIGNED_IN.status.path, kind: "overlay", interface: "cellular" },
+      },
+    });
+    expect(page.hasText("Path: AppShare Network")).toBe(true);
+    expect(page.hasText("Interface: Cellular")).toBe(true);
+    expect(page.hasText("Interface: Wi-Fi")).toBe(false);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("shows the reported route and never infers relay or direct", async () => {
+  const page = setup();
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        path: {
+          ...SIGNED_IN.status.path,
+          kind: "overlay",
+          interface: "cellular",
+          via: "derp",
+          region: "fra",
+          peerEndpoint: "192.0.2.20:41641",
+          tailnetAddress: "100.64.0.9",
+        },
+      },
+    });
+    expect(page.hasText("Path: DERP relay")).toBe(true);
+    expect(page.hasText("fra")).toBe(true);
+    expect(page.hasText("Peer endpoint: 192.0.2.20:41641")).toBe(true);
+    expect(page.hasText("Tailnet IP: 100.64.0.9")).toBe(true);
+
+    await page.focus();
+    await page.deliver(page.reads[1]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        path: {
+          ...SIGNED_IN.status.path,
+          kind: "local",
+          interface: "wifi",
+          via: "direct",
+          region: null,
+          peerEndpoint: null,
+          tailnetAddress: null,
+        },
+      },
+    });
+    expect(page.hasText("Path: Direct")).toBe(true);
+
+    // A path with no reported route claims no route: no Direct, no DERP.
+    await page.focus();
+    await page.deliver(page.reads[2]!, {
+      kind: "status",
+      status: {
+        ...SIGNED_IN.status,
+        path: { ...SIGNED_IN.status.path, kind: "local", interface: "wifi" },
+      },
+    });
+    expect(page.hasText("Path: Local network")).toBe(true);
+    expect(page.hasText("Path: Direct")).toBe(false);
+    expect(page.hasText("DERP relay")).toBe(false);
+    expect(page.hasText("Peer endpoint: Not reported")).toBe(true);
+    expect(page.hasText("Tailnet IP: Not reported")).toBe(true);
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("stops with a proper stop icon, not a checkbox or square", async () => {
+  const page = setup();
+  const engine = mocks.management as AppShareNetworkManagement;
+  mocks.management = {
+    ...engine,
+    stop: async () => ({ kind: "stopped", status: null }),
+  } satisfies AppShareNetworkManagement;
+  try {
+    await page.mount();
+    await page.focus();
+    await page.deliver(page.reads[0]!, SIGNED_IN);
+    const stop = page.button("Stop AppShare Network");
+    expect(stop).not.toBeNull();
+    const icon = stop?.querySelector("[data-icon]");
+    expect(icon?.getAttribute("data-icon")).toBe("stop.fill");
+    expect(stop?.querySelector('[role="checkbox"]')).toBeNull();
+    expect(page.hasText("Stop AppShare Network")).toBe(true);
   } finally {
     await page.dispose();
   }

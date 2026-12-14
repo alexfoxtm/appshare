@@ -55,13 +55,22 @@ const MAX_RTT_MS = 60_000;
 const MAX_SAMPLE_AGE_MS = 24 * 60 * 60 * 1_000;
 
 /**
+ * How the current path reaches the Mac, exactly as native reported it.
+ * `unknown` means native reported nothing: the UI never guesses relay or
+ * direct from the kind, the interface or the underlay.
+ */
+export const APP_SHARE_PATH_VIAS = ["direct", "derp"] as const;
+
+export type AppSharePathVia = (typeof APP_SHARE_PATH_VIAS)[number] | "unknown";
+
+/**
  * What native actually observed about the path in use. Addresses are numeric
  * LAN literals and are only carried for the local path: the overlay path is
  * managed by AppShare Network and exposes no address to the app.
  *
  * Latency facts are carried only when native measured them. A record from a
- * retired attempt projects whole to unknown: no kind, interface, address,
- * transport or sample survives the generation change into Settings.
+ * retired attempt projects whole to unknown: no kind, via, region, endpoint,
+ * address, transport or sample survives the generation change into Settings.
  */
 export interface AppSharePathStatus {
   readonly kind: AppSharePathKind;
@@ -70,6 +79,14 @@ export interface AppSharePathStatus {
   readonly localAddress: string | null;
   /** The Mac's LAN address; null unless [kind] is local. */
   readonly peerAddress: string | null;
+  /** The route in use as native reported it; unknown when it reported none. */
+  readonly via: AppSharePathVia;
+  /** DERP region code, carried only when native reported one. */
+  readonly region: string | null;
+  /** Observed peer endpoint (numeric address, optional port); null when unreported. */
+  readonly peerEndpoint: string | null;
+  /** This device's tailnet address; null when native reported none. */
+  readonly tailnetAddress: string | null;
   /** The observation predates the current engine generation. */
   readonly stale: boolean;
   /** Measured round trip in ms; null when native reported no measurement. */
@@ -85,6 +102,10 @@ const UNKNOWN_APP_SHARE_PATH: AppSharePathStatus = {
   interface: "unknown",
   localAddress: null,
   peerAddress: null,
+  via: "unknown",
+  region: null,
+  peerEndpoint: null,
+  tailnetAddress: null,
   stale: false,
   rttMs: null,
   sampleAgeMs: null,
@@ -95,6 +116,19 @@ export interface AppShareAccountStatus {
   readonly state: AppShareAccountState | null;
   readonly account: string | null;
   readonly name: string | null;
+  /**
+   * Tailnet name native reported for the signed-in account. A tailnet is only
+   * ever reported for a login, so it is account evidence like [account]; it
+   * never follows the link underlay and never stands in for the device name.
+   */
+  readonly tailnet: string | null;
+  /** Device display name native reported; null when it reported none. */
+  readonly displayName: string | null;
+  /**
+   * Stable node id native reported. Display fallback only: it never proves a
+   * sign-in and never appears without the structured login/tailnet facts.
+   */
+  readonly selfID: string | null;
   /** Actual saved-account evidence reported by native; null when the platform has no such fact. */
   readonly accountSaved: boolean | null;
   /** The auto-start preference, deliberately separate from [accountSaved]. */
@@ -120,7 +154,19 @@ export interface AppShareNetworkNative {
   readonly signIn?: (requestId: string) => Promise<string>;
   /** Ends exactly that request; a late native handoff is discarded. */
   readonly cancelSignIn?: (requestId: string) => void;
+  /**
+   * Optional status-refresh emitter the engine fires on network change
+   * (link handover, path re-resolution). Settings subscribes when present
+   * and rereads; absence only means refresh stays focus-driven.
+   */
+  readonly addListener?: (
+    eventName: string,
+    listener: () => void,
+  ) => { remove(): void } | (() => void) | void;
 }
+
+/** Native status-refresh event Settings subscribes to when the module emits it. */
+export const APP_SHARE_STATUS_EVENT = "onStatusChanged";
 
 export type AppShareManagementRequest =
   | { readonly op: "status" }
@@ -198,6 +244,12 @@ export interface AppShareNetworkManagement {
   /** Explicit disconnect that keeps the saved account, separate from Sign Out. */
   readonly stop?: () => Promise<AppShareStopResult>;
   readonly signOut: () => Promise<AppShareSignOutResult>;
+  /**
+   * Reread trigger for native status-refresh events (link handover, path
+   * re-resolution). Absent when the module emits no such event; the screen
+   * then refreshes on focus and foregrounding only.
+   */
+  readonly subscribeStatus?: (listener: () => void) => () => void;
 }
 
 interface ParsedReply {
@@ -206,6 +258,9 @@ interface ParsedReply {
   readonly state: AppShareAccountState | null;
   readonly account: string | null;
   readonly name: string | null;
+  readonly tailnet: string | null;
+  readonly displayName: string | null;
+  readonly selfID: string | null;
   readonly accountSaved: boolean | null;
   readonly autoStartConsent: boolean | null;
   readonly canSignOut: boolean | null;
@@ -246,6 +301,25 @@ function safeLabel(value: unknown): string | null {
   return trimmed.length > 0 && trimmed.length <= 128 ? trimmed : null;
 }
 
+/**
+ * An identity label (login, tailnet, device name) is a bounded label that is
+ * never a URL: a login URL reaching the account row would both misidentify
+ * the account and leak the one-shot sign-in secret into UI state.
+ */
+function safeIdentityLabel(value: unknown): string | null {
+  const label = safeLabel(value);
+  if (label === null) return null;
+  const lower = label.toLowerCase();
+  return lower.includes("http://") || lower.includes("https://") || lower.includes("/a/")
+    ? null
+    : label;
+}
+
+/** A stable node id: 1...128 of letters, digits, dash or underscore. */
+function parseNodeID(value: unknown): string | null {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value) ? value : null;
+}
+
 /** Backend text never reaches the UI: only a short safe code shape survives. */
 function safeCode(value: unknown): string {
   return typeof value === "string" && /^[a-z][a-z0-9-]{0,40}$/.test(value) ? value : "unknown";
@@ -283,6 +357,50 @@ function parsePathTransport(value: unknown): AppSharePathTransport {
   return APP_SHARE_PATH_TRANSPORTS.find((candidate) => candidate === value) ?? "unknown";
 }
 
+/**
+ * The reported route, or unknown. Anything outside the exact token set —
+ * including a future token the UI does not understand — reads as no claim.
+ */
+function parsePathVia(value: unknown): AppSharePathVia {
+  if (typeof value !== "string") return "unknown";
+  return APP_SHARE_PATH_VIAS.find((candidate) => candidate === value) ?? "unknown";
+}
+
+/** A DERP region code: 1...32 lowercase alphanumerics or dashes. */
+function parsePathRegion(value: unknown): string | null {
+  return typeof value === "string" && /^[a-z0-9][a-z0-9-]{0,31}$/.test(value) ? value : null;
+}
+
+/**
+ * A numeric peer endpoint: a numeric address with an optional port. IPv6
+ * with a port must be bracketed (`[fd00::1]:41641`); a bare multi-colon
+ * value is a portless IPv6 literal, never host:port guesswork.
+ */
+function isNumericEndpoint(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 64) return false;
+  if (value.startsWith("[")) {
+    const close = value.indexOf("]");
+    if (close < 0) return false;
+    if (!isNumericAddress(value.slice(1, close))) return false;
+    const rest = value.slice(close + 1);
+    if (rest === "") return true;
+    const port = /^:(\d{1,5})$/.exec(rest);
+    return port !== null && Number(port[1]) >= 1 && Number(port[1]) <= 65_535;
+  }
+  const colons = value.match(/:/g)?.length ?? 0;
+  if (colons === 0) return isNumericAddress(value);
+  if (colons === 1) {
+    const split = value.indexOf(":");
+    const portText = value.slice(split + 1);
+    if (!/^\d{1,5}$/.test(portText)) return false;
+    const port = Number(portText);
+    if (port < 1 || port > 65_535) return false;
+    const host = value.slice(0, split);
+    return host.indexOf(":") === -1 && isNumericAddress(host) && host.indexOf(".") !== -1;
+  }
+  return isNumericAddress(value);
+}
+
 /** A native measurement is a bounded non-negative number; nothing is inferred. */
 function optionalMetric(value: unknown, max: number): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= max
@@ -313,7 +431,7 @@ function isNumericAddress(value: unknown): value is string {
  * The native path projection. Addresses survive only for the local path that
  * is actually in use; anything malformed becomes an explicit unknown. A stale
  * record is from a retired attempt, so it projects whole to unknown: its
- * kind, interface, addresses and measured sample must never reach Settings
+ * kind, route, addresses and measured sample must never reach Settings
  * as if they described the current path.
  */
 function parseAppSharePath(value: unknown): AppSharePathStatus {
@@ -334,6 +452,10 @@ function parseAppSharePath(value: unknown): AppSharePathStatus {
     interface: parsePathInterface(value.interface),
     localAddress: local && isNumericAddress(localAddress) ? localAddress : null,
     peerAddress: local && isNumericAddress(peerAddress) ? peerAddress : null,
+    via: parsePathVia(value.via),
+    region: parsePathRegion(value.region),
+    peerEndpoint: isNumericEndpoint(value.peerEndpoint) ? value.peerEndpoint : null,
+    tailnetAddress: isNumericAddress(value.tailnetAddress) ? value.tailnetAddress : null,
     stale,
     rttMs: hasSample ? rttMs : null,
     sampleAgeMs: hasSample ? sampleAgeMs : null,
@@ -388,8 +510,11 @@ function parseReply(raw: string): ParsedReply | null {
     ok: value.ok,
     error: safeCode(value.error),
     state: parseAccountState(value.state),
-    account: safeLabel(value.account),
-    name: safeLabel(value.name),
+    account: safeIdentityLabel(value.account),
+    name: safeIdentityLabel(value.name),
+    tailnet: safeIdentityLabel(value.tailnet),
+    displayName: safeIdentityLabel(value.displayName),
+    selfID: parseNodeID(value.selfID),
     accountSaved: optionalBoolean(value.accountSaved),
     autoStartConsent: optionalBoolean(value.autoStartConsent),
     canSignOut: optionalBoolean(value.canSignOut),
@@ -442,6 +567,10 @@ function parseSignInReply(raw: string): AppShareSignInResult {
 export function accountStateOf(status: AppShareAccountStatus): AppShareAccountKind {
   if (status.state === "running" || status.state === "needsApproval") return "signed-in";
   if (status.account !== null) return "signed-in";
+  // A reported tailnet is a login fact like the account label: it never
+  // follows the link underlay, so a handover that drops the email must not
+  // flip a signed-in account to unknown.
+  if (status.tailnet !== null) return "signed-in";
   if (status.state === "needsLogin") return "signed-out";
   if (status.signOutFailure === "logout-state") return "unknown";
   if (status.accountSaved === true) return "signed-in";
@@ -455,6 +584,36 @@ export function accountStateOf(status: AppShareAccountStatus): AppShareAccountKi
 export function signOutAvailable(status: AppShareAccountStatus | null): boolean {
   if (!status) return false;
   return accountStateOf(status) === "signed-in" || status.canSignOut === true;
+}
+
+/**
+ * The structured account identity for the Account row. One deterministic
+ * formatter over the native identity fields only: it never reads the path,
+ * the interface or any other underlay fact, so a Wi-Fi to cellular handover
+ * cannot change how the same account renders. Each fact is null when native
+ * reported nothing; the screen renders those honestly as Unknown.
+ *
+ * The device name prefers the display name over the bare name over the
+ * stable node id, and the node id is only ever a fallback inside this triple:
+ * the row never collapses to just the node id.
+ */
+export interface AppShareAccountIdentity {
+  readonly login: string | null;
+  readonly tailnet: string | null;
+  readonly device: string | null;
+}
+
+export function formatAppShareAccountIdentity(
+  status: Pick<
+    AppShareAccountStatus,
+    "account" | "tailnet" | "displayName" | "name" | "selfID"
+  >,
+): AppShareAccountIdentity {
+  return {
+    login: status.account,
+    tailnet: status.tailnet,
+    device: status.displayName ?? status.name ?? status.selfID,
+  };
 }
 
 async function callNative(
@@ -475,6 +634,9 @@ function statusFromReply(reply: ParsedReply): AppShareAccountStatus {
     state: reply.state,
     account: reply.account,
     name: reply.name,
+    tailnet: reply.tailnet,
+    displayName: reply.displayName,
+    selfID: reply.selfID,
     accountSaved: reply.accountSaved,
     autoStartConsent: reply.autoStartConsent,
     canSignOut: reply.canSignOut,
@@ -608,6 +770,28 @@ export function createAppShareNetworkManagement(
     },
     stop,
     signOut,
+    subscribeStatus: (listener: () => void) => {
+      const noop = () => {};
+      let native: AppShareNetworkNative | undefined;
+      try {
+        native = resolveNative();
+        if (typeof native?.addListener !== "function") return noop;
+        const subscription = native.addListener(APP_SHARE_STATUS_EVENT, listener);
+        if (typeof subscription === "function") return subscription;
+        if (subscription && typeof subscription.remove === "function") {
+          return () => {
+            try {
+              subscription.remove();
+            } catch {
+              // The Expo context may already be gone on teardown.
+            }
+          };
+        }
+        return noop;
+      } catch {
+        return noop;
+      }
+    },
   };
 }
 
