@@ -63,6 +63,9 @@ const mocks = vi.hoisted(() => {
     measure: undefined as
       | undefined
       | ((callback: (x: number, y: number, width: number, height: number) => void) => void),
+    // The margin wrapper's onLayout: the only report of a parent-origin move.
+    wrapperLayout: undefined as undefined | (() => void),
+    insets: { top: 0, bottom: 0, left: 0, right: 0 },
   };
 });
 
@@ -120,6 +123,7 @@ vi.mock("react-native", async () => {
           children?: unknown;
           style?: unknown;
           pointerEvents?: string;
+          onLayout?: () => void;
           onStartShouldSetResponder?: () => boolean;
         },
         ref,
@@ -130,6 +134,8 @@ vi.mock("react-native", async () => {
             callback: (x: number, y: number, width: number, height: number) => void,
           ) => mocks.measure?.(callback),
         }));
+        // The margin wrapper is the ref-less View carrying onLayout.
+        if (ref == null && props.onLayout) mocks.wrapperLayout = props.onLayout;
         return createElement(
           "div",
           {
@@ -169,7 +175,7 @@ vi.mock("react-native-keyboard-controller", () => ({
 }));
 
 vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+  useSafeAreaInsets: () => mocks.insets,
 }));
 
 vi.mock("../../components/ui/AppText", async () => {
@@ -353,6 +359,13 @@ function setup() {
       render(next as never);
       await settle();
     },
+    /** The parent origin moves without a window-size change: only the margins change. */
+    async insets(next: { top: number; bottom: number; left: number; right: number }) {
+      mocks.insets = next;
+      render();
+      act(() => mocks.wrapperLayout?.());
+      await settle();
+    },
     async press(label: string, options: { readonly last?: boolean } = {}) {
       const buttons = container.querySelectorAll(`[aria-label="${label}"]`);
       const button = options.last ? buttons[buttons.length - 1] : buttons[0];
@@ -385,6 +398,8 @@ function reset() {
   mocks.keepAwakeDeactivate.mockClear();
   mocks.surface = undefined;
   mocks.surfaceProps = undefined;
+  mocks.wrapperLayout = undefined;
+  mocks.insets = { top: 0, bottom: 0, left: 0, right: 0 };
   mocks.measure = (callback) => callback(6, 100, 320, 480);
 }
 
@@ -658,6 +673,26 @@ it("keeps the same native attachment mounted while another screen covers the rou
     // ...the affordance is gone while gated, and nothing more is sent.
     expect(screen.container.querySelector('[aria-label="Show keyboard"]')).toBeNull();
     expect(mocks.sendKey).toHaveBeenCalledTimes(1);
+  } finally {
+    await screen.dispose();
+  }
+});
+
+it("re-measures when only the parent origin moves (180° rotation)", async () => {
+  reset();
+  const screen = setup();
+  try {
+    await screen.start();
+    await screen.emit({ owner: mocks.selection.owner, phase: "ready" });
+    const frame = () =>
+      screen.container.querySelector(`[data-terminal-surface="${mocks.selection.owner}"]`)
+        ?.parentElement;
+    expect(frame()?.style.left).toBe("6px");
+    // Same window width and height; only the insets swap, which moves the
+    // margin wrapper and never the area's own layout.
+    mocks.measure = (callback) => callback(0, 100, 320, 480);
+    await screen.insets({ top: 59, bottom: 21, left: 0, right: 59 });
+    expect(frame()?.style.left).toBe("0px");
   } finally {
     await screen.dispose();
   }
