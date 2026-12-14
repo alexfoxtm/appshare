@@ -15,6 +15,17 @@ class HomeTerminalAdmissionTest {
   private val mac = "0123456789ABCDEF"
   private val revision = "rev_1"
 
+  private class WindowFixture {
+    val module = Any()
+    val window = Any()
+    val observer = Any()
+
+    init {
+      HomeTerminalAdmission.bindModule(module, resumed = true)
+      HomeTerminalAdmission.observeWindow(module, window, observer, focused = true)
+    }
+  }
+
   @Before
   fun setUp() = HomeTerminalAdmission.invalidate()
 
@@ -64,17 +75,18 @@ class HomeTerminalAdmissionTest {
 
   @Test
   fun backgroundKeepsATakenClaimHeldButNeverLive() {
-    val module = Any()
-    HomeTerminalAdmission.bindModule(module, resumed = true)
-    assertTrue(HomeTerminalAdmission.reserve(owner, mac, revision, installed = true, module = module))
-    val claim = checkNotNull(HomeTerminalAdmission.claim(owner, mac, revision, module))
+    val fixture = WindowFixture()
+    val module = fixture.module
+    val window = fixture.window
+    assertTrue(HomeTerminalAdmission.reserve(owner, mac, revision, installed = true, module = module, window = window))
+    val claim = checkNotNull(HomeTerminalAdmission.claim(owner, mac, revision, module, window))
 
     // A short foreground loss holds the exact claim, but nothing may start,
     // type or reserve through it.
     HomeTerminalAdmission.setForeground(module, false)
     assertTrue(HomeTerminalAdmission.isHeld(claim))
     assertFalse(HomeTerminalAdmission.isLive(claim))
-    assertFalse(HomeTerminalAdmission.reserve("terminal-test-2", mac, revision, installed = true, module = module))
+    assertFalse(HomeTerminalAdmission.reserve("terminal-test-2", mac, revision, installed = true, module = module, window = window))
 
     // Coming back revalidates the same claim; it is never a new one.
     HomeTerminalAdmission.setForeground(module, true)
@@ -90,36 +102,63 @@ class HomeTerminalAdmissionTest {
 
   @Test
   fun anUntakenReservationCannotStartAfterBackground() {
-    val module = Any()
-    HomeTerminalAdmission.bindModule(module, resumed = true)
-    assertTrue(HomeTerminalAdmission.reserve(owner, mac, revision, installed = true, module = module))
+    val fixture = WindowFixture()
+    val module = fixture.module
+    val window = fixture.window
+    assertTrue(HomeTerminalAdmission.reserve(owner, mac, revision, installed = true, module = module, window = window))
     HomeTerminalAdmission.setForeground(module, false)
     assertFalse(HomeTerminalAdmission.isLive(owner))
     HomeTerminalAdmission.setForeground(module, true)
     assertFalse(HomeTerminalAdmission.isLive(owner))
-    assertTrue(HomeTerminalAdmission.claim(owner, mac, revision, module) == null)
-    assertFalse(HomeTerminalAdmission.reserve(owner, mac, revision, installed = true, module = module))
-    assertTrue(HomeTerminalAdmission.reserve("fresh", mac, revision, installed = true, module = module))
+    assertTrue(HomeTerminalAdmission.claim(owner, mac, revision, module, window) == null)
+    assertFalse(HomeTerminalAdmission.reserve(owner, mac, revision, installed = true, module = module, window = window))
+    assertTrue(HomeTerminalAdmission.reserve("fresh", mac, revision, installed = true, module = module, window = window))
   }
 
   @Test
-  fun shadeBlurRetiresOnlyTheUntakenReservation() {
-    val module = Any()
-    HomeTerminalAdmission.bindModule(module, resumed = true)
-    assertTrue(HomeTerminalAdmission.reserve(owner, mac, revision, installed = true, module = module))
-    HomeTerminalAdmission.setWindowFocused(Any(), false)
+  fun physicalBlurAndReturnBeforeAnyForwardedEventSpendsOnlyTheUntakenOwner() {
+    val fixture = WindowFixture()
+    val module = fixture.module
+    val window = fixture.window
+    assertTrue(HomeTerminalAdmission.reserve(owner, mac, revision, installed = true, module = module, window = window))
+    HomeTerminalAdmission.setWindowFocused(module, Any(), false)
     assertTrue(HomeTerminalAdmission.isLive(owner))
-    HomeTerminalAdmission.setWindowFocused(module, false)
+    // Both events come from the decor in the same foreground lifetime.
+    // Expo/RN may not have forwarded either when the view next tries to claim.
+    HomeTerminalAdmission.setWindowFocused(module, fixture.observer, false)
     assertFalse(HomeTerminalAdmission.isLive(owner))
-    assertFalse(HomeTerminalAdmission.reserve("blocked", mac, revision, installed = true, module = module))
-    HomeTerminalAdmission.setWindowFocused(module, true)
-    assertTrue(HomeTerminalAdmission.claim(owner, mac, revision, module) == null)
-    assertTrue(HomeTerminalAdmission.reserve("fresh", mac, revision, installed = true, module = module))
-    val opened = checkNotNull(HomeTerminalAdmission.claim("fresh", mac, revision, module))
-    HomeTerminalAdmission.setWindowFocused(module, false)
+    assertFalse(HomeTerminalAdmission.reserve("blocked", mac, revision, installed = true, module = module, window = window))
+    HomeTerminalAdmission.setWindowFocused(module, fixture.observer, true)
+    assertTrue(HomeTerminalAdmission.claim(owner, mac, revision, module, window) == null)
+    assertFalse(HomeTerminalAdmission.reserve(owner, mac, revision, installed = true, module = module, window = window))
+    assertTrue(HomeTerminalAdmission.reserve("fresh", mac, revision, installed = true, module = module, window = window))
+    val opened = checkNotNull(HomeTerminalAdmission.claim("fresh", mac, revision, module, window))
+    HomeTerminalAdmission.setWindowFocused(module, fixture.observer, false)
     assertTrue(HomeTerminalAdmission.isHeld(opened))
-    HomeTerminalAdmission.setWindowFocused(module, true)
+    HomeTerminalAdmission.setWindowFocused(module, fixture.observer, true)
     assertTrue(HomeTerminalAdmission.isLive(opened))
+  }
+
+  @Test
+  fun onlyTheRegisteredDecorCanReserveAndClaimAcrossReplacement() {
+    val module = Any()
+    val firstWindow = Any()
+    val firstObserver = Any()
+    HomeTerminalAdmission.bindModule(module, resumed = true)
+    assertFalse(HomeTerminalAdmission.reserve(owner, mac, revision, installed = true, module = module, window = firstWindow))
+    HomeTerminalAdmission.observeWindow(module, firstWindow, firstObserver, focused = true)
+    assertTrue(HomeTerminalAdmission.reserve(owner, mac, revision, installed = true, module = module, window = firstWindow))
+    assertTrue(HomeTerminalAdmission.claim(owner, mac, revision, module, Any()) == null)
+    HomeTerminalAdmission.forgetWindow(module, firstObserver)
+    val replacement = Any()
+    val replacementObserver = Any()
+    HomeTerminalAdmission.observeWindow(module, replacement, replacementObserver, focused = true)
+    assertTrue(HomeTerminalAdmission.claim(owner, mac, revision, module, replacement) == null)
+    assertTrue(HomeTerminalAdmission.reserve("fresh", mac, revision, installed = true, module = module, window = replacement))
+    // A late callback from the old decor can't retire this fresh owner.
+    HomeTerminalAdmission.setWindowFocused(module, firstObserver, false)
+    assertTrue(HomeTerminalAdmission.claim("fresh", mac, revision, module, firstWindow) == null)
+    assertTrue(HomeTerminalAdmission.claim("fresh", mac, revision, module, replacement) != null)
   }
 
   @Test

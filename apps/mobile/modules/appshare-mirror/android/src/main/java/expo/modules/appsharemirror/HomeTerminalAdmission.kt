@@ -38,6 +38,8 @@ internal object HomeTerminalAdmission {
   private var module: Any? = null
   private var foreground = true
   private var windowFocused = true
+  private var observedWindow: Any? = null
+  private var windowObserver: Any? = null
   // Opaque press IDs are one-use even across Expo module replacement.
   private val spentOwners = HashSet<String>()
 
@@ -54,7 +56,9 @@ internal object HomeTerminalAdmission {
         retireLocked()
         reservation = null
         module = owner
-        windowFocused = true
+        windowFocused = false
+        observedWindow = null
+        windowObserver = null
       }
       foreground = resumed
       if (!resumed) retireLocked()
@@ -75,12 +79,33 @@ internal object HomeTerminalAdmission {
     }
   }
 
-  /** Shade/window blur may occur without an activity lifecycle transition. */
-  fun setWindowFocused(owner: Any, focused: Boolean) {
+  /** Only the registered, physical decor observer can admit a new reservation. */
+  fun observeWindow(owner: Any, window: Any, observer: Any, focused: Boolean) {
     synchronized(lock) {
       if (module !== owner) return
+      if (windowObserver !== observer && reservation?.taken == false) retireLocked()
+      observedWindow = window
+      windowObserver = observer
       windowFocused = focused
       if (!focused && reservation?.taken == false) retireLocked()
+    }
+  }
+
+  fun setWindowFocused(owner: Any, observer: Any, focused: Boolean) {
+    synchronized(lock) {
+      if (module !== owner || windowObserver !== observer) return
+      windowFocused = focused
+      if (!focused && reservation?.taken == false) retireLocked()
+    }
+  }
+
+  fun forgetWindow(owner: Any, observer: Any) {
+    synchronized(lock) {
+      if (module !== owner || windowObserver !== observer) return
+      windowFocused = false
+      observedWindow = null
+      windowObserver = null
+      if (reservation?.taken == false) retireLocked()
     }
   }
 
@@ -91,6 +116,8 @@ internal object HomeTerminalAdmission {
       retireLocked()
       reservation = null
       module = null
+      observedWindow = null
+      windowObserver = null
     }
   }
 
@@ -99,12 +126,15 @@ internal object HomeTerminalAdmission {
    * backgrounded or already-spent owners refuse. The unbound form exists only
    * for offline unit vectors that never bind a module.
    */
-  fun reserve(owner: String, macId: String, revision: String, installed: Boolean, module: Any? = null): Boolean {
+  fun reserve(
+    owner: String, macId: String, revision: String, installed: Boolean,
+    module: Any? = null, window: Any? = null,
+  ): Boolean {
     if (!installed) return false
     if (!owner.matches(OWNER) || !macId.matches(MAC_ID) || !revision.matches(OPAQUE)) return false
     synchronized(lock) {
       if (module != null) {
-        if (module !== this.module || !foreground || !windowFocused) return false
+        if (module !== this.module || !canClaimWindow(window)) return false
       } else if (this.module != null) {
         // A live module always names itself; never admit through an unbound call.
         return false
@@ -136,15 +166,20 @@ internal object HomeTerminalAdmission {
    * Takes the exact reservation once and returns it as the caller's claim.
    * The claim is bound to the issuing module; a replaced module gets nothing.
    */
-  fun claim(owner: String, macId: String, revision: String, module: Any?): Reservation? =
-    synchronized(lock) { takeLocked(owner, macId, revision, module) }
+  fun claim(owner: String, macId: String, revision: String, module: Any?, window: Any? = null): Reservation? =
+    synchronized(lock) { takeLocked(owner, macId, revision, module, window) }
 
   /** The unbound/legacy form used by offline vectors. */
   fun take(owner: String, macId: String, revision: String): Boolean =
-    synchronized(lock) { takeLocked(owner, macId, revision, null) != null }
+    synchronized(lock) { takeLocked(owner, macId, revision, null, null) != null }
 
-  private fun takeLocked(owner: String, macId: String, revision: String, module: Any?): Reservation? {
-    if (!foreground || !windowFocused) return null
+  private fun canClaimWindow(window: Any?): Boolean =
+    foreground && windowFocused && (module == null || (window != null && window === observedWindow))
+
+  private fun takeLocked(
+    owner: String, macId: String, revision: String, module: Any?, window: Any?,
+  ): Reservation? {
+    if (!canClaimWindow(window)) return null
     val current = reservation ?: return null
     if (current.module !== module || this.module !== module) return null
     if (current.owner != owner || current.macId != macId || current.revision != revision) return null
@@ -232,6 +267,8 @@ internal object HomeTerminalAdmission {
     synchronized(lock) {
       reservation = null
       module = null
+      observedWindow = null
+      windowObserver = null
       foreground = true
       windowFocused = true
       spentOwners.clear()
