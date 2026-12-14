@@ -592,6 +592,50 @@ vi.mock("react-native", () => {
   };
 });
 
+vi.mock("react-native-reanimated", async () => {
+  const { createElement } = await import("react");
+  return {
+    default: {
+      View: ({
+        children,
+        style,
+        testID,
+      }: {
+        children?: ReactNode;
+        style?: unknown;
+        testID?: string;
+      }) =>
+        createElement(
+          "div",
+          { "data-testid": testID, style: domStyles.toDom(style) as CSSProperties | undefined },
+          children,
+        ),
+    },
+  };
+});
+
+// The layout tests read the picture's drawn rect right after a change; the
+// real hook animates on the UI thread, so follow the target rect at once.
+vi.mock("./useMirrorPictureRectAnimation.ts", () => ({
+  useMirrorPictureRectAnimation: (rect: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  }) => ({ left: rect.x, top: rect.y, width: rect.width, height: rect.height }),
+}));
+
+// The coalescing window is covered by its own unit test; the stage test reads
+// the published viewport right after a report, so publish synchronously here.
+// One stable publisher per mount: a fresh object would churn the native ref.
+vi.mock("./mirrorViewportPublish.ts", async () => {
+  const { useMemo } = await import("react");
+  return {
+    useViewportPublisher: (publish: (viewport: unknown) => void) =>
+      useMemo(() => ({ push: publish, cancel: () => {} }), []),
+  };
+});
+
 vi.mock("@react-navigation/native", () => {
   const navigation = { addListener: () => () => {}, setOptions: () => {} };
   return { useNavigation: () => navigation };

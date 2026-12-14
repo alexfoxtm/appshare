@@ -10,6 +10,7 @@ import {
 import { m, type MessageResolver } from "../../i18n/messages";
 import { describeMirrorError } from "./mirrorCopy";
 import { useReduceMotion, zoomAnimated } from "./mirrorReduceMotion.ts";
+import { useViewportPublisher } from "./mirrorViewportPublish.ts";
 import { sameToken } from "./popoverDismiss.ts";
 import { chooseZoomSwitchMode, initialZoomSwitchState, readZoomSwitch } from "./mirrorZoomMode.ts";
 import type { MirrorActionToken } from "./useMirrorSession";
@@ -75,12 +76,15 @@ export function useMirrorZoomAccess({
   /** The last reported picture size; a transient null during a gesture must not erase the letterbox geometry. */
   const lastPicture = useRef<{ width: number; height: number } | null>(null);
   const request = useRef(0);
+  /** Coalesced UI publishes: at most one per window, the newest value. */
+  const publisher = useViewportPublisher(setViewport);
   const controls = useMemo(() => ({ busy }), [busy]);
   const enabled = useRef(controls);
 
   const ref = useCallback(
     (view: AppShareMirrorViewHandle | null) => {
       const next = view && { view, token: captureToken() };
+      if (next === null) publisher.cancel();
       live.current = next;
       latest.current = null;
       setSettledScale(1);
@@ -89,7 +93,7 @@ export function useMirrorZoomAccess({
       // A new native view is a new base: nothing is held from the old one.
       setZoomSwitch(initialZoomSwitchState);
     },
-    [captureToken],
+    [captureToken, publisher],
   );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- even a batched blur and refocus must replace the native view
@@ -117,12 +121,16 @@ export function useMirrorZoomAccess({
     owned && live.current === mount && isRouteActive() && sameToken(mount.token, captureToken());
 
   function record(next: Viewport) {
-    if (!current()) return;
+    if (!current()) {
+      publisher.cancel();
+      return;
+    }
     if (next.picture.width > 0 && next.picture.height > 0) lastPicture.current = next.picture;
     if (next.pictureReady && next.gesture === "idle") setSettledScale(next.zoom);
     setZoomSwitch((state) => readZoomSwitch(state, next));
     if (!next.pictureReady || next.gesture !== "idle") {
       request.current++;
+      publisher.cancel();
       if (latest.current !== null) {
         latest.current = null;
         setViewport(null);
@@ -138,8 +146,9 @@ export function useMirrorZoomAccess({
     ) {
       return;
     }
+    // Commands read `latest` now; the stage redraws when the window closes.
     latest.current = next;
-    setViewport(next);
+    publisher.push(next);
   }
 
   async function run(action: string) {

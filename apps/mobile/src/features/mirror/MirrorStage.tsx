@@ -31,6 +31,7 @@ import {
 import type { ElementRef, RefObject } from "react";
 import { useNavigation } from "@react-navigation/native";
 import Constants from "expo-constants";
+import Reanimated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AndroidHingeObserver, type Hinge } from "../../native/AndroidHingeObserver";
@@ -135,6 +136,7 @@ import {
   type PopoverOpening,
 } from "./popoverDismiss.ts";
 import { useMirrorPosture } from "./useMirrorPosture";
+import { useMirrorPictureRectAnimation } from "./useMirrorPictureRectAnimation.ts";
 import { useMirrorZoomAccess } from "./mirrorZoomAccess.ts";
 import { MirrorZoomChip } from "./MirrorZoomChip";
 import { MirrorUpdate, useMirrorUpdate } from "./MirrorUpdate";
@@ -1076,6 +1078,8 @@ export function MirrorStage(props: {
         ? { x: 0, y: 0, width, height }
         : pictureRect
       : inactiveSlot;
+  /** The picture slot eases into a new layout instead of jumping between them. */
+  const pictureRectStyle = useMirrorPictureRectAnimation(pageRect);
   // The Match request asks for the picture slot as it will rest: the IME, the
   // key row gone, and the full-window overrides (the floating Duo
   // toolbar, the Android overlay grammar) read at rest too. Input keeps the
@@ -2318,16 +2322,10 @@ export function MirrorStage(props: {
         ) : null}
       </View>
 
-      <View
+      <Reanimated.View
         collapsable={false}
         testID="mirror-picture"
-        style={{
-          position: "absolute",
-          left: pageRect.x,
-          top: pageRect.y,
-          width: pageRect.width,
-          height: pageRect.height,
-        }}
+        style={[{ position: "absolute" }, pictureRectStyle]}
       >
         {mountPicture && MirrorView ? (
           // oxlint-disable-next-line react/static-components -- getOptionalAppShareMirrorView returns the one native view, memoized for the stage's life
@@ -2435,7 +2433,7 @@ export function MirrorStage(props: {
             onCancel={session.cancelWindow}
           />
         ) : null}
-      </View>
+      </Reanimated.View>
 
       {/* Posture observers take no touches. They mount at the stage root, never in the picture
           slot the hinge resizes, so a fold cannot shift the origin of the next report. */}
