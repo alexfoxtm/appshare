@@ -187,6 +187,9 @@ internal class MirrorFocusKeyboard(
   var isEngaged: Boolean = false
     private set
 
+  /** The authorized scope this bridge is mounted for; null once unmounted. */
+  val scope: MirrorFocusScope? get() = adapter.policy.scope
+
   /**
    * Retirement is final for one connection: a late message, manual action or
    * re-subscription from it must never revive the reducer or publish an IME
@@ -271,5 +274,73 @@ internal class MirrorFocusKeyboard(
   private fun apply(decision: MirrorFocusDecision): MirrorFocusDecision {
     if (decision != MirrorFocusDecision.NONE) perform(decision)
     return decision
+  }
+}
+
+/**
+ * The exact identity one queued host-focus call acts on: the connection epoch
+ * and the mounted session/lease scope. It is minted with the bridge and passed
+ * back with every engage or report, so a call queued for an earlier lease is
+ * revalidated against this identity instead of reaching whatever is mounted
+ * when it runs.
+ */
+internal data class MirrorHostFocusSubscription(val epoch: Int, val scope: MirrorFocusScope)
+
+/**
+ * Owns the one focus bridge host-focus calls may reach and the subscription
+ * that names it. A mount replaces both; retirement latches the old bridge
+ * unmounted. A call for any other subscription is refused, never redirected
+ * to a replacement, and an epoch advance alone is enough to refuse it.
+ */
+internal class MirrorHostFocusGate(private val currentEpoch: () -> Int) {
+  private data class Mounted(
+    val subscription: MirrorHostFocusSubscription,
+    val bridge: MirrorFocusKeyboard,
+  )
+
+  private var mounted: Mounted? = null
+
+  /** The identity of the mounted bridge, or null when none is mounted. */
+  val subscription: MirrorHostFocusSubscription? get() = mounted?.subscription
+
+  /** The mounted bridge, for paths that already own the session mutex. */
+  val bridge: MirrorFocusKeyboard? get() = mounted?.bridge
+
+  /** The bridge only when [subscription] names it under the current epoch. */
+  fun bridge(subscription: MirrorHostFocusSubscription): MirrorFocusKeyboard? {
+    val mounted = mounted ?: return null
+    if (subscription.epoch != currentEpoch()) return null
+    if (subscription != mounted.subscription) return null
+    return mounted.bridge
+  }
+
+  /**
+   * Registers an already mounted bridge. Returns the exact subscription a
+   * caller must carry back, or null when the bridge is not mounted.
+   */
+  fun mount(bridge: MirrorFocusKeyboard): MirrorHostFocusSubscription? {
+    retire()
+    val scope = bridge.scope ?: return null
+    val subscription = MirrorHostFocusSubscription(currentEpoch(), scope)
+    mounted = Mounted(subscription, bridge)
+    return subscription
+  }
+
+  /** Engages only the exact current bridge; a stale subscription engages nothing. */
+  fun engage(subscription: MirrorHostFocusSubscription): Boolean {
+    val bridge = bridge(subscription) ?: return false
+    bridge.engage()
+    return true
+  }
+
+  /** Delivers only to the exact current bridge; a stale report is dropped. */
+  fun receive(subscription: MirrorHostFocusSubscription, message: Map<String, Any?>): MirrorFocusDecision =
+    bridge(subscription)?.receive(message) ?: MirrorFocusDecision.NONE
+
+  /** Retires the mounted bridge exactly once; it can never be mounted again. */
+  fun retire() {
+    val mounted = mounted ?: return
+    this.mounted = null
+    mounted.bridge.unmount()
   }
 }

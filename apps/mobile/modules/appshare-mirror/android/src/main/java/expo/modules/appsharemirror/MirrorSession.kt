@@ -322,10 +322,12 @@ class MirrorSession internal constructor(
   /** The lease that editor claimed under: a replacement grant never inherits it. */
   private var controlKeyboardResponderLease: MirrorControlLease? = null
   /**
-   * The focus reducer for this control lifetime. It exists only with an armed
-   * lease and stays inert until the host negotiates focus metadata.
+   * The focus reducer for this control lifetime, reachable only through the
+   * subscription of the exact connection epoch and mounted lease scope. It
+   * exists only with an armed lease and stays inert until the host negotiates
+   * focus metadata.
    */
-  private var focusKeyboard: MirrorFocusKeyboard? = null
+  private val hostFocus = MirrorHostFocusGate { connectEpoch }
   var onControlKeyboard: ((Boolean) -> Unit)? = null
   /**
    * The effective input mode changed (selection, grant loss, window swap).
@@ -1649,7 +1651,7 @@ class MirrorSession internal constructor(
       if (!visible) {
         // Bind the manual Hide before the view drops the keyboard lifetime, so
         // it names the editor that was focused when the person hid it.
-        focusKeyboard?.recordManualHide()
+        hostFocus.bridge?.recordManualHide()
       }
       if (controlKeyboardVisible == visible) {
         // A wanted keyboard with no live responder is a failed show, not a
@@ -1662,7 +1664,7 @@ class MirrorSession internal constructor(
       if (visible) {
         // Explicit Show clears a manual Hide. It cannot open on its own here:
         // the native path above already owns the keyboard action.
-        focusKeyboard?.recordExplicitShow()
+        hostFocus.bridge?.recordExplicitShow()
       }
       publishControlSourcesLocked()
     }
@@ -1688,7 +1690,7 @@ class MirrorSession internal constructor(
         if (!controlKeyboardVisible) {
           // The view refused: the policy must not believe the keyboard is up,
           // or it would suppress the next real attempt.
-          focusKeyboard?.recordBlur()
+          hostFocus.bridge?.recordBlur()
         }
         publishControlSourcesLocked()
       }
@@ -1707,39 +1709,58 @@ class MirrorSession internal constructor(
    */
   private fun mountFocusKeyboard(lease: MirrorControlLease) {
     val owner = ownerToken ?: return
-    retireFocusKeyboard()
     val bridge = MirrorFocusKeyboard(
       permits = { focusKeyboardPermits() },
       perform = { decision -> performFocusDecision(decision) },
     )
-    focusKeyboard = bridge
     bridge.mount(MirrorFocusScope(session = owner, lease = "${lease.scope}:${lease.generation}"))
+    // A mount replaces the previous bridge; a call queued for it keeps its old
+    // subscription and is refused from here on.
+    hostFocus.mount(bridge)
   }
 
   private fun retireFocusKeyboard() {
-    val bridge = focusKeyboard ?: return
-    // Drop the reference first: executing its hide decision must not reenter a
-    // reducer that is already unmounting.
-    focusKeyboard = null
-    bridge.unmount()
+    // The gate drops its reference before unmounting: executing the hide
+    // decision must not reenter a reducer that is already unmounting.
+    hostFocus.retire()
+  }
+
+  /**
+   * The exact subscription of the mounted focus bridge under a still-current
+   * lease, or null. The future network lane mints it when the host advertises
+   * focus metadata and carries it back with every report; a reconnect mints a
+   * new one because its epoch advanced.
+   */
+  internal suspend fun hostFocusSubscription(): MirrorHostFocusSubscription? = shareMutex.withLock {
+    if (publishedLease?.let(::leaseCurrentLocked) != true) return@withLock null
+    hostFocus.subscription
   }
 
   /**
    * One host focus report. The host capability is negotiated by the network
    * lane that owns the wire format; until it calls [engageHostFocus], this is
    * inert. The message is `{scope, seq, generation, state}` and carries no
-   * field text.
+   * field text. A report from a replaced connection is dropped by its
+   * subscription, never delivered to the replacement.
    */
-  internal fun receiveHostFocus(message: Map<String, Any?>) {
+  internal fun receiveHostFocus(subscription: MirrorHostFocusSubscription, message: Map<String, Any?>) {
     scope.launch(Dispatchers.Main) {
-      shareMutex.withLock { focusKeyboard?.receive(message) }
+      shareMutex.withLock { hostFocus.receive(subscription, message) }
     }
   }
 
-  /** The host advertised focus metadata for this control lifetime. */
-  internal fun engageHostFocus() {
+  /**
+   * The host advertised focus metadata for the control lifetime named by
+   * [subscription]. The call may be queued, so it revalidates the exact lease
+   * and connection inside the mutex: a prior lease's engage can never reach a
+   * replacement bridge.
+   */
+  internal fun engageHostFocus(subscription: MirrorHostFocusSubscription) {
     scope.launch(Dispatchers.Main) {
-      shareMutex.withLock { focusKeyboard?.engage() }
+      shareMutex.withLock {
+        if (publishedLease?.let(::leaseCurrentLocked) != true) return@withLock
+        hostFocus.engage(subscription)
+      }
     }
   }
 
@@ -1842,7 +1863,7 @@ class MirrorSession internal constructor(
     controlKeyboardVisible = false
     scope.launch(Dispatchers.Main) {
       shareMutex.withLock {
-        if (resigned) focusKeyboard?.recordBlur()
+        if (resigned) hostFocus.bridge?.recordBlur()
         publishControlSourcesLocked()
       }
     }

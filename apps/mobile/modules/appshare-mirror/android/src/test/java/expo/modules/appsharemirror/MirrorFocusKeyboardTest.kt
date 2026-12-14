@@ -35,6 +35,106 @@ class MirrorFocusKeyboardTest {
     )
   }
 
+  /**
+   * The queued-call identity: a subscription names one connection epoch and
+   * one mounted scope. The harness reuses real bridges, so engaging is
+   * accepted exactly as in production while publishing no IME intent by
+   * itself (there is no transport in this layer at all).
+   */
+  private class GateHarness {
+    var epoch = 0
+    val intents = mutableListOf<MirrorFocusDecision>()
+    val gate = MirrorHostFocusGate { epoch }
+
+    fun mount(scope: MirrorFocusScope): Pair<MirrorHostFocusSubscription, MirrorFocusKeyboard> {
+      val keyboard = MirrorFocusKeyboard(permits = { true }, perform = { intents += it })
+      keyboard.mount(scope)
+      return requireNotNull(gate.mount(keyboard)) to keyboard
+    }
+
+    fun report(
+      sequence: Long,
+      generation: Long,
+      state: String = "editable",
+    ): Map<String, Any?> = mapOf(
+      "scope" to "session-1", "seq" to sequence, "generation" to generation, "state" to state,
+    )
+  }
+
+  /**
+   * A reconnect advances the epoch and mounts a replacement, here under the
+   * very same scope string. Only the epoch tells the two apart, so a queued
+   * engage minted for the old connection must be refused, never redirected.
+   */
+  @Test
+  fun queuedEngageFromPriorConnectionIsRefused() {
+    val harness = GateHarness()
+    val scope = MirrorFocusScope("session-1", "lease-1")
+    val (first, firstBridge) = harness.mount(scope)
+    assertTrue(harness.gate.engage(first))
+    assertTrue(firstBridge.isEngaged)
+    assertTrue("engaging publishes no IME intent", harness.intents.isEmpty())
+
+    harness.epoch = 1
+    assertFalse("a reconnect alone refuses the queued engage", harness.gate.engage(first))
+    val (second, secondBridge) = harness.mount(scope)
+    assertFalse("a queued engage from the old epoch is refused", harness.gate.engage(first))
+    assertFalse(secondBridge.isEngaged)
+    assertTrue("the current subscription still engages", harness.gate.engage(second))
+    assertTrue(secondBridge.isEngaged)
+    assertTrue(harness.intents.isEmpty())
+  }
+
+  /** A subscription that does not name the mounted session and lease engages nothing. */
+  @Test
+  fun engageWithWrongScopeIsRefused() {
+    val harness = GateHarness()
+    val (current, bridge) = harness.mount(MirrorFocusScope("session-1", "lease-1"))
+    assertFalse(harness.gate.engage(current.copy(scope = MirrorFocusScope("session-1", "lease-2"))))
+    assertFalse(harness.gate.engage(current.copy(scope = MirrorFocusScope("session-2", "lease-1"))))
+    assertFalse(bridge.isEngaged)
+    assertTrue(harness.gate.engage(current))
+    assertTrue(bridge.isEngaged)
+  }
+
+  /**
+   * The wire scope names only the session, and a reconnect may reuse it. A
+   * report queued from the prior connection carries that same session string,
+   * so without the subscription epoch it would land on the replacement.
+   */
+  @Test
+  fun lateReportFromPriorConnectionIsDropped() {
+    val harness = GateHarness()
+    val (first, firstBridge) = harness.mount(MirrorFocusScope("session-1", "lease-1"))
+    assertTrue(harness.gate.engage(first))
+    assertEquals(MirrorFocusDecision.SHOW_KEYBOARD, harness.gate.receive(first, harness.report(1, 7)))
+    assertTrue(firstBridge.keyboardVisible)
+
+    harness.epoch = 1
+    val (second, secondBridge) = harness.mount(MirrorFocusScope("session-1", "lease-2"))
+    assertTrue(harness.gate.engage(second))
+    assertEquals(MirrorFocusDecision.NONE, harness.gate.receive(first, harness.report(2, 7)))
+    assertFalse(secondBridge.keyboardVisible)
+    assertEquals(
+      "the replacement's own report still applies",
+      MirrorFocusDecision.SHOW_KEYBOARD,
+      harness.gate.receive(second, harness.report(2, 7)),
+    )
+    assertTrue(secondBridge.keyboardVisible)
+  }
+
+  /** Retirement is final: the old subscription can neither engage nor deliver again. */
+  @Test
+  fun retiredSubscriptionCanNeverReturn() {
+    val harness = GateHarness()
+    val (subscription, bridge) = harness.mount(MirrorFocusScope("session-1", "lease-1"))
+    assertTrue(harness.gate.engage(subscription))
+    harness.gate.retire()
+    assertFalse(harness.gate.engage(subscription))
+    assertEquals(MirrorFocusDecision.NONE, harness.gate.receive(subscription, harness.report(1, 1)))
+    assertFalse(bridge.keyboardVisible)
+  }
+
   /** The first editable report opens the IME; a re-publication of the same editor never re-opens it. */
   @Test
   fun editableShowsOnce() {
@@ -322,8 +422,8 @@ class MirrorFocusKeyboardTest {
     assertEquals(MirrorFocusDecision.SHOW_KEYBOARD, harness.send(1, 1))
     harness.keyboard.recordManualHide()
     assertTrue(harness.keyboard.suppressed)
-    assertEquals(MirrorFocusDecision.NONE, harness.send(2, 1, "unknown"))
-    assertTrue("a bound Hide survives unknown", harness.keyboard.suppressed)
+    assertEquals(MirrorFocusDecision.NONE, harness.send(2, 9, "unknown"))
+    assertTrue("a bound Hide survives unknown, whatever epoch it names", harness.keyboard.suppressed)
     assertEquals(MirrorFocusDecision.NONE, harness.send(3, 1))
     assertTrue("the same epoch never clears Hide", harness.keyboard.suppressed)
     assertEquals(
@@ -351,6 +451,33 @@ class MirrorFocusKeyboardTest {
     assertEquals(MirrorFocusDecision.HIDE_KEYBOARD, anonymous.send(2, 0, "notEditable"))
     assertEquals(MirrorFocusDecision.NONE, anonymous.send(3, 9))
     assertEquals(MirrorFocusDecision.SHOW_KEYBOARD, anonymous.send(4, 10))
+  }
+
+  /**
+   * A confirmed end closes the epoch it names and the last confirmed one, and
+   * neither reopens even after an unknown report in between.
+   */
+  @Test
+  fun confirmedEndIsFinalForEveryClosedEpoch() {
+    val harness = Harness()
+    assertEquals(MirrorFocusDecision.SHOW_KEYBOARD, harness.send(1, 7))
+    assertEquals(MirrorFocusDecision.HIDE_KEYBOARD, harness.send(2, 8, "notEditable"))
+    assertEquals("the named epoch", MirrorFocusDecision.NONE, harness.send(3, 8))
+    assertEquals("the epoch the end implicitly closed", MirrorFocusDecision.NONE, harness.send(4, 7))
+    assertEquals(MirrorFocusDecision.NONE, harness.send(5, 7, "unknown"))
+    assertEquals(MirrorFocusDecision.NONE, harness.send(6, 7))
+    assertEquals("a genuinely new epoch is a re-entry", MirrorFocusDecision.SHOW_KEYBOARD, harness.send(7, 9))
+  }
+
+  /** Unknown drops the unconfirmed editor, so a later no-identity end still closes it. */
+  @Test
+  fun unknownThenNoIdentityEndStillClosesLastEditor() {
+    val harness = Harness()
+    assertEquals(MirrorFocusDecision.SHOW_KEYBOARD, harness.send(1, 7))
+    assertEquals(MirrorFocusDecision.NONE, harness.send(2, 7, "unknown"))
+    assertEquals(MirrorFocusDecision.HIDE_KEYBOARD, harness.send(3, 0, "notEditable"))
+    assertEquals(MirrorFocusDecision.NONE, harness.send(4, 7))
+    assertFalse(harness.keyboard.keyboardVisible)
   }
 
   /** A boolean in any field is not a number or a name, so the report is dropped. */

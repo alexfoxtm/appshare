@@ -98,6 +98,13 @@ internal class MirrorFocusPolicy {
    */
   private val endedEditors = mutableSetOf<String>()
 
+  /**
+   * The last editor identity the host confirmed. An [UNKNOWN] report drops
+   * [editor] because it is no longer confirmed, but a later confirmed end
+   * still closes this epoch. It never binds Hide and never opens anything.
+   */
+  private var confirmedEditor: String? = null
+
   val suppressed: Boolean get() = hideScope != MirrorHideScope.None
   val isMounted: Boolean get() = scope != null
 
@@ -113,6 +120,7 @@ internal class MirrorFocusPolicy {
     kind = null
     hideScope = MirrorHideScope.None
     endedEditors.clear()
+    confirmedEditor = null
     return decision
   }
 
@@ -129,9 +137,11 @@ internal class MirrorFocusPolicy {
     when (event.kind) {
       MirrorFocusKind.NOT_EDITABLE -> {
         // A definite non-editor focus ends the editing lifetime. The epoch it
-        // names, or the last confirmed one when it names none, is final: a
-        // later report reusing it is not a re-entry. A genuinely new epoch is.
-        (event.editor ?: editor)?.let { endedEditors += it }
+        // names and the last confirmed one are both final: a later report
+        // reusing either is not a re-entry. A genuinely new epoch is.
+        event.editor?.let { endedEditors += it }
+        confirmedEditor?.let { endedEditors += it }
+        confirmedEditor = null
         editor = null
         kind = MirrorFocusKind.NOT_EDITABLE
         hideScope = MirrorHideScope.None
@@ -163,6 +173,7 @@ internal class MirrorFocusPolicy {
         hideScope = MirrorHideScope.None
       }
       editor = identity
+      confirmedEditor = identity
     } else {
       // No identity cannot confirm which editor this is. Forget the known one
       // and keep a bound Hide conservatively unresolved.
@@ -223,6 +234,7 @@ internal class MirrorFocusPolicy {
     if (scope != this.scope) return MirrorFocusDecision.NONE
     val decision = hide()
     editor = null
+    confirmedEditor = null
     kind = null
     hideScope = MirrorHideScope.None
     return decision
@@ -243,6 +255,7 @@ internal class MirrorFocusPolicy {
     kind = null
     hideScope = MirrorHideScope.None
     endedEditors.clear()
+    confirmedEditor = null
     return decision
   }
 
