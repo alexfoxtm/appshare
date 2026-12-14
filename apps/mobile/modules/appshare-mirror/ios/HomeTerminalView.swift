@@ -689,6 +689,7 @@ final class HomeTerminalView: ExpoView {
   private func applyViewerActive() {
     guard !ended else { return }
     terminal.accessibilityElementsHidden = !viewerActive
+    terminal.isUserInteractionEnabled = viewerActive
     if viewerActive {
       // The viewer can return after a suspension resumed while it was away;
       // the kept session takes input again only through the same revalidation.
@@ -709,6 +710,9 @@ final class HomeTerminalView: ExpoView {
       session?.suspendInput()
       inputResponder.acceptsInput = false
       _ = inputResponder.resignFirstResponder()
+      // A selection sheet belongs to the viewer; close it without touching the
+      // session or its scrollback.
+      terminal.dismissNativeSelection()
     }
     updateAccessibility()
   }
