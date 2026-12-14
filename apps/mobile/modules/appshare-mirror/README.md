@@ -33,6 +33,7 @@ src/
   geometry.test.ts §8 vectors + the behaviour checks that are pure geometry
 ios/
   MirrorGeometry.swift   §5 formulas
+  MirrorPinch.swift      pinch arithmetic + JS emission cadence (pure)
   MirrorTransport.swift  wire kinds (§7.1), kind-9 composer (§6), transport + decoder seams
   MirrorSession.swift    connection/share state machines, kind-9 sender, last-frame cache
   AppShareMirrorModule.swift  module definition: calls, events, view wiring, getters
