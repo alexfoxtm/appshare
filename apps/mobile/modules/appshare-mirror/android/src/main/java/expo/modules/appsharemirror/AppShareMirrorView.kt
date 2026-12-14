@@ -89,7 +89,13 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var pinch: MirrorPinchStroke? = null
   /** The JS event cadence only: the native transform is never behind it. */
   private val emitCadence = MirrorEmitCadence()
-  private var trailingEmit: Runnable? = null
+  private var trailingPending = false
+  /** One instance: the cadence posts at most one trailing delivery. */
+  private val trailingEmit = Runnable {
+    trailingPending = false
+    emitCadence.delivered(SystemClock.uptimeMillis())
+    emitViewportChange()
+  }
   private var holdRunnable: Runnable? = null
   private var holdFired = false
   private var downX = 0.0
@@ -129,7 +135,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     var committed: Boolean = false,
   )
 
-  private val density: Float get() = resources.displayMetrics.density
+  private val density = resources.displayMetrics.density
+  /** Read once: classification runs while the fingers move. */
+  private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop / density
 
   /**
    * This exact view still shows the session's current presentation: attached,
@@ -212,6 +220,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     cancelTrailingDelivery()
     pinch = null
     strokeMode = StrokeMode.NONE
+    surfaceController?.requestHighRefresh(false)
     scrollLease = null
     strokeLease = null
     rightDown?.let { (point, lease) -> session.sendControlPointer("rightUp", point, lease) }
@@ -479,6 +488,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     strokeMidY = 0.0
     cancelHold()
     cancelTrailingDelivery()
+    surfaceController?.requestHighRefresh(false)
     post { sendViewportChange() }
   }
 
@@ -561,28 +571,33 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    */
   private fun sendViewportChangeThrottled() {
     applyTransform()
+    emitViewportThrottled()
+  }
+
+  /** The JS cadence alone: the caller already applied the native transform. */
+  private fun emitViewportThrottled() {
     when (val decision = emitCadence.offer(SystemClock.uptimeMillis())) {
       MirrorEmitCadence.Decision.EmitNow -> {
         // The pending delivery would only repeat this state: drop it.
-        trailingEmit?.let { mainHandler.removeCallbacks(it) }
-        trailingEmit = null
+        if (trailingPending) {
+          mainHandler.removeCallbacks(trailingEmit)
+          trailingPending = false
+        }
         emitViewportChange()
       }
       is MirrorEmitCadence.Decision.EmitLater -> {
-        trailingEmit = Runnable {
-          trailingEmit = null
-          emitCadence.delivered(SystemClock.uptimeMillis())
-          emitViewportChange()
-        }
-        mainHandler.postDelayed(trailingEmit!!, decision.delayMs)
+        trailingPending = true
+        mainHandler.postDelayed(trailingEmit, decision.delayMs)
       }
       MirrorEmitCadence.Decision.KeepPending -> Unit
     }
   }
 
   private fun cancelTrailingDelivery() {
-    trailingEmit?.let { mainHandler.removeCallbacks(it) }
-    trailingEmit = null
+    if (trailingPending) {
+      mainHandler.removeCallbacks(trailingEmit)
+      trailingPending = false
+    }
     emitCadence.cancel()
   }
 
@@ -839,15 +854,11 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
           // Classify, then apply the first step from the landing baseline
           // so the classifying move already zooms.
           if (classifyTwoFinger(event) == StrokeMode.PINCH && strokeSpacing > 0) {
-            val (spacingNow, midX, midY) = twoFinger(event)
             startPinch()
-            applyPinchSample(spacingNow, midX, midY)
+            applyPinchEvent(event)
           }
         }
-        event.pointerCount == 2 && strokeMode == StrokeMode.PINCH -> {
-          val (spacingNow, midX, midY) = twoFinger(event)
-          applyPinchSample(spacingNow, midX, midY)
-        }
+        event.pointerCount == 2 && strokeMode == StrokeMode.PINCH -> applyPinchEvent(event)
         event.pointerCount == 2 && strokeMode == StrokeMode.SCROLL -> sendTwoFingerScroll(event)
         event.pointerCount == 1 && strokeMode == StrokeMode.POINTER -> movePointer(
           event.getX(0) / density.toDouble(), event.getY(0) / density.toDouble(),
@@ -879,36 +890,37 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     MirrorGeometry.Point(event.getX(index) / density.toDouble(), event.getY(index) / density.toDouble())
 
   private fun rebaselineTwoFinger(event: MotionEvent) {
-    val (spacing, midX, midY) = twoFinger(event)
-    strokeSpacing = spacing
-    strokeMidX = midX
-    strokeMidY = midY
-    lastSpacing = spacing
-    lastMidX = midX
-    lastMidY = midY
-    pinch?.rebaseline(spacing, MirrorGeometry.Point(midX, midY))
+    twoFinger(event) { spacing, midX, midY ->
+      strokeSpacing = spacing
+      strokeMidX = midX
+      strokeMidY = midY
+      lastSpacing = spacing
+      lastMidX = midX
+      lastMidY = midY
+      pinch?.rebaseline(spacing, midX, midY)
+    }
   }
 
   private fun classifyTwoFinger(event: MotionEvent): StrokeMode {
-    val (spacingNow, midX, midY) = twoFinger(event)
-    val moved = hypot(midX - strokeMidX, midY - strokeMidY)
-    val spread = abs(spacingNow - strokeSpacing)
-    // Wait for deliberate movement: a zero-motion first move must not lock
-    // the stroke into scroll and let a later pinch send input.
-    val slop = ViewConfiguration.get(context).scaledTouchSlop / density
-    if (moved <= slop && spread <= slop) return StrokeMode.UNDECIDED
-    // Two fingers are a pinch when their spacing changes more than their
-    // midpoint moves, and the Mac's scroll otherwise — decided once per
-    // stroke (§4.4).
-    strokeMode = if (spread > moved && pinchEnabled) StrokeMode.PINCH else StrokeMode.SCROLL
-    lastSpacing = spacingNow
-    lastMidX = midX
-    lastMidY = midY
-    if (strokeMode == StrokeMode.PINCH) {
-      gesture = "pinching"
-      scrollLease = null
-      sendViewportChange()
-    } else {
+    twoFinger(event) { spacingNow, midX, midY ->
+      val moved = hypot(midX - strokeMidX, midY - strokeMidY)
+      val spread = abs(spacingNow - strokeSpacing)
+      // Wait for deliberate movement: a zero-motion first move must not lock
+      // the stroke into scroll and let a later pinch send input.
+      if (moved <= touchSlop && spread <= touchSlop) return StrokeMode.UNDECIDED
+      // Two fingers are a pinch when their spacing changes more than their
+      // midpoint moves, and the Mac's scroll otherwise — decided once per
+      // stroke (§4.4).
+      strokeMode = if (spread > moved && pinchEnabled) StrokeMode.PINCH else StrokeMode.SCROLL
+      lastSpacing = spacingNow
+      lastMidX = midX
+      lastMidY = midY
+      if (strokeMode == StrokeMode.PINCH) {
+        gesture = "pinching"
+        scrollLease = null
+        sendViewportChange()
+        return strokeMode
+      }
       // A scroll sends only when its landing midpoint started on the
       // frame. A later re-baseline does not change this.
       val fraction = picture?.let {
@@ -948,38 +960,52 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       spacing = strokeSpacing,
       mid = MirrorGeometry.Point(strokeMidX, strokeMidY),
     )
+    surfaceController?.requestHighRefresh(true)
+  }
+
+  private fun applyPinchEvent(event: MotionEvent) {
+    twoFinger(event) { spacingNow, midX, midY -> applyPinchSample(spacingNow, midX, midY) }
   }
 
   private fun applyPinchSample(spacing: Double, midX: Double, midY: Double) {
     val pinch = pinch ?: return
-    if (!pinch.sample(spacing, MirrorGeometry.Point(midX, midY))) return
+    if (!pinch.sample(spacing, midX, midY)) return
     zoom = pinch.zoom
-    pan = pinch.pan
-    sendViewportChangeThrottled()
+    pan = MirrorGeometry.Point(pinch.panX, pinch.panY)
+    // The matrix goes out per sample; the JS event alone keeps the cadence.
+    applyTransform()
+    emitViewportThrottled()
   }
 
   private fun sendTwoFingerScroll(event: MotionEvent) {
-    val (spacingNow, midX, midY) = twoFinger(event)
-    val lease = scrollLease
-    if (lease != null && currentLease() === lease) {
-      sendControlScroll(lastMidX, lastMidY, midX, midY, lease)
-    } else {
-      panBy(midX - lastMidX, midY - lastMidY)
+    twoFinger(event) { spacingNow, midX, midY ->
+      val lease = scrollLease
+      // Re-checked per sample: authority can be revoked mid-stroke.
+      if (lease != null && currentLease() === lease) {
+        sendControlScroll(lastMidX, lastMidY, midX, midY, lease)
+      } else {
+        panBy(midX - lastMidX, midY - lastMidY)
+      }
+      lastSpacing = spacingNow
+      lastMidX = midX
+      lastMidY = midY
     }
-    lastSpacing = spacingNow
-    lastMidX = midX
-    lastMidY = midY
   }
 
   /** View-only pan while zoomed: the picture moves, nothing goes to the Mac. */
   private fun panBy(dx: Double, dy: Double) {
     if (zoom <= MirrorGeometry.MIN_ZOOM) return
     val picture = picture ?: return
-    val fitted = MirrorGeometry.fittedSize(pane, picture)
-    pan = MirrorGeometry.clampPan(
-      MirrorGeometry.Point(pan.x + dx, pan.y + dy),
-      MirrorGeometry.panLimits(pane, fitted, zoom),
+    // The same limits as panLimits+clampPan, computed without their objects:
+    // this runs on every move of a pan stroke.
+    val fit = MirrorGeometry.fitScale(pane, picture)
+    val limitX = maxOf(0.0, (picture.width * fit * zoom - pane.width) / 2)
+    val limitY = maxOf(0.0, (picture.height * fit * zoom - pane.height) / 2)
+    pan = MirrorGeometry.Point(
+      (pan.x + dx).coerceIn(-limitX, limitX),
+      (pan.y + dy).coerceIn(-limitY, limitY),
     )
+    surfaceController?.requestHighRefresh(true)
     sendViewportChangeThrottled()
   }
 
@@ -1142,10 +1168,19 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     return MirrorGeometry.Point(interior(point.x, picture.width), interior(point.y, picture.height))
   }
 
-  private fun twoFinger(event: MotionEvent): Triple<Double, Double, Double> {
-    val first = pointerIndex(event, 0)
-    val second = pointerIndex(event, 1)
-    return Triple(hypot(second.x - first.x, second.y - first.y), (first.x + second.x) / 2, (first.y + second.y) / 2)
+  /**
+   * Both fingers as spacing and midpoint. Inline with primitives so the
+   * per-sample path allocates nothing: it runs at the touch rate.
+   */
+  private inline fun twoFinger(
+    event: MotionEvent,
+    block: (spacing: Double, midX: Double, midY: Double) -> Unit,
+  ) {
+    val firstX = event.getX(0) / density.toDouble()
+    val firstY = event.getY(0) / density.toDouble()
+    val secondX = event.getX(1) / density.toDouble()
+    val secondY = event.getY(1) / density.toDouble()
+    block(hypot(secondX - firstX, secondY - firstY), (firstX + secondX) / 2, (firstY + secondY) / 2)
   }
 
   private fun liftTransition(remaining: Int, liftedX: Double?, liftedY: Double?) {
@@ -1183,6 +1218,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     strokeMidY = 0.0
     cancelHold()
     cancelTrailingDelivery()
+    surfaceController?.requestHighRefresh(false)
     sendViewportChange()
   }
 
@@ -1197,13 +1233,14 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     strokeMidY = 0.0
     // A throttled pan may still be pending: apply it before returning, or the
     // next click maps from a rectangle the layer never received.
-    val hadTrailing = trailingEmit != null
+    val hadTrailing = trailingPending
     cancelTrailingDelivery()
     if (mode != StrokeMode.PINCH) {
       if (gesture != "idle" || hadTrailing) {
         gesture = "idle"
         sendViewportChange()
       }
+      surfaceController?.requestHighRefresh(false)
       return
     }
     // Settle: below 1.02 to fit, 2% above the cover to the cover (§5.4).
@@ -1218,6 +1255,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     }
     gesture = "idle"
     sendViewportChange()
+    surfaceController?.requestHighRefresh(false)
   }
 
   // MARK: - Input (mapped back through zoom and pan, then normalized to

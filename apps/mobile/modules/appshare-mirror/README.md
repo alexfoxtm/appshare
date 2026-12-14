@@ -40,6 +40,17 @@ ios/
 android/                 the same contract in Kotlin (mirrors ios/ file for file)
 ```
 
+## Tests
+
+`tests/run-android.sh` runs the pure Kotlin sample-path suite offline
+(`tests/android`, JDK + Gradle only, no Android SDK or device): geometry
+vectors, pinch schedules, per-sample allocation bounds, transform change
+gating and the frame-time histogram. It also audits the view source for the
+properties a JVM cannot run: the sample path never requests layout, reaches
+`setTransform` only through the change gate, and the panel-refresh request
+stays local while kind 9 keeps the stream rate. Device evidence is captured
+with [the pinch protocol](../../../../docs/operations/appshare-pinch-capture.md).
+
 ## Seams (round 3 state)
 
 - **Transport** (`MirrorTransport`): the socket, hello-first, pairing store,

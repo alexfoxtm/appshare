@@ -23,39 +23,54 @@ internal class MirrorPinchStroke(
   spacing: Double,
   mid: MirrorGeometry.Point,
 ) {
-  var zoom = startZoom
-    private set
-  var pan = startPan
-    private set
+  val zoom: Double get() = step.zoom
+  val panX: Double get() = step.panX
+  val panY: Double get() = step.panY
+  val pan: MirrorGeometry.Point get() = MirrorGeometry.Point(step.panX, step.panY)
 
   private val paneSize = pane
   private val fitted = MirrorGeometry.fittedSize(pane, picture)
   private var lastSpacing = spacing
-  private var lastMid = mid
+  private var lastMidX = mid.x
+  private var lastMidY = mid.y
+  /** Reused by every sample: the per-sample path allocates nothing. */
+  private val step = MirrorGeometry.ZoomState().apply {
+    zoom = startZoom
+    panX = startPan.x
+    panY = startPan.y
+  }
 
   /** A finger re-landed: the next step starts from where the fingers are now. */
-  fun rebaseline(spacing: Double, mid: MirrorGeometry.Point) {
+  fun rebaseline(spacing: Double, mid: MirrorGeometry.Point) = rebaseline(spacing, mid.x, mid.y)
+
+  fun rebaseline(spacing: Double, midX: Double, midY: Double) {
     lastSpacing = spacing
-    lastMid = mid
+    lastMidX = midX
+    lastMidY = midY
   }
 
   /** One sample of both fingers; false when the spacing cannot make a step. */
-  fun sample(spacing: Double, mid: MirrorGeometry.Point): Boolean {
+  fun sample(spacing: Double, mid: MirrorGeometry.Point): Boolean = sample(spacing, mid.x, mid.y)
+
+  fun sample(spacing: Double, midX: Double, midY: Double): Boolean {
     if (!(lastSpacing > 0) || !(spacing > 0) || !spacing.isFinite()) return false
-    val step = MirrorGeometry.pinchStep(
-      zoom = zoom,
-      pan = pan,
+    MirrorGeometry.pinchStepInto(
+      zoom = step.zoom,
+      panX = step.panX,
+      panY = step.panY,
       pane = paneSize,
       fitted = fitted,
       maxZoom = ceiling,
-      from = lastMid,
-      to = mid,
+      fromX = lastMidX,
+      fromY = lastMidY,
+      toX = midX,
+      toY = midY,
       factor = spacing / lastSpacing,
+      out = step,
     )
-    zoom = step.zoom
-    pan = step.pan
     lastSpacing = spacing
-    lastMid = mid
+    lastMidX = midX
+    lastMidY = midY
     return true
   }
 }

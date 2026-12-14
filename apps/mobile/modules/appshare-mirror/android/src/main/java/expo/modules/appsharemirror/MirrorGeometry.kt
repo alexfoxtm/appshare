@@ -34,6 +34,16 @@ object MirrorGeometry {
 
   data class ZoomStep(val zoom: Double, val pan: Point)
 
+  /**
+   * The mutable result of one pinch step. The per-sample path reuses one
+   * instance: a sample must not allocate, however long the stroke runs.
+   */
+  class ZoomState {
+    var zoom: Double = MIN_ZOOM
+    var panX: Double = 0.0
+    var panY: Double = 0.0
+  }
+
   private fun isPositiveFinite(value: Double): Boolean = value.isFinite() && value > 0
 
   /** False when a side is zero or not finite: nothing is drawn (§5.1). */
@@ -104,16 +114,41 @@ object MirrorGeometry {
     to: Point,
     factor: Double,
   ): ZoomStep {
+    val out = ZoomState()
+    pinchStepInto(zoom, pan.x, pan.y, pane, fitted, maxZoom, from.x, from.y, to.x, to.y, factor, out)
+    return ZoomStep(out.zoom, Point(out.panX, out.panY))
+  }
+
+  /**
+   * [pinchStep] written into [out]: the same arithmetic without the per-sample
+   * allocations. The pinch stroke calls this on every touch sample.
+   */
+  fun pinchStepInto(
+    zoom: Double,
+    panX: Double,
+    panY: Double,
+    pane: Size,
+    fitted: Size,
+    maxZoom: Double,
+    fromX: Double,
+    fromY: Double,
+    toX: Double,
+    toY: Double,
+    factor: Double,
+    out: ZoomState,
+  ) {
     val startZoom = if (zoom.isFinite() && zoom > 0) zoom else MIN_ZOOM
     val next = clampZoom(startZoom * factor, maxZoom)
     val ratio = next / startZoom
     val cx = pane.width / 2
     val cy = pane.height / 2
-    val raw = Point(
-      x = to.x - cx - (from.x - cx - pan.x) * ratio,
-      y = to.y - cy - (from.y - cy - pan.y) * ratio,
-    )
-    return ZoomStep(next, clampPan(raw, panLimits(pane, fitted, next)))
+    val rawX = toX - cx - (fromX - cx - panX) * ratio
+    val rawY = toY - cy - (fromY - cy - panY) * ratio
+    val limitX = maxOf(0.0, (fitted.width * next - pane.width) / 2)
+    val limitY = maxOf(0.0, (fitted.height * next - pane.height) / 2)
+    out.zoom = next
+    out.panX = rawX.coerceIn(-limitX, limitX)
+    out.panY = rawY.coerceIn(-limitY, limitY)
   }
 
   /**
