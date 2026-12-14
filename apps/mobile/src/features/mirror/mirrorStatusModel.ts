@@ -1,22 +1,17 @@
 /**
- * The Mirror stage's status line as one pure model.
- *
- * Round 2/3 (Lane D): only states the native session emits today get a kind:
- * loading, connecting, waiting, an initial start, closed, foreign and error.
- * `ended` is the panel's existing defensive branch, preserved unchanged. The
- * model carries no actions: the stage keeps Retry/Back ownership, and no
- * native message is ever part of a title.
+ * The Mirror stage's status line as one pure model. `reconnecting` follows
+ * the native retry owner: shown only for a `reconnecting` bridge state or a
+ * close with `willRetry`, never inferred from a reason. Old hosts without a
+ * retry simply close. The stage keeps Retry/Back ownership.
  */
 
-import type {
-  ConnectionState,
-  ShareState,
-} from "../../../modules/appshare-mirror/src/index.ts";
+import type { ConnectionState, ShareState } from "../../../modules/appshare-mirror/src/index.ts";
 import { mirrorStatusCopy } from "./mirrorCopy";
 
 export type MirrorStatusKind =
   | "checking"
   | "connecting"
+  | "reconnecting"
   | "waitingForShare"
   | "startingShare"
   | "closed"
@@ -43,10 +38,10 @@ export type MirrorStatusInput = {
 };
 
 /**
- * Priority preserves the panel it replaces: loading, getter error, foreign
- * Mac, closed connection, ended share, then the live connection and share
- * phases. A connecting connection outranks a retained starting share so a
- * new connection never reads as the old share's start.
+ * Priority: loading, getter error, foreign Mac, a native retry in flight,
+ * closed connection, ended share, then live connection and share phases.
+ * Connecting outranks a retained starting share so a new connection never
+ * reads as the old share's start.
  */
 export function mirrorStatusModel(input: MirrorStatusInput): MirrorStatusModel {
   if (input.loading) {
@@ -57,6 +52,22 @@ export function mirrorStatusModel(input: MirrorStatusInput): MirrorStatusModel {
   }
   if (input.foreignMac) {
     return { kind: "foreign", title: mirrorStatusCopy.foreignMac() };
+  }
+  const connection = input.connection;
+  if (
+    connection?.phase === "reconnecting" ||
+    (connection?.phase === "closed" && connection.willRetry === true)
+  ) {
+    // Native owns the retry, so this is not a terminal close: no reason and no
+    // manual Retry belong here. Attempt context is shown only when the bridge
+    // exposes it.
+    const attempt =
+      connection.phase === "reconnecting" &&
+      Number.isInteger(connection.attempt) &&
+      connection.attempt > 0
+        ? connection.attempt
+        : undefined;
+    return { kind: "reconnecting", title: mirrorStatusCopy.reconnecting(attempt) };
   }
   if (input.closedReason !== null) {
     return { kind: "closed", title: input.closedReason };

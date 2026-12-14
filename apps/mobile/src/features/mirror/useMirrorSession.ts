@@ -728,10 +728,17 @@ export function useMirrorSession(
       setSnapshot((prev) => ({ ...prev, loading: false, error: toMessage(value) }));
       return;
     }
+    // A native retry keeps this Mac's link alive without a new owner: the
+    // Reconnecting payload may carry no owner at all (its owner is optional in
+    // the contract), so only a named owner that does not match is foreign
+    // there. Every other live phase must name this route's attempt.
     const foreign = (state: ConnectionState) =>
       state.phase !== "idle" &&
       state.phase !== "closed" &&
-      (state.macId !== macId || !state.owner || state.owner !== attemptRef.current);
+      (state.macId !== macId ||
+        (state.phase === "reconnecting"
+          ? state.owner !== undefined && state.owner !== attemptRef.current
+          : !state.owner || state.owner !== attemptRef.current));
     const rejectForeign = () => {
       retireRouteFocus();
       connectionRef.current = null;

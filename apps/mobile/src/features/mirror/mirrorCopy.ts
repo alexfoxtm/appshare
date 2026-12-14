@@ -64,12 +64,9 @@ const errorCopy: Partial<Record<MirrorError["code"], () => string>> = {
   noPicture: () => m(msg("There is no picture yet.")),
   superseded: () => m(msg("A newer connection took its place.")),
   homeRouteUnavailable: () =>
-    m(
-      msg("Couldn’t reach this Mac. Check Wi-Fi or sign in to AppShare Network on both devices."),
-    ),
+    m(msg("Couldn’t reach this Mac. Check Wi-Fi or sign in to AppShare Network on both devices.")),
   homeRouteAmbiguous: () => m(msg("More than one local route was found for this Mac.")),
-  homeRouteAuthenticationUnavailable: () =>
-    m(msg("Couldn’t verify this Mac’s identity.")),
+  homeRouteAuthenticationUnavailable: () => m(msg("Couldn’t verify this Mac’s identity.")),
   homeIdentityUnavailable: () => m(msg("This device’s pairing identity is unavailable.")),
   homePinMismatch: () => m(msg("The Mac’s identity does not match the saved pairing.")),
   homeProtocolMismatch: () => m(msg("The Mac did not negotiate the expected AppShare protocol.")),
@@ -93,11 +90,18 @@ export function describeMirrorError(code: string): string {
 export const mirrorStatusCopy = {
   checking: () => m(msg("Connecting to the mirror…")),
   connecting: () => m(msg("Connecting to the Mac…")),
+  /**
+   * Native owns the retry (A7): this line states its fact, never a promise of
+   * our own. The attempt is shown only when the bridge exposes it.
+   */
+  reconnecting: (attempt?: number) =>
+    attempt === undefined
+      ? m(msg("Reconnecting…"))
+      : m(msg`Reconnecting… (attempt ${{ attempt }})`),
   waitingForShare: () => m(msg("Waiting for the Mac to share…")),
   startingShare: () => m(msg("Starting the share…")),
   pictureUnavailable: () => m(msg("This build can’t display the shared picture.")),
-  foreignMac: () =>
-    m(msg("This route opened a different Mac. Go back and open the right one.")),
+  foreignMac: () => m(msg("This route opened a different Mac. Go back and open the right one.")),
   sharingEnded: () => m(msg("Sharing ended.")),
 } as const;
 

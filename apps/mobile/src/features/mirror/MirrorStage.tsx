@@ -276,8 +276,16 @@ export function MirrorStage(props: {
     session.connection !== null &&
     session.connection.phase !== "idle" &&
     session.connection.macId !== props.macId;
+  // A native retry in flight is not a terminal close: its reason would read as
+  // final and wake the manual Retry the retry owner already owns. Only an
+  // explicit native fact counts, never a retryable-looking reason.
+  const retrying =
+    session.connection?.phase === "reconnecting" ||
+    (session.connection?.phase === "closed" && session.connection.willRetry === true);
   const closedReason =
-    session.connection?.phase === "closed" ? (session.connection.reason ?? "closed") : null;
+    session.connection?.phase === "closed" && !retrying
+      ? (session.connection.reason ?? "closed")
+      : null;
   const recovery = !foreignMac && !session.displaced ? macRecoveryReason(closedReason) : null;
   const shareActive =
     session.share?.phase === "starting" ||

@@ -14109,5 +14109,12 @@
   "68e34bd68ad24708": "Off maps touches directly. On moves a pointer with finger travel.",
   "e4cd81c4d4912dc4": "Switching input mode…",
   "f8983497555ebf83": "Touchpad",
-  "c6a45ae552e3ecce": "Direct Touch"
+  "c6a45ae552e3ecce": "Direct Touch",
+  "266823e81c701cbc": [
+    "Reconnecting… (attempt ",
+    [
+      "attempt"
+    ],
+    ")"
+  ]
 }
