@@ -848,57 +848,7 @@ networkTest("dismisses Add Mac from the header and re-enters with one browse", a
   expect(harness.discovery.stop).toHaveBeenLastCalledWith(secondToken);
 });
 
-networkTest(
-  "suspends at will-disappear and resumes one browse after a cancelled swipe",
-  async () => {
-    harness.local = true;
-    harness.reader = true;
-    harness.nativeLifecycle = true;
-    harness.anchorTag = 42;
-    const closed = vi.fn();
-    const sheet = setup(closed);
-    await act(async () => {});
-    act(() => {
-      for (const listener of [...harness.discovery.listeners]) {
-        listener({
-          token: harness.discovery.token,
-          phase: "ready",
-          names: ["AppShare on Mac Studio"],
-          unnamedCount: 0,
-        });
-      }
-    });
-    expect(harness.announce).toHaveBeenCalledTimes(1);
-    const firstToken = harness.discovery.token;
-    const stale = harness.discovery.listeners[0]!;
-
-    // The swipe starts disappearing: suspend without forcing the close.
-    await sheet.press("Will disappear");
-    expect(harness.discovery.stop).toHaveBeenCalledExactlyOnceWith(firstToken);
-    expect(harness.discovery.listeners).toHaveLength(0);
-    expect(closed).not.toHaveBeenCalled();
-    expect(sheet.container.querySelector('[data-open="true"]')).not.toBeNull();
-
-    // A callback while suspended cannot repaint or announce.
-    act(() => {
-      stale({ token: firstToken, phase: "policyDenied", names: [], unnamedCount: 0 });
-    });
-    expect(sheet.text()).not.toContain("Local Network access is blocked");
-    expect(harness.announce).toHaveBeenCalledTimes(1);
-
-    // The swipe is cancelled: exactly one observer resumes.
-    await sheet.press("Did appear");
-    expect(harness.discovery.starts).toBe(2);
-    expect(harness.discovery.listeners).toHaveLength(1);
-    // A repeated appearance does not open a second one.
-    await sheet.press("Did appear");
-    expect(harness.discovery.starts).toBe(2);
-    expect(harness.discovery.listeners).toHaveLength(1);
-    sheet[Symbol.dispose]();
-  },
-);
-
-networkTest("keeps a final dismissal suspended and never repaints after it", async () => {
+networkTest("keeps a covered sheet suspended, then retires it on the final dismiss", async () => {
   harness.local = true;
   harness.reader = true;
   harness.nativeLifecycle = true;
@@ -919,25 +869,37 @@ networkTest("keeps a final dismissal suspended and never repaints after it", asy
   });
   expect(harness.announce).toHaveBeenCalledTimes(1);
   const token = harness.discovery.token;
-  const stale = harness.discovery.listeners[0]!;
+  const observer = harness.discovery.listeners[0]!;
 
+  // A modal covers the sheet: hidden, but the native owner is not retired.
   await sheet.press("Will disappear");
-  expect(harness.discovery.stop).toHaveBeenCalledExactlyOnceWith(token);
   await sheet.press("Did disappear");
-  // didDismiss is final: even a late appearance cannot restart the browse.
+  expect(harness.discovery.stop).not.toHaveBeenCalled();
+  expect(harness.discovery.starts).toBe(1);
+  act(() => observer({ token, phase: "policyDenied", names: [], unnamedCount: 0 }));
+  expect(sheet.text()).not.toContain("Local Network access is blocked");
+  expect(harness.announce).toHaveBeenCalledTimes(1);
+
+  // The cover goes away: the same observer resumes, with no double start.
+  await sheet.press("Did appear");
+  expect(harness.discovery.starts).toBe(1);
+  expect(harness.discovery.token).toBe(token);
+  expect(harness.discovery.listeners).toEqual([observer]);
+  // The last visible state is back, and the dropped denial never appears.
+  expect(sheet.text()).toContain("Mac Studio");
+  expect(sheet.text()).not.toContain("Local Network access is blocked");
+  expect(harness.announce).toHaveBeenCalledTimes(1);
+
+  // A real dismiss retires it: no restart and no hidden snapshot after.
+  await sheet.press("Dismiss natively");
+  expect(harness.discovery.stop).toHaveBeenCalledExactlyOnceWith(token);
+  expect(closed).toHaveBeenCalledOnce();
   await sheet.press("Did appear");
   expect(harness.discovery.starts).toBe(1);
   expect(harness.discovery.listeners).toHaveLength(0);
-  await sheet.press("Dismiss natively");
-  expect(closed).toHaveBeenCalledOnce();
-
-  // No callback after the final dismissal may repaint or announce.
-  act(() => {
-    stale({ token, phase: "ready", names: ["AppShare on Ghost"], unnamedCount: 0 });
-  });
+  act(() => observer({ token, phase: "ready", names: ["AppShare on Ghost"], unnamedCount: 0 }));
   expect(sheet.text()).not.toContain("Ghost");
   expect(harness.announce).toHaveBeenCalledTimes(1);
-  expect(harness.discovery.stop).toHaveBeenCalledTimes(1);
   sheet[Symbol.dispose]();
 });
 

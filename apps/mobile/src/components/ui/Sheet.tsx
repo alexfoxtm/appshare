@@ -10,7 +10,7 @@ import { formSheetDetents } from "../../native/sheet-surface";
 import { NativeHeader, NativeScreen } from "../../native/ThemedScreenStack";
 import { AppText } from "./AppText";
 import { Button } from "./Button";
-import { SheetOpenContext } from "./SheetOpenContext";
+import { SheetOpenContext, SheetRetiredContext } from "./SheetOpenContext";
 
 const HEADER_SCROLL_EDGE_EFFECTS = nativeHeaderScrollEdgeEffects(Platform.OS, Platform.Version);
 
@@ -24,8 +24,9 @@ export function Sheet(props: SheetProps) {
   const { fontScale } = useWindowDimensions();
   const screenId = useId();
   const [isOpen, setIsOpen] = useState(true);
-  // Native presentation phase: a swipe suspends the content at will-disappear,
-  // a cancelled swipe comes back at did-appear, and did-disappear is final.
+  // Native presentation phase: a swipe or a covering modal suspends the
+  // content at will-disappear, did-appear brings it back, and only an actual
+  // dismiss is final.
   const [phase, setPhase] = useState<"open" | "suspended" | "closed">("open");
   // Android accessibility text can outgrow the half-height sheet; keep the cap below 0.9.
   const initialDetent =
@@ -34,6 +35,8 @@ export function Sheet(props: SheetProps) {
       : 0.5;
   const presented = isOpen && !props.closing;
   const open = presented && phase === "open";
+  // A temporary cover hides the content but keeps its native owner alive.
+  const retired = !presented || phase === "closed";
   const close = () => {
     if (!props.dismissDisabled) setIsOpen(false);
   };
@@ -45,7 +48,11 @@ export function Sheet(props: SheetProps) {
     props.onClose();
   };
 
-  const content = <SheetOpenContext value={open}>{props.children}</SheetOpenContext>;
+  const content = (
+    <SheetOpenContext value={open}>
+      <SheetRetiredContext value={retired}>{props.children}</SheetRetiredContext>
+    </SheetOpenContext>
+  );
 
   return (
     <FormSheet
@@ -62,7 +69,8 @@ export function Sheet(props: SheetProps) {
       // Suspending here releases the browse without forcing the close.
       onWillDisappear={() => setPhase((current) => (current === "closed" ? current : "suspended"))}
       onDidAppear={() => setPhase((current) => (current === "closed" ? current : "open"))}
-      onDidDisappear={() => setPhase("closed")}
+      // A covering modal produces did-disappear too, so this only suspends.
+      onDidDisappear={() => setPhase((current) => (current === "closed" ? current : "suspended"))}
     >
       {/* Flex children are not bounded by the FormSheet host, so pin to its edges. */}
       <View collapsable={false} className="absolute inset-0 bg-sheet">
