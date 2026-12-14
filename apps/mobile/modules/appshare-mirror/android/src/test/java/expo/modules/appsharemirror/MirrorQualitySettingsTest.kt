@@ -507,6 +507,184 @@ class MirrorQualitySettingsTest {
     )
     assertEquals(15_000_000, ok?.bitrate)
     assertEquals(7, ok?.answering)
+    // No choices on the wire: this build's copy of the Mac's menu choices.
+    assertEquals(MIRROR_MAX_FPS_CHOICES, ok?.maxFPSChoices())
+    assertEquals(MIRROR_CAPTURE_SCALE_CHOICES, ok?.captureScaleChoices())
+
+    val withChoices = parseMirrorHostSettings(
+      """{"settings":{"maxFPS":60,"bitrate":15000000,"captureScale":2},
+         "choices":{"maxFPS":[30,60,120],"captureScale":[2,1.5,1]}}""".toByteArray(),
+    )
+    assertEquals(listOf(30, 60, 120), withChoices?.maxFPSChoices())
+    assertEquals(listOf(2.0, 1.5, 1.0), withChoices?.captureScaleChoices())
+
+    // Advisory choices never cost the settings: a malformed one is ignored.
+    val badChoices = parseMirrorHostSettings(
+      """{"settings":{"maxFPS":60,"bitrate":15000000,"captureScale":2},"choices":{"maxFPS":"all"}}""".toByteArray(),
+    )
+    assertEquals(15_000_000, badChoices?.bitrate)
+    assertNull(badChoices?.choices)
+  }
+
+  @Test
+  fun frameRateChangeSendsOnlyMaxFPSAndItsAnswerUpdatesTheShownState() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      link.settings(settings(15_000_000))
+
+      val changing = async { rig.session.changeQualityField(MirrorQualityField.MAX_FPS, 120.0) }
+      runCurrent()
+      val payload = JSONObject(link.sent.last().second!!.toString(Charsets.UTF_8))
+      assertEquals(setOf("token", "maxFPS"), payload.keys().asSequence().toSet())
+      assertEquals(120, payload.getInt("maxFPS"))
+      assertEquals(120, rig.session.qualityPendingMaxFPS)
+      assertNull(rig.session.qualityPendingBitrate)
+      assertNull(rig.session.qualityPendingCaptureScale)
+      assertFalse(changing.isCompleted)
+      // Only the frame rate: no share, display, resolution or bitrate request rides along.
+      assertEquals(listOf(MirrorWireKind.CHANGE_SETTINGS), link.writes.toList())
+
+      link.settings(settings(15_000_000, maxFPS = 120, answering = payload.getInt("token")))
+      val answer = changing.await()
+      assertTrue(answer.applied)
+      assertEquals(MirrorQualityField.MAX_FPS, answer.field)
+      assertEquals(120.0, answer.requested)
+      // The answer is the shown state: the Mac's 120, pinned by this device.
+      assertEquals(120, rig.session.hostSettings?.maxFPS)
+      assertEquals(120, rig.session.qualityPinnedMaxFPS)
+      assertNull(rig.session.qualityPendingMaxFPS)
+      // The bitrate did not ride along.
+      assertEquals(15_000_000, rig.session.hostSettings?.bitrate)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun resolutionChangeSendsOnlyCaptureScale() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      link.settings(settings(15_000_000))
+
+      val changing = async {
+        rig.session.changeQualityField(MirrorQualityField.CAPTURE_SCALE, 1.0)
+      }
+      runCurrent()
+      val payload = JSONObject(link.sent.last().second!!.toString(Charsets.UTF_8))
+      assertEquals(setOf("token", "captureScale"), payload.keys().asSequence().toSet())
+      assertEquals(1.0, payload.getDouble("captureScale"), 0.0)
+      assertEquals(1.0, rig.session.qualityPendingCaptureScale)
+      assertEquals(listOf(MirrorWireKind.CHANGE_SETTINGS), link.writes.toList())
+
+      link.settings(settings(15_000_000, captureScale = 1.0, answering = payload.getInt("token")))
+      val answer = changing.await()
+      assertTrue(answer.applied)
+      assertEquals(1.0, rig.session.hostSettings?.captureScale)
+      assertEquals(1.0, rig.session.qualityPinnedCaptureScale)
+      assertEquals(60, rig.session.hostSettings?.maxFPS)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun autoWithoutAPinWritesNothing() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      link.settings(settings(15_000_000))
+
+      val automatic = rig.session.changeQualityField(MirrorQualityField.MAX_FPS, null)
+      assertTrue(automatic.applied)
+      assertNull(automatic.requested)
+      assertEquals(emptyList<MirrorWireKind>(), link.attempts)
+      assertNull(rig.session.qualityPinnedMaxFPS)
+      assertEquals(60, rig.session.hostSettings?.maxFPS)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun aRefusedFrameRateKeepsTheMacsValue() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      link.settings(settings(15_000_000))
+      val changing = async { rig.session.changeQualityField(MirrorQualityField.MAX_FPS, 120.0) }
+      runCurrent()
+      // The Mac keeps 60 and answers in the field that was asked.
+      link.settings(settings(15_000_000, maxFPS = 60, answering = token(link)))
+      val answer = changing.await()
+      assertFalse(answer.applied)
+      assertEquals(60, answer.settings.maxFPS)
+      assertEquals(60, rig.session.hostSettings?.maxFPS)
+      assertNull(rig.session.qualityPinnedMaxFPS)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun aValueTheMacDoesNotOfferIsRefusedBeforeAnyWrite() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      // SettingsChoices.maxFPS is 60 and 120: 30 is not offered.
+      link.settings(settings(15_000_000))
+      val refused = runCatching { rig.session.changeQualityField(MirrorQualityField.MAX_FPS, 30.0) }
+      assertEquals("notOffered", (refused.exceptionOrNull() as MirrorModuleError).code)
+      assertEquals(emptyList<MirrorWireKind>(), link.attempts)
+
+      // A Mac that advertises 30 widens what this client takes.
+      link.settings(settings(15_000_000, choices = """{"maxFPS":[30,60,120]}"""))
+      val changing = async { rig.session.changeQualityField(MirrorQualityField.MAX_FPS, 30.0) }
+      runCurrent()
+      val payload = JSONObject(link.sent.last().second!!.toString(Charsets.UTF_8))
+      assertEquals(30, payload.getInt("maxFPS"))
+      link.settings(settings(15_000_000, maxFPS = 30, answering = payload.getInt("token")))
+      assertTrue(changing.await().applied)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun aHostUpdateThatMovesTheFrameRateRetiresThePin() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      link.settings(settings(15_000_000))
+      val pinning = async { rig.session.changeQualityField(MirrorQualityField.MAX_FPS, 120.0) }
+      runCurrent()
+      link.settings(settings(15_000_000, maxFPS = 120, answering = token(link)))
+      pinning.await()
+      assertEquals(120, rig.session.qualityPinnedMaxFPS)
+
+      // The Mac's user moves it: the pin no longer names what runs.
+      link.settings(settings(15_000_000, maxFPS = 60))
+      assertNull(rig.session.qualityPinnedMaxFPS)
+      val writes = link.attempts.size
+      val automatic = rig.session.changeQualityField(MirrorQualityField.MAX_FPS, null)
+      assertTrue(automatic.applied)
+      assertEquals(writes, link.attempts.size)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
   }
 
   private class Rig(val session: MirrorSession = MirrorSession(UnavailableFrameDecoder())) {
@@ -579,18 +757,22 @@ class MirrorQualitySettingsTest {
       bitrate: Int,
       answering: Int? = null,
       captureScale: Double = 2.0,
+      maxFPS: Int = 60,
       away: Boolean? = null,
+      choices: String? = null,
     ): String {
       val awayJson = away?.let {
         ",\"away\":{\"homeBitrate\":15000000,\"awayBitrate\":4000000," +
           "\"thisConnectionAway\":$it,\"awayRunning\":false}"
       } ?: ""
+      val choicesJson = choices?.let { ",\"choices\":$it" } ?: ""
       return """
-        {"settings":{"maxFPS":60,"bitrate":$bitrate,"captureScale":$captureScale,
+        {"settings":{"maxFPS":$maxFPS,"bitrate":$bitrate,"captureScale":$captureScale,
           "prioritizeSpeed":false,"virtualDisplay":false},
          "persistent":true,"virtualDisplayAvailable":true,"softwareEncoder":false,
-         "stream":{"width":1512,"height":982,"fps":60,"mbps":${bitrate / 1_000_000},"onVirtualDisplay":false}
+         "stream":{"width":1512,"height":982,"fps":$maxFPS,"mbps":${bitrate / 1_000_000},"onVirtualDisplay":false}
          $awayJson
+         $choicesJson
          ${answering?.let { ",\"answering\":$it" } ?: ""}}
       """
     }

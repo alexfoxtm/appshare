@@ -23,6 +23,7 @@ import type {
   Mac,
   MirrorError,
   QualityChange,
+  QualityField,
   ShareState,
   Size,
   Sources,
@@ -42,6 +43,7 @@ export type {
   MirrorError,
   Point,
   QualityChange,
+  QualityField,
   Rect,
   ShareState,
   Size,
@@ -190,6 +192,12 @@ export type AppShareMirrorModule = {
    * another value. Absent on a native build without host settings.
    */
   changeQuality?: (bitrate: number | null) => Promise<QualityChange>;
+  /**
+   * Set one stream field (frame rate limit, bitrate or capture scale) to one
+   * of the Mac's choices, or return that field to Auto with null. Resolves
+   * with the Mac's readback. Absent on a native build before it.
+   */
+  changeQualityField?: (field: QualityField, value: number | null) => Promise<QualityChange>;
   addListener: <E extends keyof MirrorNativeEvents>(
     eventName: E,
     listener: (event: Parameters<MirrorNativeEvents[E]>[0]["nativeEvent"]) => void,
@@ -329,6 +337,7 @@ export function getAppShareMirror(): AppShareMirrorModule {
       return call(() => native.getHostSettings!());
     },
     changeQuality: (bitrate) => invoke("changeQuality", [bitrate]),
+    changeQualityField: (field, value) => invoke("changeQualityField", [field, value]),
     addListener: <E extends keyof MirrorNativeEvents>(
       eventName: E,
       listener: (event: Parameters<MirrorNativeEvents[E]>[0]["nativeEvent"]) => void,
@@ -414,6 +423,23 @@ export function isHostQualityAvailable(): boolean {
     const native = optionalNativeModule();
     return (
       typeof native?.getHostSettings === "function" && typeof native?.changeQuality === "function"
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether this native build implements one-row host settings changes
+ * (frame rate limit and capture scale). False on an older build, so the
+ * Quality section keeps the bitrate rows alone.
+ */
+export function isHostQualityFieldAvailable(): boolean {
+  try {
+    const native = optionalNativeModule();
+    return (
+      typeof native?.getHostSettings === "function" &&
+      typeof native?.changeQualityField === "function"
     );
   } catch {
     return false;

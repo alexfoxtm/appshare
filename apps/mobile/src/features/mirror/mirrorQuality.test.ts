@@ -10,6 +10,10 @@ import type { HostSettings } from "../../../modules/appshare-mirror/src/index.ts
 import {
   mbps,
   qualityChangeNote,
+  qualityFieldChoices,
+  qualityFieldCurrentReason,
+  qualityFieldName,
+  qualityFieldSelection,
   qualityName,
   qualityPresets,
   qualitySelection,
@@ -27,6 +31,12 @@ const supported: HostSettings = {
   pinnedBitrate: null,
   pendingBitrate: null,
   presets: [150_000_000, 4_000_000, 25_000_000, 15_000_000],
+  pinnedMaxFPS: null,
+  pinnedCaptureScale: null,
+  pendingMaxFPS: null,
+  pendingCaptureScale: null,
+  maxFPSChoices: [60, 120],
+  captureScaleChoices: [2, 1],
 };
 
 it("names the Mac's presets and keeps any other bitrate as its rate", () => {
@@ -78,13 +88,58 @@ it("summarizes the Mac's target and the running stream, never a display", () => 
 
 it("says which preset the Mac kept when it declines a change", () => {
   expect(
-    qualityChangeNote({ requested: 150_000_000, applied: true, settings: supported }),
+    qualityChangeNote({
+      field: "bitrate",
+      requested: 150_000_000,
+      applied: true,
+      settings: supported,
+    }),
   ).toBeNull();
   expect(
     qualityChangeNote({
+      field: "bitrate",
       requested: 150_000_000,
       applied: false,
       settings: { ...supported, bitrate: 25_000_000 },
     }),
   ).toBe("The Mac kept High; Extreme is not supported.");
+});
+
+it("offers each field's own choices and names its values", () => {
+  expect(qualityFieldName("maxFPS", 120)).toBe("120 fps");
+  expect(qualityFieldName("captureScale", 2)).toBe("Retina");
+  expect(qualityFieldName("captureScale", 1)).toBe("Standard");
+  expect(qualityFieldName("captureScale", 1.5)).toBe("150%");
+  expect(qualityFieldChoices(supported, "maxFPS")).toEqual([60, 120]);
+  expect(qualityFieldChoices(supported, "captureScale")).toEqual([2, 1]);
+  expect(qualityFieldChoices(supported, "bitrate")).toEqual([
+    4_000_000, 15_000_000, 25_000_000, 150_000_000,
+  ]);
+  expect(qualityFieldChoices({ supported: false }, "maxFPS")).toEqual([]);
+});
+
+it("selects the pin, else the remembered pick, else Auto", () => {
+  expect(qualityFieldSelection(supported, "maxFPS")).toBe("auto");
+  expect(qualityFieldSelection(supported, "maxFPS", 120)).toBe(120);
+  // A remembered value the Mac no longer offers is not a selection.
+  expect(qualityFieldSelection({ ...supported, maxFPSChoices: [60] }, "maxFPS", 120)).toBe("auto");
+  expect(qualityFieldSelection({ ...supported, pinnedMaxFPS: 60 }, "maxFPS", 120)).toBe(60);
+});
+
+it("explains a running value that has no choice row", () => {
+  expect(qualityFieldCurrentReason(supported, "maxFPS")).toBeNull();
+  expect(
+    qualityFieldCurrentReason({ ...supported, maxFPS: 90, maxFPSChoices: [60, 120] }, "maxFPS"),
+  ).toBe("The Mac runs 90 fps, which is not one of its choices.");
+});
+
+it("names the refused frame rate and the one kept", () => {
+  expect(
+    qualityChangeNote({
+      field: "maxFPS",
+      requested: 120,
+      applied: false,
+      settings: { ...supported, maxFPS: 60 },
+    }),
+  ).toBe("The Mac kept 60 fps; 120 fps is not supported.");
 });

@@ -25,5 +25,8 @@ The **Quality** section in the Display controls appears only after the Mac share
 
 - **Auto** follows the Mac. If you picked a preset and then choose Auto, it returns to the quality the session started with — but only while the Mac still runs the value you picked. If the Mac's quality changed since (on the Mac itself or from another device), Auto leaves the current choice alone.
 - **Preset rows** list exactly the qualities the Mac supports, each with its rate. The Mac's current quality is shown with its rate, and a value set by hand on the Mac is shown by its rate.
+- **Frame rate** and **Resolution** are separate rows under Quality, each with its own Auto. A value row changes only that field (the frame rate limit, or Retina/Standard); Auto returns it to the Mac's choice, or sends nothing when this device changed nothing.
+- Only values the Mac offers get a row. A value the Mac runs but does not offer is shown disabled with the reason; 30 fps or other resolutions appear only when the Mac advertises them.
+- This phone remembers its last confirmed pick for each Mac as a preselection: opening the controls marks it, but it is never sent on its own.
 - **A refused preset keeps the previous working quality**: the note under the rows says which quality the Mac kept.
 - Changing quality sets it on the Mac for every device, and the stream restarts for a moment. While a change is still going through, the rows wait for the Mac's answer.

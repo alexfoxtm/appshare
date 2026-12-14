@@ -320,11 +320,20 @@ class AppShareMirrorModule : Module() {
       }
       ensureObservers()
       val answer = session.changeQuality(exact)
-      mapOf(
-        "requested" to answer.requested,
-        "applied" to answer.applied,
-        "settings" to hostSettingsPayload(),
-      )
+      qualityAnswerPayload(answer)
+    }.runOnQueue(Queues.MAIN)
+
+    // One row's change: maxFPS, bitrate or captureScale; a null value returns
+    // it to Auto. The session checks the value against the Mac's own choices.
+    AsyncFunction("changeQualityField").Coroutine { field: String, value: Double? ->
+      val exact = when (field) {
+        "maxFPS" -> MirrorQualityField.MAX_FPS
+        "bitrate" -> MirrorQualityField.BITRATE
+        "captureScale" -> MirrorQualityField.CAPTURE_SCALE
+        else -> throw MirrorModuleError("notOffered", "This Mac is not offering that.")
+      }
+      ensureObservers()
+      qualityAnswerPayload(session.changeQualityField(exact, value))
     }.runOnQueue(Queues.MAIN)
 
     // MARK: - View (§4.4)
@@ -523,6 +532,14 @@ class AppShareMirrorModule : Module() {
     return currentSession.ownerToken?.let { payload + ("owner" to it) } ?: payload
   }
 
+  private fun qualityAnswerPayload(answer: MirrorSession.MirrorQualityAnswer): Map<String, Any?> =
+    mapOf(
+      "field" to answer.field.key,
+      "requested" to answer.requested,
+      "applied" to answer.applied,
+      "settings" to hostSettingsPayload(),
+    )
+
   private fun hostSettingsPayload(): Map<String, Any?> {
     val settings = session.hostSettings ?: return mapOf("supported" to false)
     return mapOf(
@@ -542,8 +559,14 @@ class AppShareMirrorModule : Module() {
         )
       },
       "pinnedBitrate" to session.qualityPinnedBitrate,
+      "pinnedMaxFPS" to session.qualityPinnedMaxFPS,
+      "pinnedCaptureScale" to session.qualityPinnedCaptureScale,
       "pendingBitrate" to session.qualityPendingBitrate,
-      "presets" to MIRROR_QUALITY_PRESETS.toList(),
+      "pendingMaxFPS" to session.qualityPendingMaxFPS,
+      "pendingCaptureScale" to session.qualityPendingCaptureScale,
+      "presets" to settings.bitrateChoices(),
+      "maxFPSChoices" to settings.maxFPSChoices(),
+      "captureScaleChoices" to settings.captureScaleChoices(),
     )
   }
 

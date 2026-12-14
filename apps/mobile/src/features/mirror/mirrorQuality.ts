@@ -5,7 +5,11 @@
  * quality and have no row.
  */
 
-import type { HostSettings } from "../../../modules/appshare-mirror/src/index.ts";
+import type {
+  HostSettings,
+  QualityChange,
+  QualityField,
+} from "../../../modules/appshare-mirror/src/index.ts";
 
 /**
  * The preset names the Mac uses, by raw bitrate per 60 fps
@@ -21,6 +25,9 @@ const PRESET_NAMES: Readonly<Record<number, string>> = {
   80_000_000: "Ultra",
   150_000_000: "Extreme",
 };
+
+/** The Mac's names for its two capture scales; any other value is a percentage. */
+const CAPTURE_SCALE_NAMES: Readonly<Record<number, string>> = { 2: "Retina", 1: "Standard" };
 
 /** "15", or "8.5" for a bitrate that is not whole megabits. */
 export function mbps(bitrate: number): string {
@@ -56,6 +63,116 @@ export function qualityPresets(settings: HostSettings): readonly number[] {
   return [...new Set(settings.presets)].sort((a, b) => a - b);
 }
 
+/** "60 fps". */
+export function maxFPSName(fps: number): string {
+  return `${fps} fps`;
+}
+
+/** "Retina", "Standard", or "150%" for a scale the Mac does not name. */
+export function captureScaleName(scale: number): string {
+  return CAPTURE_SCALE_NAMES[scale] ?? `${Math.round(scale * 100)}%`;
+}
+
+/** One field's value with its unit and name. */
+export function qualityFieldName(field: QualityField, value: number): string {
+  switch (field) {
+    case "maxFPS":
+      return maxFPSName(value);
+    case "bitrate":
+      return qualityName(value);
+    case "captureScale":
+      return captureScaleName(value);
+  }
+}
+
+/** The Mac's current value of one field, or null before it sends settings. */
+export function qualityFieldValue(settings: HostSettings, field: QualityField): number | null {
+  if (!settings.supported) return null;
+  switch (field) {
+    case "maxFPS":
+      return settings.maxFPS;
+    case "bitrate":
+      return settings.bitrate;
+    case "captureScale":
+      return settings.captureScale;
+  }
+}
+
+/** The value this device pinned for one field, or null while Auto. */
+export function qualityFieldPinned(settings: HostSettings, field: QualityField): number | null {
+  if (!settings.supported) return null;
+  switch (field) {
+    case "maxFPS":
+      return settings.pinnedMaxFPS;
+    case "bitrate":
+      return settings.pinnedBitrate;
+    case "captureScale":
+      return settings.pinnedCaptureScale;
+  }
+}
+
+/** The value of one field waiting for its readback, or null when none waits. */
+export function qualityFieldPending(settings: HostSettings, field: QualityField): number | null {
+  if (!settings.supported) return null;
+  switch (field) {
+    case "maxFPS":
+      return settings.pendingMaxFPS;
+    case "bitrate":
+      return settings.pendingBitrate;
+    case "captureScale":
+      return settings.pendingCaptureScale;
+  }
+}
+
+/**
+ * The manual values to offer for one field: exactly the ones this Mac and
+ * build speak. Bitrate ascends; frame rates ascend; capture scales keep the
+ * Mac's own order (Retina, then Standard).
+ */
+export function qualityFieldChoices(
+  settings: HostSettings,
+  field: QualityField,
+): readonly number[] {
+  if (!settings.supported) return [];
+  switch (field) {
+    case "maxFPS":
+      return [...new Set(settings.maxFPSChoices)].sort((a, b) => a - b);
+    case "bitrate":
+      return qualityPresets(settings);
+    case "captureScale":
+      return [...new Set(settings.captureScaleChoices)];
+  }
+}
+
+export type QualityFieldSelection = "auto" | number;
+
+/**
+ * What one row shows selected: this connection's pin, else the value this
+ * device remembered (a preselection, never sent), else Auto.
+ */
+export function qualityFieldSelection(
+  settings: HostSettings,
+  field: QualityField,
+  remembered?: number | null,
+): QualityFieldSelection {
+  const pinned = qualityFieldPinned(settings, field);
+  if (pinned !== null) return pinned;
+  if (remembered != null && qualityFieldChoices(settings, field).includes(remembered)) {
+    return remembered;
+  }
+  return "auto";
+}
+
+/** Why the Mac's running value has no row of its own, or null when it has one. */
+export function qualityFieldCurrentReason(
+  settings: HostSettings,
+  field: QualityField,
+): string | null {
+  const current = qualityFieldValue(settings, field);
+  if (current === null || qualityFieldChoices(settings, field).includes(current)) return null;
+  return `The Mac runs ${qualityFieldName(field, current)}, which is not one of its choices.`;
+}
+
 export type QualitySummary = {
   /** The Mac's target quality, with its rate. */
   readonly current: string;
@@ -82,16 +199,18 @@ export function qualitySummary(settings: HostSettings): QualitySummary | null {
 
 /**
  * What a resolved change means for the person, or null when it landed.
- * A refusal keeps the previous working preset: the Mac's answer says which.
+ * A refusal keeps the previous working value: the Mac's answer says which.
  */
-export function qualityChangeNote(change: {
-  readonly requested: number;
-  readonly applied: boolean;
-  readonly settings: HostSettings;
-}): string | null {
+export function qualityChangeNote(change: QualityChange): string | null {
   if (change.applied) return null;
-  const kept = change.settings.supported
-    ? qualityName(change.settings.bitrate)
-    : qualityName(change.requested);
-  return `The Mac kept ${kept}; ${qualityName(change.requested)} is not supported.`;
+  const kept = qualityFieldValue(change.settings, change.field);
+  const keptName =
+    kept !== null
+      ? qualityFieldName(change.field, kept)
+      : change.requested !== null
+        ? qualityFieldName(change.field, change.requested)
+        : "its setting";
+  const asked =
+    change.requested === null ? "Auto" : qualityFieldName(change.field, change.requested);
+  return `The Mac kept ${keptName}; ${asked} is not supported.`;
 }

@@ -274,15 +274,32 @@ export type HostSettings =
       } | null;
       /** The preset this device pinned and the Mac confirmed; null while Auto. */
       readonly pinnedBitrate: number | null;
+      /** The frame rate limit this device pinned and the Mac confirmed; null while Auto. */
+      readonly pinnedMaxFPS: number | null;
+      /** The capture scale this device pinned and the Mac confirmed; null while Auto. */
+      readonly pinnedCaptureScale: number | null;
       /** The preset of the change waiting for its readback; null when none waits. */
       readonly pendingBitrate: number | null;
+      /** The frame rate limit of the change waiting for its readback; null when none waits. */
+      readonly pendingMaxFPS: number | null;
+      /** The capture scale of the change waiting for its readback; null when none waits. */
+      readonly pendingCaptureScale: number | null;
       /** The bitrate presets this build supports, ascending. */
       readonly presets: readonly number[];
+      /** The frame rate limits the Mac offers. */
+      readonly maxFPSChoices: readonly number[];
+      /** The capture scales the Mac offers (2 = Retina, 1 = Standard). */
+      readonly captureScaleChoices: readonly number[];
     };
+
+/** One stream field a quality row changes (kind 17's keys). */
+export type QualityField = "maxFPS" | "bitrate" | "captureScale";
 
 /** One quality change's outcome: what was asked, whether the Mac took it, and its answer. */
 export type QualityChange = {
-  readonly requested: number;
+  readonly field: QualityField;
+  /** The exact value asked; null for Auto. */
+  readonly requested: number | null;
   readonly applied: boolean;
   readonly settings: HostSettings;
 };
