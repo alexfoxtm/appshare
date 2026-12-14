@@ -24,3 +24,15 @@ it("treats the brief Android start-up value as foreground, not as a leave", () =
   expect(mirrorPresence("unknown", true)).toEqual({ interactive: false, foreground: true });
   expect(retiresMirrorOnAppState("unknown")).toBe(false);
 });
+
+it("ends the route on an extension state, which is never a Mirror host", () => {
+  expect(mirrorPresence("extension", true)).toEqual({ interactive: false, foreground: false });
+  expect(retiresMirrorOnAppState("extension")).toBe(true);
+});
+
+it("keeps a missing AppState as foreground: only a real leave ends the route", () => {
+  expect(mirrorPresence(null, true)).toEqual({ interactive: false, foreground: true });
+  expect(mirrorPresence(undefined, true)).toEqual({ interactive: false, foreground: true });
+  expect(retiresMirrorOnAppState(null)).toBe(false);
+  expect(retiresMirrorOnAppState(undefined)).toBe(false);
+});

@@ -69,6 +69,37 @@ class MirrorQualitySettingsTest {
   }
 
   @Test
+  fun anAnswerWithAnotherTokenDoesNotSettleTheWaitingChange() = runTest {
+    Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
+    try {
+      val rig = Rig()
+      val link = rig.connect()
+      link.settings(settings(15_000_000))
+      val changing = async { rig.session.changeQuality(25_000_000) }
+      runCurrent()
+      val token = JSONObject(link.sent.last().second!!.toString(Charsets.UTF_8)).getInt("token")
+
+      // A kind 16 carrying another token is a plain update (or an older
+      // change's answer): it moves the Mac's value but settles nothing.
+      link.settings(settings(40_000_000, answering = token + 1))
+      runCurrent()
+      assertFalse(changing.isCompleted)
+      assertEquals(25_000_000, rig.session.qualityPendingBitrate)
+      assertEquals(40_000_000, rig.session.hostSettings?.bitrate)
+
+      // Only the waiting change's own answer resolves it.
+      link.settings(settings(25_000_000, answering = token))
+      val answer = changing.await()
+      assertTrue(answer.applied)
+      assertEquals(25_000_000, rig.session.qualityPinnedBitrate)
+      assertNull(rig.session.qualityPendingBitrate)
+      rig.session.disconnect()
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
   fun refusedPresetKeepsThePreviousWorkingValue() = runTest {
     Dispatchers.setMain(FixtureMain(StandardTestDispatcher(testScheduler)))
     try {
