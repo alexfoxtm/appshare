@@ -1688,6 +1688,56 @@ it("clamps a stale rail to the IME-safe rect instead of drawing the card under t
   expect(rect.y + rect.height).toBe(keyboardTop);
   expect(overlaps(rect, staleRail)).toBe(false);
   expect(overlaps(rect, { x: 0, y: keyboardTop, width: 393, height: 200 })).toBe(false);
+})
+
+it("keeps the Display card clear of the visible IME rail and the keyboard", () => {
+  // The rail a person actually sees with a 200-high IME on a 393x852 window
+  // (safe bottom 34): the capsule bottom sits at keyboardTop - 12 - 56. The
+  // stage derives this from its real layout, so the test does too.
+  const window = { width: 393, height: 852 };
+  const safeArea = { top: 0, bottom: 34, left: 0, right: 0 };
+  const keyboardHeight = 200;
+  const keyboardTop = window.height - keyboardHeight;
+  const layout = deriveMirrorLayout({
+    window,
+    safeArea,
+    hinge: null,
+    screenReader: false,
+    keyboardHeight,
+    splitAtFold: true,
+  });
+  const rail = deriveControlRail({
+    window,
+    safeArea,
+    hinge: null,
+    keyboardHeight,
+    pane: layout.pictureRect,
+    picture: { width: 900, height: 600 },
+    zoom: 1,
+    capsule: { height: 56, width: Math.min(360, layout.capsule.maxWidth), columnHeight: 56 },
+  });
+  expect(rail).toEqual({
+    kind: "rail",
+    slot: "bottom",
+    column: false,
+    rect: { x: 16.5, y: keyboardTop - 12 - 56, width: 360, height: 56 },
+  });
+  const visibleRail = rail.kind === "rail" ? rail.rect : { x: 0, y: 0, width: 0, height: 0 };
+  expect(visibleRail.y).toBe(584);
+  expect(visibleRail.y + visibleRail.height).toBe(640);
+  const slot = derivePopoverSlot({
+    window,
+    safeArea,
+    rail: visibleRail,
+    bounds: layout.popoverBounds,
+    keyboardHeight,
+  });
+  expect(slot).not.toBeNull();
+  const card = slot!.rect;
+  expect(overlaps(card, visibleRail)).toBe(false);
+  expect(
+    overlaps(card, { x: 0, y: keyboardTop, width: window.width, height: keyboardHeight }),
+  ).toBe(false);
 });
 
 it("keeps a trackpad deck rect clear of the rail and the card (pure planner)", () => {
