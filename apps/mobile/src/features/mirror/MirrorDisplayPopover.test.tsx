@@ -2977,23 +2977,17 @@ const controlled = (consent: "available" | "active", revision: string): Sources 
   },
 });
 
-/** The one input label drawn in the Display card, by its accessibility name. */
-const controlBadge = (ui: Awaited<ReturnType<typeof openPopover>>) =>
-  ui.card()?.querySelector('[role="text"]')?.getAttribute("aria-label") ?? null;
-
-it("labels a view-only picture with the known reason and never asks for control", async () => {
+it("asks for no control when the Mac allows none", async () => {
   await using ui = await openPopover();
   await act(async () => ui.emit(screens));
   await ui.press("Studio");
   await ui.press("Close display options");
   await act(async () => ui.share(sharing));
   await act(async () => ui.emit(screens));
-  await ui.press("Open display options");
-  expect(controlBadge(ui)).toBe("View only · The Mac isn’t allowing control");
   expect(native.requestRouteControl).not.toHaveBeenCalled();
 });
 
-it("labels Control on an active grant and keeps the one ask", async () => {
+it("keeps the one ask on an active grant and offers no view-only choice", async () => {
   await using ui = await openPopover();
   await act(async () => ui.emit(screens));
   await ui.press("Studio");
@@ -3005,11 +2999,14 @@ it("labels Control on an active grant and keeps the one ask", async () => {
   expect(native.requestRouteControl).toHaveBeenCalledTimes(1);
   await act(async () => ui.emit(controlled("active", revision)));
   await ui.press("Open display options");
-  expect(controlBadge(ui)).toBe("Control");
+  // The grant is live: the card shows no input-mode chip and no view-only
+  // choice, and it never re-asks.
+  expect(ui.card()?.querySelector('[role="text"]')).toBeNull();
+  expect(ui.card()?.textContent ?? "").not.toContain("View only");
   expect(native.requestRouteControl).toHaveBeenCalledTimes(1);
 });
 
-it("drops Control to View only when the grant is revoked, without a second ask", async () => {
+it("never re-asks after the grant is revoked", async () => {
   await using ui = await openPopover();
   await act(async () => ui.emit(screens));
   await ui.press("Studio");
@@ -3019,12 +3016,10 @@ it("drops Control to View only when the grant is revoked, without a second ask",
   await act(async () => ui.emit(controlled("active", controlRevision(1))));
   // The Mac revokes the grant and offers input again under a new revision.
   await act(async () => ui.emit(controlled("available", controlRevision(2))));
-  await ui.press("Open display options");
-  expect(controlBadge(ui)).toBe("View only");
   expect(native.requestRouteControl).toHaveBeenCalledTimes(1);
 });
 
-it("labels a window share View only and asks for no control", async () => {
+it("asks for no control on a window share", async () => {
   await using ui = await openPopover();
   await act(async () => ui.emit(macOffer));
   const frame = Promise.withResolvers<void>();
@@ -3039,7 +3034,5 @@ it("labels a window share View only and asks for no control", async () => {
   native.getShareState.mockResolvedValue(approved);
   await act(async () => ui.share(approved));
   await act(async () => frame.resolve());
-  await ui.press("Open display options");
-  expect(controlBadge(ui)).toBe("View only · Window share");
   expect(native.requestRouteControl).not.toHaveBeenCalled();
 });

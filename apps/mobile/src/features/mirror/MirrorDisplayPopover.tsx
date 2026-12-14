@@ -67,8 +67,6 @@ import type {
   Spaces,
   WindowOffer,
 } from "../../../modules/appshare-mirror/src/index.ts";
-import { describeControlLabel } from "./mirrorCopy";
-import type { MirrorControlLabel } from "./mirrorControlLabel";
 import { flattenOfferPages, isOfferActionable, type WindowOfferPage } from "./mirrorOffers.ts";
 import { MirrorKeyRow } from "./MirrorKeyRow";
 import { MirrorQualitySection } from "./MirrorQualitySection";
@@ -82,12 +80,6 @@ const HIT_TARGET = "min-h-[44px] min-w-[44px] android:min-h-[48px] android:min-w
 export function MirrorDisplayPopover(props: {
   readonly cardStyle: ViewStyle;
   readonly sources: Sources;
-  /**
-   * The session's honest input label for the shared picture, or null before
-   * one is shared. It only restates the Mac's grant and readiness; the card
-   * offers no control action of its own.
-   */
-  readonly controlLabel: MirrorControlLabel | null;
   readonly windowEpoch: number;
   readonly getWindowEpoch: () => number;
   readonly currentDisplayId?: string;
@@ -366,25 +358,20 @@ export function MirrorDisplayPopover(props: {
           props.cardStyle,
         ]}
       >
-        <View className="gap-2 pl-5 pr-2 pt-2">
-          <View className="flex-row items-center justify-between gap-3">
-            <AppText accessibilityRole="header" className="text-base font-t3-bold text-foreground">
-              Display
-            </AppText>
-            {/* Dismissal is not cancellation: this stays enabled while a share
-                action is in flight, exactly like the scrim behind it. */}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Close display options"
-              onPress={props.onClose}
-              className={`items-center justify-center rounded-full ${HIT_TARGET}`}
-            >
-              <SymbolView name="xmark" size={18} tintColorClassName="accent-foreground" />
-            </Pressable>
-          </View>
-          {/* A label, not an affordance: it names the Mac's actual grant and
-              the known reason for a view-only picture, and has no press. */}
-          {props.controlLabel !== null ? <ControlAccessLabel label={props.controlLabel} /> : null}
+        <View className="flex-row items-center justify-between gap-3 pl-5 pr-2 pt-2">
+          <AppText accessibilityRole="header" className="text-base font-t3-bold text-foreground">
+            Display
+          </AppText>
+          {/* Dismissal is not cancellation: this stays enabled while a share
+              action is in flight, exactly like the scrim behind it. */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close display options"
+            onPress={props.onClose}
+            className={`items-center justify-center rounded-full ${HIT_TARGET}`}
+          >
+            <SymbolView name="xmark" size={18} tintColorClassName="accent-foreground" />
+          </Pressable>
         </View>
         <ScrollView
           ref={scrollRef}
@@ -624,39 +611,6 @@ export function MirrorDisplayPopover(props: {
         />
       ) : null}
     </OverlayPortal>
-  );
-}
-
-/**
- * The input label: one short line, filled only for an active grant. It is
- * plain text for assistive tech too - no button role and no press handler,
- * so it can never read as something that grants or asks for control.
- */
-function ControlAccessLabel(props: { readonly label: MirrorControlLabel }) {
-  const text = describeControlLabel(props.label);
-  const active = props.label.mode === "control";
-  return (
-    <View className="flex-row pb-1">
-      <View
-        accessible
-        accessibilityRole="text"
-        accessibilityLabel={text}
-        className={[
-          "max-w-full flex-row items-center self-start rounded-full px-2.5 py-1",
-          active ? "bg-primary" : "bg-secondary",
-        ].join(" ")}
-      >
-        <AppText
-          numberOfLines={2}
-          className={[
-            "shrink text-xs font-t3-bold",
-            active ? "text-primary-foreground" : "text-secondary-foreground",
-          ].join(" ")}
-        >
-          {text}
-        </AppText>
-      </View>
-    </View>
   );
 }
 

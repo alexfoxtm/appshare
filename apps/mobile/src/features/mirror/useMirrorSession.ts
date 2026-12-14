@@ -31,7 +31,6 @@ import {
 import type { ViewIntent } from "../connection/savedMacs";
 import { isConnectionActionable, shouldInvalidatePending } from "./mirrorGuards.ts";
 import { describeCloseReason, describeMirrorError, macRecoveryReason } from "./mirrorCopy.ts";
-import { mirrorControlLabel, type MirrorControlLabel } from "./mirrorControlLabel.ts";
 import { isMirrorKeyUsage, mirrorKeyRowState } from "./mirrorKeys.ts";
 import {
   INITIAL_INPUT_MODE_STATE,
@@ -92,12 +91,6 @@ export type MirrorControlPhase =
 export type MirrorControlSnapshot = {
   readonly presentationKey: string;
   readonly phase: MirrorControlPhase;
-  /**
-   * The honest input label for the shared picture, or null before one is
-   * shared. "Control" only while the grant is active; otherwise "View only"
-   * with the reason the session knows. It restates state and never requests.
-   */
-  readonly label: MirrorControlLabel | null;
   readonly keyboardVisible: boolean;
   readonly canToggleKeyboard: boolean;
   /**
@@ -2191,20 +2184,6 @@ export function useMirrorSession(
             : controlConsent === "available"
               ? "available"
               : "unavailable";
-  // A label, not an affordance: it reads the same facts the controls do and
-  // has no press, request or side effect of its own.
-  const controlLabel = mirrorControlLabel({
-    picture:
-      snapshot.share?.phase === "sharing"
-        ? snapshot.share.target === "window"
-          ? "window"
-          : "screen"
-        : "none",
-    canControl: shownSources?.screen.canControl,
-    consent: controlConsent,
-    readiness: controlPhase,
-  });
-
   const inputModeFence: MirrorInputModeFence | null =
     controlPresentation === null
       ? null
@@ -2355,7 +2334,6 @@ export function useMirrorSession(
         controlRevision,
       ]),
       phase: controlPhase,
-      label: controlLabel,
       keyboardVisible: controlPhase === "active" && shownSources?.screen.controlKeyboard === true,
       canToggleKeyboard: controlPhase === "active" && !keyboardBusy,
       // The stage names the intent from the same drawn visibility the label

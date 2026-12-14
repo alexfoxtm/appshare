@@ -150,7 +150,6 @@ async function renderCard(overrides: Partial<CardProps> = {}) {
     onSplitChange: () => {},
     disabled: false,
     liveOffer: undefined,
-    controlLabel: null,
     onShareScreen: () => {},
     onRequestWindow: null,
     onShareWindowId: () => {},
