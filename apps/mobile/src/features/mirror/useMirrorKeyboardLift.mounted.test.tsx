@@ -10,10 +10,10 @@
  * animation. A hardware keyboard shows no software keyboard, so it never lifts.
  *
  * A late OPPOSITE did event (a DidHide from an earlier hide arriving while the
- * next show runs) is recorded as it behaves today, not as a contract: the
- * requirement is that it must not settle the new show, but whether UIKit can
- * actually deliver that ordering is unproven and no generation guard changes
- * the policy until a device trace shows it.
+ * next show runs) is dropped by the will-target discriminator, while the
+ * did-only fallback (no will events at all) still settles in either order.
+ * Whether UIKit can actually deliver that late ordering is still unproven; the
+ * discriminator only decides what to do when it does.
  */
 
 import { act } from "react";
@@ -21,7 +21,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { Animated } from "react-native";
 import { afterEach, expect, test, vi } from "vite-plus/test";
 
-type KeyboardEvent = { height: number; duration: number };
+type KeyboardEvent = { height: number; duration: number; timestamp: number };
 
 const native = vi.hoisted(() => {
   const clock = { now: 0 };
@@ -205,9 +205,14 @@ async function mountRail(safeBottom = 34) {
     async setSafeAreaBottom(bottom: number) {
       await act(async () => root.render(<Rail bottom={bottom} />));
     },
-    async emit(event: string, payload: Partial<KeyboardEvent>) {
+    async emit(event: string, payload: Partial<KeyboardEvent> = {}) {
       await act(async () =>
-        native.listeners.get(event)?.({ height: 0, duration: 0, ...payload }),
+        native.listeners.get(event)?.({
+          height: 0,
+          duration: 0,
+          timestamp: native.clock.now,
+          ...payload,
+        }),
       );
     },
     async unmount() {
@@ -292,17 +297,23 @@ test("a normal completion settles on the matching did events", async () => {
   expect(native.values[0]!.current).toBe(0);
 });
 
-test("the did-only path settles without a will event", async () => {
+test("the did-only path settles in both orders without a will event", async () => {
   const rail = await mountRail();
 
   await rail.emit("keyboardDidShow", { height: 240 });
   expect(native.values[0]!.current).toBe(-240);
   await rail.emit("keyboardDidHide", {});
   expect(native.values[0]!.current).toBe(0);
+
+  // Older Android may deliver didHide before didShow; neither is discarded.
+  await rail.emit("keyboardDidHide", {});
+  expect(native.values[0]!.current).toBe(0);
+  await rail.emit("keyboardDidShow", { height: 260 });
+  expect(native.values[0]!.current).toBe(-260);
   expect(native.timing).not.toHaveBeenCalled();
 });
 
-test("a late DidHide during a new show settles it today (must not; UIKit ordering unproven)", async () => {
+test("a late DidHide during a new show is ignored, and a real one still settles", async () => {
   vi.useFakeTimers();
   const rail = await mountRail();
 
@@ -316,12 +327,20 @@ test("a late DidHide during a new show settles it today (must not; UIKit orderin
   expect(duringNewShow).toBeLessThan(-100);
 
   // A stale DidHide from the earlier hide arrives while the new show runs.
-  // The requirement is that it must NOT settle the new show. The hook has no
-  // generation guard, so today setValue(0) stops the show and the rail jumps
-  // down by ~112 pt. Whether iOS can interleave the events this way is not
-  // proven offline; a device trace decides before the policy changes.
+  // It belongs to the superseded hide, so it must not settle the new show.
   await rail.emit("keyboardDidHide", {});
-  expect(native.animations[2]!.cancelled).toBe(true);
+  expect(native.animations[2]!.cancelled).toBe(false);
+  expect(native.values[0]!.current).toBe(duringNewShow);
+
+  // The new show completes at its own will target.
+  advance(140);
+  expect(native.animations[2]!.done).toBe(true);
+  expect(native.values[0]!.current).toBe(-320);
+
+  // A real didHide for the current show (after its own willHide) settles.
+  await rail.emit("keyboardWillHide", { duration: 200 });
+  advance(200);
+  await rail.emit("keyboardDidHide", {});
   expect(native.values[0]!.current).toBe(0);
 });
 
