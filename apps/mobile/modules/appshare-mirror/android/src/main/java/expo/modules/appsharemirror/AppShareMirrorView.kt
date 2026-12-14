@@ -73,6 +73,14 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var target = MirrorSession.ShareTarget.SCREEN
   private var zoom = MirrorGeometry.MIN_ZOOM
   private var pan = MirrorGeometry.Point.ZERO
+  /**
+   * The base scale is a mode, never a reading of the zoom: Fit draws at the
+   * whole frame, Fill at the cover. A pinch freezes it for the stroke and
+   * never toggles it; only the switch (fit/fill), a new share and a resize
+   * move it, and every move re-derives the limits. Matches the iOS
+   * scroll-view port, where the base is the zooming view's size.
+   */
+  private var base = MirrorBaseScale.FIT
   private var gesture = "idle"
   /**
    * The last drawable pane with its cover. A zero pane never forgets them:
@@ -207,6 +215,13 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     return MirrorGeometry.coverZoom(pane, picture)
   }
   private val ceilingZoom: Double get() = MirrorGeometry.maxZoom(coverZoom)
+  /**
+   * The drawing's floor: gesture zoom 1 for Fit, the cover for Fill. A Fill
+   * drawing never drops under the cover — not from a pinch, a command or a
+   * resize — so it can never report fit.
+   */
+  private val baseFloor: Double get() =
+    if (base == MirrorBaseScale.FILL) coverZoom else MirrorGeometry.MIN_ZOOM
 
   // MARK: - Attach
 
@@ -483,7 +498,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     picture = size
     this.target = target
     // A window share always starts at fit and ignores startAt.
-    zoom = if (target == MirrorSession.ShareTarget.WINDOW || startAt == "fit") {
+    base = if (target == MirrorSession.ShareTarget.WINDOW || startAt == "fit") {
+      MirrorBaseScale.FIT
+    } else {
+      MirrorBaseScale.FILL
+    }
+    zoom = if (base == MirrorBaseScale.FIT) {
       MirrorGeometry.MIN_ZOOM
     } else {
       MirrorGeometry.coverZoom(pane, size)
@@ -538,6 +558,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     pictureShown = false
     picture = null
     zoom = MirrorGeometry.MIN_ZOOM
+    base = MirrorBaseScale.FIT
     pan = MirrorGeometry.Point.ZERO
     gesture = "idle"
     strokeMode = StrokeMode.NONE
@@ -602,7 +623,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
         "height" to ((shownBottom - shownTop) / drawnHeight).coerceIn(0.0, 1.0),
       ),
       "isFit" to (clamped == MirrorGeometry.MIN_ZOOM),
-      "isCover" to (clamped == cover),
+      // The mode, not an equality of numbers: a pinch from Fit can pass the
+      // cover and still read Fit, the way the iOS scroll-view port reports
+      // it. The tie at zoom 1 reads Fit either way.
+      "isCover" to (base == MirrorBaseScale.FILL),
       // No threshold in it: the pan limits at zoom 1 are zero on both axes,
       // so `zoom > 1` covers every moved picture too (§4.4).
       "fitAvailable" to (clamped > MirrorGeometry.MIN_ZOOM),
@@ -709,6 +733,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     if (strokeMode != StrokeMode.NONE || !MirrorGeometry.isDrawable(pane, picture) ||
       !picturePresented()
     ) return currentViewport()
+    base = MirrorBaseScale.FIT
     zoom = MirrorGeometry.MIN_ZOOM
     pan = MirrorGeometry.Point.ZERO
     gesture = "idle"
@@ -730,7 +755,8 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     // The rollback snapshot is live even before classification and during scroll.
     if (strokeMode != StrokeMode.NONE) return currentViewport()
     val ceiling = MirrorGeometry.maxZoom(coverZoom)
-    val next = MirrorGeometry.clampZoom(zoom, ceiling)
+    // The base is the floor: from Fill a command cannot go under the cover.
+    val next = maxOf(MirrorGeometry.clampZoom(zoom, ceiling), baseFloor)
     if (next == MirrorGeometry.MIN_ZOOM) {
       this.zoom = next
       pan = MirrorGeometry.Point.ZERO
@@ -753,12 +779,15 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    * picture, computed here on the main thread when the command runs. It never
    * trusts a ratio JavaScript read earlier, so a resize between the last event
    * and the press cannot apply an obsolete zoom. It refuses a mount whose
-   * texture is no longer presenting the picture.
+   * texture is no longer presenting the picture. The base moves to Fill: a
+   * base change establishes a new reference, it does not recentre — the pan
+   * stays anchored at the pane centre, as on iOS.
    */
   fun fill(): Map<String, Any> {
     val picture = requirePresentedPicture()
     // The rollback snapshot is live even before classification and during scroll.
     if (strokeMode != StrokeMode.NONE) return currentViewport()
+    base = MirrorBaseScale.FILL
     val cover = MirrorGeometry.coverZoom(pane, picture)
     return setZoom(cover, null)
   }
@@ -868,7 +897,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
    * 1 stays fitted, even when the shapes matched and zoom 1 was also the
    * cover. Cover only from above fit. Anything else keeps its value, held
    * to the new range. The pan scales with the pane and is held to the new
-   * limits.
+   * limits. The base is the floor throughout: a Fill drawing never drops
+   * under the new cover, whatever the resize, so a Fill view cannot come
+   * back reporting fit.
    */
   private fun resolveGeometry(
     zoom: Double,
@@ -884,23 +915,33 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     val scaleX = if (oldPane.width > 0) pane.width / oldPane.width else 1.0
     val scaleY = if (oldPane.height > 0) pane.height / oldPane.height else 1.0
     val scaled = MirrorGeometry.Point(pan.x * scaleX, pan.y * scaleY)
-    if (zoom == MirrorGeometry.MIN_ZOOM) {
-      return MirrorGeometry.ZoomStep(MirrorGeometry.MIN_ZOOM, MirrorGeometry.Point.ZERO)
-    }
-    if (oldCover != null && zoom == oldCover) {
-      return MirrorGeometry.ZoomStep(
+    val raw = if (zoom == MirrorGeometry.MIN_ZOOM) {
+      MirrorGeometry.ZoomStep(MirrorGeometry.MIN_ZOOM, MirrorGeometry.Point.ZERO)
+    } else if (oldCover != null && zoom == oldCover) {
+      MirrorGeometry.ZoomStep(
         cover,
         MirrorGeometry.clampPan(scaled, MirrorGeometry.panLimits(pane, fitted, cover)),
       )
+    } else {
+      val kept = MirrorGeometry.clampZoom(zoom, ceiling)
+      if (kept == MirrorGeometry.MIN_ZOOM) {
+        MirrorGeometry.ZoomStep(kept, MirrorGeometry.Point.ZERO)
+      } else {
+        MirrorGeometry.ZoomStep(
+          kept,
+          MirrorGeometry.clampPan(scaled, MirrorGeometry.panLimits(pane, fitted, kept)),
+        )
+      }
     }
-    val kept = MirrorGeometry.clampZoom(zoom, ceiling)
-    if (kept == MirrorGeometry.MIN_ZOOM) {
-      return MirrorGeometry.ZoomStep(kept, MirrorGeometry.Point.ZERO)
+    // The base is the floor: a Fill base retargets whatever the zoom reads,
+    // even a stale fit, up to the new cover.
+    if (base == MirrorBaseScale.FILL && raw.zoom < cover) {
+      return MirrorGeometry.ZoomStep(
+        cover,
+        MirrorGeometry.clampPan(raw.pan, MirrorGeometry.panLimits(pane, fitted, cover)),
+      )
     }
-    return MirrorGeometry.ZoomStep(
-      kept,
-      MirrorGeometry.clampPan(scaled, MirrorGeometry.panLimits(pane, fitted, kept)),
-    )
+    return raw
   }
 
   // MARK: - Touches
@@ -1073,6 +1114,10 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private fun startPinch() {
     val picture = picture ?: return
     if (!MirrorGeometry.isDrawable(pane, picture) || !(strokeSpacing > 0)) return
+    // The base freezes for the stroke: the gesture magnifies on top of it and
+    // never toggles it, and a Fill stroke floors at the cover from the first
+    // sample. A mid-stroke base change cannot happen: every command and
+    // resize cancels the stroke first.
     pinch = MirrorPinchStroke(
       pane = pane,
       picture = picture,
@@ -1081,6 +1126,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       startPan = pan,
       spacing = strokeSpacing,
       mid = MirrorGeometry.Point(strokeMidX, strokeMidY),
+      base = base,
     )
     surfaceController?.requestHighRefresh(true)
   }
@@ -1376,15 +1422,19 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       surfaceController?.requestHighRefresh(false)
       return
     }
-    // Settle: below 1.02 to fit, 2% above the cover to the cover (§5.4).
-    val settled = MirrorGeometry.settleZoom(zoom, coverZoom)
+    // Settle the gesture factor against the frozen base (§5.4): within 2% of
+    // the base it rests at the base, otherwise it stays. The absolute cover
+    // snap is retired from the gesture path — passing through or ending on
+    // the cover changes no mode, as on iOS — only the low band is kept.
+    val settled = MirrorGeometry.settleStroke(zoom, baseFloor)
     zoom = settled
     val picture = picture
-    if (settled == MirrorGeometry.MIN_ZOOM) {
-      pan = MirrorGeometry.Point.ZERO
-    } else if (picture != null) {
-      val fitted = MirrorGeometry.fittedSize(pane, picture)
-      pan = MirrorGeometry.clampPan(pan, MirrorGeometry.panLimits(pane, fitted, settled))
+    pan = if (picture != null) {
+      // At the Fit base the limits are zero on both axes, so this recentres;
+      // at a Fill cover it holds the pan to the new limits instead.
+      MirrorGeometry.clampPan(pan, MirrorGeometry.panLimits(pane, MirrorGeometry.fittedSize(pane, picture), settled))
+    } else {
+      MirrorGeometry.Point.ZERO
     }
     // A settled pinch sharper than fit asks for one keyframe after the lift:
     // the decoder redraws the current encode at full detail.

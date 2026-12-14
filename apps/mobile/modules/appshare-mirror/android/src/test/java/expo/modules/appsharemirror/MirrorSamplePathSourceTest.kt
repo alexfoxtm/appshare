@@ -121,11 +121,12 @@ class MirrorSamplePathSourceTest {
   @Test
   fun thePerSamplePathWritesIntoReusedState() {
     val pinch = source("android/src/main/java/expo/modules/appsharemirror/MirrorPinch.kt")
-    assertTrue(pinch.contains("private val step = MirrorGeometry.ZoomState()"))
+    assertTrue(pinch.contains("private val cursor = MirrorFocalZoom.Cursor()"))
     val sample = body(pinch, "fun sample(spacing: Double, midX: Double, midY: Double)")
-    assertTrue("the sample must write into the reused step", sample.contains("out = step"))
+    assertTrue("the sample must write into the reused cursor", sample.contains("out = cursor"))
+    assertTrue("the sample must step through the focal model", sample.contains("stepInto("))
     for (allocation in listOf(
-      "ZoomState(", "Point(", "Size(", "pinchStep(", "listOf(", "mutableListOf(",
+      "ZoomState(", "Point(", "Size(", "pinchStep(", "pinchStepInto(", "listOf(", "mutableListOf(",
     )) {
       assertFalse("a sample must not allocate via $allocation", sample.contains(allocation))
     }
