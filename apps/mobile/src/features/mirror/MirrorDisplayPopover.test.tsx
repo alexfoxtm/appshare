@@ -94,6 +94,8 @@ const native = vi.hoisted(() => ({
   stopRouteControl: vi.fn<(owner: string, focus: string, revision: string) => Promise<void>>(),
   setRouteKeyboard:
     vi.fn<(owner: string, focus: string, visible: boolean, revision: string) => Promise<void>>(),
+  sendRouteKey:
+    vi.fn<(owner: string, focus: string, hidUsage: number, revision: string) => Promise<void>>(),
   requestWindowChoices: vi.fn<(options?: { page?: number }) => Promise<WindowOffer>>(),
   getHostSettings: vi.fn<() => Promise<HostSettings>>(),
   changeQuality: vi.fn<(bitrate: number | null) => Promise<QualityChange>>(),
@@ -464,6 +466,7 @@ async function openPopover(options: PopoverEnvironment = {}) {
   native.stopSharingRoute.mockResolvedValue(undefined);
   native.disconnectRoute.mockResolvedValue(undefined);
   native.shareRoute.mockResolvedValue(undefined);
+  native.sendRouteKey.mockResolvedValue(undefined);
   native.requestWindowChoices.mockResolvedValue(offeredWindow);
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -1565,6 +1568,41 @@ async function startSharedControl(ui: Awaited<ReturnType<typeof openPopover>>) {
   await act(async () => ui.emit(activeControl));
   await act(async () => ui.emitViewport(viewport));
 }
+
+it("keeps the key row out of the Display card until control is active", async () => {
+  await using ui = await openPopover();
+  // A live picture with no control grant draws no key row.
+  await showPicture(ui);
+  expect(ui.button("Escape key")).toBeNull();
+  expect(ui.button("Return key")).toBeNull();
+});
+
+it("sends each key row usage through the HID key path and never asks for control", async () => {
+  await using ui = await openPopover();
+  await startSharedControl(ui);
+  await ui.press("Open display options");
+  const usages: Record<string, number> = {
+    "Escape key": 41,
+    "Tab key": 43,
+    "Arrow left key": 80,
+    "Arrow down key": 81,
+    "Arrow up key": 82,
+    "Arrow right key": 79,
+    "Return key": 40,
+  };
+  for (const [label, usage] of Object.entries(usages)) {
+    await ui.press(label);
+    expect(native.sendRouteKey).toHaveBeenLastCalledWith(
+      "fixture-owner",
+      "fixture-focus",
+      usage,
+      activeControl.screen.controlRevision,
+    );
+  }
+  expect(native.sendRouteKey).toHaveBeenCalledTimes(7);
+  // Keys are input only: no control or permission ask rides a press.
+  expect(native.requestRouteControl).not.toHaveBeenCalled();
+});
 
 it("draws the real capsule in the 84 pt compact sheet with Keyboard and Stop reachable", async () => {
   await using ui = await openPopover({

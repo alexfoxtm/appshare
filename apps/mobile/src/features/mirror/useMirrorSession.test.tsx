@@ -193,6 +193,9 @@ function makeApi() {
     setRouteKeyboard: vi.fn(
       async (_owner: string, _focus: string, _visible: boolean, _revision: string) => {},
     ),
+    sendRouteKey: vi.fn(
+      async (_owner: string, _focus: string, _hidUsage: number, _revision: string) => {},
+    ),
     setRouteInputMode: vi.fn(
       (owner: string, focus: string, mode: string, revision: string) =>
         new Promise<MirrorInputModeSnapshot>((resolve, reject) => {
@@ -1013,6 +1016,80 @@ it("sends the keyboard intent it drew instead of inverting at delivery", async (
     false,
     controlRevisionOf(1),
   );
+  await harness.dispose();
+});
+
+it("hides the key row when this native build has no key path", async () => {
+  const harness = setup();
+  // An older bridge without the HID tap method: the row must be absent, never
+  // a dead button.
+  delete (harness.api as { sendRouteKey?: unknown }).sendRouteKey;
+  await reachActiveControl(harness, controlRevisionOf(1));
+  expect(harness.latest().control.keys).toBeNull();
+  await harness.dispose();
+});
+
+it("sends each key row usage through the HID key path and never asks for control", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  const keys = harness.latest().control.keys;
+  if (!keys) throw new Error("key row was not offered on an active grant");
+  expect(keys.disabled).toBe(false);
+  const usages = [41, 43, 80, 81, 82, 79, 40];
+  for (const usage of usages) {
+    await act(async () => {
+      expect(await keys.send(usage)).toBeNull();
+    });
+  }
+  expect(harness.api.sendRouteKey.mock.calls).toEqual(
+    usages.map((usage) => ["attempt-a", "focus-1", usage, controlRevisionOf(1)]),
+  );
+  // A key tap is input only: it never asks for control or permission.
+  expect(harness.api.requestRouteControl).not.toHaveBeenCalled();
+  await harness.dispose();
+});
+
+it("hides the key row once the grant retires and sends nothing from the old row", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  const keys = harness.latest().control.keys;
+  if (!keys) throw new Error("key row was not offered on an active grant");
+  await act(async () =>
+    harness.api.emit(
+      "onSourcesChanged",
+      screenSources({ controlState: "available", controlRevision: controlRevisionOf(2) }),
+    ),
+  );
+  expect(harness.latest().control.keys).toBeNull();
+  // The stale row's press is fenced by the presentation check at delivery.
+  await act(async () => {
+    expect(await keys.send(41)).toBeNull();
+  });
+  expect(harness.api.sendRouteKey).not.toHaveBeenCalled();
+  await harness.dispose();
+});
+
+it("disables the key row while another action is in flight", async () => {
+  const harness = setup();
+  await reachActiveControl(harness, controlRevisionOf(1));
+  const keys = harness.latest().control.keys;
+  if (!keys) throw new Error("key row was not offered on an active grant");
+  const hold = deferred<void>();
+  harness.api.gates.shareScreen = hold;
+  let pending: Promise<unknown> | undefined;
+  await act(async () => {
+    pending = harness.latest().shareRoute({ target: "screen", displayId: "d2" });
+    await Promise.resolve();
+  });
+  expect(harness.latest().control.keys).toMatchObject({ disabled: true });
+  await act(async () => {
+    await harness.latest().control.keys?.send(41);
+  });
+  expect(harness.api.sendRouteKey).not.toHaveBeenCalled();
+  await act(async () => {
+    hold.resolve();
+    await pending;
+  });
   await harness.dispose();
 });
 

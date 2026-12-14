@@ -189,4 +189,8 @@ internal object MirrorHid {
 
   /** Bits 17..20: 0x20000, 0x40000, 0x80000 and 0x100000. */
   const val MODIFIER_MASK = 0x1E_0000L
+
+  /** The compact key row's fixed set: Esc, Tab, the four arrows and Return. */
+  fun isKeyRowUsage(usage: Int): Boolean = usage == RETURN || usage == ESCAPE ||
+    usage == TAB || usage == RIGHT || usage == LEFT || usage == DOWN || usage == UP
 }

@@ -2257,6 +2257,28 @@ final class MirrorSession {
     keyboardEnded()
   }
 
+  /// Send one HID key tap under the exact control presentation. The guards are
+  /// the keyboard's; nothing here asks the Mac for control or changes keyboard
+  /// state, and the view re-checks its own lease before writing the pair.
+  func sendKey(
+    owner: String, focus: MirrorRouteFocus?, hidUsage: UInt32, revision: String
+  ) throws {
+    guard ownerToken == owner, focus?.isActive != false else {
+      throw MirrorModuleError.notOffered
+    }
+    guard let issuingFocus = focus, issuingFocus === eligibleControlFocus,
+      issuingFocus.id == controlRevisionBasis?.focusID, revision == controlRevision
+    else { throw MirrorModuleError.superseded }
+    if let focus {
+      guard case let .connected(macId, _, _) = connection, macId == focus.macId else {
+        throw MirrorModuleError.superseded
+      }
+    }
+    guard controlInputArmed, let host = liveViewHost, host.tapHIDKey(hidUsage) else {
+      throw MirrorModuleError.notOffered
+    }
+  }
+
   /// Capture the current lease for one pointer or scroll action. Nil means
   /// no input may start now.
   func beginControlStroke(from host: AppShareMirrorView, registration: UUID?) -> MirrorControlStroke? {

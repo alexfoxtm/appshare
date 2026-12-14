@@ -218,6 +218,12 @@ enum MirrorHID {
   static let downArrow: UInt32 = 81
   static let upArrow: UInt32 = 82
 
+  /// The compact key row's fixed set: Esc, Tab, the four arrows and Return.
+  /// The row sends nothing outside it.
+  static let rowUsages: Set<UInt32> = [
+    returnKey, escape, tab, rightArrow, leftArrow, downArrow, upArrow,
+  ]
+
   static let shift: UInt32 = 1 << 17
   static let control: UInt32 = 1 << 18
   static let option: UInt32 = 1 << 19

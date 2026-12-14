@@ -1407,6 +1407,20 @@ final class AppShareMirrorView: ExpoView {
     return true
   }
 
+  /// One HID key tap (down then up) through the keyboard stroke path: the same
+  /// lease, generation and wire event a hardware key uses. False when no
+  /// stroke may start now or the usage is outside the key row's fixed set. It
+  /// changes no keyboard state and never asks the Mac for control.
+  func tapHIDKey(_ hidUsage: UInt32) -> Bool {
+    guard MirrorHID.rowUsages.contains(hidUsage) else { return false }
+    guard let stroke = session.beginKeyboardStroke(from: self, registration: callbackRegistration)
+    else { return false }
+    stroke.send(.key(hidUsage: hidUsage, down: true, modifiers: 0))
+    stroke.send(.key(hidUsage: hidUsage, down: false, modifiers: 0))
+    stroke.end()
+    return true
+  }
+
   /// The system dismissed the keyboard or focus moved elsewhere. Only the
   /// live keyboard lifetime may act; a late callback from an older one is
   /// ignored.

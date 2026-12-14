@@ -60,6 +60,7 @@ import type {
 import { describeControlLabel } from "./mirrorCopy";
 import type { MirrorControlLabel } from "./mirrorControlLabel";
 import { flattenOfferPages, isOfferActionable, type WindowOfferPage } from "./mirrorOffers.ts";
+import { MirrorKeyRow } from "./MirrorKeyRow";
 import { MirrorQualitySection } from "./MirrorQualitySection";
 import { MirrorSpacesRow } from "./MirrorSpacesRow";
 import type { MirrorSpaceAdmission, MirrorSpaceRequest } from "./mirrorSpaces.ts";
@@ -117,6 +118,15 @@ export function MirrorDisplayPopover(props: {
   readonly onSelectSpace?: (
     request: MirrorSpaceRequest,
   ) => MirrorSpaceAdmission | Promise<MirrorSpaceAdmission>;
+  /**
+   * The compact key row, present only while a control grant is active and
+   * this build can send HID taps. Absent hides the whole section; a press
+   * never asks the Mac for control.
+   */
+  readonly keys?: {
+    readonly disabled: boolean;
+    readonly onPress: (usage: number) => void;
+  };
   readonly onShareScreen: (displayId?: string, label?: string) => void;
   readonly onRequestWindow: (() => void) | null;
   readonly onShareWindowId: (windowId: number) => void;
@@ -463,6 +473,15 @@ export function MirrorDisplayPopover(props: {
                 onSelect={props.onSelectSpace}
                 availableWidth={rowWidth}
               />
+
+              {props.keys ? (
+                <View className="gap-2">
+                  <AppText className="px-2 text-xs font-t3-bold uppercase text-foreground-muted">
+                    {gt`Keys`}
+                  </AppText>
+                  <MirrorKeyRow disabled={props.keys.disabled} onPress={props.keys.onPress} />
+                </View>
+              ) : null}
 
               {props.showSplitToggle ? (
                 <ListToggleRow
