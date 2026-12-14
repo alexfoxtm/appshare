@@ -1501,6 +1501,13 @@ final class MirrorSession {
     })
   }
 
+  /// The one keyframe ask after a pinch settles sharper than fit: the same
+  /// kind-44 write the decoder's recovery uses, aimed at the picture on screen.
+  func requestPictureKeyframe(isCurrent: @escaping @MainActor () -> Bool) {
+    guard let grant = pendingShare?.grant ?? runningPicture else { return }
+    requestKeyframe(origin: grant, isCurrent: isCurrent)
+  }
+
   /// The adapter may tag new media only with a grant from this owner; the
   /// surface acknowledges that exact tag after accepting a decoded pixel.
   func pictureGrant(owner: Int) -> PictureGrant? {
