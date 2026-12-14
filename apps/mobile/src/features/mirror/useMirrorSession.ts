@@ -38,6 +38,7 @@ import {
   beginInputModeChange,
   failInputModeChange,
   inputModeView,
+  retireInputModeChange,
   settleInputModeChange,
   type MirrorInputModeFence,
   type MirrorInputModeState,
@@ -586,11 +587,13 @@ export function useMirrorSession(
     controlAttemptRef.current = null;
     keyboardInFlightRef.current = null;
     keyboardOpRef.current += 1;
-    // Retire any input-mode answer still in flight: its presentation is gone.
+    // Retire the input-mode snapshot and any answer still in flight: the
+    // presentation that drew them is gone.
     inputModeOpRef.current += 1;
-    if (inputModeStateRef.current.pending !== null) {
-      inputModeStateRef.current = { ...inputModeStateRef.current, pending: null };
-      setInputModeState(inputModeStateRef.current);
+    const retiredInputMode = retireInputModeChange(inputModeStateRef.current);
+    if (retiredInputMode !== inputModeStateRef.current) {
+      inputModeStateRef.current = retiredInputMode;
+      setInputModeState(retiredInputMode);
     }
     setControlRequest(null);
     setKeyboardBusy(false);
@@ -2035,7 +2038,7 @@ export function useMirrorSession(
         revision: presentation.revision,
         generation: presentation.gen,
       };
-      const id = ++inputModeOpRef.current;
+      const id = inputModeOpRef.current + 1;
       const started = beginInputModeChange({
         state: inputModeStateRef.current,
         id,
@@ -2043,6 +2046,9 @@ export function useMirrorSession(
         requested: mode,
       });
       if (started === null) return null;
+      // Only a started change owns the id: a refused press must stay a no-op
+      // and leave the answer to the call already in flight applicable.
+      inputModeOpRef.current = id;
       commitInputModeState(started);
       try {
         const answered = await api.setRouteInputMode(

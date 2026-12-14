@@ -307,6 +307,27 @@ test("a pending input-mode change is Touchpad-checked, busy and cannot be presse
   }
 });
 
+test("a pending input-mode change still paints the native mode, never the ask", async () => {
+  const screen = setup("ios");
+  const onSelect = vi.fn();
+  try {
+    // The ask was Touchpad, but native still reports Direct Touch.
+    await screen.mount({
+      inputMode: { mode: "directTouch", pending: true, disabled: true, onSelect },
+    });
+    const chip = screen
+      .toolbar()
+      .querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Input mode"]');
+    if (!chip) throw new Error("Input-mode switch was not rendered");
+    expect(chip.getAttribute("aria-checked")).toBe("false");
+    expect(chip.getAttribute("aria-valuetext")).toBe("Switching input mode…");
+    expect(chip.textContent).toContain("Direct Touch");
+    expect(chip.textContent).not.toContain("Touchpad");
+  } finally {
+    await screen.dispose();
+  }
+});
+
 test("no input-mode switch exists when the live grant does not offer it", async () => {
   const screen = setup("ios");
   try {

@@ -15,6 +15,7 @@ import {
   failInputModeChange,
   inputModeView,
   nextInputMode,
+  retireInputModeChange,
   sameInputModeFence,
   settleInputModeChange,
   type MirrorInputModeFence,
@@ -156,6 +157,32 @@ describe("failInputModeChange", () => {
     const failed = failInputModeChange(pending, 2);
     expect(failed.pending).toBeNull();
     expect(failed.settled?.snapshot).toEqual(TOUCHPAD);
+  });
+});
+
+describe("retireInputModeChange", () => {
+  test("clears the settled answer and any call in flight", () => {
+    const ready = settledWith(TOUCHPAD);
+    const pending = begin(ready, { id: 2 });
+    if (pending === null) throw new Error("begin was refused");
+    expect(retireInputModeChange(ready)).toEqual({ settled: null, pending: null });
+    expect(retireInputModeChange(pending)).toEqual({ settled: null, pending: null });
+  });
+
+  test("a retired snapshot is never painted, even under its old fence", () => {
+    const retired = retireInputModeChange(settledWith(TOUCHPAD));
+    expect(
+      inputModeView({
+        state: retired,
+        fence: FENCE,
+        native: true,
+        granted: true,
+      })?.mode,
+    ).toBe("directTouch");
+  });
+
+  test("leaves the initial state untouched", () => {
+    expect(retireInputModeChange(INITIAL_INPUT_MODE_STATE)).toBe(INITIAL_INPUT_MODE_STATE);
   });
 });
 
