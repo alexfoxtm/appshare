@@ -22,7 +22,10 @@ class AppShareMirrorModule : Module() {
   private var terminalFocusContext: ReactContext? = null
   // RN's forwarded focus value may be delayed. It is only a chance to discover
   // a newly created decor; the direct listener is the focus authority.
-  private val terminalFocus = WindowFocusChangeListener { refreshTerminalWindow() }
+  // RN declares WindowFocusChangeListener as a Kotlin interface, so no SAM lambda.
+  private val terminalFocus = object : WindowFocusChangeListener {
+    override fun onWindowFocusChange(hasFocus: Boolean) = refreshTerminalWindow()
+  }
   private val lifetime get() = MirrorSessionStore.lifetime
   private val session: MirrorSession
     get() = MirrorSessionStore.get(appContext.reactContext ?: throw MirrorModuleError("cancelled", "Cancelled."))
