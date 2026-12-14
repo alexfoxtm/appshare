@@ -217,6 +217,165 @@ final class MirrorDoubleTap {
   }
 }
 
+/// The one keyframe ask after a pinch settles sharper than fit.
+///
+/// A settle above fit offers one ask a few hundred milliseconds later, so a
+/// continuing pinch-lift-pinch sequence asks once instead of per lift. The
+/// ask is dropped by `cancel` on a new stroke, a three-finger cancel, a hidden
+/// view or a lost route, and it never repeats inside `minIntervalMs` - the
+/// same one-a-second floor the decoder's recovery asks keep.
+///
+/// It carries no timers and no wire: the view owns the dispatch, and the
+/// existing kind-44 write is what a true `take` authorizes.
+final class MirrorLiftAsk {
+  /// Let a continuing pinch-lift-pinch finish before asking.
+  static let settleDelayMs: Int64 = 400
+  /// The kind-44 path keeps at most one ask a second.
+  static let minIntervalMs: Int64 = 1_000
+
+  private let settleDelayMs: Int64
+  private let minIntervalMs: Int64
+  private var pendingAt: Int64?
+  private var lastAskAt: Int64?
+
+  init(
+    settleDelayMs: Int64 = MirrorLiftAsk.settleDelayMs,
+    minIntervalMs: Int64 = MirrorLiftAsk.minIntervalMs
+  ) {
+    self.settleDelayMs = settleDelayMs
+    self.minIntervalMs = minIntervalMs
+  }
+
+  /// A pinch settled at `settledZoom`: the delay to the one ask, or nil for
+  /// no ask. At fit there is nothing to sharpen, and that settle also drops an
+  /// ask still pending from an earlier one. While an ask is pending a second
+  /// settle keeps the first: one ask covers both.
+  func settled(_ settledZoom: Double, now: Int64) -> Int64? {
+    guard settledZoom > MirrorGeometry.minZoom else {
+      pendingAt = nil
+      return nil
+    }
+    if pendingAt != nil { return nil }
+    let floor = lastAskAt.map { $0 + minIntervalMs } ?? Int64.min
+    let at = max(now + settleDelayMs, floor)
+    pendingAt = at
+    return at - now
+  }
+
+  /// The scheduled ask ran at `now`: true when it may go out. The pending ask
+  /// is consumed either way - a throttled or early one is dropped, never
+  /// re-armed, because the next settle offers a fresh one.
+  func take(now: Int64) -> Bool {
+    guard let at = pendingAt else { return false }
+    pendingAt = nil
+    if now < at { return false }
+    if let last = lastAskAt, now - last < minIntervalMs { return false }
+    lastAskAt = now
+    return true
+  }
+
+  /// The settle's ask is stale: a new stroke, a cancel, a hidden view or a lost route.
+  func cancel() {
+    pendingAt = nil
+  }
+}
+
+/// Why the kind-44 writer was asked for a keyframe.
+enum MirrorKeyframeReason {
+  /// Restores a lost reference chain: the picture stays frozen until a
+  /// keyframe renders.
+  case recovery
+  /// Sharpens a pinch that settled above fit; droppable without losing the
+  /// picture.
+  case lift
+}
+
+/// The one kind-44 floor, shared by every asker: the iOS port of the Android
+/// `MirrorKeyframeThrottle`.
+///
+/// The decoder's recovery asks and the view's lift ask each keep their own
+/// throttle, so either can arrive right after the other wrote and put two
+/// requests inside the documented one-a-second window. This is the writer's
+/// own floor, keyed to the current picture grant:
+///
+/// - at most one write per `minInterval`;
+/// - a lift ask never writes while the window is closed: it is dropped, and
+///   the next settle offers a fresh one;
+/// - a recovery ask is never lost to the window: it owns the next opening,
+///   and a lift ask in between can neither take it nor delay it.
+///
+/// A different grant is a new interruption: its first ask writes at once.
+/// Times are a monotonic clock in the same unit as `minInterval`; nothing
+/// here reads a clock.
+final class MirrorKeyframeThrottle<Grant: Equatable> {
+  enum Decision: Equatable {
+    /// Write the kind-44 request now.
+    case write
+    /// The recovery ask owns the next write, at `at`.
+    case wait(at: UInt64)
+    /// A lift ask inside the window: no write, nothing kept.
+    case drop
+  }
+
+  /// The documented kind-44 limit: one request a second.
+  static var minInterval: UInt64 { 1_000_000_000 }
+
+  private let interval: UInt64
+  private var grant: Grant?
+  private var lastWriteAt: UInt64?
+  private var lastCommitAt: UInt64?
+  private var recoveryAt: UInt64?
+
+  init(minInterval: UInt64 = MirrorKeyframeThrottle.minInterval) {
+    interval = minInterval
+  }
+
+  /// One ask for `grant` made at `now`.
+  func offer(grant: Grant, reason: MirrorKeyframeReason, now: UInt64) -> Decision {
+    if self.grant != grant {
+      self.grant = grant
+      lastWriteAt = nil
+      lastCommitAt = nil
+      recoveryAt = nil
+    }
+    let openAt = lastWriteAt.map { $0 &+ interval }
+    // A recovery waiting for the opening owns it even before its flush runs.
+    if reason == .lift, recoveryAt != nil { return .drop }
+    if let openAt, now < openAt {
+      if reason == .lift { return .drop }
+      recoveryAt = openAt
+      return .wait(at: openAt)
+    }
+    recoveryAt = nil
+    lastWriteAt = now
+    return .write
+  }
+
+  /// The picture moved: no waiting ask survives it. The window itself stays.
+  func retire() {
+    recoveryAt = nil
+  }
+
+  /// The floor at the wire, where the ask actually goes out: a queued write
+  /// can leave long after `offer` admitted it. False keeps the caller's
+  /// recovery pending; `nextOpening` is when to offer it again.
+  func commit(now: UInt64) -> Bool {
+    if let last = lastCommitAt, now >= last, now - last < interval { return false }
+    lastCommitAt = now
+    return true
+  }
+
+  /// The next wire opening after a refused `commit`.
+  func nextOpening() -> UInt64? {
+    lastCommitAt.map { $0 &+ interval }
+  }
+
+  /// Keeps a recovery for `at`, so a lift can never take that opening.
+  func reserve(at: UInt64) {
+    recoveryAt = at
+  }
+}
+
 /// The 30 Hz cadence of intermediate viewport events to JavaScript (§4.4).
 ///
 /// It never gates the native transform: the view applies that on every sample
