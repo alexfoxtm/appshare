@@ -20,7 +20,7 @@ def moduleRoot = file('../..')
 // covered by the source-shape audit instead.
 def sources = files(
   fileTree("${moduleRoot}/android/src/main/java/expo/modules/appsharemirror") {
-    include 'MirrorGeometry.kt', 'MirrorPinch.kt', 'MirrorSurfaceTransform.kt'
+    include 'MirrorGeometry.kt', 'MirrorPinch.kt', 'MirrorSurfaceTransform.kt', 'MirrorFrameStats.kt'
   },
   fileTree("${moduleRoot}/android/src/test/java/expo/modules/appsharemirror") {
     include 'MirrorGeometryTest.kt',
@@ -28,6 +28,7 @@ def sources = files(
       'MirrorSurfaceTransformTest.kt',
       'MirrorPinchSmoothnessTest.kt',
       'MirrorSamplePathSourceTest.kt',
+      'MirrorFrameStatsTest.kt',
       'FrameTimeHistogram.kt'
   },
 )

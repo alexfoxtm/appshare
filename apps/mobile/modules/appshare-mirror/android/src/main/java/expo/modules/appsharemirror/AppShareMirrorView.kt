@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
+import android.util.Log
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -89,11 +90,14 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   private var pinch: MirrorPinchStroke? = null
   /** The JS event cadence only: the native transform is never behind it. */
   private val emitCadence = MirrorEmitCadence()
+  /** Pinch-path cost counters: integers only, reported once per stroke. */
+  private val frameStats = MirrorFrameStats()
   private var trailingPending = false
   /** One instance: the cadence posts at most one trailing delivery. */
   private val trailingEmit = Runnable {
     trailingPending = false
     emitCadence.delivered(SystemClock.uptimeMillis())
+    frameStats.emitted()
     emitViewportChange()
   }
   private var holdRunnable: Runnable? = null
@@ -583,13 +587,15 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
           mainHandler.removeCallbacks(trailingEmit)
           trailingPending = false
         }
+        frameStats.emitted()
         emitViewportChange()
       }
       is MirrorEmitCadence.Decision.EmitLater -> {
+        frameStats.coalesced()
         trailingPending = true
         mainHandler.postDelayed(trailingEmit, decision.delayMs)
       }
-      MirrorEmitCadence.Decision.KeepPending -> Unit
+      MirrorEmitCadence.Decision.KeepPending -> frameStats.coalesced()
     }
   }
 
@@ -599,6 +605,12 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       trailingPending = false
     }
     emitCadence.cancel()
+  }
+
+  /** One line per pinch stroke, then a clean slate; silent when no sample was seen. */
+  private fun reportFrameStats() {
+    frameStats.summary()?.let { Log.i(TAG, it) }
+    frameStats.reset()
   }
 
   // MARK: - Commands
@@ -814,6 +826,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     when (event.actionMasked) {
       MotionEvent.ACTION_DOWN -> {
         if (strokeMode == StrokeMode.CANCELLED) return true // latched until every finger lifts
+        frameStats.reset()
         strokeMode = StrokeMode.POINTER
         pinch = null
         strokeZoom = zoom
@@ -918,6 +931,7 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       if (strokeMode == StrokeMode.PINCH) {
         gesture = "pinching"
         scrollLease = null
+        frameStats.emitted()
         sendViewportChange()
         return strokeMode
       }
@@ -968,10 +982,13 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
   }
 
   private fun applyPinchSample(spacing: Double, midX: Double, midY: Double) {
+    frameStats.sample()
     val pinch = pinch ?: return
+    val startedAt = SystemClock.elapsedRealtimeNanos()
     if (!pinch.sample(spacing, midX, midY)) return
     zoom = pinch.zoom
     pan = MirrorGeometry.Point(pinch.panX, pinch.panY)
+    frameStats.applied(SystemClock.elapsedRealtimeNanos() - startedAt)
     // The matrix goes out per sample; the JS event alone keeps the cadence.
     applyTransform()
     emitViewportThrottled()
@@ -1219,7 +1236,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
     cancelHold()
     cancelTrailingDelivery()
     surfaceController?.requestHighRefresh(false)
+    frameStats.emitted()
     sendViewportChange()
+    reportFrameStats()
   }
 
   private fun endStroke() {
@@ -1254,7 +1273,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       pan = MirrorGeometry.clampPan(pan, MirrorGeometry.panLimits(pane, fitted, settled))
     }
     gesture = "idle"
+    frameStats.emitted()
     sendViewportChange()
+    reportFrameStats()
     surfaceController?.requestHighRefresh(false)
   }
 
@@ -1754,5 +1775,9 @@ class AppShareMirrorView(context: Context, appContext: AppContext) : ExpoView(co
       }
     }
     return super.onGenericMotionEvent(event)
+  }
+
+  private companion object {
+    const val TAG = "AppShareMirror"
   }
 }
